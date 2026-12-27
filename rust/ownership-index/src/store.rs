@@ -420,6 +420,9 @@ struct OwnerTable {
     agent_idx: HashMap<Box<[u8]>, u32>,
     workload_cache: WorkloadCache,
     scratch: Vec<u8>,
+    /// Running total of the boxed agent ids and workload cache keys/values,
+    /// so admission never traverses them.
+    entry_bytes: usize,
 }
 
 impl OwnerTable {
@@ -432,6 +435,7 @@ impl OwnerTable {
             agent_idx: HashMap::new(),
             workload_cache: HashMap::new(),
             scratch: Vec::with_capacity(OWNER_SCRATCH_BYTES),
+            entry_bytes: 0,
         }
     }
 
@@ -445,6 +449,7 @@ impl OwnerTable {
             return id;
         }
         let id = self.agents.len() as u32;
+        self.entry_bytes += 2 * agent_id.len();
         let owned: Box<[u8]> = agent_id.into();
         self.agents.push(owned.clone());
         self.agent_idx.insert(owned, id);
@@ -498,10 +503,15 @@ impl OwnerTable {
         workload_identity: &[u8],
     ) {
         let agent_idx = self.intern_agent(agent_id);
-        self.workload_cache.insert(
+        let old = self.workload_cache.insert(
             (partition, agent_idx, container_id.into()),
             workload_identity.into(),
         );
+        self.entry_bytes += workload_identity.len();
+        match old {
+            Some(old) => self.entry_bytes -= old.len(),
+            None => self.entry_bytes += container_id.len(),
+        }
     }
 
     /// The owner as interned: an event-supplied workload identity takes
@@ -638,6 +648,17 @@ impl OwnerTable {
                 .sum::<usize>();
         vec_bytes + map_bytes + wl_bytes
     }
+
+    /// `owners_bytes + idx + agents_bytes` from running totals, without
+    /// traversing agents or workload entries.
+    fn accounted_bytes(&self) -> usize {
+        self.owners_bytes()
+            + self.idx.allocated_bytes()
+            + self.agents.capacity() * size_of::<Box<[u8]>>()
+            + map_alloc_bytes::<AgentIdxEntry>(self.agent_idx.capacity())
+            + map_alloc_bytes::<WorkloadEntry>(self.workload_cache.capacity())
+            + self.entry_bytes
+    }
 }
 
 struct AgentKeys {
@@ -658,6 +679,16 @@ struct SnapshotSession {
     snapshot_time: i64,
     seen: HashSet<(u32, u64)>,
     seen_addrs: HashSet<(AddrKey, u64)>,
+    /// A reported member was refused or rejected, so `seen` is not the full
+    /// report and omission closure must not run.
+    incomplete: bool,
+}
+
+impl SnapshotSession {
+    fn heap_bytes(&self) -> usize {
+        map_alloc_bytes::<SeenEntry>(self.seen.capacity())
+            + map_alloc_bytes::<SeenAddrEntry>(self.seen_addrs.capacity())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -717,6 +748,9 @@ pub struct OwnershipShard {
     wheel: ExpiryWheel,
     agent_keys: HashMap<u32, AgentKeys>,
     snapshots: HashMap<u32, SnapshotSession>,
+    /// Running total of per-entry heap bytes (agent key vectors, snapshot seen
+    /// sets, address lease vectors), so admission never traverses them.
+    entry_bytes: usize,
     stats: ShardStats,
     lookup_stats: AtomicLookupStats,
 }
@@ -767,6 +801,7 @@ impl OwnershipShard {
             wheel: ExpiryWheel::new(),
             agent_keys: HashMap::new(),
             snapshots: HashMap::new(),
+            entry_bytes: 0,
             stats: ShardStats::default(),
             lookup_stats: AtomicLookupStats::default(),
         }
@@ -810,10 +845,7 @@ impl OwnershipShard {
             + self
                 .snapshots
                 .values()
-                .map(|s| {
-                    map_alloc_bytes::<SeenEntry>(s.seen.capacity())
-                        + map_alloc_bytes::<SeenAddrEntry>(s.seen_addrs.capacity())
-                })
+                .map(SnapshotSession::heap_bytes)
                 .sum::<usize>();
         let addr_presence_bytes = self.addr_presence.allocated_bytes()
             + map_alloc_bytes::<AddrLeasesEntry>(self.addr_leases.capacity())
@@ -838,6 +870,30 @@ impl OwnershipShard {
             agent_keys_bytes,
             sidecars_bytes,
         }
+    }
+
+    /// Total allocated bytes from running totals: equal to
+    /// `memory_stats().total_allocated_bytes()` without traversing per-entry
+    /// collections. Byte admission uses this.
+    pub(crate) fn accounted_bytes(&self) -> usize {
+        self.endpoints.allocated_bytes()
+            + self.exact_peers.allocated_bytes()
+            + self.relaxed_peers.allocated_bytes()
+            + self.endpoint_idx.allocated_bytes()
+            + self.exact_peer_idx.allocated_bytes()
+            + self.relaxed_peer_idx.allocated_bytes()
+            + self.intervals.allocated_bytes()
+            + self.owners.accounted_bytes()
+            + self.addr_presence.allocated_bytes()
+            + self.addr_idx.allocated_bytes()
+            + map_alloc_bytes::<AddrLeasesEntry>(self.addr_leases.capacity())
+            + self.addr_expiry.capacity() * size_of::<AddrExpiry>()
+            + self.wheel.allocated_bytes()
+            + map_alloc_bytes::<AgentKeysEntry>(self.agent_keys.capacity())
+            + map_alloc_bytes::<SnapshotEntry>(self.snapshots.capacity())
+            + map_alloc_bytes::<WideEntry>(self.wide_times.capacity())
+            + self.remotes.allocated_bytes()
+            + self.entry_bytes
     }
 
     pub fn owner(&self, owner_id: u32) -> Option<OwnedOwner> {
@@ -885,17 +941,25 @@ impl OwnershipShard {
             return false;
         }
         let agent_idx = self.owners.intern_agent(agent_id);
-        self.snapshots.insert(
+        let replaced = self.snapshots.insert(
             agent_idx,
             SnapshotSession {
                 snapshot_time,
                 seen: HashSet::new(),
                 seen_addrs: HashSet::new(),
+                incomplete: false,
             },
         );
+        if let Some(old) = replaced {
+            self.entry_bytes -= old.heap_bytes();
+        }
         true
     }
 
+    /// Close the agent's leases that the snapshot omitted, returning how many
+    /// were closed. An incomplete snapshot, where a reported member was
+    /// refused or rejected, closes nothing and is counted in
+    /// `incomplete_snapshots`. Closure works in place and never allocates.
     pub fn complete_snapshot(&mut self, agent_id: &[u8]) -> u64 {
         let Some(agent_idx) = self.owners.find_agent(agent_id) else {
             return 0;
@@ -903,21 +967,25 @@ impl OwnershipShard {
         let Some(session) = self.snapshots.remove(&agent_idx) else {
             return 0;
         };
+        self.entry_bytes -= session.heap_bytes();
+        if session.incomplete {
+            self.stats.incomplete_snapshots += 1;
+            return 0;
+        }
         let snapshot_time = session.snapshot_time;
         let horizon = self.config.horizon_secs;
         let mut closed_count = self.close_omitted_addr_leases(agent_idx, &session);
-        let tracked = self
+        let mut keys = self
             .agent_keys
-            .remove(&agent_idx)
-            .map(|t| t.keys)
+            .get_mut(&agent_idx)
+            .map(|entry| std::mem::take(&mut entry.keys))
             .unwrap_or_default();
+        keys.sort_unstable();
+        keys.dedup();
 
-        let mut retained = Vec::new();
-        let mut visited = HashSet::new();
-
-        for key_ref in tracked {
-            if !visited.insert(key_ref) || !self.key_exists(key_ref) {
-                continue;
+        keys.retain(|&key_ref| {
+            if !self.key_exists(key_ref) {
+                return false;
             }
             let was_active = self.key_has_active(key_ref);
             let mut still_active_for_agent = false;
@@ -962,21 +1030,10 @@ impl OwnershipShard {
                     self.ensure_queued(key_ref, at);
                 }
             }
-            if still_active_for_agent {
-                retained.push(key_ref);
-            }
-        }
+            still_active_for_agent
+        });
 
-        if !retained.is_empty() {
-            let active_estimate = retained.len();
-            self.agent_keys.insert(
-                agent_idx,
-                AgentKeys {
-                    keys: retained,
-                    active_estimate,
-                },
-            );
-        }
+        self.restore_agent_keys(agent_idx, keys);
         self.stats.snapshot_omitted_closed += closed_count;
         closed_count
     }
@@ -1023,7 +1080,28 @@ impl OwnershipShard {
         self.apply_validated(owner, ev, None)
     }
 
+    /// Apply a validated event. A `SNAPSHOT` member that is refused or
+    /// rejected marks its agent's open snapshot session incomplete, so the
+    /// unrecorded member is never closed as omitted.
     fn apply_validated(
+        &mut self,
+        owner: &OwnerInput<'_>,
+        ev: &WireEvent,
+        cache: Option<&mut OwnerSlot>,
+    ) -> Result<bool, String> {
+        let result = self.apply_one(owner, ev, cache);
+        if ev.op == LeaseOp::Snapshot
+            && !ev.closed
+            && result != Ok(true)
+            && let Some(agent_idx) = self.owners.find_agent(owner.agent_id)
+            && let Some(session) = self.snapshots.get_mut(&agent_idx)
+        {
+            session.incomplete = true;
+        }
+        result
+    }
+
+    fn apply_one(
         &mut self,
         owner: &OwnerInput<'_>,
         ev: &WireEvent,
@@ -1463,21 +1541,24 @@ impl OwnershipShard {
         }
 
         let agent_idx = self.owners.intern_agent(owner.agent_id);
-        self.addr_leases
+        let leases = &mut self
+            .addr_leases
             .entry(key)
             .or_insert_with(|| AddrLeaseSet {
                 leases: Vec::new(),
                 scheduled: None,
             })
-            .leases
-            .push(AddrLease {
-                lease_id: ev.lease_id,
-                first: ev.first_seen,
-                finish,
-                agent_idx,
-                closed: closing,
-                expired: false,
-            });
+            .leases;
+        let before = leases.capacity();
+        leases.push(AddrLease {
+            lease_id: ev.lease_id,
+            first: ev.first_seen,
+            finish,
+            agent_idx,
+            closed: closing,
+            expired: false,
+        });
+        self.entry_bytes += (leases.capacity() - before) * size_of::<AddrLease>();
         if mark {
             self.mark_seen_addr(agent_idx, key, ev.lease_id);
         }
@@ -1738,11 +1819,21 @@ impl OwnershipShard {
         }
     }
 
+    /// Close the agent's omitted address leases in place. A set whose next
+    /// event moves earlier has its live `addr_expiry` entry rewritten and the
+    /// heap rebuilt in place, so closure never allocates.
     fn close_omitted_addr_leases(&mut self, agent_idx: u32, session: &SnapshotSession) -> u64 {
         let snapshot_time = session.snapshot_time;
+        let horizon = self.config.horizon_secs;
         let mut closed = 0u64;
-        let mut touched = Vec::new();
-        for (key, set) in self.addr_leases.iter_mut() {
+        let mut rescheduled = false;
+        let Self {
+            addr_leases,
+            addr_presence,
+            addr_idx,
+            ..
+        } = self;
+        for (key, set) in addr_leases.iter_mut() {
             let mut changed = false;
             for lease in set.leases.iter_mut() {
                 if lease.agent_idx == agent_idx
@@ -1757,12 +1848,34 @@ impl OwnershipShard {
                     closed += 1;
                 }
             }
-            if changed {
-                touched.push(*key);
+            if !changed {
+                continue;
+            }
+            if !set.leases.iter().any(AddrLease::is_active) {
+                addr_update_in(addr_presence, addr_idx, *key, |refs| {
+                    refs & ADDR_SOCKET_MASK
+                });
+            }
+            if let Some(next) = set.leases.iter().map(|l| l.next_event(horizon)).min()
+                && set.scheduled.is_some_and(|scheduled| next < scheduled)
+            {
+                set.scheduled = Some(next);
+                rescheduled = true;
             }
         }
-        for key in touched {
-            self.refresh_addr(key);
+        if rescheduled {
+            let mut entries = std::mem::take(&mut self.addr_expiry).into_vec();
+            for Reverse((due, partition, ip)) in entries.iter_mut() {
+                if let Some(scheduled) = self
+                    .addr_leases
+                    .get(&AddrKey::new(*partition, *ip))
+                    .and_then(|set| set.scheduled)
+                    && scheduled < *due
+                {
+                    *due = scheduled;
+                }
+            }
+            self.addr_expiry = BinaryHeap::from(entries);
         }
         closed
     }
@@ -1790,8 +1903,8 @@ impl OwnershipShard {
                 Some(_) => {}
             }
         }
-        if remove {
-            self.addr_leases.remove(&key);
+        if remove && let Some(set) = self.addr_leases.remove(&key) {
+            self.entry_bytes -= set.leases.capacity() * size_of::<AddrLease>();
         }
         if let Some((at, supersedes)) = push {
             if supersedes && self.addr_expiry.len() == self.addr_expiry.capacity() {
@@ -1873,11 +1986,7 @@ impl OwnershipShard {
             .saturating_sub(reserve(self.config.max_bytes));
         let bytes_ok = growth == 0
             || self.config.max_bytes == usize::MAX
-            || self
-                .memory_stats()
-                .total_allocated_bytes()
-                .saturating_add(growth)
-                <= byte_limit;
+            || self.accounted_bytes().saturating_add(growth) <= byte_limit;
         if entries_ok && bytes_ok {
             return true;
         }
@@ -1961,13 +2070,17 @@ impl OwnershipShard {
 
     fn mark_seen(&mut self, agent_idx: u32, key_ref: u32, lease_id: u64) {
         if let Some(session) = self.snapshots.get_mut(&agent_idx) {
+            let before = session.heap_bytes();
             session.seen.insert((key_ref, lease_id));
+            self.entry_bytes += session.heap_bytes() - before;
         }
     }
 
     fn mark_seen_addr(&mut self, agent_idx: u32, key: AddrKey, lease_id: u64) {
         if let Some(session) = self.snapshots.get_mut(&agent_idx) {
+            let before = session.heap_bytes();
             session.seen_addrs.insert((key, lease_id));
+            self.entry_bytes += session.heap_bytes() - before;
         }
     }
 
@@ -2103,8 +2216,10 @@ impl OwnershipShard {
             .agent_keys
             .entry(agent_idx)
             .or_insert_with(AgentKeys::new);
+        let before = entry.keys.capacity();
         entry.keys.push(key_ref);
         entry.active_estimate += 1;
+        self.entry_bytes += (entry.keys.capacity() - before) * size_of::<u32>();
     }
 
     fn note_agent_key_closed(&mut self, agent_idx: u32) {
@@ -2119,40 +2234,44 @@ impl OwnershipShard {
         }
     }
 
+    /// Drop duplicate, freed and no-longer-active keys from an agent's tracked
+    /// keys, in place and without allocating.
     fn compact_agent_keys(&mut self, agent_idx: u32) {
-        let Some(mut entry) = self.agent_keys.remove(&agent_idx) else {
+        let Some(entry) = self.agent_keys.get_mut(&agent_idx) else {
             return;
         };
-        let mut seen = HashSet::new();
-        let mut retained = Vec::with_capacity(entry.active_estimate);
-        for key_ref in entry.keys.drain(..) {
-            if !seen.insert(key_ref) || !self.key_exists(key_ref) {
-                continue;
-            }
-            let mut cur = self.key_head(key_ref);
-            let mut active = false;
-            while cur != EMPTY {
-                let node = self.intervals.get(cur);
-                if node.is_active() && self.owners.meta(node.owner_id()).agent_idx == agent_idx {
-                    active = true;
-                    break;
-                }
-                cur = node.next;
-            }
-            if active {
-                retained.push(key_ref);
-            }
+        let mut keys = std::mem::take(&mut entry.keys);
+        keys.sort_unstable();
+        keys.dedup();
+        keys.retain(|&key_ref| self.key_active_for_agent(key_ref, agent_idx));
+        self.restore_agent_keys(agent_idx, keys);
+    }
+
+    /// Put back an agent's tracked keys taken out with `mem::take`, removing
+    /// the entry (and its accounted capacity) when none remain.
+    fn restore_agent_keys(&mut self, agent_idx: u32, keys: Vec<u32>) {
+        if keys.is_empty() {
+            self.entry_bytes -= keys.capacity() * size_of::<u32>();
+            self.agent_keys.remove(&agent_idx);
+        } else if let Some(entry) = self.agent_keys.get_mut(&agent_idx) {
+            entry.active_estimate = keys.len();
+            entry.keys = keys;
         }
-        if !retained.is_empty() {
-            let active_estimate = retained.len();
-            self.agent_keys.insert(
-                agent_idx,
-                AgentKeys {
-                    keys: retained,
-                    active_estimate,
-                },
-            );
+    }
+
+    fn key_active_for_agent(&self, key_ref: u32, agent_idx: u32) -> bool {
+        if !self.key_exists(key_ref) {
+            return false;
         }
+        let mut cur = self.key_head(key_ref);
+        while cur != EMPTY {
+            let node = self.intervals.get(cur);
+            if node.is_active() && self.owners.meta(node.owner_id()).agent_idx == agent_idx {
+                return true;
+            }
+            cur = node.next;
+        }
+        false
     }
 
     #[inline]
@@ -2524,30 +2643,39 @@ impl OwnershipShard {
     /// Apply `update` to an address-presence entry, creating it when the result
     /// is non-zero and removing it when the result is zero.
     fn addr_update(&mut self, key: AddrKey, update: impl FnOnce(u32) -> u32) {
-        let seed = self.addr_idx.seed();
-        let h = hash_addr(seed, &key);
-        match self.addr_find(&key) {
-            Some(slot) => {
-                let next = update(self.addr_presence.get(slot).refs);
-                if next == 0 {
-                    let slab = &self.addr_presence;
-                    self.addr_idx
-                        .remove(h, |s| s == slot, |s| hash_addr(seed, &slab.get(s).key));
-                    self.addr_presence.free(slot);
-                } else {
-                    self.addr_presence.get_mut(slot).refs = next;
-                }
+        addr_update_in(&mut self.addr_presence, &mut self.addr_idx, key, update);
+    }
+}
+
+fn addr_update_in(
+    presence: &mut ChunkSlab<AddrEntry, SLAB_SHIFT>,
+    idx: &mut SlotTable,
+    key: AddrKey,
+    update: impl FnOnce(u32) -> u32,
+) {
+    let seed = idx.seed();
+    let h = hash_addr(seed, &key);
+    let found = idx.find(h, |s| {
+        let e = presence.get(s);
+        e.key.partition == key.partition && e.key.ip == key.ip
+    });
+    match found {
+        Some(slot) => {
+            let next = update(presence.get(slot).refs);
+            if next == 0 {
+                idx.remove(h, |s| s == slot, |s| hash_addr(seed, &presence.get(s).key));
+                presence.free(slot);
+            } else {
+                presence.get_mut(slot).refs = next;
             }
-            None => {
-                let refs = update(0);
-                if refs == 0 {
-                    return;
-                }
-                let slot = self.addr_presence.alloc(AddrEntry { key, refs });
-                let slab = &self.addr_presence;
-                self.addr_idx
-                    .insert(h, slot, |s| hash_addr(seed, &slab.get(s).key));
+        }
+        None => {
+            let refs = update(0);
+            if refs == 0 {
+                return;
             }
+            let slot = presence.alloc(AddrEntry { key, refs });
+            idx.insert(h, slot, |s| hash_addr(seed, &presence.get(s).key));
         }
     }
 }

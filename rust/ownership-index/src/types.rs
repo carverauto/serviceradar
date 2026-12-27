@@ -339,6 +339,9 @@ pub struct ShardStats {
     pub budget_refusals_connected: u64,
     pub budget_refusals_bound: u64,
     pub snapshot_omitted_closed: u64,
+    /// Snapshots completed without omission closure because a reported member
+    /// was refused or rejected.
+    pub incomplete_snapshots: u64,
     pub duplicate_closes: u64,
     pub stale_reopens_ignored: u64,
     pub owner_enrichments: u64,

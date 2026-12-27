@@ -1212,6 +1212,7 @@ fn closing_expiring_and_rescheduling_never_grow_a_full_shard() {
     let mut shard = OwnershipShard::new(budget_config(full));
     assert!(fill_budget_shard(&mut shard));
     let within = |shard: &OwnershipShard| {
+        assert_accounting(shard);
         assert!(shard.memory_stats().total_allocated_bytes() <= full);
     };
     within(&shard);
@@ -1489,4 +1490,154 @@ fn unspecified_executable_state_is_rejected_not_coerced() {
         encode_batch(&mut buf, 1, false, &[o], &[ev]),
         Err(WireError::UnspecifiedExecState)
     );
+}
+
+/// The O(1) admission total must equal the full traversal used for reporting.
+fn assert_accounting(shard: &OwnershipShard) {
+    assert_eq!(
+        shard.accounted_bytes(),
+        shard.memory_stats().total_allocated_bytes()
+    );
+}
+
+#[test]
+fn refused_snapshot_member_is_never_closed_as_omitted() {
+    // Oracle: the SNAPSHOT contract closes only leases the agent did not
+    // report. A reported lease whose membership cannot be recorded must stay
+    // open, so the snapshot is treated as incomplete.
+    let o = owner(b"agent-s", 1, b"", b"");
+    let socket = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(150), 80));
+    let addr = EventKey::Address(AddrKey::new(1, ip6(151)));
+    let fill = |shard: &mut OwnershipShard| {
+        let socket_open = socket_ev(LeaseOp::Open, socket, 1, 0, 0, 600, false);
+        let addr_open = socket_ev(LeaseOp::AddrOpen, addr, 2, 0, 0, 600, false);
+        shard.apply_event(&o, &socket_open) == Ok(true)
+            && shard.apply_event(&o, &addr_open) == Ok(true)
+            && shard.begin_snapshot(b"agent-s", 100)
+    };
+    for (member, ip) in [
+        (
+            socket_ev(LeaseOp::Snapshot, socket, 1, 0, 100, 600, false),
+            150,
+        ),
+        (
+            socket_ev(LeaseOp::Snapshot, addr, 2, 0, 100, 600, false),
+            151,
+        ),
+    ] {
+        let mut probe = OwnershipShard::new(budget_config(usize::MAX));
+        assert!(fill(&mut probe));
+        let full = probe.memory_stats().total_allocated_bytes();
+        let mut shard = OwnershipShard::new(budget_config(full));
+        assert!(fill(&mut shard));
+
+        // Recording the member would grow the empty seen set: refused.
+        assert_eq!(shard.apply_event(&o, &member), Ok(false));
+        assert_eq!(shard.complete_snapshot(b"agent-s"), 0);
+        assert_eq!(shard.stats().incomplete_snapshots, 1);
+        assert_eq!(shard.stats().snapshot_omitted_closed, 0);
+        assert!(shard.is_address_monitored(1, ip6(ip)));
+        assert!(matches!(
+            shard.lookup_with_skew(
+                &LookupKey::Endpoint(EndpointKey::new(1, 6, ip6(150), 80)),
+                200,
+                0
+            ),
+            LookupOutcome::Found { closed: false, .. }
+        ));
+        assert_accounting(&shard);
+    }
+}
+
+#[test]
+fn many_same_agent_closes_compact_tracking_within_a_full_budget() {
+    // Oracle: the byte ceiling set to exactly what the opens use, and the
+    // count of leases left open (300 opened, 250 closed) that a later empty
+    // snapshot must close as omitted.
+    let o = owner(b"agent-many", 1, b"", b"");
+    let key = |n: u16| EventKey::Endpoint(EndpointKey::new(1, 6, ip6((n % 200) as u8), 1000 + n));
+    let fill = |shard: &mut OwnershipShard| {
+        let mut ok = shard.begin_snapshot(b"agent-many", 0);
+        shard.complete_snapshot(b"agent-many");
+        for n in 0..300u16 {
+            let ev = socket_ev(LeaseOp::Open, key(n), n as u64, 0, 0, 600, false);
+            ok &= shard.apply_event(&o, &ev) == Ok(true);
+        }
+        ok
+    };
+    let mut probe = OwnershipShard::new(budget_config(usize::MAX));
+    assert!(fill(&mut probe));
+    let full = probe.memory_stats().total_allocated_bytes();
+    let mut shard = OwnershipShard::new(budget_config(full));
+    assert!(fill(&mut shard));
+
+    for n in 0..250u16 {
+        let ev = socket_ev(LeaseOp::Close, key(n), n as u64, 0, 10, 600, true);
+        assert_eq!(shard.apply_event(&o, &ev), Ok(true));
+        assert_accounting(&shard);
+        assert!(shard.memory_stats().total_allocated_bytes() <= full);
+    }
+    assert!(shard.begin_snapshot(b"agent-many", 20));
+    assert_eq!(shard.complete_snapshot(b"agent-many"), 50);
+    assert_accounting(&shard);
+    assert!(shard.memory_stats().total_allocated_bytes() <= full);
+}
+
+#[test]
+fn running_byte_total_matches_full_traversal_through_lifecycle() {
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let o = owner(b"agent-t", 1, b"ctr-t", b"");
+    assert_accounting(&shard);
+    assert!(shard.put_workload_identity(1, b"agent-t", b"ctr-t", b"wl-short"));
+    assert!(shard.put_workload_identity(1, b"agent-t", b"ctr-t", b"wl-much-longer"));
+    assert!(shard.put_workload_identity(2, b"agent-new", b"ctr-x", b"wl"));
+    assert_accounting(&shard);
+    for n in 0..20u8 {
+        let socket = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(160 + n), 80));
+        let addr = EventKey::Address(AddrKey::new(1, ip6(190 + n)));
+        shard
+            .apply_event(
+                &o,
+                &socket_ev(LeaseOp::Open, socket, n as u64, 0, 0, 50, false),
+            )
+            .unwrap();
+        shard
+            .apply_event(
+                &o,
+                &socket_ev(LeaseOp::AddrOpen, addr, 100 + n as u64, 0, 0, 50, false),
+            )
+            .unwrap();
+        assert_accounting(&shard);
+    }
+    assert!(shard.begin_snapshot(b"agent-t", 10));
+    assert!(shard.begin_snapshot(b"agent-t", 10));
+    for n in 0..10u8 {
+        let socket = EventKey::Endpoint(EndpointKey::new(1, 6, ip6(160 + n), 80));
+        let addr = EventKey::Address(AddrKey::new(1, ip6(190 + n)));
+        shard
+            .apply_event(
+                &o,
+                &socket_ev(LeaseOp::Snapshot, socket, n as u64, 0, 10, 50, false),
+            )
+            .unwrap();
+        shard
+            .apply_event(
+                &o,
+                &socket_ev(LeaseOp::Snapshot, addr, 100 + n as u64, 0, 10, 50, false),
+            )
+            .unwrap();
+        assert_accounting(&shard);
+    }
+    assert_eq!(shard.complete_snapshot(b"agent-t"), 20);
+    assert_accounting(&shard);
+    shard.advance_time(60);
+    assert_accounting(&shard);
+    shard.advance_time(200);
+    assert_eq!(shard.key_count(), 0);
+    assert!(!shard.is_address_monitored(1, ip6(190)));
+    assert_accounting(&shard);
 }

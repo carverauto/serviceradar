@@ -254,8 +254,10 @@ as a terminal tombstone, and each tracked address-lease key counts against `max_
 (each key is queued at most once and moves to an earlier deadline by an in-place relink),
 natural TTL expiry tracked apart from explicit closure (a delayed renewal or close after expiry
 reconciles to the same history as a replay), per-agent active-key tracking and per-lease
-membership for `SNAPSHOT` omission closure, and byte-budget projection of every allocation,
-including snapshot sessions and workload-identity cache entries, before it mutates the shard. See "Pure-Rust ownership shard store and SRO1 replay results
+membership for `SNAPSHOT` omission closure (compacted and closed in place; a snapshot with a
+refused or rejected member is incomplete and closes nothing), and byte-budget projection of
+every allocation, including snapshot sessions and workload-identity cache entries, checked
+against a running allocation total before it mutates the shard. See "Pure-Rust ownership shard store and SRO1 replay results
 (2026-12-27)" below.
 
 **Where the index lives (recommended):** in-memory shards hosted by the EventWriter flow tier

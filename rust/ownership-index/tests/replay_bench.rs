@@ -756,6 +756,13 @@ fn replay_sro1_corpus_from_persisted_jetstream() {
 
     assert_eq!(stats.duplicate_closes, 1);
     assert_eq!(stats.stale_reopens_ignored, 1);
+    if count == 2_500_000 {
+        assert!(replay_s <= 120.0, "replay gate exceeded: {replay_s:.2} s");
+        assert!(
+            bytes_per_key <= 200.0,
+            "memory gate exceeded: {bytes_per_key:.1} B/key"
+        );
+    }
 
     conn.unsubscribe(sid);
     drop(conn);

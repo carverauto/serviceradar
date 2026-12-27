@@ -109,14 +109,11 @@ impl<T: SlabItem, const SHIFT: usize> ChunkSlab<T, SHIFT> {
             + vec_growth_bytes::<Vec<T>>(self.chunks.len(), self.chunks.capacity(), 1)
     }
 
+    /// Every chunk is allocated with exactly `CHUNK_LEN` capacity and never
+    /// grows, so this is constant time.
     pub(crate) fn allocated_bytes(&self) -> usize {
-        let outer = self.chunks.capacity() * size_of::<Vec<T>>();
-        let inner: usize = self
-            .chunks
-            .iter()
-            .map(|chunk| chunk.capacity() * size_of::<T>())
-            .sum();
-        outer + inner
+        self.chunks.capacity() * size_of::<Vec<T>>()
+            + self.chunks.len() * Self::CHUNK_LEN * size_of::<T>()
     }
 }
 
