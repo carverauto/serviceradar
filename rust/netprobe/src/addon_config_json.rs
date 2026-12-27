@@ -81,6 +81,28 @@ pub struct CaptureFlagsJson {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct OtProtocolsJson {
+    #[serde(default)]
+    pub modbus_tcp: bool,
+    #[serde(default)]
+    pub ethernet_ip_cip: bool,
+    #[serde(default)]
+    pub bacnet_ip: bool,
+    #[serde(default)]
+    pub s7comm: bool,
+    #[serde(default)]
+    pub opc_ua: bool,
+    #[serde(default)]
+    pub dnp3: bool,
+    #[serde(default)]
+    pub iec104: bool,
+    #[serde(default)]
+    pub profinet_dcp: bool,
+    #[serde(default)]
+    pub cea852_lonworks: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct DpiJson {
     #[serde(default)]
     pub enabled: bool,
@@ -100,6 +122,10 @@ pub struct DpiJson {
     #[allow(dead_code)]
     #[serde(default)]
     pub capture: CaptureFlagsJson,
+    #[serde(default)]
+    pub ot_protocols: OtProtocolsJson,
+    #[serde(default)]
+    pub profinet_dcp_interfaces: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -128,16 +154,56 @@ pub struct DeviceBindingJson {
     pub dpi: Option<DpiJson>,
 }
 
+impl AddonConfigJson {
+    /// Returns the normalized, deduplicated allowlist of interfaces enabled for
+    /// L2 PROFINET DCP (`0x8892`) inspection (empty by default).
+    pub fn profinet_dcp_interfaces(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .dpi
+            .iter()
+            .flat_map(|dpi| dpi.profinet_dcp_interfaces.iter())
+            .chain(
+                self.device_bindings
+                    .iter()
+                    .flat_map(|b| b.dpi.iter())
+                    .flat_map(|dpi| dpi.profinet_dcp_interfaces.iter()),
+            )
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
 impl From<DpiJson> for DpiConfig {
     fn from(value: DpiJson) -> Self {
+        let mut protocols: Vec<String> = value
+            .protocols
+            .into_iter()
+            .map(|protocol| protocol.trim().to_owned())
+            .filter(|protocol| !protocol.is_empty())
+            .collect();
+        let ot = value.ot_protocols;
+        for (enabled, name) in [
+            (ot.modbus_tcp, "modbus_tcp"),
+            (ot.ethernet_ip_cip, "ethernet_ip_cip"),
+            (ot.bacnet_ip, "bacnet_ip"),
+            (ot.s7comm, "s7comm"),
+            (ot.opc_ua, "opc_ua"),
+            (ot.dnp3, "dnp3"),
+            (ot.iec104, "iec104"),
+            (ot.profinet_dcp, "profinet_dcp"),
+            (ot.cea852_lonworks, "cea852_lonworks"),
+        ] {
+            if enabled && !protocols.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+                protocols.push(name.to_owned());
+            }
+        }
         DpiConfig {
             enabled: value.enabled,
-            protocols: value
-                .protocols
-                .into_iter()
-                .map(|protocol| protocol.trim().to_owned())
-                .filter(|protocol| !protocol.is_empty())
-                .collect(),
+            protocols,
         }
     }
 }
@@ -310,5 +376,31 @@ mod tests {
         let config = parse(r#"{"enabled": true, "a_field_from_the_future": 42}"#);
 
         assert!(config.enabled);
+    }
+
+    #[test]
+    fn ot_protocol_toggles_default_false_and_fold_into_dpi_protocols() {
+        let off = parse(r#"{"enabled": true, "dpi": {"enabled": true}}"#);
+        assert!(off.dpi.expect("dpi present").protocols.is_empty());
+
+        let on = parse(
+            r#"{
+                "enabled": true,
+                "dpi": {
+                    "enabled": true,
+                    "protocols": ["dns"],
+                    "ot_protocols": {
+                        "modbus_tcp": true,
+                        "bacnet_ip": true,
+                        "cea852_lonworks": true
+                    },
+                    "profinet_dcp_interfaces": ["eth1"]
+                }
+            }"#,
+        );
+        assert_eq!(
+            on.dpi.expect("dpi present").protocols,
+            vec!["dns", "modbus_tcp", "bacnet_ip", "cea852_lonworks"]
+        );
     }
 }

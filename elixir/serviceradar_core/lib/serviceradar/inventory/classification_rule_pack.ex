@@ -199,23 +199,46 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
   defp rule_matches?(%{enabled: false}, _ctx), do: false
 
   defp rule_matches?(%{match: m}, ctx) do
-    contains_any?(ctx["dhcp_vendor_class"], m["dhcp_vendor_class_contains"]) or
-      exact_any?(ctx["dhcp_prl_csv"], m["dhcp_prl_exact"]) or
-      contains_any?(ctx["ssdp_target_type"], m["ssdp_target_contains"]) or
-      contains_any?(ctx["ssdp_server"], m["ssdp_server_contains"]) or
-      list_contains_any?(ctx["nbns_roles"], m["nbns_roles_contains"]) or
-      list_contains_any?(ctx["onvif_types"], m["onvif_types_contains"]) or
-      contains_any?(ctx["rtsp_server"], m["rtsp_server_contains"]) or
-      contains_any?(ctx["sip_banner"], m["sip_banner_contains"]) or
-      list_contains_any?(ctx["mdns_services"], m["mdns_services_contains"]) or
-      contains_any?(ctx["p0f_os_family"], m["p0f_os_family_contains"]) or
-      exact_any?(ctx["ja4"], m["ja4_exact"]) or
-      exact_any?(ctx["hassh"], m["hassh_exact"]) or
-      contains_any?(ctx["recog_product"], m["recog_product_contains"]) or
-      list_contains_any?(ctx["observed_protocols"], m["protocols_contains"]) or
-      prefix_any?(ctx["sys_object_id"], m["sys_object_id_prefixes"]) or
-      contains_any?(ctx["sys_descr"], m["sys_descr_contains"])
+    check_contains(m["dhcp_vendor_class_contains"], ctx["dhcp_vendor_class"]) and
+      check_exact(m["dhcp_prl_exact"], ctx["dhcp_prl_csv"]) and
+      check_contains(m["ssdp_target_contains"], ctx["ssdp_target_type"]) and
+      check_contains(m["ssdp_server_contains"], ctx["ssdp_server"]) and
+      check_list_contains(m["nbns_roles_contains"], ctx["nbns_roles"]) and
+      check_list_contains(m["onvif_types_contains"], ctx["onvif_types"]) and
+      check_contains(m["rtsp_server_contains"], ctx["rtsp_server"]) and
+      check_contains(m["sip_banner_contains"], ctx["sip_banner"]) and
+      check_list_contains(m["mdns_services_contains"], ctx["mdns_services"]) and
+      check_contains(m["p0f_os_family_contains"], ctx["p0f_os_family"]) and
+      check_exact(m["ja4_exact"], ctx["ja4"]) and
+      check_exact(m["hassh_exact"], ctx["hassh"]) and
+      check_contains(m["recog_product_contains"], ctx["recog_product"]) and
+      check_list_contains(m["protocols_contains"], ctx["observed_protocols"]) and
+      check_contains(m["ot_roles_contains"], ctx["ot_role"]) and
+      check_contains(m["ot_device_types_contains"], ctx["ot_device_type"]) and
+      check_contains(m["ot_families_contains"], ctx["ot_family"]) and
+      check_u32_exact(m["ot_vendor_ids_exact"], ctx["ot_vendor_id"]) and
+      check_prefix(m["sys_object_id_prefixes"], ctx["sys_object_id"]) and
+      check_contains(m["sys_descr_contains"], ctx["sys_descr"])
   end
+
+  defp check_contains(patterns, _value) when patterns in [nil, []], do: true
+  defp check_contains(patterns, value), do: contains_any?(value, patterns)
+
+  defp check_exact(patterns, _value) when patterns in [nil, []], do: true
+  defp check_exact(patterns, value), do: exact_any?(value, patterns)
+
+  defp check_list_contains(patterns, _values) when patterns in [nil, []], do: true
+  defp check_list_contains(patterns, values), do: list_contains_any?(values, patterns)
+
+  defp check_prefix(prefixes, _value) when prefixes in [nil, []], do: true
+  defp check_prefix(prefixes, value), do: prefix_any?(value, prefixes)
+
+  defp check_u32_exact(expected, _value) when expected in [nil, []], do: true
+
+  defp check_u32_exact(expected, value) when is_integer(value) and is_list(expected),
+    do: value in expected
+
+  defp check_u32_exact(_, _), do: false
 
   defp contains_any?(value, patterns) when is_binary(value) and is_list(patterns) do
     lower = String.downcase(value)

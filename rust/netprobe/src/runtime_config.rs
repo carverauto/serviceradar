@@ -36,6 +36,7 @@ pub struct RuntimeConfig {
     process_snapshot_interval_s: u64,
     emit_raw_flow_attribution_events: bool,
     external_flow_match_window_ms: Arc<RwLock<u32>>,
+    profinet_dcp_interfaces: Arc<RwLock<Vec<String>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +117,7 @@ impl RuntimeConfig {
             external_flow_match_window_ms: Arc::new(RwLock::new(
                 effective_external_flow_match_window_ms(config.external_flow_match_window_ms),
             )),
+            profinet_dcp_interfaces: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
@@ -230,6 +232,36 @@ impl RuntimeConfig {
             .flow_attribution_ipc_batch
     }
 
+    /// Returns per-protocol OT opt-in toggles (all `false` by default).
+    pub fn ot_protocol_flags(&self, ip: Option<&str>) -> OtProtocolFlags {
+        let state = self.inner.read().expect("runtime config lock poisoned");
+        if !state.enabled {
+            return OtProtocolFlags::default();
+        }
+        let dpi = ip
+            .and_then(|addr| state.bindings.get(addr))
+            .map(|binding| &binding.dpi)
+            .unwrap_or(&state.default_dpi);
+        OtProtocolFlags::from_dpi_config(dpi)
+    }
+
+    /// Updates the per-interface allowlist gating L2 PROFINET DCP (`0x8892`).
+    pub fn set_profinet_dcp_interfaces(&self, interfaces: Vec<String>) {
+        let normalized = normalize_capture_interfaces(&interfaces);
+        *self
+            .profinet_dcp_interfaces
+            .write()
+            .expect("profinet dcp allowlist lock poisoned") = normalized;
+    }
+
+    /// Returns the per-interface allowlist gating L2 PROFINET DCP (`0x8892`).
+    pub fn profinet_dcp_interfaces(&self) -> Vec<String> {
+        self.profinet_dcp_interfaces
+            .read()
+            .expect("profinet dcp allowlist lock poisoned")
+            .clone()
+    }
+
     #[allow(dead_code)]
     fn dpi_decision_for(&self, event: &DpiEvent) -> EventDecision {
         let state = self.inner.read().expect("runtime config lock poisoned");
@@ -264,6 +296,55 @@ impl RuntimeConfig {
                 binding.sample_interval_ms
             },
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OtProtocolFlags {
+    pub modbus_tcp: bool,
+    pub ethernet_ip_cip: bool,
+    pub bacnet_ip: bool,
+    pub s7comm: bool,
+    pub opc_ua: bool,
+    pub dnp3: bool,
+    pub iec104: bool,
+    pub profinet_dcp: bool,
+    pub cea852_lonworks: bool,
+}
+
+impl OtProtocolFlags {
+    pub fn from_dpi_config(config: &DpiConfig) -> Self {
+        if !config.enabled {
+            return Self::default();
+        }
+        let mut flags = Self::default();
+        for protocol in &config.protocols {
+            match normalize_dpi_protocol(protocol).as_str() {
+                "modbus-tcp" => flags.modbus_tcp = true,
+                "ethernet-ip-cip" => flags.ethernet_ip_cip = true,
+                "bacnet-ip" => flags.bacnet_ip = true,
+                "s7comm" => flags.s7comm = true,
+                "opc-ua" => flags.opc_ua = true,
+                "dnp3" => flags.dnp3 = true,
+                "iec104" => flags.iec104 = true,
+                "profinet-dcp" => flags.profinet_dcp = true,
+                "cea852-lonworks" => flags.cea852_lonworks = true,
+                _ => {}
+            }
+        }
+        flags
+    }
+
+    pub const fn any_enabled(self) -> bool {
+        self.modbus_tcp
+            || self.ethernet_ip_cip
+            || self.bacnet_ip
+            || self.s7comm
+            || self.opc_ua
+            || self.dnp3
+            || self.iec104
+            || self.profinet_dcp
+            || self.cea852_lonworks
     }
 }
 
@@ -1058,5 +1139,42 @@ mod tests {
             "10.20.30.40",
             "an absent collector_ip means 'not supplied', never 'clear it'"
         );
+    }
+
+    #[test]
+    fn ot_protocol_flags_default_to_all_false_and_toggle_independently() {
+        let runtime = RuntimeConfig::new(&Config::default());
+        assert_eq!(
+            runtime.ot_protocol_flags(None),
+            super::OtProtocolFlags::default()
+        );
+        assert!(!runtime.ot_protocol_flags(None).any_enabled());
+
+        runtime
+            .apply(VisibilityAgentConfig {
+                enabled: true,
+                dpi: Some(DpiConfig {
+                    enabled: true,
+                    protocols: vec!["modbus_tcp".to_owned(), "cea852-lonworks".to_owned()],
+                }),
+                device_bindings: vec![DeviceBinding {
+                    ip: "192.0.2.50".to_owned(),
+                    dpi: Some(DpiConfig {
+                        enabled: true,
+                        protocols: vec!["dnp3".to_owned(), "profinet_dcp".to_owned()],
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .expect("apply");
+
+        let global = runtime.ot_protocol_flags(None);
+        assert!(global.modbus_tcp && global.cea852_lonworks);
+        assert!(!global.ethernet_ip_cip && !global.bacnet_ip && !global.s7comm);
+        assert!(!global.opc_ua && !global.dnp3 && !global.iec104 && !global.profinet_dcp);
+
+        let bound = runtime.ot_protocol_flags(Some("192.0.2.50"));
+        assert!(bound.dnp3 && bound.profinet_dcp && !bound.modbus_tcp);
     }
 }

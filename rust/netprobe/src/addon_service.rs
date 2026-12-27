@@ -150,6 +150,7 @@ impl Addon for NetprobeAddon {
             Err(err) => return Ok(rejected(format!("could not parse config json: {err}"))),
         };
 
+        let profinet_dcp_interfaces = parsed.profinet_dcp_interfaces();
         let config: VisibilityAgentConfig = parsed.into();
 
         if let Some(reason) = self.restart_required(&config) {
@@ -165,11 +166,15 @@ impl Addon for NetprobeAddon {
             // ("invalid capture interface allowlist") over the specific cause,
             // and only the pair identifies which field an operator got wrong.
             Err(err) => Ok(rejected(format!("{err:#}"))),
-            Ok(config_hash) => Ok(ConfigureResult {
-                config_hash,
-                accepted: true,
-                error: String::new(),
-            }),
+            Ok(config_hash) => {
+                self.runtime_config
+                    .set_profinet_dcp_interfaces(profinet_dcp_interfaces);
+                Ok(ConfigureResult {
+                    config_hash,
+                    accepted: true,
+                    error: String::new(),
+                })
+            }
         }
     }
 

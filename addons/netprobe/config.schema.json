@@ -131,6 +131,31 @@
             "dhcp_vendor_class": { "type": "boolean", "default": false },
             "http_uri": { "type": "boolean", "default": false }
           }
+        },
+        "ot_protocols": {
+          "type": "object",
+          "title": "OT / ICS / BMS passive dissectors",
+          "description": "Independent opt-in toggles for Phase 2 clean-room OT dissectors. All default to false.",
+          "additionalProperties": false,
+          "properties": {
+            "modbus_tcp": { "type": "boolean", "default": false },
+            "ethernet_ip_cip": { "type": "boolean", "default": false },
+            "bacnet_ip": { "type": "boolean", "default": false },
+            "s7comm": { "type": "boolean", "default": false },
+            "opc_ua": { "type": "boolean", "default": false },
+            "dnp3": { "type": "boolean", "default": false },
+            "iec104": { "type": "boolean", "default": false },
+            "profinet_dcp": { "type": "boolean", "default": false },
+            "cea852_lonworks": { "type": "boolean", "default": false }
+          }
+        },
+        "profinet_dcp_interfaces": {
+          "type": "array",
+          "title": "PROFINET DCP interface allowlist",
+          "description": "Explicit allowlist of interface names permitted to inspect L2 EtherType 0x8892 (PROFINET DCP). Empty disables L2 capture.",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
         }
       }
     }
