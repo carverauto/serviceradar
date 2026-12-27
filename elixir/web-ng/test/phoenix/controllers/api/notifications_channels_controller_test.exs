@@ -99,7 +99,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         |> post(~p"/api/admin/notifications/channels", %{
           "name" => "PagerDuty Primary",
           "provider_id" => pagerduty.id,
-          "config" => %{"routing_key" => "secretref:pd-routing"},
+          "config" => %{},
           "secrets" => %{"routing_key" => "plaintext-pd-routing-secret"},
           "secret_refs" => %{"undeclared_token" => "plaintext-undeclared-secret"}
         })
@@ -128,6 +128,21 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
 
       assert show_resp["data"]["id"] == channel_id
       refute inspect(show_resp) =~ "plaintext-undeclared-secret"
+
+      for path <- [~p"/api/admin/notifications/channels", ~p"/api/admin/notifications/channels/test-send"] do
+        body =
+          conn
+          |> ApiHelpers.key_conn(key)
+          |> post(path, %{
+            "name" => "PagerDuty Inline",
+            "provider_id" => pagerduty.id,
+            "config" => %{"routing_key" => "plaintext-inline-secret"}
+          })
+          |> json_response(400)
+
+        assert body["message"] =~ "config.routing_key"
+        refute inspect(body) =~ "plaintext-inline-secret"
+      end
     end
 
     test "refuses credential headers and mistyped config values, and redacts stored credential headers", %{

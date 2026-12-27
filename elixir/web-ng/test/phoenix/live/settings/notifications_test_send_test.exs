@@ -10,23 +10,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
 
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Notifications.ProviderSeeder
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend
 
   @moduletag :db_free
 
-  @discord_module "ServiceRadar.Notifications.Transports.Discord"
   @public_webhook "https://93.184.216.34/api/webhooks/1234567890/abcdefghijklmnopqrstuvwxyz012345"
   @loopback_webhook "https://127.0.0.1/api/webhooks/1234567890/abcdefghijklmnopqrstuvwxyz012345"
   @stored_ref "credentialref:network-credential-secret:cred-123"
 
   defp discord_provider do
-    %{
-      provider_type: :native,
-      provider_key: "discord",
-      implementation_module: @discord_module,
-      payload_formats: [:discord_embed, :markdown, :plain],
-      definition_version: 1
-    }
+    ProviderSeeder.default_providers()
+    |> Enum.find(&(&1.provider_key == "discord"))
+    |> Map.put(:definition_version, 1)
   end
 
   test "a just-typed Discord webhook is not rejected as a missing credential reference" do

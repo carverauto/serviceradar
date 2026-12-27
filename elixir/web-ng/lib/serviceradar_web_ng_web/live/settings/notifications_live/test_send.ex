@@ -301,16 +301,31 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
              field: :request_url,
              extra_paths: Definition.config_paths(definition) ++ Definition.secret_paths(definition)
            ),
-         true <- Enum.all?(unresolved, & &1.default_applied?) do
-      if String.trim(url) == "" or String.match?(url, ~r/[\s\x00-\x1f\x7f]/),
-        do: {:error, "request.url: rendered with whitespace or a control character in it, which is not a URL"},
-        else: {:ok, [{"request.url", url}]}
+         [] <- unresolved_config(unresolved) do
+      cond do
+        Enum.any?(unresolved, &(not &1.default_applied?)) ->
+          {:ok, []}
+
+        String.trim(url) == "" or String.match?(url, ~r/[\s\x00-\x1f\x7f]/) ->
+          {:error, "request.url: rendered with whitespace or a control character in it, which is not a URL"}
+
+        true ->
+          {:ok, [{"request.url", url}]}
+      end
     else
-      _other -> {:ok, []}
+      [%{path: path} | _rest] ->
+        {:error, "request.url: substitutes {{ #{path} }}, which this channel does not supply"}
+
+      _other ->
+        {:ok, []}
     end
   end
 
   defp declarative_destination(_provider, _config, _secrets), do: {:ok, []}
+
+  defp unresolved_config(unresolved) do
+    Enum.filter(unresolved, &(not &1.default_applied? and String.starts_with?(&1.path, "config.")))
+  end
 
   defp url_template(template) do
     Regex.replace(~r/\{\{(.*?)\}\}/s, template, fn whole, expression ->

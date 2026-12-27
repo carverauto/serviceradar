@@ -429,6 +429,18 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   end
 
   @doc """
+  Refuses a credential field submitted inside `config`: credentials are accepted
+  only through the `secrets` and `secret_refs` maps.
+  """
+  @spec reject_config_credentials([String.t()], map()) :: :ok | {:error, :invalid_request, String.t()}
+  def reject_config_credentials(secret_fields, config) when is_map(config) do
+    case Enum.find(secret_fields, &Map.has_key?(config, &1)) do
+      nil -> :ok
+      field -> {:error, :invalid_request, "config.#{field} is a credential; send it in secrets or secret_refs"}
+    end
+  end
+
+  @doc """
   Serializes a `NotificationProvider`. The stored definition is included only
   when `include_definition?` is true, because reading it requires
   notifications.providers.manage.

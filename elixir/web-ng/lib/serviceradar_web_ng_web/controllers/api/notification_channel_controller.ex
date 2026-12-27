@@ -428,15 +428,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     raw_secrets = stringify_keys(secrets_map || %{})
 
     with :ok <- NotificationsSupport.validate_secret_values(secret_fields, [raw_config, raw_refs, raw_secrets]),
-         {inline_secrets, remaining_config} = Map.split(raw_config, secret_fields),
-         merged_refs = inline_secrets |> Map.merge(raw_refs) |> Map.merge(raw_secrets) |> Map.take(secret_fields),
-         :ok <- NotificationsSupport.validate_config_shapes(schema, remaining_config),
-         :ok <- NotificationsSupport.reject_credential_headers(remaining_config) do
+         :ok <- NotificationsSupport.reject_config_credentials(secret_fields, raw_config),
+         merged_refs = raw_refs |> Map.merge(raw_secrets) |> Map.take(secret_fields),
+         :ok <- NotificationsSupport.validate_config_shapes(schema, raw_config),
+         :ok <- NotificationsSupport.reject_credential_headers(raw_config) do
       normalized_config =
         if is_map(config_map) and map_size(schema) > 0 do
-          ConfigSchema.normalize_params(schema, remaining_config)
+          ConfigSchema.normalize_params(schema, raw_config)
         else
-          remaining_config
+          raw_config
         end
 
       {:ok, normalized_config, merged_refs}
@@ -475,15 +475,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       raw_config = stringify_keys(config_map || %{})
       explicit_secrets = stringify_keys(secrets_map || %{})
 
-      with :ok <- NotificationsSupport.validate_secret_values(secret_fields, [raw_config, explicit_secrets]) do
-        {inline_secrets, clean_config} = split_test_secrets(raw_config, secret_fields)
-
-        secrets =
-          inline_secrets
-          |> Map.merge(explicit_secrets)
-          |> Map.take(secret_fields)
-
-        {:ok, clean_config, secrets}
+      with :ok <- NotificationsSupport.validate_secret_values(secret_fields, [raw_config, explicit_secrets]),
+           :ok <- NotificationsSupport.reject_config_credentials(secret_fields, raw_config) do
+        {:ok, raw_config, Map.take(explicit_secrets, secret_fields)}
       end
     end
   end
@@ -494,20 +488,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     else
       config
     end
-  end
-
-  defp split_test_secrets(raw_config, secret_fields) do
-    secrets =
-      for field <- secret_fields,
-          value = NotificationsSupport.blank_to_nil(Map.get(raw_config, field)),
-          is_binary(value) and not SecretRefs.secret_ref?(value),
-          into: %{} do
-        {field, value}
-      end
-
-    clean_config = Map.drop(raw_config, Map.keys(secrets))
-
-    {secrets, clean_config}
   end
 
   defp render_test_send(conn, provider, config, secrets) do

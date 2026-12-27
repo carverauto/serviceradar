@@ -369,8 +369,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
 
     assert :ok = TestSend.validate_saved_destination(nil, %{"channel" => "#alerts"}, %{})
 
-    assert :ok =
+    assert {:error, "request.url: " <> missing} =
              TestSend.validate_saved_destination(declarative_provider(), %{}, %{"api_token" => "synthetic-token"})
+
+    assert missing =~ "config.target_url"
 
     endpoint_provider =
       declarative_provider()
@@ -406,6 +408,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
 
     assert {:error, "request.url: " <> _} =
              TestSend.validate_saved_destination(endpoint_provider, %{"endpoint" => "on call"}, %{})
+
+    assert {:error, "request.url: " <> omitted} = TestSend.validate_saved_destination(endpoint_provider, %{}, token)
+    assert omitted =~ "config.endpoint"
+
+    secret_url =
+      put_in(endpoint_provider, [:definition, "request", "url"], "https://hooks.example.com/{{ secrets.api_token }}")
+
+    assert :ok = TestSend.validate_saved_destination(secret_url, %{}, %{})
 
     for template <- [
           "https://hooks.example.com/{{ provider.key }}/{{ delivery.id }}",
