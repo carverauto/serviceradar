@@ -22,8 +22,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  @policy_limit 200
-
   @conditions %{
     "always" => :always,
     "if_unacknowledged" => :if_unacknowledged
@@ -245,7 +243,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     |> maybe_filter_enabled(enabled)
     |> Ash.Query.load(steps: steps_query)
     |> Ash.Query.sort(name: :asc)
-    |> Ash.Query.limit(@policy_limit)
     |> Ash.read(scope: scope)
   end
 

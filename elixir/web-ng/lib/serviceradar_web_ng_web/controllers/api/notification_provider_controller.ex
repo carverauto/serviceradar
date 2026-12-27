@@ -22,8 +22,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  @provider_limit 200
-
   @statuses %{
     "draft" => :draft,
     "active" => :active,
@@ -158,7 +156,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationProviderController do
     |> maybe_filter_status(status)
     |> maybe_filter_type(provider_type)
     |> Ash.Query.sort(display_name: :asc)
-    |> Ash.Query.limit(@provider_limit)
     |> Ash.read(scope: scope)
   end
 

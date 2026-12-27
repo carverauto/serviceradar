@@ -304,6 +304,33 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
              TestSend.validate_saved_destination(declarative_provider(), %{}, %{"api_token" => "synthetic-token"})
   end
 
+  test "saved webhook configurations must pass the transport's network-free checks" do
+    webhook = %{provider_type: :native, implementation_module: "ServiceRadar.Notifications.Transports.GenericWebhook"}
+    url = "https://hooks.example.com/structure"
+
+    assert :ok = TestSend.validate_saved_structure(webhook, %{"url" => url})
+
+    assert :ok =
+             TestSend.validate_saved_structure(webhook, %{
+               "url" => url,
+               "auth_mode" => "header",
+               "auth_header_name" => "X-Signature"
+             })
+
+    assert {:error, message} = TestSend.validate_saved_structure(webhook, %{"url" => url, "auth_mode" => "header"})
+    assert message =~ "auth_header_name"
+
+    assert {:error, message} = TestSend.validate_saved_structure(webhook, %{"url" => url, "auth_mode" => "basic"})
+    assert message =~ "username"
+
+    assert {:error, message} =
+             TestSend.validate_saved_structure(webhook, %{"url" => url, "headers" => %{"X-Team" => "ops\nX-Evil: 1"}})
+
+    assert message =~ "single-line"
+
+    assert :ok = TestSend.validate_saved_structure(declarative_provider(), %{"url" => url, "auth_mode" => "header"})
+  end
+
   defp declarative_provider do
     %{
       provider_key: "custom_webhook",

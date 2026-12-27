@@ -186,7 +186,13 @@ defmodule ServiceRadar.Notifications.Transports.GenericWebhook do
   # DNS blinked. The URL guard still runs before any socket is opened, inside
   # `Transports.HTTP`, where `to_result/2` classifies an unresolvable host as
   # retryable and a scheme/host/port violation as permanent.
-  defp validate_structure(config) do
+  @doc """
+  The configuration checks that need no network: method, headers, auth mode and
+  timeout. Delivery applies them to every request, and a channel save applies
+  them so a configuration this transport would always reject is not stored.
+  """
+  @spec validate_structure(map()) :: :ok | {:error, [Transport.config_error()]}
+  def validate_structure(config) when is_map(config) do
     case structural_errors(config) do
       [] -> :ok
       errors -> {:error, errors}

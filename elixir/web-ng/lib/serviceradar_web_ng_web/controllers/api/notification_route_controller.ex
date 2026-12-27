@@ -243,8 +243,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
   defp build_shared_attrs(params, opts) do
     with {:ok, schedule_id} <-
            NotificationsSupport.parse_optional_uuid(params["schedule_id"], "schedule_id"),
-         {:ok, priority} <-
-           NotificationsSupport.parse_optional_integer(params["priority"], "priority"),
+         {:ok, priority} <- parse_priority(params["priority"]),
          {:ok, throttle} <-
            NotificationsSupport.parse_optional_integer(
              params["throttle_seconds"],
@@ -342,6 +341,16 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
       error ->
         error
+    end
+  end
+
+  defp parse_priority(raw) do
+    case NotificationsSupport.parse_optional_integer(raw, "priority") do
+      {:ok, value} when is_integer(value) and value < 0 ->
+        {:error, :invalid_request, "priority must be a non-negative integer"}
+
+      result ->
+        result
     end
   end
 

@@ -105,6 +105,25 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRoutesEscalationsControllerTest 
 
       assert updated["data"]["name"] == "Critical Pager V2"
 
+      negative_update =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> patch(~p"/api/admin/notifications/routes/#{route_id}", %{"priority" => -1})
+
+      assert json_response(negative_update, 400)["error"] == "invalid_request"
+
+      negative_create =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/routes", %{
+          "name" => "Negative Priority",
+          "priority" => -5,
+          "escalation_policy_id" => policy.id,
+          "match_expression" => %{"all" => [%{"field" => "alert.severity", "equals" => "critical"}]}
+        })
+
+      assert json_response(negative_create, 400)["error"] == "invalid_request"
+
       assert conn
              |> ApiHelpers.key_conn(key)
              |> delete(~p"/api/admin/notifications/routes/#{route_id}")

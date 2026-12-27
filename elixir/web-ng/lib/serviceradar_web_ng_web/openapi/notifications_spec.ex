@@ -231,7 +231,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
           op("Create a notification channel", "NotificationChannel",
             body: "NotificationChannelCreate",
             status: "201",
-            responses: %{"422" => url_refused_response()}
+            responses: %{"422" => save_rejected_response()}
           )
       },
       (@base <> "/channels/test-send") => %{
@@ -244,12 +244,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
       (@base <> "/channels/{id}") =>
         "notification channel"
         |> item_ops("NotificationChannel", "NotificationChannelUpdate")
-        |> put_in(["patch", "responses", "422"], url_refused_response()),
+        |> put_in(["patch", "responses", "422"], save_rejected_response()),
       (@base <> "/channels/{id}/enable") => %{
         "post" =>
           op("Enable a notification channel", "NotificationChannel",
             parameters: [id_param()],
-            responses: %{"422" => url_refused_response()}
+            responses: %{"422" => save_rejected_response()}
           )
       },
       (@base <> "/channels/{id}/disable") => %{
@@ -533,8 +533,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NotificationsSpec do
     }
   end
 
-  defp url_refused_response do
-    error_response("A configured URL is refused by the outbound URL policy (outbound_url_refused)")
+  defp save_rejected_response do
+    error_response(
+      "The saved configuration is refused: a URL fails the outbound URL policy (outbound_url_refused), " <>
+        "or the provider's transport would always reject it (invalid_configuration)"
+    )
   end
 
   defp error_response(desc) do

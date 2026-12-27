@@ -288,7 +288,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         |> post(~p"/api/admin/notifications/channels/test-send", %{
           "provider_id" => webhook.id,
           "config" => %{"url" => "http://127.0.0.1:8080/hook?token=inline"},
-          "secrets" => %{"auth_token" => "ultra-secret-bearer"}
+          "secrets" => %{"token" => "ultra-secret-bearer"}
         })
 
       body = json_response(resp, 422)
@@ -342,7 +342,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/channels/#{channel.id}/test-send", %{
           "config" => %{"url" => "https://hooks.example.com/override"},
-          "secrets" => %{"auth_token" => "saved-secret-token"}
+          "secrets" => %{"token" => "saved-secret-token"}
         })
         |> json_response(200)
 
@@ -466,6 +466,46 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
              |> get_in(["data", "enabled"]) == false
     end
 
+    test "refuses webhook configurations the transport would always reject, on create and enable", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      webhook = NotificationsFixtures.provider_fixture("webhook")
+      channels_before = length(NotificationsFixtures.read_all(NotificationChannel))
+
+      for config <- [
+            %{"url" => "https://hooks.example.com/structure", "auth_mode" => "header"},
+            %{"url" => "https://hooks.example.com/structure", "auth_mode" => "basic"}
+          ] do
+        resp =
+          conn
+          |> ApiHelpers.key_conn(key)
+          |> post(~p"/api/admin/notifications/channels", %{
+            "name" => "Unusable webhook",
+            "provider_id" => webhook.id,
+            "config" => config
+          })
+
+        assert json_response(resp, 422)["error"] == "invalid_configuration"
+      end
+
+      assert length(NotificationsFixtures.read_all(NotificationChannel)) == channels_before
+
+      stored =
+        NotificationsFixtures.channel_fixture(%{
+          provider: webhook,
+          enabled: false,
+          config: %{"url" => "https://hooks.example.com/structure", "auth_mode" => "header"}
+        })
+
+      enabled =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/#{stored.id}/enable", %{})
+
+      assert json_response(enabled, 422)["error"] == "invalid_configuration"
+    end
+
     test "refuses private webhook URLs carried in secret fields, supplied or retained", %{
       conn: conn,
       admin_write_key: key
@@ -530,7 +570,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       nested =
         conn
         |> ApiHelpers.key_conn(key)
-        |> post(~p"/api/admin/notifications/channels", Map.put(base, "secrets", %{"auth_token" => %{"x" => 1}}))
+        |> post(~p"/api/admin/notifications/channels", Map.put(base, "secrets", %{"token" => %{"x" => 1}}))
 
       assert json_response(nested, 400)["error"] == "invalid_request"
 
@@ -539,7 +579,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         |> ApiHelpers.key_conn(key)
         |> post(
           ~p"/api/admin/notifications/channels",
-          put_in(base, ["config", "auth_token__credential"], Ecto.UUID.generate())
+          put_in(base, ["config", "token__credential"], Ecto.UUID.generate())
         )
 
       assert json_response(selector, 400)["error"] == "invalid_request"

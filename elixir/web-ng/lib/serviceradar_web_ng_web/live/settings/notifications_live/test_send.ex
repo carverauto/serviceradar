@@ -48,6 +48,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   alias ServiceRadar.Notifications.Transport.Request
   alias ServiceRadar.Notifications.Transport.Result
   alias ServiceRadar.Notifications.Transports.Declarative
+  alias ServiceRadar.Notifications.Transports.GenericWebhook
   alias ServiceRadar.Notifications.Transports.Registry
   alias ServiceRadar.Plugins.SecretRefs
 
@@ -171,6 +172,24 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
       end
     end)
   end
+
+  @doc """
+  The generic webhook transport's network-free configuration checks, applied to
+  a saved channel's configuration so a configuration that transport would always
+  reject is not stored.
+  """
+  @spec validate_saved_structure(term(), map()) :: :ok | {:error, String.t()}
+  def validate_saved_structure(%{provider_type: :native, implementation_module: module}, config)
+      when is_binary(module) and is_map(config) do
+    with {:ok, GenericWebhook} <- Registry.resolve(module),
+         {:error, errors} <- GenericWebhook.validate_structure(stringify_keys(config)) do
+      {:error, config_errors(errors)}
+    else
+      _other -> :ok
+    end
+  end
+
+  def validate_saved_structure(_provider, _config), do: :ok
 
   defp declarative_destination(%{provider_type: :declarative, definition: raw}, config, secrets) when is_map(raw) do
     context = %{

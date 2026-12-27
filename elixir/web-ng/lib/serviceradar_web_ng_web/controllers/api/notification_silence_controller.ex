@@ -14,8 +14,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  @silence_limit 200
-
   @states %{
     "scheduled" => :scheduled,
     "active" => :active,
@@ -111,7 +109,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationSilenceController do
     |> Ash.Query.for_read(:read, %{}, scope: scope)
     |> maybe_filter_state(state)
     |> Ash.Query.sort(starts_at: :desc)
-    |> Ash.Query.limit(@silence_limit)
     |> Ash.read(scope: scope)
   end
 

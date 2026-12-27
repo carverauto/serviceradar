@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  @channel_limit 200
+  @save_rejections [:invalid_configuration, :outbound_url_refused]
 
   @execution_routes %{
     "control_plane" => :control_plane,
@@ -75,7 +75,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
          {:ok, provider} <- resolve_provider(params),
          {:ok, attrs} <- build_create_attrs(params, provider),
          {:ok, channel} <-
-           guard_destination(provider, fn ->
+           guard_channel_write(provider, fn ->
              NotificationChannel
              |> Ash.Changeset.for_create(:create, attrs, scope: scope)
              |> Ash.create(scope: scope)
@@ -88,7 +88,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
-      {:error, :outbound_url_refused, message} -> url_refused(conn, message)
+      {:error, tag, message} when tag in @save_rejections -> save_rejected(conn, tag, message)
       {:error, :provider_not_found} -> {:error, :not_found}
       other -> other
     end
@@ -102,7 +102,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
          :ok <- reject_provider_change(params, channel),
          {:ok, attrs} <- build_update_attrs(params, channel.provider),
          {:ok, updated} <-
-           guard_destination(channel.provider, fn ->
+           guard_channel_write(channel.provider, fn ->
              channel
              |> Ash.Changeset.for_update(:update, attrs, scope: scope)
              |> ConfigurationRequest.constrain(mutation_opts)
@@ -118,8 +118,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       {:error, :invalid_request, message} ->
         NotificationsSupport.invalid_request(conn, message)
 
-      {:error, :outbound_url_refused, message} ->
-        url_refused(conn, message)
+      {:error, tag, message} when tag in @save_rejections ->
+        save_rejected(conn, tag, message)
 
       {:error, :provider_immutable} ->
         NotificationsSupport.unprocessable(
@@ -177,7 +177,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     |> maybe_filter_provider(provider_id)
     |> maybe_filter_route(execution_route)
     |> Ash.Query.sort(name: :asc)
-    |> Ash.Query.limit(@channel_limit)
     |> Ash.read(scope: scope)
   end
 
@@ -204,7 +203,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       |> ConfigurationRequest.put_etag(loaded)
       |> json(%{data: NotificationsSupport.channel_to_json(loaded, index)})
     else
-      {:error, :outbound_url_refused, message} -> url_refused(conn, message)
+      {:error, tag, message} when tag in @save_rejections -> save_rejected(conn, tag, message)
       other -> other
     end
   end
@@ -213,7 +212,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     do: apply_toggle(channel, :disable, scope, mutation_opts)
 
   defp toggle_channel(channel, :enable, scope, mutation_opts) do
-    guard_destination(channel.provider, fn -> apply_toggle(channel, :enable, scope, mutation_opts) end)
+    guard_channel_write(channel.provider, fn -> apply_toggle(channel, :enable, scope, mutation_opts) end)
   end
 
   defp apply_toggle(channel, action, scope, mutation_opts) do
@@ -224,21 +223,29 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     |> ConfigurationRequest.normalize_result()
   end
 
-  defp guard_destination(provider, write) do
+  defp guard_channel_write(provider, write) do
     fn ->
       with {:ok, channel} <- write.(),
+           :ok <- validate_structure(channel, provider),
            :ok <- validate_destination(channel, provider) do
         channel
       else
-        {:error, :outbound_url_refused, message} -> Repo.rollback({:outbound_url_refused, message})
+        {:error, tag, message} -> Repo.rollback({:rejected, tag, message})
         {:error, reason} -> Repo.rollback(reason)
       end
     end
     |> Repo.transaction()
     |> case do
       {:ok, channel} -> {:ok, channel}
-      {:error, {:outbound_url_refused, message}} -> {:error, :outbound_url_refused, message}
+      {:error, {:rejected, tag, message}} -> {:error, tag, message}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp validate_structure(channel, provider) do
+    case TestSend.validate_saved_structure(provider, channel.config || %{}) do
+      :ok -> :ok
+      {:error, message} -> {:error, :invalid_configuration, message}
     end
   end
 
@@ -263,7 +270,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   defp destination_secrets(_channel, _provider), do: %{}
 
-  defp url_refused(conn, message), do: NotificationsSupport.unprocessable(conn, "outbound_url_refused", message)
+  defp save_rejected(conn, tag, message), do: NotificationsSupport.unprocessable(conn, Atom.to_string(tag), message)
 
   defp record_test_delivery(channel, scope) do
     NotificationDelivery
