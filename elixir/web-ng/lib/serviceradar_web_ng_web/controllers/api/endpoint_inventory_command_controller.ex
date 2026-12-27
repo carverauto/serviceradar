@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   alias ServiceRadarWebNG.Inventory.EndpointInventoryRunner
   alias ServiceRadarWebNGWeb.Api.RequireJsonObjectBody
 
+  @result_routing_fields [:gateway_node, "gateway_node", :response_subject, "response_subject"]
+
   plug RequireJsonObjectBody
 
   @doc "POST /api/v1/devices/:uid/endpoint-inventory/query"
@@ -177,21 +179,21 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
     answer
     |> Map.new(fn {k, v} -> {to_safe_key(k), v} end)
     |> Map.delete("response_subject")
-    |> Map.update("results", [], &drop_result_gateway_node/1)
+    |> Map.update("results", [], &drop_result_routing_fields/1)
     |> Map.update("dispatches", [], &sanitize_dispatches/1)
     |> json_safe()
   end
 
   defp sanitize_cohort_answer(answer), do: json_safe(answer)
 
-  defp drop_result_gateway_node(results) when is_list(results) do
+  defp drop_result_routing_fields(results) when is_list(results) do
     Enum.map(results, fn
-      result when is_map(result) -> Map.drop(result, [:gateway_node, "gateway_node"])
+      result when is_map(result) -> Map.drop(result, @result_routing_fields)
       other -> other
     end)
   end
 
-  defp drop_result_gateway_node(other), do: other
+  defp drop_result_routing_fields(other), do: other
 
   defp sanitize_dispatches(dispatches) when is_list(dispatches) do
     Enum.map(dispatches, fn
