@@ -64,6 +64,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   @runtime_url_token "runtime"
 
+  @test_id "00000000-0000-0000-0000-000000000000"
+
   @subject "ServiceRadar test notification"
   @body "This is a test notification from ServiceRadar. If you can read it, this channel configuration can deliver a page."
 
@@ -256,7 +258,31 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
           not Map.has_key?(refs, field),
           do: %{field: "secret_refs.#{field}", message: "is required"}
 
-    schema_errors ++ missing_refs
+    schema_errors ++ missing_refs ++ template_gaps(definition, config, refs)
+  end
+
+  defp template_gaps(definition, config, refs) do
+    context = %{
+      "config" => config,
+      "secrets" => Map.new(refs, fn {key, value} -> {SecretRefs.runtime_field_name(key), value} end)
+    }
+
+    required = List.wrap(Map.get(definition.config_schema, "required"))
+    covered = Enum.flat_map(required, &["config." <> &1, "secrets." <> SecretRefs.runtime_field_name(&1)])
+    extra_paths = Definition.config_paths(definition) ++ Definition.secret_paths(definition)
+
+    for {document_path, template} <- Definition.templates(definition),
+        {:ok, _rendered, unresolved} <- [
+          Renderer.render_string(url_template(template), context, :plain,
+            field: if(document_path == "request.url", do: :request_url, else: :body_template),
+            extra_paths: extra_paths
+          )
+        ],
+        %{path: path, default_applied?: false} <- unresolved,
+        String.starts_with?(path, ["config.", "secrets."]),
+        path not in covered,
+        uniq: true,
+        do: %{field: document_path, message: "substitutes {{ #{path} }}, which this channel does not supply"}
   end
 
   defp required_secret_fields(schema) when is_map(schema) do
@@ -403,12 +429,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
           {:ok, %{url: url}} ->
             check_declarative_url("request.url", url, url_opts)
 
-          {:error, _reason} ->
-            {:error,
-             failure(
-               "Configuration is not valid",
-               "request.url could not be rendered from this configuration, so no destination can be checked"
-             )}
+          {:error, errors} ->
+            {:error, failure("Configuration is not valid", config_errors(errors))}
         end
 
       _other ->
@@ -485,10 +507,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   @spec sample_alert() :: map()
   def sample_alert do
     %{
-      "id" => "00000000-0000-0000-0000-000000000000",
+      "id" => @test_id,
       "title" => @subject,
+      "message" => @body,
       "description" => @body,
       "severity" => "info",
+      "status" => "pending",
       "alert_class" => "notification_test",
       "source" => "serviceradar",
       "is_test" => true
@@ -538,7 +562,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   defp request(provider, config, secrets, rendered) do
     %Request{
-      delivery_id: nil,
+      delivery_id: Ecto.UUID.generate(),
       alert_id: nil,
       channel_id: nil,
       provider_key: Map.get(provider, :provider_key),
@@ -559,6 +583,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
         "template_context" => %{
           "alert" => sample_alert(),
           "snapshot" => sample_alert(),
+          "channel" => %{"id" => @test_id, "execution_route" => "control_plane"},
           "links" => test_links()
         }
       }

@@ -78,9 +78,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
         "config_schema" => %{"type" => "object", "properties" => %{}},
         "request" => %{
           "method" => "POST",
-          "url" => "https://93.184.216.34/alerts/{{ snapshot.id }}",
+          "url" => "https://93.184.216.34/alerts/{{ snapshot.id }}/{{ delivery.id }}/{{ channel.id }}",
           "body_format" => "json",
-          "body" => %{"text" => "{{ snapshot.title }}"}
+          "body" => %{
+            "text" => "{{ snapshot.title }}",
+            "status" => "{{ alert.status }}",
+            "message" => "{{ snapshot.message }}"
+          }
         },
         "success" => %{"status" => [200]},
         "failure" => %{"retryable_status" => [429, "500-599"]}
@@ -91,8 +95,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsTestSendTest do
              TestSend.run(provider, %{}, %{}, transport_opts: [req_options: [plug: capture(200, %{})]])
 
     assert_receive {:request, request}
-    assert request.path == "/alerts/00000000-0000-0000-0000-000000000000"
-    assert request.body == %{"text" => "ServiceRadar test notification"}
+
+    assert ["", "alerts", "00000000-0000-0000-0000-000000000000", delivery_id, channel_id] =
+             String.split(request.path, "/")
+
+    assert {:ok, _uuid} = Ecto.UUID.cast(delivery_id)
+    assert {:ok, _uuid} = Ecto.UUID.cast(channel_id)
+    assert request.body["text"] == "ServiceRadar test notification"
+    assert request.body["status"] == "pending"
+    assert request.body["message"] =~ "test notification from ServiceRadar"
   end
 
   defp capture(status, response) do

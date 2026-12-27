@@ -491,9 +491,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   end
 
   defp render_test_send(conn, provider, config, secrets) do
-    opts = Application.get_env(:serviceradar_web_ng, :notification_test_send_opts, [])
-
-    case TestSend.run(provider, config, secrets, opts) do
+    case TestSend.run(provider, config, secrets) do
       {:ok, outcome} ->
         json(conn, %{data: serialize_test_outcome(outcome)})
 

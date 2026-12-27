@@ -562,6 +562,46 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     assert :ok = TestSend.validate_saved_configuration(runtime_url, target, token, :control_plane)
   end
 
+  test "a saved declarative channel must supply every optional value its templates substitute" do
+    ref = "secretref:synthetic:signing"
+
+    optional =
+      declarative_provider()
+      |> put_in([:definition, "config_schema", "properties", "team"], %{"type" => "string"})
+      |> put_in([:definition, "config_schema", "properties", "signing_key"], %{
+        "type" => "string",
+        "secretRef" => true,
+        "credentialKind" => "api_token"
+      })
+      |> put_in([:definition, "request", "headers"], %{
+        "x-api-token" => "{{ secrets.api_token }}",
+        "x-signature" => "{{ secrets.signing_key }}"
+      })
+      |> put_in([:definition, "request", "body"], %{"team" => "{{ config.team }}"})
+
+    target = %{"target_url" => "https://hooks.example.com/notify"}
+    token = %{"api_token" => "secretref:synthetic:token"}
+
+    assert {:error, message} = TestSend.validate_saved_configuration(optional, target, token, :control_plane)
+    assert message =~ "{{ config.team }}"
+    assert message =~ "{{ secrets.signing_key }}"
+
+    assert :ok =
+             TestSend.validate_saved_configuration(
+               optional,
+               Map.put(target, "team", "sre"),
+               Map.put(token, "signing_key", ref),
+               :control_plane
+             )
+
+    defaulted =
+      optional
+      |> put_in([:definition, "request", "headers"], %{"x-api-token" => "{{ secrets.api_token }}"})
+      |> put_in([:definition, "request", "body"], %{"team" => "{{ config.team | default: \"noc\" }}"})
+
+    assert :ok = TestSend.validate_saved_configuration(defaulted, target, token, :control_plane)
+  end
+
   defp native_provider(transport) do
     %{provider_type: :native, implementation_module: "ServiceRadar.Notifications.Transports." <> transport}
   end
