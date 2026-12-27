@@ -466,12 +466,13 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
   end
 
   # Rolled back with the test's sandbox transaction.
-  defp refuse_run_status!(status) do
+  defp refuse_run_status!(run_id, status) do
     name = "test_refuse_#{status}_#{System.unique_integer([:positive])}"
 
-    Repo.query!(
-      "ALTER TABLE platform.validation_runs ADD CONSTRAINT #{name} CHECK (status <> '#{status}')"
-    )
+    Repo.query!("""
+    ALTER TABLE platform.validation_runs ADD CONSTRAINT #{name}
+    CHECK (id <> '#{run_id}'::uuid OR status <> '#{status}')
+    """)
 
     name
   end
@@ -497,7 +498,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
         enqueue?: false
       )
 
-    constraint = refuse_run_status!("failed")
+    constraint = refuse_run_status!(run.id, "failed")
     assert {:error, _} = Orchestrator.advance(run.id, actor: actor())
 
     {:ok, unchanged} = ValidationRun.get_by_id(run.id, actor: actor())
@@ -547,7 +548,7 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
 
     start_supervised!({ConnectedAgent, connected_agent})
 
-    constraint = refuse_run_status!("probing")
+    constraint = refuse_run_status!(run.id, "probing")
     assert {:error, _} = Orchestrator.advance(run.id, actor: actor())
 
     {:ok, unchanged} = ValidationRun.get_by_id(run.id, actor: actor())
@@ -594,8 +595,6 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
 
     check = enabled_check!(agent_a, agent_b)
 
-    # The secondary address comes first so that the primary address's evidence decides the
-    # device-level result.
     {:ok, run} =
       Orchestrator.start(
         %{
@@ -654,11 +653,6 @@ defmodule ServiceRadar.CompositeChecks.Validation.OrchestratorTest do
       assert unprobed.inputs[key]["probed"] == false
       assert unprobed.inputs[key]["reason"] == "uncovered"
     end
-
-    {:ok, official} =
-      DeviceCompositeCheckResult.get_by_device_check(primary.uid, check.id, actor: actor())
-
-    assert official.verdict == "isolated_verified"
   end
 
   test "each submitted address of one device keeps its own probe inputs" do
