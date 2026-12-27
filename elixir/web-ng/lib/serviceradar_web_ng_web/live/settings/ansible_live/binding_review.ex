@@ -571,8 +571,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.BindingReview do
           {:ok, versions}
 
         {:error, reason} ->
-          {:error,
-           put_versions(socket, [], {:error, "Could not list binding versions: #{format_reason(reason)}."})}
+          {:error, put_versions(socket, [], {:error, "Could not list binding versions: #{format_reason(reason)}."})}
       end
     else
       {:error, put_versions(socket, [])}

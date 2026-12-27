@@ -63,14 +63,14 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
 
     defp catalog do
       [
-         %{
-           playbook_id: "0190c0de-0000-7000-8000-0000000000a1",
-           name: "Patch hosts",
-           job_template_id: 42,
-           project_id: 11,
-           inventory_id: 7
-         }
-       ]
+        %{
+          playbook_id: "0190c0de-0000-7000-8000-0000000000a1",
+          name: "Patch hosts",
+          job_template_id: 42,
+          project_id: 11,
+          inventory_id: 7
+        }
+      ]
     end
 
     def list_bindings(_scope, %{"job_template_id" => 42}), do: {:ok, get(:bindings)}
@@ -485,11 +485,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleReviewLiveTest do
     view |> element("#ansible-binding-show-inline") |> render_click()
 
     assert has_element?(view, "#ansible-binding-review-inline", "Patch hosts")
+
     assert has_element?(
              view,
              "#ansible-binding-review-inline #ansible-binding-selected-hosts",
              "host03.example.com (103)"
            )
+
     assert has_element?(view, "#ansible-binding-review-inline #ansible-binding-review-digest", @review_digest_1)
     refute has_element?(view, "#ansible-binding-review")
     assert view |> render() |> String.split(~s(id="ansible-binding-create")) |> length() == 2
