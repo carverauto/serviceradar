@@ -120,11 +120,13 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
     source: source
   } do
     pages = fixture_pages!(fixture)
-    expected_devices = pages |> Enum.filter(&(&1["run"] == 0)) |> page_update_count()
+    expected_devices = Req.get!(endpoint <> "/debug/armis/ready").body["data"]["device_count"]
     latest_run = pages |> Enum.map(& &1["run"]) |> Enum.max()
 
-    assert expected_devices > 0
-    assert Enum.sum(Enum.map(pages, & &1["count"])) >= expected_devices
+    assert is_integer(expected_devices) and expected_devices > 0
+    assert latest_run == 1
+    assert pages |> Enum.filter(&(&1["run"] == 0)) |> page_update_count() == expected_devices
+    assert pages |> Enum.filter(&(&1["run"] == 1)) |> page_update_count() == expected_devices
 
     pages = Enum.map(pages, &rebind_page(&1, source.id))
     initial_pages = Enum.filter(pages, &(&1["run"] == 0))
@@ -182,10 +184,8 @@ defmodule ServiceRadar.Integrations.ArmisDireE2ETest do
       assert population["conflicting_duplicate_ids"] == 0
     end
 
-    if latest_run != 0 do
-      ingest_sync_pages!(latest_pages)
-      assert typed_device_map!() == initial_typed_devices
-    end
+    ingest_sync_pages!(latest_pages)
+    assert typed_device_map!() == initial_typed_devices
 
     assert scalar!(
              "SELECT COUNT(*) FROM platform.device_identifiers WHERE identifier_type = 'armis_device_id'"

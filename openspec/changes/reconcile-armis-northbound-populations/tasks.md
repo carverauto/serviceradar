@@ -125,7 +125,8 @@
   transitive components, and exact captured-operation/ledger parity.
   Covered in `armis_dire_e2e_test.exs`: the fixture producer
   (`go/cmd/armis-e2e-fixture`) runs the real driver with two fully overlapping
-  queries, and Test 1 asserts every ID is emitted once with one duplicate
+  queries, and Test 1 requires both the initial and post-churn runs to carry
+  the faker's own readiness device count, asserts every ID is emitted once with one duplicate
   occurrence per ID in both the emitted population and the run accounting, then
   exact sorted-list parity between faker HTTP-captured operations and persisted
   accepted ledger rows plus reconciliation equations; Test 2 asserts per-ID ledger outcomes match sent and
