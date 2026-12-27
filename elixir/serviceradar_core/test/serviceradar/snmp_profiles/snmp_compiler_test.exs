@@ -2834,6 +2834,83 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
     end
 
     @tag :integration
+    test "an unusable higher-priority agent rule blocks that agent despite its lower-priority usable rule",
+         %{actor: actor, unique: unique, template: template} do
+      agent_a = "agent-shadowrule-a-#{unique}"
+      agent_b = "agent-shadowrule-b-#{unique}"
+      vendor = "Example Shadow Rule Vendor #{unique}"
+
+      working_a = create_snmp_secret("Shadow rule A #{unique}", "shadow-a-community", actor)
+      working_b = create_snmp_secret("Shadow rule B #{unique}", "shadow-b-community", actor)
+
+      {:ok, provider} =
+        CredentialSecretProvider.create_provider(
+          %{
+            name: "shadow-ext-snmp-#{unique}",
+            provider_type: :vault,
+            resolution_locations: [:control_plane]
+          },
+          actor: actor
+        )
+
+      {:ok, external_secret} =
+        NetworkCredentialSecret.create_secret(
+          %{
+            name: "Shadow External SNMP #{unique}",
+            provider: "snmp",
+            credential_kind: :snmp,
+            source_type: :external_reference,
+            secret_provider_id: provider.id,
+            external_secret_ref: "secret/data/snmp/shadow-#{unique}",
+            resolution_location: :control_plane
+          },
+          actor: actor
+        )
+
+      {:ok, device} =
+        create_dedup_device(actor, %{
+          uid: "sr:shadowrule-#{unique}",
+          hostname: "shadowrule-#{unique}.example.com",
+          ip: "198.51.100.196",
+          agent_id: agent_b,
+          vendor_name: vendor
+        })
+
+      create_agent_snmp_rule!(actor, "Shadow A #{unique}", agent_a, vendor, working_a)
+
+      create_agent_snmp_rule!(
+        actor,
+        "Shadow B external #{unique}",
+        agent_b,
+        vendor,
+        external_secret,
+        %{priority: 10}
+      )
+
+      create_agent_snmp_rule!(actor, "Shadow B working #{unique}", agent_b, vendor, working_b, %{
+        priority: 20
+      })
+
+      {:ok, profile} =
+        create_dedup_profile(actor, %{
+          name: "Shadow Rule Pinned #{unique}",
+          agent_ids: [agent_a, agent_b],
+          community: nil,
+          target_query: ~s(in:devices uid:"#{device.uid}"),
+          oid_template_ids: [template.id]
+        })
+
+      {:ok, _} = set_profile_as_default(profile, actor)
+
+      {:ok, config_a} = SNMPCompiler.compile(nil, agent_a, actor: actor)
+      {:ok, config_b} = SNMPCompiler.compile(nil, agent_b, actor: actor)
+
+      assert [%{"id" => id, "community" => "shadow-a-community"}] = config_a["targets"]
+      assert id == device.uid
+      assert config_b["targets"] == []
+    end
+
+    @tag :integration
     test "an explicit hostname replaces a query target only where the merged config does",
          %{actor: actor, unique: unique, template: template} do
       agent_a = "agent-mixedcase-a-#{unique}"
@@ -3024,20 +3101,23 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
       |> Ash.create(actor: actor)
     end
 
-    defp create_agent_snmp_rule!(actor, name, agent_id, vendor, secret) do
+    defp create_agent_snmp_rule!(actor, name, agent_id, vendor, secret, attrs \\ %{}) do
       NetworkCredentialRule
       |> Ash.Changeset.for_create(
         :create,
-        %{
-          name: name,
-          provider: "snmp",
-          auth_method: :community,
-          purpose: "snmp_monitoring",
-          target_query: ~s(in:devices vendor_name:"#{vendor}"),
-          scope_type: :agent,
-          scope_value: agent_id,
-          secret_id: secret.id
-        },
+        Map.merge(
+          %{
+            name: name,
+            provider: "snmp",
+            auth_method: :community,
+            purpose: "snmp_monitoring",
+            target_query: ~s(in:devices vendor_name:"#{vendor}"),
+            scope_type: :agent,
+            scope_value: agent_id,
+            secret_id: secret.id
+          },
+          attrs
+        ),
         actor: actor
       )
       |> Ash.create!(actor: actor)

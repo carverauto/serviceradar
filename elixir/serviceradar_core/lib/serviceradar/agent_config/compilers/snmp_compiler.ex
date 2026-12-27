@@ -1674,11 +1674,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
     do: query_selected_uids(ownership.profile, Enum.map(users, & &1.device.uid), actor)
 
   # Which agents an identity resolves a usable credential on, in
-  # `CredentialResolver.resolve_for_devices/3` order: an override decides alone,
-  # a partition rule supplies one everywhere, an agent rule only on its agents,
-  # and otherwise the first of the device's targeting profile (or the explicit
-  # target's own credential) and the compiling profile that carries any
-  # material decides, which only complete material passes.
+  # `CredentialResolver.resolve_for_devices/3` order: an override decides alone;
+  # otherwise each agent's first matching rule, its agent rules ahead of the
+  # partition's, decides by its secret's usability, and a rule without a secret
+  # or no rule at all defers to the first of the device's targeting profile (or
+  # the explicit target's own credential) and the compiling profile that carries
+  # any material, which only complete material passes.
   defp identity_eligibility(identities, ownership, actor) do
     entries = identities |> Map.values() |> List.flatten()
     uids = for %{identity: uid} <- entries, is_binary(uid), uniq: true, do: uid
@@ -1689,24 +1690,22 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
          profile_state =
            CredentialResolver.record_credential_state(ownership.profile, secret_usability),
          {:ok, overrides} <- CredentialResolver.device_override_completeness(uids, actor),
-         {:ok, partition_ruled} <-
-           uids
-           |> Enum.reject(&is_map_key(overrides, &1))
-           |> CredentialResolver.partition_rule_devices(ownership.partition, actor),
-         open =
-           MapSet.new(
-             Enum.reject(
-               uids,
-               &(is_map_key(overrides, &1) or MapSet.member?(partition_ruled, &1))
-             )
-           ),
+         ruled = Enum.reject(uids, &is_map_key(overrides, &1)),
+         {:ok, partition_rules} <-
+           CredentialResolver.partition_rule_outcomes(ruled, ownership.partition, actor),
+         {:ok, agent_rules} <-
+           CredentialResolver.agent_rule_outcomes(ruled, ownership.pool, actor),
          {:ok, device_profiles} <-
            CredentialResolver.device_profile_states(
-             for(%{identity: uid, target: nil} <- entries, uid in open, uniq: true, do: uid),
+             for(
+               %{identity: uid, target: nil} <- entries,
+               is_binary(uid),
+               not is_map_key(overrides, uid),
+               uniq: true,
+               do: uid
+             ),
              actor
-           ),
-         {:ok, coverage} <-
-           CredentialResolver.agent_rule_coverage(MapSet.to_list(open), ownership.pool, actor) do
+           ) do
       {:ok,
        fn %{target: target, identity: uid} ->
          own =
@@ -1714,21 +1713,45 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              do: CredentialResolver.record_credential_state(target, secret_usability),
              else: Map.get(device_profiles, uid, :absent)
 
-         fallback =
-           if Enum.find([own, profile_state], :absent, &(&1 != :absent)) == :complete,
-             do: :any,
-             else: []
+         fallback? = Enum.find([own, profile_state], :absent, &(&1 != :absent)) == :complete
 
          cond do
-           not is_binary(uid) -> fallback
-           is_map_key(overrides, uid) -> if Map.fetch!(overrides, uid), do: :any, else: []
-           MapSet.member?(partition_ruled, uid) -> :any
-           fallback == :any -> :any
-           true -> Map.get(coverage, uid, [])
+           not is_binary(uid) ->
+             if fallback?, do: :any, else: []
+
+           is_map_key(overrides, uid) ->
+             if Map.fetch!(overrides, uid), do: :any, else: []
+
+           true ->
+             rule_eligibility(
+               Map.get(agent_rules, uid, %{}),
+               Map.get(partition_rules, uid),
+               fallback?,
+               ownership.pool
+             )
          end
        end}
     end
   end
+
+  defp rule_eligibility(agent_rules, partition_rule, fallback?, pool) do
+    default = rule_usable?(partition_rule, fallback?)
+
+    if agent_rules == %{} do
+      if default, do: :any, else: []
+    else
+      Enum.filter(pool, fn agent_id ->
+        case Map.fetch(agent_rules, agent_id) do
+          {:ok, outcome} -> rule_usable?(outcome, fallback?)
+          :error -> default
+        end
+      end)
+    end
+  end
+
+  defp rule_usable?(:usable, _fallback?), do: true
+  defp rule_usable?(:unusable, _fallback?), do: false
+  defp rule_usable?(_pass_or_unmatched, fallback?), do: fallback?
 
   # The targets that survive on a host are those resolving a credential on
   # some agent, less the query devices an explicit target on that same host

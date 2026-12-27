@@ -127,36 +127,33 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   @doc """
-  The agents among `agent_ids` holding an enabled agent-scoped SNMP monitoring
-  rule with a stored secret that selects each of `device_uids`, as
-  `%{device_uid => [agent_id]}`. Rule metadata only: no secret is read.
+  The outcome of the first enabled agent-scoped SNMP monitoring rule that
+  selects each of `device_uids` on each of `agent_ids`, as
+  `%{device_uid => %{agent_id => :usable | :unusable | :pass}}`: `:pass` for a
+  rule without a stored secret, which defers to the profile. Devices no rule
+  selects are absent. Rule and secret metadata only: no secret is read.
   """
-  @spec agent_rule_coverage([String.t()], [String.t()], map()) ::
-          {:ok, %{String.t() => [String.t()]}} | {:error, term()}
-  def agent_rule_coverage([], _agent_ids, _actor), do: {:ok, %{}}
+  @spec agent_rule_outcomes([String.t()], [String.t()], map()) ::
+          {:ok, %{String.t() => %{String.t() => :usable | :unusable | :pass}}}
+          | {:error, term()}
+  def agent_rule_outcomes([], _agent_ids, _actor), do: {:ok, %{}}
 
-  def agent_rule_coverage(device_uids, agent_ids, actor) do
+  def agent_rule_outcomes(device_uids, agent_ids, actor) do
     device_uids = Enum.uniq(device_uids)
 
-    Enum.reduce_while(agent_ids, {:ok, %{}}, fn agent_id, {:ok, coverage} ->
-      case agent_rule_devices(agent_id, device_uids, actor) do
-        {:ok, matched} ->
+    Enum.reduce_while(agent_ids, {:ok, %{}}, fn agent_id, {:ok, acc} ->
+      case scoped_rule_outcomes([agent_id: agent_id], device_uids, actor) do
+        {:ok, outcomes} ->
           {:cont,
            {:ok,
-            Enum.reduce(matched, coverage, fn uid, acc ->
-              Map.update(acc, uid, [agent_id], &[agent_id | &1])
+            Enum.reduce(outcomes, acc, fn {uid, outcome}, acc ->
+              Map.update(acc, uid, %{agent_id => outcome}, &Map.put(&1, agent_id, outcome))
             end)}}
 
         {:error, reason} ->
           {:halt, {:error, reason}}
       end
     end)
-  end
-
-  defp agent_rule_devices(agent_id, device_uids, actor) do
-    with {:ok, rules} <- load_snmp_rules([agent_id: agent_id], actor) do
-      secret_rule_devices(rules, device_uids, MapSet.new(), actor)
-    end
   end
 
   @doc """
@@ -195,19 +192,16 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   end
 
   @doc """
-  The devices among `device_uids` an enabled `partition`-scoped SNMP
-  monitoring rule with a stored secret selects. Rule metadata only: no secret
-  is read.
+  The outcome of the first enabled `partition`-scoped SNMP monitoring rule that
+  selects each of `device_uids`, as in `agent_rule_outcomes/3`. Rule and secret
+  metadata only: no secret is read.
   """
-  @spec partition_rule_devices([String.t()], String.t() | nil, map()) ::
-          {:ok, MapSet.t(String.t())} | {:error, term()}
-  def partition_rule_devices([], _partition, _actor), do: {:ok, MapSet.new()}
+  @spec partition_rule_outcomes([String.t()], String.t() | nil, map()) ::
+          {:ok, %{String.t() => :usable | :unusable | :pass}} | {:error, term()}
+  def partition_rule_outcomes([], _partition, _actor), do: {:ok, %{}}
 
-  def partition_rule_devices(device_uids, partition, actor) do
-    with {:ok, rules} <- load_snmp_rules([partition: partition], actor) do
-      secret_rule_devices(rules, Enum.uniq(device_uids), MapSet.new(), actor)
-    end
-  end
+  def partition_rule_outcomes(device_uids, partition, actor),
+    do: scoped_rule_outcomes([partition: partition], Enum.uniq(device_uids), actor)
 
   @doc """
   The `record_credential_state/2` of the profile each of `device_uids` falls
@@ -244,19 +238,29 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
     end)
   end
 
-  defp secret_rule_devices(rules, device_uids, matched, actor) do
-    candidate_rules = Enum.reject(rules, &(Map.get(&1, :secret_id) in [nil, ""]))
+  defp scoped_rule_outcomes(scope, device_uids, actor) do
+    with {:ok, rules} <- load_snmp_rules(scope, actor),
+         {:ok, usability} <-
+           load_secret_usability(Enum.map(rules, &Map.get(&1, :secret_id)), actor) do
+      rules
+      |> assign_snmp_rules(device_uids, actor, %{})
+      |> Enum.reduce_while({:ok, %{}}, fn
+        {_uid, :none}, acc ->
+          {:cont, acc}
 
-    with {:ok, usability} <-
-           load_secret_usability(Enum.map(candidate_rules, & &1.secret_id), actor) do
-      candidate_rules
-      |> Enum.filter(&(Map.get(usability, &1.secret_id) == :usable))
-      |> Enum.reduce_while({:ok, matched}, fn rule, {:ok, matched} ->
-        case snmp_rule_matches(rule, device_uids, actor) do
-          {:ok, hits} -> {:cont, {:ok, MapSet.union(matched, hits)}}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
+        {_uid, {:error, reason}}, _acc ->
+          {:halt, {:error, reason}}
+
+        {uid, {:ok, rule}}, {:ok, acc} ->
+          {:cont, {:ok, Map.put(acc, uid, rule_outcome(rule, usability))}}
       end)
+    end
+  end
+
+  defp rule_outcome(rule, usability) do
+    case Map.get(rule, :secret_id) do
+      secret_id when secret_id in [nil, ""] -> :pass
+      secret_id -> Map.get(usability, secret_id, :unusable)
     end
   end
 
@@ -836,7 +840,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   `:complete`).
   """
   @spec record_credential_complete?(map() | nil, map()) :: boolean()
-  def record_credential_complete?(record, secret_usability \\ %{}) do
+  def record_credential_complete?(record, secret_usability) do
     record_credential_state(record, secret_usability) == :complete
   end
 
@@ -850,16 +854,12 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   Metadata only: nothing is decrypted.
   """
   @spec record_credential_state(map() | nil, map()) :: :complete | :partial | :absent
-  def record_credential_state(record, secret_usability \\ %{})
   def record_credential_state(nil, _secret_usability), do: :absent
 
   def record_credential_state(record, secret_usability) do
     case credential_secret_id(record) do
       secret_id when is_binary(secret_id) and secret_id != "" ->
-        case Map.get(secret_usability, secret_id, :unknown) do
-          :unusable -> :partial
-          _usable_or_unknown -> :complete
-        end
+        if Map.get(secret_usability, secret_id) == :usable, do: :complete, else: :partial
 
       _ ->
         inline_credential_state(record)

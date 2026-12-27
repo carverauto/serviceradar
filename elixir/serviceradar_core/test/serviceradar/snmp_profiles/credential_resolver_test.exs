@@ -664,7 +664,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
              })
     end
 
-    test "marks unusable reusable credentials as :partial so fallback stops without claiming ownership" do
+    test "marks unusable or unclassified reusable credentials as :partial so fallback stops without claiming ownership" do
       record = %{credential_secret_id: "sec-1"}
 
       assert CredentialResolver.record_credential_state(record, %{"sec-1" => :usable}) ==
@@ -674,7 +674,8 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
                :partial
 
       refute CredentialResolver.record_credential_complete?(record, %{"sec-1" => :unusable})
-      assert CredentialResolver.record_credential_state(record) == :complete
+      assert CredentialResolver.record_credential_state(record, %{}) == :partial
+      refute CredentialResolver.record_credential_complete?(record, %{})
     end
   end
 end
