@@ -198,8 +198,19 @@ pub fn block_durable_name(base: &str, consumer: &str, block_id: u16) -> String {
     format!("{}-b{:03}", durable_name(base, consumer), block_id)
 }
 
+pub(super) fn logical_subject(subject: &str) -> &str {
+    if let Some((block, source)) = subject.strip_prefix("v1.b").and_then(|s| s.split_once('.'))
+        && block.len() == 3 && block.bytes().all(|b| b.is_ascii_digit())
+        && matches!(block.parse::<u16>(), Ok(0..=127))
+    {
+        return source;
+    }
+    subject
+}
+
 /// Routes a delivered subject to its dataset, in `batcher_rules/0` order.
 pub fn dataset_for_subject(subject: &str) -> DatasetId {
+    let subject = logical_subject(subject);
     let is = |token: &str| subject == token || has_child(subject, token);
     let starts = |prefix: &str| subject.starts_with(prefix);
 
@@ -369,6 +380,11 @@ mod tests {
             ("events.flow.attribution", DatasetId::FlowAttributionUpdates),
             ("events.ocsf.processed", DatasetId::Events),
             ("logs.otel.processed", DatasetId::Logs),
+            ("logs.custom.region.example", DatasetId::Logs),
+            ("v1.b017.logs.custom.region.example", DatasetId::Logs),
+            ("v1.b127.metrics.custom.region.example", DatasetId::Metrics),
+            ("v1.b000.pdns.ocsf", DatasetId::PowerDns),
+            ("v1.b128.logs.custom", DatasetId::Default),
             ("exposure.dimensions.cve", DatasetId::ExposureDimensions),
             ("exposure.snapshot.page", DatasetId::ExposureSnapshots),
             (

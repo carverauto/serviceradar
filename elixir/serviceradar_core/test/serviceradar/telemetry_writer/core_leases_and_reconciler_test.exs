@@ -141,9 +141,11 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
 
     test "uses active profile, provisions SNMP_TRAPS per-block durables, and updates max_bytes" do
-      events = %{"config" => %{"name" => "events", "subjects" => ["events.>"]}}
+      existing = Map.new(ServiceRadar.EventWriter.Config.load().streams, fn source ->
+        {source.stream_name, %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
+      end)
       streams = start_supervised!({Agent, fn ->
-        %{streams: %{"events" => events}, durables: %{}, updates: []}
+        %{streams: existing, durables: %{}, updates: []}
       end})
 
       request = fn subject, body ->
@@ -211,30 +213,22 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         key = "#{stream}.serviceradar-event-writer-#{family}-b000"
         assert st.durables[key]["max_ack_pending"] == 1_024
         filters = st.durables[key]["filter_subjects"]
-        prefix = String.trim_trailing(subject, ".>")
-        if family in ["metrics", "events"] do
-          subjects = if family == "events", do: ~w(events.vantage.pos.sale events.vantage.pos.refund), else: ~w(metrics.timeseries.webrtc.relay.status metrics.icmp.ping.latency
-                            metrics.rperf.tcp.rate metrics.mtr.hop.loss metrics.sweep.host.up
-                            metrics.sysmon.network.bytes_recv metrics.snmp.interface.bytes
-                            metrics.event_writer.ingestion.lanes metrics.telemetry.writer)
-          for subject <- subjects do
-            tokens = String.split(subject, ".")
-            assert Enum.count(filters, fn filter ->
-              parts = String.split(filter, ".")
-              length(tokens) >= length(parts) and
-                (List.last(parts) == ">" or length(parts) == length(tokens)) and
-                Enum.all?(Enum.zip(parts, tokens), fn {a, z} -> a in ["*", ">", z] end)
-            end) == 1
-          end
-        end
-
-        assert "#{prefix}.*" in filters
-        refute subject in filters
-        refute Enum.any?(filters, &String.starts_with?(&1, "#{prefix}.v1.b017."))
+        assert filters == ["v1.b000.#{subject}", subject]
+        assert "v1.*.#{subject}" in st.streams[stream]["config"]["subjects"]
       end
 
-      assert st.durables["events.serviceradar-event-writer-logs-b017"]["filter_subject"] ==
-               "logs.v1.b017.>"
+      matches = fn filter, subject ->
+        String.starts_with?(subject, String.trim_trailing(filter, ">"))
+      end
+      for {subject, expected} <- [{"logs.custom.region.example", 0}, {"v1.b000.logs.example", 0},
+                                  {"v1.b017.logs.custom.region.example", 17}, {"v1.b127.logs.example", 127}] do
+        owners = for block <- 0..127,
+                     token = String.pad_leading(Integer.to_string(block), 3, "0"),
+                     config = st.durables["events.serviceradar-event-writer-logs-b#{token}"],
+                     filter <- config["filter_subjects"] || [config["filter_subject"]],
+                     matches.(filter, subject), do: block
+        assert owners == [expected]
+      end
 
       assert st.streams["SNMP_TRAPS"]["config"]["retention"] == "workqueue"
 

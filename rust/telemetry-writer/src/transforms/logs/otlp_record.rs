@@ -288,8 +288,6 @@ pub(super) fn process_otlp_log_record(
         let slot = 1 + usize::from(attributed_device_uid.is_some());
         let mut scratch = std::mem::take(&mut out.outputs.rule_records[slot]);
         let loaded = !attrs.contains("serviceradar.ingest")
-            && !attrs.contains(r#""service_name""#)
-            && !resource.contains(r#""service_name""#)
             && scratch.load(|dst| {
             dst.push('{');
             string_field(dst, "id", id);

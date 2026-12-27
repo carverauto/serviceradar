@@ -245,7 +245,7 @@ async fn successful_lease_renewal_keeps_the_original_load_alive() {
         FakeResponse::Success { loaded_rows: 1 }
     }).await;
     let worker = run_worker(&nats, &sr.url, DatasetId::Logs).await;
-    publish_and_ack(&nats.js, "logs.v1.b000.example", serde_json::json!({
+    publish_and_ack(&nats.js, "logs.example", serde_json::json!({
         "timestamp": 1_768_478_400_000_000_000_i64, "severity_text": "INFO",
         "severity_number": 9, "body": "lease renewal sample"
     }).to_string()).await;

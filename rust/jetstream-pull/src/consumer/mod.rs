@@ -31,6 +31,7 @@ pub struct PulledMessage {
     pub message: Message,
     pub handle: AckHandle,
     pub byte_len: usize,
+    local_retries: u32,
 }
 
 /// Bind-only JetStream pull consumer wrapper.

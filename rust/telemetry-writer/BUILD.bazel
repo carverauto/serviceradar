@@ -38,6 +38,7 @@ rust_library(
     ],
     crate_name = "serviceradar_telemetry_writer",
     crate_root = "src/lib.rs",
+    rustc_flags = ["-Ccodegen-units=1"],
     deps = all_crate_deps(
         cargo_only = True,
         normal = True,

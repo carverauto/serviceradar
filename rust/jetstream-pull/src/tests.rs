@@ -192,6 +192,7 @@ fn lease_helpers_and_fencing_guard() {
         owner_id: "writer-pod-0".to_string(),
         fencing_token: 3,
         revision: 11,
+        planned_handoff: false,
         expires_at_unix_ms: 5_000,
     };
     assert!(lease.verify_fence(3).is_ok());

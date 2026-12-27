@@ -30,6 +30,7 @@ impl PullSession {
         let settlement = self.capacity.record_message(byte_len, received_at);
         Ok((
             PulledMessage {
+                local_retries: 0,
                 message: js_msg,
                 handle,
                 byte_len,

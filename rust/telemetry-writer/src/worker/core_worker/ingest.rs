@@ -41,31 +41,17 @@ enum Disposition {
 
 impl CoreWorker {
     pub(super) async fn ingest(&mut self, io: &mut Io, bi: usize, pulled: PulledMessage) {
+        let block = self.bindings[bi].lease_block_id;
+        if block.is_some_and(|id| !self.leases.holds_block(id)) {
+            self.handback.push(pulled.handle);
+            return;
+        }
         let handle = &pulled.handle;
         let received_at_us =
             published_us_from_reply(handle.reply.as_str()).unwrap_or_else(|| unix_now_ns() / 1_000);
         let message = &pulled.message.message;
-        let mut logical = crate::transforms::logs::wire::StackStr::<1024>::new();
-        let subject = message.subject.as_str();
-        let subject = if let Some((prefix, tail)) = subject.split_once(".v1.b")
-            && matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
-                | "trivy.report" | "bmp.events" | "siem.events" | "arancini.updates"
-                | "arancini.peers" | "signals.analytics.inventory" | "signals.analytics.predictions"
-                | "mqtt.events")
-            && let Some((block, source)) = tail.split_once('.')
-            && block.bytes().all(|b| b.is_ascii_digit())
-            && block.len() == 3
-            && let Ok(0..=127) = block.parse::<u16>()
-            && self.bindings[bi].lease_block_id.is_some()
-            && logical.push_str(prefix)
-            && logical.push_byte(b'.')
-            && logical.push_str(source)
-        {
-            logical.as_str()
-        } else {
-            subject
-        };
-        let routed = dataset_for_subject(subject);
+        let subject = crate::worker::routing::logical_subject(message.subject.as_str());
+        let routed = dataset_for_subject(message.subject.as_str());
         let dataset = if self.active.contains(&routed) {
             routed
         } else {
@@ -149,7 +135,8 @@ impl CoreWorker {
             }
             let disposition = classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()));
             if matches!(disposition, Disposition::Store) && super::seasonal::needed(&self.outputs)
-                && super::seasonal::resolve(&mut self.outputs, &io.client, ctx.candidate_inline_max_bytes()).await.is_err()
+                && super::seasonal::resolve(&mut self.outputs, &io.client, ctx.candidate_inline_max_bytes(),
+                    self.leases.remaining()).await.is_err()
             {
                 tracing::warn!("seasonal lookup unavailable, retrying delivery");
                 Disposition::Retry
@@ -158,6 +145,12 @@ impl CoreWorker {
             }
         };
 
+        if block.is_some_and(|id| !self.leases.holds_block(id)) {
+            self.clear_sinks();
+            self.outputs.clear();
+            self.handback.push(pulled.handle);
+            return;
+        }
         match disposition {
             Disposition::Retry => {
                 self.clear_sinks();

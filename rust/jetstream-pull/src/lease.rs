@@ -42,6 +42,7 @@ pub struct BlockLease {
     pub owner_id: String,
     pub fencing_token: u64,
     pub revision: u64,
+    pub planned_handoff: bool,
     pub expires_at_unix_ms: u64,
 }
 
@@ -235,6 +236,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
         let expires_at_unix_ms = now_ms.saturating_add(self.ttl_ms());
 
         let existing = self.read_entry(&key).await?;
+        let mut planned_handoff = false;
         let (expected_rev, fencing_token) = match existing {
             None => {
                 let mut stream = self.store.stream.clone();
@@ -244,6 +246,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
             Some(entry) => {
                 if entry.operation == Operation::Put {
                     let record = Self::decode_record(&entry.value)?;
+                    planned_handoff = record.handoff_requested;
                     let actively_held = !record.handoff_requested
                         && !record.owner_id.is_empty()
                         && record.owner_id != self.config.owner_id
@@ -300,6 +303,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
             owner_id: self.config.owner_id.clone(),
             fencing_token,
             revision,
+            planned_handoff,
             expires_at_unix_ms,
         })
     }
@@ -331,6 +335,7 @@ impl BlockLeaseClient for KvBlockLeaseClient {
                 owner_id: self.config.owner_id.clone(),
                 fencing_token: lease.fencing_token,
                 revision,
+                planned_handoff: lease.planned_handoff,
                 expires_at_unix_ms,
             }),
             Err(err) if err.kind() == UpdateErrorKind::WrongLastRevision => Err(self

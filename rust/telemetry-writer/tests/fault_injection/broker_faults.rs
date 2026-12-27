@@ -162,7 +162,11 @@ async fn graceful_sigterm_handoff_immediate_nak_for_second_consumer() {
         idle_heartbeat: Duration::from_secs(1),
         ..Default::default()
     };
-    let mut s1 = bind_and_pull(&nats.js, "W3_SIGTERM", "writer-w3-sigterm", cfg.clone(), 16).await;
+    let bind = |cfg| jetstream_pull::BindOnlyConsumer::new(
+        nats.js.clone(), "W3_SIGTERM", "writer-w3-sigterm", cfg,
+    ).unwrap().into_session_with_retry(true);
+    let mut s1 = bind(cfg.clone()).await.unwrap();
+    s1.pull(16, 1024 * 1024).await.unwrap();
 
     let mut held = Vec::new();
     for _ in 0..4 {
@@ -179,7 +183,9 @@ async fn graceful_sigterm_handoff_immediate_nak_for_second_consumer() {
     let report = s1.shutdown_handoff(held).await.unwrap();
     assert_eq!(report.naks_sent, 4);
 
-    let mut s2 = bind_and_pull(&nats.js, "W3_SIGTERM", "writer-w3-sigterm", cfg, 16).await;
+    let mut s2 = bind(cfg).await.unwrap();
+    s2.resume_handoff();
+    s2.pull(16, 1024 * 1024).await.unwrap();
     let mut got = Vec::new();
     for _ in 0..4 {
         let msg = s2
@@ -257,7 +263,7 @@ async fn refused_ordered_delivery_precedes_buffered_recovery() {
         publish_and_ack(&nats.js, "ordered.events", payload.to_owned()).await;
     }
     let cfg = PullConfig {
-        retry_backoff_schedule: vec![Duration::from_millis(100)],
+        retry_backoff_schedule: vec![Duration::from_millis(100), Duration::from_millis(300)],
         ..Default::default()
     };
     let binder = jetstream_pull::BindOnlyConsumer::new(
@@ -269,7 +275,17 @@ async fn refused_ordered_delivery_precedes_buffered_recovery() {
     session.requeue_ordered(open);
     assert!(session.next_message().await.unwrap().is_none());
     tokio::time::sleep(Duration::from_millis(120)).await;
+    let again = session.next_message().await.unwrap().unwrap();
+    session.requeue_ordered(again);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(session.next_message().await.unwrap().is_none());
+    tokio::time::sleep(Duration::from_millis(200)).await;
     for expected in ["open", "recovery"] {
+        if expected == "recovery" {
+            let fresh = session.next_message().await.unwrap().unwrap();
+            session.requeue_ordered(fresh);
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
         let next = session.next_message().await.unwrap().unwrap();
         assert_eq!(next.message.payload.as_ref(), expected.as_bytes());
         session_ack(&mut session, next.handle).await;
@@ -330,12 +346,12 @@ async fn balance_workers(total: u16, disjoint: bool) {
         bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.into(), ..Default::default()
     }).await.unwrap();
     let stream = nats.js.create_stream(stream::Config {
-        name: "events".into(), subjects: vec!["logs.>".into()], ..Default::default()
+        name: "events".into(), subjects: vec!["v1.*.logs.>".into()], ..Default::default()
     }).await.unwrap();
     for block in 0..total {
         stream.create_consumer(consumer::pull::Config {
             durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
-            filter_subject: format!("logs.v1.b{block:03}.>"),
+            filter_subject: format!("v1.b{block:03}.logs.>"),
             ack_policy: consumer::AckPolicy::Explicit,
             ..Default::default()
         }).await.unwrap();
@@ -368,7 +384,7 @@ async fn balance_workers(total: u16, disjoint: bool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     for block in 0..total {
-        publish_and_ack(&nats.js, &format!("logs.v1.b{block:03}.example"), serde_json::json!({
+        publish_and_ack(&nats.js, &format!("v1.b{block:03}.logs.example"), serde_json::json!({
             "timestamp": 1_768_478_400_000_000_000_i64, "severity_text": "INFO",
             "severity_number": 9, "body": format!("block {block}")
         }).to_string()).await;
@@ -406,12 +422,12 @@ async fn renews_during_initial_ordered_binding() {
         bucket: cfg.lease_bucket.clone(), ..Default::default()
     }).await.unwrap();
     let stream = nats.js.create_stream(stream::Config {
-        name: "events".into(), subjects: vec!["logs.>".into()], ..Default::default()
+        name: "events".into(), subjects: vec!["v1.*.logs.>".into()], ..Default::default()
     }).await.unwrap();
     for block in 0..128 {
         stream.create_consumer(consumer::pull::Config {
             durable_name: Some(format!("serviceradar-event-writer-logs-b{block:03}")),
-            filter_subject: format!("logs.v1.b{block:03}.>"),
+            filter_subject: format!("v1.b{block:03}.logs.>"),
             ..Default::default()
         }).await.unwrap();
     }

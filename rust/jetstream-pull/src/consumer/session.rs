@@ -169,8 +169,16 @@ impl PullSession {
         Ok(Some(effective))
     }
 
-    pub fn requeue_ordered(&mut self, delivery: PulledMessage) {
-        let delay = self.config.retry_delay(delivery.handle.retry_attempt());
+    pub fn resume_handoff(&mut self) {
+        if self.recover_after.is_some() {
+            self.recover_after = Some(Instant::now());
+        }
+    }
+
+    pub fn requeue_ordered(&mut self, mut delivery: PulledMessage) {
+        let attempt = delivery.handle.retry_attempt().saturating_add(delivery.local_retries);
+        let delay = self.config.retry_delay(attempt);
+        delivery.local_retries = delivery.local_retries.saturating_add(1);
         self.recover_after = Some(Instant::now() + delay);
         self.buffered.push_front(delivery);
     }

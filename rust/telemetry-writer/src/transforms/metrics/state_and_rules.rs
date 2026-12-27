@@ -288,8 +288,7 @@ pub(super) fn evaluate_metric_rules(
         dst.push('}');
     });
     let view = RecordView::from_metric(&scratch.value);
-    let matched = loaded && !tags_json.contains(r#""metric_name""#)
-        && !metadata_json.contains(r#""metric_name""#)
+    let matched = loaded
         && snap.index.visit_matches(serviceradar_rule_index::Signal::Metric, &view,
             &mut scratch.indexes, |rule, rev, fields, group, violated, recovery| {
                 emit(outputs, ctx.candidate_inline_max_bytes(), rule, rev, fields, violated, recovery,

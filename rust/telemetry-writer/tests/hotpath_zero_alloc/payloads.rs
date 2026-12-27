@@ -52,6 +52,7 @@ pub fn build_otlp_logs_payload(service: &str, body: &str, source_ip: &str) -> Ve
     let mut body_val = Vec::new();
     encode_str_field(1, body, &mut body_val);
     encode_bytes_field(5, &body_val, &mut log_rec); // body
+    encode_bytes_field(6, &encode_kv_string("label", "service_name"), &mut log_rec);
     encode_bytes_field(6, &encode_kv_string("region", "example"), &mut log_rec);
     encode_bytes_field(6, &encode_kv_string("source_ip", source_ip), &mut log_rec);
     encode_bytes_field(
@@ -113,6 +114,7 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
         &encode_string_map_entry("host", "host01.example.com"),
         &mut metric,
     ); // tags
+    encode_bytes_field(30, &encode_string_map_entry("label", "metric_name"), &mut metric);
     encode_bytes_field(31, &encode_string_map_entry("region", "example"), &mut metric);
     for i in 0..point_count {
         let mut pt = Vec::new();

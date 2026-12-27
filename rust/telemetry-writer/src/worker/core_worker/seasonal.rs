@@ -50,8 +50,9 @@ pub(super) fn needed(out: &TransformOutputs) -> bool {
     out.candidates.iter().chain(&out.deferred_candidates).any(|c| c.seasonal_disposition == "pending")
 }
 
-pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, limit: usize) -> Result<(), ()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, limit: usize, remaining: Option<Duration>) -> Result<(), ()> {
+    let limit_time = Duration::from_millis(500);
+    let deadline = tokio::time::Instant::now() + remaining.unwrap_or(limit_time).min(limit_time);
     let inline = std::mem::take(&mut out.candidates);
     let deferred = std::mem::take(&mut out.deferred_candidates);
     for mut c in inline.into_iter().chain(deferred) {
@@ -59,6 +60,7 @@ pub(super) async fn resolve(out: &mut TransformOutputs, lookup: &impl Lookup, li
             let event: Value = serde_json::from_str(&c.inline_payload_json).map_err(|_| ())?;
             c.seasonal_disposition = "pass".into();
             if let Some((source, series)) = target(&event) {
+                if tokio::time::Instant::now() >= deadline { return Err(()); }
                 let action = tokio::time::timeout_at(deadline,
                     lookup.window(source, series, c.record_timestamp_ns)).await.map_err(|_| ())??;
                 if action == "suppress" {
@@ -82,10 +84,14 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
     impl Lookup for Window {
         async fn window(&self, source: &str, series: &str, ns: i64) -> Result<&'static str, ()> {
             assert_eq!((source, series, ns), ("cpu_seasonal", "cpu-a", 42));
+            if self.0 == "slow" {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                return Ok("pass");
+            }
             if self.0 == "error" { Err(()) } else { Ok(self.0) }
         }
     }
-    for (action, expected) in [("suppress", None), ("escalate", Some("escalate")), ("pass", Some("pass")), ("error", None)] {
+    for (action, expected) in [("suppress", None), ("escalate", Some("escalate")), ("pass", Some("pass")), ("error", None), ("slow", None)] {
         let mut out = TransformOutputs::default();
         out.candidates.push(serviceradar_telemetry_proto::Candidate {
             seasonal_disposition: "pending".into(), record_timestamp_ns: 42, kind: 1,
@@ -93,7 +99,9 @@ async fn current_window_overrides_spoofed_disposition_before_truncation() {
                 "anomaly":{"state":"open","series_key":"cpu-a","metric_class":"cpu","seasonal_disposition":"suppress"}}}).to_string(),
             ..Default::default()
         });
-        assert_eq!(resolve(&mut out, &Window(action), 10).await.is_err(), action == "error");
+        let remaining = (action == "slow").then_some(Duration::from_millis(20));
+        assert_eq!(resolve(&mut out, &Window(action), 10, remaining).await.is_err(),
+            matches!(action, "error" | "slow"));
         assert!(out.candidates.is_empty());
         assert_eq!(out.deferred_candidates.first().map(|c| c.seasonal_disposition.as_str()), expected);
     }

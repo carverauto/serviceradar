@@ -65,8 +65,12 @@ impl CoreWorker {
         let mut shutdown = self.shutdown_rx.clone();
         let start = self.next_poll_binding;
         let saturated = self.pending_pubs.is_saturated();
+        let deadline = Instant::now() + wait;
         let ready = std::future::poll_fn(|cx| {
             poll_ready(&self.health, &mut self.bindings, start, |state| {
+                if Instant::now() >= deadline || state.lease_block_id.is_some_and(|id| !self.leases.holds_block(id)) {
+                    return Poll::Pending;
+                }
                 let Some(session) = state.session.as_mut() else { return Poll::Pending };
                 if saturated || !session.capacity().has_active_pull() {
                     return Poll::Pending;
@@ -264,7 +268,7 @@ impl CoreWorker {
             if self.bindings[bi].session.is_none() {
                 continue;
             }
-            any |= self.pull_and_ingest(io, bi, &mut budget_full).await;
+            any |= self.pull_and_ingest(io, bi, &mut budget_full, turn + budget).await;
             if turn.elapsed() >= budget {
                 self.next_poll_binding = (bi + 1) % len;
                 return any;
@@ -320,7 +324,18 @@ impl CoreWorker {
             Err(err) => Err(err),
         };
         match bound {
-            Ok(session) => {
+            Ok(mut session) => {
+                if let Some(id) = state.lease_block_id {
+                    if !self.leases.holds_block(id) {
+                        state.unbind(now);
+                        return false;
+                    }
+                    let lease = &self.leases.held[&id];
+                    if lease.planned_handoff && state.bound_fence != Some(lease.fencing_token) {
+                        session.resume_handoff();
+                    }
+                    state.bound_fence = Some(lease.fencing_token);
+                }
                 info!(
                     stream = binding.stream,
                     consumer = %state.durable,
@@ -342,12 +357,12 @@ impl CoreWorker {
     }
 
     /// Returns `true` when at least one message was processed.
-    async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize, budget_full: &mut bool) -> bool {
+    async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize, budget_full: &mut bool, deadline: Instant) -> bool {
         let mut processed = 0usize;
         let max_msgs = self.max_in_flight_messages[bi];
         let max_bytes = self.max_in_flight_bytes[bi];
         loop {
-            if !self.health.is_ready() || self.pending_pubs.is_saturated() {
+            if Instant::now() >= deadline || !self.health.is_ready() || self.pending_pubs.is_saturated() {
                 return processed > 0;
             }
             let Some(session) = self.bindings[bi].session.as_ref() else {
@@ -393,7 +408,13 @@ impl CoreWorker {
                 let Some(session) = state.session.as_mut() else {
                     return processed > 0;
                 };
-                match session.pull(grant_msgs, grant_bytes).await {
+                if Instant::now() >= deadline { return processed > 0; }
+                let wait = Duration::from_millis(500);
+                let limit = self.leases.remaining().unwrap_or(wait).min(wait);
+                if limit.is_zero() { return processed > 0; }
+                let pull = tokio::time::timeout(limit, session.pull(grant_msgs, grant_bytes));
+                let Ok(result) = pull.await else { return processed > 0 };
+                match result {
                     Ok(None) => return processed > 0,
                     Ok(Some(_)) => {}
                     Err(err @ PullError::MessageExceedsMaxBytes { .. }) => {
@@ -412,6 +433,7 @@ impl CoreWorker {
             let Some(session) = state.session.as_mut() else {
                 return processed > 0;
             };
+            if Instant::now() >= deadline { return processed > 0; }
             match session.next_message().now_or_never().unwrap_or(Ok(None)) {
                 Ok(Some(pulled)) => {
                     if let Ok(info) = pulled.message.info() {

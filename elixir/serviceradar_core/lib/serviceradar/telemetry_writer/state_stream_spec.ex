@@ -415,19 +415,11 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     for source <- streams,
         source.name in @ordered,
         spec <- all_snmp_traps_durable_specs(opts) do
-      prefix = String.trim_trailing(source.subject, ".>")
       token = block_token(spec.block)
       family = String.downcase(source.name)
       suffix = String.replace(family, "_", "-")
-      tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
-      partitioned = "#{prefix}.v1.#{token}.#{tail}"
-
-      filters =
-        if spec.block == 0 do
-          [partitioned | legacy_filters(prefix, source.subject)]
-        else
-          partitioned
-        end
+      partitioned = "v1.#{token}.#{source.subject}"
+      filters = if spec.block == 0, do: [partitioned, source.subject], else: partitioned
 
       %{spec |
         stream: source.stream_name,
@@ -435,26 +427,6 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
         filter_subject: filters
       }
-    end
-  end
-
-  defp legacy_filters(prefix, prefix), do: [prefix]
-
-  defp legacy_filters(prefix, _) do
-    roots =
-      case prefix do
-        "logs" -> ~w(auth internal normalized otel snmp syslog)
-        "events" -> ~w(analytics edge flow horizon internal ocsf otlp snmp syslog trivy vantage)
-        "metrics" -> ~w(edge event_writer icmp mtr rperf rum snmp sweep sysmon telemetry timeseries)
-        "mqtt.events" -> ~w(axis)
-        _ -> []
-      end
-
-    if roots == [] do
-      ["#{prefix}.*", "#{prefix}.*.*"] ++
-        if(prefix == "arancini.updates", do: ["#{prefix}.*.*.*"], else: [])
-    else
-      ["#{prefix}.*", "#{prefix}.*.*" | Enum.map(roots, &"#{prefix}.#{&1}.*.>")]
     end
   end
 

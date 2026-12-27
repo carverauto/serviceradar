@@ -65,12 +65,28 @@ pub(crate) fn format_ip_bytes<'a>(
     let addr = match bytes.len() {
         4 => {
             let ip = Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
-            for (index, octet) in ip.octets().into_iter().enumerate() {
-                if index != 0 && !out.push_byte(b'.') { return None; }
-                if octet >= 100 && !out.push_byte(b'0' + octet / 100) { return None; }
-                if octet >= 10 && !out.push_byte(b'0' + octet / 10 % 10) { return None; }
-                if !out.push_byte(b'0' + octet % 10) { return None; }
+            const OCTETS: [([u8; 4], u8); 256] = {
+                let mut entries = [([0; 4], 0); 256];
+                let mut i = 0;
+                while i < 256 {
+                    let n = i as u8;
+                    let len = 1 + (n >= 10) as usize + (n >= 100) as usize;
+                    let mut digits = [b'.'; 4];
+                    digits[len - 1] = b'0' + n % 10;
+                    if len >= 2 { digits[len - 2] = b'0' + n / 10 % 10; }
+                    if len == 3 { digits[0] = b'0' + n / 100; }
+                    entries[i] = (digits, len as u8 + 1);
+                    i += 1;
+                }
+                entries
+            };
+            if out.len > 48 { return None; }
+            for octet in ip.octets() {
+                let (digits, len) = OCTETS[octet as usize];
+                out.buf[out.len..out.len + 4].copy_from_slice(&digits);
+                out.len += usize::from(len);
             }
+            out.len -= 1;
             return Some((IpAddr::V4(ip), out.as_str()));
         }
         16 => {

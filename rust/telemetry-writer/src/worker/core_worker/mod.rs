@@ -379,9 +379,9 @@ impl CoreWorker {
         }
         self.hand_back_remaining_with_deadline(io, exit_deadline)
             .await;
-        self.leases
-            .release_all_with_deadline(exit_deadline, &self.metrics)
-            .await;
+        if self.handback.is_empty() {
+            self.leases.release_all_with_deadline(exit_deadline, &self.metrics).await;
+        }
         exit_deadline
     }
 

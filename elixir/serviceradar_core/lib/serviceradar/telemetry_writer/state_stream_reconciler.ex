@@ -107,6 +107,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     wait = Keyword.get(opts, :ack_wait_ms, 15_000) * 1_000_000
     pull_opts = [ack_wait_ns: wait, backoff_ns: [wait], max_ack_pending: opts[:max_ack_pending]]
 
+    ordered = StateStreamSpec.ordered_specs(pull_opts)
+
     with :ok <- ensure_stream(request_fun, StateStreamSpec.health_stream_config(replicas)),
          :ok <- ensure_durable(request_fun, StateStreamSpec.health_consumer()),
          :ok <- ensure_leases(request_fun, "telemetry_block_leases", replicas),
@@ -116,8 +118,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_stream(request_fun, snmp_cfg),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
-         :ok <- ensure_event_subjects(request_fun) do
-      ensure_durables(request_fun, StateStreamSpec.ordered_specs(pull_opts))
+         :ok <- ensure_ordered_subjects(request_fun, ordered) do
+      ensure_durables(request_fun, ordered)
     end
   end
 
@@ -225,22 +227,33 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
     :exit, reason -> {:error, {:nats_connection_died, reason}}
   end
 
-  defp ensure_event_subjects(request_fun) do
-    with {:ok, body} <- request_fun.("$JS.API.STREAM.INFO.events", ""),
+  defp ensure_ordered_subjects(request_fun, specs) do
+    specs
+    |> Enum.filter(&(&1.block == 0))
+    |> Enum.group_by(& &1.stream, fn %{filter_subject: [_, subject]} -> "v1.*.#{subject}" end)
+    |> Enum.reduce_while(:ok, fn {stream, extra}, :ok ->
+      case extend_subjects(request_fun, stream, extra) do
+        :ok -> {:cont, :ok}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp extend_subjects(request_fun, stream, extra) do
+    with {:ok, body} <- request_fun.("$JS.API.STREAM.INFO.#{stream}", ""),
          {:ok, %{"config" => %{"subjects" => subjects} = config}} <- Jason.decode(body) do
-      merged =
-        Enum.reduce(["pdns.ocsf.v1.>", "falco.logs.v1.>"], subjects, fn subject, acc ->
-          ServiceRadar.NATS.JetstreamConsumer.normalized_subjects(acc, subject)
-        end)
+      merged = Enum.reduce(extra, subjects, fn subject, acc ->
+        ServiceRadar.NATS.JetstreamConsumer.normalized_subjects(acc, subject)
+      end)
 
       if merged == subjects do
         :ok
       else
         payload = Jason.encode!(Map.put(config, "subjects", merged))
-        api_ok(request_fun.("$JS.API.STREAM.UPDATE.events", payload))
+        api_ok(request_fun.("$JS.API.STREAM.UPDATE.#{stream}", payload))
       end
     else
-      {:ok, other} -> {:error, {:events_unavailable, other}}
+      {:ok, other} -> {:error, {:stream_unavailable, stream, other}}
       {:error, _} = err -> err
     end
   end

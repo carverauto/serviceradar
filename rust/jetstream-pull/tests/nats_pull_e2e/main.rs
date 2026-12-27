@@ -205,7 +205,7 @@ async fn graceful_shutdown_handoff_naks_held_messages_immediately() {
 
     let b1 =
         BindOnlyConsumer::new(nats.js.clone(), "HANDOFF", "writer-handoff", cfg.clone()).unwrap();
-    let mut s1 = b1.into_session_with_retry(false).await.unwrap();
+    let mut s1 = b1.into_session_with_retry(true).await.unwrap();
     s1.pull(16, 1024 * 1024).await.unwrap();
 
     let mut held = Vec::new();
@@ -225,7 +225,8 @@ async fn graceful_shutdown_handoff_naks_held_messages_immediately() {
 
     // Second consumer must receive all 3 messages well before ack_wait (30 s).
     let b2 = BindOnlyConsumer::new(nats.js.clone(), "HANDOFF", "writer-handoff", cfg).unwrap();
-    let mut s2 = b2.into_session_with_retry(false).await.unwrap();
+    let mut s2 = b2.into_session_with_retry(true).await.unwrap();
+    s2.resume_handoff();
     s2.pull(16, 1024 * 1024).await.unwrap();
 
     let mut redelivered = Vec::new();
@@ -439,6 +440,7 @@ async fn kv_block_lease_acquire_renew_handoff_and_fencing() {
     owner_a.release_handoff(&renewed_a).await.unwrap();
     let lease_b = owner_b.acquire(7).await.unwrap();
     assert_eq!(lease_b.owner_id, "writer-b");
+    assert!(!lease_a.planned_handoff && lease_b.planned_handoff);
     assert!(
         lease_b.fencing_token > renewed_a.fencing_token,
         "fencing token must strictly increase on handoff"

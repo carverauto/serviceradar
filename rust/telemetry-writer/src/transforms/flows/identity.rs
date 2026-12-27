@@ -79,7 +79,11 @@ impl ExDateTime {
 /// `FieldParser.parse_timestamp/1` for an integer epoch.
 pub(super) fn parse_epoch(ts: i128) -> Option<ExDateTime> {
     let (us, precision) = if ts > 1_000_000_000_000_000_000 {
-        ((ts / 1_000_000_000).checked_mul(1_000_000)?, 0)
+        let seconds = match u64::try_from(ts) {
+            Ok(ns) => i128::from(ns / 1_000_000_000),
+            Err(_) => ts / 1_000_000_000,
+        };
+        (seconds.checked_mul(1_000_000)?, 0)
     } else if ts > 1_000_000_000_000 {
         (ts.checked_mul(1_000)?, 3)
     } else {

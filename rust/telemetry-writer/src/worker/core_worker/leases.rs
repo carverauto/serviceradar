@@ -90,7 +90,7 @@ pub(super) struct LeaseManager {
     renew_interval: Duration,
     assigned_blocks: Vec<u16>,
     client: Option<KvBlockLeaseClient>,
-    held: HashMap<u16, BlockLease>,
+    pub(super) held: HashMap<u16, BlockLease>,
     fencing: FencingGuard,
     last_renew: Instant,
     last_bind_attempt: Option<Instant>,
@@ -283,7 +283,6 @@ impl LeaseManager {
                     {
                         self.acquisition_ok = false;
                         warn!(block_id, error = %err, "acquired lease failed fencing check");
-                        let _ = client.release_handoff(&lease).await;
                         self.held.remove(&block_id);
                         continue;
                     }
@@ -464,6 +463,7 @@ mod tests {
                 owner_id: "tw-0:core-0".to_owned(),
                 fencing_token: 3,
                 revision: 3,
+                planned_handoff: false,
                 expires_at_unix_ms: u64::MAX,
             },
         );
@@ -474,6 +474,7 @@ mod tests {
                 owner_id: "tw-0:core-0".to_owned(),
                 fencing_token: 4,
                 revision: 4,
+                planned_handoff: false,
                 expires_at_unix_ms: u64::MAX,
             },
         );
