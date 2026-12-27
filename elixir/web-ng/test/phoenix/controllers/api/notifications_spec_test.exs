@@ -396,6 +396,23 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
                %{"endpoint" => "oncall", "callback" => "https://10.1.2.3/cb"},
                %{}
              )
+
+    token = %{"api_token" => "synthetic-token"}
+
+    assert {:error, "request.url: " <> message} =
+             TestSend.validate_saved_destination(endpoint_provider, %{"endpoint" => "on call"}, token)
+
+    assert message =~ "whitespace"
+
+    runtime_url =
+      put_in(
+        endpoint_provider,
+        [:definition, "request", "url"],
+        "https://hooks.example.com/{{ provider.key }}/{{ delivery.id }}"
+      )
+
+    assert :ok = TestSend.validate_saved_destination(runtime_url, %{"endpoint" => "oncall"}, token)
+    assert :ok = TestSend.validate_saved_destination(endpoint_provider, %{"endpoint" => "on call"}, %{})
   end
 
   test "saved channel configurations must satisfy their transport's rules" do

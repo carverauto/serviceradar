@@ -61,6 +61,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
 
   @redaction_policy "northbound-action-redaction-v1"
 
+  @dispatch_placeholder_id "00000000-0000-4000-8000-000000000000"
+
   @subject "ServiceRadar test notification"
   @body "This is a test notification from ServiceRadar. If you can read it, this channel configuration can deliver a page."
 
@@ -156,20 +158,23 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   request URL a declarative provider renders from both.
 
   Scheme, port and literal loopback, link-local or private hosts are refused
-  here. A host name that cannot be resolved right now, or a declarative URL that
-  cannot be rendered without a credential that is unavailable right now, is left
-  to the transport, which re-applies the same policy at send.
+  here, and so is a declarative request URL that renders as no URL at all. A host
+  name that cannot be resolved right now, or a declarative URL that cannot be
+  rendered without a credential that is unavailable right now, is left to the
+  transport, which re-applies the same policy at send.
   """
   @spec validate_saved_destination(term(), map(), map()) :: :ok | {:error, String.t()}
   def validate_saved_destination(provider, config, secrets) when is_map(config) and is_map(secrets) do
-    (url_values(config, provider) ++ url_values(secrets, provider) ++ declarative_destination(provider, config, secrets))
-    |> Enum.find_value(:ok, fn {key, url} ->
-      case OutboundURLPolicy.validate_https_public_url(url) do
-        {:ok, _uri} -> nil
-        {:error, :dns_resolution_failed} -> nil
-        {:error, reason} -> {:error, "#{key}: #{url_rejection(reason)}"}
-      end
-    end)
+    with {:ok, rendered} <- declarative_destination(provider, config, secrets) do
+      (url_values(config, provider) ++ url_values(secrets, provider) ++ rendered)
+      |> Enum.find_value(:ok, fn {key, url} ->
+        case OutboundURLPolicy.validate_https_public_url(url) do
+          {:ok, _uri} -> nil
+          {:error, :dns_resolution_failed} -> nil
+          {:error, reason} -> {:error, "#{key}: #{url_rejection(reason)}"}
+        end
+      end)
+    end
   end
 
   @doc """
@@ -275,19 +280,31 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
       "alert" => sample_alert(),
       "links" => test_links(),
       "provider" => %{"key" => Map.get(provider, :provider_key)},
+      "channel" => %{"id" => @dispatch_placeholder_id, "execution_route" => "control_plane"},
+      "delivery" => %{
+        "id" => @dispatch_placeholder_id,
+        "max_attempts" => 1,
+        "dedupe_key" => @dispatch_placeholder_id,
+        "payload_format" => "plain",
+        "external_correlation_id" => @dispatch_placeholder_id
+      },
       "config" => stringify_keys(config),
       "secrets" => stringify_keys(secrets)
     }
 
     with {:ok, definition} <- Definition.parse(raw),
-         {:ok, %{url: url}} when is_binary(url) <- Declarative.render_request(definition, context) do
-      [{"request.url", url}]
+         {:error, errors} <- Declarative.render_request(definition, context) do
+      case Enum.filter(errors, &(&1.field == "request.url")) do
+        [] -> {:ok, []}
+        url_errors -> {:error, config_errors(url_errors)}
+      end
     else
-      _other -> []
+      {:ok, %{url: url}} -> {:ok, [{"request.url", url}]}
+      _other -> {:ok, []}
     end
   end
 
-  defp declarative_destination(_provider, _config, _secrets), do: []
+  defp declarative_destination(_provider, _config, _secrets), do: {:ok, []}
 
   defp url_values(map, provider) when is_map(map) do
     url_keys = url_keys(provider)
