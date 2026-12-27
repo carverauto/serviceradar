@@ -101,6 +101,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   CameraHlsPlayer? _seekingPlayer;
   int _pendingSeeks = 0;
   Duration _seekTarget = Duration.zero;
+  Future<void> _seekChain = Future<void>.value();
   bool _pipSyncAwaitingUnlock = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
@@ -447,6 +448,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
 
   bool get _dartHlsControlsLocked =>
       _isActiveRecordingFailed ||
+      _renewingTicket ||
       _pendingDartHlsPosition != null ||
       _isNativeExternalPipActive ||
       (_pipController.isPipActiveOrEntering && !_pipController.isInPipWindow);
@@ -1035,6 +1037,11 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   void _markRecordingFailed() {
     _failedPlaylistUri =
         _activePlaylistUri ?? _recordingsController.state.playlistUri;
+    final player = _hlsPlayer;
+    if (player != null) {
+      player.onStateChanged = null;
+      if (player.isPlaying) unawaited(player.pause());
+    }
     _notifyDetailChanged();
   }
 
@@ -1117,9 +1124,14 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     _pendingSeeks++;
     _seekTarget = target;
     _notifyDetailChanged();
+    final previous = _seekChain;
+    final seek = previous.then((_) {
+      if (identical(_hlsPlayer, player)) return player.seekTo(target);
+    });
+    _seekChain = seek.then((_) {}, onError: (Object _) {});
     var failed = false;
     try {
-      await player.seekTo(target);
+      await seek;
     } on Object {
       failed = true;
     } finally {

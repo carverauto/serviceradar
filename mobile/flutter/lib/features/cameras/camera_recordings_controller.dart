@@ -813,6 +813,8 @@ class CameraRecordingsController extends ChangeNotifier {
     return _playFromInternal(targetUtc, streamProfileId: streamProfileId);
   }
 
+  List<CameraOverlayDetection> _playbackSeedDetections = const [];
+
   Future<CameraPlaybackWindow?> _playFromInternal(
     DateTime targetUtc, {
     String? streamProfileId,
@@ -828,6 +830,7 @@ class CameraRecordingsController extends ChangeNotifier {
     final targetUs = utc.microsecondsSinceEpoch;
     final blocks = playableBlocks;
     final gen = ++_playbackGeneration;
+    _playbackSeedDetections = seedDetections;
     _clearPrefetch();
     if (_state.activeWindow != null || updateSelection) {
       _setState(
@@ -1082,7 +1085,13 @@ class CameraRecordingsController extends ChangeNotifier {
           clearError: true,
         ),
       );
-      unawaited(_loadOverlaysForActiveWindow(window, gen: gen));
+      unawaited(
+        _loadOverlaysForActiveWindow(
+          window,
+          gen: gen,
+          seedDetections: _playbackSeedDetections,
+        ),
+      );
       return window;
     } on Object {
       // Silent renewal never replaces active playback state with an error.

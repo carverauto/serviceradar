@@ -743,6 +743,105 @@ void main() {
     });
   });
 
+  test('a renewed playback ticket keeps a semantic hit\'s seeded detection when the renewed window has no overlays', () async {
+    final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
+    final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
+    final clipStart = blockStart.add(const Duration(minutes: 1));
+    var playbackRequests = 0;
+    var overlayRequests = 0;
+    final httpClient = _FakeHttpClient((req) {
+      final path = req.uri.path;
+      if (path == '/api/cameras/$_camId/timeline') {
+        return _json(200, {
+          'data': {
+            'camera_source_id': _camId,
+            'from_us': _fixedNow
+                .subtract(const Duration(hours: 2))
+                .microsecondsSinceEpoch,
+            'to_us': _fixedNow.microsecondsSinceEpoch,
+            'blocks': [
+              {
+                'id': 'blk-1',
+                'camera_source_id': _camId,
+                'timeline_start_us': blockStart.microsecondsSinceEpoch,
+                'timeline_end_us': blockEnd.microsecondsSinceEpoch,
+                'playable?': true,
+              },
+            ],
+            'gaps': [],
+            'buckets': [],
+          },
+        });
+      }
+      if (path == '/api/cameras/$_camId/timeline/overlays') {
+        overlayRequests++;
+        return _json(200, {
+          'data': {'vantage_available': true, 'detections': []},
+        });
+      }
+      if (path == '/api/mobile/v1/cameras/$_camId/playback') {
+        playbackRequests++;
+        final body = jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+        return _json(200, {
+          'data': {
+            'playlist_path':
+                '/api/mobile/v1/hls/synthetic-ticket-$playbackRequests/index.m3u8',
+            'expires_at': _fixedNow
+                .add(const Duration(minutes: 10))
+                .toIso8601String(),
+            'from_us': body['from_us'],
+            'to_us': body['to_us'],
+          },
+        });
+      }
+      return _json(404, {'error': 'not_found'});
+    });
+    final controller = CameraRecordingsController(
+      api: CameraApi(
+        api: ServiceRadarApi(httpClient: httpClient, now: () => _fixedNow),
+        httpClient: httpClient,
+        baseUri: _baseUri,
+        auth: _FakeAuth(),
+        now: () => _fixedNow,
+      ),
+      cameraSourceId: _camId,
+      baseUri: _baseUri,
+      initialDay: _fixedNow,
+    );
+    addTearDown(controller.dispose);
+    await controller.loadDay(_fixedNow);
+
+    final hit = CameraSemanticSearchHit(
+      cameraSourceId: _camId,
+      cameraDisplayName: 'North gate',
+      visualFrameId: 'frame-synthetic-seed',
+      clipStartUs: clipStart.microsecondsSinceEpoch,
+      clipEndUs: clipStart
+          .add(const Duration(seconds: 6))
+          .microsecondsSinceEpoch,
+      bestTimelineTsUs: clipStart
+          .add(const Duration(seconds: 1))
+          .microsecondsSinceEpoch,
+      score: 0.9,
+      objectClass: 'person',
+      bbox: const CameraBbox(x1: 0.1, y1: 0.2, x2: 0.4, y2: 0.8),
+    );
+    final first = await controller.playSemanticHit(hit);
+    await Future<void>.delayed(Duration.zero);
+    expect(first, isNotNull);
+    expect(controller.state.overlayDetections.map((d) => d.visualFrameId), [
+      'frame-synthetic-seed',
+    ]);
+
+    final renewed = await controller.renewExpiredTicket(clipStart);
+    await Future<void>.delayed(Duration.zero);
+    expect(renewed, isNotNull);
+    expect(overlayRequests, 2);
+    expect(controller.state.overlayDetections.map((d) => d.visualFrameId), [
+      'frame-synthetic-seed',
+    ]);
+  });
+
   test('a renewed playback ticket loads detection overlays for the renewed window interval', () async {
     final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
     final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
@@ -4167,14 +4266,15 @@ void main() {
           find.byKey(const ValueKey<String>('camera_back_10_button')),
         );
         await tester.pump();
-        expect(player.seekRequests, [
-          const Duration(seconds: 25),
-          const Duration(seconds: 15),
-        ]);
+        expect(player.seekRequests, [const Duration(seconds: 25)]);
 
         forwardGate.complete();
         await tester.pump();
         await tester.pump();
+        expect(player.seekRequests, [
+          const Duration(seconds: 25),
+          const Duration(seconds: 15),
+        ]);
         expect(player.position, const Duration(seconds: 25));
         final pipButton = find.byKey(
           const ValueKey<String>('camera_pip_button'),
@@ -4226,6 +4326,98 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.text('Could not play this recording.'), findsOneWidget);
         expect(player.position, const Duration(seconds: 15));
+        expect(player.isPlaying, isFalse);
+
+        player
+          ..currentPosition = player.totalDuration
+          ..playing = false;
+        player.onStateChanged?.call();
+        await tester.pump();
+        await tester.pump();
+        expect(h.playbackRequests, 1);
+        expect(h.hlsFactory.created, [same(player)]);
+      },
+    );
+
+    testWidgets(
+      'overlapping inline seeks that complete out of order land on the last requested position',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.position, const Duration(seconds: 15));
+
+        final forwardGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        final backGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_10_button')),
+        );
+        await tester.pump();
+
+        backGate.complete();
+        await tester.pump();
+        await tester.pump();
+        forwardGate.complete();
+        await tester.pump();
+        await tester.pump();
+
+        expect(player.position, const Duration(seconds: 15));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        final enter = h.calls.singleWhere((c) => c.method == 'enterPiP');
+        expect((enter.arguments as Map)['positionMs'], 15000);
+      },
+    );
+
+    testWidgets(
+      'inline transport is ignored while an expired ticket is being renewed',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        final renewalGate = h.playbackGate = Completer<void>();
+        player.ticketExpired = true;
+        player.onStateChanged!();
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+          warnIfMissed: false,
+        );
+        await tester.pump();
+        expect(player.seekRequests, isEmpty);
+
+        h.playbackGate = null;
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+
+        expect(
+          h.playbackBodies.last['from_us'],
+          (h.playbackBodies.first['from_us']! as int) +
+              const Duration(seconds: 15).inMicroseconds,
+        );
+        final replacement = h.hlsFactory.created.last;
+        expect(replacement, isNot(same(player)));
       },
     );
 
