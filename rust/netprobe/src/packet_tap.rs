@@ -208,6 +208,7 @@ mod linux {
             .map(|_| BytesMut::with_capacity(sample_capacity))
             .collect();
 
+        let mut backlog = false;
         while !stop.load(Ordering::Relaxed) {
             for fd in &mut pollfds {
                 fd.revents = 0;
@@ -218,7 +219,7 @@ mod linux {
                 libc::poll(
                     pollfds.as_mut_ptr(),
                     pollfds.len() as libc::nfds_t,
-                    PERF_POLL_TIMEOUT_MS,
+                    if backlog { 0 } else { PERF_POLL_TIMEOUT_MS },
                 )
             };
             if rc < 0 {
@@ -230,16 +231,15 @@ mod linux {
                 thread::sleep(PERF_ERROR_BACKOFF);
                 continue;
             }
-            if rc == 0 {
-                continue;
-            }
 
+            backlog = false;
             for (idx, buf) in buffers.iter_mut().enumerate() {
                 if pollfds[idx].revents & libc::POLLIN == 0 && !buf.readable() {
                     continue;
                 }
-                if !drain_buffer(buf, &mut scratch, &sinks, &metrics) {
-                    return;
+                match drain_buffer(buf, &mut scratch, &sinks, &metrics) {
+                    Some(more) => backlog |= more,
+                    None => return,
                 }
             }
         }
@@ -250,14 +250,14 @@ mod linux {
         scratch: &mut [BytesMut],
         sinks: &HashMap<u32, InterfaceSink>,
         metrics: &Metrics,
-    ) -> bool {
+    ) -> Option<bool> {
         for _ in 0..PERF_MAX_BATCHES_PER_CPU_PASS {
             let events = match buf.read_events(scratch) {
                 Ok(events) => events,
                 Err(err) => {
                     log::warn!("failed to read {PACKET_TAP_MAP} perf buffer: {err:#}");
                     metrics.inc_packets_dropped();
-                    return true;
+                    return Some(false);
                 }
             };
             for _ in 0..events.lost {
@@ -284,15 +284,15 @@ mod linux {
                         metrics.inc_packets_dropped();
                     }
                     Err(TrySendError::Disconnected(_)) => {
-                        return false;
+                        return None;
                     }
                 }
             }
             if events.read < scratch.len() {
-                return true;
+                return Some(false);
             }
         }
-        true
+        Some(buf.readable())
     }
 }
 

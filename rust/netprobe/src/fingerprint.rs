@@ -78,6 +78,14 @@ struct AccumulatorState {
     pending_enrichment: HashSet<EndpointKey>,
     last_sweep_ns: u64,
     discarded_pending: u64,
+    rejected_at_capacity: u64,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct AccumulatorDrops {
+    expired: u64,
+    capacity: u64,
 }
 
 impl AccumulatorState {
@@ -106,6 +114,7 @@ impl AccumulatorState {
         self.sweep_if_due(now_ns);
         if !self.flows.contains_key(&key) && self.flows.len() >= FINGERPRINT_ACCUMULATOR_MAX_ENTRIES
         {
+            self.rejected_at_capacity += 1;
             return None;
         }
         let entry = self.flows.entry(key).or_default();
@@ -296,13 +305,13 @@ impl FingerprintAccumulator {
         }
     }
 
-    /// Drains pending enrichments, and the count of pending enrichments that
-    /// expired before they could be published.
+    /// Drains pending enrichments, and the evidence dropped since the last
+    /// drain because it expired unpublished or the accumulator was full.
     fn pending_enrichments(
         &self,
         policy_for: impl Fn(IpAddr) -> FingerprintPolicy,
-    ) -> (Vec<FingerprintPublication>, u64) {
-        let (pending, discarded): (Vec<(EndpointKey, AccumulatedFingerprint)>, u64) = {
+    ) -> (Vec<FingerprintPublication>, AccumulatorDrops) {
+        let (pending, drops): (Vec<(EndpointKey, AccumulatedFingerprint)>, AccumulatorDrops) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -313,7 +322,11 @@ impl FingerprintAccumulator {
                 .drain()
                 .filter_map(|key| Some((key, inner.flows.get(&key)?.clone())))
                 .collect();
-            (pending, std::mem::take(&mut inner.discarded_pending))
+            let drops = AccumulatorDrops {
+                expired: std::mem::take(&mut inner.discarded_pending),
+                capacity: std::mem::take(&mut inner.rejected_at_capacity),
+            };
+            (pending, drops)
         };
         let publications = pending
             .into_iter()
@@ -332,7 +345,7 @@ impl FingerprintAccumulator {
                 })
             })
             .collect();
-        (publications, discarded)
+        (publications, drops)
     }
 }
 
@@ -1115,10 +1128,13 @@ fn publish_pending_enrichments(
     gate: &Arc<Mutex<FingerprintEventGate>>,
     metrics: &Metrics,
 ) -> usize {
-    let (publications, discarded) =
+    let (publications, drops) =
         accumulator.pending_enrichments(|ip| fingerprint_policy_for(gate, ip));
-    if discarded > 0 {
-        metrics.inc_fingerprint_events_dropped("enrichment_expired", discarded);
+    if drops.expired > 0 {
+        metrics.inc_fingerprint_events_dropped("enrichment_expired", drops.expired);
+    }
+    if drops.capacity > 0 {
+        metrics.inc_fingerprint_events_dropped("accumulator_full", drops.capacity);
     }
     let mut emitted = 0usize;
     for publication in publications {
@@ -1819,6 +1835,38 @@ mod p0f_ring_tests {
             assert_eq!(harness.enrichments(), 0);
             assert!(harness.drain().is_empty());
             assert_eq!(harness.dropped("enrichment_expired"), 1);
+        }
+
+        #[test]
+        fn evidence_rejected_by_a_full_accumulator_is_counted_as_dropped() {
+            let mut harness = Harness::new(Vec::new());
+            let record = wall_clock_record(FLOW_ENDPOINT_B, SEC_NS);
+            for port in 0..=u16::MAX {
+                let mut filler = record.flow_key;
+                filler.endpoint_a_port = port;
+                harness.accumulator.observe_dpi_payload(
+                    filler,
+                    FLOW_ENDPOINT_A,
+                    b"SSH-2.0-OpenSSH_9.9\r\n",
+                    WALL_NOW_NS - SEC_NS,
+                );
+            }
+            assert_eq!(harness.enrichments(), 0);
+            assert_eq!(harness.dropped("accumulator_full"), 0);
+
+            assert!(harness.syn(&record));
+            assert_eq!(harness.drain().len(), 1);
+            harness.accumulator.observe_dpi_payload(
+                record.flow_key,
+                FLOW_ENDPOINT_B,
+                &tls_client_hello_payload(),
+                WALL_NOW_NS,
+            );
+
+            assert_eq!(harness.enrichments(), 0);
+            assert!(harness.drain().is_empty());
+            assert_eq!(harness.dropped("accumulator_full"), 2);
+            assert_eq!(harness.dropped("enrichment_expired"), 0);
         }
 
         #[test]

@@ -12,7 +12,7 @@ use std::{
     io,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -300,6 +300,11 @@ fn start_capture(
             None
         }
     };
+    let mdns_status = if mdns_runtime.is_some() {
+        "mDNS active"
+    } else {
+        "mDNS unavailable"
+    };
 
     // Start the TC packet tap consumer BEFORE populating interface_allowlist
     // and tc_tail_calls so no sample is emitted without a reader, and so a
@@ -310,8 +315,9 @@ fn start_capture(
             Ok(consumers) => Some(consumers),
             Err(err) => {
                 log::warn!(
-                    "netprobe TC packet tap disabled on {}: {err:#}; census, mDNS, p0f, and kprobe flow attribution remain active",
-                    tap_names.join(",")
+                    "netprobe TC packet tap disabled on {}: {err:#}; census, p0f, and kprobe flow attribution remain active; {}",
+                    tap_names.join(","),
+                    mdns_status
                 );
                 None
             }
@@ -323,12 +329,17 @@ fn start_capture(
 
     let allowlist_entries =
         build_allowlist_entries(&tap_interfaces, &af_xdp_interfaces, tap_active);
-    let interface_allowlist = populate_interface_allowlist(ebpf, &allowlist_entries)?;
-    let sampling_runtime =
-        AdaptiveSamplingRuntime::start(interface_allowlist, allowlist_entries, metrics.clone())
-            .context("failed to start adaptive sampling runtime")?;
+    let interface_allowlist = Arc::new(Mutex::new(populate_interface_allowlist(
+        ebpf,
+        &allowlist_entries,
+    )?));
+    let sampler_allowlist = Arc::clone(&interface_allowlist);
+    let sampler_entries = allowlist_entries.clone();
 
     let started = (move || -> Result<_> {
+        let sampling_runtime =
+            AdaptiveSamplingRuntime::start(sampler_allowlist, sampler_entries, metrics.clone())
+                .context("failed to start adaptive sampling runtime")?;
         let mut streams = Vec::new();
         if let Some(consumers) = packet_tap_consumers.as_mut() {
             streams.extend(consumers.take_streams());
@@ -372,29 +383,34 @@ fn start_capture(
         if !af_xdp_names.is_empty() {
             attach_xdp_program(ebpf, &af_xdp_names)?;
             log::info!(
-                "netprobe AF_XDP capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, census, and mDNS active)",
+                "netprobe AF_XDP capture active on {}: XDP redirect + TC ingress/egress (DPI, fingerprinting, p0f, and census active; {mdns_status})",
                 af_xdp_names.join(",")
             );
         }
         if !tap_names.is_empty() {
             if tap_active {
                 log::info!(
-                    "netprobe TC packet tap active on {}: default-route interface uses TC ingress+egress tap (DPI, fingerprinting, p0f, census, and mDNS active; AF_XDP/XDP redirect skipped)",
+                    "netprobe TC packet tap active on {}: default-route interface uses TC ingress+egress tap (DPI, fingerprinting, p0f, and census active; {mdns_status}; AF_XDP/XDP redirect skipped)",
                     tap_names.join(",")
                 );
             } else {
                 log::info!(
-                    "netprobe default-route mode on {}: TC ingress/egress active (p0f, census, mDNS, and kprobe flow attribution active; DPI packet tap unavailable; AF_XDP/XDP redirect skipped)",
+                    "netprobe default-route mode on {}: TC ingress/egress active (p0f, census, and kprobe flow attribution active; {mdns_status}; DPI packet tap unavailable; AF_XDP/XDP redirect skipped)",
                     tap_names.join(",")
                 );
             }
         }
-        Ok((classifier_runtime, dpi_keepalive))
+        Ok((sampling_runtime, classifier_runtime, dpi_keepalive))
     })();
-    let (classifier_runtime, dpi_keepalive) = match started {
+    let (sampling_runtime, classifier_runtime, dpi_keepalive) = match started {
         Ok(started) => started,
         Err(err) => {
-            sampling_runtime.disable_allowlist();
+            remove_allowlist_entries(
+                &mut interface_allowlist
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                &allowlist_entries,
+            );
             return Err(err);
         }
     };
@@ -519,12 +535,12 @@ fn remove_allowlist_entries(map: &mut InterfaceAllowlistMap, entries: &[Allowlis
 
 struct AdaptiveSamplingRuntime {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<(InterfaceAllowlistMap, Vec<AllowlistInterface>)>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl AdaptiveSamplingRuntime {
     fn start(
-        mut interface_allowlist: InterfaceAllowlistMap,
+        interface_allowlist: Arc<Mutex<InterfaceAllowlistMap>>,
         interfaces: Vec<AllowlistInterface>,
         metrics: Metrics,
     ) -> Result<Self> {
@@ -548,7 +564,9 @@ impl AdaptiveSamplingRuntime {
                             budget = next_budget;
                             metrics.set_sampling_budget(budget);
                             if let Err(err) = update_sampling_budget(
-                                &mut interface_allowlist,
+                                &mut interface_allowlist
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
                                 &interfaces,
                                 budget,
                             ) {
@@ -558,7 +576,6 @@ impl AdaptiveSamplingRuntime {
                     }
                     thread::sleep(SAMPLING_INTERVAL);
                 }
-                (interface_allowlist, interfaces)
             })
             .context("failed to spawn AF_XDP adaptive sampling thread")?;
 
@@ -566,19 +583,6 @@ impl AdaptiveSamplingRuntime {
             stop,
             thread: Some(thread),
         })
-    }
-
-    fn disable_allowlist(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        match thread.join() {
-            Ok((mut map, interfaces)) => remove_allowlist_entries(&mut map, &interfaces),
-            Err(_) => log::warn!(
-                "AF_XDP adaptive sampling thread panicked; interface_allowlist entries were not removed"
-            ),
-        }
     }
 }
 
