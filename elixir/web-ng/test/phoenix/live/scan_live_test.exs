@@ -4,13 +4,15 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
   import Phoenix.LiveViewTest
   import ServiceRadarWebNG.ScanPolicyHelpers
 
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
+  alias ServiceRadarWebNG.Devices.ManualDeviceCreator
 
   @moduletag :web_ng_shared_fixture_db
 
   setup %{conn: conn} do
     user = AshTestHelpers.admin_user_fixture()
-    %{conn: log_in_user(conn, user)}
+    %{conn: log_in_user(conn, user), scope: Scope.for_user(user)}
   end
 
   test "renders the ad-hoc scan console for an authorized user", %{conn: conn} do
@@ -85,6 +87,28 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
 
     assert [%{status: :failed, error: error}] = scan_runs(agent_id)
     assert error == ~s({:agent_capability_missing, "#{agent_id}", "scan.run_adhoc"})
+  end
+
+  test "adding a missing address does not count a device that now has another address", %{conn: conn, scope: scope} do
+    restrict_scans_to_inventory!()
+
+    {:ok, device} = ManualDeviceCreator.create(scope, %{ip: "192.0.2.65"})
+    device |> Ash.Changeset.for_update(:update, %{ip: "192.0.2.66"}) |> Ash.update!(scope: scope)
+
+    {:ok, view, _html} = live(conn, ~p"/scans")
+
+    agent_id = "agent-scan-readdressed-#{System.unique_integer([:positive])}"
+    assert run_scan(view, agent_id, "192.0.2.65\n198.51.100.65") =~ "2 target(s) are not in inventory."
+
+    html = view |> element(~s(button[phx-click="add_missing"])) |> render_click()
+
+    assert html =~
+             "Added 1 device(s) to inventory (1 failed). " <>
+               "1 target(s) belong to an existing device with a different address."
+
+    missing = view |> element("span.font-mono") |> render()
+    assert missing =~ "192.0.2.65"
+    refute missing =~ "198.51.100.65"
   end
 
   defp run_scan(view, agent_id, targets) do
