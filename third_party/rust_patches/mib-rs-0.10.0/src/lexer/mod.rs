@@ -677,6 +677,8 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         self.advance(); // consume opening quote
         // Looked up once, at the first line that looks like code.
         let mut is_closed = None;
+        // Lines in front of this place are comments, which say nothing about the code behind.
+        let mut comments_end = 0;
 
         loop {
             match self.peek() {
@@ -684,10 +686,12 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                 Some(b'\n' | b'\r') => {
                     let line_end = self.pos;
                     self.skip_whitespace();
-                    if !self.is_fork
-                        && self.at_code_line()
-                        && !*is_closed.get_or_insert_with(|| self.string_is_closed())
-                    {
+                    if self.is_fork || self.pos < comments_end {
+                        continue;
+                    }
+                    if !self.at_code_line() {
+                        comments_end = self.look_ahead().next_significant().span.byte_range().start;
+                    } else if !*is_closed.get_or_insert_with(|| self.string_is_closed()) {
                         self.pos = line_end;
                         return self.unterminated_string(start);
                     }
@@ -932,14 +936,18 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         self.skip_comment_body(false);
     }
 
-    /// The kind of the next token that is no comment.
-    fn next_kind(&mut self) -> SyntaxKind {
+    /// The next token that is no comment.
+    fn next_significant(&mut self) -> Token {
         loop {
-            let kind = self.next_token().kind;
-            if kind != SyntaxKind::Comment {
-                return kind;
+            let token = self.next_token();
+            if token.kind != SyntaxKind::Comment {
+                return token;
             }
         }
+    }
+
+    fn next_kind(&mut self) -> SyntaxKind {
+        self.next_significant().kind
     }
 
     /// The kinds of the next three tokens. The lexer would skip a body after MACRO or

@@ -18,15 +18,17 @@ pub(crate) type Closure = BTreeMap<Arc<str>, ModuleId>;
 type Meaning = Option<ModuleId>;
 
 /// What a module name leads to from one pack. An old name leads to two modules.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Found {
     meanings: Vec<(Arc<str>, Meaning)>,
+    /// The module that replaced an old one, when only the old one is here.
+    absent: Option<Arc<str>>,
     /// The modules are in an unrelated pack.
     foreign: bool,
 }
 
 /// A module name that a module writes.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Wanted {
     module: String,
     line: usize,
@@ -41,7 +43,8 @@ struct Wanted {
 ///
 /// The first module that uses a name decides what it means. The modules of the pack come
 /// first, then the standard modules and then the others, so that no other vendor decides
-/// what a name of this pack means.
+/// what a name of this pack means. A module that the compiler brings has names that need no
+/// import, so it always means what it means to this pack.
 pub(crate) fn closure(
     library: &mut Library,
     pack: usize,
@@ -55,20 +58,30 @@ pub(crate) fn closure(
     let mut pending: BTreeSet<_> = own.iter().map(|&id| turn(library, pack, id)).collect();
     let mut found: HashMap<(usize, String), Found> = HashMap::new();
     let mut same_text = Vec::new();
+    let mut absent = Vec::new();
     while let Some((.., writer)) = pending.pop_first() {
         for wanted in names_in(library, writer) {
-            let found = look_up(library, &mut found, writer, &wanted)?;
+            let found = look_up(library, &mut found, writer, &wanted)?.clone();
             let own = library.modules[writer].pack == pack;
             if found.meanings.is_empty() && own && wanted.imported {
                 let reason = format!("no pack has the module {}", wanted.module);
                 let kind = FindingKind::MissingImport;
                 findings.push(finding(library, kind, writer, &wanted, reason));
             }
+            absent.extend(found.absent.map(|module| (writer, wanted.clone(), module)));
             for (module, meaning) in &found.meanings {
-                let used = *decided.entry(module.clone()).or_insert_with(|| {
-                    pending.extend(meaning.map(|id| turn(library, pack, id)));
-                    *meaning
-                });
+                let used = match decided.get(module) {
+                    Some(&used) => used,
+                    None => {
+                        let used = match is_base_module(module) {
+                            true => related(library, pack, module)?,
+                            false => *meaning,
+                        };
+                        pending.extend(used.map(|id| turn(library, pack, id)));
+                        decided.insert(module.clone(), used);
+                        used
+                    }
+                };
                 if let Some(reason) = other_copy(library, module, used, *meaning) {
                     let kind = FindingKind::ImportFromOtherCopy;
                     findings.push(finding(library, kind, writer, &wanted, reason));
@@ -81,6 +94,17 @@ pub(crate) fn closure(
                 }
                 same_text.extend(meaning.filter(|_| *meaning != used));
             }
+        }
+    }
+
+    // The resolver looks for a symbol that the old module does not have in the new one, also
+    // when only another vendor brought that.
+    for (writer, wanted, module) in absent {
+        if let Some(&Some(id)) = decided.get(&module) {
+            let place = place(library, Some(id));
+            let reason = format!("a symbol that is not in it is taken from {module} {place}");
+            let kind = FindingKind::ImportFromOtherPack;
+            findings.push(finding(library, kind, writer, &wanted, reason));
         }
     }
 
@@ -149,37 +173,49 @@ fn look_up<'f>(
     Ok(&found[&key])
 }
 
+/// The module with this name in the pack, or else in the standard modules.
+fn related(library: &mut Library, pack: usize, name: &str) -> Result<Meaning, CompileError> {
+    let packs = library.other_packs(pack);
+    let standard = packs.filter(|(_, class)| *class == PackClass::Standard);
+    let packs: Vec<usize> = [pack].into_iter().chain(standard.map(|it| it.0)).collect();
+    for pack in packs {
+        if let Some(module) = library.in_pack(pack, name)? {
+            return Ok(Some(module));
+        }
+    }
+    Ok(None)
+}
+
 /// An old name stands for itself and for the module that replaced it, symbol by symbol, so
 /// both are looked up in the pack and in the standard modules. A module of an unrelated pack
 /// counts only when neither is there.
 fn find(library: &mut Library, pack: usize, name: &str) -> Result<Found, CompileError> {
     let names = [Some(name), base_module_import_alias(name)];
     let names: Vec<&str> = names.into_iter().flatten().collect();
-    let (standard, others): (Vec<_>, Vec<_>) = library
-        .other_packs(pack)
-        .partition(|(_, class)| *class == PackClass::Standard);
     let mut meanings = Vec::new();
     for &name in &names {
-        let mut meaning = library.in_pack(pack, name)?;
-        for &(other, _) in &standard {
-            if meaning.is_none() {
-                meaning = library.in_pack(other, name)?;
-            }
-        }
-        meanings.push((name.into(), meaning));
+        meanings.push((name.into(), related(library, pack, name)?));
     }
     if meanings.iter().any(|(_, meaning)| meaning.is_some())
         || names.iter().any(|name| is_base_module(name))
     {
         // Another pack still decides about the replacement when only the old module is here.
-        meanings.retain(|(other, meaning): &(Arc<str>, _)| {
-            meaning.is_some() || **other == *name || is_base_module(other)
-        });
+        let (meanings, absent): (Vec<(Arc<str>, _)>, Vec<_>) =
+            meanings
+                .into_iter()
+                .partition(|(other, meaning): &(Arc<str>, Meaning)| {
+                    meaning.is_some() || **other == *name || is_base_module(other)
+                });
         return Ok(Found {
             meanings,
+            absent: absent.into_iter().map(|(other, _)| other).next(),
             foreign: false,
         });
     }
+    let others: Vec<_> = library
+        .other_packs(pack)
+        .filter(|(_, class)| *class != PackClass::Standard)
+        .collect();
     for &wanted in &names {
         for &(other, _) in &others {
             if library.in_pack(other, wanted)?.is_none() {
@@ -192,6 +228,7 @@ fn find(library: &mut Library, pack: usize, name: &str) -> Result<Found, Compile
             }
             return Ok(Found {
                 meanings,
+                absent: None,
                 foreign: true,
             });
         }
