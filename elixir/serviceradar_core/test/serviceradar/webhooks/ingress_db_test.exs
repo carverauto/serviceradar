@@ -374,6 +374,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
                grant_id: grant,
                agent_id: agent_uid
              })
+
     moved = Edge.configure(assigned, agent_uid, %{"port" => 9900})
     assert moved["revision"] != config["revision"]
 

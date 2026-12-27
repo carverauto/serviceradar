@@ -74,65 +74,63 @@ defmodule ServiceRadar.Webhooks.Ingress do
   def deliver(endpoint, delivery, kind, payload, source_time \\ nil, deadline \\ deadline()) do
     ids = [Ecto.UUID.dump!(endpoint.id), Ecto.UUID.dump!(delivery)]
 
-    Repo.transaction(
-      fn ->
-        lock_budget!(deadline)
+    fn ->
+      lock_budget!(deadline)
+
+      Repo.query!(
+        """
+        DELETE FROM platform.webhook_receipts WHERE (endpoint_id, delivery_id) IN (
+          SELECT endpoint_id, delivery_id FROM platform.webhook_receipts
+          WHERE endpoint_id=$1
+            AND NOT (delivery_id=$2 AND result IN ('pending','unavailable'))
+            AND received_at < now() - CASE WHEN result IN ('pending','unavailable')
+              THEN interval '30 days' ELSE interval '8 days' END
+          FOR UPDATE SKIP LOCKED)
+        """,
+        ids
+      )
+
+      %{rows: [[state, time]]} =
+        Repo.query!(
+          """
+          INSERT INTO platform.webhook_receipts AS r (endpoint_id,delivery_id,event_type,result,received_at)
+          VALUES ($1,$2,$3,'pending',COALESCE($4::timestamp, now()::timestamp))
+          ON CONFLICT (endpoint_id,delivery_id) DO UPDATE SET result = r.result
+          RETURNING r.result, r.received_at
+          """,
+          ids ++ [kind, source_time && DateTime.to_naive(source_time)]
+        )
+
+      if state == "accepted" do
+        :duplicate
+      else
+        received = DateTime.from_naive!(time, "Etc/UTC")
+
+        result =
+          endpoint
+          |> GitHub.normalize(delivery, kind, payload, received)
+          |> publish(deadline)
 
         Repo.query!(
           """
-          DELETE FROM platform.webhook_receipts WHERE (endpoint_id, delivery_id) IN (
-            SELECT endpoint_id, delivery_id FROM platform.webhook_receipts
-            WHERE endpoint_id=$1
-              AND NOT (delivery_id=$2 AND result IN ('pending','unavailable'))
-              AND received_at < now() - CASE WHEN result IN ('pending','unavailable')
-                THEN interval '30 days' ELSE interval '8 days' END
-            FOR UPDATE SKIP LOCKED)
+          UPDATE platform.webhook_receipts
+          SET result=$3::text, received_at = CASE WHEN $3::text = 'accepted' THEN now()::timestamp ELSE received_at END
+          WHERE endpoint_id=$1 AND delivery_id=$2
           """,
-          ids
+          ids ++ [Atom.to_string(result)]
         )
 
-        %{rows: [[state, time]]} =
+        if result == :ping do
           Repo.query!(
-            """
-            INSERT INTO platform.webhook_receipts AS r (endpoint_id,delivery_id,event_type,result,received_at)
-            VALUES ($1,$2,$3,'pending',COALESCE($4::timestamp, now()::timestamp))
-            ON CONFLICT (endpoint_id,delivery_id) DO UPDATE SET result = r.result
-            RETURNING r.result, r.received_at
-            """,
-            ids ++ [kind, source_time && DateTime.to_naive(source_time)]
+            "UPDATE platform.webhook_endpoints SET pinged_at = GREATEST(pinged_at, $2) WHERE id=$1",
+            [hd(ids), DateTime.to_naive(received)]
           )
-
-        if state == "accepted" do
-          :duplicate
-        else
-          received = DateTime.from_naive!(time, "Etc/UTC")
-
-          result =
-            endpoint
-            |> GitHub.normalize(delivery, kind, payload, received)
-            |> publish(deadline)
-
-          Repo.query!(
-            """
-            UPDATE platform.webhook_receipts
-            SET result=$3::text, received_at = CASE WHEN $3::text = 'accepted' THEN now()::timestamp ELSE received_at END
-            WHERE endpoint_id=$1 AND delivery_id=$2
-            """,
-            ids ++ [Atom.to_string(result)]
-          )
-
-          if result == :ping do
-            Repo.query!(
-              "UPDATE platform.webhook_endpoints SET pinged_at = GREATEST(pinged_at, $2) WHERE id=$1",
-              [hd(ids), DateTime.to_naive(received)]
-            )
-          end
-
-          result
         end
-      end,
-      timeout: max(remaining(deadline), 1)
-    )
+
+        result
+      end
+    end
+    |> Repo.transaction(timeout: max(remaining(deadline), 1))
     |> case do
       {:ok, result} -> result
       {:error, :deadline} -> :unavailable
@@ -142,7 +140,9 @@ defmodule ServiceRadar.Webhooks.Ingress do
       if timed_out?(error), do: :unavailable, else: reraise(error, __STACKTRACE__)
   end
 
-  defp timed_out?(%Postgrex.Error{postgres: %{code: code}}), do: code in [:lock_not_available, :query_canceled]
+  defp timed_out?(%Postgrex.Error{postgres: %{code: code}}),
+    do: code in [:lock_not_available, :query_canceled]
+
   defp timed_out?(%DBConnection.ConnectionError{}), do: true
   defp timed_out?(_), do: false
 
