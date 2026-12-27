@@ -181,14 +181,17 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     local_only = "host must be localhost if a path is present"
     port = "Port number was not a decimal number between 0 and 65535"
     access = "fatal: unable to access 'https://git.example.com/playbooks.git/'"
+    mirror = "fatal: unable to access 'https://mirror.example.invalid/x.git/'"
     bad_port = "URL rejected: Port number was not a decimal number between 0 and 65535"
     malformed = "URL rejected: Malformed input to a URL function"
     refused = "Couldn't connect to server"
+    tls_name = "SSL: no alternative certificate subject name matches target host name"
+    tls_closed = "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to"
 
     # The proxy messages are what git prints when HTTPS_PROXY holds the value in them. The
     # 'unable to access' messages are what it prints when its configuration rewrites the
     # repository's address to one with credentials: it removes those up to the first @, but
-    # only when that @ comes before any slash. The other messages are made up.
+    # only when that @ comes before any slash. The TLS and other messages are made up.
     for {output, expected} <- [
           {"fatal: Invalid proxy URL 'svc:Secret#1@proxy.example.invalid:3128': #{socks_only}",
            "fatal: Invalid proxy URL '<proxy>': #{socks_only}"},
@@ -212,8 +215,14 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
            "fatal: unable to access '<credentials>@example.invalid/x.git/': #{malformed}"},
           {"fatal: https://deploy:S ec/ret1@example.invalid/x.git/info/refs not valid",
            "fatal: <credentials>@example.invalid/x.git/info/refs not valid"},
-          {"fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: deploy",
-           "fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: <host>"},
+          {"#{mirror}: Could not resolve host: deploy",
+           "#{mirror}: Could not resolve host: <host>"},
+          {"#{mirror}: Could not resolve host: mirror.example.invalid",
+           "#{mirror}: Could not resolve host: mirror.example.invalid"},
+          {"#{mirror}: Failed to connect to 3fff:100::7 port 443 after 0 ms: #{refused}",
+           "#{mirror}: Failed to connect to <host> after 0 ms: #{refused}"},
+          {"#{mirror}: #{tls_name} 'deploy'", "#{mirror}: #{tls_name} '<host>'"},
+          {"#{mirror}: #{tls_closed} deploy:12", "#{mirror}: #{tls_closed} <host>"},
           {"fatal: unable to access 'https://deploy:12/3@example.invalid/x.git/': " <>
              "Failed to connect to deploy port 12 after 0 ms: #{refused}",
            "fatal: unable to access '<credentials>@example.invalid/x.git/': " <>
@@ -225,6 +234,32 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
            "fatal: Invalid proxy type 'socks9': expected one of 'socks5', 'http'"}
         ] do
       assert failure_reason(base, output) == expected
+    end
+  end
+
+  test "a refused proxy is named unless git's address for the repository has credentials", %{
+    base: base
+  } do
+    output =
+      "fatal: unable to access 'https://git.example.com/playbooks.git/': " <>
+        "Failed to connect to 192.0.2.7 port 3128 after 0 ms: Couldn't connect to server"
+
+    # Git prints the same address when its configuration adds credentials to it.
+    for {address, expected} <- [
+          {"https://git.example.com/",
+           "fatal: unable to access '<repository>': " <>
+             "Failed to connect to 192.0.2.7 port 3128 after 0 ms: Couldn't connect to server"},
+          {"https://192.0.2.7:3128?x@git.example.com/",
+           "fatal: unable to access '<repository>': " <>
+             "Failed to connect to <host> after 0 ms: Couldn't connect to server"}
+        ] do
+      rewrite = ["-c", "url.#{address}.insteadOf=https://git.example.com/"]
+
+      runner = fn "git", args, opts ->
+        if "--get-url" in args, do: run_git(rewrite ++ args, opts), else: {output, 128}
+      end
+
+      assert failure_reason(base, output, git_runner: runner) == expected
     end
   end
 
@@ -249,6 +284,20 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     # Git leaves out what does not fit in 4096 bytes, here the @ that ends the credentials.
     cut = "fatal: unable to access 'https://deploy:" <> String.duplicate("k/", 2027)
     assert failure_reason(base, cut) == "fatal: unable to access '<credentials>"
+
+    # The line git cut is shorter once the repository's address in it is replaced.
+    url = "https://git.example.com/" <> String.duplicate("team/", 80) <> "site.git"
+    moved = "fatal: '#{url}' moved to 'https://deploy:"
+    cut = moved <> String.duplicate("k", 4095 - byte_size(moved))
+    assert failure_reason(base, cut, git_url: url) == "fatal: '<credentials>"
+  end
+
+  test "the repository's address is named when its path holds an @", %{base: base} do
+    url = "https://git.example.com/team@one/playbooks.git"
+    output = "fatal: unable to access '#{url}/': Could not resolve host: git.example.com"
+
+    assert failure_reason(base, output, git_url: url) ==
+             "fatal: unable to access '<repository>': Could not resolve host: git.example.com"
   end
 
   test "a cache directory that cannot be created is recorded without its path", %{tmp_dir: tmp} do
@@ -266,9 +315,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
   end
 
   test "a failure git reports about the cache directory is recorded without its path", %{
-    tmp_dir: tmp,
-    base: base
+    tmp_dir: tmp
   } do
+    base = Path.join(tmp, "play@books")
     File.mkdir_p!(Path.join(tmp, "volume"))
     File.ln_s!("volume", base)
 
@@ -499,9 +548,9 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
   end
 
   # What a sync records when git fails with `output`.
-  defp failure_reason(base, output) do
-    {result, _rows, recorded} =
-      sync_catalog(base, git_runner: fn "git", _args, _opts -> {output, 128} end)
+  defp failure_reason(base, output, opts \\ []) do
+    failing = fn "git", _args, _opts -> {output, 128} end
+    {result, _rows, recorded} = sync_catalog(base, Keyword.put_new(opts, :git_runner, failing))
 
     assert {:error, {:git_failed, 128, reason}} = result
     assert recorded.last_sync_summary == "git sync failed: " <> reason

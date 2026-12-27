@@ -40,16 +40,20 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   ]
 
   # From where an address can begin to the end of the text: an opening quote, which is
-  # kept, or else the first word that holds a scheme or an @, or that ends the text.
+  # kept, or else the first word that holds a scheme or an @, or that ends the text. The
+  # part before a space in credentials with neither a quote nor a scheme is not recognized;
+  # git quotes an address or prints it with its scheme.
   @address_onward ~r/(?:(?<![A-Za-z0-9])(['"])|(?<![^ \t])[^ \t]*?(?::\/\/|@|\z)).*/s
 
   @printed_host ~r/(?:<credentials>@|:\/\/)([^\/:?# \t\n'"]+)/
 
-  # The host a transfer error names, with its port.
-  @tried_host ~r/
-    (?:resolve[ ]host:[ ]|target[ ][a-z0-9 ]{1,20}[ ]')\K[^ \t\n'",;]+ |
-    connect(?:ion)?[ ]to[ ]\K[^ \t\n:]+(?:(?:[ ]via[ ][^ \t\n]+)?[ ]port[ ]|:)\d+
-  /x
+  # The host a transfer error names, which is captured, with its port.
+  @tried_host ~r/(?|
+    resolve[ ]host:[ ]\K([^ \t\n'",;]+) |
+    target[ ][a-z0-9 ]{1,20}[ ]'\K([^ \t\n'",;]+) |
+    connect[ ]to[ ]\K([^ \t\n]+)[ ]port[ ]\d+ |
+    connection[ ]to[ ]\K([^ \t\n]+):\d+
+  )/x
 
   @doc """
   Clones the repository into `repo_dir`, or fetches and resets the clone already there.
@@ -176,45 +180,65 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   end
 
   defp git(clone, args, cd) do
-    cmd_opts = [env: @git_env, stderr_to_stdout: true]
-    cmd_opts = if cd, do: [{:cd, cd} | cmd_opts], else: cmd_opts
+    case run(clone, args, cd) do
+      {output, 0} ->
+        {:ok, output}
 
-    # Links in the repository are checked out as plain files holding the link text.
-    case clone.runner.("git", ["-c", "core.symlinks=false" | args], cmd_opts) do
-      {output, 0} -> {:ok, output}
-      {output, code} -> {:error, {:git_failed, code, failure_reason(args, code, output, clone)}}
+      {output, code} ->
+        {:error, {:git_failed, code, failure_reason(args, code, output, clone, cd)}}
     end
   rescue
     err in ErlangError -> {:error, {:git_unavailable, Exception.message(err)}}
   end
 
+  defp run(clone, args, cd) do
+    cmd_opts = [env: @git_env, stderr_to_stdout: true]
+    cmd_opts = if cd, do: [{:cd, cd} | cmd_opts], else: cmd_opts
+
+    # Links in the repository are checked out as plain files holding the link text.
+    clone.runner.("git", ["-c", "core.symlinks=false" | args], cmd_opts)
+  end
+
   # A call that failed without a message still reports which call it was.
-  defp failure_reason([subcommand | _], code, output, clone) do
+  defp failure_reason([subcommand | _], code, output, clone, cd) do
     case output |> String.replace_invalid() |> diagnostic() do
       "" ->
         "git #{subcommand} exited with status #{code}"
 
       message ->
         message
-        |> name_repository(clone.url)
-        |> name_cache(clone.dir)
-        |> redact()
-        |> hide_tried_hosts(clone.url)
+        |> redact(clone)
+        |> hide_tried_hosts(clone, cd)
         |> keep_end()
     end
   end
 
-  # The repository row shows its address, so a long one cannot crowd out the cause.
-  defp name_repository(message, nil), do: message
+  # The names go in first: the repository's address and the cache path can hold an @. Git's
+  # limit applies to the line it printed, so the length is taken before them.
+  defp redact(message, clone) do
+    names = repository_name(clone.url) ++ cache_name(clone.dir)
 
-  defp name_repository(message, url) do
+    message
+    |> String.split("\n")
+    |> Enum.map_join("\n", fn line ->
+      names
+      |> Enum.reduce(line, fn {path, name}, line -> String.replace(line, path, name) end)
+      |> hide_proxy()
+      |> hide_userinfo(byte_size(line) >= @cut_line_bytes)
+    end)
+  end
+
+  # The repository row shows its address, so a long one cannot crowd out the cause.
+  defp repository_name(nil), do: []
+
+  defp repository_name(url) do
     stem = url |> String.trim_trailing("/") |> String.replace_suffix(".git", "")
-    String.replace(message, ~r/#{Regex.escape(stem)}(?:\.git)?\/?(?![^\s'"])/, "<repository>")
+    [{~r/#{Regex.escape(stem)}(?:\.git)?\/?(?![^\s'"])/, "<repository>"}]
   end
 
   # Git prints the clone's path as it was given or with its symbolic links resolved, and
   # names the cache directory alone when that is a mount point.
-  defp name_cache(message, repo_dir) do
+  defp cache_name(repo_dir) do
     {base, name} = {Path.dirname(repo_dir), Path.basename(repo_dir)}
 
     # The longest comes first, because one of these can be the beginning of another.
@@ -223,8 +247,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
       |> Enum.sort_by(&byte_size/1, :desc)
       |> Enum.map_join("|", &Regex.escape/1)
 
-    path = ~r/(?<![^\s'"(=])(?:#{bases})(?:\/#{Regex.escape(name)})?/
-    String.replace(message, path, "<cache>")
+    [{~r/(?<![^\s'"(=])(?:#{bases})(?:\/#{Regex.escape(name)})?/, "<cache>"}]
   end
 
   defp real_path(path), do: path |> Path.expand() |> Path.split() |> real_path("/", @max_symlinks)
@@ -274,37 +297,35 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
   # An accepted address carries no credentials, but git can print one it was redirected
   # or rewritten to, and a proxy value it refuses. A refused value need not hold an @, so
   # it is replaced whole.
-  defp redact(message) do
+  defp hide_proxy(line) do
     # Only a quote before the cause ends a proxy value. If Git truncated the
     # message, redact through the end of the line even if the value contains quotes.
-    message
+    line
     |> String.replace(
       ~r/((?:Invalid proxy URL|Unsupported proxy syntax in) )'(?:.*'(?=: )|.*)/,
       "\\1'<proxy>'"
     )
     |> String.replace(~r/(credential url cannot be parsed: ).+/, "\\1<credentials>")
-    |> String.split("\n")
-    |> Enum.map_join("\n", &hide_userinfo/1)
+  end
+
+  # The @ that ends the credentials can be in the part git left out of a line it cut, so
+  # nothing after the start of an address is kept, nor anything past git's own limit.
+  defp hide_userinfo(line, true = _cut) do
+    if String.contains?(line, ["://", "@"]),
+      do: line |> binary_part(0, min(byte_size(line), @cut_line_bytes)) |> replace_address(),
+      else: line
   end
 
   # A user name or password can hold any character that also ends an address, so nothing
   # inside one shows where it stops. A host cannot hold an @: whatever stands between the
   # first place on the line where an address can begin and the last @ is replaced. That
   # also shortens a mail address or a file name with an @.
-  defp hide_userinfo(line) do
-    case :binary.matches(line, "@") do
-      _marks when byte_size(line) >= @cut_line_bytes ->
-        # The @ that ends the credentials can be in the part git left out, so nothing after
-        # the start of an address is kept, nor anything past git's own limit.
-        if String.contains?(line, ["://", "@"]),
-          do: line |> binary_part(0, @cut_line_bytes) |> replace_address(),
-          else: line
-
-      [] ->
+  defp hide_userinfo(line, false = _cut) do
+    case line |> :binary.matches("@") |> List.last() do
+      nil ->
         line
 
-      marks ->
-        {at, 1} = List.last(marks)
+      {at, 1} ->
         replace_address(binary_part(line, 0, at)) <> binary_part(line, at, byte_size(line) - at)
     end
   end
@@ -313,16 +334,36 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
     do: String.replace(text, @address_onward, "\\1<credentials>", global: false)
 
   # Git and its transfer library disagree on where credentials with a /, ? or # end, so
-  # the host a transfer error names can be a part of them. It is kept only when an
-  # address shows the same host.
-  defp hide_tried_hosts(message, url) do
-    shown =
-      @printed_host
-      |> Regex.scan("#{message}\n#{url}", capture: :all_but_first)
-      |> MapSet.new()
+  # the host a transfer error names can be a part of them. One that no address shows, such
+  # as a proxy, is kept only when no address in use has credentials.
+  defp hide_tried_hosts(message, clone, cd) do
+    shown = captures(@printed_host, "#{message}\n#{clone.url}")
 
-    Regex.replace(@tried_host, message, fn tried ->
-      if [tried |> String.split([" ", ":"]) |> hd()] in shown, do: tried, else: "<host>"
-    end)
+    cond do
+      MapSet.subset?(captures(@tried_host, message), shown) ->
+        message
+
+      not String.contains?(message, "<credentials>") and plain_address?(clone, cd) ->
+        message
+
+      true ->
+        Regex.replace(@tried_host, message, fn tried, host ->
+          if host in shown, do: tried, else: "<host>"
+        end)
+    end
+  end
+
+  defp captures(pattern, text),
+    do: pattern |> Regex.scan(text, capture: :all_but_first) |> MapSet.new(&hd/1)
+
+  # Git's configuration can rewrite the repository's address to one with credentials. Git
+  # removes them from most messages, so it is asked which address it uses.
+  defp plain_address?(%{url: nil}, _cd), do: false
+
+  defp plain_address?(clone, cd) do
+    case run(clone, ["ls-remote", "--get-url", "--end-of-options", clone.url], cd) do
+      {address, 0} -> not String.contains?(address, "@")
+      {_output, _code} -> false
+    end
   end
 end
