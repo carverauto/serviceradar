@@ -83,7 +83,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
           {~S|in:devices !vendor_name:(Example,Other)|,
            ~S|in:devices !vendor_name:(Example,Other) sort:last_seen:desc limit:100|},
           {~S|in:devices vendor_name:O'Brien limit:10|, ~S|in:devices vendor_name:O'Brien sort:last_seen:desc limit:10|},
-          {~S|in:devices vendor_name:("O'Brien")|, ~S|in:devices vendor_name:"O'Brien" sort:last_seen:desc limit:100|}
+          {~S|in:devices vendor_name:("O'Brien")|, ~S|in:devices vendor_name:"O'Brien" sort:last_seen:desc limit:100|},
+          {~S|in:devices vendor_name:(A,B)|, ~S|in:devices vendor_name:(A,B) sort:last_seen:desc limit:100|}
         ] do
       assert {:ok, state} = Builder.parse(query), query
       assert Builder.build(state) == written
@@ -113,7 +114,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
           ~S|in:devices vendor_name:(Example)x|,
           ~S|in:devices !vendor_name:("\<unknown>")|,
           ~S|in:devices !vendor_name:("Example)|,
-          ~S|in:devices !vendor_name:(Example)x|
+          ~S|in:devices !vendor_name:(Example)x|,
+          ~S|in:devices vendor_name:("A,,B")|,
+          ~S|in:devices vendor_name:("A,B")|,
+          ~S|in:devices !vendor_name:("A,B")|
         ] do
       assert Builder.parse(query) == {:error, :unsupported_list}, query
     end

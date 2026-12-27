@@ -47,7 +47,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
           {~S|in:devices vendor_name:('80%')|, ~S|in:devices vendor_name:('80%') include_deleted:true|},
           {~S|in:devices vendor_name:["Lab A"]|, ~S|in:devices vendor_name:["Lab A"] include_deleted:true|},
           {~S|in:devices vendor_name:('Lab limit:10')|, ~S|in:devices vendor_name:('Lab limit:10') include_deleted:true|},
-          {~S|in:devices vendor_name:[80%]|, ~S|in:devices vendor_name:[80%] include_deleted:true|}
+          {~S|in:devices vendor_name:[80%]|, ~S|in:devices vendor_name:[80%] include_deleted:true|},
+          {~S|in:devices vendor_name:("A,,B")|, ~S|in:devices vendor_name:("A,,B") include_deleted:true|}
         ] do
       assert Helpers.toggle_include_deleted_query(link_query) == toggled
     end

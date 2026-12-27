@@ -1005,7 +1005,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
       end
 
     is_binary(value) and value != "" and not String.contains?(value, "\"") and
-      not String.match?(value, ~r/[\s%]/u) and not String.starts_with?(value, ["<", ">"])
+      not String.match?(value, ~r/[\s%,]/u) and not String.starts_with?(value, ["<", ">"])
   end
 
   defp unwrap_contains_like("%" <> rest) do
