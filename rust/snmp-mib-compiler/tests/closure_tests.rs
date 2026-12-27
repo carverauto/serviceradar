@@ -224,6 +224,10 @@ fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
         let import = "IMPORTS enterprises FROM RFC1155-SMI;".to_string();
         (import, body.to_string())
     };
+    let twice = |first: &str| {
+        let last = "a OBJECT IDENTIFIER ::= { enterprises 99004 6 }";
+        qualified(&format!("a OBJECT IDENTIFIER ::= {{ {first} }}\n{last}"))
+    };
     let newer = "a OBJECT IDENTIFIER ::= { RFC-1213.newer 6 }";
     // The modules, the number that `a` is below, and the lines that are reported.
     let cases = [
@@ -304,16 +308,21 @@ fn a_symbol_from_the_replacement_of_another_vendor_is_reported() {
             None,
             vec![],
         ),
-        // Only the last `a` counts, but the label of the first one is used.
+        // Only the last `a` counts, but a label of the first one is used.
         (
             old,
             new,
-            qualified(
-                "a OBJECT IDENTIFIER ::= { RFC-1213.newer label(7) 1 }\n\
-                 a OBJECT IDENTIFIER ::= { enterprises 99004 6 }",
-            ),
+            twice("RFC-1213.newer label(7) 1"),
             Some(99004),
             vec![2],
+        ),
+        (old, new, twice("RFC-1213.newer(7) 6"), Some(99004), vec![]),
+        (
+            old,
+            new,
+            twice("enterprises label(99005) RFC-1213.newer"),
+            Some(99004),
+            vec![],
         ),
     ];
     for (old, new, (imports, body), number, lines) in cases {

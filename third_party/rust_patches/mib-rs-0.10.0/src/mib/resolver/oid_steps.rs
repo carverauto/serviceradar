@@ -87,16 +87,6 @@ pub(super) fn components<'a>(ctx: &'a ResolverContext, od: &OidDef) -> &'a [OidC
     definition.oid().map_or(&[], |oid| &oid.components)
 }
 
-/// Whether an OID writes a label. A label counts also when another definition has the name.
-pub(super) fn has_label(ctx: &ResolverContext, od: &OidDef) -> bool {
-    components(ctx, od).iter().any(|component| {
-        matches!(
-            component,
-            OidComponent::NamedNumber { .. } | OidComponent::QualifiedNamedNumber { .. }
-        )
-    })
-}
-
 impl Names {
     pub fn new(ctx: &ResolverContext, oid_defs: &[OidDef]) -> Self {
         let mut names = Self {
@@ -254,12 +244,20 @@ impl Names {
     }
 
     /// Records the names of an OID that an old module name led to in the module that replaced
-    /// it. Only a name that decides a node counts, up to the first step that has none.
+    /// it. Only a name that decides a node counts, up to the first step that has none. Of a
+    /// superseded definition, that is what its last label needs.
     pub fn record_replaced(&self, ctx: &mut ResolverContext, od: &OidDef, steps: &Steps) {
-        let reached = components(ctx, od).iter().take(steps.nodes.len() + 1);
-        let reached: Vec<_> = reached.cloned().enumerate().collect();
-        for (step, component) in reached {
-            let (of, name, range) = match &component {
+        let components = components(ctx, od).to_vec();
+        let is_label = |step: &usize| {
+            let label = self.written_label(ctx, od.ir_mod, *step, &components[*step]);
+            label.is_some()
+        };
+        let mut used = components.len().min(steps.nodes.len() + 1);
+        if od.is_superseded() {
+            used = (0..used).rfind(is_label).unwrap_or(0);
+        }
+        for (step, component) in components[..used].iter().enumerate() {
+            let (of, name, range) = match component {
                 OidComponent::QualifiedName {
                     module,
                     name,

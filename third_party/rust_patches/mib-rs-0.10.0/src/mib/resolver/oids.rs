@@ -39,7 +39,7 @@ impl OidDef {
 
     /// Whether another definition of the module has the name instead. Only the labels count
     /// then.
-    fn is_superseded(&self) -> bool {
+    pub(super) fn is_superseded(&self) -> bool {
         self.symbol.name.is_empty()
     }
 }
@@ -90,9 +90,7 @@ pub(super) fn resolve_oids(ctx: &mut ResolverContext) {
     let mut labels = HashSet::new();
     for (position, (od, steps)) in oid_defs.iter().zip(&all).enumerate() {
         name_labels(ctx, &names, &mut labels, position, od, steps);
-        if !od.is_superseded() || oid_steps::has_label(ctx, od) {
-            names.record_replaced(ctx, od, steps);
-        }
+        names.record_replaced(ctx, od, steps);
         if od.is_superseded() {
             continue;
         }
