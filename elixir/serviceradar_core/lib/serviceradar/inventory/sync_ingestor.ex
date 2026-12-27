@@ -56,7 +56,8 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
       availability_evidence:
         Keyword.get(opts, :availability_evidence, &SyncEvidence.default_observation/1),
       on_batch_committed: Keyword.get(opts, :on_batch_committed),
-      plugin_assignment_id: provenance_assignment_id(Keyword.get(opts, :plugin_status))
+      plugin_assignment_id:
+        PluginResultProvenance.assignment_id(Keyword.get(opts, :plugin_status))
     }
 
     Logger.info("SyncIngestor: Processing #{total_count} updates in batches of #{@batch_size}")
@@ -141,17 +142,6 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     |> Enum.map(&%{&1 | plugin_assignment_id: write_opts.plugin_assignment_id})
     |> ingest_normalized(actor, write_opts, 1)
   end
-
-  defp provenance_assignment_id(status) when is_map(status) do
-    with %{"assignment_id" => assignment_id} <- PluginResultProvenance.from_status(status),
-         {:ok, uuid} <- Ecto.UUID.cast(assignment_id) do
-      uuid
-    else
-      _ -> nil
-    end
-  end
-
-  defp provenance_assignment_id(_status), do: nil
 
   # One pass of resolve -> fenced write -> dependent writes. Identity is resolved
   # once and written later, so the write is fenced (Identity.Fence): the device

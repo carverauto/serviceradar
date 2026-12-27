@@ -13,11 +13,13 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
   alias ServiceRadar.Inventory.DeletedDeviceSighting
   alias ServiceRadar.Inventory.DeletedDeviceSightings
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.SweepGroup
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.Devices.DeletedStillSeen
   alias ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions
+  alias ServiceRadarWebNG.Devices.DeletedStillSeen.Observers
 
   require Ash.Query
 
@@ -51,6 +53,15 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       assert has_element?(view, row(device), to_string(ctx.operator.email))
       assert has_element?(view, row(device), ctx.group.name)
       assert has_element?(view, "#{row(device)} [data-reported=hostname]", "new01.example.com")
+    end
+
+    test "names a plugin observer by the package its agent runs during a rollout", ctx do
+      %{assignment: assignment, agent: agent, candidate: candidate} = rolled_out_assignment!()
+
+      observer = %{name: "#{candidate.name} on #{agent}", target: {:plugin, candidate.id}}
+
+      assert Observers.resolve(ctx.scope, [{:sync, assignment}, {:camera, assignment}]) ==
+               %{{:sync, assignment} => observer, {:camera, assignment} => observer}
     end
 
     test "gets devices with an agent online first, one row and one count per device", ctx do
@@ -363,6 +374,59 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       DeletedDeviceSightings.record(:sweep, [
         Map.merge(%{device_uid: device.uid, observer_ref: group_id, address: device.ip}, Map.new(reported))
       ])
+  end
+
+  # An assignment whose agent runs a rollout candidate instead of its stable package.
+  defp rolled_out_assignment! do
+    n = System.unique_integer([:positive])
+    plugin_id = "invented-discovery-plugin-#{n}"
+    agent = "invented-agent-#{n}"
+    assignment = Ecto.UUID.generate()
+
+    Repo.query!("INSERT INTO platform.plugins (plugin_id, name) VALUES ($1, $1)", [plugin_id])
+
+    [stable, candidate] =
+      for version <- ["1.0.0", "1.1.0"] do
+        name = "invented-discovery-#{n}-#{version}"
+
+        %{rows: [[id]]} =
+          Repo.query!(
+            """
+            INSERT INTO platform.plugin_packages (plugin_id, name, version, entrypoint, outputs)
+            VALUES ($1, $2, $3, 'run_check', 'serviceradar.plugin_result.v1')
+            RETURNING id::text
+            """,
+            [plugin_id, name, version]
+          )
+
+        %{id: id, name: name}
+      end
+
+    %{rows: [[rollout]]} =
+      Repo.query!(
+        """
+        INSERT INTO platform.addon_rollouts
+          (artifact_kind, addon_id, source_type, source_id, partition_id,
+           previous_plugin_package_id, candidate_plugin_package_id, state, inserted_at, updated_at)
+        VALUES ('wasm_plugin', $1, 'assignment', $2::text::uuid, 'default',
+                $3::text::uuid, $4::text::uuid, 'running', now(), now())
+        RETURNING id::text
+        """,
+        [plugin_id, assignment, stable.id, candidate.id]
+      )
+
+    Repo.query!(
+      """
+      INSERT INTO platform.plugin_assignments
+        (id, agent_uid, partition_id, plugin_package_id, plugin_id,
+         rollout_plugin_package_id, rollout_id, rollout_started_at)
+      VALUES ($1::text::uuid, $2, 'default', $3::text::uuid, $4,
+              $5::text::uuid, $6::text::uuid, now())
+      """,
+      [assignment, agent, stable.id, plugin_id, candidate.id, rollout]
+    )
+
+    %{assignment: assignment, agent: agent, candidate: candidate}
   end
 
   defp sightings(device) do

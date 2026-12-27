@@ -48,6 +48,20 @@ defmodule ServiceRadar.Observability.PluginResultProvenance do
   def from_status(_status), do: nil
 
   @doc """
+  Returns the canonical UUID of the assignment the host stamped on `status`, or
+  `nil` when it stamped none or the value is not a UUID.
+  """
+  @spec assignment_id(map() | nil) :: String.t() | nil
+  def assignment_id(status) do
+    with %{"assignment_id" => assignment_id} <- from_status(status),
+         {:ok, uuid} <- Ecto.UUID.cast(assignment_id) do
+      uuid
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   Reads the provenance stored in a plugin service status or state `details`
   value (a JSON string or decoded map). Returns `nil` when none was recorded.
   """

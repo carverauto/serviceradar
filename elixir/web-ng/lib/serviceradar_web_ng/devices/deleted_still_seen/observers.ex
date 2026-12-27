@@ -62,12 +62,14 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Observers do
 
   defp plugins(scope, keys) do
     ids = uuids(keys, :camera) ++ uuids(keys, :sync)
-    assignments = read_ids(PluginAssignment, scope, ids, [:id, :plugin_package_id, :agent_uid])
+    fields = [:id, :plugin_package_id, :rollout_plugin_package_id, :agent_uid]
+    assignments = read_ids(PluginAssignment, scope, ids, fields)
 
-    package_ids = assignments |> Enum.map(& &1.plugin_package_id) |> Enum.uniq()
+    package_ids = assignments |> Enum.map(&PluginAssignment.effective_package_id/1) |> Enum.uniq()
     packages = PluginPackage |> read_ids(scope, package_ids, [:id, :name]) |> Map.new(&{&1.id, &1.name})
 
-    for %{id: id, plugin_package_id: package_id} = assignment <- assignments,
+    for %{id: id} = assignment <- assignments,
+        package_id = PluginAssignment.effective_package_id(assignment),
         name = packages[package_id],
         kind <- [:camera, :sync],
         into: %{} do
