@@ -111,6 +111,37 @@ defmodule ServiceRadarWebNGWeb.ScanLiveTest do
     refute missing =~ "198.51.100.65"
   end
 
+  test "adding every missing address clears the page error", %{conn: conn} do
+    restrict_scans_to_inventory!()
+    agent_id = "agent-scan-all-added-#{System.unique_integer([:positive])}"
+
+    {:ok, view, _html} = live(conn, ~p"/scans")
+
+    run_scan(view, agent_id, "198.51.100.66")
+    assert has_element?(view, ".sr-ui-alert-error", "1 target(s) are not in inventory.")
+
+    html = view |> element(~s(button[phx-click="add_missing"])) |> render_click()
+
+    refute has_element?(view, ".sr-ui-alert-error")
+    refute html =~ "These targets are not in inventory"
+  end
+
+  test "an address whose device cannot be created stays in the missing list" do
+    restrict_scans_to_inventory!()
+    agent_id = "agent-scan-add-failed-#{System.unique_integer([:positive])}"
+
+    # The page offers the button to a user who may import devices, but creating one needs devices.create.
+    user = scan_viewer_fixture(["devices.import"])
+    {:ok, view, _html} = build_conn() |> log_in_user(user) |> live(~p"/scans")
+
+    assert run_scan(view, agent_id, "198.51.100.67") =~ "1 target(s) are not in inventory."
+
+    html = view |> element(~s(button[phx-click="add_missing"])) |> render_click()
+
+    assert html =~ "Added 0 device(s) to inventory (1 failed)."
+    assert view |> element("span.font-mono") |> render() =~ "198.51.100.67"
+  end
+
   defp run_scan(view, agent_id, targets) do
     render_submit(view, "run_scan", %{"scan" => %{"targets" => targets, "agent_id" => agent_id}})
   end
