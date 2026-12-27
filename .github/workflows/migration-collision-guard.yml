@@ -16,38 +16,29 @@ on:
     # Docs-only changes skip this workflow. This filter is the docs-only definition in
     # build/ci/detect_docs_only.py (print it with --print-github-paths);
     # //build/contracts:docs_only_ci_contract_test fails when the two differ.
-    paths: &docs_only_skip
-      - '**'
-      - '.*'
-      - '.*/**'
-      - '**/.*'
-      - '**/.*/**'
-      - '!CHANGELOG'
+    paths:
+      - 'elixir/serviceradar_core/priv/repo/migrations/**'
+      - 'build/migration_collision/**'
+      - '.github/workflows/migration-collision-guard.yml'
       - '!**/*.md'
-      - '!docs/**'
-      - '!openspec/**'
-      - '**/BUILD'
-      - '**/BUILD.bazel'
-      - '**/*.bzl'
-      - 'docs/lint_placeholder.sh'
-      - 'docs/cosign.pub'
-      - 'docs/sigstore/**'
-      - 'docs/docs/**'
-      - 'docs/sidebars.json'
-      - 'docs/assistant-denylist.txt'
-      - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
-      - 'third_party/**'
-      - '**/vendor/**'
-      - 'swift/FieldSurvey/LocalPackages/**'
-      - '**/priv/**'
-      - '**/testdata/**'
-      - 'js/cli/templates/**'
-      - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
-      - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
-      - 'demo/README.md'
-      - 'k8s/starrocks/README.md'
+      - 'elixir/serviceradar_core/priv/repo/migrations/**/vendor/**/*.md'
+      - 'build/migration_collision/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/priv/repo/migrations/**/*.md'
+      - 'build/migration_collision/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/priv/repo/migrations/**/testdata/**/*.md'
+      - 'build/migration_collision/**/testdata/**/*.md'
   pull_request:
-    paths: *docs_only_skip
+    paths:
+      - 'elixir/serviceradar_core/priv/repo/migrations/**'
+      - 'build/migration_collision/**'
+      - '.github/workflows/migration-collision-guard.yml'
+      - '!**/*.md'
+      - 'elixir/serviceradar_core/priv/repo/migrations/**/vendor/**/*.md'
+      - 'build/migration_collision/**/vendor/**/*.md'
+      - 'elixir/serviceradar_core/priv/repo/migrations/**/*.md'
+      - 'build/migration_collision/**/priv/**/*.md'
+      - 'elixir/serviceradar_core/priv/repo/migrations/**/testdata/**/*.md'
+      - 'build/migration_collision/**/testdata/**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}

@@ -29,13 +29,10 @@ on:
       - 'scripts/check-tenant-chart-hook-order.sh'
       - 'scripts/check-hosted-runtime-cert-boundary.sh'
       - 'scripts/check-web-ng-extra-env-value-from.sh'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'helm/**/vendor/**/*.md'
+      - 'helm/**/priv/**/*.md'
+      - 'helm/**/testdata/**/*.md'
   pull_request:
     branches: [ staging ]
     paths:
@@ -47,13 +44,10 @@ on:
       - 'scripts/check-tenant-chart-hook-order.sh'
       - 'scripts/check-hosted-runtime-cert-boundary.sh'
       - 'scripts/check-web-ng-extra-env-value-from.sh'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'helm/**/vendor/**/*.md'
+      - 'helm/**/priv/**/*.md'
+      - 'helm/**/testdata/**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}
@@ -68,6 +62,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          filter: blob:none
 
       # ARC runners have no docker.sock. Install a native helm binary.
       - name: Install Helm
