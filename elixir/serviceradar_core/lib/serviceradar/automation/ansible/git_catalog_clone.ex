@@ -383,21 +383,35 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogClone do
 
   # Git's configuration can rewrite the repository's address to one with credentials. Git
   # removes them from most messages, so it is asked which address it uses: whether that
-  # has none, and its host. The accepted address has none, though its path can hold an @.
-  # A host cannot hold an @, so it follows the last one, or else the scheme.
+  # has none, and its host. A rewrite keeps the end of the accepted address, which has no
+  # credentials though its path can hold an @. Only the part before that end can hold
+  # them, and a host cannot hold an @, so it follows the last one there, or the scheme.
   defp used_address(%{url: nil}, _cd), do: {false, nil}
 
   defp used_address(clone, cd) do
     case run(clone, ["ls-remote", "--get-url", "--end-of-options", clone.url], cd) do
       {answer, 0} ->
         address = String.replace_suffix(answer, "\n", "")
-        authority = address |> String.split("://", parts: 2) |> List.last()
-        host = Regex.run(@leading_host, authority |> String.split("@") |> List.last())
-        plain = address == clone.url or not String.contains?(address, "@")
-        {plain, host && List.last(host)}
+        rest = address |> String.split("://", parts: 2) |> List.last()
+        head = binary_part(rest, 0, byte_size(rest) - byte_size(kept_path(rest, clone.url)))
+        host_part = head |> String.split("@") |> List.last()
+        host = Regex.run(@leading_host, host_part, capture: :all_but_first)
+        plain = address == clone.url or not String.contains?(head, "@")
+        {plain, host && hd(host)}
 
       {_output, _code} ->
         {false, nil}
+    end
+  end
+
+  # The longest end the two share that begins with a /.
+  defp kept_path(rest, url) do
+    size = :binary.longest_common_suffix([rest, url])
+    shared = binary_part(rest, byte_size(rest) - size, size)
+
+    case :binary.match(shared, "/") do
+      {at, 1} -> binary_part(shared, at, size - at)
+      :nomatch -> ""
     end
   end
 end

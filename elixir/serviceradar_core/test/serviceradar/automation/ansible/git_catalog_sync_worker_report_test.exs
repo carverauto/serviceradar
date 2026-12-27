@@ -270,22 +270,40 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
   end
 
   test "a host is named when the address git uses for the repository shows it", %{base: base} do
-    # Git's configuration moves the repository to a mirror, with credentials, and the
-    # transfer error names a host without an address.
+    # Git's configuration moves the repository to a mirror, and the transfer error names a
+    # host without an address. The mirror keeps the end of the repository's address, whose
+    # path can hold an @.
+    origin = "https://git.example.com/"
+    plain = "https://git.example.com/playbooks.git"
+    at_in_path = "https://git.example.com/team@one/playbooks.git"
+    open_mirror = "https://mirror.example.invalid/"
     mirror = "https://deploy:Sec/ret@mirror.example.invalid/"
-    rewrite = ["-c", "url.#{mirror}.insteadOf=https://git.example.com/"]
+    resolve = "error: RPC failed; curl 6 Could not resolve host:"
+    connect = "error: RPC failed; curl 7 Failed to connect to"
+    refused = "after 0 ms: Couldn't connect to server"
 
-    for {output, expected} <- [
-          {"error: RPC failed; curl 6 Could not resolve host: mirror.example.invalid",
-           "error: RPC failed; curl 6 Could not resolve host: mirror.example.invalid"},
-          {"error: RPC failed; curl 6 Could not resolve host: deploy",
-           "error: RPC failed; curl 6 Could not resolve host: <host>"}
+    for {from, to, url, output, expected} <- [
+          {origin, mirror, plain, "#{resolve} mirror.example.invalid",
+           "#{resolve} mirror.example.invalid"},
+          {origin, mirror, plain, "#{resolve} deploy", "#{resolve} <host>"},
+          {origin, open_mirror, at_in_path, "#{resolve} mirror.example.invalid",
+           "#{resolve} mirror.example.invalid"},
+          {origin, open_mirror, at_in_path, "#{connect} 192.0.2.7 port 3128 #{refused}",
+           "#{connect} 192.0.2.7 port 3128 #{refused}"},
+          {origin, mirror, at_in_path, "#{resolve} mirror.example.invalid",
+           "#{resolve} mirror.example.invalid"},
+          {origin, mirror, at_in_path, "#{resolve} deploy", "#{resolve} <host>"},
+          # The shared end @one/playbooks.git begins inside a word, so the @ is not path.
+          {"#{origin}team", "#{open_mirror}x", at_in_path,
+           "#{connect} 192.0.2.7 port 3128 #{refused}", "#{connect} <host> #{refused}"}
         ] do
+      rewrite = ["-c", "url.#{to}.insteadOf=#{from}"]
+
       runner = fn "git", args, opts ->
         if "--get-url" in args, do: run_git(rewrite ++ args, opts), else: {output, 128}
       end
 
-      assert failure_reason(base, output, git_runner: runner) == expected
+      assert failure_reason(base, output, git_url: url, git_runner: runner) == expected
     end
   end
 
