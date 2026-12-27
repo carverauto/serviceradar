@@ -334,11 +334,35 @@ A launch also needs a current approved binding for the AWX job template. Binding
 
 The same steps are available to scripts through the [provisioning API](./ansible-provisioning-api.md#exact-membership-and-binding-review); both paths use the same services, permissions, and human-principal requirement.
 
-### 7. Scheduled execution is unavailable
+#### Binding lifetime
 
-ServiceRadar currently supports interactive, authorized launches only. A future
-scheduled-execution capability must use an immutable, expiring delegation and
-record every launch as a canonical operation.
+Approval defaults to one hour and normally allows 60 to 86400 seconds.
+For `upgrade-linux-packages.yml`, you can explicitly request up to 2592000
+seconds (30 days) if the template has no inputs or callbacks and its survey
+contains only the two required dispatch markers. For approvals longer than
+24 hours, both preparation and creation require `ansible.controllers.manage`,
+`ansible.schedules.manage` and `ansible.runs.launch`. Each package upgrade
+target needs an explicit `ansible_host`.
+
+### 7. Weekly group maintenance
+
+Use the [CLI walkthrough](https://github.com/carverauto/serviceradar/blob/staging/js/cli/README.md#review-and-run-ansible-maintenance)
+or the [weekly API](./ansible-provisioning-api.md#weekly-delegations) to review
+and confirm a weekly UTC run for a group and all its descendants. Choose a
+run-capable playbook with no variables or callback actions. The first slot
+must precede binding expiry. Delegation ends at binding expiry or after 90
+days, whichever comes first. Legacy cron schedules remain disabled.
+
+Before dispatch, ServiceRadar rechecks the active owner's permissions, exact
+group members, approved binding and AWX host identities and addresses. Deleted
+or source-retired devices invalidate the selection. A delegation pauses on
+drift, lost authority, a missed 15-minute launch window or a previous operation
+without confirmed success. Weekly runs of the same playbook cannot overlap on
+a shared device, even across groups or owners.
+
+Review the operation history before replacing a paused or stuck delegation.
+Resolve the cause, revoke the old delegation and confirm a fresh preview.
+Revocation cannot undo a dispatched operation.
 
 ## User guide
 
@@ -366,8 +390,8 @@ The Launch page validates the targets:
 - Each target needs an [approved AWX membership](#5-approve-awx-memberships) in the selected inventory.
 - All devices must point at the same AWX controller. Mixed-controller selections are rejected with a clear error.
 
-**Run Action** lists provider-neutral, non-Ansible actions only. All Ansible
-execution starts through **Launch Playbook** and its reviewed typed inputs.
+**Run Action** lists provider-neutral, non-Ansible actions only. In the web UI,
+start Ansible execution through **Launch Playbook** and its reviewed typed inputs.
 
 ### Launch against a single device
 
@@ -405,9 +429,9 @@ evidence. This page is the complete operator-facing Ansible execution record.
 
 ### Scheduled operations
 
-Scheduled execution is not currently exposed. When a separately approved
-delegated-scheduling capability is implemented, its evidence will use
-`/ansible/operations`; it will not introduce another history UI.
+For [weekly group maintenance](#7-weekly-group-maintenance), use the latest
+`operation_id` from the schedule list to inspect evidence at
+`/ansible/operations/:id`.
 
 ## Configuration reference
 
@@ -440,8 +464,8 @@ The ten Ansible permission keys, with the default role assignments:
 | `ansible.runs.view` | `all` | View `/ansible/operations` and `/ansible/operations/:id`. List AWX inventory memberships. The deployed permission key is retained for RBAC compatibility. |
 | `ansible.runs.launch` | `operator` / `admin` | Show **Launch Playbook** and authorize the canonical Ansible launch flow. It does not authorize provider-neutral **Run Action**. |
 | `ansible.runs.cancel` | `operator` / `admin` | Authorize cancellation services. The canonical operation pages are currently read-only. |
-| `ansible.schedules.view` | `all` | Reserved key for stored schedule records; no schedule UI is exposed. |
-| `ansible.schedules.manage` | `operator` / `admin` | Reserved key. It does not enable or authorize scheduled execution. |
+| `ansible.schedules.view` | `all` | List your own weekly delegations. |
+| `ansible.schedules.manage` | `operator` / `admin` | Revoke your own weekly delegations. Preparing, creating and executing them also require `devices.view` and `ansible.runs.launch`. |
 | `ansible.delegations.manage` | `admin` | Manage immutable execution delegations for schedules or operations. This does not make retained schedules executable. |
 | `ansible.targets.holds.clear` | `admin` | Reconcile and clear a device-wide Ansible mutation hold using current approval, policy, and recovery evidence. |
 
@@ -532,7 +556,7 @@ The plugin reports a failed controller request by its class only: the HTTP statu
 If a user has `ansible.runs.launch` but cannot use the launch workflow or its result page:
 
 - `ansible.runs.launch` authorizes the launch resolver's narrow reads of launchable playbooks, the current approved binding, and current target memberships; it does not grant the general catalog or operation-history pages.
-- `ansible.runs.view` is not required to prepare or submit a launch, but the post-launch redirect to `/ansible/operations/:id` requires it. Grant view authority when the launcher must inspect the resulting evidence.
+- The web form requires `ansible.runs.view` only for the post-launch operation page. For CLI and API submission, check the [API permissions](./ansible-provisioning-api.md#authentication-and-permissions).
 - The launch route and its events authorize creation of a canonical `AutomationOperation`; Ansible settings additionally refresh and enforce the exact controller or repository permission for every action. Check `ServiceRadarWebNGWeb.Authorization.Permissions` when a deployed key does not produce the expected resource authority.
 
 ## v1 limitations
@@ -541,5 +565,4 @@ These are documented constraints, not bugs. Each is tracked for a future v2:
 
 - **AWX-sourced execution only.** The hardened launch picker accepts only AWX-sourced catalog rows with a current approved binding. Git-sourced rows remain searchable catalog metadata, even when an older row carries an AWX template ID. Direct `ansible-playbook` execution by a ServiceRadar agent is reserved for a follow-up.
 - **Git repository access.** See the supported URL and credential constraints in the [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle).
-- **Scheduled execution unavailable.** The current UI supports interactive launches only. A future delegated design will use canonical operations.
 - **Multi-device UI launches require a single controller.** AWX uses `limit:` to scope to specific hosts; mixed-controller selections are rejected at submit time. Multi-controller fan-out is a v2 design question.

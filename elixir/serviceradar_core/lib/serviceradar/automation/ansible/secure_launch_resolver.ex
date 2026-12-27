@@ -17,12 +17,13 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
   alias ServiceRadar.Automation.Ansible.SecureLaunchResolver.AshAdapter
   alias ServiceRadar.Automation.Ansible.VariableSchema
 
-  @max_targets 500
+  @max_targets ServiceRadar.Automation.Ansible.AwxLaunchContract.max_hosts()
   @max_device_uid_bytes 1_024
 
   @type resolution :: %{
           playbook_id: String.t(),
           playbook_name: String.t(),
+          target_review: String.t(),
           membership_ids: [String.t()],
           device_uids: [String.t()],
           controller_id: String.t(),
@@ -62,9 +63,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
            load_memberships(adapter, actor, device_uids, playbook_scope, binding_scope),
          {:ok, inventory_id, memberships} <-
            exact_common_inventory(memberships_by_device, device_uids),
-         :ok <- unique_membership_ids(memberships) do
+         :ok <- unique_membership_ids(memberships),
+         :ok <- validate_addresses(binding, memberships) do
       {:ok,
        %{
+         target_review: target_review(binding, memberships),
          playbook_id: playbook_id,
          playbook_name: value(playbook, :name),
          membership_ids: Enum.map(memberships, &value(&1, :id)),
@@ -75,6 +78,8 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
          variables: variables,
          run_mode_supported: value(binding, :run_mode_supported) == true,
          check_mode_supported: value(binding, :check_mode_supported) == true,
+         binding_id: value(binding, :id),
+         callback_actions: List.wrap(value(binding, :callback_actions)),
          binding_version: value(binding, :binding_version),
          approval_expires_at: value(binding, :approval_expires_at)
        }}
@@ -83,6 +88,48 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
 
   def resolve(_actor, _device_uids, _playbook_id, _opts),
     do: {:error, :invalid_secure_launch_resolution}
+
+  def target_review(binding, memberships) do
+    endpoints =
+      memberships
+      |> Enum.map(fn member ->
+        Enum.map(
+          [
+            :id,
+            :canonical_device_uid,
+            :controller_id,
+            :inventory_id,
+            :awx_host_id,
+            :host_name,
+            :ansible_host
+          ],
+          &value(member, &1)
+        )
+      end)
+      |> Enum.sort()
+
+    ServiceRadar.Automation.Ansible.Targeting.snapshot_digest(%{
+      binding: value(binding, :id),
+      version: value(binding, :binding_version),
+      endpoints: endpoints
+    })
+  end
+
+  def validate_addresses(binding, memberships) do
+    snapshot = value(binding, :reviewed_launch_snapshot) || %{}
+
+    if get_in(snapshot, ["template", "playbook"]) == "upgrade-linux-packages.yml" and
+         Enum.any?(memberships, &missing_ansible_host?/1) do
+      {:error, :ansible_host_required}
+    else
+      :ok
+    end
+  end
+
+  defp missing_ansible_host?(member) do
+    address = value(member, :ansible_host)
+    not is_binary(address) or String.trim(address) == ""
+  end
 
   defp human_actor(actor) when is_map(actor) do
     actor_id = value(actor, :id)
@@ -192,39 +239,34 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
   defp approved_binding(_binding, _playbook_scope, _now), do: {:error, :binding_not_approved}
 
   defp load_memberships(adapter, actor, device_uids, playbook_scope, binding_scope) do
-    Enum.reduce_while(device_uids, {:ok, %{}}, fn device_uid, {:ok, acc} ->
-      case adapter.list_current_memberships(device_uid, actor) do
-        {:ok, memberships} when is_list(memberships) ->
-          candidates =
-            Enum.filter(memberships, fn membership ->
-              approved_membership?(
-                membership,
-                device_uid,
-                playbook_scope.controller_id,
-                binding_scope.allowed_inventory_ids
-              )
-            end)
+    with {:ok, memberships} <- adapter.list_current_memberships(device_uids, actor) do
+      by_device = Enum.group_by(memberships, &value(&1, :canonical_device_uid))
 
-          if candidates == [] do
-            {:halt, {:error, {:target_not_ready, device_uid}}}
-          else
-            grouped = Enum.group_by(candidates, &membership_inventory_key/1)
-            {:cont, {:ok, Map.put(acc, device_uid, grouped)}}
-          end
+      Enum.reduce_while(device_uids, {:ok, %{}}, fn uid, {:ok, acc} ->
+        candidates =
+          by_device
+          |> Map.get(uid, [])
+          |> Enum.filter(
+            &approved_membership?(
+              &1,
+              playbook_scope.controller_id,
+              binding_scope.allowed_inventory_ids
+            )
+          )
 
-        {:ok, _other} ->
-          {:halt, {:error, {:membership_lookup_failed, device_uid}}}
-
-        {:error, reason} ->
-          {:halt, {:error, {:membership_lookup_failed, device_uid, reason}}}
-      end
-    end)
+        if candidates == [] do
+          {:halt, {:error, {:target_not_ready, uid}}}
+        else
+          grouped = Enum.group_by(candidates, &membership_inventory_key/1)
+          {:cont, {:ok, Map.put(acc, uid, grouped)}}
+        end
+      end)
+    end
   end
 
-  defp approved_membership?(membership, device_uid, controller_id, allowed_inventory_ids)
+  defp approved_membership?(membership, controller_id, allowed_inventory_ids)
        when is_map(membership) do
-    value(membership, :canonical_device_uid) == device_uid and
-      value(membership, :current) == true and
+    value(membership, :current) == true and
       value(membership, :enabled) == true and
       value(membership, :link_disposition) in [:approved, "approved"] and
       value(membership, :controller_id) == controller_id and
@@ -235,7 +277,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver do
       positive_integer?(value(membership, :source_generation))
   end
 
-  defp approved_membership?(_membership, _device_uid, _controller_id, _allowed), do: false
+  defp approved_membership?(_membership, _controller_id, _allowed), do: false
 
   defp membership_inventory_key(membership) do
     {value(membership, :controller_id), value(membership, :inventory_id)}

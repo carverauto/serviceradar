@@ -32,8 +32,12 @@ routes; an empty API bearer scope grants no configuration access.
 | Manage repositories or request synchronization | `ansible.repositories.manage`, plus `ansible.catalog.view` to update, delete, or synchronize an existing repository |
 | Change a repository's Git URL while a credential remains bound | Repository update permissions plus `settings.credentials.manage` |
 | Read operations or inventory memberships | `ansible.runs.view` |
-| Prepare or launch an operation | `ansible.runs.launch` |
-| Approve memberships or release them from quarantine; prepare, create, or revoke bindings | `ansible.controllers.manage` |
+| Prepare an operation | `ansible.runs.launch` |
+| Submit an operation | `ansible.runs.launch` and `ansible.runs.view` |
+| Resolve agents or a group | `ansible.runs.launch` and `devices.view` |
+| Weekly delegations | See [Ansible schedule permissions](./ansible.md#rbac-reference). |
+| Approve memberships, release them from quarantine, or revoke bindings | `ansible.controllers.manage` |
+| Prepare or create bindings | `ansible.controllers.manage`, plus [additional permissions for extended approvals](./ansible.md#binding-lifetime) |
 
 If a change requires `settings.credentials.manage` and the caller lacks it,
 the API returns a validation error on the affected controller or repository
@@ -41,9 +45,12 @@ field. Clearing an optional reference with JSON `null` requires only the
 usual update permissions in the table. For repositories that includes
 `ansible.catalog.view` because the API reads the repository before writing.
 
-Operation preparation/launch and membership/binding mutations currently require
-a human principal. Requests associated with an OAuth client are rejected for
-these actions. Configuration CRUD can use an appropriately scoped OAuth client.
+All weekly routes require a human principal. The same rule applies when you
+resolve agents or groups, prepare, launch or cancel an operation, or change
+memberships or bindings. These actions reject requests associated with an
+OAuth client.
+Configuration CRUD can use an appropriately scoped OAuth client.
+
 An administrator signed in to the web UI can approve memberships and review,
 create, or revoke bindings under **Settings → Ansible** without an API token; the
 UI calls the same services with the same permissions (see the
@@ -209,8 +216,9 @@ Template binding review has two phases:
    `project_id`, `inventory_id`, `credential_ids`, `execution_environment_id`,
    `membership_ids`, `machine_credential_id`, `content_sha256`, and
    `review_ticket`. Optional fields are `input_schema`, `input_classifications`,
-   and `approval_ttl_seconds`. Memberships must be approved, current, enabled,
-   unique, and belong to that controller/inventory.
+   and `approval_ttl_seconds` (see [binding lifetime and extended permissions](./ansible.md#binding-lifetime)).
+   Memberships must be approved, current, enabled, unique, linked to live
+   devices and belong to that controller and inventory.
 2. Inspect the returned `review` and `review_digest`. Submit the same request to
    `POST /ansible-template-bindings`, adding `expected_review_digest`. The
    service repeats brokered AWX reads and requires the review digest to match
@@ -225,9 +233,19 @@ provision upstream objects.
 
 ## Prepare, launch, and observe operations
 
+To resolve device UIDs, use `GET /ansible-groups/{id}` for a group subtree or
+`POST /ansible-agent-targets` with an `agent_uids` array for reciprocal agent
+links. Both return `device_uids`. Review the complete selection of distinct
+live devices in one approved controller inventory. Binding review accepts
+fewer memberships per request than operation preparation accepts devices.
+See `AnsibleBindingPrepare.membership_ids` and `AnsibleOperationPrepare.device_uids`
+in `GET /api/admin/openapi` for the respective limits.
+
 `POST /ansible-operations/prepare` accepts only `device_uids` and `playbook_id`.
 It resolves the approved membership/binding and returns allowed modes and
-input definitions. Preparation does not launch a job.
+input definitions. Preparation does not launch a job. Pass the returned
+`target_review` as an optional field on submission to reject changes to the
+binding or host endpoints since preparation. The CLI supplies it automatically.
 
 Use the same selection with reviewed inputs in `POST /ansible-operations`:
 
@@ -252,3 +270,14 @@ and an optional `state` filter.
 `cancellation_not_implemented` after authorization (`ansible.runs.cancel`);
 it does not cancel an AWX job. This page describes the implemented API
 contract, not verification against a live deployment or database.
+
+## Weekly delegations
+
+1. Check the [weekly maintenance requirements](./ansible.md#7-weekly-group-maintenance).
+   Send `playbook_id`, `group_id` and `weekly` (for example, `Sun@03:00` UTC)
+   to `POST /ansible-weekly/prepare`.
+2. Review the exact targets, binding and next slot. Send the same fields plus
+   the returned `confirmation` to `POST /ansible-weekly`. A successful response
+   includes the delegation ID, next slot and expiry.
+3. List your delegations with `GET /ansible-weekly` or revoke one with
+   `DELETE /ansible-weekly/{id}`.

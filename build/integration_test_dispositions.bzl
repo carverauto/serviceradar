@@ -31,6 +31,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/automation/ansible/playbook_launchable_read_test.exs",
     "test/serviceradar/automation/ansible/playbook_run_target_for_device_test.exs",
     "test/serviceradar/automation/ansible/secure_launch_authorization_test.exs",
+    "test/serviceradar/automation/ansible/weekly_delegation_db_test.exs",
     "test/serviceradar/automation/callback_grants/ash_store_db_test.exs",
     "test/serviceradar/automation/northbound/catalog_test.exs",
     "test/serviceradar/automation/northbound/history_test.exs",

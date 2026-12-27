@@ -40,7 +40,7 @@ ServiceRadar is a distributed network monitoring system designed for infrastruct
 - **Observability**: Native support for OTEL, GELF, Syslog, SNMP (polling/traps), BGP ([BMP](https://github.com/carverauto/arancini)), and NetFlow/IPFIX ([netflow_parser](https://github.com/mikemiles-dev/netflow_parser)). Telemetry goes through NATS JetStream before it is stored, so real-time consumers such as anomaly detection see it as it arrives.
 - **Graph Network Mapper**: Discovery engine that maps interfaces and topology relationships via SNMP/LLDP/CDP.
 - **Notifications**: Notifications turn an alert into a page through routes, escalation policies, and channels (Slack, Discord, email, webhooks, plus declarative and Wasm providers). Every attempt—including silences and withheld sends—is written to the Delivery Log, with retry, failover, and escalation kept as three separate knobs.
-- **Ansible Automation**: Run AWX/AAP playbooks against devices in the inventory with live per-host run telemetry, projected to OCSF for the universal log viewer. AWX-sourced and git-sourced playbook catalogs coexist; cron-driven schedules ride the same launch pipeline. See [docs/ansible.md](./docs/docs/ansible.md).
+- **Ansible Automation**: Run AWX/AAP playbooks against devices in the inventory with live per-host run telemetry, projected to OCSF for the universal log viewer. Browse AWX and Git catalogs, launch approved AWX templates, or delegate weekly group maintenance through the [CLI](./js/cli/README.md#review-and-run-ansible-maintenance). See [docs/ansible.md](./docs/docs/ansible.md).
 - **Security**: Hardened with mTLS, RBAC, and SSO integration. Build images, WASM plugins, and add-ons are signed. SBOMs ship with every build.
 
 ## WASM-Based Extensibility
