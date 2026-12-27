@@ -60,8 +60,9 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
 
       observer = %{name: "#{candidate.name} on #{agent}", target: {:plugin, candidate.id}}
 
-      assert Observers.resolve(ctx.scope, [{:sync, assignment}, {:camera, assignment}]) ==
-               %{{:sync, assignment} => observer, {:camera, assignment} => observer}
+      for kind <- [:sync, :camera] do
+        assert Observers.resolve(ctx.scope, [{kind, assignment}]) == %{{kind, assignment} => observer}
+      end
     end
 
     test "gets devices with an agent online first, one row and one count per device", ctx do
@@ -406,9 +407,9 @@ defmodule ServiceRadarWebNGWeb.DeletedDevicesLiveTest do
       Repo.query!(
         """
         INSERT INTO platform.addon_rollouts
-          (artifact_kind, addon_id, source_type, source_id, partition_id,
+          (artifact_kind, addon_id, source_type, source_id,
            previous_plugin_package_id, candidate_plugin_package_id, state, inserted_at, updated_at)
-        VALUES ('wasm_plugin', $1, 'assignment', $2::text::uuid, 'default',
+        VALUES ('wasm_plugin', $1, 'assignment', $2::text::uuid,
                 $3::text::uuid, $4::text::uuid, 'running', now(), now())
         RETURNING id::text
         """,
