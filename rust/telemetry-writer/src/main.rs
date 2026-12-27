@@ -241,6 +241,7 @@ fn parse_ordered_blocks(spec: &str) -> Result<Vec<u16>> {
 }
 
 fn main() -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = Cli::parse();
     if cli.check_ready {
         return check_ready_probe(cli.health_bind);
