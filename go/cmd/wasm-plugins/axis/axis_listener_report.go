@@ -108,7 +108,7 @@ func attachAxisListener(details *ResultDetails, cfg Config) {
 	if !cfg.listensForEvents() {
 		return
 	}
-	state, warning := cfg.listeners.condition(cfg.Host)
+	state, warning := cfg.listeners.condition(axisHTTPBaseHost(cfg))
 	details.ListenerWarning = warning
 	for i := range details.CameraDescriptors {
 		metadata := details.CameraDescriptors[i].Metadata

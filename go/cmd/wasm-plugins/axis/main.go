@@ -357,8 +357,8 @@ func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (
 	if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
 		result.WithLabel("camera_model", model)
 	}
-	_ = emitAxisEvents(resultEvents, cfg.Host, axisCameraID(details.DeviceInfo, details.CameraEndpoint))
-	emitAxisMetricTelemetry(cfg.Host, healthMetrics)
+	_ = emitAxisEvents(resultEvents, details.CameraEndpoint, axisCameraID(details.DeviceInfo, details.CameraEndpoint))
+	emitAxisMetricTelemetry(details.CameraEndpoint, healthMetrics)
 
 	return result, nil
 }

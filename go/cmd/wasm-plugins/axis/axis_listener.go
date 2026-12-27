@@ -327,14 +327,13 @@ func (s *axisListenerState) encode() string {
 
 func (s *axisListenerState) identify(deviceInfo map[string]string, cfg Config, target axisTarget, realm string) {
 	previous, previousRealm := s.CameraID, s.Realm
-	s.Host, s.Realm = cfg.Host, realm
-	endpoint := axisHTTPBaseHost(cfg)
+	s.Host, s.Realm = axisHTTPBaseHost(cfg), realm
 	s.Identified = firstNonEmpty(deviceInfo, "S.Nbr", "SerialNumber", "Serial") != ""
 	s.ProductType = firstNonEmpty(deviceInfo, "ProdType")
 	if len(deviceInfo) == 0 {
-		s.CameraID = firstNonBlank(target.Serial, axisIdentityMAC(target.MAC), axisEndpointID(endpoint))
+		s.CameraID = firstNonBlank(target.Serial, axisIdentityMAC(target.MAC), axisEndpointID(s.Host))
 	} else {
-		s.CameraID = axisCameraID(deviceInfo, endpoint)
+		s.CameraID = axisCameraID(deviceInfo, s.Host)
 	}
 	if previous != s.CameraID || (previousRealm != "" && realm != "" && previousRealm != realm) {
 		s.Seen = map[string]string{}

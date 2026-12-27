@@ -441,3 +441,56 @@ func TestAxisListenerAndSamplingGiveAStateTheSameID(t *testing.T) {
 		t.Fatalf("device = %q", events[0].Device)
 	}
 }
+
+func TestAxisListenerStatusOfCamerasSharingAHostIsKeptApartByHTTPPort(t *testing.T) {
+	config := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-8443", "ip": "192.0.2.45", "credential_rule_id": "rule-8443"},
+		{"uid": "sr:cam-9443", "ip": "192.0.2.45", "credential_rule_id": "rule-9443"},
+	}, false)
+	template := config["template"].(map[string]any)
+	template["collect_events"] = true
+	template["rule_bindings"] = map[string]any{
+		"rule-8443": map[string]any{"event_mode": "listen_websocket", "http_port": 8443},
+		"rule-9443": map[string]any{"event_mode": "listen_websocket", "http_port": 9443},
+	}
+	devices := planListener(t, config)
+	if len(devices) != 2 || devices[0].ID == devices[1].ID {
+		t.Fatalf("planned devices = %+v, want two with distinct ids", devices)
+	}
+
+	status, err := json.Marshal(map[string]any{
+		"_serviceradar_camera_events_status": map[string]any{
+			"schema":  cameraEventsStatusSchemaV1,
+			"planned": true,
+			"devices": []any{map[string]any{"id": devices[0].ID, "failure_class": cameraEventsFailureConnectionLost}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := parseAxisListenerReport(status)
+
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseCfg, batch, err := decodeTargets(raw)
+	if err != nil || len(batch.Targets) != 2 {
+		t.Fatalf("decodeTargets = %+v, %v", batch.Targets, err)
+	}
+	var states []string
+	for _, target := range batch.Targets {
+		cfg, err := resolveTargetConfig(baseCfg, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.listeners = report
+		details := ResultDetails{CameraDescriptors: []CameraDescriptor{{Metadata: map[string]interface{}{}}}}
+		attachAxisListener(&details, cfg)
+		state, _ := details.CameraDescriptors[0].Metadata["event_listener"].(string)
+		states = append(states, state)
+	}
+	if states[0] != axisListenerDisconnected || states[1] != axisListenerConnected {
+		t.Fatalf("listener states = %v, want the 8443 camera disconnected and the 9443 camera connected", states)
+	}
+}

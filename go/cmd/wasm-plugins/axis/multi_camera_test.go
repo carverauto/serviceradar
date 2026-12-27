@@ -813,6 +813,20 @@ func TestAxisFleetKeepsTargetsSharingAHostApartByHTTPPort(t *testing.T) {
 	if len(got) != 2 || !got["192.0.2.45:8443"] || !got["192.0.2.45:9443"] {
 		t.Fatalf("camera ids = %v, want one per HTTP endpoint 192.0.2.45:8443 and 192.0.2.45:9443", got)
 	}
+
+	instances := map[string]bool{}
+	for _, raw := range capture.TelemetryJSON {
+		var batch struct {
+			Source sdk.TelemetrySource `json:"source"`
+		}
+		if err := json.Unmarshal(raw, &batch); err != nil {
+			t.Fatalf("decode telemetry batch: %v", err)
+		}
+		instances[batch.Source.SourceInstance] = true
+	}
+	if len(instances) != 2 || !instances["192.0.2.45:8443"] || !instances["192.0.2.45:9443"] {
+		t.Fatalf("telemetry source instances = %v, want one per HTTP endpoint", instances)
+	}
 }
 
 func TestAxisTargetLookupPrefersHardwareIdentityOverAnAddress(t *testing.T) {

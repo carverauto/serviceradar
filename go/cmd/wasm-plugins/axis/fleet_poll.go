@@ -402,8 +402,9 @@ func (b *batchHTTPExecutor) pollPage(
 				cfg:       b.baseCfg,
 				eventMode: defaultEventMode,
 				details: ResultDetails{
-					CameraHost: target.Host,
-					Endpoints:  make([]EndpointResult, 0),
+					CameraHost:     target.Host,
+					CameraEndpoint: target.Host,
+					Endpoints:      make([]EndpointResult, 0),
 					Metadata: map[string]interface{}{
 						"plugin": "axis-camera",
 					},
@@ -1754,8 +1755,8 @@ func runMultiCameraSweep(
 				noteWarning(cam.target.Host, "event collection skipped: "+axisFleetBudgetExhausted, cam.cfg)
 			}
 
-			_ = emitAxisEvents(cam.events, cam.target.Host, axisCameraID(cam.details.DeviceInfo, cam.details.CameraEndpoint))
-			emitAxisMetricTelemetry(cam.target.Host, healthMetrics)
+			_ = emitAxisEvents(cam.events, cam.details.CameraEndpoint, axisCameraID(cam.details.DeviceInfo, cam.details.CameraEndpoint))
+			emitAxisMetricTelemetry(cam.details.CameraEndpoint, healthMetrics)
 		}
 
 		// Stream descriptors per page via env.emit_inventory_batch when supported;
@@ -1952,8 +1953,8 @@ func runMultiCameraCheckLegacy(
 			}
 		}
 
-		_ = emitAxisEvents(camEvents, target.Host, axisCameraID(camDetails.DeviceInfo, camDetails.CameraEndpoint))
-		emitAxisMetricTelemetry(target.Host, camMetrics)
+		_ = emitAxisEvents(camEvents, camDetails.CameraEndpoint, axisCameraID(camDetails.DeviceInfo, camDetails.CameraEndpoint))
+		emitAxisMetricTelemetry(camDetails.CameraEndpoint, camMetrics)
 	}
 	flushPending()
 
