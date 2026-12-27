@@ -174,10 +174,7 @@ impl NetprobeEbpfRuntime {
         // A capture failure on a host whose default route is one of the capture
         // interfaces must never take down kprobe flow attribution.
         let default_route_carriers = DefaultRouteCarriers::discover();
-        let mut default_route_capture = config
-            .capture_interfaces
-            .iter()
-            .any(|interface| default_route_carriers.contains(interface));
+        let mut default_route_capture = false;
         match start_capture(
             &mut ebpf,
             config,
@@ -267,9 +264,13 @@ fn start_capture(
     dpi_gate: Arc<DpiEventGate>,
 ) -> Result<CaptureRuntimes> {
     let default_route_carriers = DefaultRouteCarriers::discover().merge(startup_carriers);
+    *default_route_capture |= config
+        .capture_interfaces
+        .iter()
+        .any(|interface| default_route_carriers.contains(interface));
     let (interfaces, unresolved_mirrors, mirror_resolution) = resolve_capture_interfaces(
         &config.capture_interfaces,
-        |name| default_route_carriers.contains(name),
+        &default_route_carriers,
         |name| af_xdp::resolve_interfaces(&[name.to_owned()]),
     )?;
 
@@ -525,17 +526,17 @@ where
     (tap_interfaces, af_xdp_interfaces)
 }
 
-// Resolves each configured interface on its own. A default-route interface
-// that cannot be resolved is fatal; unresolved mirrors are returned by name
-// with their combined error so the caller can isolate them like any other
-// mirror setup failure.
-fn resolve_capture_interfaces<D, R>(
+// Resolves each configured interface on its own. A confirmed default-route
+// carrier that cannot be resolved is fatal; any other unresolved interface is
+// returned by name with the combined error so the caller can isolate it like
+// any other mirror setup failure, even while incomplete discovery keeps every
+// resolved interface off XDP.
+fn resolve_capture_interfaces<R>(
     names: &[String],
-    is_default_route: D,
+    carriers: &DefaultRouteCarriers,
     resolve: R,
 ) -> Result<(Vec<af_xdp::AfXdpInterface>, Vec<String>, Result<()>)>
 where
-    D: Fn(&str) -> bool,
     R: Fn(&str) -> Result<Vec<af_xdp::AfXdpInterface>>,
 {
     let mut interfaces = Vec::new();
@@ -544,7 +545,7 @@ where
     for name in names {
         match resolve(name) {
             Ok(resolved) => interfaces.extend(resolved),
-            Err(err) if is_default_route(name) => {
+            Err(err) if carriers.is_confirmed_carrier(name) => {
                 return Err(err.context("failed to resolve capture interfaces"));
             }
             Err(err) => {
@@ -1232,7 +1233,11 @@ impl DefaultRouteCarriers {
     }
 
     fn contains(&self, interface: &str) -> bool {
-        !self.complete || self.carriers.contains(interface)
+        !self.complete || self.is_confirmed_carrier(interface)
+    }
+
+    fn is_confirmed_carrier(&self, interface: &str) -> bool {
+        self.carriers.contains(interface)
     }
 
     fn ensure_none_of(&self, interfaces: &[String]) -> Result<()> {
@@ -3235,7 +3240,7 @@ mod mode_tests {
         };
 
         let (interfaces, unresolved, mirror_resolution) =
-            resolve_capture_interfaces(&names, |name| name == "eth0", resolve).unwrap();
+            resolve_capture_interfaces(&names, &known_carriers(&["eth0"]), resolve).unwrap();
         assert_eq!(interfaces, vec![iface("eth0", 2, 1)]);
         assert_eq!(unresolved, vec!["eth-mirror1".to_owned()]);
         let (taps, mirrors) = partition_capture_interfaces(&interfaces, |name| name == "eth0");
@@ -3248,13 +3253,46 @@ mod mode_tests {
 
         let mirror_only = vec!["eth-mirror1".to_owned()];
         let (interfaces, unresolved, mirror_resolution) =
-            resolve_capture_interfaces(&mirror_only, |_| false, resolve).unwrap();
+            resolve_capture_interfaces(&mirror_only, &known_carriers(&[]), resolve).unwrap();
         assert!(interfaces.is_empty());
         let err = isolate_mirror_setup(false, &unresolved, || mirror_resolution).unwrap_err();
         assert!(format!("{err:#}").contains("eth-mirror1 vanished"));
 
-        let tap_failure = resolve_capture_interfaces(&mirror_only, |_| true, resolve);
+        let tap_failure =
+            resolve_capture_interfaces(&mirror_only, &known_carriers(&["eth-mirror1"]), resolve);
         assert!(tap_failure.is_err());
+    }
+
+    #[test]
+    fn unresolvable_mirror_is_isolated_during_incomplete_discovery() {
+        let carriers = known_carriers(&["eth0"]).merge(incomplete_carriers());
+        let names = vec!["eth0".to_owned(), "eth-mirror1".to_owned()];
+        let resolve = |name: &str| -> anyhow::Result<Vec<AfXdpInterface>> {
+            match name {
+                "eth0" => Ok(vec![iface("eth0", 2, 1)]),
+                other => anyhow::bail!("{other} vanished"),
+            }
+        };
+
+        let (interfaces, unresolved, mirror_resolution) =
+            resolve_capture_interfaces(&names, &carriers, resolve).unwrap();
+        assert_eq!(unresolved, vec!["eth-mirror1".to_owned()]);
+        let (taps, mirrors) =
+            partition_capture_interfaces(&interfaces, |name| carriers.contains(name));
+        assert_eq!(taps, vec![iface("eth0", 2, 1)]);
+        assert!(mirrors.is_empty());
+        assert!(matches!(
+            isolate_mirror_setup(!taps.is_empty(), &unresolved, || mirror_resolution),
+            Ok(None)
+        ));
+
+        let carrier_vanished = |name: &str| -> anyhow::Result<Vec<AfXdpInterface>> {
+            match name {
+                "eth-mirror1" => Ok(vec![iface("eth-mirror1", 3, 1)]),
+                other => anyhow::bail!("{other} vanished"),
+            }
+        };
+        assert!(resolve_capture_interfaces(&names, &carriers, carrier_vanished).is_err());
     }
 
     #[test]
