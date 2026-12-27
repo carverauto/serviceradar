@@ -980,6 +980,57 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
              ).rows == []
     end
 
+    test "a scoped host reporting two free addresses keeps an alias of each",
+         %{actor: actor, suffix: suffix} do
+      ipv4 = "198.51.100.#{rem(suffix, 254) + 1}"
+      ipv6 = "2001:db8::7:#{hextet(suffix)}"
+      scoped_id = "awx:v2:ctrl-dual-#{suffix}:host:1"
+
+      observation = fn ip ->
+        %{
+          "device_id" => scoped_id,
+          "hostname" => "dual-awx-#{suffix}",
+          "ip" => ip,
+          "type" => "host",
+          "metadata" => %{
+            "integration_id" => scoped_id,
+            "awx" => %{"host_name" => "dual-awx-#{suffix}", "ansible_host" => ip},
+            "_alias_last_seen_ip" => ip,
+            "ip_alias:#{ip}" => "2026-01-01T00:00:00Z"
+          }
+        }
+      end
+
+      payload = %{
+        "status" => "OK",
+        "device_discovery" => [
+          %{
+            "schema" => "serviceradar.device_discovery.v1",
+            "source" => "awx",
+            "devices" => [observation.(ipv4), observation.(ipv6)]
+          }
+        ]
+      }
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      awx_uid = integration_owner(scoped_id)
+      assert device_ip(awx_uid) in [ipv4, ipv6]
+
+      aliases =
+        Repo.query!(
+          """
+          SELECT alias_value FROM platform.device_alias_states
+          WHERE device_id = $1 AND alias_type = 'ip'
+            AND state IN ('detected', 'confirmed', 'updated')
+          """,
+          [awx_uid]
+        ).rows
+        |> MapSet.new(fn [value] -> value end)
+
+      assert MapSet.subset?(MapSet.new([ipv4, ipv6]), aliases)
+    end
+
     test "Q8: same-batch unseen MAC claimed by two distinct scoped owners refuses both as a set",
          %{actor: actor, suffix: suffix} do
       {uid_a, id_a} = create_awx_record!(actor, suffix * 10 + 1)
@@ -1167,6 +1218,45 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
              ).rows == [[landed]]
     end
 
+    test "Q8 names both competing receivers when the same batch merges one into the other",
+         %{actor: actor, suffix: suffix} do
+      holder_uid =
+        create_device!(actor, %{hostname: "swept-m#{suffix}", discovery_sources: ["sweep"]})
+
+      held_mac = mac(suffix, 22)
+      contested_mac = mac(suffix, 23)
+      register_mac!(actor, holder_uid, held_mac)
+      holder_id = "awx:v2:ctrl-held-#{suffix}:host:1"
+      register_identifier!(actor, holder_uid, :integration_id, holder_id, "awx")
+
+      {owner_uid, first_id} = create_awx_record!(actor, suffix * 10 + 7)
+      second_id = "awx:v2:ctrl-#{suffix}:host:#{suffix * 10 + 8}"
+      register_identifier!(actor, owner_uid, :integration_id, second_id, "awx")
+
+      payload =
+        awx_batch_payload([
+          %{"integration_id" => first_id, "mac_addresses" => [held_mac]},
+          %{"integration_id" => second_id, "mac_addresses" => [contested_mac]},
+          %{"integration_id" => holder_id, "mac_addresses" => [contested_mac]}
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      refute live?(owner_uid)
+      assert integration_owner(second_id) == holder_uid
+      assert integration_owner(holder_id) == holder_uid
+
+      assert Repo.query!(
+               """
+               SELECT device_uids FROM platform.identity_decisions
+               WHERE decision_kind = 'policy_block'
+                 AND reason = 'ambiguous_awx_mac_owners'
+                 AND subject = $1
+               """,
+               [String.upcase(String.replace(contested_mac, ":", ""))]
+             ).rows == [[Enum.sort([owner_uid, holder_uid])]]
+    end
+
     test "Q8: a refused MAC set discards the owner's proposed merge into a MAC holder",
          %{actor: actor, suffix: suffix} do
       holder_uid =
@@ -1284,7 +1374,13 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       assert Map.has_key?(meta, "alt_ip:#{keep_alias_ip}")
     end
 
-    for kind <- [:expanded_ipv6, :zero_padded_ipv6, :zoned_ipv6, :ipv4_mapped] do
+    for kind <- [
+          :expanded_ipv6,
+          :zero_padded_ipv6,
+          :zoned_ipv6,
+          :ipv4_mapped,
+          :ipv4_mapped_hex
+        ] do
       test "an AWX address is refused against a holder storing its #{kind} spelling",
            %{actor: actor, suffix: suffix} do
         {stored, reported} = equivalent_addresses(unquote(kind), suffix)
@@ -1480,6 +1576,12 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
   defp equivalent_addresses(:ipv4_mapped, suffix) do
     ip = "198.51.100.#{rem(suffix, 254) + 1}"
     {"::ffff:" <> ip, ip}
+  end
+
+  defp equivalent_addresses(:ipv4_mapped_hex, suffix) do
+    host = rem(suffix, 254) + 1
+    low = host |> Integer.to_string(16) |> String.pad_leading(2, "0") |> String.downcase()
+    {"::ffff:c000:02" <> low, "192.0.2.#{host}"}
   end
 
   defp hextet(suffix),

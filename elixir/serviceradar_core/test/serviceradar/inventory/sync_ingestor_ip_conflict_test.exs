@@ -117,13 +117,14 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
         {"expanded IPv6", "2001:db8:0:0:0:0:3:~s", "2001:db8::3:~s"},
         {"zero-padded IPv6", "2001:0db8::4:~s", "2001:db8::4:~s"},
         {"zone-qualified IPv6", "2001:db8::6:~s%eth0", "2001:db8::6:~s"},
-        {"IPv4-mapped", "::ffff:198.51.100.~B", "198.51.100.~B"}
+        {"IPv4-mapped", "::ffff:198.51.100.~B", "198.51.100.~B"},
+        {"hexadecimal IPv4-mapped", "::ffff:c000:02~2.16.0B", "192.0.2.~B"}
       ] do
     test "a holder stored under the #{kind} spelling still holds the reported address", %{
       actor: actor
     } do
       n = rem(System.unique_integer([:positive]), 254) + 1
-      arg = if String.contains?(unquote(stored), "~B"), do: n, else: Integer.to_string(n, 16)
+      arg = if String.contains?(unquote(reported), "~B"), do: n, else: Integer.to_string(n, 16)
       stored = :io_lib.format(unquote(stored), [arg]) |> to_string() |> String.downcase()
       reported = :io_lib.format(unquote(reported), [arg]) |> to_string() |> String.downcase()
       integration_id = "integration-#{System.unique_integer([:positive])}"

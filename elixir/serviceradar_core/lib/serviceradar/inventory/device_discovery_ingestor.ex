@@ -1706,7 +1706,8 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   # The Q8 decision names each competing observation's receiver as it stands once the batch's
   # merges have run, or the receiver it claimed when the refusal leaves it without one. When the
-  # refusal lands every claimant on one receiver, it names the receivers they competed as.
+  # refusal lands every claimant on one receiver, it names the receivers they competed as, their
+  # survivors while two remain distinct, else the receivers as they were claimed.
   defp record_same_batch_mac_conflicts(contested, entries, redirects) do
     by_index = Map.new(entries, &{&1.index, &1})
 
@@ -1721,7 +1722,13 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         end)
         |> Enum.uniq()
 
-      named = if match?([_, _ | _], landed), do: landed, else: Enum.uniq(claimed)
+      named =
+        Enum.find(
+          [landed, Enum.uniq(claimed), claimants |> Enum.map(& &1.receiver_key) |> Enum.uniq()],
+          landed,
+          &match?([_, _ | _], &1)
+        )
+
       record_ambiguous_mac_owners(named |> Enum.sort() |> Enum.take(2), nil, partition, mac)
     end)
   end
