@@ -743,7 +743,7 @@ void main() {
     });
   });
 
-  test('a renewed playback ticket keeps a semantic hit\'s seeded detection when the renewed window has no overlays', () async {
+  test('a renewed playback ticket restores a semantic hit\'s seeded detection when the renewed window has no overlays', () async {
     final blockStart = _fixedNow.subtract(const Duration(minutes: 15));
     final blockEnd = _fixedNow.subtract(const Duration(minutes: 5));
     final clipStart = blockStart.add(const Duration(minutes: 1));
@@ -775,8 +775,22 @@ void main() {
       }
       if (path == '/api/cameras/$_camId/timeline/overlays') {
         overlayRequests++;
+        final fromUs = int.parse(req.uri.queryParameters['from_us']!);
         return _json(200, {
-          'data': {'vantage_available': true, 'detections': []},
+          'data': {
+            'vantage_available': true,
+            'detections': [
+              if (overlayRequests == 1)
+                {
+                  'visual_frame_id': 'frame-synthetic-server',
+                  'timeline_ts_us':
+                      fromUs + const Duration(minutes: 4).inMicroseconds,
+                  'bbox': [0.1, 0.1, 0.4, 0.6],
+                  'object_class': 'vehicle',
+                  'score': 0.9,
+                },
+            ],
+          },
         });
       }
       if (path == '/api/mobile/v1/cameras/$_camId/playback') {
@@ -830,7 +844,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(first, isNotNull);
     expect(controller.state.overlayDetections.map((d) => d.visualFrameId), [
-      'frame-synthetic-seed',
+      'frame-synthetic-server',
     ]);
 
     final renewed = await controller.renewExpiredTicket(clipStart);
@@ -4336,6 +4350,134 @@ void main() {
         await tester.pump();
         expect(h.playbackRequests, 1);
         expect(h.hlsFactory.created, [same(player)]);
+      },
+    );
+
+    testWidgets(
+      'a queued inline seek never runs after the seek before it fails the recording',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.android,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+        expect(player.isPlaying, isTrue);
+
+        final forwardGate = player.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        player.seekGate = null;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_back_10_button')),
+        );
+        await tester.pump();
+
+        forwardGate.completeError(StateError('seek rejected'));
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(player.seekRequests, [const Duration(seconds: 25)]);
+        expect(find.text('Could not play this recording.'), findsOneWidget);
+        expect(player.isPlaying, isFalse);
+        expect(h.hlsFactory.created, [same(player)]);
+      },
+    );
+
+    testWidgets(
+      'an unresolved seek on a retired player does not block seeking or iOS PiP on its replacement',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final first = h.hlsFactory.created.single;
+
+        first.seekGate = Completer<void>();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        first.ticketExpired = true;
+        first.onStateChanged!();
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+        final replacement = h.hlsFactory.created.last;
+        expect(replacement, isNot(same(first)));
+        expect(replacement.isInitialized, isTrue);
+
+        final seeksBefore = replacement.seeks.length;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_forward_10_button')),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(replacement.seeks, hasLength(seeksBefore + 1));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('camera_pip_button')),
+        );
+        await tester.pump();
+        final enter = h.calls.singleWhere((c) => c.method == 'enterPiP');
+        expect(
+          (enter.arguments as Map)['playlistUrl'],
+          replacement.uri.toString(),
+        );
+      },
+    );
+
+    testWidgets(
+      'iOS PiP entry waits for an in-flight ticket renewal and opens on the renewed playlist',
+      (tester) async {
+        final h = await _RecordingHarness.mount(
+          tester,
+          platform: TargetPlatform.iOS,
+        );
+        await tester.tap(find.text('Recorded, 10 min'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final player = h.hlsFactory.created.single;
+
+        final renewalGate = h.playbackGate = Completer<void>();
+        player.ticketExpired = true;
+        player.onStateChanged!();
+        await tester.pump();
+        expect(h.playbackRequests, 2);
+
+        final pipButton = find.byKey(
+          const ValueKey<String>('camera_pip_button'),
+        );
+        if (pipButton.evaluate().isNotEmpty) {
+          await tester.tap(pipButton, warnIfMissed: false);
+          await tester.pump();
+        }
+        expect(h.calls.where((c) => c.method == 'enterPiP'), isEmpty);
+
+        h.playbackGate = null;
+        renewalGate.complete();
+        await tester.pump();
+        await tester.pump();
+        final replacement = h.hlsFactory.created.last;
+        expect(replacement, isNot(same(player)));
+
+        await tester.tap(pipButton);
+        await tester.pump();
+        final enter = h.calls.singleWhere((c) => c.method == 'enterPiP');
+        expect(
+          (enter.arguments as Map)['playlistUrl'],
+          replacement.uri.toString(),
+        );
       },
     );
 

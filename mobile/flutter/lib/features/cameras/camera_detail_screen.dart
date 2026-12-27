@@ -101,7 +101,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   CameraHlsPlayer? _seekingPlayer;
   int _pendingSeeks = 0;
   Duration _seekTarget = Duration.zero;
-  Future<void> _seekChain = Future<void>.value();
+  Future<bool> _seekChain = Future<bool>.value(true);
   bool _pipSyncAwaitingUnlock = false;
   Duration? _pendingDartHlsPosition;
   bool _isHlsPlayerReady = false;
@@ -414,7 +414,8 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
       _pipEntryContext() != null;
 
   CameraPipPlaybackContext? _pipEntryContext() =>
-      _isRecordingMode && (_pendingDartHlsPosition != null || _isSeekPending)
+      _isRecordingMode &&
+          (_pendingDartHlsPosition != null || _isSeekPending || _renewingTicket)
       ? null
       : _currentPipContext();
 
@@ -972,7 +973,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   void _handleHlsStateChanged(CameraHlsPlayer player) {
-    if (!mounted || _hlsPlayer != player) return;
+    if (!mounted || _hlsPlayer != player || _isActiveRecordingFailed) return;
     if (_isNativeExternalPipActive) {
       _notifyDetailChanged();
       return;
@@ -995,7 +996,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
   }
 
   Future<void> _advanceAtWindowEnd(Duration position) async {
-    if (_isSeekPending) return;
+    if (_isSeekPending || _isActiveRecordingFailed) return;
     if (_recordingsController.activatePrefetchedWindow()) return;
     final active = _recordingsController.state.activeWindow;
     await _recordingsController.prefetchNextWindowIfNeeded(position);
@@ -1003,6 +1004,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (!mounted ||
         active == null ||
         _isSeekPending ||
+        _isActiveRecordingFailed ||
         !identical(_recordingsController.state.activeWindow, active) ||
         !(_isNativeExternalPipActive
             ? _nativeHlsPosition >= position
@@ -1120,18 +1122,23 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     if (!identical(_seekingPlayer, player)) {
       _seekingPlayer = player;
       _pendingSeeks = 0;
+      _seekChain = Future<bool>.value(true);
     }
     _pendingSeeks++;
     _seekTarget = target;
     _notifyDetailChanged();
-    final previous = _seekChain;
-    final seek = previous.then((_) {
-      if (identical(_hlsPlayer, player)) return player.seekTo(target);
+    final seek = _seekChain.then((ok) async {
+      if (!ok || !identical(_hlsPlayer, player) || _isActiveRecordingFailed) {
+        return false;
+      }
+      await player.seekTo(target);
+      return true;
     });
-    _seekChain = seek.then((_) {}, onError: (Object _) {});
+    _seekChain = seek.then((applied) => applied, onError: (Object _) => false);
+    var applied = false;
     var failed = false;
     try {
-      await seek;
+      applied = await seek;
     } on Object {
       failed = true;
     } finally {
@@ -1141,7 +1148,7 @@ class _CameraDetailScreenState extends State<CameraDetailScreen>
     }
     if (!mounted) return;
     if (failed) _handleHlsFailure(player);
-    if (failed || _hlsPlayer != player || _isSeekPending) {
+    if (!applied || _hlsPlayer != player || _isSeekPending) {
       _notifyDetailChanged();
       return;
     }

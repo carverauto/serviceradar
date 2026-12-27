@@ -950,9 +950,11 @@ class CameraRecordingsController extends ChangeNotifier {
       }
       if (result.detections.isNotEmpty) {
         _setState(_state.copyWith(overlayDetections: result.detections));
-      } else if (seedDetections.isEmpty &&
+      } else if (seedDetections.isNotEmpty ||
           _state.overlayDetections.isNotEmpty) {
-        _setState(_state.copyWith(overlayDetections: const []));
+        _setState(
+          _state.copyWith(overlayDetections: List.unmodifiable(seedDetections)),
+        );
       }
     } on Object {
       // Overlay failures never block or interrupt playback.
