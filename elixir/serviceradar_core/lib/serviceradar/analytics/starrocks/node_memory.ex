@@ -16,11 +16,15 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemory do
       backend it also caps the storage page cache.
     * `update_memory_limit_percent` -- `30` (default `60`), the primary-key
       index's share of the process limit.
-    * `lake_metadata_cache_limit` -- shared-data compute nodes only:
-      8% of the node's process limit, rounded down to 64 MiB and kept
-      between 128 MiB and StarRocks' 2 GiB default. That is 512 MiB on a
-      node with a 6.3 GiB process limit, which was enough for about 2,400
-      tablets across three nodes.
+    * `lake_tablet_metadata_cache_limit_percent` and
+      `lake_segment_metadata_cache_limit_percent` -- shared-data compute nodes
+      on StarRocks 4.2+: `4` each (StarRocks defaults `5` and `10`), matching
+      our 8% combined metadata cache budget.
+    * `lake_metadata_cache_limit` -- shared-data compute nodes on StarRocks
+      4.1.x only (removed in 4.2): 8% of the node's process limit, rounded down
+      to 64 MiB and kept between 128 MiB and StarRocks' 2 GiB default. That is
+      512 MiB on a node with a 6.3 GiB process limit, which was enough for
+      about 2,400 tablets across three nodes.
 
   A key is written only when the node's live value differs, and only when
   `be_configs` reports it `MUTABLE` there. StarRocks before 4.1.8 cannot
@@ -67,7 +71,16 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemory do
   @metadata_cache_step 64 * @mib
   @metadata_cache_min 128 * @mib
   @metadata_cache_max 2 * @gib
-  @config_keys ~w(mem_limit datacache_mem_size update_memory_limit_percent lake_metadata_cache_limit)
+  @tablet_metadata_cache_limit_percent "4"
+  @segment_metadata_cache_limit_percent "4"
+  @config_keys ~w(
+    mem_limit
+    datacache_mem_size
+    update_memory_limit_percent
+    lake_metadata_cache_limit
+    lake_tablet_metadata_cache_limit_percent
+    lake_segment_metadata_cache_limit_percent
+  )
 
   @initial_delay_ms 30_000
   @retry_ms 30_000
@@ -191,7 +204,9 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemory do
     mem_limit = get_in(configs, ["mem_limit", :value])
 
     settings =
-      if node.alive, do: Enum.map(targets(node), &setting(&1, node, configs, query)), else: []
+      if node.alive,
+        do: Enum.map(targets_for(node, configs), &setting(&1, node, configs, query)),
+        else: []
 
     node
     |> Map.put(:mem_limit, mem_limit)
@@ -201,31 +216,45 @@ defmodule ServiceRadar.Analytics.StarRocks.NodeMemory do
 
   @doc "The values ServiceRadar ships for a node, as `{key, value}` pairs."
   @spec targets(map()) :: [{String.t(), String.t()}]
-  def targets(node) do
+  def targets(node), do: targets_for(node, %{})
+
+  defp targets_for(node, configs) do
     [
       {"datacache_mem_size", @datacache_mem_size},
       {"update_memory_limit_percent", @update_memory_limit_percent}
-      | metadata_cache_target(node)
+      | metadata_cache_target(node, configs)
     ]
   end
 
-  defp metadata_cache_target(%{
-         kind: :compute_node,
-         shared_data: true,
-         process_limit_bytes: limit
-       })
-       when is_integer(limit) and limit > 0 do
-    bytes =
-      (limit * @metadata_cache_percent)
-      |> div(100 * @metadata_cache_step)
-      |> Kernel.*(@metadata_cache_step)
-      |> max(@metadata_cache_min)
-      |> min(@metadata_cache_max)
+  defp metadata_cache_target(%{kind: :compute_node, shared_data: true} = node, configs) do
+    cond do
+      split_metadata_cache?(configs) ->
+        [
+          {"lake_tablet_metadata_cache_limit_percent", @tablet_metadata_cache_limit_percent},
+          {"lake_segment_metadata_cache_limit_percent", @segment_metadata_cache_limit_percent}
+        ]
 
-    [{"lake_metadata_cache_limit", Integer.to_string(bytes)}]
+      is_integer(node.process_limit_bytes) and node.process_limit_bytes > 0 ->
+        bytes =
+          (node.process_limit_bytes * @metadata_cache_percent)
+          |> div(100 * @metadata_cache_step)
+          |> Kernel.*(@metadata_cache_step)
+          |> max(@metadata_cache_min)
+          |> min(@metadata_cache_max)
+
+        [{"lake_metadata_cache_limit", Integer.to_string(bytes)}]
+
+      true ->
+        []
+    end
   end
 
-  defp metadata_cache_target(_node), do: []
+  defp metadata_cache_target(_node, _configs), do: []
+
+  defp split_metadata_cache?(configs) do
+    Map.has_key?(configs, "lake_tablet_metadata_cache_limit_percent") or
+      Map.has_key?(configs, "lake_segment_metadata_cache_limit_percent")
+  end
 
   defp setting({name, target}, node, configs, query) do
     case Map.fetch(configs, name) do

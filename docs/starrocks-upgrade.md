@@ -1,7 +1,9 @@
-# StarRocks 3.5 to 4.1 upgrade
+# StarRocks 3.5 to 4.2 upgrade
 
-Fresh Kubernetes installs use 4.1.8. A 3.5 cluster follows 3.5.21 -> 4.0.17 -> 4.1.8.
-A cluster already on 4.1 takes the [4.1 patch roll](#41-patch-roll) instead.
+Fresh Kubernetes installs use 4.2.1. A 3.5 cluster follows
+3.5.21 -> 4.0.17 -> 4.1.8 -> 4.2.1.
+A cluster already on 4.1 upgrades via the [4.1 to 4.2 upgrade](#41-to-42-upgrade)
+section (or [4.1 patch roll](#41-patch-roll) when staying on 4.1).
 The farm01 lab has [its own notes](#farm01-shared-nothing-lab), and the Docker
 Compose warehouse has [a separate procedure](#docker-compose-allin1), because
 its image keeps the StarRocks binaries in the data volume.
@@ -24,8 +26,8 @@ not establish that a frontend is a follower before restarting it.
 - Have a recoverable backup of frontend metadata and the telemetry storage.
   For shared-data, that includes the object store; for shared-nothing, it
   includes the backend storage volumes. Do not delete or recreate PVCs.
-- Read the 4.0 and 4.1 release notes, confirm capacity for sequential restarts,
-  and verify the pinned FE/BE/CN images can be pulled by the cluster.
+- Read the 4.0, 4.1, and 4.2 release notes, confirm capacity for sequential
+  restarts, and verify the pinned FE/BE/CN images can be pulled by the cluster.
 - Confirm ingestion and representative telemetry reads are healthy before
   starting. Keep JetStream retention sufficient to cover an ingestion pause.
 - Use the existing frontend root credential inside its pod. Do not display it
@@ -39,8 +41,9 @@ and `SR_FE_STATEFULSET` for those selected values.
 ## Each version hop
 
 Complete this sequence for target 4.0.17, verify it, create and synchronize a
-metadata image, then repeat for target 4.1.8. Stop on any failed node or health
-check; do not continue to the next phase or silently roll back.
+metadata image, repeat for target 4.1.8, then repeat for target 4.2.1. Stop on
+any failed node or health check; do not continue to the next phase or silently
+roll back.
 
 1. Upgrade only compute nodes. Set the cluster's `starRocksCnSpec.image` to
    `starrocks/cn-ubuntu:<target>` in shared-data, or its
@@ -138,15 +141,60 @@ For the second hop, repeat steps 1-5 with target 4.1.8 under the same compute-fi
      --type merge -p '{"spec":{"starRocksFeSpec":{"image":"starrocks/fe-ubuntu:4.1.8","updateStrategy":{"type":"OnDelete","rollingUpdate":null}}}}'
    ```
 
-At completion, persist the final 4.1.8 pins in the Helm release using its
+For the third hop (4.1.8 -> 4.2.1), repeat steps 1-5 with target 4.2.1 under
+the same compute-first, follower-before-leader, image-synchronization, and
+backup/health prerequisites. The compute image patch is:
+
+   ```sh
+   kubectl --context "$SR_CONTEXT" -n "$SR_NAMESPACE" patch starrockscluster "$SR_CLUSTER" \
+     --type merge -p '{"spec":{"starRocksCnSpec":{"image":"starrocks/cn-ubuntu:4.2.1"}}}'
+   ```
+
+   for shared-data, or:
+
+   ```sh
+   kubectl --context "$SR_CONTEXT" -n "$SR_NAMESPACE" patch starrockscluster "$SR_CLUSTER" \
+     --type merge -p '{"spec":{"starRocksBeSpec":{"image":"starrocks/be-ubuntu:4.2.1"}}}'
+   ```
+
+   for shared-nothing. The atomic frontend patch is:
+
+   ```sh
+   kubectl --context "$SR_CONTEXT" -n "$SR_NAMESPACE" patch starrockscluster "$SR_CLUSTER" \
+     --type merge -p '{"spec":{"starRocksFeSpec":{"image":"starrocks/fe-ubuntu:4.2.1","updateStrategy":{"type":"OnDelete","rollingUpdate":null}}}}'
+   ```
+
+At completion, persist the final 4.2.1 pins in the Helm release using its
 existing profile and operational overrides, with
 `initPassword.isInstall=false`. Verify the rendered changes first: no storage,
-credential, architecture, or resource change should accompany the image pins.
+credential, architecture, or resource change should accompany the image pins
+(apart from the shared-data metadata cache key split described below).
 Restore the frontend's recorded update strategy after every frontend runs
-4.1.8 and its metadata image has synchronized, as in step 5. Explicitly remove
+4.2.1 and its metadata image has synchronized, as in step 5. Explicitly remove
 or replace the temporary cluster override and verify the resulting
 StatefulSet strategy; omitting `OnDelete` from Helm values does not prove that
 a manually added field was removed from the live cluster.
+
+## 4.1 to 4.2 upgrade
+
+An upgrade from 4.1.8 to 4.2.1 is one hop: steps 1-5 above with target 4.2.1
+under the same prerequisites.
+
+StarRocks 4.2 removed `lake_metadata_cache_limit` (ignored in `cn.conf`, absent
+from `information_schema.be_configs`) and replaced it with two runtime-mutable
+percentage keys:
+
+- `lake_tablet_metadata_cache_limit_percent` (StarRocks default `5`; profiles set `4`)
+- `lake_segment_metadata_cache_limit_percent` (StarRocks default `10`; profiles set `4`)
+
+On shared-data clusters, replace `lake_metadata_cache_limit = 536870912` in
+the live CN config with those two keys (`4` each, keeping our 8% combined
+metadata cache budget vs 4.2's 15% default). `ServiceRadar.Analytics.StarRocks.NodeMemory`
+automatically detects which keys `be_configs` exposes and writes either the
+4.2 split keys or the 4.1.x byte key.
+
+After upgrading to 4.2, upstream supports downgrade only to **4.1.9 or later**
+(not 4.1.8 or earlier).
 
 ## 4.1 patch roll
 
@@ -197,7 +245,8 @@ nodes.
 farm01 uses the shared-nothing profile (three frontends and three backends).
 Operators deploy pinned builds there outside Argo CD, so verify the running
 version before choosing the upgrade path. For a cluster still on 3.5.21,
-follow both hops above, 3.5.21 -> 4.0.17 -> 4.1.8, with these additions:
+follow all three hops above, 3.5.21 -> 4.0.17 -> 4.1.8 -> 4.2.1, with these
+additions:
 
 1. Before anything else, diff what is running against what the repository
    would render, as its own step, and stop on any difference you cannot
@@ -260,7 +309,7 @@ moves it with an upgrade note. `STARROCKS_IMAGE` selects the image for each
 hop. This procedure has not been exercised end to end against a populated
 warehouse. Run it on a copy first, and do not continue past a failed check.
 
-It takes two hops, 3.5.21 -> 4.0.17 -> 4.1.8. There is one frontend and one
+It takes three hops, 3.5.21 -> 4.0.17 -> 4.1.8 -> 4.2.1. There is one frontend and one
 backend, so compute-before-frontend ordering does not apply; the container
 restarts both together. Free disk for about three copies of the volume: the
 backup, the new volume, and the live volume.
@@ -322,7 +371,7 @@ For each hop, with `FROM` the running version and `TO` the target:
 
    The new volume carries the target image's own `fe.conf` and `be.conf`.
    Edits made by hand inside the old volume are not carried; reapply them.
-   For the hop to 4.1.8 only, enable online optimize in the new frontend
+   For the hops to 4.1.8 and 4.2.1, enable online optimize in the new frontend
    configuration:
 
    ```sh
@@ -352,7 +401,7 @@ For each hop, with `FROM` the running version and `TO` the target:
    - New `events` and `timeseries_metrics` rows arrive with timestamps after
      the start.
    - The EventWriter logs carry no new Stream Load failures beyond retries.
-   - On 4.1.8, `q "ADMIN SHOW FRONTEND CONFIG LIKE 'enable_online_optimize_table'"`
+   - On 4.1.8 and 4.2.1, `q "ADMIN SHOW FRONTEND CONFIG LIKE 'enable_online_optimize_table'"`
      shows `true`.
 
    Then run `ALTER SYSTEM CREATE IMAGE` again and confirm a new generation, as
@@ -374,8 +423,9 @@ docker run --rm -v "$VOL":/to -v "$VOL-backup-$FROM":/from:ro alpine:3.21.3 sh -
 Set `STARROCKS_IMAGE=starrocks/allin1-ubuntu:$FROM` in `.env` and start it as
 in step 6; `q "SELECT current_version()"` must print `FROM`. Loads written to the
 warehouse after the backup are lost unless JetStream still holds them. Once a
-warehouse has run 4.1, it cannot go back below 4.0.6, so a return to 3.5.21 is
-only this restore of the 3.5.21 backup.
+warehouse has run 4.2, it cannot go back below 4.1.9. Once a warehouse has run
+4.1, it cannot go back below 4.0.6, so a return to 3.5.21 is only this restore
+of the 3.5.21 backup.
 
 ## Completion and rollback limits
 
@@ -385,15 +435,17 @@ catalog query on an allowed control-plane relation.
 
 Never use `helm rollback` blindly for this upgrade: it can restore incompatible
 images and restart components in the wrong order. After a cluster has reached
-4.1, upstream supports downgrade only to 4.0.6 or later. A return to 3.5 requires
-a separately planned restore of compatible pre-upgrade metadata and storage,
-not just an image change. Follow the upstream downgrade procedure for any
-supported downgrade, preserving its required component order.
+4.2, upstream supports downgrade only to 4.1.9 or later. After a cluster has
+reached 4.1, upstream supports downgrade only to 4.0.6 or later. A return to 3.5
+requires a separately planned restore of compatible pre-upgrade metadata and
+storage, not just an image change. Follow the upstream downgrade procedure for
+any supported downgrade, preserving its required component order.
 
 ## Upstream references
 
 - [Upgrade procedure and metadata synchronization](https://docs.starrocks.io/docs/deployment/manage_deployment/upgrade/)
 - [4.0 release notes](https://docs.starrocks.io/releasenotes/release-4.0/)
 - [4.1 release notes and downgrade limits](https://docs.starrocks.io/releasenotes/release-4.1/)
+- [4.2 release notes and downgrade limits](https://docs.starrocks.io/releasenotes/release-4.2/)
 - [Downgrade procedure and component order](https://docs.starrocks.io/docs/deployment/manage_deployment/downgrade/)
 - [Operator 1.11.7 component update strategies](https://github.com/StarRocks/starrocks-kubernetes-operator/blob/v1.11.7/pkg/apis/starrocks/v1/component_type.go)

@@ -694,15 +694,15 @@ retention, and manages the runtime memory settings below. See the
 [schema runbook](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md#schema)
 for migration behavior and disk requirements.
 
-**Supported versions.** The Kubernetes profiles pin StarRocks 4.1.8 with
+**Supported versions.** The Kubernetes profiles pin StarRocks 4.2.1 with
 operator and chart 1.11.7. Docker Compose ships
 `starrocks/allin1-ubuntu:3.5.21`. A 3.5 warehouse, on Kubernetes or Compose,
-moves to 4.1 through
+moves to 4.2 through
 [the staged upgrade runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/starrocks-upgrade.md)
-(3.5.21 to 4.0.17 to 4.1.8); do not apply the 4.1.8 values to a 3.5 cluster in
-one step. The README in `k8s/starrocks` also documents the root password, the
-CNPG JDBC catalog and its reader role, and memory sizing. Per-key defaults,
-including retention, are commented in the chart's `values.yaml`.
+(3.5.21 to 4.0.17 to 4.1.8 to 4.2.1); do not apply the 4.2.1 values to a 3.5
+cluster in one step. The README in `k8s/starrocks` also documents the root
+password, the CNPG JDBC catalog and its reader role, and memory sizing. Per-key
+defaults, including retention, are commented in the chart's `values.yaml`.
 
 ### Memory
 
@@ -711,7 +711,10 @@ minus a fixed 3 GiB reserve, written as a percentage (70% of a 10Gi limit).
 `mem_limit` is read only from the node's config file. The other memory settings
 ServiceRadar needs are applied by core at runtime when the node reports them
 as mutable: `datacache_mem_size`, `update_memory_limit_percent` and, on
-shared-data compute nodes, `lake_metadata_cache_limit`. Before StarRocks 4.1.8,
+shared-data compute nodes, `lake_tablet_metadata_cache_limit_percent` and
+`lake_segment_metadata_cache_limit_percent` on StarRocks 4.2+ (4% each, 8%
+combined vs 4.2's 15% default) or `lake_metadata_cache_limit` on StarRocks
+4.1.x (removed in 4.2). Before StarRocks 4.1.8,
 `update_memory_limit_percent` requires a node config change and restart.
 Core sizes these settings from each node's process limit and re-applies them
 after a node restarts. Core's cluster health reports each node's memory reserve
