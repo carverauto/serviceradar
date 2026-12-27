@@ -103,6 +103,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
     dlq_cfg = StateStreamSpec.dlq_stream_config(profile: profile, replicas: replicas)
 
+    candidates_cfg =
+      StateStreamSpec.alert_candidates_stream_config(profile: profile, replicas: replicas)
+
     snmp_cfg =
       StateStreamSpec.snmp_traps_stream_config(
         profile: profile,
@@ -119,6 +122,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_leases(request_fun, "SERVICERADAR_WRITER_LEASES", replicas),
          :ok <- ensure_stream(request_fun, state_cfg),
          :ok <- ensure_stream(request_fun, dlq_cfg),
+         :ok <- ensure_stream(request_fun, candidates_cfg),
          :ok <- ensure_stream(request_fun, snmp_cfg),
          :ok <- ensure_cutover_marker(request_fun, replicas, opts),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),

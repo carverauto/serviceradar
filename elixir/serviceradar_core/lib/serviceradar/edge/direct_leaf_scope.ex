@@ -84,6 +84,7 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
     writer = [
       StateStreamSpec.state_stream_config(),
       StateStreamSpec.dlq_stream_config(),
+      StateStreamSpec.alert_candidates_stream_config(),
       StateStreamSpec.snmp_traps_stream_config(),
       StateStreamSpec.health_stream_config(1)
     ]

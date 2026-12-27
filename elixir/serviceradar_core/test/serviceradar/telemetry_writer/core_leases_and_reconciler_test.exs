@@ -375,6 +375,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert consumer["ack_policy"] == "none"
       assert st.streams["STATE_V1"]["config"]["num_replicas"] == 1
       assert st.streams["TELEMETRY_DLQ_V1"]["config"]["num_replicas"] == 1
+
+      assert st.streams["ALERT_CANDIDATES_V1_S0"]["config"]["subjects"] == [
+               "alerts.candidates.v1.>"
+             ]
+
+      assert st.streams["ALERT_CANDIDATES_V1_S0"]["config"]["num_replicas"] == 1
       assert st.streams["SNMP_TRAPS"]["config"]["num_replicas"] == 1
       assert st.streams["KV_serviceradar_cutover"]["config"]["allow_direct"] == true
       assert st.cutover_value == "open"

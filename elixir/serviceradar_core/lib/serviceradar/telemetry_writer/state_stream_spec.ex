@@ -16,9 +16,11 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @state_stream_name "STATE_V1"
   @dlq_stream_name "TELEMETRY_DLQ_V1"
   @snmp_traps_stream_name "SNMP_TRAPS"
+  @alert_candidates_stream_name "ALERT_CANDIDATES_V1_S0"
   @state_subject_prefix "state.v1"
   @dlq_subject_filter "telemetry.dlq.v1.>"
   @snmp_traps_subject_prefix "traps.snmp.v1"
+  @alert_candidates_subject_filter "alerts.candidates.v1.>"
   @snmp_traps_durable_prefix "serviceradar-event-writer-snmp-traps"
   @block_count 128
 
@@ -35,6 +37,12 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     compact: 134_217_728,
     standard: 536_870_912,
     high_scale: 4 * @gib
+  }
+
+  @profile_candidates_max_bytes %{
+    compact: 67_108_864,
+    standard: 268_435_456,
+    high_scale: 2 * @gib
   }
 
   @profile_replicas %{
@@ -224,6 +232,34 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       retention: "workqueue",
       discard: "new",
       storage: "file",
+      num_replicas: replicas,
+      max_bytes: max_bytes,
+      max_age: 0
+    }
+  end
+
+  @doc "Builds the `ALERT_CANDIDATES_V1_S0` JetStream stream configuration."
+  @spec alert_candidates_stream_config(keyword()) :: map()
+  def alert_candidates_stream_config(opts \\ []) do
+    profile = normalize_profile(Keyword.get(opts, :profile, :standard))
+
+    default_max =
+      Map.get(
+        @profile_candidates_max_bytes,
+        profile,
+        Map.fetch!(@profile_candidates_max_bytes, :standard)
+      )
+
+    max_bytes = positive_or(Keyword.get(opts, :max_bytes), default_max)
+    replicas = positive_or(Keyword.get(opts, :replicas), profile_default_replicas(profile))
+
+    %{
+      name: @alert_candidates_stream_name,
+      subjects: [@alert_candidates_subject_filter],
+      retention: "limits",
+      discard: "new",
+      storage: "file",
+      compression: "s2",
       num_replicas: replicas,
       max_bytes: max_bytes,
       max_age: 0

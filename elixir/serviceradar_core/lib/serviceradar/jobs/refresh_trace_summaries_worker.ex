@@ -285,6 +285,9 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # Process the watermark backlog in bounded windows so each query stays
   # well within the statement timeout even after worker downtime.
   @ingest_chunk_seconds 300
+  # Smallest chunk size (seconds) when bisecting a warehouse upsert after a
+  # StarRocks resource-group memory limit error (5609 / big_query_mem_limit).
+  @min_warehouse_chunk_seconds 10
   # Cap each warehouse catch-up run to one hour of backlog so the watermark
   # advances steadily instead of holding the advisory lock across multi-hour
   # replays that risk timing out before committing.
@@ -669,39 +672,83 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
   # the `created_at` scan on every chunk and eliminates 30s probe timeouts on large
   # daily partitions.
   defp run_warehouse_upsert(window_start, window_end, :partitioned) do
-    case WarehouseSummaries.upsert(window_start, window_end, warehouse_retention_days(),
-           timeout: upsert_timeout_ms(),
-           layout: :partitioned
-         ) do
+    upsert_warehouse_window(window_start, window_end, fn chunk_start, chunk_end ->
+      WarehouseSummaries.upsert(chunk_start, chunk_end, warehouse_retention_days(),
+        timeout: upsert_timeout_ms(),
+        layout: :partitioned
+      )
+    end)
+  end
+
+  defp run_warehouse_upsert(window_start, window_end, layout) do
+    upsert_warehouse_window(window_start, window_end, fn chunk_start, chunk_end ->
+      case WarehouseSummaries.any_ingested?(chunk_start, chunk_end,
+             timeout: probe_timeout_ms(),
+             layout: layout
+           ) do
+        {:ok, true} ->
+          WarehouseSummaries.upsert(chunk_start, chunk_end, warehouse_retention_days(),
+            timeout: upsert_timeout_ms(),
+            layout: layout
+          )
+
+        {:ok, false} ->
+          {:ok, 0}
+
+        error ->
+          error
+      end
+    end)
+  end
+
+  @doc false
+  @spec upsert_warehouse_window(
+          DateTime.t(),
+          DateTime.t(),
+          (DateTime.t(), DateTime.t() -> {:ok, non_neg_integer()} | {:error, term()})
+        ) :: {:ok, non_neg_integer()} | {:error, term()}
+  def upsert_warehouse_window(window_start, window_end, upsert_fn)
+      when is_function(upsert_fn, 2) do
+    case upsert_fn.(window_start, window_end) do
       {:ok, written} ->
         {:ok, written}
 
       {:error, reason} = error ->
-        Logger.error("Failed to upsert warehouse otel_trace_summaries: #{inspect(reason)}")
-        error
+        span_seconds = DateTime.diff(window_end, window_start, :second)
+
+        if warehouse_memory_limit_error?(reason) and span_seconds > @min_warehouse_chunk_seconds do
+          mid = midpoint(window_start, window_end)
+
+          Logger.warning(
+            "Bisecting warehouse otel_trace_summaries chunk (#{span_seconds}s) after memory limit error: " <>
+              "#{DateTime.to_iso8601(window_start)}..#{DateTime.to_iso8601(window_end)}"
+          )
+
+          with {:ok, left} <- upsert_warehouse_window(window_start, mid, upsert_fn),
+               {:ok, right} <- upsert_warehouse_window(mid, window_end, upsert_fn) do
+            {:ok, left + right}
+          end
+        else
+          Logger.error("Failed to upsert warehouse otel_trace_summaries: #{inspect(reason)}")
+          error
+        end
     end
   end
 
-  defp run_warehouse_upsert(window_start, window_end, layout) do
-    with {:ok, true} <-
-           WarehouseSummaries.any_ingested?(window_start, window_end,
-             timeout: probe_timeout_ms(),
-             layout: layout
-           ),
-         {:ok, written} <-
-           WarehouseSummaries.upsert(window_start, window_end, warehouse_retention_days(),
-             timeout: upsert_timeout_ms(),
-             layout: layout
-           ) do
-      {:ok, written}
-    else
-      {:ok, false} ->
-        {:ok, 0}
+  @doc false
+  @spec warehouse_memory_limit_error?(term()) :: boolean()
+  def warehouse_memory_limit_error?({:starrocks_mysql, message}) when is_binary(message) do
+    String.contains?(message, "(5609)") or
+      String.contains?(message, "big_query_mem_limit") or
+      String.contains?(message, "Memory of Group=") or
+      String.contains?(message, "Memory limit exceeded")
+  end
 
-      {:error, reason} = error ->
-        Logger.error("Failed to upsert warehouse otel_trace_summaries: #{inspect(reason)}")
-        error
-    end
+  def warehouse_memory_limit_error?(_reason), do: false
+
+  defp midpoint(window_start, window_end) do
+    half_us = div(DateTime.diff(window_end, window_start, :microsecond), 2)
+    DateTime.add(window_start, half_us, :microsecond)
   end
 
   defp run_cnpg_upsert(window_start, window_end) do

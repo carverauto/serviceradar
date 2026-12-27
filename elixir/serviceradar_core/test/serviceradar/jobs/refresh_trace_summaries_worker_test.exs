@@ -465,5 +465,40 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorkerTest do
 
       assert RefreshTraceSummariesWorker.clamp_warehouse_run_end(watermark, recent) == recent
     end
+
+    test "bisects warehouse chunks that exceed big_query_mem_limit until they succeed" do
+      start_at = ~U[2026-12-25 01:19:00Z]
+      end_at = ~U[2026-12-25 01:24:00Z]
+
+      oom =
+        {:starrocks_mysql,
+         "(5609) Memory of Group=sr_background exceed limit (big_query_mem_limit)"}
+
+      assert RefreshTraceSummariesWorker.warehouse_memory_limit_error?(oom)
+      refute RefreshTraceSummariesWorker.warehouse_memory_limit_error?(:timeout)
+
+      parent = self()
+
+      upsert_fn = fn from, to ->
+        span = DateTime.diff(to, from, :second)
+        send(parent, {:attempt, from, to, span})
+        if span > 150, do: {:error, oom}, else: {:ok, 7}
+      end
+
+      assert {:ok, 14} =
+               RefreshTraceSummariesWorker.upsert_warehouse_window(start_at, end_at, upsert_fn)
+
+      assert_received {:attempt, ^start_at, ^end_at, 300}
+      mid = ~U[2026-12-25 01:21:30.000000Z]
+      assert_received {:attempt, ^start_at, ^mid, 150}
+      assert_received {:attempt, ^mid, ^end_at, 150}
+
+      short_end = ~U[2026-12-25 01:19:10Z]
+
+      assert {:error, ^oom} =
+               RefreshTraceSummariesWorker.upsert_warehouse_window(start_at, short_end, fn _, _ ->
+                 {:error, oom}
+               end)
+    end
   end
 end
