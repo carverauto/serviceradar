@@ -653,6 +653,13 @@ func generatePlatformAccount(
 		"config.>",
 		"otel.>",
 		"metrics.>",
+		"serviceradar.telemetry_writer.health.>",
+		"serviceradar.telemetry_writer.heartbeat_delivery",
+		"serviceradar.telemetry_writer.seasonal",
+		"notify.v1.>",
+		"state.v1.>",
+		"alerts.candidates.v1.>",
+		"$O.SERVICERADAR_WRITER_PAYLOADS.>",
 		"telemetry.>",
 		"availability.transitions.>",
 		"mtr.results.>",
@@ -688,6 +695,8 @@ func generatePlatformAccount(
 	permissions := &accounts.UserPermissions{
 		PublishAllow: slices.Concat(platformSubjects, []string{
 			// Large-object PUTs reply to JetStream flow-control.
+			"$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>",
+			"$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.>",
 			"$JS.FC.OBJ_serviceradar_plugins.>",
 			"$JS.FC.OBJ_serviceradar-objects.>",
 			"$JS.FC.OBJ_serviceradar_fieldsurvey.>",

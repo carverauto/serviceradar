@@ -8,6 +8,7 @@ pub mod models;
 pub mod pagination;
 pub mod parser;
 pub mod query;
+pub mod redaction;
 pub mod schema;
 pub mod time;
 pub mod tls;
@@ -16,6 +17,10 @@ use crate::config::AppConfig;
 
 pub use crate::query::{
     QueryDirection, QueryEngine, QueryRequest, QueryResponse, TranslateRequest, TranslateResponse,
+};
+pub use crate::redaction::{
+    BUILTIN_SENSITIVE_KEYS, DEFAULT_REDACTION_REPLACEMENT, RedactionPolicy, is_telemetry_entity,
+    redact_query_rows_json,
 };
 
 /// The standalone `rust/srql` HTTP server (axum, `POST /api/query`) was removed:

@@ -15,5 +15,5 @@ Elixir 1.20.5 supports OTP 27 through 29. ServiceRadar ships OTP 28 in its curre
 
 - Affected specification is `container-image-builds`.
 - Affected build inputs include the Bazel module and lockfile, Elixir release packaging, tool versions, and ServiceRadar application/container CI workflows.
-- The independently tagged Palisade (`.github/workflows/palisade-publish.yml`) and ServiceRadar UI (`.github/workflows/serviceradar-ui-publish.yml`) Hex package publishing gates are out of scope and intentionally retain their OTP 28.1 compatibility baseline.
+- The independently tagged Palisade (`.github/workflows/palisade-publish.yml`) and ServiceRadar UI (`.github/workflows/serviceradar-ui-publish.yml`) Hex package publishing gates were out of scope of this change and kept an OTP 28.1 compatibility baseline. Since #7955 they run on the same Erlang/OTP release as the product (29.2.1).
 - NATS strict-mode rollout and ML-DSA certificate qualification retain their separate approval and verification paths.

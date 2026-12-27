@@ -1,0 +1,244 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Zero-copy OTLP `KeyValue` and `AnyValue` decoders and encoders.
+
+use std::fmt::Write as _;
+
+use crate::transforms::ids::encode_hex_lower;
+
+use super::otlp_maps::{
+    write_kv_slices_json_unsorted, write_sorted_kv_slices_json, write_sorted_kvs_canonical,
+};
+use super::{
+    StackStr, WIRE_FIXED64, WIRE_LEN_DELIM, WIRE_VARINT, WireError, WireReader, push_base64_bytes,
+    push_base64_str, push_canonical_str, push_json_str,
+};
+
+/// Reads an OTLP `KeyValue` message into `(key, Option<any_value_bytes>)`.
+#[inline]
+pub(crate) fn read_otlp_kv(bytes: &[u8]) -> Result<(&str, Option<&[u8]>), WireError> {
+    let mut r = WireReader::new(bytes);
+    let mut key = "";
+    let mut val: Option<&[u8]> = None;
+    while let Some((tag, wt)) = r.next_tag()? {
+        match (tag, wt) {
+            (1, WIRE_LEN_DELIM) => key = r.read_str()?,
+            (2, WIRE_LEN_DELIM) => val = Some(r.read_len_delimited()?),
+            _ => r.skip(wt)?,
+        }
+    }
+    Ok((key, val))
+}
+
+#[derive(Clone, Copy)]
+enum AnyValueField<'a> {
+    Str(&'a str),
+    Bool(bool),
+    Int(i64),
+    Double(f64),
+    Array(&'a [u8]),
+    KvList(&'a [u8]),
+    Bytes(&'a [u8]),
+}
+
+/// Decodes the effective `AnyValue` oneof member: when the field appears
+/// more than once on the wire, the last occurrence wins (protobuf semantics).
+fn last_any_value(bytes: &[u8]) -> Result<Option<AnyValueField<'_>>, WireError> {
+    let mut r = WireReader::new(bytes);
+    let mut last = None;
+    while let Some((tag, wt)) = r.next_tag()? {
+        last = match (tag, wt) {
+            (1, WIRE_LEN_DELIM) => Some(AnyValueField::Str(r.read_str()?)),
+            (2, WIRE_VARINT) => Some(AnyValueField::Bool(r.read_varint()? != 0)),
+            (3, WIRE_VARINT) => Some(AnyValueField::Int(r.read_varint()? as i64)),
+            (4, WIRE_FIXED64) => Some(AnyValueField::Double(r.read_f64()?)),
+            (5, WIRE_LEN_DELIM) => Some(AnyValueField::Array(r.read_len_delimited()?)),
+            (6, WIRE_LEN_DELIM) => Some(AnyValueField::KvList(r.read_len_delimited()?)),
+            (7, WIRE_LEN_DELIM) => Some(AnyValueField::Bytes(r.read_len_delimited()?)),
+            _ => {
+                r.skip(wt)?;
+                last
+            }
+        };
+    }
+    Ok(last)
+}
+
+/// Extracts a string value directly from an OTLP `AnyValue` without allocating.
+#[inline]
+pub(crate) fn any_value_as_str(bytes: &[u8]) -> Option<&str> {
+    match last_any_value(bytes) {
+        Ok(Some(AnyValueField::Str(s))) => Some(s),
+        _ => None,
+    }
+}
+
+/// Appends an `AnyValue` as a log body string to `dst`.
+/// Returns `true` if a non-null body was written.
+pub(crate) fn write_any_value_body(bytes: &[u8], dst: &mut String) -> Result<bool, WireError> {
+    let Some(field) = last_any_value(bytes)? else {
+        return Ok(false);
+    };
+    match field {
+        AnyValueField::Str(s) => dst.push_str(s),
+        AnyValueField::Bool(b) => dst.push_str(if b { "true" } else { "false" }),
+        AnyValueField::Int(v) => {
+            let _ = write!(dst, "{v}");
+        }
+        AnyValueField::Double(f) => push_json_f64(dst, f),
+        AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, 0, false)?,
+        AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, false, 0)?,
+        AnyValueField::Bytes(raw) => push_base64_str(dst, raw),
+    }
+    Ok(true)
+}
+
+#[inline]
+fn push_json_f64(dst: &mut String, f: f64) {
+    if f.is_finite() {
+        let _ = write!(dst, "{f}");
+    } else {
+        dst.push_str("null");
+    }
+}
+
+/// Writes an OTLP `AnyValue` as display JSON into `dst`; nested `kvlist_value`
+/// objects inherit the caller's `sort_keys` ordering.
+pub(crate) fn write_any_value_json(
+    bytes: &[u8],
+    dst: &mut String,
+    depth: u8,
+    sort_keys: bool,
+) -> Result<(), WireError> {
+    if depth >= 16 {
+        dst.push_str("null");
+        return Ok(());
+    }
+    match last_any_value(bytes)? {
+        None => dst.push_str("null"),
+        Some(AnyValueField::Str(s)) => push_json_str(dst, s),
+        Some(AnyValueField::Bool(b)) => dst.push_str(if b { "true" } else { "false" }),
+        Some(AnyValueField::Int(v)) => {
+            let _ = write!(dst, "{v}");
+        }
+        Some(AnyValueField::Double(f)) => push_json_f64(dst, f),
+        Some(AnyValueField::Array(arr)) => write_otlp_array_json(arr, dst, depth + 1, sort_keys)?,
+        Some(AnyValueField::KvList(kvl)) => {
+            write_otlp_kvlist_json(kvl, dst, sort_keys, depth + 1)?;
+        }
+        Some(AnyValueField::Bytes(raw)) => {
+            dst.push('"');
+            push_base64_str(dst, raw);
+            dst.push('"');
+        }
+    }
+    Ok(())
+}
+
+/// Writes an OTLP `AnyValue` in `OtlpAttributes.canonical_bytes/1` v2 format.
+pub(crate) fn write_any_value_canonical(
+    bytes: &[u8],
+    dst: &mut Vec<u8>,
+    depth: u8,
+) -> Result<(), WireError> {
+    if depth >= 16 {
+        dst.extend_from_slice(b"null");
+        return Ok(());
+    }
+    match last_any_value(bytes)? {
+        None => dst.extend_from_slice(b"null"),
+        Some(AnyValueField::Str(s)) => push_canonical_str(dst, s),
+        Some(AnyValueField::Bool(b)) => {
+            dst.extend_from_slice(if b { b"true" } else { b"false" });
+        }
+        Some(AnyValueField::Int(v)) => {
+            let mut tmp = StackStr::<24>::new();
+            let _ = tmp.push_i64(v);
+            dst.extend_from_slice(tmp.as_bytes());
+        }
+        Some(AnyValueField::Double(f)) => {
+            let mut hex = [0u8; 16];
+            encode_hex_lower(&f.to_bits().to_be_bytes(), &mut hex);
+            dst.push(b'f');
+            dst.extend_from_slice(&hex);
+        }
+        Some(AnyValueField::Array(arr)) => write_otlp_array_canonical(arr, dst, depth + 1)?,
+        Some(AnyValueField::KvList(kvl)) => {
+            let mut kr = WireReader::new(kvl);
+            write_sorted_kvs_canonical(&mut kr, dst, depth + 1)?;
+        }
+        Some(AnyValueField::Bytes(raw)) => {
+            dst.push(b'b');
+            push_base64_bytes(dst, raw);
+        }
+    }
+    Ok(())
+}
+
+fn write_otlp_array_json(
+    bytes: &[u8],
+    dst: &mut String,
+    depth: u8,
+    sort_keys: bool,
+) -> Result<(), WireError> {
+    dst.push('[');
+    let mut r = WireReader::new(bytes);
+    let mut first = true;
+    while let Some((tag, wt)) = r.next_tag()? {
+        if tag == 1 && wt == WIRE_LEN_DELIM {
+            if !first {
+                dst.push(',');
+            }
+            first = false;
+            write_any_value_json(r.read_len_delimited()?, dst, depth, sort_keys)?;
+        } else {
+            r.skip(wt)?;
+        }
+    }
+    dst.push(']');
+    Ok(())
+}
+
+fn write_otlp_array_canonical(bytes: &[u8], dst: &mut Vec<u8>, depth: u8) -> Result<(), WireError> {
+    dst.push(b'[');
+    let mut r = WireReader::new(bytes);
+    let mut first = true;
+    while let Some((tag, wt)) = r.next_tag()? {
+        if tag == 1 && wt == WIRE_LEN_DELIM {
+            if !first {
+                dst.push(b',');
+            }
+            first = false;
+            write_any_value_canonical(r.read_len_delimited()?, dst, depth)?;
+        } else {
+            r.skip(wt)?;
+        }
+    }
+    dst.push(b']');
+    Ok(())
+}
+
+fn write_otlp_kvlist_json(
+    bytes: &[u8],
+    dst: &mut String,
+    sort_keys: bool,
+    depth: u8,
+) -> Result<(), WireError> {
+    if sort_keys {
+        write_sorted_kv_slices_json(bytes, 1, dst, depth)
+    } else {
+        write_kv_slices_json_unsorted(bytes, 1, None, dst, depth)
+    }
+}

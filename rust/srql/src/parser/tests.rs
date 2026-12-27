@@ -1250,6 +1250,17 @@ fn a_percent_makes_a_scalar_a_like_but_a_list_item_stays_exact() {
 }
 
 #[test]
+fn a_leading_comparison_makes_a_scalar_a_range_but_a_list_item_stays_exact() {
+    let scalar = only_filter(r#"service_name:"<unknown>""#);
+    assert!(matches!(scalar.op, FilterOp::Lt));
+    assert_eq!(scalar.value.as_scalar().unwrap(), "unknown>");
+
+    let list = only_filter(r#"service_name:("<unknown>",">=5")"#);
+    assert!(matches!(list.op, FilterOp::In));
+    assert_eq!(list.value.as_list().unwrap(), ["<unknown>", ">=5"]);
+}
+
+#[test]
 fn unquoted_values_keep_backslashes_and_backtick_values_keep_their_backticks() {
     assert_eq!(scalar_of(r"service_name:a\b"), r"a\b");
     assert_eq!(list_of(r"service_name:(a\b,c)"), vec![r"a\b", "c"]);

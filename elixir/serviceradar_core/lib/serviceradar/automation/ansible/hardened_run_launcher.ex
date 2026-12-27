@@ -35,8 +35,7 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher do
   defp launch_without_callback(plan, controller, _edge_principal, _now, opts) do
     actions = Keyword.get(opts, :actions, AshActions)
 
-    with {:ok, persisted} <- actions.persist_plan(plan, controller),
-         :ok <- actions.mark_dispatching(persisted) do
+    with {:ok, persisted} <- actions.persist_plan(plan, controller) do
       case actions.dispatch(persisted.attempt) do
         {:ok, outcome} ->
           {:ok, Map.put(persisted, :dispatch_outcome, outcome)}
@@ -114,7 +113,6 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.Actions do
   @moduledoc false
 
   @callback persist_plan(map(), struct()) :: {:ok, map()} | {:error, term()}
-  @callback mark_dispatching(map()) :: :ok | {:error, term()}
 
   @callback dispatch(struct()) :: {:ok, atom()} | {:error, term()}
 end
@@ -131,6 +129,7 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions do
   alias ServiceRadar.Automation.Ansible.ExecutionTargetDeviceFence
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandContract, as: Contract
   alias ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
 
   @actor SystemActor.system(:ansible_hardened_run_launcher)
 
@@ -139,42 +138,39 @@ defmodule ServiceRadar.Automation.Ansible.HardenedRunLauncher.AshActions do
     ServiceRadar.Repo.transaction(fn ->
       with :ok <- ExecutionTargetDeviceFence.lock_and_validate(plan.targets),
            {:ok, operation} <- create_operation(plan.operation),
+           :ok <- WeeklyDelegation.record_operation(operation, plan.targets),
            {:ok, execution} <- create_execution(plan.execution, operation.id),
            {:ok, targets} <- create_targets(plan.targets, execution.id),
            {:ok, attempt} <- create_launch_attempt(operation, execution, controller) do
-        %{operation: operation, execution: execution, targets: targets, attempt: attempt}
+        dispatch_ready!(%{
+          operation: operation,
+          execution: execution,
+          targets: targets,
+          attempt: attempt
+        })
       else
         {:error, reason} -> ServiceRadar.Repo.rollback(reason)
       end
     end)
   end
 
-  @impl true
-  def mark_dispatching(%{operation: operation, execution: execution}) do
-    now = DateTime.utc_now()
-
-    fn ->
-      with {:ok, _operation} <-
-             AutomationOperation.record_state(
-               operation,
-               %{state: :dispatching, started_at: now},
-               actor: @actor
-             ),
-           {:ok, _execution} <-
-             AutomationExecution.record_state(
-               execution,
-               %{state: :dispatching, started_at: now},
-               actor: @actor
-             ) do
-        :ok
-      else
-        {:error, reason} -> ServiceRadar.Repo.rollback(reason)
-      end
-    end
-    |> ServiceRadar.Repo.transaction()
-    |> case do
-      {:ok, :ok} -> :ok
+  def mark_dispatching(persisted) do
+    case ServiceRadar.Repo.transaction(fn -> dispatch_ready!(persisted) end) do
+      {:ok, _ready} -> :ok
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp dispatch_ready!(persisted) do
+    attrs = %{state: :dispatching, started_at: DateTime.utc_now()}
+
+    with {:ok, operation} <-
+           AutomationOperation.record_state(persisted.operation, attrs, actor: @actor),
+         {:ok, execution} <-
+           AutomationExecution.record_state(persisted.execution, attrs, actor: @actor) do
+      %{persisted | operation: operation, execution: execution}
+    else
+      {:error, reason} -> ServiceRadar.Repo.rollback(reason)
     end
   end
 

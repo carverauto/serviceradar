@@ -6,6 +6,8 @@ load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["schemas/update_capnp.rs", "src/arancini.rs"])
+
 filegroup(
     name = "srcs",
     srcs = glob(

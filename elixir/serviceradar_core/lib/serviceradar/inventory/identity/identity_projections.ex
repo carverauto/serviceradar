@@ -10,7 +10,8 @@ defmodule ServiceRadar.Inventory.Identity.IdentityProjections do
     * the entries of the metadata `mac_addresses` list;
     * the guest binding metadata Proxmox enrichment writes: `integration_id` and
       `integration_type`, and the `hypervisor_*` keys of a hypervisor binding;
-    * the `awx` metadata, which names its AWX host (`claimed_awx_id/1`).
+    * the `awx` metadata, which names its AWX host (`claimed_awx_id/1`), and each
+      `awx_memberships` tuple, which names one the same way.
 
   A merge copies some of them onto the survivor, enrichment and sync write them onto whatever
   record held an identifier at the time, and nothing moves them back. `MergeEngine.unmerge_device/2`
@@ -114,16 +115,41 @@ defmodule ServiceRadar.Inventory.Identity.IdentityProjections do
         do: ["awx"],
         else: []
 
-    delete = list_delete ++ binding_delete ++ awx_delete
+    {memberships_put, memberships_delete, memberships_dropped} =
+      awx_memberships_change(metadata, foreign.integration_ids)
+
+    delete = list_delete ++ binding_delete ++ awx_delete ++ memberships_delete
 
     dropped =
       %{}
       |> put_present("mac", mac_dropped)
       |> put_present("mac_addresses", list_dropped)
       |> put_present("metadata", Map.take(metadata, binding_delete ++ awx_delete))
+      |> put_present("awx_memberships", memberships_dropped)
 
-    %{mac: mac_change, delete: delete, put: list_put, dropped: dropped}
+    %{
+      mac: mac_change,
+      delete: delete,
+      put: Map.merge(list_put, memberships_put),
+      dropped: dropped
+    }
   end
+
+  defp awx_memberships_change(%{"awx_memberships" => memberships}, foreign_ids)
+       when is_map(memberships) do
+    {dropped, kept} =
+      Enum.split_with(memberships, fn {_key, entry} ->
+        MapSet.member?(foreign_ids, claimed_awx_id(entry))
+      end)
+
+    cond do
+      dropped == [] -> {%{}, [], nil}
+      kept == [] -> {%{}, ["awx_memberships"], Map.new(dropped)}
+      true -> {%{"awx_memberships" => Map.new(kept)}, [], Map.new(dropped)}
+    end
+  end
+
+  defp awx_memberships_change(_metadata, _foreign_ids), do: {%{}, [], nil}
 
   defp mac_change(mac, foreign_macs) when is_binary(mac) do
     tokens = Mac.normalize_mac_list(mac)

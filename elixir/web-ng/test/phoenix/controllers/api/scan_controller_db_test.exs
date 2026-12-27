@@ -39,6 +39,7 @@ defmodule ServiceRadarWebNGWeb.Api.ScanControllerDbTest do
       # The agent has no live control session, so the command is recorded and not delivered.
       assert json_response(conn, 502)["error"] == "dispatch_failed"
       assert scan_command_targets(agent_id) == [["192.0.2.51"]]
+      assert [%{status: :failed}] = scan_runs(agent_id)
     end
   end
 end

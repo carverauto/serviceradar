@@ -1,0 +1,212 @@
+// Copyright 2026 Carver Automation Corporation.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Non-blocking bounded JetStream publication scheduler for candidates
+//! (inline and post-commit deferred), state inputs, and republishes.
+//!
+//! Replaces synchronous infinite retry loops so a full or missing destination
+//! stream never blocks lease renewal, progress heartbeats, other table flushes,
+//! or pulls (design D2, D6, D13; R15, R23, R24).
+
+mod queue;
+mod schedule;
+#[cfg(test)]
+mod tests;
+
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use async_nats::HeaderMap;
+use async_nats::jetstream::context::PublishErrorKind;
+use async_nats::jetstream::publish::PublishAck;
+use bytes::Bytes;
+use serviceradar_telemetry_proto::StateFamily;
+use tracing::{debug, warn};
+
+pub use self::queue::{PendingPublish, PendingPublishQueue};
+use self::queue::PubKind;
+use super::{CoreWorker, Io};
+use crate::transforms::TransformOutputs;
+use crate::worker::nats::prost_encode_bytes;
+
+pub(super) const INITIAL_PUBLISH_BACKOFF: Duration = Duration::from_millis(100);
+pub(super) const PUBLISH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const DEFAULT_MAX_IN_FLIGHT_PUBS: usize = 32;
+
+
+/// Outcome of a single bounded JetStream publish attempt.
+pub(super) enum PublishAttempt {
+    Acked(PublishAck),
+    NoStream,
+    Failed(String),
+    TimedOut,
+}
+
+/// Performs exactly one JetStream publish attempt bounded by `timeout` (and
+/// optional `deadline`). Never sleeps or loops indefinitely.
+pub(super) async fn publish_once_with_timeout(
+    js: &async_nats::jetstream::Context,
+    subject: String,
+    headers: HeaderMap,
+    payload: Bytes,
+    timeout: Duration,
+    deadline: Option<Instant>,
+) -> PublishAttempt {
+    let remaining = match deadline {
+        Some(d) => {
+            let r = d.saturating_duration_since(Instant::now());
+            if r.is_zero() {
+                return PublishAttempt::TimedOut;
+            }
+            r.min(timeout)
+        }
+        None => timeout,
+    };
+    let fut = async {
+        match js.publish_with_headers(subject, headers, payload).await {
+            Ok(ack_fut) => ack_fut.await,
+            Err(err) => Err(err),
+        }
+    };
+    match tokio::time::timeout(remaining, fut).await {
+        Ok(Ok(ack)) => PublishAttempt::Acked(ack),
+        Ok(Err(err)) if err.kind() == PublishErrorKind::StreamNotFound => PublishAttempt::NoStream,
+        Ok(Err(err)) => PublishAttempt::Failed(err.to_string()),
+        Err(_) => PublishAttempt::TimedOut,
+    }
+}
+
+impl CoreWorker {
+    pub(super) fn queue_outputs(&mut self, msg_idx: u32, table_loads: u32) {
+        let out = &mut self.outputs;
+        out.state_inputs.retain(|input| StateFamily::try_from(input.family).is_ok());
+        if table_loads == 0 && !out.deferred_candidates.is_empty() {
+            warn!(msg_idx, "dropping deferred reference-only candidates without table loads");
+            out.recycle_deferred();
+        }
+        let states = out.state_inputs.len() as u32;
+        self.tracker.add_candidate_acks(msg_idx,
+            (out.candidates.len() + out.deferred_candidates.len() + out.republishes.len()) as u32);
+        self.tracker.add_state_acks(msg_idx, states);
+        self.pending_pubs.stage_outputs(msg_idx, table_loads > 0, out);
+    }
+
+    pub(super) fn notify(
+        &mut self,
+        client: &async_nats::Client,
+        notification: &serviceradar_telemetry_proto::FlushNotification,
+    ) {
+        while self.notifications.try_join_next().is_some() {}
+        if self.notifications.len() >= DEFAULT_MAX_IN_FLIGHT_PUBS {
+            debug!("flush notification capacity exhausted");
+            return;
+        }
+        let subject = serviceradar_telemetry_proto::notify_subject(&notification.dataset);
+        let payload = prost_encode_bytes(notification);
+        let client = client.clone();
+        self.notifications.spawn_local(async move {
+            let send = client.publish(subject, payload);
+            if !matches!(tokio::time::timeout(PUBLISH_ATTEMPT_TIMEOUT, send).await, Ok(Ok(()))) {
+                debug!("flush notification publish failed");
+            }
+        });
+    }
+
+    /// Reaps completed JetStream publishes, commits `SeenSet` keys ONLY after
+    /// all `state_inputs` of a message are PubAck'd (R15), and spawns due items.
+    pub(super) async fn advance_publications(&mut self, io: &mut Io, deadline: Option<Instant>) {
+        let deadline = self.lease_deadline(deadline);
+        let now = Instant::now();
+        let report = self.pending_pubs.reap_finished(now).await;
+        if report.candidates_published > 0 {
+            self.metrics
+                .candidates_published
+                .fetch_add(report.candidates_published, Ordering::Relaxed);
+        }
+        if report.state_inputs_published > 0 {
+            self.metrics
+                .state_inputs_published
+                .fetch_add(report.state_inputs_published, Ordering::Relaxed);
+        }
+        for msg_idx in report
+            .acked_candidates
+            .drain(..)
+            .chain(report.completed_republishes.drain(..))
+        {
+            self.tracker.complete_candidate_ack(msg_idx);
+        }
+        for msg_idx in report.acked_state_inputs.drain(..) {
+            self.tracker.complete_state_ack(msg_idx);
+        }
+        self.pending_pubs.fill(&mut self.outputs, now);
+        self.pending_pubs.spawn_due(&io.js, Instant::now(), deadline);
+    }
+}
+
+impl PendingPublishQueue {
+    pub fn stage_outputs(&mut self, msg_idx: u32, waiting_store: bool, out: &mut TransformOutputs) {
+        assert!(self.source.is_none());
+        self.seen.stage(msg_idx, out.state_inputs.len() as u32, &mut out.pending_seen_keys);
+        out.candidates.reverse();
+        out.republishes.reverse();
+        out.state_inputs.reverse();
+        out.deferred_candidates.reverse();
+        self.source = Some((msg_idx, waiting_store));
+    }
+
+    pub fn fill(&mut self, outputs: &mut TransformOutputs, now: Instant) {
+        let Some((msg_idx, waiting_store)) = self.source else { return };
+        while let Some(candidate) = outputs.candidates.last() {
+            if !self.enqueue_candidate(msg_idx, candidate, false, now) { return; }
+            let candidate = outputs.candidates.pop().unwrap();
+            outputs.recycle_candidate(candidate);
+        }
+        while let Some(next) = outputs.republishes.last() {
+            if !self.can_admit(next.payload.len()) { return; }
+            let republish = outputs.republishes.pop().unwrap();
+            let mut headers = HeaderMap::new();
+            for (k, v) in &republish.headers {
+                headers.insert(k.as_str(), v.as_str());
+            }
+            self.push(PendingPublish {
+                msg_idx,
+                kind: republish.horizon_expires_us.map_or(PubKind::Republish, PubKind::Horizon),
+                subject: republish.subject,
+                msg_id: String::new(),
+                encoded: Vec::new(),
+                headers,
+                payload: republish.payload,
+                order_key: None,
+                attempts: 0,
+                next_attempt_at: now,
+                backoff: INITIAL_PUBLISH_BACKOFF,
+            });
+        }
+
+        while let Some(input) = outputs.state_inputs.last() {
+            if !self.enqueue_state(msg_idx, input, waiting_store, now) { return; }
+            let input = outputs.state_inputs.pop().unwrap();
+            outputs.recycle_input(input);
+        }
+        while let Some(candidate) = outputs.deferred_candidates.last() {
+            if !self.enqueue_candidate(msg_idx, candidate, waiting_store, now) { return; }
+            let candidate = outputs.deferred_candidates.pop().unwrap();
+            outputs.recycle_candidate(candidate);
+        }
+        if outputs.is_empty() {
+            self.source = None;
+            outputs.clear();
+        }
+    }
+}

@@ -4,6 +4,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver.AshAdapter do
 
   alias ServiceRadar.Automation.Ansible.AwxHostMembership
   alias ServiceRadar.Automation.Ansible.AwxTemplateBinding
+  alias ServiceRadar.Automation.Ansible.LaunchTargets
   alias ServiceRadar.Automation.Ansible.Playbook
 
   @impl true
@@ -14,11 +15,11 @@ defmodule ServiceRadar.Automation.Ansible.SecureLaunchResolver.AshAdapter do
   end
 
   @impl true
-  def list_current_memberships(device_uid, actor) do
-    case AwxHostMembership.list_current_for_device(device_uid, actor: actor) do
-      {:ok, memberships} when is_list(memberships) -> {:ok, memberships}
-      {:ok, _other} -> {:error, :membership_lookup_failed}
-      {:error, reason} -> {:error, {:membership_lookup_failed, reason}}
+  def list_current_memberships(device_uids, actor) do
+    with {:ok, memberships} <-
+           AwxHostMembership.list_current_for_devices(device_uids, actor: actor),
+         :ok <- LaunchTargets.ensure_live(Enum.map(memberships, & &1.canonical_device_uid)) do
+      {:ok, memberships}
     end
   end
 

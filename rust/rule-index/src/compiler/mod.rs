@@ -1,0 +1,365 @@
+//! Compiles a [`RuleSetSnapshot`] into immutable per-signal indexes.
+
+mod buckets;
+
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
+
+use self::buckets::LookupBuckets;
+use crate::matcher::{
+    CompiledPredicates, anomaly_open_rule, build_group, collect_read_fields, event_matches_with,
+    is_always_true, log_matches_with, match_subject_prefix, metric_condition_result,
+    metric_matches,
+};
+use crate::model::{
+    CandidateMatch, IndexError, LogMatchOutput, PromotionMatch, PromotionRule, RecordView,
+    RuleSetSnapshot, StatefulRule,
+};
+use crate::promotion::{
+    promotion_match_clause_matches_with, resolve_promotion_severity, should_create_promotion_alert,
+};
+
+/// Diagnostic counts describing a compiled index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexStats {
+    pub version: u64,
+    pub event_rules: usize,
+    pub metric_rules: usize,
+    pub log_rules: usize,
+    pub promotion_rules: usize,
+    pub catch_all_rules: usize,
+}
+
+struct CompiledStatefulRule {
+    rule: StatefulRule,
+    predicates: CompiledPredicates,
+    recovery_predicates: Option<CompiledPredicates>,
+    anomaly_open: bool,
+    read_fields: crate::ReadFields,
+}
+
+mod visit;
+use crate::model::Signal;
+
+struct CompiledPromotionRule {
+    rule: PromotionRule,
+    predicates: CompiledPredicates,
+    read_fields: Arc<[String]>,
+}
+
+/// Immutable compiled rule index for events, metrics, logs, and log promotions.
+pub struct CompiledRuleIndex {
+    version: u64,
+    digest: String,
+    event_rules: Vec<CompiledStatefulRule>,
+    event_buckets: LookupBuckets,
+    metric_rules: Vec<CompiledStatefulRule>,
+    metric_buckets: LookupBuckets,
+    log_rules: Vec<CompiledStatefulRule>,
+    log_buckets: LookupBuckets,
+    promotion_rules: Vec<CompiledPromotionRule>,
+    promotion_buckets: LookupBuckets,
+    catch_all_rules: usize,
+}
+
+impl CompiledRuleIndex {
+    pub fn may_match_metric(&self, name: &str) -> bool {
+        self.metric_buckets.may_match_metric(name)
+    }
+
+    /// Compiles a versioned [`RuleSetSnapshot`] into immutable lookup indexes.
+    pub fn compile(snapshot: RuleSetSnapshot) -> Result<Self, IndexError> {
+        let computed = snapshot.compute_digest();
+        if let Some(declared) = &snapshot.digest
+            && declared != &computed
+        {
+            return Err(IndexError::DigestMismatch {
+                declared: declared.clone(),
+                computed,
+            });
+        }
+
+        let (event_rules, event_buckets, ev_ca) = compile_stateful_rules(snapshot.event_rules);
+        let (metric_rules, metric_buckets, m_ca) = compile_stateful_rules(snapshot.metric_rules);
+        let (log_rules, log_buckets, l_ca) = compile_stateful_rules(snapshot.log_rules);
+        let (promotion_rules, promotion_buckets, p_ca) =
+            compile_promotion_rules(snapshot.promotion_rules);
+
+        Ok(Self {
+            version: snapshot.version,
+            digest: computed,
+            event_rules,
+            event_buckets,
+            metric_rules,
+            metric_buckets,
+            log_rules,
+            log_buckets,
+            promotion_rules,
+            promotion_buckets,
+            catch_all_rules: ev_ca + m_ca + l_ca + p_ca,
+        })
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn stats(&self) -> IndexStats {
+        IndexStats {
+            version: self.version,
+            event_rules: self.event_rules.len(),
+            metric_rules: self.metric_rules.len(),
+            log_rules: self.log_rules.len(),
+            promotion_rules: self.promotion_rules.len(),
+            catch_all_rules: self.catch_all_rules,
+        }
+    }
+
+    /// Matches an event record against active stateful event rules.
+    pub fn match_event(&self, record: &RecordView<'_>) -> Vec<CandidateMatch> {
+        if self.event_rules.is_empty() || record.engine_generated() {
+            return Vec::new();
+        }
+        let mut candidate_idxs = Vec::new();
+        self.event_buckets
+            .collect_candidates(record, self.event_rules.len(), &mut candidate_idxs);
+
+        let mut matches = Vec::new();
+        for idx in candidate_idxs {
+            let compiled = &self.event_rules[idx];
+            let rule = &compiled.rule;
+            let Some(is_recovery) = compiled.event_admission(record) else {
+                continue;
+            };
+            let Some((group_key, group_values)) = build_group(&rule.group_by, record.raw) else {
+                continue;
+            };
+            matches.push(CandidateMatch {
+                rule_id: rule.rule_id.clone(),
+                rule_revision: rule.rule_revision,
+                group_key,
+                group_values,
+                metric_violation_increment: None,
+                metric_condition_details: None,
+                recovery_match: is_recovery,
+                requires_seasonal_disposition: compiled.anomaly_open,
+                rule_read_fields: compiled.read_fields.clone(),
+            });
+        }
+        matches
+    }
+
+    /// Matches a metric record against active stateful metric rules.
+    pub fn match_metric(&self, record: &RecordView<'_>) -> Vec<CandidateMatch> {
+        if self.metric_rules.is_empty() {
+            return Vec::new();
+        }
+        let mut candidate_idxs = Vec::new();
+        self.metric_buckets.collect_candidates(
+            record,
+            self.metric_rules.len(),
+            &mut candidate_idxs,
+        );
+
+        let mut matches = Vec::new();
+        for idx in candidate_idxs {
+            let compiled = &self.metric_rules[idx];
+            let rule = &compiled.rule;
+            let is_match = compiled.matches(Signal::Metric, record.raw);
+            if !is_match {
+                continue;
+            }
+            let Some((group_key, group_values)) = build_group(&rule.group_by, record.raw) else {
+                continue;
+            };
+            let (violated, details) = metric_condition_result(record.raw, &rule.match_clause);
+            matches.push(CandidateMatch {
+                rule_id: rule.rule_id.clone(),
+                rule_revision: rule.rule_revision,
+                group_key,
+                group_values,
+                metric_violation_increment: Some(u32::from(violated)),
+                metric_condition_details: if details.is_empty() {
+                    None
+                } else {
+                    Some(details)
+                },
+                recovery_match: false,
+                requires_seasonal_disposition: false,
+                rule_read_fields: compiled.read_fields.clone(),
+            });
+        }
+        matches
+    }
+
+    /// Matches a log record against both active stateful log rules and log promotion rules.
+    ///
+    /// For promotions, `LogPromotion.match_rules/2` selects the first matching rule in
+    /// `(priority asc, snapshot order)` order.
+    pub fn match_log(&self, record: &RecordView<'_>) -> LogMatchOutput {
+        let mut output = LogMatchOutput::default();
+
+        if !self.log_rules.is_empty() {
+            let mut candidate_idxs = Vec::new();
+            self.log_buckets
+                .collect_candidates(record, self.log_rules.len(), &mut candidate_idxs);
+            for idx in candidate_idxs {
+                let compiled = &self.log_rules[idx];
+                let rule = &compiled.rule;
+                let is_match = compiled.matches(Signal::Log, record.raw);
+                if !is_match {
+                    continue;
+                }
+                let Some((group_key, group_values)) = build_group(&rule.group_by, record.raw)
+                else {
+                    continue;
+                };
+                output.candidates.push(CandidateMatch {
+                    rule_id: rule.rule_id.clone(),
+                    rule_revision: rule.rule_revision,
+                    group_key,
+                    group_values,
+                    metric_violation_increment: None,
+                    metric_condition_details: None,
+                    recovery_match: false,
+                    requires_seasonal_disposition: false,
+                    rule_read_fields: compiled.read_fields.clone(),
+                });
+            }
+        }
+
+        if !self.promotion_rules.is_empty() {
+            let mut candidate_idxs = Vec::new();
+            self.promotion_buckets.collect_candidates(
+                record,
+                self.promotion_rules.len(),
+                &mut candidate_idxs,
+            );
+            for idx in candidate_idxs {
+                let compiled = &self.promotion_rules[idx];
+                let rule = &compiled.rule;
+                let is_match = compiled.matches(record.raw);
+                if !is_match {
+                    continue;
+                }
+                let severity_id = resolve_promotion_severity(record.raw, &rule.event);
+                output
+                    .promotions
+                    .push(promotion(rule, &compiled.read_fields, severity_id));
+                // Match LogPromotion's Enum.find first-match semantics.
+                break;
+            }
+        }
+
+        output
+    }
+}
+
+fn compile_stateful_rules(
+    rules: Vec<StatefulRule>,
+) -> (Vec<CompiledStatefulRule>, LookupBuckets, usize) {
+    let mut active: Vec<(usize, StatefulRule)> = rules
+        .into_iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.enabled
+                && r.group_by
+                    .iter()
+                    .enumerate()
+                    .all(|(idx, key)| !r.group_by[..idx].contains(key))
+        })
+        .collect();
+    active.sort_by_key(|(orig, r)| (r.priority, *orig));
+
+    let mut compiled = Vec::with_capacity(active.len());
+    let mut buckets = LookupBuckets::default();
+    let mut catch_all_count = 0;
+
+    for (idx, (_, rule)) in active.into_iter().enumerate() {
+        let predicates = CompiledPredicates::compile(&rule.match_clause);
+        let recovery_predicates = rule
+            .match_clause
+            .get("recovery")
+            .and_then(Value::as_object)
+            .map(CompiledPredicates::compile);
+        let read_fields =
+            collect_read_fields(&rule.match_clause, &rule.group_by, &rule.event, &rule.alert);
+
+        let mut in_catch_all = buckets.index_clause(&rule.match_clause, Some(rule.signal), idx);
+        if let Some(recovery) = rule.match_clause.get("recovery").and_then(Value::as_object)
+            && buckets.index_clause(recovery, Some(rule.signal), idx)
+        {
+            in_catch_all = true;
+        }
+        if in_catch_all {
+            catch_all_count += 1;
+        }
+
+        compiled.push(CompiledStatefulRule {
+            anomaly_open: anomaly_open_rule(&rule),
+            rule,
+            predicates,
+            recovery_predicates,
+            read_fields,
+        });
+    }
+
+    buckets.finalize();
+    (compiled, buckets, catch_all_count)
+}
+
+fn compile_promotion_rules(
+    rules: Vec<PromotionRule>,
+) -> (Vec<CompiledPromotionRule>, LookupBuckets, usize) {
+    let mut active: Vec<(usize, PromotionRule)> = rules
+        .into_iter()
+        .enumerate()
+        .filter(|(_, r)| r.enabled)
+        .collect();
+    active.sort_by_key(|(orig, r)| (r.priority, *orig));
+
+    let mut compiled = Vec::with_capacity(active.len());
+    let mut buckets = LookupBuckets::default();
+    let mut catch_all_count = 0;
+
+    for (idx, (_, rule)) in active.into_iter().enumerate() {
+        let predicates = CompiledPredicates::compile(&rule.match_clause);
+        let read_fields: Arc<[String]> =
+            collect_read_fields(&rule.match_clause, &[], &rule.event, &Map::new()).names;
+        if buckets.index_clause(&rule.match_clause, None, idx) {
+            catch_all_count += 1;
+        }
+        compiled.push(CompiledPromotionRule {
+            rule,
+            predicates,
+            read_fields,
+        });
+    }
+
+    buckets.finalize();
+    (compiled, buckets, catch_all_count)
+}
+
+fn promotion(
+    rule: &PromotionRule,
+    read_fields: &Arc<[String]>,
+    severity_id: i64,
+) -> PromotionMatch {
+    let (should_alert, alert_config) = should_create_promotion_alert(&rule.event, severity_id);
+    PromotionMatch {
+        rule_id: rule.rule_id.clone(),
+        rule_revision: rule.rule_revision,
+        rule_name: rule.name.clone(),
+        priority: rule.priority,
+        event_overrides: rule.event.clone(),
+        should_create_promotion_alert: should_alert,
+        alert_config,
+        resolved_severity_id: severity_id,
+        rule_read_fields: Arc::clone(read_fields),
+    }
+}

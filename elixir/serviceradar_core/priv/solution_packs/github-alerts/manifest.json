@@ -1,0 +1,42 @@
+{
+  "author": "ServiceRadar",
+  "categories": [
+    "CI/CD"
+  ],
+  "config": [],
+  "credential_slots": [],
+  "description": "Paused failure alerts for all GitHub webhook endpoints. Subscribe to deployment_status and workflow_run.",
+  "files": {
+    "README.md": "c81be15e16190635c15ef5971cb6c1b253154d912f65e604bad336e041ba2dc5",
+    "assets/architecture.svg": "f5183dd408ad34686f6245f299274a954955f41dbc661de6a20d0aa5a336099b",
+    "rules/github_deployment_status_failure.json": "605ee8bcf33f6175001a53872ddf7a676190e7083e565acfd56bfca9e098a5c6",
+    "rules/github_workflow_run_failure.json": "77f282b57fc0ca33a03bb9828bd6cc54be7ddfee5bbbe4aa20e1f3f2293e7f02"
+  },
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHBhdGggZD0iTTEyIDEyIFYzNiBNMTIgMjYgSDI2IFEzNiAyNiAzNiAxNiIgc3Ryb2tlPSIjMjU2M2ViIiBzdHJva2Utd2lkdGg9IjQiIGZpbGw9Im5vbmUiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI2IiBmaWxsPSIjMjU2M2ViIi8+PGNpcmNsZSBjeD0iMTIiIGN5PSIzNiIgcj0iNiIgZmlsbD0iIzI1NjNlYiIvPjxjaXJjbGUgY3g9IjM2IiBjeT0iMTIiIHI9IjYiIGZpbGw9IiMyNTYzZWIiLz48L3N2Zz4=",
+  "id": "io.serviceradar.github-alerts",
+  "license": "Apache-2.0",
+  "min_serviceradar_version": "1.15.0",
+  "name": "GitHub Alerts",
+  "pack_format_version": 1,
+  "plugin_dependencies": [],
+  "resources": {
+    "checks": [],
+    "dashboards": [],
+    "rules": [
+      {
+        "file": "rules/github_deployment_status_failure.json",
+        "install_state": "paused",
+        "kind": "stateful_alert_rule",
+        "name": "github_deployment_status_failure"
+      },
+      {
+        "file": "rules/github_workflow_run_failure.json",
+        "install_state": "paused",
+        "kind": "stateful_alert_rule",
+        "name": "github_workflow_run_failure"
+      }
+    ]
+  },
+  "slug": "github-alerts",
+  "version": "0.1.0"
+}

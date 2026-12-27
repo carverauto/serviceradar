@@ -113,7 +113,7 @@ holder without a review.
 
 #### Scenario: AWX host-label agreement opens a review and claims nothing
 - **GIVEN** an agent-managed device `host01.example.com` holding address `192.0.2.20` and MAC `00:00:5e:00:53:21`
-- **AND** an AWX host named `HOST01` with `ansible_host` `192.0.2.20`, no MAC and no Proxmox guest link
+- **AND** an AWX host named `HOST01` with a new valid controller-scoped ID, `ansible_host` `192.0.2.20`, no MAC and no Proxmox guest link
 - **WHEN** the AWX inventory sync is ingested
 - **THEN** the AWX record SHALL NOT be merged into the agent-managed device
 - **AND** the agent-managed device SHALL NOT be claimed as the AWX host's inventory record
@@ -333,7 +333,11 @@ SHALL stay where they are as inert history and SHALL NOT be merged, split or rew
 SHALL be migrated or archived, by a one-time cleanup; the AWX source retirement SHALL still
 archive any that remain. Neither step SHALL merge or split a device. An update with no stable
 identifier, no MAC of any kind and no address SHALL NOT be written as a new device, and SHALL be
-counted as unresolved in the ingest outcome. A locally administered (randomized) MAC SHALL NOT
+counted as unresolved in the ingest outcome. For AWX specifically, an observation without a
+valid controller-scoped primary (`awx:v2:<controller_id>:host:<host_id>`) SHALL require at least
+one admissible universally administered unicast MAC; address-only and locally-administered-MAC-only
+AWX observations without a valid scoped primary SHALL be skipped and counted as
+`no_identity_evidence`. A locally administered (randomized) MAC SHALL NOT
 key an `integration_id`; an update whose only evidence is such a MAC is still written and
 resolves under requirement "Randomized MACs Are Evidence Only". A source whose MACs rotate and
 that supplies no stable identifier resolves by its other evidence, and MAY produce a new record

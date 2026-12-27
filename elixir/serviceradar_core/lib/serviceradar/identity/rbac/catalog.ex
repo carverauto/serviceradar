@@ -831,6 +831,33 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           default_roles: @operator_roles
         },
         %{
+          key: "settings.webhooks.view",
+          section: "settings",
+          resource: "settings.webhooks",
+          action: "view",
+          label: "View webhook endpoints",
+          description: "View webhook endpoints",
+          default_roles: @admin_roles
+        },
+        %{
+          key: "settings.webhooks.manage",
+          section: "settings",
+          resource: "settings.webhooks",
+          action: "manage",
+          label: "Manage webhook endpoints",
+          description: "Manage webhook endpoints",
+          default_roles: @admin_roles
+        },
+        %{
+          key: "settings.webhooks.deliveries.view",
+          section: "settings",
+          resource: "settings.webhooks.deliveries",
+          action: "view",
+          label: "Inspect sanitized webhook deliveries",
+          description: "Inspect sanitized webhook deliveries",
+          default_roles: @admin_roles
+        },
+        %{
           key: "settings.integrations.manage",
           section: "settings",
           resource: "settings.integrations",
@@ -1126,9 +1153,8 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           section: "ansible",
           resource: "ansible.schedules",
           action: "view",
-          label: "Reserved Ansible schedule access",
-          description:
-            "Reserved permission key for stored schedule records; no schedule UI or execution authority is exposed.",
+          label: "View weekly Ansible schedules",
+          description: "List your own weekly Ansible delegations.",
           default_roles: @all_roles
         },
         %{
@@ -1136,9 +1162,9 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           section: "ansible",
           resource: "ansible.schedules",
           action: "manage",
-          label: "Reserved Ansible schedule management",
+          label: "Manage weekly Ansible schedules",
           description:
-            "Reserved permission key for stored schedule records; it does not enable or authorize scheduled execution.",
+            "Review and revoke your own weekly Ansible delegations. Execution also requires launch and device access.",
           default_roles: @operator_roles
         },
         %{

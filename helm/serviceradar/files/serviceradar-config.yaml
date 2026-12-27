@@ -773,7 +773,7 @@ data:
       # Subject to publish traces/metrics to (default: otel)
       subject = "otel"
       # Subject to publish logs to (default: <subject>.logs)
-      logs_subject = "logs.otel"
+      logs_subject = {{ include "serviceradar.otelLogsSubject" . | quote }}
       
       # JetStream stream name (default: events)
       stream = "events"

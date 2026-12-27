@@ -2,11 +2,19 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
   @moduledoc "Authenticated JSON access to canonical Ansible operations and reviewed authority."
   use ServiceRadarWebNGWeb, :controller
 
+  alias ServiceRadar.Automation.Ansible.WeeklyDelegation
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AnsibleAutomation
   alias ServiceRadarWebNG.RBAC
 
   plug(:authorize)
+
+  def agent_targets(conn, params), do: respond(conn, WeeklyDelegation.agents(scope(conn).user, params["agent_uids"]))
+  def group(conn, %{"id" => id}), do: respond(conn, WeeklyDelegation.group(scope(conn).user, id))
+  def weekly_list(conn, _params), do: respond(conn, WeeklyDelegation.list(scope(conn).user))
+  def weekly_revoke(conn, %{"id" => id}), do: respond(conn, WeeklyDelegation.revoke(scope(conn).user, id))
+  def weekly_prepare(conn, params), do: respond(conn, WeeklyDelegation.prepare(scope(conn).user, params))
+  def weekly_create(conn, params), do: respond(conn, WeeklyDelegation.create(scope(conn).user, params), :created)
 
   def index(conn, params), do: respond(conn, automation().list_operations(scope(conn), params))
   def show(conn, %{"id" => id}), do: respond(conn, automation().get_operation(scope(conn), id))
@@ -44,6 +52,13 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
       human_action?(action) and not is_nil(conn.assigns[:oauth_client_id]) ->
         deny(conn, :forbidden, "human_principal_required")
 
+      action == :create and not RBAC.can?(scope(conn), "ansible.runs.view") ->
+        deny(conn, :forbidden, "forbidden")
+
+      action in [:weekly_prepare, :weekly_create, :agent_targets, :group] and
+          not (RBAC.can?(scope(conn), "ansible.runs.launch") and RBAC.can?(scope(conn), "devices.view")) ->
+        deny(conn, :forbidden, "forbidden")
+
       not RBAC.can?(scope(conn), permission(action)) ->
         deny(conn, :forbidden, "forbidden")
 
@@ -55,6 +70,12 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
   defp human_action?(action),
     do:
       action in [
+        :agent_targets,
+        :group,
+        :weekly_list,
+        :weekly_prepare,
+        :weekly_create,
+        :weekly_revoke,
         :prepare,
         :create,
         :cancel,
@@ -65,7 +86,9 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleAutomationController do
         :revoke_binding
       ]
 
-  defp permission(action) when action in [:prepare, :create], do: "ansible.runs.launch"
+  defp permission(:weekly_list), do: "ansible.schedules.view"
+  defp permission(action) when action in [:weekly_prepare, :weekly_create, :weekly_revoke], do: "ansible.schedules.manage"
+  defp permission(action) when action in [:agent_targets, :group, :prepare, :create], do: "ansible.runs.launch"
   defp permission(:cancel), do: "ansible.runs.cancel"
 
   defp permission(action)

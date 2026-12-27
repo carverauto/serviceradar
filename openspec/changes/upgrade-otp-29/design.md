@@ -12,6 +12,10 @@ The Ubuntu 24.04 OTP archive uses OpenSSL 3.0. Package the crypto NIF and callba
 
 Run packaged startup and relevant native library checks for the existing release architectures. Record the OTP version and loaded OpenSSL from the candidate containers. Erlang filters TLS groups according to the linked OpenSSL version, so check the negotiated group on the actual NATS TLS connection. Exercise peer verification, reconnect, and JetStream publish/consume against an isolated TLS 1.3 hybrid-only listener with synthetic credentials. Verify compatibility with the standard listener during the canary. [OTP TLS hardening guide](https://www.erlang.org/doc/apps/ssl/ssl_hardening.html)
 
+## Distribution TLS options files
+
+From OTP 29.2.1 (SSL 11.8.1), OTP reads the `-ssl_dist_optfile` file as one literal term and refuses a file that relies on evaluation. The packaged managed configuration and the Helm chart's options file are literal terms that load on OTP 29.2 and 29.2.1 alike. The managed file holds only the fixed TLS policy. The release scripts and the image launcher check the certificate, key, CA, and policy key files before OTP starts, then pass the certificate paths as `-ssl_dist_opt` values. The chart's peer identity check is the `ServiceRadar.Security.DistributionIdentity.verify/3` function, which the file names, and the identities are passed as that function's state. [OTP 29.2.1 SSL notes](https://github.com/erlang/otp/blob/OTP-29.2.1/lib/ssl/doc/notes.md)
+
 ## Promotion and rollback
 
 Use signed commit images from the verified OCI workflow. Roll the deployed Elixir workloads on the farm canary and check cluster membership across OTP versions during the rollout, then runtime versions, readiness, and NATS connectivity after convergence. Promote the same verified digests through the demo GitOps branch. Record the prior workload image pins and Helm revision for rollback. Prepare the 1.9.1 metadata after demo verification.

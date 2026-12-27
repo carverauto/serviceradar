@@ -1,0 +1,27 @@
+[package]
+name = "snmp-mib"
+version = "0.1.0"
+description = "Compiled SNMP name catalog: file format, writer, validating reader and OID lookup."
+edition = "2024"
+license = "Apache-2.0"
+autotests = false
+
+[lib]
+name = "snmp_mib"
+path = "src/lib.rs"
+
+[[test]]
+name = "lib_tests"
+path = "tests/lib_tests.rs"
+
+# Separate because it installs a counting allocator for the whole test process.
+[[test]]
+name = "allocation_tests"
+path = "tests/allocation_tests.rs"
+
+[dependencies]
+bytemuck = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

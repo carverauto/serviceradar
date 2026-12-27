@@ -13,6 +13,7 @@ defmodule ServiceRadar.Observability.NetflowOuiDatasetRefreshWorker do
 
   import Ecto.Query, only: [from: 2]
 
+  alias ServiceRadar.EventWriter.FlowEnrichment
   alias ServiceRadar.HTTP.EgressClient
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.OutboundFeedPolicy
@@ -81,6 +82,7 @@ defmodule ServiceRadar.Observability.NetflowOuiDatasetRefreshWorker do
         case promote_snapshot(source_url, payload, rows, etag) do
           :ok ->
             Logger.info("IEEE OUI dataset refreshed", rows: length(rows), source_url: source_url)
+            _ = FlowEnrichment.refresh_oui_cache()
             schedule_next(reschedule_seconds)
 
           :unchanged ->

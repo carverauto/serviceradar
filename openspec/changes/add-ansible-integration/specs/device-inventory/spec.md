@@ -14,18 +14,16 @@ The `Device` resource SHALL gain `ansible_managed` (boolean, default false) and 
 #### Scenario: AWX-discovered host overlaps with proxmox-discovered device
 
 - **GIVEN** a device already discovered via the proxmox integration AND the same logical host appearing in AWX inventory (because AWX uses a proxmox community ansible inventory plugin)
+- **AND** the host shares an admissible MAC with that guest alone and the claim is allowed
 - **WHEN** the InventorySyncWorker runs
 - **THEN** DIRE SHALL merge the records into a single device with `discovery_sources` containing both `proxmox` and `awx`
 - **AND** the device SHALL have proxmox metadata AND `ansible_inventory_ref` populated, without duplicate device records
 
-#### Scenario: AWX host matches a device by address and host name
+#### Scenario: Host-label review leaves the address holder unchanged
 
-- **GIVEN** a live device, swept, mapped or agent-managed, that holds the address an AWX host names as its `ansible_host`, and no Proxmox guest linked to the AWX host
-- **WHEN** the first DNS label of the AWX host name equals the first DNS label of the device's host name, ignoring case (`host01` matches `host01.example.com`)
-- **THEN** DIRE SHALL merge the AWX record into that device, and the device SHALL survive the merge
-- **AND** the address alone, with neither host-name agreement nor an overlapping MAC, SHALL NOT merge the AWX record into a device that carries a MAC or is agent-managed
-- **AND** a host-name match without the address SHALL NOT merge the records
-- **AND** an AWX MAC that contradicts the device's MACs SHALL refuse the merge
+- **GIVEN** the AWX host-label review scenario in "Hostname Agreement Is Not Identity"
+- **WHEN** DIRE records the review
+- **THEN** the address holder's `ansible_managed` and `ansible_inventory_ref` SHALL remain unchanged
 
 #### Scenario: AWX host disappears
 

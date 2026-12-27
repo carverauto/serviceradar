@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Rows do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNGWeb.SRQL.Builder
+
   @doc """
   The device's canonical availability from the page's enrichment, or `nil` while it is
   still loading. Never derived from `is_available` or the per-agent rows: the badge shows
@@ -23,7 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Rows do
 
   def has_filter?(srql, field, value) do
     query = Map.get(srql || %{}, :query, "") || ""
-    String.contains?(query, "#{field}:#{value}")
+    "#{field}:#{value}" in Builder.tokenize(query)
   end
 
   def has_any_filter?(srql) do

@@ -6,8 +6,8 @@ use crate::{
     parser::{Entity, Filter, OrderDirection},
 };
 use chrono::{SecondsFormat, Timelike, Utc};
-use std::borrow::Cow;
 use flow_spread::FlowSpread;
+use std::borrow::Cow;
 
 mod bmp_events;
 mod device_availability_history;
@@ -1448,6 +1448,36 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
         ("events", "device_uid_exact") => {
             event_exact_filter_sql(filter, EVENT_DEVICE_UID_EXACT_PATHS, field)?
         }
+        ("events", "repository") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "repository"])],
+            field,
+        )?,
+        ("events", "endpoint_id") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "endpoint_id"])],
+            field,
+        )?,
+        ("events", "outcome") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "outcome"])],
+            field,
+        )?,
+        ("events", "environment") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "environment"])],
+            field,
+        )?,
+        ("events", "workflow_id") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "workflow_id"])],
+            field,
+        )?,
+        ("events", "head_branch") => optional_event_exact_filter_sql(
+            filter,
+            &[("unmapped", &["log_attributes", "head_branch"])],
+            field,
+        )?,
         ("events", "episode_uid") => optional_event_exact_filter_sql(
             filter,
             &[("metadata", &["service_radar", "episode_uid"])],
@@ -7122,6 +7152,32 @@ AND milliseconds_diff({home}, start_time) > 0)"
     }
 
     #[test]
+    fn webhook_fields_match_normalized_event_attributes() {
+        for field in [
+            "repository",
+            "endpoint_id",
+            "outcome",
+            "environment",
+            "workflow_id",
+            "head_branch",
+        ] {
+            let compiled = translate(
+                &plan(&format!("in:events {field}:example time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .unwrap();
+            assert!(
+                compiled.sql.contains(&format!(
+                    "get_json_string(unmapped, '$.\"log_attributes\".\"{field}\"') = 'example'"
+                )),
+                "{}",
+                compiled.sql
+            );
+        }
+    }
+
+    #[test]
     fn event_episode_uid_uses_only_the_service_radar_path() {
         let compiled = translate(
             &plan("in:events episode_uid:example-episode time:last_1h"),
@@ -7495,10 +7551,26 @@ AND milliseconds_diff({home}, start_time) > 0)"
             None,
         )
         .expect("ip_camera query");
-        assert!(compiled.sql.contains("event_type = 'ip_camera'"), "{}", compiled.sql);
-        assert!(compiled.sql.contains("log_provider LIKE '%-camera'"), "{}", compiled.sql);
-        assert!(compiled.sql.contains("source_type LIKE '%-camera'"), "{}", compiled.sql);
-        assert!(!compiled.sql.contains("get_json_string"), "{}", compiled.sql);
+        assert!(
+            compiled.sql.contains("event_type = 'ip_camera'"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            compiled.sql.contains("log_provider LIKE '%-camera'"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            compiled.sql.contains("source_type LIKE '%-camera'"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            !compiled.sql.contains("get_json_string"),
+            "{}",
+            compiled.sql
+        );
 
         let negated = translate(
             &plan("in:events !event_type:ip_camera time:last_24h"),
@@ -7506,7 +7578,13 @@ AND milliseconds_diff({home}, start_time) > 0)"
             None,
         )
         .expect("negated ip_camera query");
-        assert!(negated.sql.contains("NOT ((COALESCE(event_type = 'ip_camera'"), "{}", negated.sql);
+        assert!(
+            negated
+                .sql
+                .contains("NOT ((COALESCE(event_type = 'ip_camera'"),
+            "{}",
+            negated.sql
+        );
     }
 
     fn refute_postgres(sql: &str) {

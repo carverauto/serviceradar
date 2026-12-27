@@ -16,6 +16,9 @@ defmodule ServiceRadar.Observability.NetflowDatasetRefreshWorkerIntegrationTest 
 
   setup do
     clear_dataset_tables()
+    FlowEnrichment.clear_oui_cache()
+
+    on_exit(fn -> FlowEnrichment.clear_oui_cache() end)
     :ok
   end
 
@@ -102,8 +105,8 @@ defmodule ServiceRadar.Observability.NetflowDatasetRefreshWorkerIntegrationTest 
   test "oui csv refresh promotes snapshot on success and keeps last-known-good on failure" do
     csv =
       "Registry,Assignment,Organization Name,Organization Address\n" <>
-        "MA-L,001122,Example Vendor A,Address A\n" <>
-        "MA-L,AABBCC,Example Vendor B,Address B\n"
+        "MA-L,00005E,Example Vendor A,Address A\n" <>
+        "MA-L,01005E,Example Vendor B,Address B\n"
 
     {url, stop_server} = start_http_fixture(csv, "application/octet-stream", 200)
 
@@ -122,6 +125,8 @@ defmodule ServiceRadar.Observability.NetflowDatasetRefreshWorkerIntegrationTest 
     %{id: active_id, record_count: 2} = active_oui_snapshot!()
     assert oui_prefix_count(active_id) == 2
     assert oui_snapshot_count() == 1
+    assert FlowEnrichment.oui_vendor_for_mac("00005E005374") == "Example Vendor A"
+    assert FlowEnrichment.oui_vendor_for_mac("01005E90108B") == "Example Vendor B"
 
     assert :ok = NetflowOuiDatasetRefreshWorker.perform(%Oban.Job{args: %{}})
 

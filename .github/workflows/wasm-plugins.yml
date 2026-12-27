@@ -207,15 +207,21 @@ jobs:
             exit 1
           fi
 
-          python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/push_all_wasm_plugins.sh "${push_args[@]}"
-          source ./scripts/ci/prepare-openbao-cosign-env.sh
-          python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/sign-wasm-plugin-publish.sh "${verify_tags[@]}"
-          source ./scripts/ci/prepare-openbao-cosign-env.sh
-          python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/verify-wasm-plugin-publish.sh "${verify_tags[@]}"
           promotion_args=(--kind wasm)
           for tag in "${verify_tags[@]}"; do promotion_args+=(--tag "${tag}"); done
-          python3 "${HARBOR_PUBLISH_TOOL}" promote "${promotion_args[@]}"
-          python3 "${HARBOR_PUBLISH_TOOL}" protected ./scripts/verify-wasm-plugin-publish.sh "${verify_tags[@]}"
+
+          if python3 "${HARBOR_PUBLISH_TOOL}" protected ./scripts/verify-wasm-plugin-publish.sh "${verify_tags[@]}"; then
+            echo "All protected Wasm plugin tags (${verify_tags[*]}) are already published and verified; skipping republish."
+            python3 "${HARBOR_PUBLISH_TOOL}" record-existing "${promotion_args[@]}"
+          else
+            python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/push_all_wasm_plugins.sh "${push_args[@]}"
+            source ./scripts/ci/prepare-openbao-cosign-env.sh
+            python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/sign-wasm-plugin-publish.sh "${verify_tags[@]}"
+            source ./scripts/ci/prepare-openbao-cosign-env.sh
+            python3 "${HARBOR_PUBLISH_TOOL}" build ./scripts/verify-wasm-plugin-publish.sh "${verify_tags[@]}"
+            python3 "${HARBOR_PUBLISH_TOOL}" promote "${promotion_args[@]}"
+            python3 "${HARBOR_PUBLISH_TOOL}" protected ./scripts/verify-wasm-plugin-publish.sh "${verify_tags[@]}"
+          fi
           unset VAULT_TOKEN VAULT_ADDR COSIGN_KEY_REF PLUGIN_UPLOAD_SIGNING_TRANSIT_KEY
 
       - name: Generate import index

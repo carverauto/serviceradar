@@ -31,6 +31,7 @@ defmodule ServiceRadarWebNGWeb do
       ServiceRadarWebNG.DeviceGroups,
       ServiceRadarWebNG.Devices.BulkDeviceImporter,
       ServiceRadarWebNG.Devices.BulkDeviceImportWorker,
+      ServiceRadarWebNG.Devices.DeletedStillSeen,
       ServiceRadarWebNG.Edge,
       ServiceRadarWebNG.Homepage,
       ServiceRadarWebNG.Mcp,

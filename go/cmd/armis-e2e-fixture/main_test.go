@@ -115,12 +115,12 @@ func TestProduceFixtureUsesRealArmisDriverPaginationAndNormalization(t *testing.
 		}
 		require.True(t, hasPopulation, "run %d final page", page.Run)
 		for key, want := range map[string]float64{
-			"raw_rows":                  3,
+			"raw_rows":                  6,
 			"excluded_rows":             0,
 			"invalid_rows":              0,
-			"valid_occurrences":         3,
+			"valid_occurrences":         6,
 			"distinct_source_ids":       3,
-			"duplicate_occurrences":     0,
+			"duplicate_occurrences":     3,
 			"conflicting_duplicate_ids": 0,
 		} {
 			require.InDelta(t, want, population[key], 1e-9, "run %d %s", page.Run, key)

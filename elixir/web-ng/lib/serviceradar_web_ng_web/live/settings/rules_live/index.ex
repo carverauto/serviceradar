@@ -736,6 +736,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RulesLive.Index do
                         <div class="flex flex-col gap-1">
                           <span class="font-mono text-sm">{rule.name}</span>
                           <span class="text-xs text-sr-muted">{rule.description}</span>
+                          <.link
+                            :if={github_subscription(rule)}
+                            navigate={
+                              ~p"/settings/integrations/webhooks?subscription=#{github_subscription(rule)}"
+                            }
+                            class="link text-xs"
+                          >
+                            Requires the GitHub {github_subscription(rule)} webhook subscription
+                          </.link>
                         </div>
                       </td>
                       <td class="text-sm">{to_string(rule.signal)}</td>
@@ -925,6 +934,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RulesLive.Index do
     </Layouts.app>
     """
   end
+
+  defp github_subscription(%{match: %{"attribute_equals" => %{"provider" => "github", "event_type" => event}}})
+       when is_binary(event) do
+    if event in ServiceRadar.Webhooks.GitHub.events(), do: event
+  end
+
+  defp github_subscription(_), do: nil
 
   defp managed_pack_rule?(rule) when is_map(rule) do
     Map.get(rule, :managed) == true and is_binary(Map.get(rule, :pack_id)) and

@@ -43,6 +43,7 @@ defmodule ServiceRadar.Inventory do
     resource ServiceRadar.Inventory.BumblebeeCatalogSource
     resource ServiceRadar.Inventory.BumblebeeDevicePosture
     resource ServiceRadar.Inventory.BumblebeeFinding
+    resource ServiceRadar.Inventory.DeletedDeviceSighting
     resource ServiceRadar.Inventory.Device
     resource ServiceRadar.Inventory.DeviceFleetOrdinal
     resource ServiceRadar.Inventory.FleetDictionaryEpoch
