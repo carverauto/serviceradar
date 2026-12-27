@@ -98,6 +98,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
       "prepare_binding" => :read,
       "create_binding" => :read,
       "discard_binding_review" => :read,
+      "show_binding_review" => :read,
       "start_revoke_binding" => :read,
       "close_revoke_binding" => :read,
       "confirm_revoke_binding" => :read,
@@ -445,6 +446,12 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     end)
   end
 
+  def handle_event("show_binding_review", %{"display" => display}, socket) do
+    with_current_permission(socket, @controller_permission, fn socket ->
+      {:noreply, BindingReview.show_review(socket, display)}
+    end)
+  end
+
   def handle_event("start_revoke_binding", %{"id" => id}, socket) do
     with_current_permission(socket, @controller_permission, fn socket ->
       {:noreply, BindingReview.start_revoke(socket, id)}
@@ -774,7 +781,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
             controller_id={@binding_controller_id}
             templates={@binding_templates}
             template_id={@binding_template_id}
-            notice={@binding_notice || @binding_versions_notice}
+            notice={@binding_notice}
+            versions_status={@binding_versions_status}
             versions={@streams.binding_versions}
             version_count={@binding_version_count}
             show_form={@show_binding_form}
@@ -784,6 +792,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
             choice_notice={@binding_choice_notice}
             inventories={@binding_inventories}
             review={@binding_review}
+            review_display={@binding_review_display}
+            error={@binding_error}
+            saved={@binding_saved}
             pending={@binding_pending}
             revoking={@revoking_binding}
             revoke_form={@revoke_form}

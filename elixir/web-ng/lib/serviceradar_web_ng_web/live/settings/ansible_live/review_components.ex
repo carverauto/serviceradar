@@ -606,6 +606,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
   attr :templates, :list, required: true
   attr :template_id, :integer, default: nil
   attr :notice, :string, default: nil
+  attr :versions_status, :any, default: :unavailable
   attr :versions, :any, required: true
   attr :version_count, :integer, required: true
   attr :show_form, :boolean, required: true
@@ -615,6 +616,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
   attr :choice_notice, :string, default: nil
   attr :inventories, :list, required: true
   attr :review, :map, default: nil
+  attr :review_display, :atom, default: :modal
+  attr :error, :string, default: nil
+  attr :saved, :string, default: nil
   attr :pending, :atom, default: nil
   attr :revoking, :map, default: nil
   attr :revoke_form, :any, required: true
@@ -697,6 +701,16 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
     </div>
 
     <.ui_alert :if={@notice} variant="warning" id="ansible-binding-notice">{@notice}</.ui_alert>
+    <.ui_alert
+      :if={match?({:error, _}, @versions_status)}
+      variant="warning"
+      id="ansible-binding-versions-notice"
+    >
+      {elem(@versions_status, 1)}
+    </.ui_alert>
+    <.ui_alert :if={@saved && !@show_form} variant="success" id="ansible-binding-saved">
+      {@saved}
+    </.ui_alert>
 
     <div
       :if={@selected_template && !@show_form}
@@ -723,9 +737,29 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       choice_count={@choice_count}
       choice_notice={@choice_notice}
       pending={@pending}
+      review={@review}
+      review_display={@review_display}
+      error={@error}
     />
 
-    <.binding_review_modal :if={@review} review={@review} pending={@pending} />
+    <section
+      :if={@review && @review_display == :inline}
+      id="ansible-binding-review-inline"
+      aria-labelledby="ansible-binding-review-inline-title"
+      class="rounded-lg border border-sr-line bg-sr-surface p-4"
+    >
+      <h2 id="ansible-binding-review-inline-title" class="mb-2 text-lg font-medium">
+        <.review_title review={@review} />
+      </h2>
+      <.binding_review_content review={@review} pending={@pending} error={@error} />
+    </section>
+
+    <.binding_review_modal
+      :if={@review && @review_display == :modal}
+      review={@review}
+      pending={@pending}
+      error={@error}
+    />
 
     <p
       :if={@controller_id && is_nil(@template_id)}
@@ -752,7 +786,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
         <tbody id="ansible-binding-versions" phx-update="stream">
           <tr id="ansible-binding-versions-empty" class="hidden only:table-row">
             <td colspan="8" class="text-center text-sm text-sr-muted">
-              <span :if={!@notice}>
+              <span :if={@versions_status == :listed}>
                 No saved approvals for template {@template_id}. Choose “Review a binding” to create the first.
               </span>
             </td>
@@ -817,6 +851,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
   attr :choice_count, :integer, required: true
   attr :choice_notice, :string, default: nil
   attr :pending, :atom, default: nil
+  attr :review, :map, default: nil
+  attr :review_display, :atom, default: :modal
+  attr :error, :string, default: nil
 
   defp binding_form(assigns) do
     assigns =
@@ -979,14 +1016,52 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
             Prepare review
           </.ui_button>
         </div>
-        <p
-          :if={@pending in [:prepare, :reprepare]}
-          id="ansible-binding-pending"
-          class="pt-2 text-right text-sm text-sr-muted"
-        >
-          Reading the template, project, inventory, and credentials from AWX through the
-          controller's agent…
-        </p>
+        <div id="ansible-binding-status" role="status" aria-live="polite" class="space-y-2 pt-2">
+          <p
+            :if={@pending in [:prepare, :reprepare]}
+            id="ansible-binding-pending"
+            class="text-right text-sm text-sr-muted"
+          >
+            Reading the template, project, inventory, and credentials from AWX through the
+            controller's agent…
+          </p>
+          <p :if={@pending == :create} class="text-right text-sm text-sr-muted">
+            Saving: repeating the AWX reads and comparing the review digest…
+          </p>
+          <.ui_alert :if={@error} variant="error" id="ansible-binding-error">{@error}</.ui_alert>
+          <div
+            :if={@review}
+            id="ansible-binding-review-ready"
+            class="flex flex-wrap items-center justify-end gap-2 text-sm"
+          >
+            <span>
+              Review ready for template {@review.request["template_id"]}.
+              <strong>Not saved</strong> until you create the approved binding.
+            </span>
+            <.ui_button
+              :if={@review_display != :inline}
+              id="ansible-binding-show-inline"
+              type="button"
+              size="xs"
+              variant="outline"
+              phx-click="show_binding_review"
+              phx-value-display="inline"
+            >
+              Show review inline
+            </.ui_button>
+            <.ui_button
+              :if={@review_display != :modal}
+              id="ansible-binding-show-dialog"
+              type="button"
+              size="xs"
+              variant="outline"
+              phx-click="show_binding_review"
+              phx-value-display="dialog"
+            >
+              Open review dialog
+            </.ui_button>
+          </div>
+        </div>
       </.form>
     </div>
     """
@@ -1019,8 +1094,37 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
 
   attr :review, :map, required: true
   attr :pending, :atom, default: nil
+  attr :error, :string, default: nil
 
   defp binding_review_modal(assigns) do
+    ~H"""
+    <.ui_modal
+      id="ansible-binding-review"
+      size="xl"
+      on_cancel={JS.push("show_binding_review", value: %{display: "closed"})}
+      data-return-focus="#ansible-binding-prepare"
+    >
+      <:title><.review_title review={@review} /></:title>
+      <.binding_review_content review={@review} pending={@pending} error={@error} />
+    </.ui_modal>
+    """
+  end
+
+  attr :review, :map, required: true
+
+  defp review_title(assigns) do
+    ~H"""
+    Approve AWX template {@review.request["template_id"]}<span :if={@review.template_name}>
+      ({@review.template_name})
+    </span>?
+    """
+  end
+
+  attr :review, :map, required: true
+  attr :pending, :atom, default: nil
+  attr :error, :string, default: nil
+
+  defp binding_review_content(assigns) do
     assigns =
       assigns
       |> assign(:attrs, Map.get(assigns.review.review, "attributes", %{}))
@@ -1029,22 +1133,18 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
     assigns = assign(assigns, :metadata, Map.get(assigns.attrs, "review_metadata") || %{})
 
     ~H"""
-    <.ui_modal
-      id="ansible-binding-review"
-      size="xl"
-      on_cancel="discard_binding_review"
-      data-return-focus="#ansible-binding-prepare"
-    >
-      <:title>Approve AWX template {@attrs["job_template_id"]}?</:title>
-
+    <div class="space-y-3">
       <.ui_alert :if={@review.changed?} variant="warning" id="ansible-binding-review-changed">
         AWX changed after the previous review, so nothing was created. This is the refreshed
         review; inspect it again before creating.
       </.ui_alert>
 
-      <p class="text-sm text-sr-muted">
-        ServiceRadar checks AWX again before saving. If anything changes, you’ll review it again.
-        Choose devices separately when launching the playbook.
+      <p class="text-sm">
+        <.ui_badge size="sm" variant="warning">Not saved</.ui_badge>
+        <span class="text-sr-muted">
+          ServiceRadar checks AWX again before saving. If anything changes, you’ll review it again.
+          Choose devices separately when launching the playbook.
+        </span>
       </p>
 
       <div id="ansible-binding-selected-hosts" class="text-sm">
@@ -1109,9 +1209,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
       <p :if={@pending == :create} id="ansible-binding-creating" class="text-sm text-sr-muted">
         Repeating the AWX reads and comparing the review digest before creating…
       </p>
+      <.ui_alert :if={@error} variant="error" id="ansible-binding-review-error">{@error}</.ui_alert>
 
       <div class="sr-ui-modal-action sticky bottom-0 border-t border-sr-line bg-sr-surface py-3">
         <.ui_button
+          id="ansible-binding-discard"
           type="button"
           size="sm"
           variant="ghost"
@@ -1132,7 +1234,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive.ReviewComponents do
           Create approved binding
         </.ui_button>
       </div>
-    </.ui_modal>
+    </div>
     """
 
     ## Shared ------------------------------------------------------------------
