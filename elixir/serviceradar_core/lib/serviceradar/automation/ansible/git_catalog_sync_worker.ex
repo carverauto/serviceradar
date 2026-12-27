@@ -123,11 +123,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   """
   @spec sync_repo(PlaybookRepository.t(), keyword()) :: :ok | {:error, term()}
   def sync_repo(%PlaybookRepository{} = repo, opts) do
-    base_dir = Keyword.get_lazy(opts, :base_dir, &default_base_dir/0)
-    repo_dir = Path.join(base_dir, repo.id)
     git_runner = Keyword.get(opts, :git_runner, &System.cmd/3)
 
-    with :ok <- GitCatalogClone.update(repo, repo_dir, git_runner),
+    with {:ok, base_dir} <- base_dir(opts),
+         repo_dir = Path.join(base_dir, repo.id),
+         :ok <- GitCatalogClone.update(repo, repo_dir, git_runner),
          {:ok, tracked} <- GitCatalogClone.tracked_paths(repo_dir, git_runner),
          relpaths = discover_yaml_files(repo_dir),
          walked = MapSet.new(relpaths),
@@ -508,17 +508,27 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   defp failure_text({:stored_playbooks, reason}),
     do: "the repository's stored playbooks could not be read: #{reason}"
 
+  defp failure_text(:no_cache_directory),
+    do: "no playbook cache directory is configured and no temporary directory is writable"
+
   defp failure_text(reason), do: GitCatalogClone.reason_text(reason)
 
-  defp default_base_dir do
-    # Application.get_env/3 evaluates its default eagerly. Keep temporary-directory
-    # lookup lazy so a configured cache works even when no writable temp dir exists.
-    case Application.fetch_env(:serviceradar_core, :ansible_catalog_base_dir) do
-      {:ok, dir} when is_binary(dir) and dir != "" ->
-        dir
+  defp base_dir(opts) do
+    with :error <- Keyword.fetch(opts, :base_dir), do: default_base_dir()
+  end
 
-      _ ->
-        Path.join(System.tmp_dir!(), "serviceradar_ansible_catalog")
+  # A configured cache works even when no temporary directory is writable.
+  defp default_base_dir do
+    case Application.fetch_env(:serviceradar_core, :ansible_catalog_base_dir) do
+      {:ok, dir} when is_binary(dir) and dir != "" -> {:ok, dir}
+      _ -> temporary_base_dir()
+    end
+  end
+
+  defp temporary_base_dir do
+    case System.tmp_dir() do
+      nil -> {:error, :no_cache_directory}
+      dir -> {:ok, Path.join(dir, "serviceradar_ansible_catalog")}
     end
   end
 

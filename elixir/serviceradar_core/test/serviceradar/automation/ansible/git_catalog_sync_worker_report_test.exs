@@ -182,7 +182,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     port = "Port number was not a decimal number between 0 and 65535"
     access = "fatal: unable to access 'https://git.example.com/playbooks.git/'"
 
-    # Each proxy message is what git prints when HTTPS_PROXY holds the value in it.
+    # The last message is made up; the others are what git prints when HTTPS_PROXY holds
+    # the value in them.
     for {output, expected} <- [
           {"fatal: Invalid proxy URL 'svc:Secret#1@proxy.example.invalid:3128': #{socks_only}",
            "fatal: Invalid proxy URL '<proxy>': #{socks_only}"},
