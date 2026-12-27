@@ -3280,14 +3280,15 @@ class ReleaseLargeIngestionQualificationContractTest(unittest.TestCase):
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
-          bazel run ${BAZEL_BUILD_FLAGS} //build/ci:wait_for_large_ingestion_gate -- \\
-            --repository "${GITHUB_REPOSITORY}" \\
-            --commit "${RELEASE_COMMIT}" \\
-            --base-ref origin/staging \\
-            --token-env GH_TOKEN \\
-            --timeout-seconds 5400 \\
-            --poll-seconds 15 \\
-            --target-url-prefix https://carverauto.buildbuddy.io/invocation/
+          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \\
+            python3 build/ci/wait_for_large_ingestion_gate.py \\
+              --repository "${GITHUB_REPOSITORY}" \\
+              --commit "${RELEASE_COMMIT}" \\
+              --base-ref origin/staging \\
+              --token-env GH_TOKEN \\
+              --timeout-seconds 5400 \\
+              --poll-seconds 15 \\
+              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
 
 """
 
@@ -3424,7 +3425,8 @@ class ReleaseLargeIngestionQualificationContractTest(unittest.TestCase):
         step = named_release_step("Wait for large-ingestion gate")
         required = (
             'RELEASE_COMMIT: ${{ steps.source.outputs.commit }}',
-            "//build/ci:wait_for_large_ingestion_gate",
+            'BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}"',
+            "python3 build/ci/wait_for_large_ingestion_gate.py",
             '--repository "${GITHUB_REPOSITORY}"',
             '--commit "${RELEASE_COMMIT}"',
             "--base-ref origin/staging",
