@@ -663,6 +663,25 @@ defmodule ServiceRadar.Jobs.RefreshTraceSummariesWorker do
 
   # Spans live in the warehouse only when StarRocks is enabled, so their
   # summaries are derived there; see ServiceRadar.Analytics.StarRocks.TraceSummaries.
+  # On the partitioned layout `WarehouseSummaries.upsert/4` already runs a bounded
+  # date-range query first and returns `{:ok, 0}` without writing when nothing
+  # matched, so skipping the separate `any_ingested?/3` pre-probe avoids doubling
+  # the `created_at` scan on every chunk and eliminates 30s probe timeouts on large
+  # daily partitions.
+  defp run_warehouse_upsert(window_start, window_end, :partitioned) do
+    case WarehouseSummaries.upsert(window_start, window_end, warehouse_retention_days(),
+           timeout: upsert_timeout_ms(),
+           layout: :partitioned
+         ) do
+      {:ok, written} ->
+        {:ok, written}
+
+      {:error, reason} = error ->
+        Logger.error("Failed to upsert warehouse otel_trace_summaries: #{inspect(reason)}")
+        error
+    end
+  end
+
   defp run_warehouse_upsert(window_start, window_end, layout) do
     with {:ok, true} <-
            WarehouseSummaries.any_ingested?(window_start, window_end,

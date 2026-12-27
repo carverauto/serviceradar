@@ -840,25 +840,63 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     # actively self-reinforcing: every sweep write bumps `modified_time` on
     # whichever row it resolved to, so once a tombstone was picked it kept winning
     # and the surviving record sank further down the order on each pass.
-    sql = """
-    SELECT uid, ip, hostname, metadata, partition, deleted_at
-    FROM ocsf_devices
-    WHERE ip = ANY($1)
-      AND ($2 OR deleted_at IS NULL)
-      AND partition = $3
-    ORDER BY
-      ip ASC,
-      CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END ASC,
-      deleted_at DESC NULLS FIRST,
-      CASE WHEN COALESCE(metadata, '{}'::jsonb) ? '_merged_into' THEN 1 ELSE 0 END ASC,
-      CASE WHEN lower(COALESCE(metadata->>'_deleted', '')) = 'true' THEN 1 ELSE 0 END ASC,
-      is_active DESC,
-      modified_time DESC NULLS LAST,
-      created_time DESC NULLS LAST,
-      uid ASC
-    """
+    #
+    # Keep `include_deleted` as two static SQL shapes instead of `($2 OR deleted_at IS NULL)`
+    # so PostgreSQL always proves partial-index implication for `ocsf_devices_unique_active_ip_idx`
+    # and `ocsf_devices_deleted_ip_idx` even under cached generic plans.
+    sql =
+      if include_deleted do
+        """
+        SELECT uid, ip, hostname, metadata, partition, deleted_at
+        FROM (
+          SELECT uid, ip, hostname, metadata, partition, deleted_at, is_active, modified_time, created_time
+          FROM ocsf_devices
+          WHERE partition = $2
+            AND ip = ANY($1)
+            AND deleted_at IS NULL
+            AND ip IS NOT NULL
+            AND ip <> ''
+          UNION ALL
+          SELECT uid, ip, hostname, metadata, partition, deleted_at, is_active, modified_time, created_time
+          FROM ocsf_devices
+          WHERE partition = $2
+            AND ip = ANY($1)
+            AND deleted_at IS NOT NULL
+            AND ip IS NOT NULL
+            AND ip <> ''
+        ) matched
+        ORDER BY
+          ip ASC,
+          CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END ASC,
+          deleted_at DESC NULLS FIRST,
+          CASE WHEN COALESCE(metadata, '{}'::jsonb) ? '_merged_into' THEN 1 ELSE 0 END ASC,
+          CASE WHEN lower(COALESCE(metadata->>'_deleted', '')) = 'true' THEN 1 ELSE 0 END ASC,
+          is_active DESC,
+          modified_time DESC NULLS LAST,
+          created_time DESC NULLS LAST,
+          uid ASC
+        """
+      else
+        """
+        SELECT uid, ip, hostname, metadata, partition, deleted_at
+        FROM ocsf_devices
+        WHERE partition = $2
+          AND ip = ANY($1)
+          AND deleted_at IS NULL
+          AND ip IS NOT NULL
+          AND ip <> ''
+        ORDER BY
+          ip ASC,
+          CASE WHEN COALESCE(metadata, '{}'::jsonb) ? '_merged_into' THEN 1 ELSE 0 END ASC,
+          CASE WHEN lower(COALESCE(metadata->>'_deleted', '')) = 'true' THEN 1 ELSE 0 END ASC,
+          is_active DESC,
+          modified_time DESC NULLS LAST,
+          created_time DESC NULLS LAST,
+          uid ASC
+        """
+      end
 
-    case Repo.query(sql, [ips, include_deleted, partition]) do
+    case Repo.query(sql, [ips, partition]) do
       {:ok, %{columns: columns, rows: rows}} ->
         rows
         |> Enum.map(&row_to_map(columns, &1))
