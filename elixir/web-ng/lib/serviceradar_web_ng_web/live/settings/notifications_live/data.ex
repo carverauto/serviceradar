@@ -293,7 +293,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Data do
     query
     |> filter_since(DeliveryFilters.since(filters, now))
     |> maybe(filters[:alert_id], fn query, value ->
-      Ash.Query.filter(query, alert_id == ^value)
+      Ash.Query.filter(query, alert_id == ^value or exists(members, alert_id == ^value))
     end)
     |> maybe(filters[:channel_id], fn query, value ->
       Ash.Query.filter(query, channel_id == ^value)

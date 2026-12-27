@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   import Plug.Conn, only: [put_status: 2]
 
   alias ServiceRadar.Identity.User
+  alias ServiceRadar.Notifications.NotificationChannel
+  alias ServiceRadar.Notifications.Transports.GenericWebhook
   alias ServiceRadar.Plugins.SecretRefs
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
@@ -32,12 +34,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
           {:ok, refreshed_scope} -> {:ok, refreshed_scope}
           _denied -> {:error, :forbidden}
         end
-
-      %Scope{user: %User{}} ->
-        {:error, :unauthorized}
-
-      %Scope{user: user} = scope when not is_nil(user) ->
-        if RBAC.can?(scope, permission), do: {:ok, scope}, else: {:error, :forbidden}
 
       _other ->
         {:error, :unauthorized}
@@ -77,6 +73,52 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   defp maybe_load(query, nil), do: query
   defp maybe_load(query, []), do: query
   defp maybe_load(query, load), do: Ash.Query.load(query, load)
+
+  @doc """
+  Edge-route safety index for `channels` plus the fallback each one names,
+  read by id so presentation filters and list limits never hide a fallback.
+  """
+  @spec channel_safety_index(Scope.t(), [struct()]) :: map()
+  def channel_safety_index(scope, channels) when is_list(channels) do
+    known = Map.new(channels, &{to_string(&1.id), channel_safety_entry(&1)})
+
+    fallbacks =
+      channels
+      |> Enum.map(& &1.fallback_channel_id)
+      |> Enum.reject(&(is_nil(&1) or Map.has_key?(known, to_string(&1))))
+      |> Enum.uniq()
+      |> then(&read_channels(scope, &1))
+
+    Map.merge(known, Map.new(fallbacks, &{to_string(&1.id), channel_safety_entry(&1)}))
+  end
+
+  @doc "Reads the channels with the given ids through Ash policies, without a row limit."
+  @spec read_channels(Scope.t(), [term()]) :: [struct()]
+  def read_channels(_scope, []), do: []
+
+  def read_channels(scope, ids) do
+    NotificationChannel
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.filter(id in ^ids)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, channels} -> channels
+      {:error, _reason} -> []
+    end
+  end
+
+  defp channel_safety_entry(channel) do
+    %{
+      id: channel.id,
+      name: channel.name,
+      enabled: channel.enabled,
+      execution_route: channel.execution_route,
+      partition_id: channel.partition_id,
+      agent_uid: channel.agent_uid,
+      fail_closed: channel.fail_closed,
+      fallback_channel_id: channel.fallback_channel_id
+    }
+  end
 
   @doc "Parses an optional UUID param."
   @spec parse_optional_uuid(term(), String.t()) ::
@@ -157,7 +199,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
 
   def parse_optional_enum(_value, _allowed, field), do: {:error, :invalid_request, "invalid #{field}"}
 
-  @doc "Parses an optional ISO8601 DateTime (or `YYYY-MM-DDTHH:MM` local input as UTC)."
+  @doc "Parses an optional ISO 8601 timestamp that carries a UTC offset."
   @spec parse_optional_datetime(term(), String.t()) ::
           {:ok, DateTime.t() | nil} | {:error, :invalid_request, String.t()}
   def parse_optional_datetime(nil, _field), do: {:ok, nil}
@@ -168,16 +210,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
     trimmed = String.trim(value)
 
     case DateTime.from_iso8601(trimmed) do
-      {:ok, dt, _offset} ->
-        {:ok, dt}
-
-      {:error, _reason} ->
-        normalized = if String.length(trimmed) == 16, do: trimmed <> ":00", else: trimmed
-
-        case NaiveDateTime.from_iso8601(normalized) do
-          {:ok, naive} -> {:ok, DateTime.from_naive!(naive, "Etc/UTC")}
-          {:error, _reason} -> {:error, :invalid_request, "#{field} must be an ISO 8601 timestamp"}
-        end
+      {:ok, dt, _offset} -> {:ok, dt}
+      {:error, _reason} -> {:error, :invalid_request, "#{field} must be an ISO 8601 timestamp with a UTC offset"}
     end
   end
 
@@ -230,7 +264,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
       description: channel.description,
       provider_id: channel.provider_id,
       enabled: channel.enabled,
-      config: channel.config || %{},
+      config: redact_credential_headers(channel.config || %{}),
       secret_refs: public_refs,
       configured_secret_fields: public_refs |> Map.keys() |> Enum.sort(),
       execution_route: channel.execution_route,
@@ -260,6 +294,74 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
       }
     end)
   end
+
+  @doc """
+  Refuses a channel `config` whose `headers` name a credential header; such
+  values belong in `secret_refs`, because `config` is not a sensitive column.
+  """
+  @spec reject_credential_headers(map()) :: :ok | {:error, :invalid_request, String.t()}
+  def reject_credential_headers(config) do
+    case config |> config_headers() |> Map.keys() |> Enum.find(&GenericWebhook.credential_header?/1) do
+      nil ->
+        :ok
+
+      name ->
+        {:error, :invalid_request,
+         "config.headers.#{name} carries a credential; use auth_mode with a secret reference instead"}
+    end
+  end
+
+  defp redact_credential_headers(config) do
+    case Map.get(config, "headers") do
+      headers when is_map(headers) ->
+        Map.put(
+          config,
+          "headers",
+          Map.reject(config_headers(config), fn {name, _} -> GenericWebhook.credential_header?(name) end)
+        )
+
+      _other ->
+        config
+    end
+  end
+
+  defp config_headers(config) do
+    case Map.get(config, "headers") do
+      headers when is_map(headers) -> Map.new(headers, fn {name, value} -> {to_string(name), value} end)
+      _other -> %{}
+    end
+  end
+
+  @doc """
+  Refuses config values whose JSON type cannot satisfy the provider schema's
+  declared property type, before form-style normalization coerces them.
+  """
+  @spec validate_config_shapes(map(), map()) :: :ok | {:error, :invalid_request, String.t()}
+  def validate_config_shapes(schema, config) when is_map(schema) and is_map(config) do
+    case shape_errors(schema, config, "config") do
+      [] -> :ok
+      [path | _rest] -> {:error, :invalid_request, "#{path} has the wrong JSON type for the provider schema"}
+    end
+  end
+
+  defp shape_errors(%{"type" => "string"}, value, path) when is_map(value) or is_list(value), do: [path]
+
+  defp shape_errors(%{"type" => "array", "items" => items}, value, path) when is_list(value) and is_map(items) do
+    value
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {item, index} -> shape_errors(items, item, "#{path}[#{index}]") end)
+  end
+
+  defp shape_errors(%{"properties" => properties}, value, path) when is_map(properties) and is_map(value) do
+    Enum.flat_map(properties, fn {key, property} ->
+      case Map.fetch(value, key) do
+        {:ok, child} when is_map(property) -> shape_errors(property, child, "#{path}.#{key}")
+        _other -> []
+      end
+    end)
+  end
+
+  defp shape_errors(_schema, _value, _path), do: []
 
   defp declared_public_refs(secret_refs, nil) when is_map(secret_refs), do: %{}
 
@@ -490,7 +592,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSupport do
   defp loaded(%_{} = record), do: record
   defp loaded(_other), do: nil
 
-  defp loaded_list(record, key) do
+  @doc "A loaded list association, or `[]` when it is absent or not loaded."
+  @spec loaded_list(map(), atom()) :: list()
+  def loaded_list(record, key) do
     case Map.get(record, key) do
       list when is_list(list) -> list
       _other -> []

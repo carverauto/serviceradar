@@ -128,6 +128,57 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
       refute inspect(show_resp) =~ "plaintext-undeclared-secret"
     end
 
+    test "refuses credential headers and mistyped config values, and redacts stored credential headers", %{
+      conn: conn,
+      admin_write_key: key
+    } do
+      webhook = NotificationsFixtures.provider_fixture("webhook")
+
+      header_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => "Header Leak #{System.unique_integer([:positive])}",
+          "provider_id" => webhook.id,
+          "config" => %{
+            "url" => "https://hooks.example.com/notify",
+            "headers" => %{"Authorization" => "Bearer header-leak-value"}
+          }
+        })
+
+      assert json_response(header_resp, 400)["error"] == "invalid_request"
+      refute inspect(json_response(header_resp, 400)) =~ "header-leak-value"
+
+      shape_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels", %{
+          "name" => "Bad Shape #{System.unique_integer([:positive])}",
+          "provider_id" => webhook.id,
+          "config" => %{"url" => %{"nested" => "object"}}
+        })
+
+      assert json_response(shape_resp, 400)["error"] == "invalid_request"
+
+      stored =
+        NotificationsFixtures.channel_fixture(%{
+          provider: webhook,
+          config: %{
+            "url" => "https://hooks.example.com/notify/stored",
+            "headers" => %{"X-Api-Key" => "stored-header-secret", "X-Team" => "ops"}
+          }
+        })
+
+      shown =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> get(~p"/api/admin/notifications/channels/#{stored.id}")
+        |> json_response(200)
+
+      assert shown["data"]["config"]["headers"] == %{"X-Team" => "ops"}
+      refute inspect(shown) =~ "stored-header-secret"
+    end
+
     test "updates, toggles enabled state, and deletes channels", %{
       conn: conn,
       admin_write_key: key
@@ -175,13 +226,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
   describe "channel test-send SSRF and zero-write guarantees" do
     test "unsaved test-send refuses loopback/HTTP URLs, scrubs secrets, and writes zero DB rows",
          %{conn: conn, admin_write_key: key, op_write_key: op_write_key} do
+      webhook = NotificationsFixtures.provider_fixture("webhook")
       channels_before = length(NotificationsFixtures.read_all(NotificationChannel))
       deliveries_before = length(NotificationsFixtures.read_all(NotificationDelivery))
 
       assert conn
              |> ApiHelpers.key_conn(op_write_key)
              |> post(~p"/api/admin/notifications/channels/test-send", %{
-               "provider_key" => "webhook",
+               "provider_id" => webhook.id,
                "config" => %{"url" => "https://hooks.example.com/notify"}
              })
              |> response(403)
@@ -190,7 +242,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/channels/test-send", %{
-          "provider_key" => "webhook",
+          "provider_id" => webhook.id,
           "config" => %{"url" => "http://127.0.0.1:8080/hook?token=inline"},
           "secrets" => %{"auth_token" => "ultra-secret-bearer"}
         })
@@ -205,11 +257,21 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsChannelsControllerTest do
         conn
         |> ApiHelpers.key_conn(key)
         |> post(~p"/api/admin/notifications/channels/test-send", %{
-          "provider_key" => "webhook",
+          "provider_id" => webhook.id,
           "config" => %{}
         })
 
       assert json_response(invalid_resp, 422)["error"] == "invalid_configuration"
+
+      keyed_resp =
+        conn
+        |> ApiHelpers.key_conn(key)
+        |> post(~p"/api/admin/notifications/channels/test-send", %{
+          "provider_key" => "webhook",
+          "config" => %{"url" => "https://hooks.example.com/notify"}
+        })
+
+      assert json_response(keyed_resp, 400)["error"] == "invalid_request"
     end
 
     test "saved test-send uses the saved configuration, validates SSRF, and requires notifications.test.send", %{

@@ -1,30 +1,13 @@
 defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
   use ExUnit.Case, async: true
 
-  import Phoenix.ConnTest, only: [json_response: 2]
-  import Plug.Conn, only: [assign: 3, put_req_header: 3]
-
-  alias ServiceRadarWebNG.Accounts.Scope
-  alias ServiceRadarWebNGWeb.Api.NotificationProviderController
-  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.Access
+  alias ServiceRadar.Notifications.Declarative.Definition
+  alias ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload
   alias ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend
 
   @moduletag :db_free
 
-  defp authorized_conn(method, path, params, permissions) do
-    scope = %Scope{
-      user: %{id: Ecto.UUID.generate(), email: "critic@example.com"},
-      permissions: MapSet.new(permissions)
-    }
-
-    method
-    |> Plug.Test.conn(path, params)
-    |> put_req_header("accept", "application/json")
-    |> assign(:current_scope, scope)
-    |> assign(:params, params)
-  end
-
-  test "declarative provider upload rejects literal loopback/link-local hosts even with template paths" do
+  test "provider definitions with literal loopback/link-local hosts are refused even with template paths" do
     for url <- [
           "https://127.0.0.1/{{ config.path }}",
           "https://169.254.169.254/{{ config.path }}",
@@ -51,19 +34,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsRegressionTest do
         "failure" => %{"retryable_status" => [500]}
       }
 
-      params = %{"document" => Jason.encode!(doc)}
+      assert {:ok, definition} = Definition.parse(doc)
 
-      conn =
-        :post
-        |> authorized_conn(
-          "/api/admin/notifications/providers/upload",
-          params,
-          [Access.providers_manage()]
-        )
-        |> NotificationProviderController.call(:upload)
-
-      assert conn.status == 422
-      assert json_response(conn, 422)["error"] == "invalid_definition"
+      assert {:error, [%{path: "request.url", message: message}]} = ProviderUpload.validate_literal_url(definition)
+      assert message =~ "disallowed_host"
     end
   end
 

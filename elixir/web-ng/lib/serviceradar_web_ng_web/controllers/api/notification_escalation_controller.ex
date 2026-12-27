@@ -7,7 +7,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.Notifications.NotificationChannel
   alias ServiceRadar.Notifications.NotificationEscalationPolicy
   alias ServiceRadar.Notifications.NotificationEscalationStep
   alias ServiceRadar.Notifications.NotificationEscalationStepChannel
@@ -23,7 +22,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
   @policy_limit 200
-  @channel_limit 200
 
   @conditions %{
     "always" => :always,
@@ -36,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
          {:ok, enabled} <- NotificationsSupport.parse_optional_boolean(params["enabled"], "enabled"),
          {:ok, policies} <- list_policies(scope, enabled) do
-      index = channel_index_for(scope)
+      index = channel_index_for(scope, policies)
 
       json(conn, %{
         data: Enum.map(policies, &NotificationsSupport.policy_to_json(&1, index))
@@ -50,7 +48,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
   def show_policy(conn, %{"id" => id}) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
          {:ok, policy} <- fetch_policy_loaded(id, scope) do
-      index = channel_index_for(scope)
+      index = channel_index_for(scope, [policy])
 
       conn
       |> ConfigurationRequest.put_etag(policy)
@@ -66,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
            |> Ash.Changeset.for_create(:create, attrs, scope: scope)
            |> Ash.create(scope: scope),
          {:ok, loaded} <- fetch_policy_loaded(policy.id, scope) do
-      index = channel_index_for(scope)
+      index = channel_index_for(scope, [loaded])
 
       conn
       |> put_status(:created)
@@ -90,7 +88,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
          {:ok, loaded} <- fetch_policy_loaded(id, scope) do
-      index = channel_index_for(scope)
+      index = channel_index_for(scope, [loaded])
 
       conn
       |> ConfigurationRequest.put_etag(loaded)
@@ -300,31 +298,16 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
     end
   end
 
-  defp channel_index_for(scope) do
+  defp channel_index_for(scope, policies) do
     if RBAC.can?(scope, Access.channels_view()) do
-      NotificationChannel
-      |> Ash.Query.for_read(:read, %{}, scope: scope)
-      |> Ash.Query.limit(@channel_limit)
-      |> Ash.read(scope: scope)
-      |> case do
-        {:ok, channels} ->
-          Map.new(channels, fn channel ->
-            {to_string(channel.id),
-             %{
-               id: channel.id,
-               name: channel.name,
-               enabled: channel.enabled,
-               execution_route: channel.execution_route,
-               partition_id: channel.partition_id,
-               agent_uid: channel.agent_uid,
-               fail_closed: channel.fail_closed,
-               fallback_channel_id: channel.fallback_channel_id
-             }}
-          end)
+      channel_ids =
+        policies
+        |> Enum.flat_map(&NotificationsSupport.loaded_list(&1, :steps))
+        |> Enum.flat_map(&NotificationsSupport.loaded_list(&1, :step_channels))
+        |> Enum.map(& &1.channel_id)
+        |> Enum.uniq()
 
-        {:error, _reason} ->
-          %{}
-      end
+      NotificationsSupport.channel_safety_index(scope, NotificationsSupport.read_channels(scope, channel_ids))
     else
       %{}
     end
@@ -343,7 +326,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationEscalationController do
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
          {:ok, loaded} <- fetch_policy_loaded(id, scope) do
-      index = channel_index_for(scope)
+      index = channel_index_for(scope, [loaded])
 
       conn
       |> ConfigurationRequest.put_etag(loaded)

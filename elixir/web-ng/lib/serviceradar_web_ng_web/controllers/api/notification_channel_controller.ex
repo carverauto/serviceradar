@@ -48,7 +48,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
              "execution_route"
            ),
          {:ok, channels} <- list_channels(scope, enabled, provider_id, execution_route) do
-      index = channel_index(channels)
+      index = NotificationsSupport.channel_safety_index(scope, channels)
       json(conn, %{data: Enum.map(channels, &NotificationsSupport.channel_to_json(&1, index))})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
@@ -60,7 +60,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_view()),
          {:ok, channel} <-
            NotificationsSupport.fetch_by_id(NotificationChannel, id, scope, load: [:provider]) do
-      index = channel_index_for_channel(scope, channel)
+      index = NotificationsSupport.channel_safety_index(scope, [channel])
 
       conn
       |> ConfigurationRequest.put_etag(channel)
@@ -70,14 +70,14 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   def create(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.channels_manage()),
-         {:ok, provider} <- resolve_provider_for_create(params),
+         {:ok, provider} <- resolve_provider(params),
          {:ok, attrs} <- build_create_attrs(params, provider),
          {:ok, channel} <-
            NotificationChannel
            |> Ash.Changeset.for_create(:create, attrs, scope: scope)
            |> Ash.create(scope: scope),
          {:ok, loaded} <- Ash.load(channel, [:provider], scope: scope) do
-      index = channel_index_for_channel(scope, loaded)
+      index = NotificationsSupport.channel_safety_index(scope, [loaded])
 
       conn
       |> put_status(:created)
@@ -104,7 +104,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
          {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope) do
-      index = channel_index_for_channel(scope, loaded)
+      index = NotificationsSupport.channel_safety_index(scope, [loaded])
 
       conn
       |> ConfigurationRequest.put_etag(loaded)
@@ -139,7 +139,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   def test_send_unsaved(conn, params) do
     with {:ok, _scope} <- NotificationsSupport.authorize(conn, Access.test_send()),
-         {:ok, provider} <- resolve_provider_for_create(params),
+         {:ok, provider} <- resolve_provider(params),
          {:ok, config, secrets} <- build_unsaved_test_payload(params, provider) do
       render_test_send(conn, provider, config, secrets)
     else
@@ -201,7 +201,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
            |> Ash.update(scope: scope)
            |> ConfigurationRequest.normalize_result(),
          {:ok, loaded} <- Ash.load(updated, [:provider], scope: scope) do
-      index = channel_index_for_channel(scope, loaded)
+      index = NotificationsSupport.channel_safety_index(scope, [loaded])
 
       conn
       |> ConfigurationRequest.put_etag(loaded)
@@ -219,23 +219,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
 
   # --- provider resolution & attribute normalization -------------------------
 
-  defp resolve_provider_for_create(params) do
+  defp resolve_provider(params) do
     actor = SystemActor.system(:notification_channel_api)
 
-    cond do
-      is_binary(params["provider_id"]) and String.trim(params["provider_id"]) != "" ->
-        fetch_provider_by_id(params["provider_id"], actor)
-
-      is_binary(params["provider_key"]) and String.trim(params["provider_key"]) != "" ->
-        fetch_provider_by_key(params["provider_key"], actor)
-
-      true ->
-        {:error, :invalid_request, "provider_id or provider_key is required"}
-    end
-  end
-
-  defp fetch_provider_by_id(raw_id, actor) do
-    with {:ok, id} <- NotificationsSupport.parse_required_uuid(raw_id, "provider_id") do
+    with {:ok, id} <- NotificationsSupport.parse_required_uuid(params["provider_id"], "provider_id") do
       case NotificationProvider
            |> Ash.Query.for_read(:read, %{}, actor: actor)
            |> Ash.Query.filter(id == ^id)
@@ -245,18 +232,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
         {:ok, provider} -> {:ok, provider}
         {:error, error} -> {:error, error}
       end
-    end
-  end
-
-  defp fetch_provider_by_key(raw_key, actor) do
-    key = String.trim(raw_key)
-
-    case NotificationProvider
-         |> Ash.Query.for_read(:by_provider_key, %{provider_key: key}, actor: actor)
-         |> Ash.read_one(actor: actor) do
-      {:ok, nil} -> {:error, :provider_not_found}
-      {:ok, provider} -> {:ok, provider}
-      {:error, error} -> {:error, error}
     end
   end
 
@@ -313,10 +288,9 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
          {:ok, config_map} <- optional_map(params, "config"),
          {:ok, secret_refs_map} <- optional_map(params, "secret_refs"),
          {:ok, secrets_map} <- optional_map(params, "secrets"),
-         {:ok, metadata_map} <- optional_map(params, "metadata") do
-      {config, secret_refs} =
-        split_channel_config(provider, config_map, secret_refs_map, secrets_map)
-
+         {:ok, metadata_map} <- optional_map(params, "metadata"),
+         {:ok, config, secret_refs} <-
+           split_channel_config(provider, config_map, secret_refs_map, secrets_map) do
       attrs =
         %{}
         |> put_present(params, "name", :name, &NotificationsSupport.blank_to_nil/1)
@@ -354,14 +328,17 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       |> Map.merge(stringify_keys(secrets_map || %{}))
       |> Map.take(secret_keys)
 
-    normalized_config =
-      if is_map(config_map) and map_size(schema) > 0 do
-        ConfigSchema.normalize_params(schema, remaining_config)
-      else
-        remaining_config
-      end
+    with :ok <- NotificationsSupport.validate_config_shapes(schema, remaining_config),
+         :ok <- NotificationsSupport.reject_credential_headers(remaining_config) do
+      normalized_config =
+        if is_map(config_map) and map_size(schema) > 0 do
+          ConfigSchema.normalize_params(schema, remaining_config)
+        else
+          remaining_config
+        end
 
-    {normalized_config, merged_refs}
+      {:ok, normalized_config, merged_refs}
+    end
   end
 
   defp put_config_attrs(attrs, params, config, secret_refs, partial?) do
@@ -383,7 +360,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   defp build_unsaved_test_payload(params, provider) do
     schema = Contracts.config_schema(provider)
 
-    with {:ok, clean_config, secrets} <- extract_raw_test_payload(params, schema) do
+    with {:ok, clean_config, secrets} <- extract_raw_test_payload(params, schema),
+         :ok <- NotificationsSupport.validate_config_shapes(schema, clean_config) do
       {:ok, normalize_test_config(schema, clean_config), secrets}
     end
   end
@@ -520,33 +498,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
   end
 
   # --- shared helpers --------------------------------------------------------
-
-  defp channel_index(channels) do
-    Map.new(channels, fn channel ->
-      {to_string(channel.id),
-       %{
-         id: channel.id,
-         name: channel.name,
-         enabled: channel.enabled,
-         execution_route: channel.execution_route,
-         partition_id: channel.partition_id,
-         agent_uid: channel.agent_uid,
-         fail_closed: channel.fail_closed,
-         fallback_channel_id: channel.fallback_channel_id
-       }}
-    end)
-  end
-
-  defp channel_index_for_channel(_scope, %{fallback_channel_id: nil} = channel) do
-    channel_index([channel])
-  end
-
-  defp channel_index_for_channel(scope, channel) do
-    case NotificationsSupport.fetch_by_id(NotificationChannel, channel.fallback_channel_id, scope) do
-      {:ok, fallback} -> channel_index([channel, fallback])
-      _other -> channel_index([channel])
-    end
-  end
 
   defp optional_map(params, key) do
     case Map.fetch(params, key) do

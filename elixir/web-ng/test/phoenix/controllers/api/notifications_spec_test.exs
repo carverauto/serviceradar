@@ -60,7 +60,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     assert unresolved == []
   end
 
-  test "NotificationsSupport.authorize enforces authenticated user and RBAC permissions" do
+  test "NotificationsSupport.authorize refuses callers that are not active persisted users" do
     unauth_conn = Plug.Test.conn(:get, "/api/admin/notifications/channels")
     assert {:error, :unauthorized} = NotificationsSupport.authorize(unauth_conn, Access.channels_view())
 
@@ -72,14 +72,13 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
     inactive_conn = assign(unauth_conn, :current_scope, inactive_scope)
     assert {:error, :unauthorized} = NotificationsSupport.authorize(inactive_conn, Access.channels_view())
 
-    denied_scope = %Scope{
+    cached_scope = %Scope{
       user: %{id: Ecto.UUID.generate(), email: "viewer@example.com"},
       permissions: MapSet.new([Access.channels_view()])
     }
 
-    denied_conn = assign(unauth_conn, :current_scope, denied_scope)
-    assert {:error, :forbidden} = NotificationsSupport.authorize(denied_conn, Access.channels_manage())
-    assert {:ok, ^denied_scope} = NotificationsSupport.authorize(denied_conn, Access.channels_view())
+    cached_conn = assign(unauth_conn, :current_scope, cached_scope)
+    assert {:error, :unauthorized} = NotificationsSupport.authorize(cached_conn, Access.channels_view())
   end
 
   test "TestSend enforces SSRF policy and scrubs secrets for declarative providers without DB" do
@@ -136,13 +135,49 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationsSpecTest do
   test "NotificationsSpec schemas reflect controller payloads accurately" do
     schemas = NotificationsSpec.schemas()
 
-    refute Map.has_key?(schemas["NotificationChannelUpsert"]["properties"], "enabled")
-    assert Map.has_key?(schemas["NotificationChannelUpsert"]["properties"], "secrets")
+    for name <- ["NotificationChannelCreate", "NotificationChannelUpdate"] do
+      refute Map.has_key?(schemas[name]["properties"], "enabled")
+      refute Map.has_key?(schemas[name]["properties"], "provider_key")
+      assert Map.has_key?(schemas[name]["properties"], "secrets")
+    end
+
+    assert schemas["NotificationChannelCreate"]["required"] == ["name", "provider_id"]
+    refute Map.has_key?(schemas["NotificationChannelUpdate"]["properties"], "provider_id")
+    refute Map.has_key?(schemas["NotificationChannelUpdate"], "required")
+    assert schemas["NotificationChannelTestSend"]["required"] == ["provider_id"]
+    assert schemas["NotificationSilenceCreate"]["required"] == ["comment", "ends_at"]
+    assert schemas["NotificationRouteCreate"]["required"] == ["name", "escalation_policy_id"]
+    assert schemas["NotificationEscalationPolicyCreate"]["required"] == ["name"]
+    assert schemas["NotificationSilence"]["properties"]["name"]["nullable"]
+    assert schemas["NotificationChannel"]["properties"]["rate_limit_per_minute"]["nullable"]
+    assert schemas["NotificationEscalationPolicy"]["properties"]["edge_route_safety"]["nullable"]
     assert Map.has_key?(schemas["NotificationChannelTestSendResult"]["properties"], "redaction_policy")
     assert Map.has_key?(schemas["NotificationProviderVersionsResponse"]["properties"], "versions")
     assert Map.has_key?(schemas["NotificationRoute"]["properties"], "continue")
     assert Map.has_key?(schemas["NotificationEscalationPolicy"]["properties"], "repeat_count")
   end
+
+  test "no notifications schema places keywords beside a $ref, which OpenAPI 3.0 ignores" do
+    assert [] == ref_siblings(NotificationsSpec.schemas(), [])
+  end
+
+  test "request timestamps must carry a UTC offset" do
+    assert {:ok, %DateTime{}} = NotificationsSupport.parse_optional_datetime("2026-03-01T10:00:00Z", "starts_at")
+    assert {:ok, %DateTime{}} = NotificationsSupport.parse_optional_datetime("2026-03-01T10:00:00+02:00", "starts_at")
+
+    assert {:error, :invalid_request, message} =
+             NotificationsSupport.parse_optional_datetime("2026-03-01T10:00:00", "starts_at")
+
+    assert message =~ "starts_at"
+  end
+
+  defp ref_siblings(%{"$ref" => _} = map, path) when map_size(map) > 1, do: [Enum.reverse(path)]
+
+  defp ref_siblings(map, path) when is_map(map),
+    do: Enum.flat_map(map, fn {key, value} -> ref_siblings(value, [key | path]) end)
+
+  defp ref_siblings(list, path) when is_list(list), do: Enum.flat_map(list, &ref_siblings(&1, path))
+  defp ref_siblings(_other, _path), do: []
 
   defp resolve_refs_transitively(node, spec, seen) do
     node

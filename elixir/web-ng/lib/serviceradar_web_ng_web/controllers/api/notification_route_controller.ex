@@ -18,8 +18,6 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
-  @route_limit 200
-
   def index(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
          {:ok, enabled} <- NotificationsSupport.parse_optional_boolean(params["enabled"], "enabled"),
@@ -28,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
              params["escalation_policy_id"],
              "escalation_policy_id"
            ),
-         {:ok, routes} <- list_routes(scope, enabled, policy_id, @route_limit) do
+         {:ok, routes} <- list_routes(scope, enabled, policy_id) do
       json(conn, %{data: Enum.map(routes, &NotificationsSupport.route_to_json/1)})
     else
       {:error, :invalid_request, message} -> NotificationsSupport.invalid_request(conn, message)
@@ -101,10 +99,10 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
   def reorder(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_manage()),
          {:ok, ordered_ids} <- parse_route_ids(params),
-         {:ok, routes} <- list_routes(scope, nil, nil, nil),
+         {:ok, routes} <- list_routes(scope, nil, nil),
          {:ok, updates} <- build_reorder_updates(ordered_ids, routes),
          {:ok, _updated} <- apply_reorder(scope, updates),
-         {:ok, reordered} <- list_routes(scope, nil, nil, nil) do
+         {:ok, reordered} <- list_routes(scope, nil, nil) do
       json(conn, %{data: Enum.map(reordered, &NotificationsSupport.route_to_json/1)})
     else
       {:error, :invalid_request, message} ->
@@ -123,7 +121,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   def preview(conn, params) do
     with {:ok, scope} <- NotificationsSupport.authorize(conn, Access.routes_view()),
-         {:ok, routes} <- list_routes(scope, nil, nil, nil),
+         {:ok, routes} <- list_routes(scope, nil, nil),
          {:ok, alert_info, subject} <- resolve_preview_subject(scope, params) do
       case subject do
         nil ->
@@ -170,19 +168,15 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationRouteController do
 
   # --- queries & mutations ---------------------------------------------------
 
-  defp list_routes(scope, enabled, policy_id, limit) do
+  defp list_routes(scope, enabled, policy_id) do
     NotificationRoute
     |> Ash.Query.for_read(:read, %{}, scope: scope)
     |> Ash.Query.load([:escalation_policy, :schedule])
     |> maybe_filter_enabled(enabled)
     |> maybe_filter_policy(policy_id)
     |> Ash.Query.sort(priority: :asc, id: :asc)
-    |> maybe_limit(limit)
     |> Ash.read(scope: scope)
   end
-
-  defp maybe_limit(query, nil), do: query
-  defp maybe_limit(query, limit), do: Ash.Query.limit(query, limit)
 
   defp maybe_filter_enabled(query, nil), do: query
   defp maybe_filter_enabled(query, enabled), do: Ash.Query.filter(query, enabled == ^enabled)

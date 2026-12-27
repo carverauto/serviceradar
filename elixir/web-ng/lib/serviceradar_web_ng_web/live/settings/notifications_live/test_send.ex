@@ -87,8 +87,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   def run(provider, config, secrets, opts \\ []) do
     with {:ok, module} <- transport_module(provider),
          :ok <- validate_urls(config, secrets, opts),
-         :ok <- validate_declarative_url(provider, config, secrets, opts),
          :ok <- validate_config(module, provider, config, secrets),
+         :ok <- validate_declarative_url(provider, config, secrets, opts),
          {:ok, rendered} <- render(provider) do
       request = request(provider, config, secrets, rendered)
 
@@ -218,9 +218,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
             check_declarative_url("request.url", url, url_opts)
 
           {:error, _reason} ->
-            with :ok <- validate_schema_uri_fields(definition, normalized_config, normalized_secrets, url_opts) do
-              validate_declarative_template_authority(definition.request.url, url_opts)
-            end
+            {:error,
+             failure(
+               "Configuration is not valid",
+               "request.url could not be rendered from this configuration, so no destination can be checked"
+             )}
         end
 
       _other ->
@@ -229,50 +231,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   end
 
   defp validate_declarative_url(_provider, _config, _secrets, _opts), do: :ok
-
-  defp validate_schema_uri_fields(definition, config, secrets, url_opts) do
-    uri_fields =
-      definition.config_schema
-      |> Map.get("properties", %{})
-      |> Enum.filter(fn {_k, spec} -> is_map(spec) and Map.get(spec, "format") == "uri" end)
-      |> Enum.map(fn {k, _spec} -> to_string(k) end)
-
-    Enum.reduce_while(uri_fields, :ok, fn key, :ok ->
-      val = Map.get(config, key) || Map.get(secrets, key)
-
-      if is_binary(val) and String.trim(val) != "" and not SecretRefs.secret_ref?(String.trim(val)) do
-        case check_declarative_url(key, String.trim(val), url_opts) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-      else
-        {:cont, :ok}
-      end
-    end)
-  end
-
-  defp validate_declarative_template_authority(url, url_opts) when is_binary(url) do
-    trimmed = String.trim(url)
-
-    case Regex.run(~r{^([a-zA-Z][a-zA-Z0-9+.-]*)://([^/?#]+)(.*)$}, trimmed) do
-      [_full, scheme, authority, _rest] ->
-        if String.contains?(authority, "{{") do
-          if String.downcase(scheme) == "https",
-            do: :ok,
-            else: {:error, failure("Outbound URL refused", "request.url: #{url_rejection(:disallowed_scheme)}")}
-        else
-          target =
-            if String.contains?(trimmed, "{{"),
-              do: "#{scheme}://#{authority}/placeholder",
-              else: trimmed
-
-          check_declarative_url("request.url", target, url_opts)
-        end
-
-      nil ->
-        :ok
-    end
-  end
 
   defp check_declarative_url(field, url, url_opts) do
     case OutboundURLPolicy.validate_https_public_url(url, url_opts) do

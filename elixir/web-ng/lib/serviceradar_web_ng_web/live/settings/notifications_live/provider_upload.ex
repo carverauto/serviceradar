@@ -68,6 +68,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   content. Its tests run `async: true`.
   """
 
+  alias Palisade.OutboundURLPolicy
   alias ServiceRadar.Notifications.Declarative.Definition
   alias ServiceRadar.Notifications.Template.Syntax
   alias ServiceRadar.Notifications.Transports.Declarative
@@ -97,6 +98,42 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.ProviderUpload do
   @doc "The document size cap, in bytes."
   @spec max_document_bytes() :: pos_integer()
   def max_document_bytes, do: @max_document_bytes
+
+  @doc """
+  Applies the outbound URL policy to the literal parts of `request.url`.
+
+  A templated authority must still be https. A literal authority is checked as
+  written, with templated path segments replaced by a placeholder, so an upload
+  or rollback cannot install a definition aimed at a refused host.
+  """
+  @spec validate_literal_url(Definition.t()) :: :ok | {:error, [map()]}
+  def validate_literal_url(%Definition{request: %{url: url}}) when is_binary(url) do
+    trimmed = String.trim(url)
+
+    case Regex.run(~r{^([a-zA-Z][a-zA-Z0-9+.-]*)://([^/?#]+)(.*)$}, trimmed) do
+      [_full, scheme, authority, _rest] ->
+        cond do
+          not String.contains?(authority, "{{") ->
+            target = if String.contains?(trimmed, "{{"), do: "#{scheme}://#{authority}/placeholder", else: trimmed
+            literal_url_verdict(OutboundURLPolicy.validate_https_public_url(target))
+
+          String.downcase(scheme) == "https" ->
+            :ok
+
+          true ->
+            literal_url_verdict({:error, :disallowed_scheme})
+        end
+
+      nil ->
+        if String.starts_with?(trimmed, "{{"), do: :ok, else: literal_url_verdict({:error, :invalid_url})
+    end
+  end
+
+  defp literal_url_verdict({:ok, _uri}), do: :ok
+
+  defp literal_url_verdict({:error, reason}) do
+    {:error, [%{path: "request.url", message: "refused by outbound URL policy (#{reason})"}]}
+  end
 
   @doc "An empty upload form."
   @spec blank_form() :: form()

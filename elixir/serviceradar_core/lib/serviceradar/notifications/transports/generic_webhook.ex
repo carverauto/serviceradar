@@ -387,7 +387,13 @@ defmodule ServiceRadar.Notifications.Transports.GenericWebhook do
     end
   end
 
-  defp credential_header?(name) do
+  @doc """
+  True when the header `name` carries a credential and therefore must not be
+  stored in a channel's non-sensitive `config`. Matching is case-insensitive.
+  """
+  @spec credential_header?(String.t()) :: boolean()
+  def credential_header?(name) when is_binary(name) do
+    name = String.downcase(name)
     Enum.any?(@credential_header_fragments, &String.contains?(name, &1))
   end
 
