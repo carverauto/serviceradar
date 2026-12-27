@@ -108,8 +108,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
               :invalid_mode,
               :invalid_limit,
               :invalid_partition_id,
-              :invalid_timeout_ms,
-              :invalid_sources
+              :invalid_timeout_ms
             ] do
     send_error(conn, :bad_request, Atom.to_string(reason), validation_message(reason))
   end
@@ -173,7 +172,6 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandController do
   defp validation_message(:invalid_limit), do: "limit must be an integer from 1 to 100, accepted only in detail mode"
   defp validation_message(:invalid_partition_id), do: "partition_id must be a non-blank string"
   defp validation_message(:invalid_timeout_ms), do: "timeout_ms must be an integer between 1000 and 15000"
-  defp validation_message(:invalid_sources), do: "sources must be a list of 1 to 16 non-blank strings"
 
   defp sanitize_cohort_answer(answer) when is_map(answer) do
     answer

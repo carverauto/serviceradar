@@ -23,11 +23,10 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   @max_timeout_ms 15_000
   @ask_ttl_seconds 30
   @scan_ttl_seconds 120
-  @max_sources 16
   @uid_pattern ~r/^[A-Za-z0-9][A-Za-z0-9:._-]*$/
   @device_query_keys ~w(name version source mode limit)
   @cohort_query_keys ~w(name version source hosts agent_ids partition_id timeout_ms)
-  @scan_keys ~w(sources)
+  @scan_keys []
 
   @doc "Dispatches a device-scoped `endpoint_inventory.cache_query` command."
   @spec query_device(map(), String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -96,8 +95,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
          :ok <- reject_unknown_keys(params, @scan_keys),
          {:ok, uid} <- validate_uid(device_uid),
          {:ok, target} <- resolve_device_agent(refreshed_scope, uid),
-         {:ok, sources} <- parse_sources(Map.get(params, "sources", :absent)),
-         payload = %{sources: sources, query: nil, metadata: command_metadata(source)},
+         payload = %{sources: [], query: nil, metadata: command_metadata(source)},
          {:ok, command_id} <-
            command_bus().dispatch_endpoint_inventory_force_fresh_scan(
              target.agent_id,
@@ -110,8 +108,7 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
          command_type: "endpoint_inventory.force_fresh_scan",
          device_uid: uid,
          agent_id: target.agent_id,
-         partition_id: target.partition_id,
-         sources: sources
+         partition_id: target.partition_id
        }}
     end
   end
@@ -275,18 +272,6 @@ defmodule ServiceRadarWebNG.Inventory.EndpointInventoryRunner do
   defp parse_timeout_ms(ms) when is_integer(ms) and ms >= @min_timeout_ms and ms <= @max_timeout_ms, do: {:ok, ms}
 
   defp parse_timeout_ms(_), do: {:error, :invalid_timeout_ms}
-
-  defp parse_sources(:absent), do: {:ok, []}
-
-  defp parse_sources(sources) when is_list(sources) and sources != [] and length(sources) <= @max_sources do
-    if Enum.all?(sources, &(is_binary(&1) and String.trim(&1) != "")) do
-      {:ok, sources |> Enum.map(&String.trim/1) |> Enum.uniq()}
-    else
-      {:error, :invalid_sources}
-    end
-  end
-
-  defp parse_sources(_), do: {:error, :invalid_sources}
 
   defp command_opts(actor, device_uid, partition_id, ttl_seconds, source) do
     context =

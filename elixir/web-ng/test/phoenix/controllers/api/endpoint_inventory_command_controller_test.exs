@@ -243,7 +243,7 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
       resp =
         base_conn
         |> put_req_header("content-type", ct)
-        |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => ["dpkg"]})
+        |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
 
       assert resp.status in 400..499
     end
@@ -252,16 +252,10 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
 
     resp =
       conn
-      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => ["dpkg"]})
+      |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
       |> json_response(202)
 
     assert resp["data"]["command_id"] == "cmd-scan-1"
-    assert_received {:scan, ^agent_id, %{sources: ["dpkg"]}, _opts}
-
-    assert conn
-           |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
-           |> json_response(202)
-
     assert_received {:scan, ^agent_id, %{sources: []}, _opts}
 
     json_conn = put_req_header(conn, "content-type", "application/json")
@@ -312,12 +306,14 @@ defmodule ServiceRadarWebNGWeb.Api.EndpointInventoryCommandControllerTest do
            |> json_response(400)
            |> Map.get("error") == "unknown_fields"
 
-    for sources <- [[], [""], "dpkg", nil] do
+    for sources <- [["os_packages"], ["dpkg"], [], nil] do
       assert conn
              |> post(~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{"sources" => sources})
              |> json_response(400)
-             |> Map.get("error") == "invalid_sources"
+             |> Map.get("error") == "unknown_fields"
     end
+
+    refute_received {:scan, _, _, _}
 
     limited = post(conn, ~p"/api/v1/devices/#{device.uid}/endpoint-inventory/scan", %{})
     assert limited.status == 429

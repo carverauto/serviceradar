@@ -266,17 +266,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.OperatorActionsSpec do
       },
       "EndpointInventoryScanRequest" => %{
         "type" => "object",
+        "description" => "An empty object. The agent scans every inventory source it has enabled.",
         "additionalProperties" => false,
-        "properties" => %{
-          "sources" => %{
-            "description" =>
-              "Agent inventory sources to scan, such as dpkg or rpm. Omit to scan every source the agent has enabled.",
-            "type" => "array",
-            "minItems" => 1,
-            "maxItems" => 16,
-            "items" => %{"type" => "string", "minLength" => 1}
-          }
-        }
+        "properties" => %{}
       },
       "NorthboundActionLaunchRequest" => %{
         "type" => "object",
