@@ -374,13 +374,13 @@ defmodule ServiceRadarWebNGWeb.Api.NetperfControllerTest do
            |> json_response(400)
            |> Map.get("error") == "invalid_request"
 
-    assert conn
-           |> post(~p"/api/admin/netperf/runs", %{
-             "sender_agent_id" => spoke_uid,
-             "target_address" => true
-           })
-           |> json_response(400)
-           |> Map.get("error") == "invalid_request"
+    non_string_target =
+      conn
+      |> post(~p"/api/admin/netperf/runs", Map.put(run_body, "target_address", true))
+      |> json_response(400)
+
+    assert non_string_target["error"] == "invalid_request"
+    assert non_string_target["message"] == "target_address must be a non-blank string"
 
     for body <- [
           Map.put(run_body, "bandwidth_bps", nil),
