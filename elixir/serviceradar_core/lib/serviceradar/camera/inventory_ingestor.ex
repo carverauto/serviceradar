@@ -330,6 +330,20 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   def extract_camera_descriptors(_payload), do: []
 
+  @doc """
+  Camera descriptors an event may be correlated against, with the number of cameras the
+  payload reported, refused ones included, so that a lone survivor of a batch is not taken
+  for the payload's only camera.
+  """
+  @spec event_correlation_descriptors(map()) :: {[map()], non_neg_integer()}
+  def event_correlation_descriptors(payload) when is_map(payload) do
+    descriptors = extract_camera_descriptors_with_refusals(payload)
+
+    {Enum.reject(descriptors, &Map.get(&1, @axis_identity_refused, false)), length(descriptors)}
+  end
+
+  def event_correlation_descriptors(_payload), do: {[], 0}
+
   defp extract_camera_descriptors_with_refusals(payload) do
     case explicit_camera_descriptors(payload) do
       [] ->
@@ -343,16 +357,25 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp explicit_camera_descriptors(map) do
-    map
-    |> list_value(["camera_descriptors", "cameraDescriptors", "cameras"])
-    |> Enum.filter(&is_map/1)
-    |> Enum.map(&apply_axis_camera_identity_rule/1)
+    descriptors =
+      map
+      |> list_value(["camera_descriptors", "cameraDescriptors", "cameras"])
+      |> Enum.filter(&is_map/1)
+
+    device_info_identity =
+      case descriptors do
+        [_single] -> axis_device_info_identity(map_value(map, ["device_info"]) || %{})
+        _ -> {nil, []}
+      end
+
+    Enum.map(descriptors, &apply_axis_camera_identity_rule(&1, device_info_identity))
   end
 
   # Axis plugin results that predate the identity rule named a serial-less camera by its host,
   # even a DNS name. Such an id is replaced by the identity the rule selects from what the
-  # descriptor carries (a device_uid MAC, then an IP literal), or refused.
-  defp apply_axis_camera_identity_rule(descriptor) do
+  # descriptor carries (a device_uid MAC, then an IP literal), with the device info of a
+  # single-camera payload, or refused.
+  defp apply_axis_camera_identity_rule(descriptor, {serial, device_info_macs}) do
     {vendor, camera_id} = source_identity(descriptor)
     metadata = map_value(descriptor, ["metadata"]) || %{}
 
@@ -368,7 +391,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       mac_evidence =
         if blank?(device_uid) or same_host?(device_uid, host), do: [], else: [device_uid]
 
-      case axis_camera_id(nil, mac_evidence, host) do
+      case axis_camera_id(serial, mac_evidence ++ device_info_macs, host) do
         nil ->
           Map.put(descriptor, @axis_identity_refused, true)
 
@@ -1836,23 +1859,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     host = string_value(details, ["camera_host"])
     device_info = map_value(details, ["device_info"]) || %{}
     streams = list_value(details, ["streams"])
-
-    serial =
-      ["S.Nbr", "SerialNumber", "Serial"]
-      |> Enum.map(&string_value(device_info, [&1]))
-      |> first_present()
-
-    macs =
-      Enum.map(
-        [
-          "MACAddress",
-          "root.Network.eth0.MACAddress",
-          "Network.HWaddress",
-          "root.Network.HWaddress"
-        ],
-        &string_value(device_info, [&1])
-      )
-
+    {serial, macs} = axis_device_info_identity(device_info)
     camera_id = axis_camera_id(serial, macs, host)
 
     if blank?(camera_id) do
@@ -1875,6 +1882,26 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     end
   end
 
+  defp axis_device_info_identity(device_info) do
+    serial =
+      ["S.Nbr", "SerialNumber", "Serial"]
+      |> Enum.map(&string_value(device_info, [&1]))
+      |> first_present()
+
+    macs =
+      Enum.map(
+        [
+          "MACAddress",
+          "root.Network.eth0.MACAddress",
+          "Network.HWaddress",
+          "root.Network.HWaddress"
+        ],
+        &string_value(device_info, [&1])
+      )
+
+    {serial, macs}
+  end
+
   defp axis_camera_id(serial, raw_macs, host) do
     mac = raw_macs |> List.wrap() |> Enum.find_value(&normalize_mac/1)
     first_present([serial, mac, ip_literal(host)])
@@ -1895,7 +1922,10 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
           end
       end
 
-    if ip_address?(candidate), do: candidate
+    case :inet.parse_strict_address(String.to_charlist(candidate)) do
+      {:ok, _address} -> candidate
+      _ -> nil
+    end
   end
 
   defp ip_literal(_host), do: nil

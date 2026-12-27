@@ -178,14 +178,14 @@ defmodule ServiceRadar.Camera.EventIngestor do
   end
 
   defp resolve_event_correlation(event, payload, actor, load_source) do
-    descriptors = InventoryIngestor.extract_camera_descriptors(payload)
+    {descriptors, reported_count} = InventoryIngestor.event_correlation_descriptors(payload)
 
     descriptor =
-      case descriptors do
-        [single] ->
+      case {descriptors, reported_count} do
+        {[single], 1} ->
           single
 
-        many ->
+        {many, _reported_count} ->
           Enum.find(many, &event_matches_descriptor?(&1, event))
       end
 

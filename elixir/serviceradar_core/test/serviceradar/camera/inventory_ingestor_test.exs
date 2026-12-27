@@ -1111,6 +1111,48 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
       assert_receive {:legacy_axis_source, "192.0.2.45", "192.0.2.45"}
     end
 
+    test "a numeric hostname is not an IP literal", %{status: status} do
+      payload = %{"camera_descriptors" => [legacy_axis_descriptor("1234", "1234", "1234")]}
+
+      assert {:refused, :missing_camera_identity, %{skipped_count: 1}} =
+               ingest_recording(payload, status)
+
+      refute_received {:legacy_axis_source, _, _}
+    end
+
+    test "a single camera's device info supplies the MAC its descriptor lacks",
+         %{status: status} do
+      descriptor = legacy_axis_descriptor("cam01.example.com", "00:00:00:00:00:00")
+
+      device_info = %{
+        "MACAddress" => "00:00:00:00:00:00",
+        "root.Network.eth0.MACAddress" => "00:00:5e:00:53:48"
+      }
+
+      for payload <- [
+            %{"camera_descriptors" => [descriptor], "device_info" => device_info},
+            %{"details" => %{"camera_descriptors" => [descriptor], "device_info" => device_info}}
+          ] do
+        assert :ok = ingest_recording(payload, status)
+        assert_receive {:legacy_axis_source, "00005E005348", "00005E005348"}
+      end
+    end
+
+    test "device info is never borrowed across cameras of one payload", %{status: status} do
+      payload = %{
+        "device_info" => %{"MACAddress" => "00:00:5e:00:53:49"},
+        "camera_descriptors" => [
+          legacy_axis_descriptor("cam01.example.com", "cam01.example.com"),
+          legacy_axis_descriptor("cam02.example.com", "cam02.example.com", "cam02.example.com")
+        ]
+      }
+
+      assert {:refused, :missing_camera_identity, %{skipped_count: 2}} =
+               ingest_recording(payload, status)
+
+      refute_received {:legacy_axis_source, _, _}
+    end
+
     test "refused descriptors are not returned by extract_camera_descriptors/1" do
       payload = %{
         "camera_descriptors" => [
@@ -1198,6 +1240,31 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
 
     assert_receive {:axis_source, "192.0.2.45"}
     assert_receive {:axis_source, "2001:db8::45"}
+  end
+
+  test "legacy axis payload refuses a numeric hostname as an IP fallback" do
+    status = %{
+      plugin_id: "axis-camera",
+      agent_id: "agent-cam-1",
+      gateway_id: "gw-1",
+      partition: "default"
+    }
+
+    payload = %{
+      "metadata" => %{"plugin" => "axis-camera"},
+      "camera_host" => "1234",
+      "device_info" => %{"ProdType" => "Network Camera"},
+      "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.46/axis-media/media.amp"}]
+    }
+
+    assert :ok =
+             InventoryIngestor.ingest(payload, status,
+               source_upsert: fn attrs, _ ->
+                 flunk("numeric hostname must not key a camera: #{inspect(attrs)}")
+               end,
+               profile_upsert: fn attrs, _ -> {:ok, attrs} end,
+               device_sync: fn _, _, _, _ -> :ok end
+             )
   end
 
   defp preserve_explicit_device_uid(_descriptor, _status, _actor), do: nil
