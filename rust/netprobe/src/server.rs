@@ -28,9 +28,9 @@ use crate::{
     ipc::match_banner,
     metrics::Metrics,
     proto::netprobe::{
-        ConfigAck, DeviceCensusSnapshot, ErrorFrame,
-        FlowAttributionEvent, FlowAttributionEventBatch, MdnsSnapshot, NetprobeFrame, PcapngBlock,
-        PingAck, StartRemoteCapture, netprobe_frame,
+        ConfigAck, DeviceCensusSnapshot, ErrorFrame, FlowAttributionEvent,
+        FlowAttributionEventBatch, MdnsSnapshot, NetprobeFrame, PcapngBlock, PingAck,
+        StartRemoteCapture, netprobe_frame,
     },
     runtime_config::RuntimeConfig,
 };
@@ -1332,5 +1332,4 @@ mod tests {
             ..Default::default()
         }
     }
-
 }
