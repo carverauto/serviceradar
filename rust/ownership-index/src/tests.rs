@@ -4629,3 +4629,105 @@ fn delayed_first_enrichment_applies_after_a_plain_renewal() {
     }
     assert_accounting(&shard);
 }
+
+#[test]
+fn delayed_replacement_metadata_applies_after_a_plain_renewal() {
+    // Oracle: design.md requires arrival-order independence and keeps the
+    // metadata of the latest observation. A/R1 was observed at 0; a
+    // metadata-free renewal at 40 observes neither, so B/R2 observed at 30
+    // replaces both in either order, including after omission at 110.
+    let a = owner(b"agent-replace", 1, b"ctr-a", b"");
+    let b = owner(b"agent-replace", 1, b"ctr-b", b"");
+    let sock = EndpointKey::new(1, 6, ip6(233), 443);
+    let key = EventKey::Endpoint(sock);
+    let r1 = RemoteEndpoint {
+        ip: ip6(234),
+        port: 443,
+    };
+    let r2 = RemoteEndpoint {
+        ip: ip6(235),
+        port: 443,
+    };
+    let mut first = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    first.remote = Some(r1);
+    let renew = socket_ev(LeaseOp::Renew, key, 1, 0, 40, 60, false);
+    let mut replace = socket_ev(LeaseOp::Open, key, 1, 0, 30, 60, false);
+    replace.remote = Some(r2);
+    for renew_first in [true, false] {
+        let mut shard = OwnershipShard::new(ShardConfig {
+            horizon_secs: 100,
+            ..ShardConfig::default()
+        });
+        shard.advance_time(0);
+        assert_eq!(shard.apply_event(&a, &first), Ok(true));
+        let order = if renew_first {
+            [(&a, &renew), (&b, &replace)]
+        } else {
+            [(&b, &replace), (&a, &renew)]
+        };
+        for (owner_in, ev) in order {
+            assert_eq!(shard.apply_event(owner_in, ev), Ok(true));
+        }
+        shard.advance_time(101);
+        assert!(shard.begin_snapshot(b"agent-replace", 110));
+        assert_eq!(shard.complete_snapshot(b"agent-replace"), 0);
+        match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 50, 0) {
+            LookupOutcome::Found {
+                owner_id, remote, ..
+            } => {
+                assert_eq!(
+                    shard.owner(owner_id).unwrap().container_id,
+                    b"ctr-b",
+                    "renew_first={renew_first}"
+                );
+                assert_eq!(remote, Some(r2), "renew_first={renew_first}");
+            }
+            other => panic!("expected owner, got {other:?}"),
+        }
+        assert_accounting(&shard);
+    }
+}
+
+#[test]
+fn older_metadata_after_a_plain_renewal_never_replaces_a_later_one() {
+    // Oracle: design.md keeps the metadata of the latest observation. After a
+    // metadata-free renewal at 40, B/R2 observed at 30 applies, and C/R3
+    // observed at 20 is older than B/R2 and must not replace it.
+    let a = owner(b"agent-older", 1, b"ctr-a", b"");
+    let b = owner(b"agent-older", 1, b"ctr-b", b"");
+    let c = owner(b"agent-older", 1, b"ctr-c", b"");
+    let sock = EndpointKey::new(1, 6, ip6(236), 443);
+    let key = EventKey::Endpoint(sock);
+    let remote = |last| RemoteEndpoint {
+        ip: ip6(last),
+        port: 443,
+    };
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let mut first = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    first.remote = Some(remote(237));
+    assert_eq!(shard.apply_event(&a, &first), Ok(true));
+    let renew = socket_ev(LeaseOp::Renew, key, 1, 0, 40, 60, false);
+    assert_eq!(shard.apply_event(&a, &renew), Ok(true));
+    let mut newer = socket_ev(LeaseOp::Open, key, 1, 0, 30, 60, false);
+    newer.remote = Some(remote(238));
+    assert_eq!(shard.apply_event(&b, &newer), Ok(true));
+    let mut older = socket_ev(LeaseOp::Open, key, 1, 0, 20, 60, false);
+    older.remote = Some(remote(239));
+    assert_eq!(shard.apply_event(&c, &older), Ok(true));
+    match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 50, 0) {
+        LookupOutcome::Found {
+            owner_id,
+            remote: found,
+            ..
+        } => {
+            assert_eq!(shard.owner(owner_id).unwrap().container_id, b"ctr-b");
+            assert_eq!(found, Some(remote(238)));
+        }
+        other => panic!("expected owner, got {other:?}"),
+    }
+    assert_accounting(&shard);
+}

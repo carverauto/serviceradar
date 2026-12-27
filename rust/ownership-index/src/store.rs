@@ -60,7 +60,9 @@ const KEY_FAM_ENDPOINT: u32 = 0;
 const KEY_FAM_EXACT: u32 = 1;
 const KEY_FAM_RELAXED: u32 = 2;
 
-const OWNER_ID_MASK: u32 = (1 << 29) - 1;
+const OWNER_ID_MASK: u32 = (1 << 27) - 1;
+const INTERVAL_FLAG_REMOTE_UNORDERED: u32 = 1 << 27;
+const INTERVAL_FLAG_OWNER_UNORDERED: u32 = 1 << 28;
 const INTERVAL_FLAG_CLOSED: u32 = 1 << 29;
 const INTERVAL_FLAG_CONNECTED: u32 = 1 << 30;
 const INTERVAL_FLAG_EXPIRED: u32 = 1 << 31;
@@ -162,7 +164,8 @@ struct IntervalNode {
     lease_hi: u32,
     first: i32,
     finish: i32,
-    /// Bits 0..28: owner_id; bit 29: closed; bit 30: connected; bit 31: expired.
+    /// Bits 0..26: owner_id; bits 27/28: remote/owner observation no longer
+    /// ordered by validity; bit 29: closed; bit 30: connected; bit 31: expired.
     owner_meta: u32,
     remote: u32,
     next: u32,
@@ -243,6 +246,22 @@ impl IntervalNode {
     #[inline]
     fn is_wide(&self) -> bool {
         self.first == i32::MIN && self.finish == i32::MIN
+    }
+
+    /// A metadata-free renewal extended validity past the field's last
+    /// observation, so validity no longer orders it.
+    #[inline]
+    fn unordered(&self, flag: u32) -> bool {
+        (self.owner_meta & flag) != 0
+    }
+
+    #[inline]
+    fn set_unordered(&mut self, flag: u32, unordered: bool) {
+        if unordered {
+            self.owner_meta |= flag;
+        } else {
+            self.owner_meta &= !flag;
+        }
     }
 
     #[inline]
@@ -1441,9 +1460,10 @@ impl OwnershipShard {
             old_finish.max(effective_finish)
         };
         let fresh = !ev.closed && effective_finish >= old_finish;
-        let capped_fresh = |gains: bool, loses: bool, at: Option<i64>| match at {
+        let capped_fresh = |gains: bool, loses: bool, at: Option<i64>, flag: u32| match at {
             _ if ev.closed => false,
             _ if gains => true,
+            None | Some(i64::MIN) if node.unordered(flag) => ev.last_seen >= first,
             None => fresh,
             Some(_) if loses => false,
             Some(i64::MIN) if cap.is_none() => fresh,
@@ -1457,12 +1477,22 @@ impl OwnershipShard {
             Some(agent_idx),
             owner,
         ));
-        let owner_fresh = capped_fresh(has > had, has < had, owner_at);
+        let owner_fresh = capped_fresh(
+            has > had,
+            has < had,
+            owner_at,
+            INTERVAL_FLAG_OWNER_UNORDERED,
+        );
         let remote_fresh = capped_fresh(
             ev.remote.is_some() && node.remote == EMPTY,
             ev.remote.is_none() && node.remote != EMPTY,
             remote_at,
+            INTERVAL_FLAG_REMOTE_UNORDERED,
         );
+        let owner_seen = owner_fresh && ev.op == LeaseOp::Open;
+        let remote_seen = remote_fresh && ev.remote.is_some();
+        let owner_late = owner_seen && node.unordered(INTERVAL_FLAG_OWNER_UNORDERED);
+        let remote_late = remote_seen && node.unordered(INTERVAL_FLAG_REMOTE_UNORDERED);
         let reactivate =
             was_expired && !close_now && self.wheel.last_now.is_none_or(|now| new_finish > now);
         let enrichment = if owner_fresh && ev.op == LeaseOp::Open {
@@ -1500,6 +1530,8 @@ impl OwnershipShard {
                 && ev.last_seen > first
                 && !self.enrichment_times.contains_key(&idx)
                 && (new_remote.is_some()
+                    || owner_late
+                    || remote_late
                     || enrichment
                         .as_ref()
                         .is_some_and(|l| l.id != Some(existing_owner)))
@@ -1523,12 +1555,11 @@ impl OwnershipShard {
                 owner_changed = true;
             }
         }
-        let owner_seen = owner_fresh && ev.op == LeaseOp::Open;
-        let remote_seen = remote_fresh && ev.remote.is_some();
         if cap.is_none()
             && (owner_seen || remote_seen)
             && (self.enrichment_times.contains_key(&idx)
-                || (ev.last_seen > first && (owner_changed || new_remote.is_some())))
+                || (ev.last_seen > first
+                    && (owner_changed || new_remote.is_some() || owner_late || remote_late)))
         {
             let at = self
                 .enrichment_times
@@ -1538,6 +1569,29 @@ impl OwnershipShard {
             }
             if remote_seen {
                 at.1 = ev.last_seen;
+            }
+        }
+        if cap.is_none() && !ev.closed {
+            let times = self.enrichment_times.get(&idx).copied();
+            for (seen, carried, flag, at) in [
+                (
+                    owner_seen,
+                    ev.op == LeaseOp::Open,
+                    INTERVAL_FLAG_OWNER_UNORDERED,
+                    times.map(|t| t.0),
+                ),
+                (
+                    remote_seen,
+                    ev.remote.is_some(),
+                    INTERVAL_FLAG_REMOTE_UNORDERED,
+                    times.map(|t| t.1),
+                ),
+            ] {
+                if seen {
+                    node.set_unordered(flag, false);
+                } else if !carried && finish > old_finish && at.is_none_or(|t| t == i64::MIN) {
+                    node.set_unordered(flag, true);
+                }
             }
         }
         if extends_close {
