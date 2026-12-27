@@ -433,7 +433,6 @@ class CameraLiveState {
     bool? hasFirstFrame,
     bool? hasAudioTrack,
     CameraWebRtcPeer? peer,
-    bool clearPeer = false,
   }) {
     return CameraLiveState(
       phase: phase ?? this.phase,
@@ -447,7 +446,7 @@ class CameraLiveState {
       canRetry: canRetry ?? this.canRetry,
       hasFirstFrame: hasFirstFrame ?? this.hasFirstFrame,
       hasAudioTrack: hasAudioTrack ?? this.hasAudioTrack,
-      peer: clearPeer ? null : (peer ?? this.peer),
+      peer: peer ?? this.peer,
     );
   }
 }
@@ -1186,7 +1185,12 @@ class CameraLiveController extends ChangeNotifier {
 
     if (peer != null) {
       if (identical(_state.peer, peer)) {
-        _setState(_state.copyWith(clearPeer: true));
+        _setState(
+          const CameraLiveState(
+            phase: CameraLivePhase.idle,
+            statusLabel: 'Closing',
+          ),
+        );
       }
       await peer.dispose();
     }

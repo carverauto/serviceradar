@@ -3547,6 +3547,8 @@ void main() {
         });
         expect(pipController.isPipActive, isTrue);
 
+        expect(find.text('Live'), findsWidgets);
+
         peerFactory.created.first.onConnectionState?.call('closed');
         await tester.pump();
 
@@ -3554,6 +3556,7 @@ void main() {
         expect(pipController.isPipActiveOrEntering, isFalse);
         expect(calls.where((c) => c.method == 'exitPiP'), hasLength(1));
         expect(hangingClose.isCompleted, isFalse);
+        expect(find.text('Live'), findsNothing);
       },
     );
 
