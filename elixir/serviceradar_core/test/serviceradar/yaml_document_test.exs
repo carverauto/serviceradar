@@ -56,14 +56,24 @@ defmodule ServiceRadar.YAMLDocumentTest do
         end
       end)
 
-    :erlang.trace(caller, true, [:procs])
+    # A session of its own: the default one is shared with every other test in this VM.
+    trace = :trace.session_create(__MODULE__, self(), [])
+    on_exit(fn -> :trace.session_destroy(trace) end)
+    :trace.process(trace, caller, true, [:procs])
     send(caller, :decode)
-    assert_receive {:trace, ^caller, :spawn, decoder, _mfa}, 5_000
+
+    decoder =
+      receive do
+        {:trace, ^caller, :spawn, pid, _mfa} -> pid
+      end
+
     on_exit(fn -> Process.exit(decoder, :kill) end)
 
     monitor = Process.monitor(decoder)
     Process.exit(caller, :kill)
 
-    assert_receive {:DOWN, ^monitor, :process, ^decoder, :killed}, 5_000
+    receive do
+      {:DOWN, ^monitor, :process, ^decoder, reason} -> assert reason == :killed
+    end
   end
 end
