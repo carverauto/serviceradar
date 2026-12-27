@@ -44,13 +44,16 @@ on:
       - 'scripts/elixir_quality.sh'
       - 'scripts/db/**'
       - 'proto/**'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'elixir/**/vendor/**/*.md'
+      - 'scripts/db/**/vendor/**/*.md'
+      - 'proto/**/vendor/**/*.md'
+      - 'elixir/**/priv/**/*.md'
+      - 'scripts/db/**/priv/**/*.md'
+      - 'proto/**/priv/**/*.md'
+      - 'elixir/**/testdata/**/*.md'
+      - 'scripts/db/**/testdata/**/*.md'
+      - 'proto/**/testdata/**/*.md'
   pull_request:
     # usp-01-proposal is the long-lived integration branch for unify-sweep-results-proto.
     # PRs land there first and only reach staging much later, so a staging-only filter left every
@@ -66,13 +69,16 @@ on:
       - 'scripts/elixir_quality.sh'
       - 'scripts/db/**'
       - 'proto/**'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'elixir/**/vendor/**/*.md'
+      - 'scripts/db/**/vendor/**/*.md'
+      - 'proto/**/vendor/**/*.md'
+      - 'elixir/**/priv/**/*.md'
+      - 'scripts/db/**/priv/**/*.md'
+      - 'proto/**/priv/**/*.md'
+      - 'elixir/**/testdata/**/*.md'
+      - 'scripts/db/**/testdata/**/*.md'
+      - 'proto/**/testdata/**/*.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}

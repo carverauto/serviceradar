@@ -134,26 +134,43 @@ def github_filter_matches(patterns: Iterable[str], path: str) -> bool:
 def _markdown_inputs_within(scope: Iterable[str]) -> list[str]:
     """The Markdown build inputs that may be inside the scope, narrowed to it.
 
-    One that starts with a wildcard may be in any directory and stays as it is.
+    Every build-input directory pattern (including `**/vendor/**`, `**/priv/**`,
+    `**/testdata/**`) is intersected with the directories named in `scope` so a
+    Markdown build input in one subsystem (such as `elixir/web-ng/priv/mcp/*.md`)
+    never triggers an unrelated scoped workflow (such as `mobile-flutter.yml`).
     """
     for entry in scope:
         if entry.endswith(".md") or (entry.endswith("/**") and "*" in entry.removesuffix("/**")):
             raise ValueError(f"unsupported scope entry {entry!r}: name a fixed directory/** or a non-Markdown file")
     directories = [entry.removesuffix("**") for entry in scope if entry.endswith("/**")]
     inputs: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: str) -> None:
+        if candidate not in seen:
+            seen.add(candidate)
+            inputs.append(candidate)
+
     for pattern in BUILD_INPUT_PATTERNS:
         if pattern.startswith("**/"):
             if pattern.endswith(".md"):
                 raise ValueError(f"unsupported build input {pattern!r}: a **/ input must be a directory/** or not Markdown")
-            inputs += [f"{pattern}/*.md"] if pattern.endswith("/**") else []
+            if pattern.endswith("/**"):
+                for directory in directories:
+                    if path_matches(pattern, f"{directory}README.md"):
+                        add(f"{directory}**/*.md")
+                    else:
+                        add(f"{directory}{pattern}/*.md")
         elif pattern.endswith("/**"):
             root = pattern.removesuffix("**")
             if any(root.startswith(directory) for directory in directories):
-                inputs.append(f"{pattern}/*.md")
+                add(f"{pattern}/*.md")
             else:
-                inputs += [f"{directory}**/*.md" for directory in directories if directory.startswith(root)]
+                for directory in directories:
+                    if directory.startswith(root):
+                        add(f"{directory}**/*.md")
         elif pattern.endswith(".md") and github_filter_matches(scope, pattern):
-            inputs.append(pattern)
+            add(pattern)
     return inputs
 
 
@@ -163,9 +180,7 @@ def github_paths_filter(scope: Iterable[str] | None = None) -> list[str]:
     With no scope the workflow covers every path: the docs patterns are negated after the
     catch-all and the build inputs re-included after them. With a scope (a workflow that
     already lists its paths) only Markdown can be docs inside it, so Markdown is negated
-    and the Markdown build inputs re-included. A build input below another directory, such
-    as docs/docs, stays out. One that may be in any directory, such as testdata, may also
-    start the workflow from outside the scope.
+    and only the Markdown build inputs inside that scope are re-included.
     """
     if scope is None:
         return [
