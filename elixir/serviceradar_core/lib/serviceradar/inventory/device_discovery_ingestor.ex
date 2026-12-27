@@ -1743,27 +1743,45 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp host_key(entry), do: {entry.partition, entry.scoped_primary}
 
+  # A vetoed merge refuses the MAC sets of every observation of its scoped host, so none of
+  # them stays attached to the refused holder.
   defp execute_awx_merges(entries, actor) do
-    {entries, merged} =
-      Enum.map_reduce(entries, MapSet.new(), fn
-        %{proposed_merge: %{from: from, to: to} = merge} = entry, merged ->
-          if MapSet.member?(merged, {from, to}) do
-            {%{entry | proposed_merge: nil}, merged}
-          else
-            merge_opts = [actor: actor, reason: merge.reason, details: merge.details]
+    {entries, {merged, vetoed}} =
+      Enum.map_reduce(entries, {MapSet.new(), MapSet.new()}, fn
+        %{proposed_merge: %{from: from, to: to} = merge} = entry, {merged, vetoed} ->
+          cond do
+            MapSet.member?(vetoed, veto_key(entry)) ->
+              {entry, {merged, vetoed}}
 
-            case IdentityReconciler.merge_devices(from, to, merge_opts) do
-              :ok -> {%{entry | proposed_merge: nil}, MapSet.put(merged, {from, to})}
-              _vetoed -> {refuse_awx_macs(entry), merged}
-            end
+            MapSet.member?(merged, {from, to}) ->
+              {%{entry | proposed_merge: nil}, {merged, vetoed}}
+
+            true ->
+              merge_opts = [actor: actor, reason: merge.reason, details: merge.details]
+
+              case IdentityReconciler.merge_devices(from, to, merge_opts) do
+                :ok ->
+                  {%{entry | proposed_merge: nil}, {MapSet.put(merged, {from, to}), vetoed}}
+
+                _vetoed ->
+                  {entry, {merged, MapSet.put(vetoed, veto_key(entry))}}
+              end
           end
 
-        entry, merged ->
-          {entry, merged}
+        entry, acc ->
+          {entry, acc}
+      end)
+
+    entries =
+      Enum.map(entries, fn entry ->
+        if MapSet.member?(vetoed, veto_key(entry)), do: refuse_awx_macs(entry), else: entry
       end)
 
     {entries, Map.new(merged)}
   end
+
+  defp veto_key(%{scoped_primary: nil, index: index}), do: {:observation, index}
+  defp veto_key(entry), do: host_key(entry)
 
   defp find_same_batch_ip_conflicts(entries) do
     entries
@@ -1828,9 +1846,10 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
       {candidate_ip, ip_kind} ->
         slot = {entry.partition, ip_key(candidate_ip)}
-        holder = Map.get(ip_holders, slot)
+        others = ip_holders |> Map.get(slot, []) |> Enum.reject(&(&1.uid == entry.receiver_key))
+        holder = Enum.find(others, List.first(others), &is_nil(&1.source_retired_at))
         batch_claimants = Map.get(ip_conflicts, slot, [])
-        db_conflict? = holder != nil and holder.uid != entry.receiver_key
+        db_conflict? = holder != nil
         batch_conflict? = length(batch_claimants) > 1
 
         if db_conflict? or batch_conflict? do
@@ -1841,9 +1860,14 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
               Enum.find(batch_claimants, &(&1 != entry.receiver_key))
             end
 
-          if ip_kind == :awx_reported and db_conflict? and is_nil(holder.source_retired_at) and
-               host_labels_agree?(entry.host_name, holder.hostname) do
-            record_awx_hostname_review(entry, holder, candidate_ip)
+          reviewed =
+            Enum.find(others, fn other ->
+              is_nil(other.source_retired_at) and
+                host_labels_agree?(entry.host_name, other.hostname)
+            end)
+
+          if ip_kind == :awx_reported and reviewed do
+            record_awx_hostname_review(entry, reviewed, candidate_ip)
           end
 
           refused_claim =
@@ -2122,16 +2146,25 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   """
 
   # Any non-deleted row in the partition occupies the active-IP slot (including source-retired
-  # rows); one holder per address ($1), by uid.
+  # rows). The holders stored under one of the spellings $1, by the active-IP index.
   @awx_ip_holders_sql """
-  SELECT DISTINCT ON (d.ip) d.ip, d.uid, d.hostname, d.source_retired_at
+  SELECT d.ip, d.uid, d.hostname, d.source_retired_at
   FROM platform.ocsf_devices d
   WHERE d.deleted_at IS NULL
     AND d.partition = $2
-    AND d.ip <> ''
-    AND (CASE WHEN pg_input_is_valid(d.ip, 'inet') THEN host(d.ip::inet)::inet END)
+    AND d.ip = ANY($1::text[])
+  """
+
+  # The holders of an IPv6 address $1 under any other spelling, zone or prefix length included.
+  @awx_ipv6_holders_sql """
+  SELECT d.ip, d.uid, d.hostname, d.source_retired_at
+  FROM platform.ocsf_devices d
+  WHERE d.deleted_at IS NULL
+    AND d.partition = $2
+    AND d.ip LIKE '%:%'
+    AND (CASE WHEN pg_input_is_valid(split_part(split_part(btrim(d.ip), '%', 1), '/', 1), 'inet')
+              THEN split_part(split_part(btrim(d.ip), '%', 1), '/', 1)::inet END)
       = ANY(CAST($1 AS text[])::inet[])
-  ORDER BY d.ip, d.uid
   """
 
   defp load_awx_scoped_owners(entries) do
@@ -2304,23 +2337,30 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> reduce_ok(%{}, fn {partition, ips}, acc ->
       values = ips |> Enum.flat_map(&Address.inet_values/1) |> Enum.uniq()
+      ipv6? = Enum.any?(ips, &String.contains?(&1, ":"))
 
-      with {:ok, rows} <- awx_query(@awx_ip_holders_sql, [values, partition]) do
+      with {:ok, exact} <- awx_query(@awx_ip_holders_sql, [Enum.uniq(ips ++ values), partition]),
+           {:ok, canonical} <- load_awx_ipv6_holders(ipv6?, values, partition) do
         holders =
-          rows
+          (exact ++ canonical)
+          |> Enum.uniq_by(fn [_ip, uid, _hostname, _retired_at] -> uid end)
           |> Enum.sort_by(fn [_ip, uid, _hostname, _retired_at] -> uid end)
-          |> Enum.reduce(%{}, fn [ip, uid, hostname, retired_at], holders ->
-            Map.put_new(holders, {partition, ip_key(ip)}, %{
-              uid: uid,
-              hostname: hostname,
-              source_retired_at: retired_at
-            })
-          end)
+          |> Enum.group_by(
+            fn [ip, _uid, _hostname, _retired_at] -> {partition, ip_key(ip)} end,
+            fn [_ip, uid, hostname, retired_at] ->
+              %{uid: uid, hostname: hostname, source_retired_at: retired_at}
+            end
+          )
 
         {:ok, Map.merge(acc, holders)}
       end
     end)
   end
+
+  defp load_awx_ipv6_holders(false, _values, _partition), do: {:ok, []}
+
+  defp load_awx_ipv6_holders(true, values, partition),
+    do: awx_query(@awx_ipv6_holders_sql, [values, partition])
 
   # One address however it is spelled (`Address.key/1`).
   defp ip_key(ip), do: Address.key(ip) || String.trim(ip)

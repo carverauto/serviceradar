@@ -116,6 +116,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorIpConflictTest do
   for {kind, stored, reported} <- [
         {"expanded IPv6", "2001:db8:0:0:0:0:3:~s", "2001:db8::3:~s"},
         {"zero-padded IPv6", "2001:0db8::4:~s", "2001:db8::4:~s"},
+        {"zone-qualified IPv6", "2001:db8::6:~s%eth0", "2001:db8::6:~s"},
         {"IPv4-mapped", "::ffff:198.51.100.~B", "198.51.100.~B"}
       ] do
     test "a holder stored under the #{kind} spelling still holds the reported address", %{

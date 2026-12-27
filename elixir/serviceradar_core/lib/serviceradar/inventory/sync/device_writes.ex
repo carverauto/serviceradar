@@ -1209,18 +1209,39 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
   defp load_active_ip_owners(ips) do
     values = ips |> Enum.flat_map(&Address.inet_values/1) |> Enum.uniq()
+    exact = Enum.uniq(ips ++ values)
 
+    canonical =
+      if Enum.any?(ips, &String.contains?(&1, ":")) do
+        from(d in active_ip_holders(),
+          where:
+            like(d.ip, "%:%") and
+              fragment(
+                "(CASE WHEN pg_input_is_valid(split_part(split_part(btrim(?), '%', 1), '/', 1), 'inet') THEN split_part(split_part(btrim(?), '%', 1), '/', 1)::inet END) = ANY(CAST(? AS text[])::inet[])",
+                d.ip,
+                d.ip,
+                ^values
+              )
+        )
+        |> Repo.all()
+      else
+        []
+      end
+
+    from(d in active_ip_holders(), where: d.ip in ^exact)
+    |> Repo.all()
+    |> Enum.concat(canonical)
+    |> Enum.uniq_by(fn {_key, holder} -> holder.uid end)
+    |> Enum.sort_by(fn {_key, holder} -> holder.uid end)
+    |> Enum.group_by(
+      fn {{partition, ip}, _holder} -> {partition, address_key(ip)} end,
+      fn {_key, holder} -> holder end
+    )
+  end
+
+  defp active_ip_holders do
     from(d in Device,
-      where:
-        is_nil(d.deleted_at) and not is_nil(d.ip) and d.ip != "" and
-          (d.ip in ^ips or
-             fragment(
-               "(CASE WHEN pg_input_is_valid(?, 'inet') THEN host(?::inet)::inet END) = ANY(CAST(? AS text[])::inet[])",
-               d.ip,
-               d.ip,
-               ^values
-             )),
-      order_by: [desc: d.uid],
+      where: is_nil(d.deleted_at) and not is_nil(d.ip) and d.ip != "",
       select:
         {{d.partition, d.ip},
          %{
@@ -1235,8 +1256,6 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
            source_retired_at: d.source_retired_at
          }}
     )
-    |> Repo.all()
-    |> Map.new(fn {{partition, ip}, holder} -> {{partition, address_key(ip)}, holder} end)
   end
 
   # The partition an incoming record claims. Mirrors `Ids.identifier_partition/2`
@@ -1298,7 +1317,9 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   end
 
   defp partition_holders_by_batch_release(existing_by_ip, batch_ip_by_uid) do
-    Enum.reduce(existing_by_ip, {%{}, []}, fn {key, %{ip: ip} = holder}, {keepers, releases} ->
+    existing_by_ip
+    |> Enum.flat_map(fn {key, holders} -> Enum.map(holders, &{key, &1}) end)
+    |> Enum.reduce({%{}, []}, fn {key, %{ip: ip} = holder}, {keepers, releases} ->
       case Map.fetch(batch_ip_by_uid, holder.uid) do
         {:ok, new_ip} ->
           if batch_releases_held_ip?(new_ip, ip) do
@@ -1318,13 +1339,28 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           else
             # nil/omit keeps the current IP via the upsert CASE; same IP keeps
             # the holder. Either way the owner still claims the unique slot.
-            {Map.put(keepers, key, holder), releases}
+            {keep_holder(keepers, key, holder), releases}
           end
 
         :error ->
-          {Map.put(keepers, key, holder), releases}
+          {keep_holder(keepers, key, holder), releases}
       end
     end)
+  end
+
+  defp keep_holder(keepers, key, holder),
+    do: Map.update(keepers, key, [holder], &(&1 ++ [holder]))
+
+  # The live holders of the record's address other than the record itself, `:own` when the
+  # record is its only holder, nil when nobody holds it.
+  defp other_ip_holders(active_holders, record) do
+    holders = Map.get(active_holders, record_ip_key(record), [])
+
+    case Enum.reject(holders, &(&1.uid == record.uid)) do
+      [] when holders == [] -> nil
+      [] -> :own
+      others -> others
+    end
   end
 
   defp resolve_record_active_ip(
@@ -1336,23 +1372,23 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
          identity_regs,
          {remap, conflicts, anchors, stale_releases}
        ) do
-    case Map.get(active_holders, record_ip_key(record)) do
+    case other_ip_holders(active_holders, record) do
       nil ->
         {resolved, {remap, conflicts}} =
           drop_batch_conflicting_ip(record, incoming_ip_owners, strong_uids, remap, conflicts)
 
         {resolved, {remap, conflicts, anchors, stale_releases}}
 
-      %{uid: existing_uid} when existing_uid == record.uid ->
+      :own ->
         {record, {remap, conflicts, anchors, stale_releases}}
 
-      %{uid: existing_uid} = existing ->
+      [%{uid: existing_uid} = existing | contenders] ->
         if MapSet.member?(strong_uids, record.uid) do
           # Defer identifier-anchor lookup until a strong identity actually
           # collides with a different active owner (provisional-seed path).
           {anchors, anchored_uids} = ensure_anchored_uids(anchors, existing_by_ip)
 
-          if Map.get(record, :awx_admitted) != true and
+          if Map.get(record, :awx_admitted) != true and contenders == [] and
                provisional_ip_seed?(existing, anchored_uids) and
                not MapSet.member?(identity_regs.existing_uids, record.uid) do
             {Map.put(record, :uid, existing_uid),
@@ -1363,6 +1399,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
             claim_address_from_holder(
               record,
               existing,
+              contenders,
               incoming_ip_owners,
               identity_regs,
               {remap, conflicts, anchors, stale_releases}
@@ -1414,13 +1451,14 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   defp claim_address_from_holder(
          record,
          %{uid: holder_uid} = holder,
+         contenders,
          incoming_ip_owners,
          identity_regs,
          {remap, conflicts, anchors, stale_releases}
        ) do
     ip = Map.get(record, :ip)
 
-    if takes_address?(record, holder, incoming_ip_owners, identity_regs) do
+    if contenders == [] and takes_address?(record, holder, incoming_ip_owners, identity_regs) do
       Logger.info(
         "SyncIngestor: strong-identified device #{record.uid} takes active IP #{ip}; " <>
           "releasing it from stale holder #{holder_uid}"
@@ -1731,10 +1769,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   # when it will be consulted.
   defp strong_ip_collision?(record, strong_uids, active_holders) do
     MapSet.member?(strong_uids, Map.get(record, :uid)) and
-      case Map.get(active_holders, record_ip_key(record)) do
-        %{uid: holder_uid} -> holder_uid != Map.get(record, :uid)
-        _ -> false
-      end
+      is_list(other_ip_holders(active_holders, record))
   end
 
   # Anchor identifier claims on a record or holder map, extracted with the
@@ -1797,7 +1832,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   # so it yields its address to a record the source still reports
   # (`claim_address_from_holder/5`).
   defp load_retired_holders(existing_by_ip) do
-    uids = existing_by_ip |> Map.values() |> Enum.map(& &1.uid) |> Enum.uniq()
+    uids = existing_by_ip |> Map.values() |> List.flatten() |> Enum.map(& &1.uid) |> Enum.uniq()
 
     live =
       DeviceIdentifier
@@ -1863,7 +1898,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   # retired is not an anchorless seed: adopting it for a new record of another
   # device's id would make one record describe two devices.
   defp anchored_device_uids(existing_by_ip) do
-    uids = existing_by_ip |> Map.values() |> Enum.map(& &1.uid) |> Enum.uniq()
+    uids = existing_by_ip |> Map.values() |> List.flatten() |> Enum.map(& &1.uid) |> Enum.uniq()
 
     if uids == [] do
       MapSet.new()
@@ -1972,7 +2007,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     holders = load_active_ip_owners([ip])
 
     case Map.get(holders, {partition, address_key(ip)}) do
-      %{uid: holder_uid} = holder when holder_uid != incoming_uid ->
+      [%{uid: holder_uid} = holder] when holder_uid != incoming_uid ->
         if provisional_ip_seed?(holder, anchored_device_uids(holders)) and
              not Map.has_key?(load_identity_times([%{uid: incoming_uid}]), incoming_uid) do
           holder_uid
