@@ -23,7 +23,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
     authorization_module: ServiceRadarWebNGWeb.Authorization,
     resource_module: ServiceRadar.Automation.Ansible.Controller
 
-  alias Ash.Error.Changes.Required
   alias Ash.Error.Forbidden
   alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
@@ -1903,8 +1902,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AnsibleLive do
 
   defp format_ash_error(%Forbidden{}), do: "You do not have permission to make this change."
   defp format_ash_error(other), do: String.slice(inspect(other), 0, 240)
-
-  defp format_ash_error_detail(%Required{field: field}), do: "#{field} is required"
 
   defp format_ash_error_detail(%{field: field, message: message}) when not is_nil(field) and is_binary(message) do
     if message == CredentialDestinationAuthorized.refusal_message(), do: message, else: "#{field} #{message}"

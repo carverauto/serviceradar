@@ -28,7 +28,7 @@ routes; an empty API bearer scope grants no configuration access.
 | Read or manage credentials and rules | `settings.credentials.manage` |
 | Read or manage controllers | `ansible.controllers.manage` |
 | Read repositories, sync status, or template bindings | `ansible.catalog.view` |
-| Manage repositories or request synchronization | `ansible.repositories.manage` |
+| Manage repositories or request synchronization | `ansible.repositories.manage`, plus `ansible.catalog.view` to update, delete, or synchronize an existing repository |
 | Read operations or inventory memberships | `ansible.runs.view` |
 | Prepare or launch an operation | `ansible.runs.launch` |
 | Approve memberships or release them from quarantine; prepare, create, or revoke bindings | `ansible.controllers.manage` |
@@ -37,9 +37,11 @@ Creating a controller, or setting or replacing one of its credential
 references, also needs `settings.credentials.manage`. So does changing its
 address, agent, or TLS verification while a reference is set. So does changing
 the Git URL of a repository that has a credential. Clearing an optional
-reference (sending `null`) needs only the permission to manage the controller or
-repository. Without the credential permission the request fails with a
-validation error on the field.
+reference (sending `null`) needs no credential permission. A controller update
+needs `ansible.controllers.manage`. A repository update needs
+`ansible.repositories.manage` and `ansible.catalog.view`, because the API reads
+the repository before it writes. Without the credential permission the request
+fails with a validation error on the field.
 
 Operation preparation/launch and membership/binding mutations currently require
 a human principal. Requests associated with an OAuth client are rejected for
