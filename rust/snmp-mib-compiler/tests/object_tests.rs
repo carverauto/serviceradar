@@ -209,3 +209,42 @@ fn the_syntax_in_the_detail_file_has_no_comments() {
         assert_eq!(line["syntax"], "INTEGER { up(1), down(-2) , odd(3) }");
     }
 }
+
+/// The label or the trap has the OID of one of two objects with its name. Only an identifier
+/// would tell which of them is meant.
+#[test]
+fn a_label_or_a_trap_does_not_choose_between_two_objects() {
+    let level = |module: &str, oid: &str| module_text(module, &scalar("level", oid));
+    let label = "q OBJECT IDENTIFIER ::= { enterprises level(99997) 1 }\n";
+    let trap = "level TRAP-TYPE ENTERPRISE acme ::= 7\n";
+    let up = "up NOTIFICATION-TYPE OBJECTS { level } STATUS current DESCRIPTION \"x\"\n\
+         ::= { acme 0 1 }\n";
+    let old = "up TRAP-TYPE ENTERPRISE acme VARIABLES { level } DESCRIPTION \"x\" ::= 1\n";
+    for (own, oid) in [
+        (label, "enterprises 99997"),
+        (trap, "enterprises 99999 0 7"),
+    ] {
+        let named = level("NAMED-MIB", oid);
+        let other = level("OTHER-MIB", "enterprises 99998");
+        for notification in [up, old] {
+            for (others, found) in [(vec![&named], 1), (vec![&named, &other], 0)] {
+                let body = format!(
+                    "acme OBJECT IDENTIFIER ::= {{ enterprises 99999 }}\n{own}{notification}"
+                );
+                let acme = module_text("ACME-MIB", &body);
+                let mut files = vec![("acme.mib", acme.as_str())];
+                let names = ["named.mib", "other.mib"];
+                files.extend(
+                    names
+                        .into_iter()
+                        .zip(others.iter().map(|text| text.as_str())),
+                );
+                let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+                let entry = compiled.catalog.get(&enterprise(&[99999, 0, 1])).unwrap();
+                assert_eq!(entry.objects().count(), found, "{acme}");
+                let findings = compiled.findings("unresolved_reference");
+                assert_eq!(findings.len(), 1 - found, "{acme}: {findings:?}");
+            }
+        }
+    }
+}

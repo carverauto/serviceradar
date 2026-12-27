@@ -74,18 +74,19 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
     }
 
     // Group imports by source module, preserving the order in which source
-    // modules first appear. Symbols that appear in multiple groups (e.g.,
-    // DisplayString imported from both RFC1213-MIB and SNMPv2-TC) come from the
-    // first group that has them, so that iteration order is deterministic and
-    // matches the MIB's import ordering.
+    // modules first appear. A symbol that is imported from several modules (e.g.,
+    // DisplayString from both RFC1213-MIB and SNMPv2-TC) comes from the first one
+    // in the text that has it, so the first imports of all symbols are grouped
+    // before the second ones.
     struct DuplicateImport {
         symbol: String,
         first_module: String,
         second_module: String,
         range: SourceRange,
     }
-    let mut order: Vec<String> = Vec::new();
-    let mut by_module: HashMap<String, Vec<(String, SourceRange)>> = HashMap::new();
+    let mut order: Vec<(usize, String)> = Vec::new();
+    let mut by_module: HashMap<(usize, String), Vec<(String, SourceRange)>> = HashMap::new();
+    let mut import_counts: HashMap<&str, usize> = HashMap::new();
     let mut seen_symbols: HashMap<String, String> = HashMap::new(); // symbol -> first module
     let mut seen_imports: HashSet<(&str, &str)> = HashSet::new();
     let mut duplicates: Vec<DuplicateImport> = Vec::new();
@@ -103,9 +104,12 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
         } else {
             seen_symbols.insert(imp.symbol.clone(), imp.module.clone());
         }
-        match by_module.entry(imp.module.clone()) {
+        let count = import_counts.entry(&imp.symbol).or_default();
+        let group = (*count, imp.module.clone());
+        *count += 1;
+        match by_module.entry(group) {
             std::collections::hash_map::Entry::Vacant(e) => {
-                order.push(imp.module.clone());
+                order.push(e.key().clone());
                 e.insert(vec![(imp.symbol.clone(), imp.range)]);
             }
             std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -113,6 +117,7 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
             }
         }
     }
+    order.sort_by_key(|(count, _)| *count);
     for dup in duplicates {
         ctx.emit_diagnostic(
             DiagCode::ImportDuplicate,
@@ -126,8 +131,9 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
         );
     }
 
-    for from_module in &order {
-        let symbols = by_module.get(from_module).unwrap();
+    for group in &order {
+        let (_, from_module) = group;
+        let symbols = by_module.get(group).unwrap();
         // Filter out MACRO symbols, and those that an import before this one has.
         let found = ctx.module_imports.get(&ir_mod);
         let non_macro: Vec<&(String, SourceRange)> = symbols
@@ -140,121 +146,46 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
             continue;
         }
 
-        // Try direct resolution.
-        let mut candidates = ctx
-            .module_index
-            .get(from_module)
-            .cloned()
-            .unwrap_or_default();
-
-        let direct_source = find_candidate_with_all_symbols(
-            ctx,
-            ir_mod,
-            &candidates,
-            &non_macro,
-            ImportResolutionStage::Direct,
-        );
-        if let Some(source_id) = direct_source {
-            trace!(
-                target: "mib_rs::resolver",
-                component = "resolver",
-                phase = "imports",
-                module = %importing_module,
-                source_module = %from_module,
-                symbol_count = non_macro.len(),
-                resolution = "direct",
-                "resolved import group",
-            );
-            // All symbols found in this candidate.
-            for (name, _) in &non_macro {
-                ctx.module_imports
-                    .entry(ir_mod)
-                    .or_default()
-                    .insert(name.to_string(), source_id);
-                record_import_mode(ctx, ir_mod, name, ImportResolutionModeInternal::Direct);
-                record_selected_path(ctx, ir_mod, name, vec![source_id]);
-            }
-            continue;
-        }
-
-        // Fallback chain (constrained, Normal+).
-        if ctx.strictness.allow_constrained_fallbacks()
-            && let Some(alias) = base_module_import_alias(from_module)
-        {
-            let alias_candidates = ctx.module_index.get(alias).cloned().unwrap_or_default();
-            let alias_source = find_candidate_with_all_symbols(
-                ctx,
-                ir_mod,
-                &alias_candidates,
-                &non_macro,
-                ImportResolutionStage::Alias,
-            );
-            if let Some(source_id) = alias_source {
-                trace!(
-                    target: "mib_rs::resolver",
-                    component = "resolver",
-                    phase = "imports",
-                    module = %importing_module,
-                    source_module = %from_module,
-                    alias_module = %alias,
-                    symbol_count = non_macro.len(),
-                    resolution = "alias",
-                    "resolved import group via alias",
-                );
-                for (name, _) in &non_macro {
-                    ctx.module_imports
-                        .entry(ir_mod)
-                        .or_default()
-                        .insert(name.to_string(), source_id);
-                    record_import_mode(ctx, ir_mod, name, ImportResolutionModeInternal::Alias);
-                    record_selected_path(ctx, ir_mod, name, vec![source_id]);
-                }
+        // Each symbol is looked up in the module with the written name, and only when that
+        // does not have it in the one that an old name stands for.
+        let mut missing = non_macro.clone();
+        let mut module_found = false;
+        for (position, name) in ctx.module_names(from_module).enumerate() {
+            let candidates = ctx.module_index.get(name).cloned().unwrap_or_default();
+            if candidates.is_empty() {
                 continue;
             }
-            // Below, each symbol is looked up on its own, so that one that is missing does
-            // not take the others with it and is reported.
-            candidates.extend(alias_candidates);
-        }
-
-        // Deterministic: explicit import forwarding remains enabled at every
-        // strictness level.
-        if try_import_forwarding(ctx, ir_mod, &candidates, &non_macro) {
+            module_found = true;
+            let resolution = resolve_import_group(ctx, ir_mod, &candidates, &missing, position > 0);
+            let found = ctx.module_imports.get(&ir_mod);
+            missing.retain(|(name, _)| !found.is_some_and(|found| found.contains_key(name)));
             trace!(
                 target: "mib_rs::resolver",
                 component = "resolver",
                 phase = "imports",
                 module = %importing_module,
-                source_module = %from_module,
+                source_module = %name,
                 symbol_count = non_macro.len(),
-                resolution = "forwarded",
-                "resolved import group via forwarding",
+                unresolved_symbol_count = missing.len(),
+                resolution = resolution,
+                "resolved import group",
             );
-            continue;
+            if missing.is_empty() {
+                break;
+            }
         }
-
-        // Deterministic per symbol: keep valid symbols from a mixed import
-        // group even when some peers are missing.
-        if !candidates.is_empty() {
-            let (resolved_symbol_count, unresolved_symbol_count) = try_partial_resolution(
-                ctx,
-                ir_mod,
-                &importing_module,
-                from_module,
-                &candidates,
-                &non_macro,
-            );
-            trace!(
-                target: "mib_rs::resolver",
-                component = "resolver",
-                phase = "imports",
-                module = %importing_module,
-                source_module = %from_module,
-                symbol_count = non_macro.len(),
-                resolved_symbol_count = resolved_symbol_count,
-                unresolved_symbol_count = unresolved_symbol_count,
-                resolution = "partial",
-                "partially resolved import group",
-            );
+        if module_found {
+            for (name, range) in missing {
+                record_import_mode(ctx, ir_mod, name, ImportResolutionModeInternal::Partial);
+                ctx.record_unresolved_import(
+                    name,
+                    &importing_module,
+                    from_module,
+                    UnresolvedReason::SymbolNotExported,
+                    ir_mod,
+                    Some(*range),
+                );
+            }
             continue;
         }
 
@@ -294,6 +225,50 @@ fn resolve_imports_for_module(ctx: &mut ResolverContext, ir_mod: IrModuleId) {
             );
         }
     }
+}
+
+/// Resolves the symbols that one of the modules with a name has, and tells how. Symbols that
+/// one version of the module has together come from that version.
+fn resolve_import_group(
+    ctx: &mut ResolverContext,
+    ir_mod: IrModuleId,
+    candidates: &[IrModuleId],
+    symbols: &[&(String, SourceRange)],
+    is_alias: bool,
+) -> &'static str {
+    let (stage, mode, resolution) = if is_alias {
+        (
+            ImportResolutionStage::Alias,
+            ImportResolutionModeInternal::Alias,
+            "alias",
+        )
+    } else {
+        (
+            ImportResolutionStage::Direct,
+            ImportResolutionModeInternal::Direct,
+            "direct",
+        )
+    };
+    if let Some(source_id) =
+        find_candidate_with_all_symbols(ctx, ir_mod, candidates, symbols, stage)
+    {
+        for (name, _) in symbols {
+            ctx.module_imports
+                .entry(ir_mod)
+                .or_default()
+                .insert(name.to_string(), source_id);
+            record_import_mode(ctx, ir_mod, name, mode);
+            record_selected_path(ctx, ir_mod, name, vec![source_id]);
+        }
+        return resolution;
+    }
+    // Explicit import forwarding remains enabled at every strictness level.
+    if try_import_forwarding(ctx, ir_mod, candidates, symbols) {
+        return "forwarded";
+    }
+    // Keep valid symbols from a mixed import group even when some peers are missing.
+    try_partial_resolution(ctx, ir_mod, candidates, symbols);
+    "partial"
 }
 
 fn find_candidate_with_all_symbols(
@@ -463,14 +438,10 @@ fn ordered_import_candidates(ctx: &ResolverContext, candidates: &[IrModuleId]) -
 fn try_partial_resolution(
     ctx: &mut ResolverContext,
     ir_mod: IrModuleId,
-    importing_module: &str,
-    from_module: &str,
     candidates: &[IrModuleId],
     symbols: &[&(String, SourceRange)],
-) -> (usize, usize) {
-    let mut resolved_count = 0;
-    let mut unresolved_count = 0;
-    for (name, range) in symbols {
+) {
+    for (name, _) in symbols {
         let (resolved, attempts) =
             resolve_imported_symbol(ctx, candidates, name, ImportResolutionStage::Partial);
         record_live_attempts(ctx, ir_mod, name, attempts);
@@ -481,21 +452,8 @@ fn try_partial_resolution(
                 .insert(name.to_string(), source);
             record_import_mode(ctx, ir_mod, name, ImportResolutionModeInternal::Partial);
             record_selected_path(ctx, ir_mod, name, path);
-            resolved_count += 1;
-        } else {
-            record_import_mode(ctx, ir_mod, name, ImportResolutionModeInternal::Partial);
-            ctx.record_unresolved_import(
-                name,
-                importing_module,
-                from_module,
-                UnresolvedReason::SymbolNotExported,
-                ir_mod,
-                Some(*range),
-            );
-            unresolved_count += 1;
         }
     }
-    (resolved_count, unresolved_count)
 }
 
 fn resolve_imported_symbol(

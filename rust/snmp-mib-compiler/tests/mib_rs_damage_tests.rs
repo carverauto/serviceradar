@@ -226,3 +226,62 @@ fn a_mark_behind_a_word_does_not_cost_the_word() {
         assert_eq!(compiled.findings("parse_error").len(), errors, "{mark:?}");
     }
 }
+
+/// The name is missing altogether, whatever the unfinished definition before it ends with.
+#[test]
+fn a_definition_without_a_name_gives_nothing_its_oid() {
+    let befores = [
+        "open OBJECT-TYPE SYNTAX Integer32 MAX-ACCESS read-only STATUS current DESCRIPTION \"x\"",
+        "open OBJECT-GROUP",
+        "open TRAP-TYPE ENTERPRISE acme DESCRIPTION \"x\"",
+        "open NOTIFICATION-TYPE OBJECTS { last } STATUS current DESCRIPTION \"x\"",
+        "open MODULE-IDENTITY LAST-UPDATED \"202001010000Z\"",
+    ];
+    let object = scalar("", "acme 7");
+    let last = scalar("last", "acme 8");
+    for before in befores {
+        for after in [
+            "OBJECT IDENTIFIER ::= { acme 7 }\n",
+            "OBJECT IDENTIFIER : ::= { acme 7 }\n",
+            &object,
+            "TRAP-TYPE ENTERPRISE acme DESCRIPTION \"d\" ::= 6\n",
+        ] {
+            let compiled = compile(&format!("{before}\n{after}{last}"));
+            let case = format!("{before}\n{after}");
+            assert_eq!(names(&compiled), pairs(&[("last", "8")]), "{case}");
+            assert!(!compiled.findings("parse_error").is_empty(), "{case}");
+        }
+    }
+    // A keyword that is written twice starts no definition.
+    let twice = scalar("level", "acme 1").replace("OBJECT-TYPE", "OBJECT-TYPE OBJECT-TYPE");
+    let compiled = compile(&format!("{twice}{last}"));
+    assert_eq!(names(&compiled), pairs(&[("level", "1"), ("last", "8")]));
+}
+
+/// The mark hides the rest of the line also when it touches the word before it. Inside a word
+/// it is a part of the word.
+#[test]
+fn a_comment_of_another_language_can_touch_the_word_before_it() {
+    let hidden = "fake OBJECT IDENTIFIER ::= { acme 7 }";
+    let before = "tank OBJECT IDENTIFIER ::= { acme\n 1 }\n";
+    for mark in [
+        "#", "%", "!", "&", "*", "==", "~~", "//", "/*", "\u{2013}", "@#", "##",
+    ] {
+        let trap = format!("old TRAP-TYPE ENTERPRISE acme ::= 5{mark} {hidden}\n");
+        let word = before.replace("acme\n", &format!("acme{mark} {hidden}\n"));
+        let expected = pairs(&[("old", "0.5"), ("tank", "1")]);
+        let compiled = compile(&format!("{trap}{word}"));
+        if mark == "@#" {
+            // The `@` can be a step of the OID.
+            assert_eq!(names(&compiled), pairs(&[("old", "0.5")]), "{mark}");
+        } else {
+            assert_eq!(names(&compiled), expected, "{mark}");
+        }
+    }
+    for mark in ["#", "%", "!", "&", "*", "\u{2013}"] {
+        let word = before.replace("acme\n", &format!("acme{mark}port"));
+        let last = scalar("last", "acme 8");
+        let compiled = compile(&format!("{word}{last}"));
+        assert_eq!(names(&compiled), pairs(&[("last", "8")]), "{mark}");
+    }
+}

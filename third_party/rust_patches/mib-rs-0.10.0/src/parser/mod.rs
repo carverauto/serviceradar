@@ -40,6 +40,7 @@ pub struct Parser<'src, 'cfg> {
     lexer: Lexer<'src, 'cfg>,
     buf: [Token; 3],
     last_span: SourceRange,
+    last_kind: SyntaxKind,
     lexer_diagnostic_cursor: usize,
     diagnostics: Vec<Diagnostic>,
     diag_config: &'cfg DiagnosticConfig,
@@ -112,6 +113,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
             last_span: document
                 .empty_range(0)
                 .expect("the document start is a valid source position"),
+            last_kind: SyntaxKind::EofToken,
             lexer_diagnostic_cursor: 0,
             diagnostics: Vec::new(),
             diag_config,
@@ -147,6 +149,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
         self.buf[1] = self.buf[2];
         self.buf[2] = next_non_comment(&mut self.lexer);
         self.last_span = tok.span;
+        self.last_kind = tok.kind;
         tok
     }
 
@@ -561,10 +564,15 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     /// `previous` of another definition that cannot be read.
     fn at_nameless_definition(&self, previous: Option<SyntaxKind>) -> bool {
         let [first, second, third] = self.buf.map(|token| token.kind);
-        let starts = (first.is_macro_keyword() && second.is_clause_keyword())
+        // A keyword that is written twice starts nothing new.
+        let is_macro = first.is_macro_keyword()
+            && second.is_clause_keyword()
+            && previous != Some(first);
+        let starts = is_macro
             || (first == SyntaxKind::KwObject
                 && second == SyntaxKind::KwIdentifier
-                && third == SyntaxKind::ColonColonEqual);
+                && (third == SyntaxKind::ColonColonEqual
+                    || (is_stray_mark(third) && self.assignment_follows())));
         starts && !matches!(previous, None | Some(SyntaxKind::KwSyntax))
     }
 
@@ -826,8 +834,8 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
                     // empty OID stands for one that cannot be read, so that the name means
                     // nothing else. Traps and types are not written with an OID, so only
                     // their name is taken.
-                    // A trap that failed was read up to its last clause.
-                    let previous = is_trap.then_some(SyntaxKind::KwTrapType);
+                    let was_read = self.current_span() != pos_before;
+                    let previous = was_read.then_some(self.last_kind);
                     let oid = self.recover_to_definition(previous);
                     if (is_type || is_trap) && (oid.is_none() || !named) {
                         body.push(Definition::Unreadable(UnreadableDef {
@@ -1453,7 +1461,7 @@ impl<'src, 'cfg> Parser<'src, 'cfg> {
     /// Skips to the `::=` in front of the number of a trap. Stops at another `::=`, and where
     /// the next definition starts.
     fn skip_to_trap_number(&mut self) -> bool {
-        let mut previous = None;
+        let mut previous = Some(self.last_kind);
         while !self.is_eof()
             && !self.check(SyntaxKind::KwEnd)
             && !self.at_definition_start()

@@ -309,11 +309,15 @@ fn a_name_that_is_too_long_is_refused() {
         "ACME-MIB::level"
     );
     for mark in ["#", "%", "!", "&", "*", "//", "/*", "==", "\u{2013}"] {
-        let comment = format!("{mark} {too_long}\n");
-        let bodies = format!("EXPORTS a,\n{comment}b;\nX MACRO ::= BEGIN\n{comment}END\n");
-        let text = format!("{comment}{bodies}{}", level("INTEGER"));
-        let compiled = module("", &text).unwrap();
-        let name = compiled.name(&enterprise(&[99999, 1]));
-        assert_eq!(name, "ACME-MIB::level", "{mark}");
+        // The mark can touch the word before it.
+        for blank in ["", " "] {
+            let comment = format!("{blank}{mark} {too_long}\n");
+            let bodies = format!("EXPORTS a, b{comment};\nX MACRO ::= BEGIN x{comment}END\n");
+            let node = format!("tank OBJECT IDENTIFIER ::= {{ enterprises 99999 }}{comment}");
+            let text = format!("{bodies}{node}{}", level(&format!("INTEGER{comment}")));
+            let compiled = module("", &text).unwrap();
+            let name = compiled.name(&enterprise(&[99999, 1]));
+            assert_eq!(name, "ACME-MIB::level", "{comment}");
+        }
     }
 }

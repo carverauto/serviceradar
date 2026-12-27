@@ -1578,6 +1578,23 @@ struct KnownObject {
     is_known: bool,
 }
 
+/// Whether the module, or the one that it imports the name from, defines it as an identifier.
+fn is_identifier(ctx: &ResolverContext, ir_mod: IrModuleId, name: &str) -> bool {
+    let own = ctx.module_symbol_to_node.get(&ir_mod);
+    let source = if own.is_some_and(|symbols| symbols.contains_key(name)) {
+        Some(&ir_mod)
+    } else {
+        let imports = ctx.module_imports.get(&ir_mod);
+        imports.and_then(|imports| imports.get(name))
+    };
+    source.is_some_and(|source| {
+        let mut definitions = ctx.modules[source.index()].definitions.iter();
+        definitions.any(
+            |definition| matches!(definition, ir::Definition::ValueAssignment(it) if it.name == name),
+        )
+    })
+}
+
 fn lookup_known_object(ctx: &mut ResolverContext, ir_mod: IrModuleId, name: &str) -> KnownObject {
     // A module that defines or imports the name says which one it means, and its own
     // definition comes first.
@@ -1598,11 +1615,12 @@ fn lookup_known_object(ctx: &mut ResolverContext, ir_mod: IrModuleId, name: &str
 
     // Many modules declare an object of another module again as an identifier, such as
     // `sysName OBJECT IDENTIFIER ::= { system 5 }`. The same name at the same OID is the
-    // same object, but an object with another name is not.
+    // same object, but an object with another name is not. A label or a trap is no object.
     let same = || {
         let mut objects = ctx.mib.objects_by_name.get(name)?.iter();
         let node = Some(node?);
-        objects.find(|object| ctx.mib.raw().object(**object).node() == node)
+        let object = objects.find(|object| ctx.mib.raw().object(**object).node() == node);
+        object.filter(|_| is_identifier(ctx, ir_mod, name))
     };
     let object = object.map(|(object, _)| object).or_else(|| same().copied());
     let imports = &ctx.modules[ir_mod.index()].imports;

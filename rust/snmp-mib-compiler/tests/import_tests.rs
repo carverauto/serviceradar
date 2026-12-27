@@ -1,5 +1,6 @@
 //! Which module an import, a chain of imports and a module name in front of a name lead to.
 
+use crate::fixtures::{Collection, enterprise, module_text};
 use crate::oid_step_tests::{SMI, check, compile};
 
 const SYSTEM: (&str, &str, &[(&str, &str)]) = (
@@ -112,4 +113,63 @@ fn modules_that_all_miss_one_symbol_are_searched_once() {
     assert_eq!(compiled.findings("unresolved_object").len(), count);
     let missing = compiled.findings("missing_import").len();
     assert_eq!(missing, count * (count - 1));
+}
+
+/// The module with the written name has the symbol, so the one that the name stands for does not
+/// decide what it means, also when that one has all symbols of the import.
+#[test]
+fn an_old_module_name_means_its_own_symbols_first() {
+    let new = "base OBJECT IDENTIFIER ::= { enterprises 99002 }\n\
+        extra OBJECT IDENTIFIER ::= { enterprises 99003 }\n";
+    let old = "base OBJECT IDENTIFIER ::= { enterprises 99001 }\n";
+    let forwarded = "OLD-MIB DEFINITIONS ::= BEGIN IMPORTS base, extra FROM RFC-1213; END\n";
+    let forwarding = "RFC1213-MIB DEFINITIONS ::= BEGIN IMPORTS base, extra FROM NEW-MIB; END\n";
+    for symbols in ["base, extra", "extra, base"] {
+        for source in ["RFC-1213", "OLD-MIB"] {
+            for new in [
+                module_text("RFC1213-MIB", new),
+                format!("{forwarding}{}", module_text("NEW-MIB", new)),
+            ] {
+                let text = format!(
+                    "ACME-MIB DEFINITIONS ::= BEGIN IMPORTS {symbols} FROM {source};\n\
+                     tank OBJECT IDENTIFIER ::= {{ base 5 }}\n\
+                     pump OBJECT IDENTIFIER ::= {{ extra 5 }}\nEND\n"
+                );
+                let old = module_text("RFC-1213", old);
+                let files = [
+                    ("a.mib", text.as_str()),
+                    ("forwarded.mib", forwarded),
+                    ("new.mib", &new),
+                    ("old.mib", &old),
+                ];
+                let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+                let names = [99001, 99003].map(|parent| compiled.name(&enterprise(&[parent, 5])));
+                assert_eq!(names, ["ACME-MIB::tank", "ACME-MIB::pump"], "{text}{new}");
+            }
+        }
+    }
+}
+
+/// Another symbol that comes from the second module earlier does not change that.
+#[test]
+fn a_symbol_comes_from_the_first_import_that_has_it() {
+    let first = module_text(
+        "FIRST-MIB",
+        "base OBJECT IDENTIFIER ::= { enterprises 99001 }\n",
+    );
+    let second = module_text(
+        "SECOND-MIB",
+        "base OBJECT IDENTIFIER ::= { enterprises 99002 }\n\
+         extra OBJECT IDENTIFIER ::= { enterprises 99003 }\n",
+    );
+    let text = "ACME-MIB DEFINITIONS ::= BEGIN\n\
+        IMPORTS extra FROM SECOND-MIB base FROM FIRST-MIB base FROM SECOND-MIB;\n\
+        tank OBJECT IDENTIFIER ::= { base 5 }\nEND\n";
+    let files = [
+        ("a.mib", text),
+        ("first.mib", &first),
+        ("second.mib", &second),
+    ];
+    let compiled = Collection::new().pack("acme", "vendor", &files).compile();
+    assert_eq!(compiled.name(&enterprise(&[99001, 5])), "ACME-MIB::tank");
 }

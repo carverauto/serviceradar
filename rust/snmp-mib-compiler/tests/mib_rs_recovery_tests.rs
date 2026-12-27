@@ -256,16 +256,18 @@ fn a_string_that_quotes_a_module_is_read_to_its_end() {
     let text = module_text("ACME-MIB", &format!("{ROOT}{object}{group}"));
     let compiled = Collection::single(&text).compile();
     let detail = compiled.detail();
-    for (name, kind) in [
-        ("level", "scalar"),
-        ("all", "compliance"),
-        ("flags", "scalar"),
-        ("down", "notification"),
+    let quote = quoted[1..quoted.len() - 1].replace("\"\"", "\"");
+    for (name, kind, field) in [
+        ("level", "scalar", "description"),
+        ("all", "compliance", "description"),
+        ("flags", "scalar", "reference"),
+        ("down", "notification", "description"),
     ] {
         let entry = detail.iter().find(|line| line["name"] == name).unwrap();
         assert_eq!(entry["kind"], kind, "{name}");
-        let description = entry["description"].as_str().unwrap_or(quoted);
-        assert!(description.contains("END"), "{name}");
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let written = entry[field].as_str().map(words);
+        assert_eq!(written, Some(words(&quote)), "{name}");
     }
     assert_eq!(compiled.findings("parse_error"), []);
 }

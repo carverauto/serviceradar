@@ -43,14 +43,11 @@ fn char_at(source: &[u8], at: usize) -> Option<(char, usize)> {
     Some(first.map_or((char::from(byte), 1), |c| (c, c.len_utf8())))
 }
 
-/// Where the text ends that a mark at `at` hides, or `None` without such a mark: the start of
-/// a comment in another language, a dash that stands for `--`, a drawn line, or the `&` of a
-/// page foot. It hides the rest of its line, or the text to the end of a comment such as
-/// `/* x */` in it.
-pub(crate) fn foreign_comment_end(source: &[u8], at: usize) -> Option<usize> {
-    let rest = source.get(at..)?;
-    let is_mark = matches!(
-        rest,
+/// Whether a mark stands at `at` that hides text: the start of a comment in another language,
+/// a dash that stands for `--`, a drawn line, or the `&` of a page foot.
+fn is_foreign_mark(source: &[u8], at: usize) -> bool {
+    matches!(
+        &source[at..],
         [b'#' | b'%' | b'!' | b'&' | b'*', ..]
             | [b'/', b'/' | b'*', ..]
             | [b'=', b'=', ..]
@@ -59,8 +56,14 @@ pub(crate) fn foreign_comment_end(source: &[u8], at: usize) -> Option<usize> {
     ) || matches!(
         char_at(source, at),
         Some(('\u{96}' | '\u{97}' | '\u{2013}' | '\u{2014}', _))
-    );
-    if !is_mark {
+    )
+}
+
+/// Where the text ends that a mark at `at` hides, or `None` without such a mark. It hides the
+/// rest of its line, or the text to the end of a comment such as `/* x */` in it.
+pub(crate) fn foreign_comment_end(source: &[u8], at: usize) -> Option<usize> {
+    let rest = source.get(at..)?;
+    if !is_foreign_mark(source, at) {
         return None;
     }
     let is_end = |b: &u8| matches!(b, b'\n' | b'\r');
@@ -452,9 +455,11 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
     }
 
     /// Skips an unexpected character and the rest of the word that it is in. Tells whether it
-    /// is in a word, or is a letter of one.
+    /// is in a word, or is a letter of one. Stops at a mark that hides the rest of the line. Such
+    /// a mark inside a word, as in `acme#port`, belongs to the word.
     fn skip_unexpected(&mut self) -> bool {
         let mut is_word = false;
+        let mut comment = None;
         while let Some((c, len)) = self.char_at(self.pos) {
             let is_in_name = self.peek().is_some_and(is_identifier_body_byte);
             if !(is_unexpected(c) || is_invisible(c) || is_in_name)
@@ -463,9 +468,15 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
             {
                 break;
             }
+            if is_in_name || c.is_alphanumeric() {
+                comment = None;
+            } else if comment.is_none() && is_foreign_mark(self.source, self.pos) {
+                comment = Some(self.pos);
+            }
             is_word |= c.is_alphanumeric();
             self.pos += len;
         }
+        self.pos = comment.unwrap_or(self.pos);
         is_word
     }
 
@@ -485,11 +496,12 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
     }
 
     /// Whether the word or number that ends here goes on with characters that no name has.
-    /// Marks that show nothing do not count at its end, and other marks do not when nothing
-    /// follows them on the line.
+    /// Marks that show nothing do not count at its end, and other marks do not when nothing or
+    /// a comment, also one of another language, follows them on the line.
     fn is_damaged(&self) -> bool {
         let mut at = self.pos;
         let mut has_mark = false;
+        let mut has_comment = false;
         while let Some((c, len)) = self.char_at(at) {
             let rest = &self.source[at..];
             if rest.starts_with(b"--") || matches!(rest, [b'/', b'/' | b'*', ..]) {
@@ -503,6 +515,7 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
                     return true;
                 }
                 has_mark = true;
+                has_comment |= is_foreign_mark(self.source, at);
             } else if !is_invisible(c) {
                 break;
             }
@@ -510,7 +523,7 @@ impl<'src, 'cfg> Lexer<'src, 'cfg> {
         }
         let rest = &self.source[self.after_blanks(at)..];
         let ends_line = matches!(rest, [] | [b'\n' | b'\r', ..]) || rest.starts_with(b"--");
-        has_mark && !ends_line
+        has_mark && !has_comment && !ends_line
     }
 
     /// Reads on over an unexpected character. No part of the word that it is in is a name or
