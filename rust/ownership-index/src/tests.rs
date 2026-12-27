@@ -4731,3 +4731,45 @@ fn older_metadata_after_a_plain_renewal_never_replaces_a_later_one() {
     }
     assert_accounting(&shard);
 }
+
+#[test]
+fn plain_renewal_keeps_a_later_initial_observation_ordered() {
+    // Oracle: design.md keeps the metadata of the latest observation. B/R2
+    // was observed at 20 by the first OPEN; a metadata-free renewal at 40
+    // observes neither, so A/R1 observed at 10 is older and must not apply.
+    let newer = owner(b"agent-initial", 1, b"ctr-newer", b"");
+    let older = owner(b"agent-initial", 1, b"ctr-older", b"");
+    let sock = EndpointKey::new(1, 6, ip6(240), 443);
+    let key = EventKey::Endpoint(sock);
+    let r2 = RemoteEndpoint {
+        ip: ip6(241),
+        port: 443,
+    };
+    let r1 = RemoteEndpoint {
+        ip: ip6(242),
+        port: 443,
+    };
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let mut first = socket_ev(LeaseOp::Open, key, 1, 0, 20, 60, false);
+    first.remote = Some(r2);
+    assert_eq!(shard.apply_event(&newer, &first), Ok(true));
+    let renew = socket_ev(LeaseOp::Renew, key, 1, 0, 40, 60, false);
+    assert_eq!(shard.apply_event(&newer, &renew), Ok(true));
+    let mut late = socket_ev(LeaseOp::Open, key, 1, 0, 10, 60, false);
+    late.remote = Some(r1);
+    assert_eq!(shard.apply_event(&older, &late), Ok(true));
+    match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 30, 0) {
+        LookupOutcome::Found {
+            owner_id, remote, ..
+        } => {
+            assert_eq!(shard.owner(owner_id).unwrap().container_id, b"ctr-newer");
+            assert_eq!(remote, Some(r2));
+        }
+        other => panic!("expected owner, got {other:?}"),
+    }
+    assert_accounting(&shard);
+}
