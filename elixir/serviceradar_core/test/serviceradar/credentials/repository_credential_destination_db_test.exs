@@ -175,6 +175,30 @@ defmodule ServiceRadar.Credentials.RepositoryCredentialDestinationDbTest do
     end
   end
 
+  test "a refused submission reports only the rule, whatever else is wrong with it" do
+    invalid_key = %{signing_public_key: "not-a-key"}
+
+    for resource <- @resources do
+      bound = bound!(resource)
+      moved = Map.merge(invalid_key, Map.take(attrs(resource), [:repo_url]))
+
+      with_token =
+        Map.merge(attrs(resource), Map.put(invalid_key, :credential_secret_id, token!().id))
+
+      for submit <- [&create(resource, with_token, &1), &update(bound, moved, &1)] do
+        assert {:error, %Invalid{errors: refused}} = submit.(@repository_manager)
+
+        assert Enum.map(refused, & &1.message) ==
+                 [CredentialDestinationAuthorized.refusal_message()]
+
+        assert {:error, %Invalid{errors: invalid}} = submit.(@credential_manager)
+        assert Enum.map(invalid, & &1.field) == [:signing_public_key]
+      end
+
+      assert reload(bound).repo_url == bound.repo_url
+    end
+  end
+
   test "a plugin repository accepts only a GitHub token" do
     {:ok, repository} = create(PluginRepository, attrs(PluginRepository), @repository_manager)
     choice = %{credential_secret_id: secret!("gitlab", :api_token).id}

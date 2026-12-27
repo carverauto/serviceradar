@@ -12,6 +12,7 @@ defmodule ServiceRadar.Plugins.Validations.RepositorySource do
   use Ash.Resource.Validation
 
   alias Ash.Error.Changes.InvalidAttribute
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Plugins.RepoUrl
 
   @ed25519_key_bytes 32
@@ -26,9 +27,15 @@ defmodule ServiceRadar.Plugins.Validations.RepositorySource do
   def atomic(changeset, opts, context), do: validate(changeset, opts, context)
 
   @impl true
-  def validate(changeset, _opts, _context) do
-    with :ok <- validate_repo_url(changeset) do
-      validate_public_key(changeset)
+  def validate(changeset, opts, context) do
+    rule = Keyword.fetch!(opts, :credential_rule)
+
+    if CredentialDestinationAuthorized.refuses?(changeset, rule, context) do
+      :ok
+    else
+      with :ok <- validate_repo_url(changeset) do
+        validate_public_key(changeset)
+      end
     end
   end
 

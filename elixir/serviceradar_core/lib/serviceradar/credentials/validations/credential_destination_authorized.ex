@@ -59,6 +59,14 @@ defmodule ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized d
       ActorHasPermission.match?(actor, [permission: @permission], %{})
   end
 
+  @doc """
+  Whether the rule refuses the changeset, so that other checks of the same
+  submission can leave the refusal as its only error.
+  """
+  @spec refuses?(Ash.Changeset.t(), keyword(), map()) :: boolean()
+  def refuses?(changeset, opts, context),
+    do: match?({:error, _}, atomic(changeset, opts, context))
+
   @doc "The error for a change that needs the permission."
   @spec refusal(atom()) :: {:error, keyword()}
   def refusal(attribute), do: {:error, field: attribute, message: @message}

@@ -71,6 +71,8 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     :push_strategy
   ]
 
+  @credential_rule [reference: :credential_secret_id, destination: @credential_destination]
+
   defmodule NormalizeAndValidateSource do
     @moduledoc false
     use Change
@@ -78,8 +80,8 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     @ed25519_bytes 32
 
     @impl true
-    def change(changeset, _opts, context) do
-      case normalize_and_validate(changeset, context.actor) do
+    def change(changeset, opts, context) do
+      case checked_source(changeset, opts, context) do
         {:ok, updates} ->
           Ash.Changeset.force_change_attributes(changeset, updates)
 
@@ -89,14 +91,25 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     end
 
     @impl true
-    def atomic(changeset, _opts, context) do
+    def atomic(changeset, opts, context) do
       if changeset.action_type != :create and match?(%OriginalDataNotAvailable{}, changeset.data) do
         {:not_atomic, "validating catalog repository requires full repository record"}
       else
-        case normalize_and_validate(changeset, context.actor) do
+        case checked_source(changeset, opts, context) do
           {:ok, updates} when map_size(updates) > 0 -> {:atomic, updates}
+          {:ok, _no_updates} -> {:ok, changeset}
           {:error, errors} -> {:error, errors}
         end
+      end
+    end
+
+    defp checked_source(changeset, opts, context) do
+      rule = Keyword.fetch!(opts, :credential_rule)
+
+      with {:error, _errors} = invalid <- normalize_and_validate(changeset, context.actor) do
+        if CredentialDestinationAuthorized.refuses?(changeset, rule, context),
+          do: {:ok, %{}},
+          else: invalid
       end
     end
 
@@ -632,24 +645,22 @@ defmodule ServiceRadar.Catalog.CatalogRepository do
     create :create do
       primary? true
       accept @writable_fields
-      change NormalizeAndValidateSource
+      change {NormalizeAndValidateSource, credential_rule: @credential_rule}
 
       # After the change above, so that the normalized values are compared.
-      validate {CredentialDestinationAuthorized,
-                reference: :credential_secret_id, destination: @credential_destination}
+      validate {CredentialDestinationAuthorized, @credential_rule}
     end
 
     update :update do
       primary? true
       accept @writable_fields
       change RejectBuiltinRepository
-      change NormalizeAndValidateSource
+      change {NormalizeAndValidateSource, credential_rule: @credential_rule}
 
       change {CredentialDestinationUnchanged,
               fields: [:credential_secret_id | @credential_destination]}
 
-      validate {CredentialDestinationAuthorized,
-                reference: :credential_secret_id, destination: @credential_destination}
+      validate {CredentialDestinationAuthorized, @credential_rule}
     end
 
     update :enable do

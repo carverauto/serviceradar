@@ -62,6 +62,11 @@ defmodule ServiceRadar.Plugins.PluginRepository do
 
   @default_index_asset "serviceradar-wasm-plugin-index.json"
 
+  @credential_rule [
+    reference: :credential_secret_id,
+    destination: [repo_url: {__MODULE__, :normalized_repo_url}]
+  ]
+
   postgres do
     table "plugin_repositories"
     repo ServiceRadar.Repo
@@ -116,12 +121,9 @@ defmodule ServiceRadar.Plugins.PluginRepository do
 
       change NormalizeRepoUrl
 
-      validate {CredentialDestinationAuthorized,
-                reference: :credential_secret_id,
-                destination: [repo_url: {__MODULE__, :normalized_repo_url}]}
-
+      validate {CredentialDestinationAuthorized, @credential_rule}
       validate RepositoryCredentialKind, only_when_valid?: true
-      validate RepositorySource
+      validate {RepositorySource, credential_rule: @credential_rule}
     end
 
     update :update do
@@ -131,12 +133,9 @@ defmodule ServiceRadar.Plugins.PluginRepository do
       change RejectBuiltinRepository
       change {CredentialDestinationUnchanged, fields: [:credential_secret_id, :repo_url]}
 
-      validate {CredentialDestinationAuthorized,
-                reference: :credential_secret_id,
-                destination: [repo_url: {__MODULE__, :normalized_repo_url}]}
-
+      validate {CredentialDestinationAuthorized, @credential_rule}
       validate RepositoryCredentialKind, only_when_valid?: true
-      validate RepositorySource
+      validate {RepositorySource, credential_rule: @credential_rule}
     end
 
     update :enable do

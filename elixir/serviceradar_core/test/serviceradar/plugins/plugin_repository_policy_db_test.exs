@@ -15,6 +15,7 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Catalog.CatalogRepository
+  alias ServiceRadar.Catalog.RepositoryCredentials, as: CatalogCredentials
   alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Plugins.PluginRepository
@@ -372,7 +373,9 @@ defmodule ServiceRadar.Plugins.PluginRepositoryPolicyDbTest do
                RepositoryCredentials.clear_token(repository, actor: repo_admin())
 
       assert {:ok, nil} = stored_token(repository)
-      assert catalog.credential_secret_id == secret_id
+      stored_catalog = Ash.get!(CatalogRepository, catalog.id, actor: system)
+      assert stored_catalog.credential_secret_id == secret_id
+      assert CatalogCredentials.fetch_token(stored_catalog, actor: system) == {:ok, "ghp_shared"}
       assert {:ok, secret} = NetworkCredentialSecret.get_by_id(secret_id, actor: system)
       assert secret.rotation_state == :active
     end
