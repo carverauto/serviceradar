@@ -6,7 +6,7 @@ defmodule ServiceRadar.YAMLDocument do
   repeats the value it names. So the decode runs in an unlinked, monitored process
   with a bounded heap, and the decoded document is measured there before it is sent
   back: strings are kept outside the heap, and sending a value writes out every
-  repeat in full.
+  repeat in full. The process ends with the caller, whatever the time limit.
   """
 
   @type limits :: [
@@ -34,6 +34,7 @@ defmodule ServiceRadar.YAMLDocument do
 
     {pid, monitor} =
       spawn_monitor(fn ->
+        end_with(parent)
         Process.flag(:max_heap_size, %{size: max_heap_words, kill: true, error_logger: false})
         send(parent, {token, read(binary, max_decoded_bytes)})
       end)
@@ -54,6 +55,23 @@ defmodule ServiceRadar.YAMLDocument do
         Process.demonitor(monitor, [:flush])
         {:error, :bounded}
     end
+  end
+
+  # A link would also carry the decode's exit to the caller, and a process that is busy
+  # decoding cannot act on a monitor message. So a second process watches both and stops
+  # this one. A caller that is already gone is reported at once.
+  defp end_with(caller) do
+    decoder = self()
+
+    spawn(fn ->
+      caller_monitor = Process.monitor(caller)
+      decoder_monitor = Process.monitor(decoder)
+
+      receive do
+        {:DOWN, ^caller_monitor, :process, _pid, _reason} -> Process.exit(decoder, :kill)
+        {:DOWN, ^decoder_monitor, :process, _pid, _reason} -> :ok
+      end
+    end)
   end
 
   defp read(binary, max_decoded_bytes) do
