@@ -98,7 +98,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     rule_name run_id running sample sampler_address scan scan_id schedule_id schema scoped_series
     section section_count series_key service_name services session_agent_id session_id
     session_partition_id session_started_at severity shard signal signing_key_id silence_id
-    since snapshot_id source source_id sqlstate stage stale stale_conflict_cutoff_seconds
+    since snapshot snapshot_id source source_id sqlstate stage stale stale_conflict_cutoff_seconds
     stale_executing_minutes stale_job_count stale_oban_job_id stale_run_cutoff_seconds
     starvation_threshold_minutes state stats status step step_number
     storage_id stream stream_sequence subject subject_partition success sweep_group_execution_id

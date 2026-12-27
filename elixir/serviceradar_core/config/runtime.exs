@@ -1931,6 +1931,16 @@ if config_env() == :prod do
 
   event_writer_enabled = Config.enabled_from_env(event_writer_creds != nil)
 
+  telemetry_writer_enabled =
+    case System.get_env("TELEMETRY_WRITER_ENABLED") do
+      nil -> false
+      value -> String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
+    end
+
+  if telemetry_writer_enabled do
+    config :serviceradar_core, :telemetry_writer, enabled: true
+  end
+
   config :serviceradar_core, ServiceRadar.NATS.Connection,
     host: nats_uri.host || "localhost",
     port: nats_uri.port || 4222,
@@ -1939,10 +1949,10 @@ if config_env() == :prod do
     creds_file: nats_creds_file,
     tls: nats_tls_config
 
-  if event_writer_enabled do
+  if event_writer_enabled or telemetry_writer_enabled do
     if event_writer_creds == nil do
       raise """
-      EventWriter NATS credentials are required when EVENT_WRITER_ENABLED=true.
+      EventWriter NATS credentials are required when EVENT_WRITER_ENABLED=true or TELEMETRY_WRITER_ENABLED=true.
       Set NATS_CREDS_FILE (shared with core), or EVENT_WRITER_NATS_CREDS_FILE together
       with EVENT_WRITER_NATS_URL for a separate server.
       """
@@ -1968,7 +1978,7 @@ if config_env() == :prod do
       end
 
     config :serviceradar_core, ServiceRadar.EventWriter,
-      enabled: true,
+      enabled: event_writer_enabled,
       nats: [
         host: nats_uri.host || "localhost",
         port: nats_uri.port || 4222,
@@ -2175,7 +2185,7 @@ if config_env() == :prod do
         flow_pull_expires_ns: String.to_integer(v)
     end
 
-    config :serviceradar_core, :event_writer_enabled, true
+    config :serviceradar_core, :event_writer_enabled, event_writer_enabled
   end
 
   # Outbound mail.

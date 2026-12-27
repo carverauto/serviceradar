@@ -153,7 +153,7 @@ data:
     [nats]
     url = "tls://serviceradar-nats.{{ .Release.Namespace }}.svc.cluster.local:4222"
     subject = "otel"
-    logs_subject = "logs.otel"
+    logs_subject = {{ include "serviceradar.otelLogsSubject" . | quote }}
     stream = "events"
     timeout_secs = 30
     max_bytes = {{ $eventsJs.maxBytes }}

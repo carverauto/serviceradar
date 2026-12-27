@@ -177,9 +177,18 @@ fn anomaly_episodes_support_count_and_distinct_device_stats() {
 fn trace_summaries_grouped_sort_matches_group_field_case_insensitively() {
     let query = r#"in:otel_trace_summaries time:last_1h stats:"count() as total by root_service_name" sort:ROOT_SERVICE_NAME:asc limit:10"#;
     let pg = translate_pg(query);
-    assert!(pg.sql.contains("ORDER BY root_service_name ASC NULLS LAST"), "{}", pg.sql);
+    assert!(
+        pg.sql.contains("ORDER BY root_service_name ASC NULLS LAST"),
+        "{}",
+        pg.sql
+    );
     let sr = translate_sr(query);
-    assert!(sr.sql.contains("ORDER BY `root_service_name` ASC NULLS LAST"), "{}", sr.sql);
+    assert!(
+        sr.sql
+            .contains("ORDER BY `root_service_name` ASC NULLS LAST"),
+        "{}",
+        sr.sql
+    );
 }
 
 #[test]
@@ -196,11 +205,14 @@ fn devices_grouped_stats_sort_nullable_group_column_nulls_last() {
     );
     assert!(res.sql.contains("DESC NULLS LAST"), "{}", res.sql);
 
-    let by_count = translate_pg(
-        r#"in:devices stats:"count() as n by availability_changed_at" sort:n:desc"#,
-    );
+    let by_count =
+        translate_pg(r#"in:devices stats:"count() as n by availability_changed_at" sort:n:desc"#);
     assert!(by_count.sql.contains("COUNT(*) DESC"), "{}", by_count.sql);
-    assert!(!by_count.sql.contains("COUNT(*) DESC NULLS LAST"), "{}", by_count.sql);
+    assert!(
+        !by_count.sql.contains("COUNT(*) DESC NULLS LAST"),
+        "{}",
+        by_count.sql
+    );
 }
 
 #[test]
@@ -313,7 +325,8 @@ fn events_grouped_device_sort_and_default_order_match_cnpg() {
         duplicate.sql
     );
 
-    let query = r#"in:events time:last_24h stats:"count() as events by severity_id,device" limit:500"#;
+    let query =
+        r#"in:events time:last_24h stats:"count() as events by severity_id,device" limit:500"#;
     let sr = translate_sr(query);
     assert!(
         sr.sql.contains(

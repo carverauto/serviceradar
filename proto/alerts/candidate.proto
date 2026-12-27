@@ -1,0 +1,68 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+syntax = "proto3";
+
+package serviceradar.alerts.v1;
+
+option go_package = "github.com/carverauto/serviceradar/proto/alerts;alertspb";
+
+// CandidateKind distinguishes regular rule matches, recovery matches, and
+// ordered control entries carried on candidate block subjects.
+enum CandidateKind {
+  CANDIDATE_KIND_UNSPECIFIED = 0;
+  CANDIDATE_KIND_MATCH = 1;
+  CANDIDATE_KIND_RECOVERY_MATCH = 2;
+  CANDIDATE_KIND_CONTROL = 3;
+}
+
+// Candidate is emitted by serviceradar-telemetry-writer to
+// alerts.candidates.v1.b<block>.v<vp> for stateful alert evaluation in core.
+//
+// Field tags and semantics mirror openspec/changes/scale-alert-evaluation-pipeline/design.md
+// (D1, D2, D6, D8). Control messages live in a separate proto owned by that change.
+message Candidate {
+  reserved 100 to 199;
+
+  // 128-bit deterministic candidate id derived from (rule_id, source_key, kind).
+  bytes candidate_id = 1;
+  string rule_id = 2;
+  uint64 rule_revision = 3;
+  CandidateKind kind = 4;
+  string group_key = 5;
+  string group_values_json = 6;
+  // Block index in [0, 127], equal to virtual_partition / 8.
+  uint32 block = 7;
+  // Virtual partition in [0, 1023] computed with frozen hash v1.
+  uint32 virtual_partition = 8;
+  // Signal type: "log", "event", "metric", etc.
+  string signal_type = 9;
+  int64 metric_violation_increment = 10;
+  bool recovery_match = 11;
+  string record_id = 12;
+  int64 record_timestamp_ns = 13;
+  // Whole projected evaluation payload JSON when not truncated_to_reference.
+  string inline_payload_json = 14;
+  // True when the encoded candidate exceeded candidate_inline_max_bytes and
+  // the owner must complete it from (stored_table, stored_record_ref).
+  bool truncated_to_reference = 15;
+  string stored_table = 16;
+  string stored_record_ref = 17;
+  // Rule-read fields JSON that fit whole under candidate_inline_max_bytes.
+  string rule_read_fields_json = 18;
+  // Uncached seasonal disposition stamped at route time for anomaly-open rules.
+  string seasonal_disposition = 19;
+}

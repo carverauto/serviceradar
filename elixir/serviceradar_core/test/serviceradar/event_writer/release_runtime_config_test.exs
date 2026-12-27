@@ -72,8 +72,23 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     "SERVICERADAR_ASH_OBAN_SCHEDULER_ENABLED" => "false"
   }
 
-  defp event_writer_config do
-    env = @base_env
+  test "writer-only release supplies Core coordinator connection and shared durable settings" do
+    config =
+      event_writer_config(%{
+        "EVENT_WRITER_ENABLED" => "false",
+        "TELEMETRY_WRITER_ENABLED" => "true",
+        "EVENT_WRITER_CONSUMER_NAME" => "example-writer",
+        "NATS_URL" => "nats://broker.example.com:4222"
+      })
+
+    assert config[:enabled] == false
+    assert config[:consumer_name] == "example-writer"
+    assert config[:nats][:host] == "broker.example.com"
+    assert config[:nats][:creds_file] == @base_env["NATS_CREDS_FILE"]
+  end
+
+  defp event_writer_config(overrides \\ %{}) do
+    env = Map.merge(@base_env, overrides)
     previous = Map.new(env, fn {key, _value} -> {key, System.get_env(key)} end)
 
     Enum.each(env, fn {key, value} -> System.put_env(key, value) end)

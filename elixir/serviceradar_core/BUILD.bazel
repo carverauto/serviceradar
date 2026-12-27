@@ -1401,6 +1401,7 @@ CORE_SRCS = [
 # themselves arrive via native_libs, and reach a release through this app's priv.
 CORE_EXTRA_CONFIG = [
     "config :serviceradar_core, ServiceRadar.Observability.Zen.Native, skip_compilation?: true",
+    "config :serviceradar_core, ServiceRadar.Observability.RuleIndexNif, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.Observability.DispositionKernels, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.Dgraph.Native, skip_compilation?: true",
     "config :serviceradar_core, ServiceRadar.NetworkConfig.Native, skip_compilation?: true",
@@ -1417,6 +1418,7 @@ CORE_NATIVE_LIBS = {
     "//elixir/serviceradar_core/native/topology_atlas_nif:topology_atlas_nif": "topology_atlas_nif",
     "//elixir/serviceradar_core/native/vulnerability_catalog_nif:vulnerability_catalog_nif": "vulnerability_catalog_nif",
     "//elixir/serviceradar_core/native/zen_nif:zen_nif": "zen_nif",
+    "//elixir/serviceradar_core/native/rule_index_nif:rule_index_nif": "rule_index_nif",
 }
 
 CORE_DEPS = [
@@ -1534,7 +1536,7 @@ ex_unit_tests(
     name = "unit_tests",
     srcs = ALL_TEST_SRCS,
     config_loader = "//build:elixir_test_config_loader.exs",
-    data = _TEST_RUNTIME_DATA,
+    data = _TEST_RUNTIME_DATA + ["//rust/telemetry-writer:fixtures/oracle/manifest.json"],
     test_helper = "test/test_helper.exs",
     deps = [":erlang_app"],
 )

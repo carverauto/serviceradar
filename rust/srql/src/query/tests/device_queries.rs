@@ -1912,8 +1912,7 @@ fn devices_boolean_attribute_filters_combine_with_other_filters_and_negation() {
         "expected [Bool(true), Bool(true), Bool(false), ...], got: {params:?}"
     );
 
-    let grouped =
-        r#"in:devices hostname:%edge% !is_managed:true is_trusted:false stats:"count() as count by type""#;
+    let grouped = r#"in:devices hostname:%edge% !is_managed:true is_trusted:false stats:"count() as count by type""#;
     let grouped_plan = plan_for(grouped);
     let (grouped_sql, grouped_params) =
         devices::to_sql_and_params(&grouped_plan).unwrap_or_else(|err| panic!("{grouped}: {err}"));

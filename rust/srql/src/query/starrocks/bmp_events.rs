@@ -256,7 +256,11 @@ fn stats_sql(
     }
     for (key, _) in &spec.groups {
         if !ordered_groups.contains(key) {
-            order_parts.push(format!("{} {}", quoted(key), pg_order_sql(OrderDirection::Asc)));
+            order_parts.push(format!(
+                "{} {}",
+                quoted(key),
+                pg_order_sql(OrderDirection::Asc)
+            ));
         }
     }
     format!(
@@ -504,8 +508,7 @@ mod tests {
         let query =
             "in:bmp_events stats:\"count() as flaps by router_ip,peer_ip\" sort:peer_ip:desc";
         let sr = compile(query);
-        let pg =
-            cnpg(query).unwrap_or_else(|err| panic!("{query} must compile for CNPG: {err}"));
+        let pg = cnpg(query).unwrap_or_else(|err| panic!("{query} must compile for CNPG: {err}"));
         assert!(
             sr.contains("ORDER BY `peer_ip` DESC NULLS LAST, `router_ip` ASC NULLS LAST"),
             "{sr}"

@@ -504,6 +504,7 @@ elixir_release(
     # release and was compiled with them.
     extra_config = WEB_NG_EXTRA_CONFIG + [
         "config :serviceradar_core, ServiceRadar.Observability.Zen.Native, skip_compilation?: true",
+        "config :serviceradar_core, ServiceRadar.Observability.RuleIndexNif, skip_compilation?: true",
         "config :serviceradar_core, ServiceRadar.Observability.DispositionKernels, skip_compilation?: true",
     ],
     overlays = {
@@ -735,6 +736,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/app_domain/plugins/assignments_test.exs",
         "test/app_domain/srql_interface_count_db_test.exs",
         "test/app_domain/srql_param_types_test.exs",
+        "test/app_domain/srql_redaction_test.exs",
         "test/phoenix/auth/error_handler_test.exs",
         "test/phoenix/auth/sso_provisioning_test.exs",
         "test/phoenix/channels/dashboard_frame_channel_live_db_test.exs",

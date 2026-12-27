@@ -32,6 +32,58 @@ defmodule ServiceRadar.Observability.RuleSeederTest do
     |> Ash.update!()
   end
 
+  test "rule updates queue a snapshot without a local writer supervisor" do
+    refute ServiceRadar.TelemetryWriter.Supervisor.enabled?()
+    actor = SystemActor.system(:test)
+    assert :ok = RuleSeeder.seed_all()
+    rule = get_stateful_rule("endpoint_inventory_vulnerability", actor)
+
+    count = fn ->
+      %{rows: [[n]]} =
+        ServiceRadar.Repo.query!(
+          "SELECT count(*) FROM platform.oban_jobs WHERE worker = $1 AND args->>'id' = $2",
+          ["ServiceRadar.TelemetryWriter.SnapshotOutbox", rule.id]
+        )
+
+      n
+    end
+
+    before_update = count.()
+    update_stateful_rule!(rule, %{enabled: false}, actor)
+    assert count.() == before_update + 1
+  end
+
+  test "rule snapshots distinguish edits within the same second" do
+    assert :ok = RuleSeeder.seed_all()
+
+    for timestamp <- [~N[2026-01-01 00:00:00.100000], ~N[2026-01-01 00:00:00.200000]] do
+      rules = [
+        {"stateful_alert_rules", "event_rules", "core_health_check_unhealthy"},
+        {"event_rules", "promotion_rules", "core_health_state_change_events"}
+      ]
+
+      for {table, _, name} <- rules do
+        assert %{num_rows: 1} =
+                 ServiceRadar.Repo.query!(
+                   "UPDATE platform.#{table} SET updated_at = $1::timestamp WHERE name = $2",
+                   [timestamp, name]
+                 )
+      end
+
+      assert {:ok, %{results: %{"rule_set" => {:ok, bytes}}}} =
+               ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders.load_all()
+
+      snapshot = Jason.decode!(bytes)
+
+      for {_, family, name} <- rules do
+        rule = Enum.find(snapshot[family], &(&1["name"] == name))
+
+        assert rule["rule_revision"] ==
+                 NaiveDateTime.diff(timestamp, ~N[1970-01-01 00:00:00], :microsecond)
+      end
+    end
+  end
+
   test "seeds the endpoint inventory vulnerability stateful alert rule" do
     actor = SystemActor.system(:test)
 

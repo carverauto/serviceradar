@@ -10,6 +10,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
+  alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadar.Edge.ManagedCertificateLifecycle, as: Lifecycle
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.NATS.CertificateAuthorizationToken, as: Token
@@ -258,10 +259,11 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     {:ok, bridge_right} = Gnat.start_link(%{host: "127.0.0.1", port: right_spoke.port})
     on_exit(fn -> stop_client(bridge_left) end)
     on_exit(fn -> stop_client(bridge_right) end)
-    {:ok, _sid} = Gnat.sub(bridge_right, self(), "example.managed.leaf")
+    subject = "serviceradar.control.example.managed.leaf"
+    {:ok, _sid} = Gnat.sub(bridge_right, self(), subject)
     Process.sleep(300)
-    :ok = Gnat.pub(bridge_left, "example.managed.leaf", "before")
-    assert_receive {:msg, %{body: "before", topic: "example.managed.leaf"}}, 5_000
+    :ok = Gnat.pub(bridge_left, subject, "before")
+    assert_receive {:msg, %{body: "before", topic: ^subject}}, 5_000
 
     revoked_at = System.monotonic_time(:millisecond)
 
@@ -277,8 +279,8 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
 
     assert await_leaf_members(sys, [right.fingerprint], log_path, [left.fingerprint])
     assert System.monotonic_time(:millisecond) - revoked_at < 5_000
-    :ok = Gnat.pub(bridge_left, "example.managed.leaf", "after")
-    refute_receive {:msg, %{body: "after", topic: "example.managed.leaf"}}, 1_000
+    :ok = Gnat.pub(bridge_left, subject, "after")
+    refute_receive {:msg, %{body: "after", topic: ^subject}}, 1_000
     assert stable_leaf_split(sys, left.fingerprint, right.fingerprint, log_path)
   end
 
@@ -623,19 +625,30 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
   end
 
   defp enroll_leaf!(name, opts) do
-    host = "host-#{name}-#{System.unique_integer([:positive])}"
+    unique = System.unique_integer([:positive])
+    host = "host-#{name}-#{unique}"
 
     Agent
     |> Ash.Changeset.for_create(:register_connected, %{uid: host, name: host}, opts)
     |> Ash.create!(opts)
 
+    site =
+      EdgeSite
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "Example #{name} site #{unique}", slug: "example-#{name}-#{unique}"},
+        opts
+      )
+      |> Ash.create!(opts)
+
     assert {:ok, component} =
              Authority.enroll_component(
                %{
-                 component_id: "#{name}-#{System.unique_integer([:positive])}",
+                 component_id: "#{name}-#{unique}",
                  component_type: "nats-leaf",
                  partition_id: "example-partition",
-                 host_agent_id: host
+                 host_agent_id: host,
+                 edge_site_id: site.id
                },
                opts
              )
