@@ -1984,6 +1984,15 @@ void main() {
         await tester.pump();
         expect(nextPlayer.isInitialized, isTrue);
         expect(nextPlayer.isPlaying, isFalse);
+
+        // Reopening the app keeps the dismissed recording paused.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(nextPlayer.isPlaying, isFalse);
+        expect(nextPlayer.playCount, 0);
       },
     );
 
