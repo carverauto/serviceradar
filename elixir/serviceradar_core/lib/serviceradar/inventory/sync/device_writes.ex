@@ -102,6 +102,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           {:ok, %{String.t() => String.t()}, [String.t()]} | {:error, term()}
   def bulk_upsert_devices(records, strong_uids, resolved_updates, opts) do
     records = attach_identity_claims(records, resolved_updates)
+    strong_uids = MapSet.union(strong_uids, awx_admitted_uids(records))
     refresh_rollups? = inventory_rollup_bulk_refresh_required?(length(records))
     lock? = Keyword.get(opts, :lock_remap_targets, false)
 
@@ -1052,7 +1053,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           :identity_claims,
           :observed_address,
           :address_claims,
-          :awx_refused_address_claims
+          :awx_refused_address_claims,
+          :awx_admitted
         ])
       )
       |> DeviceRecords.merge_records_by_uid()
@@ -1164,15 +1166,12 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     # One batched diagnostic write instead of an insert per IP collision, and one batched write
     # of the matching identity decisions. Pre-refused AWX/guest-inferred address claims ride
     # alongside so they commit with the same batch attribution.
-    conflicts = Enum.reverse(conflicts)
-    claimed = MapSet.new(conflicts, &{&1.device_uid, &1.current_ip})
-
-    pre_refused =
-      records
-      |> build_awx_refused_conflicts()
-      |> Enum.reject(&MapSet.member?(claimed, {&1.device_uid, &1.current_ip}))
-
-    conflicts = conflicts ++ pre_refused
+    conflicts =
+      conflicts
+      |> Enum.reverse()
+      |> Kernel.++(build_awx_refused_conflicts(records))
+      |> Enum.sort_by(&conflict_sort_key/1)
+      |> Enum.uniq_by(&{&1.device_uid, &1.current_ip})
     _ = SourceIdentityDrift.record_conflicts(conflicts)
     _ = DecisionLog.record_many(Enum.map(conflicts, &active_ip_decision/1))
 
@@ -1319,7 +1318,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           # collides with a different active owner (provisional-seed path).
           {anchors, anchored_uids} = ensure_anchored_uids(anchors, existing_by_ip)
 
-          if provisional_ip_seed?(existing, anchored_uids) and
+          if Map.get(record, :awx_admitted) != true and
+               provisional_ip_seed?(existing, anchored_uids) and
                not MapSet.member?(identity_regs.existing_uids, record.uid) do
             {Map.put(record, :uid, existing_uid),
              {Map.put(remap, record.uid, existing_uid), conflicts, anchors, stale_releases}}
@@ -1483,6 +1483,12 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
            )}
       end)
 
+    admitted =
+      for {update, uid} <- resolved_updates,
+          Map.get(update, :awx_admitted_uid) != nil,
+          into: MapSet.new(),
+          do: uid
+
     # A record observed at its address (SourcePolicy.observed_address_source?/1)
     # may take that address from a stale holder.
     observed =
@@ -1497,8 +1503,18 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       |> Map.put(:observed_address, MapSet.member?(observed, record.uid))
       |> Map.put(:address_claims, Map.get(address_claims, record.uid, []))
       |> Map.put(:awx_refused_address_claims, Map.get(awx_refused, record.uid, []))
+      |> Map.put(:awx_admitted, MapSet.member?(admitted, record.uid))
       |> put_identity_observed_at(observed_at)
     end)
+  end
+
+  # Records an upstream admission decision (D15 AWX admission) settled: they keep their identity
+  # at an occupied address and never adopt its holder.
+  defp awx_admitted_uids(records) do
+    for record <- records,
+        Map.get(record, :awx_admitted) == true,
+        into: MapSet.new(),
+        do: record.uid
   end
 
   defp build_address_claim(update, ids) do
@@ -1506,8 +1522,17 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
 
     if SourcePolicy.valid_ip?(ip) do
       metadata = Map.get(update, :metadata) || %{}
-      {id_type, id_value} = Ids.highest_priority_identifier(ids)
-      source_type = Map.get(metadata, "integration_type") || Map.get(update, :source) || "unknown"
+
+      {source_type, id_type, id_value} =
+        case Map.get(update, :address_claim_source) do
+          %{source_type: type, source_identifier_type: id_type, source_identifier_value: value} ->
+            {type, id_type, value}
+
+          _ ->
+            {id_type, id_value} = Ids.highest_priority_identifier(ids)
+            type = Map.get(metadata, "integration_type") || Map.get(update, :source) || "unknown"
+            {type, id_type, id_value}
+        end
 
       %{
         ip: String.trim(ip),
@@ -1578,16 +1603,24 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   end
 
   defp claim_sort_key(claim) do
-    rank =
-      case String.downcase(claim.source_type) do
-        "armis" -> 0
-        "netbox" -> 1
-        "awx" -> 3
-        _ -> 2
-      end
-
-    {rank, claim.source_type, to_string(claim.source_identifier_type || ""),
+    {source_rank(claim.source_type), claim.source_type,
+     to_string(claim.source_identifier_type || ""),
      to_string(claim.source_identifier_value || ""), claim.mac || "", claim.metadata || %{}}
+  end
+
+  defp conflict_sort_key(conflict) do
+    {source_rank(conflict.source_type), to_string(conflict.source_type || ""),
+     to_string(conflict.source_identifier_type || ""),
+     to_string(conflict.source_identifier_value || ""), conflict.current_mac || ""}
+  end
+
+  defp source_rank(source_type) do
+    case String.downcase(to_string(source_type || "")) do
+      "armis" -> 0
+      "netbox" -> 1
+      "awx" -> 3
+      _ -> 2
+    end
   end
 
   defp build_awx_refused_conflicts(records) do

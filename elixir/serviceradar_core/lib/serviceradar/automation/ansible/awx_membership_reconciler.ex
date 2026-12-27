@@ -608,6 +608,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxMembershipReconciler do
     query =
       Device
       |> Ash.Query.for_read(:read, %{include_deleted: false}, actor: actor)
+      |> Ash.Query.filter(is_nil(source_retired_at))
       |> Ash.Query.filter(
         metadata["awx"]["controller_id"] == ^controller_id or
           fragment(

@@ -60,6 +60,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
     }
     |> maybe_keep_transient(:awx_refused_address_claims, update)
     |> maybe_keep_transient(:ip_source_override, update)
+    |> maybe_keep_transient(:address_claim_source, update)
     |> maybe_keep_transient(:awx_admitted_uid, update)
   end
 

@@ -1377,7 +1377,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         entries
         |> Enum.map(&Map.put(&1, :unavailable_uids, unavailable))
         |> Enum.map(&admit_awx_phase_a(&1, owners, holders, actor))
+        |> unify_scoped_receivers()
         |> refuse_same_batch_mac_conflicts()
+        |> unify_scoped_receivers()
         |> execute_awx_merges(actor)
 
       live = Enum.filter(entries, &(&1.status == :keep))
@@ -1521,11 +1523,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
         Map.merge(entry, %{status: :keep, receiver_key: entry.receiver_uid})
 
       entry.scoped_primary != nil ->
-        macs = if(entry.macs_refused?, do: [], else: entry.admissible_macs)
-
         key =
           entry.scoped_primary
-          |> derive_awx_receiver_uid(macs, entry.partition)
+          |> derive_awx_receiver_uid([], entry.partition)
           |> available_receiver_uid(entry.unavailable_uids)
 
         Map.merge(entry, %{status: :keep, receiver_key: key})
@@ -1546,13 +1546,54 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     end
   end
 
+  # Observations of one scoped primary in one partition are one host, so they land on one
+  # receiver. When they disagree, a single MAC-holder attachment is shared by all of them;
+  # otherwise every one of them has its MAC set refused, leaving the owner or the scoped seed.
+  defp unify_scoped_receivers(entries) do
+    receivers =
+      entries
+      |> Enum.filter(&(&1.status == :keep and &1.scoped_primary != nil))
+      |> Enum.group_by(&{&1.partition, &1.scoped_primary})
+      |> Enum.flat_map(fn {_key, group} ->
+        case group |> Enum.map(& &1.receiver_key) |> Enum.uniq() do
+          [_single] ->
+            []
+
+          _divergent ->
+            case group |> Enum.map(& &1.receiver_uid) |> Enum.reject(&is_nil/1) |> Enum.uniq() do
+              [uid] -> Enum.map(group, &{&1.index, {:attach, uid}})
+              _ -> Enum.map(group, &{&1.index, :refuse})
+            end
+        end
+      end)
+      |> Map.new()
+
+    Enum.map(entries, fn entry ->
+      case Map.get(receivers, entry.index) do
+        nil ->
+          entry
+
+        :refuse ->
+          refuse_awx_macs(entry)
+
+        {:attach, uid} when entry.receiver_uid == uid ->
+          entry
+
+        {:attach, uid} ->
+          Map.merge(entry, %{receiver_uid: uid, receiver_key: uid, matched_guest: nil})
+      end
+    end)
+  end
+
   @receiver_reseed_depth 5
 
   # A derived uid naming a deleted or source-retired row is no eligible receiver: the seed
   # moves along its reseed chain (`Ids.reseeded_device_id/1`) to the first uid without one.
+  # `load_unavailable_receivers/1` checks each chain up to its first available uid.
   defp available_receiver_uid(uid, unavailable) do
-    chain = receiver_uid_chain(uid)
-    Enum.find(chain, List.last(chain), &(not MapSet.member?(unavailable, &1)))
+    uid
+    |> Stream.iterate(&Ids.reseeded_device_id/1)
+    |> Enum.find(&(not MapSet.member?(unavailable, &1)))
   end
 
   defp receiver_uid_chain(uid),
@@ -1566,32 +1607,36 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   """
 
   defp load_unavailable_receivers(entries) do
-    candidates =
-      entries
-      |> Enum.flat_map(fn entry ->
-        cond do
-          entry.scoped_primary != nil ->
-            Enum.map(
-              [entry.admissible_macs, []],
-              &derive_awx_receiver_uid(entry.scoped_primary, &1, entry.partition)
-            )
+    entries
+    |> Enum.flat_map(fn entry ->
+      cond do
+        entry.scoped_primary != nil ->
+          [derive_awx_receiver_uid(entry.scoped_primary, [], entry.partition)]
 
-          entry.admissible_macs != [] ->
-            [derive_awx_receiver_uid(nil, entry.admissible_macs, entry.partition)]
+        entry.admissible_macs != [] ->
+          [derive_awx_receiver_uid(nil, entry.admissible_macs, entry.partition)]
 
-          true ->
-            []
-        end
-      end)
-      |> Enum.flat_map(&receiver_uid_chain/1)
-      |> Enum.uniq()
-
-    if candidates == [] do
-      {:ok, MapSet.new()}
-    else
-      with {:ok, rows} <- awx_query(@awx_unavailable_receivers_sql, [candidates]) do
-        {:ok, MapSet.new(rows, fn [uid] -> uid end)}
+        true ->
+          []
       end
+    end)
+    |> Enum.uniq()
+    |> collect_unavailable_receivers(MapSet.new())
+  end
+
+  defp collect_unavailable_receivers([], unavailable), do: {:ok, unavailable}
+
+  defp collect_unavailable_receivers(heads, unavailable) do
+    chains = Enum.map(heads, &receiver_uid_chain/1)
+    candidates = chains |> List.flatten() |> Enum.uniq()
+
+    with {:ok, rows} <- awx_query(@awx_unavailable_receivers_sql, [candidates]) do
+      unavailable = MapSet.union(unavailable, MapSet.new(rows, fn [uid] -> uid end))
+
+      chains
+      |> Enum.filter(&Enum.all?(&1, fn uid -> MapSet.member?(unavailable, uid) end))
+      |> Enum.map(&Ids.reseeded_device_id(List.last(&1)))
+      |> collect_unavailable_receivers(unavailable)
     end
   end
 
@@ -1761,9 +1806,17 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
           update = Map.put(update, "ip", candidate_ip)
 
           update =
-            if ip_kind == :guest_inferred,
-              do: Map.put(update, :ip_source_override, "proxmox_guest"),
-              else: update
+            if ip_kind == :guest_inferred do
+              update
+              |> Map.put(:ip_source_override, "proxmox_guest")
+              |> Map.put(:address_claim_source, %{
+                source_type: "proxmox_guest",
+                source_identifier_type: :integration_id,
+                source_identifier_value: entry.matched_guest.provider_ref
+              })
+            else
+              update
+            end
 
           {update, metadata}
         end
@@ -1904,16 +1957,27 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   # Controller-scoped AWX ids identify at most one eligible device in the partition.
   # Ambiguous (2+) or retired/deleted owners yield no owner rather than picking by last_seen.
   @awx_scoped_owner_sql """
-  SELECT di.identifier_value, di.device_id
-  FROM platform.device_identifiers di
-  JOIN platform.ocsf_devices d
-    ON d.uid = di.device_id
-   AND d.deleted_at IS NULL
-   AND d.source_retired_at IS NULL
-   AND d.partition = $2
-  WHERE di.identifier_type = 'integration_id'
-    AND di.identifier_value = ANY($1::text[])
-    AND COALESCE(di.partition, 'default') = $2
+  SELECT ranked.identifier_value, ranked.device_id
+  FROM (
+    SELECT owners.identifier_value,
+           owners.device_id,
+           ROW_NUMBER() OVER (
+             PARTITION BY owners.identifier_value ORDER BY owners.device_id
+           ) AS rn
+    FROM (
+      SELECT DISTINCT di.identifier_value, di.device_id
+      FROM platform.device_identifiers di
+      JOIN platform.ocsf_devices d
+        ON d.uid = di.device_id
+       AND d.deleted_at IS NULL
+       AND d.source_retired_at IS NULL
+       AND d.partition = $2
+      WHERE di.identifier_type = 'integration_id'
+        AND di.identifier_value = ANY($1::text[])
+        AND COALESCE(di.partition, 'default') = $2
+    ) owners
+  ) ranked
+  WHERE ranked.rn <= 2
   """
 
   # Eligible devices in the partition holding any of the admissible MACs ($1) in
@@ -2047,18 +2111,21 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
       macs = mac_lists |> List.flatten() |> Enum.uniq()
 
       with {:ok, rows} <- awx_query(@awx_direct_mac_holders_sql, [macs, partition]) do
-        holders =
-          Enum.map(rows, fn [uid, agent_id, discovery_sources, metadata, held_macs] ->
-            %{
+        by_mac =
+          rows
+          |> Enum.flat_map(fn [uid, agent_id, discovery_sources, metadata, held_macs] ->
+            holder = %{
               uid: uid,
               guest_match?: false,
               guest: nil,
-              macs: MapSet.new(List.wrap(held_macs)),
               device: holder_device(uid, agent_id, discovery_sources, metadata)
             }
-          end)
 
-        {:ok, Map.put(acc, partition, holders)}
+            held_macs |> List.wrap() |> Enum.uniq() |> Enum.map(&{&1, holder})
+          end)
+          |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+        {:ok, Map.put(acc, partition, by_mac)}
       end
     end)
   end
@@ -2075,8 +2142,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> reduce_ok(%{}, fn {partition, vmids}, acc ->
       with {:ok, rows} <- awx_query(@awx_guest_mac_holders_sql, [Enum.uniq(vmids), partition]) do
-        guests =
-          Enum.map(rows, fn [
+        by_vmid =
+          rows
+          |> Enum.map(fn [
                               uid,
                               agent_id,
                               discovery_sources,
@@ -2097,8 +2165,9 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
               ips: guest_ips(nic_ips)
             }
           end)
+          |> Enum.group_by(& &1.vmid)
 
-        {:ok, Map.put(acc, partition, guests)}
+        {:ok, Map.put(acc, partition, by_vmid)}
       end
     end)
   end
@@ -2129,15 +2198,14 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp awx_entry_holders(entry, holders) do
     awx_mac_set = MapSet.new(entry.admissible_macs)
+    direct_by_mac = Map.get(holders.direct, entry.partition, %{})
 
-    direct =
-      holders.direct
-      |> Map.get(entry.partition, [])
-      |> Enum.reject(&MapSet.disjoint?(awx_mac_set, &1.macs))
+    direct = Enum.flat_map(entry.admissible_macs, &Map.get(direct_by_mac, &1, []))
 
     guests =
       holders.guests
-      |> Map.get(entry.partition, [])
+      |> Map.get(entry.partition, %{})
+      |> Map.get(entry.proxmox_info && entry.proxmox_info[:vmid], [])
       |> Enum.filter(&guest_matches?(&1, entry.proxmox_info, awx_mac_set))
       |> Enum.map(fn guest ->
         %{

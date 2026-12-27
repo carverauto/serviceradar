@@ -1206,7 +1206,17 @@ defmodule ServiceRadar.Inventory.SourceIdentityDrift do
   defp extract_site(%{"site" => site}) when is_binary(site), do: %{"name" => site}
   defp extract_site(%{"Site" => site}) when is_binary(site), do: %{"name" => site}
   defp extract_site(%{"location" => site}) when is_binary(site), do: %{"name" => site}
+
+  defp extract_site(metadata) when is_map(metadata) do
+    %{}
+    |> maybe_put("code", site_field(metadata["site_code"]))
+    |> maybe_put("name", site_field(metadata["site_name"]))
+  end
+
   defp extract_site(_metadata), do: %{}
+
+  defp site_field(value) when is_binary(value), do: normalize_string(value)
+  defp site_field(_value), do: nil
 
   defp list(nil), do: []
   defp list(values) when is_list(values), do: values

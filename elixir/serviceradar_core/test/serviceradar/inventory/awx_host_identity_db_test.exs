@@ -700,6 +700,40 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
              ).rows == [[landed]]
     end
 
+    test "two observations of one new scoped host with differing MAC sets land on one device",
+         %{actor: actor, suffix: suffix} do
+      scoped_id = "awx:v2:ctrl-split-#{suffix}:host:1"
+      first_mac = mac(suffix, 14)
+      second_mac = mac(suffix, 15)
+      norm_macs = Enum.map([first_mac, second_mac], &String.upcase(String.replace(&1, ":", "")))
+
+      payload =
+        awx_batch_payload([
+          %{"integration_id" => scoped_id, "mac_addresses" => [first_mac, second_mac]},
+          %{"integration_id" => scoped_id, "mac_addresses" => [second_mac]}
+        ])
+
+      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
+
+      owner = integration_owner(scoped_id)
+
+      assert Repo.query!(
+               """
+               SELECT DISTINCT device_id FROM platform.device_identifiers
+               WHERE identifier_type = 'mac' AND identifier_value = ANY($1)
+               """,
+               [norm_macs]
+             ).rows == [[owner]]
+
+      assert Repo.query!(
+               """
+               SELECT 1 FROM platform.identity_decisions
+               WHERE reason = 'ambiguous_awx_mac_owners' AND subject = ANY($1)
+               """,
+               [norm_macs]
+             ).rows == []
+    end
+
     test "Q8: a refused MAC set discards the owner's proposed merge into a MAC holder",
          %{actor: actor, suffix: suffix} do
       holder_uid =
