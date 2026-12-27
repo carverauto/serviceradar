@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -479,42 +480,46 @@ void main() {
     },
   );
 
+  Future<void> lockOverSettings(WidgetTester tester) async {
+    final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+    final container = signedInContainer(
+      await _seededStore(),
+      _FakeHttpClient(),
+      clock: clock,
+    );
+    await pumpApp(tester, container);
+    await container.read(appLockStateProvider.notifier).setTimeoutSeconds(60);
+
+    container.read(appRouterProvider).push(AppRoutes.settings);
+    await tester.pumpAndSettle();
+    expect(find.text('Security & App Lock'), findsOneWidget);
+
+    for (final state in const [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    clock.advance(const Duration(minutes: 5));
+    for (final state in const [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('app_lock_screen')),
+      findsOneWidget,
+    );
+  }
+
   testWidgets(
     'AppLockGate blocks system back while locked without popping underlying routes',
     (tester) async {
-      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
-      final container = signedInContainer(
-        await _seededStore(),
-        _FakeHttpClient(),
-        clock: clock,
-      );
-      await pumpApp(tester, container);
-      await container.read(appLockStateProvider.notifier).setTimeoutSeconds(60);
-
-      container.read(appRouterProvider).push(AppRoutes.settings);
-      await tester.pumpAndSettle();
-      expect(find.text('Security & App Lock'), findsOneWidget);
-
-      for (final state in const [
-        AppLifecycleState.inactive,
-        AppLifecycleState.hidden,
-        AppLifecycleState.paused,
-      ]) {
-        tester.binding.handleAppLifecycleStateChanged(state);
-      }
-      clock.advance(const Duration(minutes: 5));
-      for (final state in const [
-        AppLifecycleState.hidden,
-        AppLifecycleState.inactive,
-        AppLifecycleState.resumed,
-      ]) {
-        tester.binding.handleAppLifecycleStateChanged(state);
-      }
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey<String>('app_lock_screen')),
-        findsOneWidget,
-      );
+      await lockOverSettings(tester);
 
       // System back while locked must stay on AppLockScreen and must NOT pop
       // Settings underneath.
@@ -541,6 +546,68 @@ void main() {
         find.byKey(const ValueKey<String>('app_shell_bottom_nav')),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'AppLockGate blocks Android predictive back gesture while locked without popping underlying routes',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await lockOverSettings(tester);
+
+      const codec = StandardMethodCodec();
+      Future<Object?> sendPredictiveBack() async {
+        ByteData? startReply;
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'flutter/backgesture',
+          codec.encodeMethodCall(
+            const MethodCall('startBackGesture', <String, Object?>{
+              'touchOffset': <double>[10.0, 300.0],
+              'progress': 0.1,
+              'swipeEdge': 0,
+            }),
+          ),
+          (reply) => startReply = reply,
+        );
+        ByteData? commitReply;
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'flutter/backgesture',
+          codec.encodeMethodCall(const MethodCall('commitBackGesture')),
+          (reply) => commitReply = reply,
+        );
+        await tester.pumpAndSettle();
+        expect(startReply, isNotNull);
+        expect(commitReply, isNotNull);
+        codec.decodeEnvelope(commitReply!);
+        return codec.decodeEnvelope(startReply!);
+      }
+
+      RoutePopDisposition settingsPopDisposition() => ModalRoute.of(
+        tester.element(find.text('Security & App Lock', skipOffstage: false)),
+      )!.popDisposition;
+
+      // Android predictive back gesture (startBackGesture + commitBackGesture)
+      // while locked must not pop Settings underneath AppLockScreen.
+      expect(settingsPopDisposition(), RoutePopDisposition.doNotPop);
+      expect(await sendPredictiveBack(), isA<bool>());
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Unlock'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('app_lock_screen')),
+        findsNothing,
+      );
+      expect(find.text('Security & App Lock'), findsOneWidget);
+      expect(settingsPopDisposition(), RoutePopDisposition.pop);
+
+      // Once unlocked, the same predictive back gesture pops Settings.
+      expect(await sendPredictiveBack(), isA<bool>());
+      expect(find.text('Security & App Lock'), findsNothing);
     },
   );
 
