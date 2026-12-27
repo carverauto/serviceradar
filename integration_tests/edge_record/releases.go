@@ -339,6 +339,20 @@ func (cfg *ShardCNPGConfig) WriteCAPEMFile(dir string) (string, error) {
 	return path, nil
 }
 
+// ExtractRelease unpacks releaseTarPath into workDir/<releaseName> and returns
+// the extracted directory path. Callers starting multiple releases can run
+// ExtractRelease concurrently before launching the BEAM VMs.
+func ExtractRelease(releaseTarPath, releaseName, workDir string) (string, error) {
+	extractDir := filepath.Join(workDir, releaseName)
+	if err := os.MkdirAll(extractDir, 0o755); err != nil {
+		return "", fmt.Errorf("verticalslice: mkdir %s: %w", extractDir, err)
+	}
+	if err := extractTarGz(releaseTarPath, extractDir); err != nil {
+		return "", fmt.Errorf("verticalslice: extract %s: %w", releaseTarPath, err)
+	}
+	return extractDir, nil
+}
+
 // StartRelease extracts releaseTarPath (a gzipped tar produced by Bazel's
 // elixir_release rule) into workDir/<releaseName>, then execs
 // "<extracted>/bin/<releaseName> start" as a background process with env
@@ -354,13 +368,20 @@ func StartRelease(
 	healthURL string,
 	timeout time.Duration,
 ) (*ReleaseProcess, error) {
-	extractDir := filepath.Join(workDir, releaseName)
-	if err := os.MkdirAll(extractDir, 0o755); err != nil {
-		return nil, fmt.Errorf("verticalslice: mkdir %s: %w", extractDir, err)
+	extractDir, err := ExtractRelease(releaseTarPath, releaseName, workDir)
+	if err != nil {
+		return nil, err
 	}
-	if err := extractTarGz(releaseTarPath, extractDir); err != nil {
-		return nil, fmt.Errorf("verticalslice: extract %s: %w", releaseTarPath, err)
-	}
+	return StartExtractedRelease(extractDir, releaseName, workDir, cfg, healthURL, timeout)
+}
+
+// StartExtractedRelease starts a release already unpacked by ExtractRelease.
+func StartExtractedRelease(
+	extractDir, releaseName, workDir string,
+	cfg ReleaseEnv,
+	healthURL string,
+	timeout time.Duration,
+) (*ReleaseProcess, error) {
 
 	binPath, err := findReleaseBin(extractDir, releaseName)
 	if err != nil {
@@ -447,7 +468,7 @@ func (p *ReleaseProcess) waitHealthy(timeout time.Duration) error {
 				return nil
 			}
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 
 	return fmt.Errorf(
