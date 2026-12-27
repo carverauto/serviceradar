@@ -2005,7 +2005,7 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- $writerReplicas := ternary 1 3 $compact -}}
 {{- $snmpOverride := trim (toString (default "" (default (dict) $core.extraEnv).SERVICERADAR_JS_SNMP_TRAPS_MAX_BYTES)) -}}
 {{- $snmp := ternary $snmpOverride $state (and (regexMatch "^[0-9]+$" $snmpOverride) (gt (int64 $snmpOverride) 0)) -}}
-{{- $writerSizes := dict "STATE_V1" $state "SNMP_TRAPS" $snmp "TELEMETRY_DLQ_V1" $dlq "TELEMETRY_WRITER_HEALTH" "16Mi" "KV_telemetry_block_leases" "4Mi" "KV_SERVICERADAR_WRITER_LEASES" "4Mi" "KV_SERVICERADAR_WRITER_SNAPSHOTS" "64Mi" "OBJ_SERVICERADAR_WRITER_PAYLOADS" "512Mi" -}}
+{{- $writerSizes := dict "STATE_V1" $state "SNMP_TRAPS" $snmp "TELEMETRY_DLQ_V1" $dlq "TELEMETRY_WRITER_HEALTH" "16Mi" "KV_telemetry_block_leases" "4Mi" "KV_SERVICERADAR_WRITER_LEASES" "4Mi" "KV_serviceradar_cutover" "1Mi" "KV_SERVICERADAR_WRITER_SNAPSHOTS" "64Mi" "OBJ_SERVICERADAR_WRITER_PAYLOADS" "512Mi" -}}
 {{- range $stream, $size := $writerSizes -}}
 {{- $snapshot := has $stream (list "KV_SERVICERADAR_WRITER_SNAPSHOTS" "OBJ_SERVICERADAR_WRITER_PAYLOADS") -}}
 {{- $entries = append $entries (dict "id" $stream "stream" $stream "source" "telemetryWriter.enabled" "value" $size "replicaSource" "telemetryWriter.enabled" "replicaValue" (ternary 1 $writerReplicas $snapshot) "counted" true) -}}
