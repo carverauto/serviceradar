@@ -1325,6 +1325,61 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveTest do
   end
 
   @tag :mapper_seeds
+  test "an operator edits a job with stored credentials, but not where they go", %{conn: conn, scope: scope} do
+    suffix = Ash.UUID.generate()
+
+    [snmp, unifi] =
+      for {provider, kind} <- [{"snmp", :snmp}, {"unifi", :api_token}] do
+        attrs = %{
+          name: "Example #{provider} #{suffix}",
+          provider: provider,
+          credential_kind: kind,
+          secret_payload: "example-payload"
+        }
+
+        Ash.create!(NetworkCredentialSecret, attrs, action: :create, scope: scope)
+      end
+
+    attrs = %{name: "Example #{suffix}", snmp_credential_secret_id: snmp.id}
+    job = Ash.create!(MapperJob, attrs, action: :create, scope: scope)
+
+    controller = %{
+      mapper_job_id: job.id,
+      name: "Example",
+      base_url: "https://controller.example.com",
+      credential_secret_id: unifi.id
+    }
+
+    Ash.create!(MapperUnifiController, controller, action: :create, scope: scope)
+
+    stored = fn ->
+      job = Ash.get!(MapperJob, job.id, scope: scope, load: [:seeds, :unifi_controllers])
+      [unifi] = job.unifi_controllers
+      {Enum.map(job.seeds, & &1.seed), unifi.name, unifi.base_url, unifi.credential_secret_id}
+    end
+
+    {[], "Example", base_url, _} = stored.()
+    conn = log_in_user(conn, AccountsFixtures.user_fixture(%{role: :operator}))
+
+    submit = fn input ->
+      {:ok, edit, _} = live(conn, ~p"/settings/networks/discovery/#{job.id}/edit")
+      edit |> form("#mapper-job-form", input) |> render_submit()
+      edit
+    end
+
+    submit.(%{"unifi" => %{"name" => "Renamed"}})
+    assert stored.() == {[], "Renamed", base_url, unifi.id}
+
+    for input <- [
+          %{"unifi" => %{"base_url" => "https://other.example.com"}},
+          %{"seeds" => "192.0.2.61"}
+        ] do
+      assert has_element?(submit.(input), "#flash-error", "needs permission to manage credentials")
+      assert stored.() == {[], "Renamed", base_url, unifi.id}
+    end
+  end
+
+  @tag :mapper_seeds
   test "an editor opened before another change cannot overwrite it", %{conn: conn, scope: scope} do
     name = "Example tabs #{Ash.UUID.generate()}"
     query = ~s(in:devices hostname:"unused-#{Ash.UUID.generate()}.example.org")

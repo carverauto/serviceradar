@@ -243,6 +243,9 @@ limits the answer follows as a short note. Below it:
 | Installed packages | All packages. Search by name, filter by source, or show only packages with known vulnerabilities. |
 | Technical details | The last scan, where the packages come from, stored files, and questions to the agents of this and other hosts. |
 
+Vulnerability IDs appear as plain text unless the reference is a valid URL
+with a host and a lowercase prefix of `https://` or `http://`.
+
 In the package list, "Not checked" marks a package that has not been checked yet
 or could not be judged. An empty cell means that the package was checked
 and nothing is known. The column and its filter are left out while there are no

@@ -77,6 +77,8 @@ in:merge_audit chain:sr:<uuid> limit:50
 in:merge_audit reason:duplicate_mac time:last_7d limit:50
 in:device_revival_audit device_uid:sr:<uuid> limit:25
 in:revivals time:last_24h sort:revived_at:desc limit:50
+in:deleted_device_sightings acknowledged:false sort:last_seen_at:desc limit:50
+in:deleted_device_sightings device_uid:sr:<uuid> limit:25
 in:device_identifiers device_id:sr:<uuid> limit:100
 in:device_identifiers identifier_type:mac value:001122334455 limit:25
 in:device_identifiers device_id:sr:<uuid> matches_current_facts:false limit:50
@@ -93,6 +95,11 @@ in:deduplication_tasks device:sr:<uuid> limit:25
 
 `in:devices deleted:true` returns tombstoned devices with `deleted_at`,
 `deleted_by`, and `deleted_reason`. Plain `in:devices` hides them.
+
+`in:deleted_device_sightings` lists what still finds a device an operator deleted:
+one row per device and observer (`observer_kind` is `sweep`, `mapper`, `sync`,
+`camera` or `agent`; `observer_ref` names which). The device stays deleted until an
+operator restores it. `acknowledged:true` means an operator chose to keep the device deleted or added a new device at its address.
 
 Plain `in:devices` also hides live devices marked `source_retired`: their source
 retired every id they held and nothing else identifies them. The cleanup pass

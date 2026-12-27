@@ -54,6 +54,7 @@ defmodule ServiceRadar.Plugins.Manifest do
   alias ServiceRadar.Plugins.IntegrationDescriptor
   alias ServiceRadar.Plugins.NotificationCredentialRequirement
   alias ServiceRadar.Plugins.ValueUtils
+  alias ServiceRadar.YAMLDocument
 
   @enforce_keys [:id, :name, :version, :entrypoint, :capabilities, :outputs, :resources]
   defstruct [
@@ -345,6 +346,14 @@ defmodule ServiceRadar.Plugins.Manifest do
   @allowed_credential_injection_modes NotificationCredentialRequirement.modes()
 
   @max_yaml_bytes 262_144
+
+  # An ordinary manifest of @max_yaml_bytes stays well inside each of these.
+  @yaml_limits [
+    max_heap_words: 8_000_000,
+    timeout_ms: 15_000,
+    max_decoded_bytes: 4 * @max_yaml_bytes
+  ]
+
   @max_signal_ref_length 160
   @max_signal_path_length 240
   @max_notifications 32
@@ -1953,9 +1962,15 @@ defmodule ServiceRadar.Plugins.Manifest do
   defp maybe_put_int(map, key, value), do: Map.put(map, key, value)
 
   defp parse_yaml(yaml) do
-    case YamlElixir.read_from_string(yaml) do
-      {:ok, value} -> {:ok, value}
-      {:error, reason} -> {:error, ["invalid yaml: #{inspect(reason)}"]}
+    case YAMLDocument.decode(yaml, @yaml_limits) do
+      {:ok, value} ->
+        {:ok, value}
+
+      {:error, :bounded} ->
+        {:error, ["invalid yaml: does not decode within the memory, time and size limits"]}
+
+      {:error, reason} ->
+        {:error, ["invalid yaml: #{inspect(reason)}"]}
     end
   rescue
     error -> {:error, ["invalid yaml: #{Exception.message(error)}"]}

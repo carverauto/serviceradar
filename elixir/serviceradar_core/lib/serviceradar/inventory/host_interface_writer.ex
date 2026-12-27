@@ -8,6 +8,7 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Repo
 
   require Ash.Expr
   require Logger
@@ -22,6 +23,18 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
     "notpresent" => 6,
     "lowerlayerdown" => 7
   }
+
+  @doc false
+  @spec eligible_rows([map()], %{String.t() => String.t()}) ::
+          {[map()], %{String.t() => String.t()}}
+  def eligible_rows(_rows, devices) when map_size(devices) == 0, do: {[], %{}}
+
+  def eligible_rows(rows, devices) do
+    now = DateTime.utc_now()
+    eligible = Enum.filter(rows, &(not is_nil(observation(&1, devices, now))))
+    agent_ids = eligible |> Enum.map(& &1.agent_id) |> Enum.uniq()
+    {eligible, Map.take(devices, agent_ids)}
+  end
 
   @doc "Observe original decoded points, before attribution can fill a missing index."
   def write_rows(_rows, devices) when map_size(devices) == 0, do: :ok
@@ -144,13 +157,18 @@ defmodule ServiceRadar.Inventory.HostInterfaceWriter do
                          if_phys_address == upsert_conflict(:if_phys_address))))))
       )
 
-    case Ash.bulk_create(ports, Interface, :observe_host,
-           actor: SystemActor.system(:metric_envelope_ingestor),
-           batch_size: 250,
-           return_errors?: true,
-           stop_on_error?: false,
-           upsert_condition: condition
-         ) do
+    result =
+      Repo.within_savepoint("host_interface_writer", fn ->
+        Ash.bulk_create(ports, Interface, :observe_host,
+          actor: SystemActor.system(:metric_envelope_ingestor),
+          batch_size: 250,
+          return_errors?: true,
+          stop_on_error?: false,
+          upsert_condition: condition
+        )
+      end)
+
+    case result do
       %Ash.BulkResult{error_count: 0} ->
         :ok
 

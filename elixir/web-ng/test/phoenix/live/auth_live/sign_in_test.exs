@@ -27,4 +27,20 @@ defmodule ServiceRadarWebNGWeb.AuthLive.SignInTest do
 
     refute has_element?(view, ".drawer-side")
   end
+
+  test "sign-in form exposes password-manager autocomplete attributes and pre-fills oauth_login_hint", %{conn: conn} do
+    {:ok, view, _html} =
+      conn
+      |> init_test_session(%{"oauth_login_hint" => "operator@example.com"})
+      |> live(~p"/users/log-in")
+
+    assert has_element?(view, "form#password-sign-in-form[phx-update='ignore']")
+
+    assert has_element?(
+             view,
+             "input#user_email[autocomplete='username'][value='operator@example.com']"
+           )
+
+    assert has_element?(view, "input#user_password[autocomplete='current-password']")
+  end
 end

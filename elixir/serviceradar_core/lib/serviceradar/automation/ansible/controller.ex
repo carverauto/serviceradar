@@ -35,11 +35,22 @@ defmodule ServiceRadar.Automation.Ansible.Controller do
 
   alias ServiceRadar.Automation.Ansible.Changes.SeedControllerLifecycle
   alias ServiceRadar.Automation.Ansible.Changes.SyncLegacyControllerCredential
+  alias ServiceRadar.Automation.Ansible.Validations.AwxCredential
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @manage_check {ActorHasPermission, permission: "ansible.controllers.manage"}
   @run_view_check {ActorHasPermission, permission: "ansible.runs.view"}
+
+  # The deprecated column comes last, so a write that sets both sync columns is
+  # reported on the current one.
+  @credential_references [
+    :sync_credential_secret_id,
+    :execution_credential_secret_id,
+    :callback_credential_secret_id,
+    :credential_secret_id
+  ]
 
   @public_fields [
     :name,
@@ -158,6 +169,16 @@ defmodule ServiceRadar.Automation.Ansible.Controller do
         :metadata
       ]
 
+      validate {CredentialDestinationAuthorized,
+                reference: @credential_references,
+                destination: [
+                  :base_url,
+                  :agent_id,
+                  metadata: {__MODULE__, :insecure_skip_verify?}
+                ]}
+
+      validate {AwxCredential, attributes: @credential_references}, only_when_valid?: true
+
       change SyncLegacyControllerCredential
       change SeedControllerLifecycle
     end
@@ -179,6 +200,17 @@ defmodule ServiceRadar.Automation.Ansible.Controller do
         :run_pulse_interval_ms,
         :metadata
       ]
+
+      validate {CredentialDestinationAuthorized,
+                reference: @credential_references,
+                fallback: [sync_credential_secret_id: :credential_secret_id],
+                destination: [
+                  :base_url,
+                  :agent_id,
+                  metadata: {__MODULE__, :insecure_skip_verify?}
+                ]}
+
+      validate {AwxCredential, attributes: @credential_references}, only_when_valid?: true
 
       change SyncLegacyControllerCredential
       change SeedControllerLifecycle
@@ -412,6 +444,24 @@ defmodule ServiceRadar.Automation.Ansible.Controller do
     |> first_present([:callback_credential_secret_id, "callback_credential_secret_id"])
     |> credential_result(:callback)
   end
+
+  @doc """
+  Whether requests to the controller skip TLS certificate verification.
+
+  Every request that carries one of the controller's tokens uses this value, and
+  so does the rule on who may change it. Only `true` counts; anything else keeps
+  verification on.
+  """
+  @spec insecure_skip_verify?(term()) :: boolean()
+  def insecure_skip_verify?(controller) when is_map(controller) do
+    case Map.get(controller, :metadata) || Map.get(controller, "metadata") do
+      %{"insecure_skip_verify" => true} -> true
+      %{insecure_skip_verify: true} -> true
+      _verified -> false
+    end
+  end
+
+  def insecure_skip_verify?(_controller), do: false
 
   defp credential_result(nil, purpose), do: {:error, {:controller_credential_missing, purpose}}
   defp credential_result(secret_id, _purpose), do: {:ok, secret_id}

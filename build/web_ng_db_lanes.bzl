@@ -9,7 +9,14 @@ core integration action under its own run id, and its targets can run
 concurrently because no two of them share a clone.
 """
 
-WEB_NG_NETWORKS_LIVE_LANES = ["webng_net_0", "webng_net_1", "webng_net_2"]
+WEB_NG_NETWORKS_LIVE_LANES = [
+    "webng_net_0",
+    "webng_net_1",
+    "webng_net_2",
+    "webng_net_3",
+    "webng_net_4",
+    "webng_net_5",
+]
 WEB_NG_TOPOLOGY_ATLAS_LANES = ["webng_atlas_0", "webng_atlas_1"]
 WEB_NG_PLUGIN_CONFIG_CLI_LANE = "webng_plugin_cli"
 

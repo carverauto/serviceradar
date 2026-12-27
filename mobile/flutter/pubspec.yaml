@@ -25,6 +25,8 @@ dependencies:
   flutter_riverpod: ^3.5.0
   crypto: ^3.0.8
   intl: ^0.20.3
+  video_player: ^2.14.1
+  flutter_webrtc: ^1.8.0
 
 dev_dependencies:
   flutter_test:

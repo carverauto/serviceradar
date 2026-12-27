@@ -114,8 +114,8 @@ filegroup(
     alias(
         name = nif,
         actual = select({
-            "//build/platforms:target_linux_arm64": "@otp_29_1_3_crypto_arm64//:" + nif + ".so",
-            "//conditions:default": "@otp_29_1_3_crypto_amd64//:" + nif + ".so",
+            "//build/platforms:target_linux_arm64": "@otp_29_2_crypto_arm64//:" + nif + ".so",
+            "//conditions:default": "@otp_29_2_crypto_amd64//:" + nif + ".so",
         }),
     )
     for nif in [
@@ -160,7 +160,7 @@ dpkg-deb -x "$(location :elixir_legacy_provider)" "$$work/debs"
 layer="$$work/layer"
 # The Elixir services put /app/bin first when starting OpenSSL subprocesses.
 install -D -m 0755 "$$work/debs/usr/bin/openssl" "$$layer/app/bin/openssl"
-crypto_dir="$$layer/app/lib/crypto-5.10.1/priv/lib"
+crypto_dir="$$layer/app/lib/crypto-5.11/priv/lib"
 install -D -m 0755 "$(location :crypto)" "$$crypto_dir/crypto.so"
 install -D -m 0755 "$(location :crypto_callback)" "$$crypto_dir/crypto_callback.so"
 install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/libcrypto.so.3 "$$layer/app/openssl/lib/libcrypto.so.3"
@@ -169,8 +169,8 @@ install -D -m 0755 "$$work/debs"/usr/lib/*-linux-gnu/ossl-modules/legacy.so "$$l
 install -D -m 0644 "$$work/debs/usr/share/doc/libssl3t64/copyright" "$$layer/app/openssl/copyright"
 tar --sort=name --mtime=@0 --owner=0 --group=0 -cf "$@" -C "$$layer" \
   app/bin/openssl \
-  app/lib/crypto-5.10.1/priv/lib/crypto.so \
-  app/lib/crypto-5.10.1/priv/lib/crypto_callback.so \
+  app/lib/crypto-5.11/priv/lib/crypto.so \
+  app/lib/crypto-5.11/priv/lib/crypto_callback.so \
   app/openssl/copyright \
   app/openssl/lib/libcrypto.so.3 \
   app/openssl/lib/libssl.so.3 \

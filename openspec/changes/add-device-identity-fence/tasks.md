@@ -95,9 +95,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 5.1 Enforce the identity fence in `sweep_jobs/sweep_results_ingestor.ex`.
       See `update_device_availability/6` for lock ordering and retry handling.
 - [x] 5.2 ~~`event_writer/processors/sweep.ex`~~ **Historical target only -- unregistered processor removed; active sweep work is `sweep_jobs/sweep_results_ingestor.ex`**
-- [ ] 5.3 `event_writer/processors/metrics.ex` -- highest write volume of the set;
-      `observe_many/2` emits one telemetry event per pinned device, so measure the emit cost
-      before enabling here.
+- [x] 5.3 Fence inventory writes in `event_writer/processors/metrics.ex`.
+      See `process_batch/1` for the boundary between inventory and telemetry.
 - [x] ~~5.4 `core/result_processor.ex`~~ **Dropped, not pinned** (still true on staging on
       2026-09-27). The module performs ZERO writes
       (no Ash create/update/destroy/bulk, no Repo write) and has ZERO production callers --
@@ -108,7 +107,11 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 5.5 `inventory/endpoint_inventory_ingestor.ex` -- enforce the fence on endpoint
       inventory writes and resolve the scan owner before building the ingest context.
 - [x] 5.6 `inventory/sync_ingestor.ex` -- enforced, not only observed (#4691, task 4.5).
-- [ ] 5.7 `network_discovery/mapper_results_ingestor.ex`
+- [x] 5.7 `network_discovery/mapper_results_ingestor.ex` -- interface writes
+      (`ingest_interfaces/2`), topology link/settings/sighting promotion writes
+      (`ingest_topology/2`, `touch_topology_candidate/4`, provisional device creation,
+      endpoint MAC binding), standalone `persist_role_metadata/2`, and stale alias
+      reactivation (`find_device_uid_by_alias/3`) are all fenced via `Identity.Fence`.
 - [x] 5.8 `inventory/device_source_observation_ingestor.ex` -- enforced in the default
       database activator shared by `ingest/4` and `activate_resolved/3`. Fence regressions
       live in `FenceEnforcementTest`, keeping the ingestor unit tests database-free.
@@ -120,8 +123,8 @@ Target roughly ten pinned paths total; below that the fence is decoration.
 - [x] 6.2 Reassign stateful alert snapshots on merge. See
       `Reassignments.reassign_stateful_alert_rule_states/2` and the collision and
       resolution routing regression in `identity_reconciler_merge_test.exs`.
-- [ ] 6.3 Ansible/AWX execution targets and holds — RESTRICT FKs that never fire because the
-      merge soft-deletes.
+- [x] 6.3 Prevent merges from stranding Ansible/AWX holds or in-flight targets. See
+      `MergeEngine.ansible_automation_merge_guard/1` and `ExecutionTargetDeviceFence`.
 - [x] 6.4 Declare the merge inventory in `Reassignments.reassigned_tables/0`. See
       `test/serviceradar/inventory/identity/reassignments_test.exs` for the handler,
       ordering and AshPostgres metadata checks.
@@ -171,10 +174,9 @@ automatic, and the real defect is elsewhere.
       See design D7 and the regressions in `device_correlation_test.exs` and
       `device_correlation_hourly_db_test.exs`.
 
-- [ ] 7.7 Take an explicit position on episode scope: per series, or per series per detector.
-      Core collapses the edge's drift and spike finding identities into one recomputed hash, so
-      a drift verdict can fold onto a spike episode's open row. Independent of merges, but it
-      is decided by the same upsert this section changes.
+- [x] 7.7 Define [episode scope](specs/anomaly-detection/spec.md#requirement-episode-identity-granularity-is-explicit).
+      See `AnalyticsSignals.anomaly_detection_finding_uid/4` and the matching and
+      disambiguation queries in `AnomalyEpisodeRegistry`.
 
 - [x] 7.8 Verify live merge targets for agent, workload and SNMP correlation (#4867).
       `device_correlation_test.exs` also checks source tombstoning and identifier
@@ -189,9 +191,9 @@ automatic, and the real defect is elsewhere.
       `test/serviceradar/inventory/identity/stranded_row_inventory_test.exs`.
 - [x] 8.2 Chain resolver: walk `merge_audit` to the terminal canonical device, with a depth
       cap and cycle detection.
-- [ ] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
+- [x] 8.3 `IdentityStrandedRowRepair` Oban job: keyset-batched, idempotent, resumable,
       with a bounded batch size and an inter-batch pause.
-- [ ] 8.4 Dry-run mode producing a per-table candidate report, and no apply path that can run
+- [x] 8.4 Dry-run mode producing a per-table candidate report, and no apply path that can run
       by accident.
 - [ ] 8.5 **Rate-limit verification**: measure WAL generation for a representative batch size
       before any apply run. This job has the same shape as the bulk rewrite that saturated WAL

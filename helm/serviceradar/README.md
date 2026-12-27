@@ -2,16 +2,16 @@
 
 This chart packages the ServiceRadar demo stack for Helm-based installs.
 
-Official chart location (OCI/Harbor):
-- Chart: `oci://registry.carverauto.dev/serviceradar/charts/serviceradar`
-- ArgoCD repoURL (no `oci://` prefix): `registry.carverauto.dev/serviceradar/charts`
+Official chart location (OCI, GitHub Container Registry):
+- Chart: `oci://ghcr.io/carverauto/charts/serviceradar`
+- ArgoCD repoURL (no `oci://` prefix): `ghcr.io/carverauto/charts`
 
 ## Installation
 
 ### From Published OCI Chart (Recommended)
 
 ```bash
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> \
   -n serviceradar --create-namespace \
   -f my-values.yaml
@@ -21,8 +21,8 @@ helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/c
 release version without the leading `v` (release `vX.Y.Z` is chart `X.Y.Z`).
 First-party images default to `ghcr.io/carverauto` (set by `image.registry`),
 and the chart and images pull anonymously, so no registry login is needed. To
-pull from Harbor or your own mirror, set `image.registry`, for example
-`--set image.registry=registry.carverauto.dev/serviceradar`. Release packaging fills
+pull from your own mirror, set `image.registry`, for example
+`--set image.registry=registry.example.com/serviceradar`. Release packaging fills
 `image.digests` from the verified image promotion receipt, so published chart
 packages select exact first-party image contents. CNPG preserves its version tag
 alongside its digest. The source chart keeps an empty digest map for development.
@@ -177,6 +177,8 @@ all pods.
 | `networkPolicy.calicoLogDenied.enabled` | Render Calico policy to log denied egress | `false` |
 | `networkPolicy.calicoLogDenied.selector` | Calico selector for matching pods | `app.kubernetes.io/part-of == 'serviceradar'` |
 | `networkPolicy.calicoLogDenied.order` | Calico policy order (lower is higher priority) | `1000` |
+| `gobgp.api.host` | Address the unauthenticated GoBGP management API listens on. Takes effect only together with `gobgp.service.api.enabled=true`; otherwise the API listens on localhost inside the pod. See [GoBGP management API](#gobgp-management-api) | `127.0.0.1` |
+| `gobgp.service.api.enabled` | Publish the API port on `serviceradar-gobgp` and apply the [shared ingress rules](#gobgp-management-api) when NetworkPolicy is enabled | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.enabled` | Render an additive core-only ICE egress policy; requires chart-wide NetworkPolicy and RDP | `false` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedCIDRs` | Explicit ICE destination IPv4/IPv6 CIDRs; DNS names and catch-all CIDRs are rejected | `[]` |
 | `remoteAccess.desktop.rdp.webRTC.networkPolicy.allowedUDPPorts` | Explicit ICE UDP destination ports in `1..65535` | `[]` |
@@ -741,6 +743,47 @@ they are unavailable. This chart only provides the hooks the addon uses:
 - Only port 50052 (gRPC) needs to be accessible from edge networks
 - ERTS distribution ports (4369, 9100-9155) are not part of the ordinary ingress allowlist. When `networkPolicy.enabled=true`, they are allowed only from pods matching `networkPolicy.ingress.erts.podSelector` in the release namespace. Rotate `cluster-cookie` when changing cluster membership trust boundaries.
 - Edge agents do not need database or internal API access
+
+### GoBGP management API
+
+`gobgp.api.port` (default `50051`) must differ from `gobgp.bgp.listenPort` (default `179`) even when the Service does not publish the API.
+
+The gRPC management API has no authentication. By default, only clients inside the GoBGP pod
+can use it, including the `gobgp` CLI via `kubectl exec`. The chart omits the `serviceradar-gobgp`
+Service unless `gobgp.service.api.enabled` or `gobgp.service.bgp.enabled` is true.
+
+Upgrading recreates the GoBGP pod once and briefly interrupts BGP sessions. Both health probes
+now run `gobgp global` against the API inside the pod and require a response within five seconds.
+Even if `helm upgrade --reuse-values` retains a wildcard host, the chart forces the listener to
+`127.0.0.1` and omits the Service's gRPC port until you enable API publication.
+
+For remote access, enable `networkPolicy.enabled` first (default `false`) and review the sources
+below. Then set `gobgp.service.api.enabled=true` to publish the port and set `gobgp.api.host` to
+a reachable address such as `0.0.0.0`. Without the policy, any pod that can reach that listener
+can change routes.
+
+With NetworkPolicy enabled and API publication disabled, the chart splits shared ingress into
+two policies. `<fullname>-ingress-gobgp` excludes the API port from ordinary and ERTS ingress
+to GoBGP. `<fullname>-ingress-except-gobgp` preserves the original rules for all other selected
+pods, including the agent, which also uses TCP 50051.
+
+When the effective shared port list is empty, the shared rules admit every port and protocol. The TCP
+log collector, when enabled, appends its syslog port to `networkPolicy.ingress.allowedPorts`, so
+`allowedPorts: []` then yields a syslog-only grant rather than an empty list. With an empty effective
+list and no opt-in, the GoBGP pod is admitted only on TCP (except the API port), UDP and SCTP, so a
+protocol outside those three (for example ICMP, on a CNI that enforces it) no longer reaches that one
+pod through the shared rules. Every other pod keeps the unrestricted rules.
+
+CNI plugins that ignore `endPort` admit only the first port of each range. Splitting a range
+around the API port can therefore admit the next higher port on the GoBGP pod. The separate
+`networkPolicy.ingress.gobgpExternal` rule uses a single BGP port and is unaffected.
+
+With API publication enabled, the shared policy applies unchanged. When the effective port list
+allows `gobgp.api.port` (as it does for 50051 by default), every source allowed by
+`networkPolicy.ingress.allowSameNamespace` (on by default), `allowedNamespaces` and `allowedCIDRs`
+can reach the remote listener. ERTS sources also have access if their configured ports include
+the API port. The chart has no separate source list for the API. Trust each allowed source
+to change routes before enabling remote access.
 
 ### RFC3164 sender time zones
 

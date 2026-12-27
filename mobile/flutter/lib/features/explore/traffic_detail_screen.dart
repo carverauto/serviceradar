@@ -272,7 +272,9 @@ class _TrafficDetailScreenState extends State<TrafficDetailScreen> {
 
     return ListView(
       key: const ValueKey<String>('traffic_flows_list'),
-      padding: const EdgeInsets.only(bottom: ShiftSpacing.xlarge + 48),
+      padding: EdgeInsets.only(
+        bottom: ShiftSpacing.xlarge + 48 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: <Widget>[
         Padding(
           padding: const EdgeInsets.fromLTRB(

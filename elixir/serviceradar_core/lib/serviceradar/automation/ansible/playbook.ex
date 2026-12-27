@@ -89,6 +89,7 @@ defmodule ServiceRadar.Automation.Ansible.Playbook do
   code_interface do
     define :get_by_id, action: :by_id, args: [:id]
     define :list_by_repository, action: :by_repository, args: [:repository_id]
+    define :list_paths_by_repository, action: :paths_by_repository, args: [:repository_id]
     define :list_by_controller, action: :by_controller, args: [:controller_id]
     define :list_launchable, action: :launchable
     define :get_launch_candidate_by_id, action: :launch_candidate_by_id, args: [:id]
@@ -144,6 +145,14 @@ defmodule ServiceRadar.Automation.Ansible.Playbook do
       argument :repository_id, :uuid, allow_nil?: false
       filter expr(repository_id == ^arg(:repository_id))
       prepare build(select: @public_read_fields)
+    end
+
+    # The catalog sync compares stored rows with a repository's links by path alone, so
+    # it does not load the variables and metadata of every stored playbook.
+    read :paths_by_repository do
+      argument :repository_id, :uuid, allow_nil?: false
+      filter expr(repository_id == ^arg(:repository_id) and not is_nil(path))
+      prepare build(select: [:id, :path])
     end
 
     read :by_controller do
@@ -203,7 +212,10 @@ defmodule ServiceRadar.Automation.Ansible.Playbook do
 
     system_bypass()
 
-    action_with_permission([:read, :by_id, :by_repository, :by_controller], @view_check)
+    action_with_permission(
+      [:read, :by_id, :by_repository, :paths_by_repository, :by_controller],
+      @view_check
+    )
 
     policy action([:launchable, :launch_candidate_by_id]) do
       authorize_if @view_check
@@ -274,6 +286,7 @@ defmodule ServiceRadar.Automation.Ansible.Playbook do
     attribute :path, :string do
       allow_nil? true
       public? true
+      constraints trim?: false
       description "Repo-relative file path for git-sourced entries"
     end
 

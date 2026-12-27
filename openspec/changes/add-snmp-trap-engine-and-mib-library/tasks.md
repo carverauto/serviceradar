@@ -15,10 +15,10 @@ section 8 needs 3 and 5, and section 9 needs 4.
 
 ## 2. Stop losing data, with today's daemon
 
-- [ ] 2.1 Stop trapd sending the community string. Remove it from the seeded rule, from core for older daemons, and from every reader. Treat `snmpTrapCommunity` varbinds as secret.
-- [ ] 2.2 Map SNMPv1 traps to a trap OID (RFC 3584) and keep their header fields.
-- [ ] 2.3 Keep exact bytes and the type for each varbind, except `snmpTrapCommunity`, and mark partly decoded traps. After a varbind that cannot be decoded, record its position and the number of bytes left, never the bytes. Never publish, store or log raw packet bytes.
-- [ ] 2.4 Do not exit on a publish error. Count received, malformed, published and failed traps.
+- [x] 2.1 Stop trapd sending the community string. Remove it from the seeded rule, from core for older daemons, and from every reader. Treat `snmpTrapCommunity` varbinds as secret.
+- [x] 2.2 Map SNMPv1 traps to a trap OID (RFC 3584) and keep their header fields.
+- [x] 2.3 Keep exact bytes and the type for each varbind, except `snmpTrapCommunity`, and mark partly decoded traps. After a varbind that cannot be decoded, record its position and the number of bytes left, never the bytes. Never publish, store or log raw packet bytes.
+- [x] 2.4 Do not exit on a publish error. Count received, malformed, published and failed traps.
 - [ ] 2.5 Confirm that #7823 (a store outage or overload never discards telemetry) is released before trap volume grows.
 - [ ] 2.6 In the writer, match each distinct trap source address in a batch to a device by address and partition, confirmed addresses only, taking the partition from the trap subject on the new subject and never from a header, and store `attributes.device_uid`. The Rust writer matches against a snapshot of confirmed device addresses that core publishes. A failed lookup never fails the batch. Test a trap page, a promoted event, overlapping addresses in two partitions and an unknown source.
 - [ ] 2.7 Change the trap service default to `externalTrafficPolicy: Local`, with a chart test and an upgrade note.
@@ -27,10 +27,10 @@ section 8 needs 3 and 5, and section 9 needs 4.
 
 ## 3. Compiler, catalog and MIB releases
 
-- [ ] 3.1 Create `rust/snmp-mib` with the pinned `mib-rs` copy and its fixes, each with a test, and offer them upstream.
-- [ ] 3.2 Add the compiler binary with its own process limits and checks before compiling. Test the hostile files, and fuzz it.
-- [ ] 3.3 Add the catalog writer, validating reader and longest-prefix lookup, including plain nodes. Test unknown OIDs, damaged files, repeatable output and name precedence.
-- [ ] 3.4 Report modules that load nothing, missing imports, unresolved objects, names defined twice and conflicting OIDs, each with file, line and reason.
+- [ ] 3.1 Offer the [parser fixes](../../../third_party/rust_patches/mib-rs-0.10.0/README.serviceradar.md) upstream. The catalog crate, pinned parser copy and regression tests are in place.
+- [x] 3.2 Add the compiler binary with its own process limits and checks before compiling. Test the hostile files, and fuzz it.
+- [x] 3.3 Add the catalog writer, validating reader and longest-prefix lookup, including plain nodes. Test unknown OIDs, damaged files, repeatable output and name precedence.
+- [x] 3.4 Report modules that load nothing, missing imports, unresolved objects, names defined twice and conflicting OIDs, each with file, line and reason.
 - [ ] 3.5 In `serviceradar-mibs`, define packs, add the enterprise numbers and the severity file, and add a check that every file matches the manifest.
 - [ ] 3.6 Add its release workflow: compile, sign the index, publish. Create the signing key, recovery key and tag policy.
 - [ ] 3.7 Pin a MIB release here by digest and include its files in the trapd, core and web-ng images and the trapd packages. Record image size, load time and memory, and set trapd's memory limit from them.

@@ -17,6 +17,9 @@ It is conservative by construction. The action runs in full when:
 
 A docs-only change (build/ci/detect_docs_only.py) skips every action, and docs paths
 are excluded before the rules above, as they are for the whole BazelCI docs-only skip.
+Files inside directories listed in `.bazelignore` (outside `RUN_ALL_FILES` and
+`RUN_ALL_PREFIXES`) are invisible to Bazel and cannot be inputs of any target, so they
+are excluded before querying Bazel.
 A changed file that no Bazel target references is not an input of any test, so it
 affects none.
 """
@@ -32,9 +35,19 @@ from typing import Callable, Iterable, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from detect_docs_only import classify_paths, get_changed_paths, resolve_merge_base
+    from detect_docs_only import (
+        already_merged_into_base,
+        classify_paths,
+        get_changed_paths,
+        resolve_merge_base,
+    )
 else:
-    from build.ci.detect_docs_only import classify_paths, get_changed_paths, resolve_merge_base
+    from build.ci.detect_docs_only import (
+        already_merged_into_base,
+        classify_paths,
+        get_changed_paths,
+        resolve_merge_base,
+    )
 
 
 # Targets each action executes, as Bazel query expressions: the core action runs the
@@ -105,22 +118,65 @@ RUN_ALL_BASENAMES = frozenset(
 QueryRunner = Callable[[Sequence[str]], subprocess.CompletedProcess]
 
 
+def load_bazelignore_prefixes(root: Path) -> tuple[str, ...]:
+    """Return normalized workspace-relative directory prefixes listed in `.bazelignore`."""
+    ignore_file = root / ".bazelignore"
+    if not ignore_file.is_file():
+        return ()
+    prefixes: list[str] = []
+    for raw_line in ignore_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        while line.startswith("./"):
+            line = line[2:]
+        normalized = line.strip("/")
+        if normalized and normalized != ".":
+            prefixes.append(normalized)
+    return tuple(prefixes)
+
+
+def is_bazelignored(path: str, ignored_prefixes: Sequence[str]) -> bool:
+    """Return True when path is inside a directory ignored by `.bazelignore`."""
+    normalized = path.strip().lstrip("/")
+    if not normalized:
+        return False
+    return any(normalized == prefix or normalized.startswith(f"{prefix}/") for prefix in ignored_prefixes)
+
+
+def _global_run_all_reason(path: str) -> str | None:
+    """Return why a path forces every action regardless of `.bazelignore`, or None."""
+    if path in RUN_ALL_FILES:
+        return "build or dependency definition"
+    if path.startswith(RUN_ALL_PREFIXES):
+        return "build tooling or shared fixture input"
+    return None
+
+
 def run_all_reason(path: str, root: Path) -> str | None:
     """Return why a changed path forces every action to run, or None."""
+    if (reason := _global_run_all_reason(path)) is not None:
+        return reason
     name = Path(path).name
-    if path in RUN_ALL_FILES or name in RUN_ALL_BASENAMES:
+    if name in RUN_ALL_BASENAMES:
         return "build or dependency definition"
     if name.endswith(".bzl"):
         return "Starlark definition"
-    if path.startswith(RUN_ALL_PREFIXES):
-        return "build tooling or shared fixture input"
     if not (root / path).is_file():
         return "deleted or not a regular file"
     return None
 
 
-def source_label(path: str, root: Path) -> str | None:
+def source_label(
+    path: str,
+    root: Path,
+    ignored_prefixes: Sequence[str] | None = None,
+) -> str | None:
     """Map a repository file to its source label: the nearest package that contains it."""
+    if ignored_prefixes is None:
+        ignored_prefixes = load_bazelignore_prefixes(root)
+    if is_bazelignored(path, ignored_prefixes):
+        return None
     parts = Path(path).parts
     for depth in range(len(parts) - 1, -1, -1):
         package = Path(*parts[:depth]) if depth else Path(".")
@@ -180,15 +236,33 @@ def decide(action: str, changed_paths: Sequence[str], root: Path, query: QueryRu
     if not code:
         return False, [f"docs-only change ({len(docs)} files)"]
 
-    forced = [
+    forced_global = [
         f"{path}: {reason}"
         for path in code
+        if (reason := _global_run_all_reason(path)) is not None
+    ]
+    if forced_global:
+        return True, forced_global
+
+    ignored_prefixes = load_bazelignore_prefixes(root)
+    ignored = [path for path in code if is_bazelignored(path, ignored_prefixes)]
+    bazel_code = [path for path in code if not is_bazelignored(path, ignored_prefixes)]
+    if not bazel_code:
+        return False, [f"all {len(ignored)} non-docs changed file(s) are under .bazelignore"]
+
+    forced = [
+        f"{path}: {reason}"
+        for path in bazel_code
         if (reason := run_all_reason(path, root)) is not None
     ]
     if forced:
         return True, forced
 
-    labels = [label for path in code if (label := source_label(path, root)) is not None]
+    labels = [
+        label
+        for path in bazel_code
+        if (label := source_label(path, root, ignored_prefixes=ignored_prefixes)) is not None
+    ]
     known = existing_labels(labels, query)
     if known is None:
         return True, ["bazel query could not resolve the changed files"]
@@ -197,7 +271,7 @@ def decide(action: str, changed_paths: Sequence[str], root: Path, query: QueryRu
         return True, ["bazel query for affected targets failed"]
     if affected:
         return True, [f"affected: {target}" for target in affected]
-    return False, [f"no {action} target depends on the {len(code)} changed file(s)"]
+    return False, [f"no {action} target depends on the {len(bazel_code)} changed file(s)"]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -214,6 +288,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     event = os.environ.get("BUILDBUDDY_EVENT") or os.environ.get("CI_EVENT") or os.environ.get("GITHUB_EVENT_NAME")
     if event and event.lower() not in ("pull_request", "pr"):
         print(f"{prefix} event {event!r} is not a pull request; the action runs in full.")
+        return 0
+    merged_ref = already_merged_into_base(base_branch=args.base_branch, event_name=event)
+    if merged_ref is not None:
+        reason = f"already merged into {merged_ref}"
+        print(f"{prefix} {reason}")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"{reason}\n", encoding="utf-8")
+        print(f"{prefix} skipping the action; wrote {marker}.")
         return 0
     base = resolve_merge_base(args.base_branch) if args.base_branch else None
     changed = get_changed_paths(base) if base else None

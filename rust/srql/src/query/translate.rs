@@ -107,6 +107,9 @@ pub fn translate_request(
             Entity::SecurityEvents => security_events::to_sql_and_params(&plan)?,
             Entity::MergeAudit => identity::merge_audit::to_sql_and_params(&plan)?,
             Entity::DeviceRevivalAudit => identity::device_revival_audit::to_sql_and_params(&plan)?,
+            Entity::DeletedDeviceSightings => {
+                identity::deleted_device_sightings::to_sql_and_params(&plan)?
+            }
             Entity::DeviceAvailabilityHistory => {
                 device_availability_history::to_sql_and_params(&plan)?
             }

@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPCredentialData do
 
   alias ServiceRadar.Inventory.DeviceSNMPCredential
 
+  @form_fields ~w(version community username security_level auth_protocol auth_password priv_protocol priv_password)
+
   def load(_scope, nil), do: nil
 
   def load(scope, device_uid) do
@@ -33,6 +35,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPCredentialData do
   end
 
   def normalize_params(params, editing) do
+    params = Map.take(params, @form_fields)
+
     params =
       if editing do
         drop_blank(params, ["community", "auth_password", "priv_password"])

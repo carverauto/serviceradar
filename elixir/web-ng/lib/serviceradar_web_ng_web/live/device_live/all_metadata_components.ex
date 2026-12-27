@@ -18,6 +18,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
+
   # Ordered prefix -> {group title, icon}. A metadata key's first underscore
   # token is matched against this table; unmatched keys fall into "Other".
   # Groups render in this order (Other always last); duplicate {title, icon}
@@ -286,8 +288,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
   defp searchable_query_value(_value), do: nil
 
   defp metadata_search_path(key, value) do
-    query = ~s|in:devices metadata.#{key}:"#{escape_srql_string_value(value)}"|
-    "/devices?q=" <> URI.encode(query)
+    IndexPath.list_path(query: ~s|in:devices metadata.#{key}:"#{escape_srql_string_value(value)}"|)
   end
 
   # Escape backslashes and double-quotes so the value stays inside its quoted

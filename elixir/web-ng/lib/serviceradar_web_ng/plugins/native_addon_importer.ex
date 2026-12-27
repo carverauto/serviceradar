@@ -24,6 +24,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   alias ServiceRadar.Plugins.NativeAddonArtifactMirror
   alias ServiceRadar.Plugins.NativeAddonImporter, as: Core
   alias ServiceRadar.Plugins.RetiredNativeAddons
+  alias ServiceRadar.YAMLDocument
   alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient, as: Client
 
   require Logger
@@ -36,6 +37,9 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   @max_bundle_bytes 64 * 1024 * 1024
   @max_index_bytes 4 * 1024 * 1024
   @max_artifact_bytes 256 * 1024 * 1024
+
+  # An add-on manifest is a few kilobytes.
+  @manifest_yaml_limits [max_heap_words: 8_000_000, timeout_ms: 15_000, max_decoded_bytes: 1_048_576]
 
   @spec list_recent_addons(map(), pos_integer()) :: {:ok, [map()]} | {:error, term()}
   def list_recent_addons(attrs \\ %{}, limit \\ @default_recent_release_limit)
@@ -912,7 +916,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporter do
   end
 
   defp parse_yaml(yaml) do
-    case YamlElixir.read_from_string(yaml) do
+    case YAMLDocument.decode(yaml, @manifest_yaml_limits) do
       {:ok, %{} = map} -> {:ok, map}
       {:ok, _other} -> {:error, :invalid_addon_manifest}
       {:error, _reason} -> {:error, :invalid_addon_manifest}

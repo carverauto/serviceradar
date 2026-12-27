@@ -239,12 +239,28 @@ bool _consumeClause(
   }
 }
 
+final RegExp _countGroupingStats = RegExp(r'^count\(\) as (\w+) by (\w+)$');
+
+({String alias, String field})? _countGroupingFromToken(String token) {
+  final unquoted = _unquote(token.substring('stats:'.length));
+  final match = _countGroupingStats.firstMatch(unquoted);
+  if (match == null) return null;
+  return (alias: match.group(1)!, field: match.group(2)!);
+}
+
+/// Returns the count alias and grouping field when [srql] carries a single
+/// `stats:"count() as <alias> by <field>"` clause.
+({String alias, String field})? srqlCountGrouping(String srql) {
+  for (final token in _tokenize(srql.trim())) {
+    if (token.startsWith('stats:')) return _countGroupingFromToken(token);
+  }
+  return null;
+}
+
 QuestionView? _parseStatsView(QuestionKind kind, String token) {
-  final raw = token.substring('stats:'.length);
-  final unquoted = _unquote(raw);
-  final byField = RegExp(r'^count\(\) as \w+ by (\w+)$').firstMatch(unquoted);
-  if (byField == null) return null;
-  return QuestionView.group(_groupFromStatsField(kind, byField.group(1)!));
+  final grouping = _countGroupingFromToken(token);
+  if (grouping == null) return null;
+  return QuestionView.group(_groupFromStatsField(kind, grouping.field));
 }
 
 String? _describeTime(String? time, DateTime? now) {

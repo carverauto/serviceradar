@@ -221,7 +221,7 @@ check_config() {
 }
 
 signature_digest() {
-  if [[ -n "${SERVICERADAR_NATIVE_IMAGE:-}" ]]; then
+  if [[ "$1" == *@sha256:* ]]; then
     printf '%s\n' "${1##*@}"
   else
     oci_registry_digest "$1"
@@ -323,22 +323,93 @@ check_cosign_verify() {
   cosign_verify_legacy_signature "${ref}@${digest}" image >/dev/null || fail "${ref}@${digest} failed cosign verification"
 }
 
-for tag in "${TAGS[@]}"; do
-  for spec in "${IMAGE_SPECS[@]}"; do
-    IFS="|" read -r ref kind <<<"$spec"
-    if [[ "${kind}" == native ]]; then
-      [[ $# == 1 && "${tag}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "a native-build image requires one verified digest"
-      subject="${ref}@${tag}"
-    else
-      subject="${ref}:${tag}"
-    fi
-    echo "checking ${subject}"
-    check_image_shape "${subject}" "${kind}"
-    check_config "${subject}" "${ref}"
-    check_signature_accessory "${ref}" "${subject}"
-    check_legacy_signature_tag "${ref}" "${subject}"
-    check_cosign_verify "${ref}" "${subject}"
-  done
+verify_concurrency="${SERVICERADAR_VERIFY_CONCURRENCY:-6}"
+if [[ ! "${verify_concurrency}" =~ ^[1-9][0-9]*$ ]]; then
+  fail "invalid SERVICERADAR_VERIFY_CONCURRENCY: ${verify_concurrency}"
+fi
+
+verify_work_dir="$(mktemp -d)"
+cleanup_verify_work() {
+  rm -rf "${verify_work_dir}"
+  cosign_cleanup_temp_files
+}
+trap cleanup_verify_work EXIT
+
+verify_one_spec() {
+  local idx="$1"
+  local spec="$2"
+  local log_file="${verify_work_dir}/${idx}.log"
+  local status_file="${verify_work_dir}/${idx}.status"
+  local ref kind tag subject digest current verified_list=""
+
+  IFS="|" read -r ref kind <<<"${spec}"
+  # The status is written only when every check passed, and a missing one is a failure. Do not
+  # run this subshell as a condition: `if (...)` turns errexit off inside it, `set -e` included,
+  # and a failed check then counts as verified.
+  (
+    set -euo pipefail
+    for tag in "${TAGS[@]}"; do
+      if [[ "${kind}" == native ]]; then
+        [[ "${#TAGS[@]}" -eq 1 && "${tag}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "a native-build image requires one verified digest"
+        subject="${ref}@${tag}"
+        digest="${tag}"
+      else
+        subject="${ref}:${tag}"
+        digest="$(oci_registry_digest "${subject}")"
+      fi
+      echo "checking ${subject}"
+      # Tags can share a digest. Only reuse a digest that passed every pinned
+      # check. The extra Cosign check after a tag moves covers only the signature.
+      if [[ "${verified_list}" == *"|${digest}|"* ]]; then
+        echo "digest ${digest} already verified for ${ref}; tag ${tag} matches"
+        continue
+      fi
+      local pinned="${ref}@${digest}"
+      check_image_shape "${pinned}" "${kind}"
+      check_config "${pinned}" "${ref}"
+      check_signature_accessory "${ref}" "${pinned}"
+      check_legacy_signature_tag "${ref}" "${pinned}"
+      check_cosign_verify "${ref}" "${pinned}"
+      # A tag that moved during the checks must have a verified signature on its new digest too.
+      if [[ "${kind}" != native ]]; then
+        current="$(oci_registry_digest "${subject}")"
+        if [[ "${current}" != "${digest}" ]]; then
+          check_cosign_verify "${ref}" "${ref}@${current}"
+        fi
+      fi
+      verified_list="${verified_list}|${digest}|"
+    done
+    printf '0\n' >"${status_file}"
+  ) >"${log_file}" 2>&1
+}
+
+pids=()
+for idx in "${!IMAGE_SPECS[@]}"; do
+  verify_one_spec "${idx}" "${IMAGE_SPECS[$idx]}" &
+  pids+=("$!")
+  if (( ${#pids[@]} >= verify_concurrency )); then
+    wait "${pids[0]}" || true
+    pids=("${pids[@]:1}")
+  fi
 done
+for pid in "${pids[@]}"; do
+  wait "${pid}" || true
+done
+
+verify_failed=0
+for idx in "${!IMAGE_SPECS[@]}"; do
+  status=""
+  read -r status 2>/dev/null <"${verify_work_dir}/${idx}.status" || true
+  if [[ "${status}" == 0 ]]; then
+    cat "${verify_work_dir}/${idx}.log"
+  else
+    verify_failed=1
+    cat "${verify_work_dir}/${idx}.log" >&2 || true
+    echo "error: verification failed for ${IMAGE_SPECS[$idx]%%|*}" >&2
+  fi
+done
+if [[ "${verify_failed}" -ne 0 ]]; then
+  exit 1
+fi
 
 echo "verified OCI publish metadata, Harbor Cosign accessories, legacy signature tags, and signature verification for tags: ${TAGS[*]}"

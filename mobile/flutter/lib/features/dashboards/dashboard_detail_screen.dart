@@ -193,11 +193,53 @@ class DashboardDetailScreen extends StatefulWidget {
   State<DashboardDetailScreen> createState() => _DashboardDetailScreenState();
 }
 
+const String _defaultUntaggedSection = 'General';
+
+List<String> _extractDashboardSections(List<DashboardPanelDef> panels) {
+  final nonNullDistinct = <String>{};
+  for (final panel in panels) {
+    final section = panel.section;
+    if (section != null && section.isNotEmpty) {
+      nonNullDistinct.add(section);
+    }
+  }
+  if (nonNullDistinct.length < 2) return const [];
+  final ordered = <String>[];
+  final seen = <String>{};
+  for (final panel in panels) {
+    final label = (panel.section != null && panel.section!.isNotEmpty)
+        ? panel.section!
+        : _defaultUntaggedSection;
+    if (seen.add(label)) ordered.add(label);
+  }
+  return List.unmodifiable(ordered);
+}
+
+List<DashboardPanelDef> _panelsForSection(
+  List<DashboardPanelDef> panels,
+  List<String> sections,
+  String? selectedSection,
+) {
+  if (sections.length < 2) return panels;
+  final active = (selectedSection != null && sections.contains(selectedSection))
+      ? selectedSection
+      : sections.first;
+  return [
+    for (final panel in panels)
+      if (((panel.section != null && panel.section!.isNotEmpty)
+              ? panel.section!
+              : _defaultUntaggedSection) ==
+          active)
+        panel,
+  ];
+}
+
 class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
   DashboardDetail? _detail;
   bool _loadingDetail = true;
   String? _detailError;
   DashboardTimeRange _timeRange = DashboardTimeRange.last24h;
+  String? _selectedSection;
   Map<String, String> _variables = const {};
   final Map<String, _PanelLoadState> _panelStates = {};
   late bool _isPinnedHome;
@@ -225,6 +267,7 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
         oldWidget.folder != widget.folder ||
         oldWidget.baseUri != widget.baseUri) {
       _detail = null;
+      _selectedSection = null;
       _panelStates.clear();
       _panelGeneration++;
       unawaited(_loadDetail());
@@ -248,9 +291,15 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       );
       if (!mounted || generation != _detailGeneration) return;
       setState(() {
+        final sections = _extractDashboardSections(detail.panels);
         _detail = detail;
         _isFavorite = detail.favorite;
         _variables = detail.defaultVariableValues();
+        _selectedSection = sections.isEmpty
+            ? null
+            : (_selectedSection != null && sections.contains(_selectedSection)
+                  ? _selectedSection
+                  : sections.first);
         _loadingDetail = false;
       });
       await _loadAllPanels(detail);
@@ -499,6 +548,17 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
     }
 
     final uniqueVars = detail.variables;
+    final sections = _extractDashboardSections(detail.panels);
+    final activeSection = sections.isEmpty
+        ? null
+        : (_selectedSection != null && sections.contains(_selectedSection)
+              ? _selectedSection
+              : sections.first);
+    final visiblePanels = _panelsForSection(
+      detail.panels,
+      sections,
+      activeSection,
+    );
 
     return RefreshIndicator(
       onRefresh: _refresh,
@@ -546,6 +606,17 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
                     ),
                   ),
                 ],
+                if (sections.length >= 2) ...<Widget>[
+                  const SizedBox(height: ShiftSpacing.small),
+                  _SectionTabStrip(
+                    sections: sections,
+                    selected: activeSection!,
+                    onSelected: (section) {
+                      if (_selectedSection == section) return;
+                      setState(() => _selectedSection = section);
+                    },
+                  ),
+                ],
                 const SizedBox(height: ShiftSpacing.medium),
               ],
             ),
@@ -560,18 +631,18 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
               ),
             )
           else
-            for (var i = 0; i < detail.panels.length; i++) ...<Widget>[
+            for (var i = 0; i < visiblePanels.length; i++) ...<Widget>[
               if (i > 0) const ShiftHairlineDivider(indent: 0),
               _DashboardPanelSection(
-                panel: detail.panels[i],
+                panel: visiblePanels[i],
                 state:
-                    _panelStates[detail.panels[i].id] ??
+                    _panelStates[visiblePanels[i].id] ??
                     const _PanelLoadState(),
                 adminBasemap: detail.basemap,
                 headlessMap: widget.headlessMap,
                 onFeatureLink: widget.onFeatureLink,
                 onRetry: () =>
-                    unawaited(_loadSinglePanel(detail, detail.panels[i])),
+                    unawaited(_loadSinglePanel(detail, visiblePanels[i])),
               ),
             ],
         ],
@@ -671,6 +742,38 @@ class _ShiftPillButton extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SectionTabStrip extends StatelessWidget {
+  const _SectionTabStrip({
+    required this.sections,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final List<String> sections;
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      key: const ValueKey<String>('dashboard_section_tabs'),
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: <Widget>[
+          for (var i = 0; i < sections.length; i++) ...<Widget>[
+            if (i > 0) const SizedBox(width: ShiftSpacing.small),
+            _ShiftPillButton(
+              label: sections[i],
+              selected: selected == sections[i],
+              onTap: () => onSelected(sections[i]),
+            ),
+          ],
+        ],
       ),
     );
   }

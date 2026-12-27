@@ -2,6 +2,7 @@ This is a web application written using the Phoenix web framework with Ash Frame
 
 ## Project guidelines
 
+- **API-first for every operator feature**: Never ship an operator capability as a LiveView-only `handle_event` flow. Put domain logic, RBAC, validation, and auditing in a shared module and expose an authenticated, RBAC-protected JSON API route alongside the UI (and project any new user-facing fields in SRQL + register mobile/CLI routes in `ServiceRadarWebNGWeb.Auth.NarrowScopes` in the same PR).
 - Use `mix precommit` alias when you are done with all changes and fix any pending issues
 - Use the already included and available `:req` (`Req`) library for HTTP requests, **avoid** `:httpoison`, `:tesla`, and `:httpc`. Req is included by default and is the preferred HTTP client for Phoenix apps
 - Always set an explicit `retry` policy on outbound `Req` calls. The defaults (`retry: :safe_transient`, `max_retries: 3`, `retry_log_level: :warning`) turn one timeout into ~4 attempts with backoff and log a crash-like `** (Req.TransportError) ...` warning per attempt (see `Palisade.OutboundFetch.req_opts/0` for the shared auth policy)

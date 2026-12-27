@@ -2,12 +2,15 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import ServiceRadarWebNG.AshTestHelpers,
-    only: [admin_user_fixture: 0, system_actor: 0, viewer_user_fixture: 0]
+    only: [
+      admin_user_fixture: 0,
+      put_test_permissions: 2,
+      remote_access_session_fixture: 2,
+      system_actor: 0,
+      viewer_user_fixture: 0
+    ]
 
   alias ServiceRadar.Edge.RemoteAccessSession
-  alias ServiceRadar.Identity.RBAC
-  alias ServiceRadar.Identity.RoleProfile
-  alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.TestSupport.RemoteAccessSessionManagerStub
@@ -213,12 +216,14 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
           "terminal" => %{"cols" => 120, "rows" => 40},
           "metadata" => %{
             "private_key" => "must-not-return",
-            "nested" => %{"password" => "must-not-forward", "safe" => "nested-kept"},
+            "protocol" => "tcp",
+            "recording_policy" => %{"mode" => "metadata_only"},
+            "unlisted" => "dropped",
             "ssh_host_key_approval" => %{
               "target" => "host01.example.com:22",
-              "fingerprint" => "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-            },
-            "safe" => "kept"
+              "fingerprint" => "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "unlisted" => "dropped"
+            }
           }
         })
 
@@ -247,20 +252,36 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       assert request.approval_id == nil
       assert request.cols == 120
       assert request.rows == 40
-      assert request.metadata["ssh_host_key_policy"] == "known_hosts"
 
-      assert request.metadata["ssh_host_key_approval"] == %{
-               "target" => "host01.example.com:22",
-               "fingerprint" => "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      assert request.metadata == %{
+               "ssh_host_key_policy" => "known_hosts",
+               "ssh_host_key_approval" => %{
+                 "target" => "host01.example.com:22",
+                 "fingerprint" => "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+               }
              }
 
-      assert request.metadata["safe"] == "kept"
-      assert request.metadata["nested"]["safe"] == "nested-kept"
-      refute Map.has_key?(request.metadata, "private_key")
-      refute Map.has_key?(request.metadata["nested"], "password")
       assert request.recording_policy == %{}
       assert request.enhanced_recording_policy == %{}
       assert match?(%Scope{}, opts[:scope])
+    end
+
+    test "drops a host key approval whose target or fingerprint is not a string", %{conn: conn} do
+      for approval <- [
+            %{"target" => "host01.example.com:22", "fingerprint" => %{"sha256" => "AAAA"}},
+            %{"target" => ["host01.example.com:22"], "fingerprint" => "SHA256:AAAA"}
+          ] do
+        response =
+          post(conn, ~p"/api/remote-access/sessions", %{
+            "device_uid" => "linux-1",
+            "protocol" => "ssh",
+            "metadata" => %{"ssh_host_key_approval" => approval}
+          })
+
+        assert json_response(response, 201)
+        assert_receive {:open_remote_access_session, "linux-1", request, _opts}
+        refute Map.has_key?(request.metadata, "ssh_host_key_approval")
+      end
     end
 
     test "defaults the public create API to SSH inventory sessions", %{conn: conn} do
@@ -393,7 +414,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       assert request.metadata["environment"] == "prod"
       assert request.metadata["rdp.kdc_proxy_url"] == "tcp://kdc.policy.example.com:88"
       assert request.metadata["rdp.kerberos_hostname"] == "win-1.example.com"
-      assert request.metadata["client_trace_id"] == "trace-1"
+      refute Map.has_key?(request.metadata, "client_trace_id")
       assert request.metadata["desktop_allowed_principals"] == ["DOMAIN\\mfreeman", "ops-admin"]
       refute Map.has_key?(request.metadata, "password")
       refute Map.has_key?(request.metadata, "secret")
@@ -933,17 +954,17 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       assert body["message"] =~ "ssh_host_key_policy"
     end
 
-    test "rejects unsupported SSH host key policies from metadata", %{conn: conn} do
+    test "takes the SSH host key policy from its own field, not from metadata", %{conn: conn} do
       conn =
         post(conn, ~p"/api/remote-access/sessions", %{
           "device_uid" => "linux-1",
           "protocol" => "ssh",
-          "metadata" => %{"ssh_host_key_policy" => "accept_anything"}
+          "metadata" => %{"ssh_host_key_policy" => "trust_on_first_use"}
         })
 
-      body = json_response(conn, 400)
-      assert body["error"] == "invalid_request"
-      assert body["message"] =~ "ssh_host_key_policy"
+      assert json_response(conn, 201)
+      assert_receive {:open_remote_access_session, "linux-1", request, _opts}
+      refute Map.has_key?(request.metadata, "ssh_host_key_policy")
     end
 
     test "strips client-controlled SSH certificate policy metadata", %{conn: conn} do
@@ -953,8 +974,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
           "protocol" => "ssh",
           "credential_custody_mode" => "ssh_certificate",
           "metadata" => %{
-            "safe" => "kept",
-            "ssh_host_key_policy" => "known_hosts",
             "file_transfer_policy" => %{
               "allowed_operations" => ["download"],
               "allowed_path_rules" => ["/"]
@@ -984,9 +1003,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       assert json_response(conn, 201)
       assert_receive {:open_remote_access_session, "linux-1", request, _opts}
 
-      assert request.metadata["safe"] == "kept"
-      assert request.metadata["ssh_host_key_policy"] == "known_hosts"
-
       for key <- ~w(
             accounts
             ssh_accounts
@@ -1014,7 +1030,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
         post(conn, ~p"/api/remote-access/sessions", %{
           "device_uid" => "linux-1",
           "metadata" => %{
-            "safe" => "kept",
             "application_id" => "app-from-browser",
             "app_target_id" => "target-from-browser",
             "tcp_target_id" => "tcp-from-browser",
@@ -1038,8 +1053,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
 
       assert json_response(conn, 201)
       assert_receive {:open_remote_access_session, "linux-1", request, _opts}
-
-      assert request.metadata["safe"] == "kept"
 
       for key <- ~w(
             application_id
@@ -1248,7 +1261,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       refute_receive {:desktop_webrtc_close_all_for_session, ^session_id, _opts}
     end
 
-    test "requires RDP permission before closing RDP sessions", %{conn: conn, user: user} do
+    test "hides an RDP session from its requester without RDP permission", %{conn: conn, user: user} do
       session_id = Ecto.UUID.generate()
       put_test_permissions(user, ["devices.remote_access.ssh.open"])
 
@@ -1263,8 +1276,8 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
           "reason" => "operator_requested"
         })
 
-      body = json_response(conn, 403)
-      assert body["error"] == "forbidden"
+      body = json_response(conn, 404)
+      assert body["error"] == "remote_access_session_not_found"
       refute_receive {:close_remote_access_session, ^session_id, _opts}
       refute_receive {:desktop_webrtc_close_all_for_session, ^session_id, _opts}
     end
@@ -1302,36 +1315,24 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
   end
 
   describe "GET /api/remote-access/sessions/:id" do
-    test "does not reveal a session owned by another user", %{conn: conn, user: user} do
-      session_id = Ecto.UUID.generate()
-      put_test_permissions(user, ["devices.remote_access.rdp.open"])
+    test "requires protocol-specific permission for application and TCP sessions", %{conn: conn, user: user} do
+      for {protocol, adapter} <- [app: :application, tcp: :tcp] do
+        session_id = Ecto.UUID.generate()
 
-      Application.put_env(
-        :serviceradar_web_ng,
-        :remote_access_session_manager_fetch_result,
-        {:ok, rdp_session(session_id, requested_by: Ecto.UUID.generate())}
-      )
+        Application.put_env(
+          :serviceradar_web_ng,
+          :remote_access_session_manager_fetch_result,
+          {:ok, rdp_session(session_id, protocol: protocol, adapter: adapter)}
+        )
 
-      conn = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
+        put_test_permissions(user, ["devices.remote_access.ssh.open"])
+        denied = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
+        assert json_response(denied, 404)["error"] == "remote_access_session_not_found"
 
-      body = json_response(conn, 404)
-      assert body["error"] == "remote_access_session_not_found"
-    end
-
-    test "requires protocol-specific permission for RDP sessions", %{conn: conn, user: user} do
-      session_id = Ecto.UUID.generate()
-      put_test_permissions(user, ["devices.remote_access.ssh.open"])
-
-      Application.put_env(
-        :serviceradar_web_ng,
-        :remote_access_session_manager_fetch_result,
-        {:ok, rdp_session(session_id)}
-      )
-
-      conn = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
-
-      body = json_response(conn, 403)
-      assert body["error"] == "forbidden"
+        put_test_permissions(user, ["devices.remote_access.ssh.open", "devices.remote_access.#{protocol}.open"])
+        allowed = get(conn, ~p"/api/remote-access/sessions/#{session_id}")
+        assert json_response(allowed, 200)["data"]["id"] == session_id
+      end
     end
 
     test "returns a sanitized desktop policy snapshot for RDP sessions", %{conn: conn, user: user} do
@@ -1381,6 +1382,94 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
     end
   end
 
+  describe "a stored session the caller may not see" do
+    setup %{user: user} do
+      # The sessions are stored rows, so the controllers read them as they do in production.
+      Application.delete_env(:serviceradar_web_ng, :remote_access_session_fetcher)
+      Application.delete_env(:serviceradar_web_ng, :remote_access_session_manager)
+
+      user = put_test_permissions(user, ["devices.remote_access.ssh.open"])
+      other_user = viewer_user_fixture()
+
+      %{
+        own_session: remote_access_session_fixture(user, :ssh),
+        hidden_sessions: [
+          remote_access_session_fixture(other_user, :ssh),
+          remote_access_session_fixture(other_user, :rdp),
+          remote_access_session_fixture(user, :rdp)
+        ]
+      }
+    end
+
+    test "show and close answer as for an id that does not exist", %{
+      conn: conn,
+      own_session: own_session,
+      hidden_sessions: hidden_sessions
+    } do
+      requests = [
+        &get(conn, ~p"/api/remote-access/sessions/#{&1}"),
+        &post(conn, ~p"/api/remote-access/sessions/#{&1}/close", %{})
+      ]
+
+      for request <- requests do
+        missing = Ecto.UUID.generate() |> request.() |> json_response(404)
+        assert missing["error"] == "remote_access_session_not_found"
+
+        for session <- hidden_sessions do
+          assert session.id |> request.() |> json_response(404) == missing
+        end
+      end
+
+      for session <- hidden_sessions do
+        assert RemoteAccessSession.get_by_id!(session.id, actor: system_actor()).status == :requested
+      end
+
+      visible = get(conn, ~p"/api/remote-access/sessions/#{own_session.id}")
+      assert json_response(visible, 200)["data"]["id"] == own_session.id
+    end
+
+    test "show and close answer 403 for every id to a caller without a protocol permission", %{
+      conn: conn,
+      user: user,
+      hidden_sessions: hidden_sessions
+    } do
+      forbidden = %{"error" => "forbidden", "message" => "Remote access permission is required"}
+      viewer = viewer_user_fixture()
+      {:ok, token, _claims} = Guardian.create_access_token(viewer)
+      viewer_conn = Plug.Conn.put_req_header(build_conn(), "authorization", "Bearer #{token}")
+
+      requests = [
+        &get(viewer_conn, "/api/remote-access/sessions/#{&1}"),
+        &post(viewer_conn, "/api/remote-access/sessions/#{&1}/close", %{})
+      ]
+
+      ids = [hd(hidden_sessions).id, Ecto.UUID.generate(), "not-a-uuid"]
+
+      for request <- requests, id <- ids do
+        assert id |> request.() |> json_response(403) == forbidden
+      end
+
+      assert RemoteAccessSession.get_by_id!(hd(hidden_sessions).id, actor: system_actor()).status == :requested
+
+      put_test_permissions(user, ["devices.remote_access.files.list"])
+      assert conn |> get("/api/remote-access/sessions/#{Ecto.UUID.generate()}") |> json_response(403) == forbidden
+    end
+
+    test "the websocket upgrade answers as for an id that does not exist", %{
+      conn: conn,
+      hidden_sessions: hidden_sessions
+    } do
+      connect = &get(conn, ~p"/v1/remote-access/sessions/#{&1}/stream")
+
+      missing = Ecto.UUID.generate() |> connect.() |> json_response(404)
+      assert missing["error"] == "remote_access_session_not_found"
+
+      for session <- hidden_sessions do
+        assert session.id |> connect.() |> json_response(404) == missing
+      end
+    end
+  end
+
   defp rdp_session(session_id, attrs \\ []) do
     struct!(
       RemoteAccessSession,
@@ -1424,31 +1513,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionControllerTest do
       },
       attrs
     )
-  end
-
-  defp put_test_permissions(user, permissions) do
-    actor = system_actor()
-
-    profile =
-      RoleProfile
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          name: "Remote access permissions #{System.unique_integer([:positive])}",
-          description: "Protocol-specific permission fixture",
-          permissions: permissions
-        },
-        actor: actor,
-        context: %{privilege_boundary_owned: true}
-      )
-      |> Ash.create!()
-
-    {:ok, updated} = User.update_role_profile(user, %{role_profile_id: profile.id}, actor: actor)
-
-    # Requests resolve persisted authority; a cache entry alone can be replaced
-    # by the authenticated scope's fresh permission lookup.
-    RBAC.invalidate_user_cache(updated.id)
-    updated
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)

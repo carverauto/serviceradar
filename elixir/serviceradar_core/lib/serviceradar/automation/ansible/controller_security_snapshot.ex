@@ -33,7 +33,7 @@ defmodule ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot do
          "base_url" => base_url,
          "agent_id" => agent_id,
          "enabled" => true,
-         "insecure_skip_verify" => insecure_skip_verify?(controller),
+         "insecure_skip_verify" => Controller.insecure_skip_verify?(controller),
          "credential_refs" => %{
            "sync" => sync_ref,
            "execution" => execution_ref,
@@ -73,11 +73,6 @@ defmodule ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot do
     end
   end
 
-  defp insecure_skip_verify?(controller) do
-    metadata = value(controller, :metadata) || %{}
-    value(metadata, :insecure_skip_verify) == true
-  end
-
   defp stringify(value) when is_map(value) do
     Map.new(value, fn {key, item} -> {to_string(key), stringify(item)} end)
   end
@@ -86,5 +81,4 @@ defmodule ServiceRadar.Automation.Ansible.ControllerSecuritySnapshot do
   defp stringify(value), do: value
 
   defp value(map, key) when is_map(map), do: Map.get(map, key) || Map.get(map, to_string(key))
-  defp value(_map, _key), do: nil
 end

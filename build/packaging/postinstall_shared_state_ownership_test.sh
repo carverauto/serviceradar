@@ -6,9 +6,20 @@ nats_postinstall="$2"
 agent_launcher="$3"
 
 agent_spec="$4"
+# shellcheck source=build/packaging/postinstall_test_helpers.sh
+source "$5"
 
-test_root="${TEST_TMPDIR:-/tmp}/agent_seed_test_$$"
+test_root="$(cd -P "${TEST_TMPDIR:-/tmp}" && pwd)/agent_seed_test_$$"
 trap 'chmod -R u+w "$test_root" 2>/dev/null || true; rm -rf "$test_root"' EXIT
+
+# Fails when a chown or chmod of the last run reached a file through a link.
+assert_nothing_landed() {
+    if [[ -e "$test_root/landed.log" ]]; then
+        echo "$1 changed a file through a link:" >&2
+        cat "$test_root/landed.log" >&2
+        exit 1
+    fi
+}
 
 prepare_fixture() {
     chmod -R u+w "$test_root" 2>/dev/null || true
@@ -26,6 +37,9 @@ EOF
     done
     printf '#!/bin/sh\nprintf "Disabled\\n"\n' > "$test_root/bin/getenforce"
     chmod +x "$test_root/bin/getenforce"
+    write_landing_guard chown
+    write_landing_guard chmod
+    write_entered_pwd
 
     # Build a test copy of the launcher mapped to $test_root and the current
     # test runner's seed owner UID while keeping the exact launcher logic intact.
@@ -46,14 +60,16 @@ fi
 
 run_agent_postinstall() {
     local target_owner="${1:-$service_owner}"
-    sed -e "s|/var/lib/serviceradar|$test_root/var/lib/serviceradar|g" \
-        -e "s|/etc/serviceradar|$test_root/etc/serviceradar|g" \
-        -e "s|/usr/local/bin/|$test_root/usr/local/bin/|g" \
-        -e "s|/usr/lib/serviceradar|$test_root/usr/lib/serviceradar|g" \
-        -e "s|serviceradar:serviceradar|$target_owner|g" \
-        -e "s|root:serviceradar|$runner_owner|g" \
-        -e "s|root:root|$runner_owner|g" \
-        "$agent_postinstall" > "$test_root/agent_postinstall"
+    # Every host has /var/lib and /etc before a package is installed.
+    mkdir -p "$test_root/var/lib" "$test_root/etc"
+    rewrite_trusted_parents < "$agent_postinstall" |
+        sed -e "s|/var/lib/serviceradar|$test_root/var/lib/serviceradar|g" \
+            -e "s|/etc/serviceradar|$test_root/etc/serviceradar|g" \
+            -e "s|/usr/local/bin/|$test_root/usr/local/bin/|g" \
+            -e "s|/usr/lib/serviceradar|$test_root/usr/lib/serviceradar|g" \
+            -e "s|serviceradar:serviceradar|$target_owner|g" \
+            -e "s|root:serviceradar|$runner_owner|g" \
+            -e "s|root:root|$runner_owner|g" > "$test_root/agent_postinstall"
     PATH="$test_root/bin:$PATH" sh "$test_root/agent_postinstall"
 }
 
@@ -171,8 +187,210 @@ for rel in agent agent/tmp agent/versions agent/versions/seed-installed; do
     status=$?
     set -e
     [[ "$status" == 77 ]]
+    assert_nothing_landed "postinstall with a symlinked $rel"
     [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" == "$before" ]]
     [[ "$(cat "$test_root/outside/sentinel")" == protected ]]
+done
+
+# An upgrade hands the cache and endpoint-inventory trees to the service account,
+# contents included, and keeps the subdirectory modes the scanner add-on set.
+state_dir="$test_root/var/lib/serviceradar"
+prepare_fixture
+mkdir -p "$state_dir/cache" "$state_dir/endpoint-inventory/spool/runs"
+touch "$state_dir/cache/stale.json" "$state_dir/endpoint-inventory/spool/runs/stale.json"
+chmod 0700 "$state_dir/cache" "$state_dir/endpoint-inventory"
+chmod 0770 "$state_dir/endpoint-inventory/spool"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$state_dir")" == "$service_owner:755" ]]
+[[ "$(stat -c '%u:%g:%a' "$state_dir/cache")" == "$service_owner:755" ]]
+[[ "$(stat -c '%u:%g:%a' "$state_dir/endpoint-inventory")" == "$service_owner:750" ]]
+[[ "$(stat -c '%u:%g:%a' "$state_dir/endpoint-inventory/spool")" == "$service_owner:770" ]]
+for rel in cache/stale.json endpoint-inventory/spool/runs/stale.json \
+    endpoint-inventory/profile endpoint-inventory/cache endpoint-inventory/tmp; do
+    [[ "$(stat -c '%u:%g' "$state_dir/$rel")" == "$service_owner" ]]
+done
+
+prepare_outside_dir() {
+    mkdir -p "$test_root/outside"
+    printf 'protected\n' > "$test_root/outside/sentinel"
+    chmod 0600 "$test_root/outside/sentinel"
+    chmod 0700 "$test_root/outside"
+    before="$(stat -c '%u:%g:%a' "$test_root/outside")"
+    sentinel_before="$(stat -c '%u:%g:%a' "$test_root/outside/sentinel")"
+}
+
+assert_outside_dir_unchanged() {
+    assert_nothing_landed "postinstall with a symlinked $1"
+    if [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" != "$before" ]] || \
+       [[ "$(ls -A "$test_root/outside")" != sentinel ]] || \
+       [[ "$(stat -c '%u:%g:%a' "$test_root/outside/sentinel")" != "$sentinel_before" ]] || \
+       ! printf 'protected\n' | cmp -s - "$test_root/outside/sentinel"; then
+        echo "postinstall changed the target of a symlinked $1" >&2
+        exit 1
+    fi
+}
+
+# A symlinked state directory is refused; once it is removed, the next run
+# installs the normal tree.
+for rel in cache endpoint-inventory endpoint-inventory/profile \
+    endpoint-inventory/spool endpoint-inventory/cache endpoint-inventory/tmp; do
+    prepare_fixture
+    prepare_outside_dir
+    mkdir -p "$(dirname "$state_dir/$rel")"
+    ln -s "$test_root/outside" "$state_dir/$rel"
+    if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+        echo "postinstall accepted symlinked $rel" >&2
+        exit 1
+    fi
+    assert_outside_dir_unchanged "$rel"
+    [[ "$(cat "$test_root/install.log")" == *"refusing symlinked $state_dir/$rel"* ]]
+    rm "$state_dir/$rel"
+    run_agent_postinstall
+    test -d "$state_dir/$rel"
+    test ! -L "$state_dir/$rel"
+    [[ "$(stat -c '%u:%g' "$state_dir")" == "$service_owner" ]]
+done
+
+# The sidecar configuration directory follows the same rule.
+sidecars_dir="$test_root/etc/serviceradar/sidecars"
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$test_root/etc/serviceradar"
+ln -s "$test_root/outside" "$sidecars_dir"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked sidecars" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged sidecars
+[[ "$(cat "$test_root/install.log")" == *"refusing symlinked $sidecars_dir"* ]]
+rm "$sidecars_dir"
+run_agent_postinstall
+test -d "$sidecars_dir"
+test ! -L "$sidecars_dir"
+[[ "$(stat -c '%u:%g:%a' "$sidecars_dir")" == "$service_owner:750" ]]
+
+# The checker configuration directories are created or kept with the mode they
+# have, given to the service account with their contents, and never reached
+# through a link.
+checkers_dir="$test_root/etc/serviceradar/checkers"
+prepare_fixture
+mkdir -p "$test_root/reference"
+mkdir "$test_root/reference/created"
+created_mode="$(stat -c '%a' "$test_root/reference/created")"
+run_agent_postinstall
+for dir in "$checkers_dir" "$checkers_dir/sweep"; do
+    test -d "$dir"
+    test ! -L "$dir"
+    [[ "$(stat -c '%u:%g:%a' "$dir")" == "$service_owner:$created_mode" ]]
+done
+
+prepare_fixture
+mkdir -p "$checkers_dir/sweep"
+printf '{}\n' > "$checkers_dir/sweep/sweep.json"
+chmod 0700 "$checkers_dir"
+chmod 0750 "$checkers_dir/sweep"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir")" == "$service_owner:700" ]]
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir/sweep")" == "$service_owner:750" ]]
+[[ "$(stat -c '%u:%g' "$checkers_dir/sweep/sweep.json")" == "$service_owner" ]]
+[[ "$(cat "$checkers_dir/sweep/sweep.json")" == '{}' ]]
+
+# While sweep is prepared nobody but root can change entries in checkers, whatever
+# mode checkers had; it gets that mode back afterwards.
+real_chown_command="$(command -v chown)"
+for start_mode in 777 775; do
+    prepare_fixture
+    mkdir -p "$checkers_dir/sweep"
+    chmod "0$start_mode" "$checkers_dir"
+    cat > "$test_root/bin/chown" <<EOF
+#!/bin/sh
+for arg; do last="\$arg"; done
+if [ "\$last" = "$checkers_dir/sweep" ] ||
+    { [ "\$last" = . ] && [ "\$PWD" = "$checkers_dir/sweep" ]; }; then
+    stat -c '%a' "$checkers_dir" >> "$test_root/checkers-modes.log"
+fi
+exec "$real_chown_command" "\$@"
+EOF
+    chmod +x "$test_root/bin/chown"
+    run_agent_postinstall
+    test -s "$test_root/checkers-modes.log"
+    while read -r locked; do
+        if (( 0$locked & 022 )); then
+            echo "checkers was $locked while sweep was prepared" >&2
+            exit 1
+        fi
+    done < "$test_root/checkers-modes.log"
+    [[ "$(stat -c '%u:%g:%a' "$checkers_dir")" == "$service_owner:$start_mode" ]]
+done
+
+for rel in checkers checkers/sweep; do
+    prepare_fixture
+    prepare_outside_dir
+    mkdir -p "$(dirname "$test_root/etc/serviceradar/$rel")"
+    ln -s "$test_root/outside" "$test_root/etc/serviceradar/$rel"
+    if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+        echo "postinstall accepted symlinked $rel" >&2
+        exit 1
+    fi
+    assert_outside_dir_unchanged "$rel"
+    [[ "$(cat "$test_root/install.log")" == *"refusing symlinked $test_root/etc/serviceradar/$rel"* ]]
+    rm "$test_root/etc/serviceradar/$rel"
+    run_agent_postinstall
+    test -d "$test_root/etc/serviceradar/$rel"
+    test ! -L "$test_root/etc/serviceradar/$rel"
+done
+
+# A linked agent.json is refused before anything uses it; a real file is accepted.
+agent_config="$test_root/etc/serviceradar/agent.json"
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$test_root/etc/serviceradar"
+ln -s "$test_root/outside/sentinel" "$agent_config"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked agent.json" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged agent.json
+[[ "$(cat "$test_root/install.log")" == *"refusing symlinked $agent_config"* ]]
+rm "$agent_config"
+printf '%s\n' '{"agent_id":"example-agent"}' > "$agent_config"
+run_agent_postinstall
+test ! -L "$agent_config"
+[[ "$(stat -c '%u:%g' "$agent_config")" == "$service_owner" ]]
+[[ "$(cat "$agent_config")" == '{"agent_id":"example-agent"}' ]]
+
+# Once the state root belongs to the service account again, its entries can be
+# replaced at any time. Replace one at that moment: the rest of the script must
+# not reach through it.
+for rel in cache endpoint-inventory; do
+    prepare_fixture
+    prepare_outside_dir
+    mv "$test_root/bin/chown" "$test_root/bin/guarded-chown"
+    cat > "$test_root/bin/chown" <<EOF
+#!/bin/sh
+set -e
+releasing=no
+for arg; do
+    shift
+    if [ "\$arg" = service-account ]; then
+        arg="$service_owner"
+        releasing=yes
+    fi
+    set -- "\$@" "\$arg"
+done
+"$test_root/bin/guarded-chown" "\$@"
+if [ "\$releasing" = yes ] && [ "\$arg" = . ] && [ "\$PWD" = "$state_dir" ]; then
+    rm -rf "$state_dir/$rel"
+    ln -s "$test_root/outside" "$state_dir/$rel"
+fi
+EOF
+    chmod +x "$test_root/bin/chown"
+    run_agent_postinstall service-account
+    if [[ ! -L "$state_dir/$rel" ]]; then
+        echo "postinstall never returned the state root to the service account" >&2
+        exit 1
+    fi
+    assert_outside_dir_unchanged "$rel"
 done
 
 prepare_fixture
@@ -183,6 +401,9 @@ status=$?
 set -e
 [[ "$status" == 78 ]]
 
+# State that belongs to another package keeps its owner: no chown, recursive or
+# not, may reach it.
+addon_token=held-by-addon:held-by-addon
 for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
     for link in none agent agent/tmp agent/versions agent/versions/seed-installed; do
         if [[ "$installer" != "$agent_postinstall" && "$installer" != "$agent_spec" && "$link" != none ]]; then
@@ -216,6 +437,9 @@ for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
                 protected_paths+=("$protected")
             fi
         fi
+        for protected in "${protected_paths[@]}"; do
+            echo "$addon_token $protected " >> "$test_root/owners.log"
+        done
         if [[ "$link" != none ]]; then
             rm -rf "$test_root/var/lib/serviceradar/$link"
             ln -s "$sentinel" "$test_root/var/lib/serviceradar/$link"
@@ -229,7 +453,7 @@ for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
         if [[ "$installer" == "$agent_spec" ]]; then
             awk '/^%post$/ { active=1; next } /^%preun/ { active=0 } active && !/^%systemd_post/ { print }' "$installer" > "$test_root/body"
         else
-            cp "$installer" "$test_root/body"
+            rewrite_trusted_parents < "$installer" > "$test_root/body"
         fi
         sed -e "s|/var/lib/serviceradar|$test_root/var/lib/serviceradar|g" \
             -e "s|/var/lib/nats|$test_root/var/lib/nats|g" \
@@ -258,7 +482,12 @@ for installer in "$agent_postinstall" "$nats_postinstall" "$agent_spec"; do
         else
             [[ "$status" != 0 ]]
         fi
+        assert_nothing_landed "$installer with link $link"
         for protected in "${protected_paths[@]}"; do
+            if [[ "$(last_owner "$protected")" != "$addon_token" ]]; then
+                echo "$installer gave $protected to $(last_owner "$protected")" >&2
+                exit 1
+            fi
             [[ "$(stat -c '%u:%g:%a' "$protected")" == "$before" ]]
             [[ "$(cat "$protected/sentinel")" == protected ]]
         done
@@ -298,6 +527,7 @@ if run_agent_postinstall "$service_owner" >/dev/null 2>&1; then
     echo "postinstall accepted symlinked host-trust" >&2
     exit 1
 fi
+assert_nothing_landed "postinstall with a symlinked host-trust"
 
 # RPM spec %post must refuse a symlinked /etc/serviceradar or host-trust before
 # enable, start, try-restart, or the systemd transaction hook.
@@ -359,6 +589,7 @@ EOF
             cat "$test_root/service-actions.log" >&2
             exit 1
         fi
+        assert_nothing_landed "spec postinstall with a symlinked $trust_link"
         [[ "$(stat -c '%u:%g:%a' "$test_root/outside")" == "$before" ]]
         [[ "$(cat "$test_root/outside/sentinel")" == protected ]]
         if [[ "$(cat "$test_root/install.log")" != *"refusing symlinked ${test_root}${trust_link}"* ]]; then
@@ -368,3 +599,64 @@ EOF
         fi
     done
 done
+
+# A directory whose mode the script tightens while it holds it gets that mode back
+# when the script stops early, so a rerun sees the original mode.
+profile_dir="$test_root/var/lib/serviceradar/endpoint-inventory/profile"
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$profile_dir"
+chmod 2770 "$profile_dir"
+[[ "$(stat -c '%a' "$profile_dir")" == 2770 ]]
+ln -s "$test_root/outside" "$test_root/var/lib/serviceradar/endpoint-inventory/spool"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked endpoint-inventory/spool" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged endpoint-inventory/spool
+[[ "$(stat -c '%a' "$profile_dir")" == 2770 ]]
+rm "$test_root/var/lib/serviceradar/endpoint-inventory/spool"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$profile_dir")" == "$service_owner:2770" ]]
+
+prepare_fixture
+prepare_outside_dir
+mkdir -p "$checkers_dir/sweep"
+chmod 0775 "$checkers_dir"
+chmod 0770 "$checkers_dir/sweep"
+ln -s "$test_root/outside/sentinel" "$test_root/etc/serviceradar/agent.json"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall accepted symlinked agent.json" >&2
+    exit 1
+fi
+assert_outside_dir_unchanged agent.json
+[[ "$(stat -c '%a' "$checkers_dir")" == 775 ]]
+[[ "$(stat -c '%a' "$checkers_dir/sweep")" == 770 ]]
+rm "$test_root/etc/serviceradar/agent.json"
+run_agent_postinstall
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir")" == "$service_owner:775" ]]
+[[ "$(stat -c '%u:%g:%a' "$checkers_dir/sweep")" == "$service_owner:770" ]]
+
+# A restoration that fails once does not stop the others, the script then fails, and
+# on its way out it gives that mode back too.
+prepare_fixture
+failing_spool="$test_root/var/lib/serviceradar/endpoint-inventory/spool"
+mkdir -p "$profile_dir" "$failing_spool"
+chmod 2770 "$profile_dir" "$failing_spool"
+real_chmod_command="$(command -v chmod)"
+cat > "$test_root/bin/chmod" <<EOF
+#!/bin/sh
+if [ "\$*" = "g+w ." ] && [ "\$PWD" = "$failing_spool" ] && [ ! -e "$test_root/failed-once" ]; then
+    : > "$test_root/failed-once"
+    exit 1
+fi
+exec "$real_chmod_command" "\$@"
+EOF
+chmod +x "$test_root/bin/chmod"
+if run_agent_postinstall > "$test_root/install.log" 2>&1; then
+    echo "postinstall succeeded although a mode could not be given back" >&2
+    exit 1
+fi
+[[ -e "$test_root/failed-once" ]]
+[[ "$(stat -c '%a' "$profile_dir")" == 2770 ]]
+[[ "$(stat -c '%a' "$failing_spool")" == 2770 ]]

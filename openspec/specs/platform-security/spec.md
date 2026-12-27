@@ -45,13 +45,21 @@ The system SHALL provide `ServiceRadarWebNGWeb.Plugs.RateLimit` that maps a buck
 
 The system SHALL apply a defense-in-depth response-header policy via `ServiceRadarWebNGWeb.Plugs.SecurityHeaders`. The policy MUST include a Content Security Policy (initially shipped in report-only mode), HSTS when the request scheme is `https`, `Referrer-Policy: strict-origin-when-cross-origin`, a Permissions-Policy that denies camera/microphone/geolocation/payment by default, and `X-Permitted-Cross-Domain-Policies: none`. The CSP MUST be switchable between report-only and enforced via runtime configuration without redeploy. Individual routes MAY opt out of CSP for documented reasons via a plug option.
 
-#### Scenario: Report-only mode emits the header without enforcing
-- **WHEN** CSP is configured for report-only
-- **THEN** responses include `content-security-policy-report-only` and the page renders without CSP-driven blocking
+In both modes, the plug MUST send `X-Frame-Options: SAMEORIGIN` even on responses without a CSP. On responses with a CSP, the browser MUST receive an enforced policy covering `frame-ancestors`, `base-uri` and `object-src`.
+
+#### Scenario: Report-only mode enforces three directives
+- **WHEN** a route supplies a CSP in report-only mode
+- **THEN** the response includes the full policy with its configured `report-uri` in `content-security-policy-report-only`, which reports violations without blocking anything
+- **AND** a separate `content-security-policy` header enforces only `frame-ancestors 'self'; base-uri 'self'; object-src 'none'`
+
+#### Scenario: Report-only mode blocks cross-origin framing
+- **WHEN** another origin tries to frame a page served with a CSP in report-only mode
+- **THEN** the browser refuses to display the page in the frame
 
 #### Scenario: Enforce mode blocks violating content
 - **WHEN** CSP is flipped to enforce via runtime config
-- **THEN** responses include `content-security-policy` and the browser blocks content that violates the directives
+- **THEN** the browser enforces the full policy in a single `content-security-policy` header
+- **AND** the plug adds only missing directives from the three enforced in report-only mode, matching names case-insensitively and preserving existing values such as `frame-ancestors 'none'`
 
 #### Scenario: CSP violation reports land in the security event stream
 - **WHEN** a browser posts a CSP violation report to `/api/security/csp-report`
@@ -282,15 +290,19 @@ The system SHALL expose `ServiceRadar.Security.AuditHistory.list_recent/1` (and 
 
 #### Scenario: actor_id filter narrows by actor across resources
 - **WHEN** the caller passes `:actor_id`
-- **THEN** the AshEvents query filters by that actor before merging while AshPaperTrail rows are filtered post-merge, so a PaperTrail page may under-fill when non-matching rows consume the per-source window
+- **THEN** the AshEvents query and the query of each AshPaperTrail version resource that has `actor` and `actor_id` attributes filter by that actor before the per-source limit, and rows that record no actor are not returned
 
 ### Requirement: Version detail diff view
 
-The system SHALL render a per-version detail surface that displays the `changes` map and the `version_action_inputs` map each as a pretty-printed JSON block. A serialized value larger than 8 KB SHALL render as a `(N bytes, truncated)` placeholder instead of inline JSON; oversized payloads MUST NOT block the page render.
+The system SHALL display `changes` and, when present, `version_action_inputs` as separate pretty-printed JSON blocks in the version detail view. A serialized value larger than 8 KB SHALL render as a `(N bytes, truncated)` placeholder instead of inline JSON; oversized payloads MUST NOT block the page render.
 
 #### Scenario: Update version shows changes and action inputs
-- **WHEN** the operator opens a version row
+- **WHEN** the operator opens a version row with stored action inputs
 - **THEN** the detail shows the `changes` map and the `version_action_inputs` map as pretty-printed JSON blocks
+
+#### Scenario: Version omits action inputs
+- **WHEN** the operator opens a version row without a `version_action_inputs` field
+- **THEN** the detail shows the changes and leaves Action inputs blank
 
 #### Scenario: Large jsonb value is truncated
 - **WHEN** a serialized value exceeds 8 KB

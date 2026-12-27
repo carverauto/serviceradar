@@ -20,6 +20,8 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
     primary_read_warning?: false
 
   alias ServiceRadar.Automation.Ansible.Changes.ScheduleGitCatalogSync
+  alias ServiceRadar.Automation.Ansible.Validations.GitSource
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @manage_check {ActorHasPermission, permission: "ansible.repositories.manage"}
@@ -106,6 +108,12 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
         :metadata
       ]
 
+      validate {GitSource, attribute: :git_url}
+      validate {GitSource, attribute: :git_ref}
+
+      validate {CredentialDestinationAuthorized,
+                reference: :credential_secret_id, destination: [:git_url]}
+
       # Seed the first sync job — the worker only re-schedules itself from
       # perform/1, so without this a new repository never syncs.
       change ScheduleGitCatalogSync
@@ -121,6 +129,12 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
         :credential_secret_id,
         :metadata
       ]
+
+      validate {GitSource, attribute: :git_url}
+      validate {GitSource, attribute: :git_ref}
+
+      validate {CredentialDestinationAuthorized,
+                reference: :credential_secret_id, destination: [:git_url]}
 
       change ScheduleGitCatalogSync
     end
@@ -158,12 +172,14 @@ defmodule ServiceRadar.Automation.Ansible.PlaybookRepository do
     attribute :git_url, :string do
       allow_nil? false
       public? true
+      constraints trim?: false
       description "HTTPS git remote, e.g. https://github.com/example/playbooks.git"
     end
 
     attribute :git_ref, :string do
       allow_nil? false
       public? true
+      constraints trim?: false
       default "main"
       description "Branch or tag to sync from"
     end

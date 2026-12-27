@@ -24,12 +24,15 @@ members = [
     "rust/zen-normalize",
     "rust/dgraph-migrate",
     "rust/network-config-downparser",
+    "rust/snmp-mib",
+    "rust/snmp-mib-compiler",
     "rust/dgraph-topology",
     "rust/topology-atlas",
     "rust/edge-onboarding",
     "rust/bmp-collector",
     "rust/flowgger",
     "rust/trapd",
+    "rust/snmp-trap",
     "rust/otel",
     "rust/log-collector",
     "rust/afpacket",
@@ -75,8 +78,9 @@ rust-version = "1.98.0"
 # the features it uses; `std` is hoisted since nothing in this workspace is no_std.
 # Small crates are a bare version. Keep alphabetical.
 anyhow = "1.0"
-# 0.7.6 is the first release on bgpkit-parser 0.20 and declares MSRV 1.93.
-arancini-lib = "=0.7.6"
+# It hands out bgpkit-parser types, so bgpkit-parser below stays on the release that
+# arancini-lib depends on (0.8.0: ^0.26).
+arancini-lib = "=0.8.0"
 arrow-array = "60.1"
 arrow-ipc = "60.1"
 arrow-schema = "60.1"
@@ -88,7 +92,8 @@ axum = "0.8"
 aya-build = "0.2.1"
 base64 = "0.22"
 bb8 = "0.8"
-bgpkit-parser = { version = "0.20", default-features = false }
+bgpkit-parser = { version = "0.26", default-features = false }
+bytemuck = "1"
 bytes = "1"
 capnp = "0.28"
 capnpc = "0.28"
@@ -98,10 +103,10 @@ clap = "4"
 # Without the default features: no plots, no rayon. The measurements print to the log.
 criterion = { version = "0.8", default-features = false }
 crossbeam-channel = "0.5"
-deep_causality = "0.20"
+deep_causality = "0.21"
 deep_causality_algebra = "0.4"
 deep_causality_core = "0.14"
-deep_causality_data_structures = "0.11"
+deep_causality_data_structures = "0.12"
 deep_causality_linear = "0.2"
 deep_causality_sparse = "0.2"
 deep_causality_tensor = "0.6"
@@ -140,6 +145,8 @@ libc = "0.2"
 log = "0.4"
 longshore_s3 = "0.2.0"
 may = { version = "~0.3", default-features = false }
+# Exact-pinned: the patched copy below carries our fixes for this version.
+mib-rs = { version = "=0.10.0", default-features = false }
 # Test-only: the MySQL-protocol client the SRQL dialect parity harness
 # (//integration_tests/srql_parity) uses to reach a StarRocks FE. "minimal-rust" is the
 # pure-Rust flate2 backend and NO TLS provider: the dropped defaults are zlib (a C build)
@@ -166,7 +173,7 @@ phf = "0.14"
 phf_codegen = "0.11"
 # Exact-pinned: it selects the pq-src version that //third_party/rust_patches:pq_src_fortify_patch
 # is written against, and a patch that no longer applies fails the fetch.
-pq-sys = "=0.7.6"
+pq-sys = "=0.7.10"
 pretty_assertions = "1"
 proptest = "1"
 # default = ["protobuf"]: without it prometheus swaps in its own
@@ -190,7 +197,7 @@ protoc-gen-tonic = "0.5"
 quick-xml = "0.42"
 quickcheck = "1"
 rand = "0.10"
-rcgen = "0.12"
+rcgen = "0.14"
 redis = { version = "1.4", default-features = false }
 regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
 regex-automata = { version = "0.4", default-features = false, features = ["std"] }
@@ -229,7 +236,7 @@ tower = "0.5"
 tower-http = { version = "0.7", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
-ultragraph = "0.10"
+ultragraph = "0.11"
 ureq = "3.3"
 urlencoding = "2"
 uuid = { version = "1", default-features = false, features = ["std"] }
@@ -249,10 +256,10 @@ lto = true
 debug-assertions = false
 panic = "abort"
 
-# Security patch rationale and removal instructions:
-# third_party/rust_patches/tonic-0.14.6/README.serviceradar.md
+# Patch rationale and removal instructions: README.serviceradar.md in each directory.
 [patch.crates-io]
 async-nats = { path = "third_party/rust_patches/async-nats-0.53.0" }
+mib-rs = { path = "third_party/rust_patches/mib-rs-0.10.0" }
 tonic = { path = "third_party/rust_patches/tonic-0.14.6" }
 
 # Crate build configuration, read by rules_rs from Cargo's own metadata table.

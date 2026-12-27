@@ -153,14 +153,23 @@ session, send the CSRF token in the `x-csrf-token` header. The server checks
 it before it can read a token in the body. Bearer tokens and API keys are
 unaffected.
 
-If the server rejects a request while you are still uploading, your client
-may see a connection reset instead of `401`, `403` or `429`.
+Topology filter POSTs have a 64 KiB limit. The automation callback for
+`remote_access.ssh_ca.bundle.read` has a 4 KiB limit and returns `401` with
+`callback_denied` if the body exceeds it. These limits and the sign-in and
+`/oauth` limits above apply even when the path contains percent-encoded
+characters or ends in a slash.
 
 If a body exceeds the limit that applies to its route and content type, the
 server normally returns `400` with `error: "malformed_request"`. A JSON
 document made of very many small values can receive the same answer below its byte
 limit, because it needs too much memory to decode. Split a large import into
-several requests. Sign-in and `/oauth` requests have the smaller limit above.
+several requests.
+
+Over HTTP/1.1, if the server refuses the body or responds before it finishes
+reading it, the response carries `connection: close`. Open a new connection
+for the next request. If you are still uploading, your client may see a
+connection reset instead of the response, including a `401`, `403` or `429`.
+HTTP/2 connections stay open.
 
 ## Run an SRQL query — `POST /api/query`
 
@@ -410,6 +419,24 @@ a JSON `Content-Type`, and error states map to `503` (`horizon_not_configured`),
 `502` (`horizon_upstream_invalid` or `horizon_upstream_unavailable`), and `504`
 (`horizon_upstream_timeout`).
 
+## Ad-hoc scan targets
+
+ServiceRadar checks the inventory restriction at dispatch for every ad-hoc
+scan, even if the requester cannot read the policy. Changes apply to the
+next submission from an open scan page. The restriction defaults to off
+when no policy has been saved. If the policy lookup fails, ServiceRadar
+restricts scans to inventory until the lookup succeeds.
+
+When restricted, each target must match the inventory IP of a non-deleted
+device the requester can view. Without `devices.view`, every target fails
+this check. If any target fails, ServiceRadar refuses the entire scan,
+creates no agent command, and removes the pending run from scan history.
+
+`POST /api/v1/scans` returns HTTP 409 with `error` set to
+`targets_not_in_inventory` and only the rejected addresses in `missing`.
+The scan page lists those addresses and lets users with permission add
+missing devices before retrying.
+
 ## Other endpoints
 
 The published [API specification](/api/) documents the remaining stable
@@ -418,6 +445,11 @@ endpoints, including:
 - `GET /api/devices` and `GET /api/devices/{uid}` — browse the device
   inventory.
 - `GET /api/devices/ocsf/export` — export devices as OCSF Device objects.
+- `GET /api/devices/deleted-seen`, `GET /api/devices/deleted-seen/summary`
+  and `POST /api/devices/{uid}/deleted-seen/*`:
+  review deleted devices that something still finds, and restore them,
+  keep them deleted or add a separate device. See [Network
+  Sweeps](./network-sweeps.md#deleted-devices-that-a-sweep-still-finds).
 - `GET` and `POST /api/v1/identity/resolve` — turn an address into a device
   UID without probing it. See [Resolve a Device
   Identity](./identity-resolve.md).

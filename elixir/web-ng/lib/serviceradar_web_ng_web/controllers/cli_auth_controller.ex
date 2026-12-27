@@ -19,7 +19,8 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
      stamps the user's id.
   3. CLI polls `/token` with the device code. Until the row is approved,
      we return RFC 8628 §3.5 errors (`authorization_pending`,
-     `slow_down`, `expired_token`, `access_denied`). On approval, we mint
+     `slow_down`, `expired_token`, `access_denied`). After approval and
+     a successful grant check against the current policy, we mint
      a Guardian JWT (`typ: "api"`, default 30-day TTL), persist the
      `cli_sessions` metadata row keyed on the JWT's jti, and return the
      token in the OAuth shape the CLI already parses. An approval buys one
@@ -28,9 +29,9 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   Tokens validate through the existing `ApiAuth` plug — same code path
   as the existing OAuth `password` and `client_credentials` grants.
 
-  RBAC (proposal §12) lands in a follow-up commit; for the MVP we
-  default `cli_auth_enabled = true`, `cli_session_ttl_days = 30`, and
-  `cli_allowed_scopes = ["dashboard.publish"]`.
+  `ServiceRadar.Identity.AuthorizationSettings` defines the CLI policy defaults.
+  `ServiceRadarWebNGWeb.Auth.NarrowScopes` limits which routes a CLI grant can
+  reach. The user's account permissions still apply.
   """
 
   use ServiceRadarWebNGWeb, :controller
@@ -320,8 +321,10 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   defp issue_token(conn, row, settings, actor) do
     ttl_days = settings[:cli_session_ttl_days] || @fallback_session_ttl_days
 
-    with {:ok, user} <- load_user(row.user_id, actor),
-         scopes = parse_scopes(row.scope),
+    scopes = parse_scopes(row.scope)
+
+    with :ok <- grant_check(grant_allowed?(row, scopes, settings)),
+         {:ok, user} <- load_user(row.user_id, actor),
          {:ok, jwt, claims} <-
            Guardian.create_api_token(user,
              scopes: scopes,
@@ -354,6 +357,9 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
         })
       )
     else
+      {:error, :invalid_grant} ->
+        error_response(conn, 400, "invalid_grant", "Scope is not allowed for this grant")
+
       {:error, :user_not_found} ->
         Logger.error("CLI token issue failed: approving user #{row.user_id} not found")
         error_response(conn, 400, "invalid_grant", "Approving user no longer exists")
@@ -428,6 +434,12 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
     end
   end
 
+  defp grant_allowed?(%CliAuthorizationCode{}, scopes, _settings), do: CliPkce.supports_scopes?(scopes)
+
+  defp grant_allowed?(%DeviceAuthorization{}, scopes, settings) do
+    "ansible.operate" not in scopes or "ansible.operate" in (settings[:cli_allowed_scopes] || [])
+  end
+
   defp grant_check(true), do: :ok
   defp grant_check(false), do: {:error, :invalid_grant}
 
@@ -442,8 +454,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   defp validate_client(client_id) when client_id in @valid_clients, do: {:ok, client_id}
   defp validate_client(_), do: {:error, :invalid_client}
 
-  defp validate_scope(nil, settings), do: {:ok, default_scope(settings)}
-  defp validate_scope("", settings), do: {:ok, default_scope(settings)}
+  defp validate_scope(scope, settings) when scope in [nil, ""], do: default_scope(settings)
 
   defp validate_scope(scope, settings) when is_binary(scope) do
     requested = parse_scopes(scope)
@@ -460,8 +471,11 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
 
   defp default_scope(settings) do
     case settings[:cli_allowed_scopes] || @fallback_allowed_scopes do
-      [first | _] -> first
-      _ -> "dashboard.publish"
+      [first | _] ->
+        if "ansible.operate" in parse_scopes(first), do: {:error, :invalid_scope}, else: {:ok, first}
+
+      _ ->
+        {:ok, "dashboard.publish"}
     end
   end
 

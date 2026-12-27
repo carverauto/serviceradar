@@ -12,9 +12,10 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
   id when the evidence is strong enough, and records a `succession_review` decision when it is
   not.
 
-  A component the sweep blocks, or a pair a merge guard refuses, is recorded with its evidence
-  fingerprint (`BlockFingerprint`, design D9). The next run skips it while the fingerprint is
-  unchanged: it is counted as blocked and unchanged, and neither attempted nor recorded again.
+  The sweep records an evidence fingerprint (`BlockFingerprint`, design D9) for component
+  blocks and the merge guards listed by `MergeEngine.block_decision_keys/2`. While the
+  fingerprint matches, the next run counts the component as blocked and unchanged
+  without retrying the merge or recording the decision again.
 
   Each run's counts are emitted as `[:serviceradar, :identity_reconciler, :run]`, followed by
   the inventory gauges of `PopulationGauges`. Each stage and candidate scan also emits

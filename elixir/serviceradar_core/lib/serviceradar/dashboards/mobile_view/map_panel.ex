@@ -7,7 +7,7 @@ defmodule ServiceRadar.Dashboards.MobileView.MapPanel do
 
   import ServiceRadar.Dashboards.MobileView.Checks
 
-  @panel_keys ~w(title visual_type layout display_config visual_config layers fit view)
+  @panel_keys ~w(title section visual_type layout display_config visual_config layers fit view)
   @layer_keys ~w(id type frame where min_zoom max_zoom sheet)
   @zoom 0..22
   @radius 1..64
@@ -173,6 +173,10 @@ defmodule ServiceRadar.Dashboards.MobileView.MapPanel do
 
   defp cluster(%{"cluster" => _cluster}, path, _frame), do: ["#{path}.cluster must be an object"]
   defp cluster(_layer, _path, _frame), do: []
+
+  @doc "Checks a panel or layer's optional `sheet` object against `frame`."
+  @spec validate_sheet(map(), String.t(), map() | nil) :: [String.t()]
+  def validate_sheet(holder, path, frame), do: sheet(holder, path, frame)
 
   defp sheet(%{"sheet" => sheet}, path, frame) when is_map(sheet) do
     path = "#{path}.sheet"

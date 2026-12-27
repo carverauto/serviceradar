@@ -6,13 +6,12 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
   * `GET  /api/v1/scans/:id` - run status (`scans.read`)
   * `GET  /api/v1/scans/:id/results` - results (`scans.read`)
 
-  Honors the inventory-scoping guardrail (409 with the offending IPs).
+  A scan the core refuses because the scan policy restricts targets to inventory
+  answers 409 with the offending IPs.
   """
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.Inventory.Device
-  alias ServiceRadar.Scans.ScanPolicySettings
   alias ServiceRadar.Scans.ScanResult
   alias ServiceRadar.Scans.ScanRun
   alias ServiceRadarWebNG.RBAC
@@ -27,8 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
          {:ok, targets} <- fetch_targets(params),
          {:ok, modes} <- fetch_modes(params),
          ports = normalize_ports(params["ports"]),
-         :ok <- validate_tcp_ports(modes, ports),
-         :ok <- check_inventory(scope, targets) do
+         :ok <- validate_tcp_ports(modes, ports) do
       attrs = %{
         agent_id: agent_id,
         modes: modes,
@@ -44,7 +42,8 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
                  scan_run_id: run.id,
                  modes: modes,
                  ports: ports,
-                 mtr_protocol: params["mtr_protocol"]
+                 mtr_protocol: params["mtr_protocol"],
+                 actor: scope.user
                ) do
             {:ok, command_id} ->
               ScanRun.update_status(run, %{scan_command_id: command_id}, scope: scope)
@@ -52,6 +51,11 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
               conn
               |> put_status(:accepted)
               |> json(%{"id" => run.id, "status" => "pending", "command_id" => command_id})
+
+            {:error, {:targets_not_in_inventory, missing}} ->
+              # A refused request leaves no run behind.
+              _ = ScanRun.discard_refused(run, scope: scope)
+              blocked(conn, missing)
 
             {:error, reason} ->
               ScanRun.update_status(run, %{status: :failed, error: inspect(reason)}, scope: scope)
@@ -63,7 +67,6 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
       end
     else
       {:error, :forbidden} -> error(conn, :forbidden, "forbidden", "missing scans.execute permission")
-      {:error, {:blocked, missing}} -> blocked(conn, missing)
       {:error, code, message} -> error(conn, :bad_request, code, message)
     end
   end
@@ -152,35 +155,6 @@ defmodule ServiceRadarWebNGWeb.Api.ScanController do
 
   defp validate_tcp_ports(modes, ports) do
     if "tcp" in modes and ports == [], do: {:error, "missing_ports", "tcp mode requires ports"}, else: :ok
-  end
-
-  defp check_inventory(scope, targets) do
-    if restrict?(scope) do
-      missing = Enum.reject(targets, &ip_in_inventory?(&1, scope))
-      if missing == [], do: :ok, else: {:error, {:blocked, missing}}
-    else
-      :ok
-    end
-  end
-
-  defp restrict?(scope) do
-    case ScanPolicySettings.get_settings(scope: scope) do
-      {:ok, %{restrict_to_inventory: v}} -> v == true
-      _ -> false
-    end
-  rescue
-    _ -> false
-  end
-
-  defp ip_in_inventory?(ip, scope) do
-    # get_by_ip is an Ash read: {:ok, [Device.t()]} | {:error, _}, never {:ok, nil}.
-    case Device.get_by_ip(ip, false, scope: scope) do
-      {:ok, []} -> false
-      {:ok, _} -> true
-      _ -> false
-    end
-  rescue
-    _ -> false
   end
 
   defp get_run(scope, id) do

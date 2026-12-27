@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "included_through": 20261031085513,
+  "included_through": 20261226200000,
   "schema_file": "platform_schema.sql",
-  "schema_sha256": "d8bf3ee8715de21bd044474895b8efb5ec871f644f3829a624dd18b7766a920e",
+  "schema_sha256": "0d5e66e9196dd16897d702f83a95a9bbc3bcbb46e984b4ffe571d1761cca9870",
   "postgres_major": 18,
   "generated_from": "migration-replayed empty database"
 }

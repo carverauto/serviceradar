@@ -7,6 +7,7 @@ use std::time::Duration as StdDuration;
 
 mod alert_order;
 mod dashboards_refused;
+mod deleted_device_sightings;
 mod device_queries;
 mod entity_examples;
 mod keyset;

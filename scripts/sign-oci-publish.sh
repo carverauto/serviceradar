@@ -164,40 +164,80 @@ if [[ ${#image_rows[@]} -eq 0 ]]; then
   exit 1
 fi
 
-failed_images=()
+sign_concurrency="${SERVICERADAR_SIGN_CONCURRENCY:-6}"
+if [[ ! "${sign_concurrency}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: invalid SERVICERADAR_SIGN_CONCURRENCY: ${sign_concurrency}" >&2
+  exit 1
+fi
 
-for row in "${image_rows[@]}"; do
+sign_work_dir="$(mktemp -d)"
+cleanup_sign_work() {
+  rm -rf "${sign_work_dir}"
+  cosign_cleanup_temp_files
+}
+trap cleanup_sign_work EXIT
+
+sign_one_row() {
+  local idx="$1"
+  local row="$2"
+  local repository digest_target digest digest_source digest_file ref
+  local fail_file="${sign_work_dir}/${idx}.fail"
+  local log_file="${sign_work_dir}/${idx}.log"
+
   IFS='|' read -r repository digest_target <<<"${row}"
   if [[ -n "${SIGN_REGISTRY_TAG}" ]]; then
-    if ! digest="$(oci_registry_digest "${repository}:${SIGN_REGISTRY_TAG}")"; then
-      echo "error: failed to resolve published OCI digest for ${repository}:${SIGN_REGISTRY_TAG}" >&2
-      failed_images+=("${repository}:${SIGN_REGISTRY_TAG}")
-      continue
+    if ! digest="$(oci_registry_digest "${repository}:${SIGN_REGISTRY_TAG}" 2>>"${log_file}")"; then
+      echo "error: failed to resolve published OCI digest for ${repository}:${SIGN_REGISTRY_TAG}" >>"${log_file}"
+      printf '%s\n' "${repository}:${SIGN_REGISTRY_TAG}" >"${fail_file}"
+      return 0
     fi
     digest="$(tr -d '[:space:]' <<<"${digest}")"
     digest_source="published registry tag ${repository}:${SIGN_REGISTRY_TAG}"
   else
     digest_file="${IMAGE_METADATA_DIR}/${digest_target}.json.sha256"
     if [[ ! -f "${digest_file}" ]]; then
-      echo "error: missing Bazel OCI digest metadata for ${repository}: ${digest_file}" >&2
-      failed_images+=("${repository}")
-      continue
+      echo "error: missing Bazel OCI digest metadata for ${repository}: ${digest_file}" >>"${log_file}"
+      printf '%s\n' "${repository}" >"${fail_file}"
+      return 0
     fi
     digest="$(tr -d '[:space:]' < "${digest_file}")"
     digest_source="Bazel OCI digest metadata ${digest_file}"
   fi
 
   if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "error: invalid digest from ${digest_source}: ${digest}" >&2
-    failed_images+=("${repository}")
-    continue
+    echo "error: invalid digest from ${digest_source}: ${digest}" >>"${log_file}"
+    printf '%s\n' "${repository}" >"${fail_file}"
+    return 0
   fi
 
   ref="${repository}@${digest}"
-  if ! sign_image_ref "${ref}"; then
-    echo "error: failed to sign ${ref}" >&2
-    failed_images+=("${ref}")
-    continue
+  if ! sign_image_ref "${ref}" >>"${log_file}" 2>&1; then
+    echo "error: failed to sign ${ref}" >>"${log_file}"
+    printf '%s\n' "${ref}" >"${fail_file}"
+    return 0
+  fi
+}
+
+pids=()
+for idx in "${!image_rows[@]}"; do
+  sign_one_row "${idx}" "${image_rows[$idx]}" &
+  pids+=("$!")
+  if (( ${#pids[@]} >= sign_concurrency )); then
+    wait "${pids[0]}"
+    pids=("${pids[@]:1}")
+  fi
+done
+for pid in "${pids[@]}"; do
+  wait "${pid}"
+done
+
+failed_images=()
+for idx in "${!image_rows[@]}"; do
+  if [[ -f "${sign_work_dir}/${idx}.log" ]]; then
+    cat "${sign_work_dir}/${idx}.log"
+  fi
+  if [[ -f "${sign_work_dir}/${idx}.fail" ]]; then
+    failed_images+=("$(cat "${sign_work_dir}/${idx}.fail")")
   fi
 done
 

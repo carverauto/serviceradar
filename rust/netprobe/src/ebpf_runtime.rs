@@ -30,7 +30,6 @@ use crate::{
     config::Config,
     ebpf_loader::load_netprobe_ebpf,
     event_queue::EventSender,
-    external_flow::SharedExternalFlowMatcher,
     fingerprint::{FingerprintAccumulator, P0fSignatureRuntime},
     kernel::ensure_supported_kernel,
     kernel_layout::{InetSockSetStateLayout, detect_inet_sock_set_state_layout},
@@ -91,7 +90,6 @@ impl NetprobeEbpfRuntime {
         process_snapshots: ProcessSnapshotSender,
         census_snapshots: broadcast::Sender<DeviceCensusSnapshot>,
         mdns_snapshots: broadcast::Sender<MdnsSnapshot>,
-        external_flow_matcher: SharedExternalFlowMatcher,
         fingerprint_gate: Arc<std::sync::Mutex<FingerprintEventGate>>,
         dpi_gate: Arc<DpiEventGate>,
     ) -> Result<Self> {
@@ -133,7 +131,6 @@ impl NetprobeEbpfRuntime {
             attribution_reader,
             flow_attribution_events,
             process_snapshots,
-            external_flow_matcher,
             metrics.clone(),
             flow_attribution_runtime_config(config),
         )?;
@@ -892,7 +889,6 @@ mod loaded_tcp_tests {
             FlowPidRecord,
         },
         event_queue,
-        external_flow::SharedExternalFlowMatcher,
         metrics::Metrics,
         proto::netprobe::{FlowAttributionEvent, ProcessSnapshot},
     };
@@ -992,7 +988,6 @@ mod loaded_tcp_tests {
             reader,
             Some(event_tx),
             process_snapshot_tx,
-            SharedExternalFlowMatcher::new(120_000),
             metrics.clone(),
             FlowAttributionRuntimeConfig {
                 process_snapshot_interval: None,

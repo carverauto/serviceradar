@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData do
   alias ServiceRadarWebNG.Dashboards.PanelData.Chart
   alias ServiceRadarWebNG.Dashboards.PanelData.Forecast
   alias ServiceRadarWebNG.Dashboards.PanelData.Gauge
+  alias ServiceRadarWebNG.Dashboards.PanelData.KpiGrid
   alias ServiceRadarWebNG.Dashboards.PanelData.Pivot
   alias ServiceRadarWebNG.Dashboards.PanelData.Stat
   alias ServiceRadarWebNG.Dashboards.PanelData.StatusList
@@ -17,7 +18,17 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData do
   # The most a client is sent. Each row of the query can add a row and a column.
   @pivot_limits [max_rows: 100, max_columns: 50]
 
-  @type kind :: :value | :gauge | :availability | :forecast | :series | :categories | :status_list | :pivot | :table
+  @type kind ::
+          :value
+          | :gauge
+          | :availability
+          | :forecast
+          | :series
+          | :categories
+          | :status_list
+          | :pivot
+          | :kpi_grid
+          | :table
 
   @doc """
   The kind of data in `panel` and the data itself. `trend` is the answer of the
@@ -43,6 +54,9 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData do
 
       "pivot" ->
         {:pivot, Pivot.build(panel, rows, fields, @pivot_limits)}
+
+      "kpi_grid" ->
+        {:kpi_grid, KpiGrid.build(panel, rows, fields)}
 
       _table ->
         {:table, Table.build(panel, rows, fields)}

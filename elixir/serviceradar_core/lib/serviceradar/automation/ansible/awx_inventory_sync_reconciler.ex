@@ -328,7 +328,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxInventorySyncReconciler do
              "api_token_secret_ref" => SecretRefs.network_credential_ref(secret_id),
              "credential_broker" => grant,
              "timeout_ms" => timeout_ms,
-             "insecure_skip_verify" => metadata_bool(controller, "insecure_skip_verify", false)
+             "insecure_skip_verify" => Controller.insecure_skip_verify?(controller)
            })
        }}
     end
@@ -385,14 +385,6 @@ defmodule ServiceRadar.Automation.Ansible.AwxInventorySyncReconciler do
     map
     |> metadata()
     |> ValueUtils.int_value([key, String.to_atom(key)], default)
-  end
-
-  defp metadata_bool(map, key, default) do
-    case raw_value(metadata(map), [key, :insecure_skip_verify]) do
-      true -> true
-      false -> false
-      _ -> default
-    end
   end
 
   defp metadata(map), do: raw_value(map, [:metadata, "metadata"]) || %{}

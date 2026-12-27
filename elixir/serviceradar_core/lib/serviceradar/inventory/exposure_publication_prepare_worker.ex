@@ -102,23 +102,43 @@ defmodule ServiceRadar.Inventory.ExposurePublicationPrepareWorker do
 
   defp page("assessments", args) do
     after_id = Ecto.UUID.dump!(args["cursor"] || "00000000-0000-0000-0000-000000000000")
+    device_uid = args["device_uid"]
+
+    {filter_sql, params} =
+      if is_nil(device_uid) do
+        {"WHERE id > $1", [after_id]}
+      else
+        {"WHERE id > $1 AND device_uid = $2", [after_id, device_uid]}
+      end
 
     rows =
       Repo.query!(
         """
-        SELECT id::text, device_uid, package_identity_key, cve_id,
-          last_exposure_publication IS NULL OR
-          NOT EXISTS (SELECT 1 FROM platform.device_fleet_ordinals o WHERE o.uid = a.device_uid
-            AND o.ordinal = (a.last_exposure_publication->>'device_ord')::bigint) OR
-          NOT EXISTS (SELECT 1 FROM platform.exposure_dimension_state d WHERE d.kind = 'cve'
-            AND d.ordinal = (a.last_exposure_publication->>'cve_ord')::bigint) OR
-          NOT EXISTS (SELECT 1 FROM platform.exposure_dimension_state d WHERE d.kind = 'package'
-            AND d.ordinal = (a.last_exposure_publication->>'pkgver_ord')::bigint)
-        FROM platform.endpoint_vulnerability_assessments a
-        WHERE id > $1 AND ($2::text IS NULL OR device_uid = $2)
-        ORDER BY id LIMIT #{@page_size}
+        WITH page AS MATERIALIZED (
+          SELECT id, device_uid, package_identity_key, cve_id, last_exposure_publication
+          FROM platform.endpoint_vulnerability_assessments
+          #{filter_sql}
+          ORDER BY id
+          LIMIT #{@page_size}
+        )
+        SELECT a.id::text, a.device_uid, a.package_identity_key, a.cve_id,
+          a.last_exposure_publication IS NULL OR
+          o.uid IS NULL OR
+          cve.ordinal IS NULL OR
+          pkg.ordinal IS NULL
+        FROM page a
+        LEFT JOIN platform.device_fleet_ordinals o
+          ON o.uid = a.device_uid
+          AND o.ordinal = (a.last_exposure_publication->>'device_ord')::bigint
+        LEFT JOIN platform.exposure_dimension_state cve
+          ON cve.kind = 'cve'
+          AND cve.ordinal = (a.last_exposure_publication->>'cve_ord')::bigint
+        LEFT JOIN platform.exposure_dimension_state pkg
+          ON pkg.kind = 'package'
+          AND pkg.ordinal = (a.last_exposure_publication->>'pkgver_ord')::bigint
+        ORDER BY a.id
         """,
-        [after_id, args["device_uid"]]
+        params
       ).rows
 
     {rows, "watermarks"}
@@ -126,23 +146,44 @@ defmodule ServiceRadar.Inventory.ExposurePublicationPrepareWorker do
 
   defp page("watermarks", args) do
     [uid, package, cve] = args["cursor"] || ["", "", ""]
+    device_uid = args["device_uid"]
+
+    {filter_sql, params} =
+      if is_nil(device_uid) do
+        {"WHERE (device_uid, package_identity_key, cve_id) > ($1, $2, $3)", [uid, package, cve]}
+      else
+        {"WHERE (device_uid, package_identity_key, cve_id) > ($1, $2, $3) AND device_uid = $4",
+         [uid, package, cve, device_uid]}
+      end
 
     rows =
       Repo.query!(
         """
-        SELECT device_uid, package_identity_key, cve_id, payload IS NULL OR
-          NOT EXISTS (SELECT 1 FROM platform.device_fleet_ordinals o WHERE o.uid = w.device_uid
-            AND o.ordinal = (w.payload->>'device_ord')::bigint) OR
-          NOT EXISTS (SELECT 1 FROM platform.exposure_dimension_state d WHERE d.kind = 'cve'
-            AND d.ordinal = (w.payload->>'cve_ord')::bigint) OR
-          NOT EXISTS (SELECT 1 FROM platform.exposure_dimension_state d WHERE d.kind = 'package'
-            AND d.ordinal = (w.payload->>'pkgver_ord')::bigint)
-        FROM platform.exposure_fact_watermarks w
-        WHERE (device_uid, package_identity_key, cve_id) > ($1, $2, $3)
-          AND ($4::text IS NULL OR device_uid = $4)
-        ORDER BY device_uid, package_identity_key, cve_id LIMIT #{@page_size}
+        WITH page AS MATERIALIZED (
+          SELECT device_uid, package_identity_key, cve_id, payload
+          FROM platform.exposure_fact_watermarks
+          #{filter_sql}
+          ORDER BY device_uid, package_identity_key, cve_id
+          LIMIT #{@page_size}
+        )
+        SELECT w.device_uid, w.package_identity_key, w.cve_id,
+          w.payload IS NULL OR
+          o.uid IS NULL OR
+          cve.ordinal IS NULL OR
+          pkg.ordinal IS NULL
+        FROM page w
+        LEFT JOIN platform.device_fleet_ordinals o
+          ON o.uid = w.device_uid
+          AND o.ordinal = (w.payload->>'device_ord')::bigint
+        LEFT JOIN platform.exposure_dimension_state cve
+          ON cve.kind = 'cve'
+          AND cve.ordinal = (w.payload->>'cve_ord')::bigint
+        LEFT JOIN platform.exposure_dimension_state pkg
+          ON pkg.kind = 'package'
+          AND pkg.ordinal = (w.payload->>'pkgver_ord')::bigint
+        ORDER BY w.device_uid, w.package_identity_key, w.cve_id
         """,
-        [uid, package, cve, args["device_uid"]]
+        params
       ).rows
 
     {rows, "done"}

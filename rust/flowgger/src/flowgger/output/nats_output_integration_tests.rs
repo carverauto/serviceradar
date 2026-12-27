@@ -370,7 +370,7 @@ fn write_policy(path: &std::path::Path, allowed_fingerprint: String) {
 #[cfg(unix)]
 #[test]
 fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending() {
-    use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa, SanType};
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, SanType};
     use rustls::pki_types::{CertificateDer, pem::PemObject};
 
     let Some(privileged) = privileged_directory() else {
@@ -389,16 +389,15 @@ fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending()
 
     let mut authority = CertificateParams::default();
     authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let authority = Certificate::from_params(authority).unwrap();
+    let authority = CertifiedIssuer::self_signed(authority, KeyPair::generate().unwrap()).unwrap();
     let leaf = || {
         let mut params = CertificateParams::default();
         params.subject_alt_names = vec![SanType::IpAddress("127.0.0.1".parse().unwrap())];
-        Certificate::from_params(params).unwrap()
+        let key = KeyPair::generate().unwrap();
+        let certificate = params.signed_by(&key, &authority).unwrap();
+        (certificate.pem(), key.serialize_pem())
     };
-    let (broker_leaf, client_leaf) = (leaf(), leaf());
-    // Signing is randomized: sign each leaf once and fingerprint that PEM.
-    let broker_pem = broker_leaf.serialize_pem_with_signer(&authority).unwrap();
-    let client_pem = client_leaf.serialize_pem_with_signer(&authority).unwrap();
+    let ((broker_pem, broker_key), (client_pem, client_key)) = (leaf(), leaf());
     let fingerprint = |pem: &str| {
         serviceradar_cert_policy::fingerprint(
             &CertificateDer::from_pem_slice(pem.as_bytes()).unwrap(),
@@ -413,11 +412,11 @@ fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending()
         std::fs::write(&path, contents).unwrap();
         path
     };
-    let authority_file = file("ca.pem", authority.serialize_pem().unwrap());
+    let authority_file = file("ca.pem", authority.pem());
     let broker_certificate = file("broker.pem", broker_pem);
-    let broker_key = file("broker-key.pem", broker_leaf.serialize_private_key_pem());
+    let broker_key = file("broker-key.pem", broker_key);
     let client_certificate = file("client.pem", client_pem);
-    let client_key = file("client-key.pem", client_leaf.serialize_private_key_pem());
+    let client_key = file("client-key.pem", client_key);
     let policy = privileged.path().join("nats-policy.json");
     write_policy(&policy, broker_fingerprint);
 

@@ -95,9 +95,9 @@ It has weaknesses that we must handle:
 - **Results depend on file order.** We always pass an ordered source list and
   choose the winning name for a shared OID ourselves.
 
-We carry a pinned copy with fixes for nesting depth, range expansion, OID length,
-recovery after a stray token and lowercase names, and offer them upstream. Long
-import chains, long type chains and mass duplicates are refused before compiling.
+Only the compiler depends on the [patched parser](../../../third_party/rust_patches/mib-rs-0.10.0/README.serviceradar.md).
+It follows import and type chains without recursion and rejects excessive
+duplicates before resolution.
 The project is young and has one main author, so we plan to maintain this copy.
 
 ## Decision 4: The catalog
@@ -108,7 +108,7 @@ Three immutable files, each named by its SHA-256 and listed in the index:
   with names, enumerations, display hints, units, notification objects and
   severity. It includes plain nodes, so enterprise and identity OIDs have names.
 - **Detail file**, used by core: descriptions, syntax text, module information and
-  the parent and child index.
+  parent links for building the child index.
 - **Source set**, used by core's compiler: module text, so that an upload can
   import a shipped module.
 
@@ -121,7 +121,12 @@ not memory-mapped, because a truncated mapped file would crash the process.
 
 **Which name wins.** Operator modules, then standard modules, then the pack that
 declares the enterprise number, then other packs in manifest order, then the
-newest revision. Losing names are kept in the conflict report.
+newest revision. Losing names are kept in the conflict report. A name that only
+labels a step inside another OID, such as `{ enterprises acme(9) 1 }`, does not
+define that OID: it loses to every definition and is left out of an operator
+layer. Within one pack, a newer plain identifier keeps the type, enumeration and
+notification objects of the full definition of the same OID. A severity comes
+from the definition that gives the entry its kind, never from another pack.
 
 **Layers.** Operator uploads and severities are a separate layer in CNPG that never
 edits the shipped files. Core compiles only the uploaded modules into an operator
@@ -195,7 +200,9 @@ when they are read.
   the finished record once, into the batch.
 - **Decoder.** A small strict decoder replaces `snmp2`, whose varbind iterator stops
   at the first bad varbind as if the list had ended. `snmp2` stays as the comparison
-  in property tests.
+  in property tests. It accepts what SNMP allows for an OID, at most 128 arcs of 32
+  bits, and reads the PDU by its own type, also when the version in the header does
+  not fit that type.
 
 **Order limits how work is spread.** With several `SO_REUSEPORT` sockets the kernel
 hashes the source port as well as the address. A device that uses a new port for
@@ -277,7 +284,8 @@ Rules for the backend:
   first, oldest first, and new batches of that block join the end of its spool.
   Other blocks continue.
 - **Batches** close at 256 records, 256 KiB or 100 ms and are compressed with zstd.
-  The writer limits the decompressed size.
+  A larger record gets a batch of its own, because a record cannot be split and a
+  trap is never thrown away for its size. The writer limits the decompressed size.
 - **Retry** reuses the bytes and the message ID. A long outage outlasts JetStream's
   duplicate window, so the stream may hold a batch twice. The writer derives row IDs
   from the message ID and the position in the batch, never from arrival, so a late
@@ -289,8 +297,12 @@ Rules for the backend:
   persistent volume to survive a pod replacement, and the status page says whether
   it has one. On shutdown, open batches are published or spooled before exit.
 - **Informs** are answered only when the batch is stored in the hub's stream or
-  synced to a persistent spool. A retransmitted inform is recognised by address, port
-  and request ID and stored once.
+  synced to a persistent spool. A retransmitted inform is recognised by address, port,
+  request ID and a hash of the message, and stored once. The hash is needed because a
+  device that restarts can use the same request IDs for other informs. A stored
+  inform is remembered for two minutes. When 65,536 informs are remembered, the one
+  stored longest ago is forgotten first. Only when all of them still wait for their
+  batch, or the held answers reach 16 MiB, is a new inform stored without an answer.
 - **Edge.** An edge trapd waits for the hub's acknowledgement, not the leaf's, because
   nothing copies a leaf's stream to the hub.
 - **No limit per source address.** Addresses can be forged or shared behind NAT.

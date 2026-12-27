@@ -1,3 +1,175 @@
+# Unreleased
+
+## Ansible controllers
+
+- Setting a controller's sync token on an update now also sets the deprecated
+  `credential_secret_id`, and the reverse.
+
+# ServiceRadar v1.15.1
+
+This patch release eliminates the top PostgreSQL lock contention and query
+bottlenecks observed on v1.15.0, fixes StarRocks partitioned trace summary
+probe timeouts, raises Erlang/OTP to 29.2 and Ash/AshJsonApi past recent
+security advisories, adds mobile camera detections and semantic video search,
+hardens packaging/credential/Ansible security boundaries, and cuts end-to-end
+release and CI wall time.
+
+## Highlights since v1.15.0
+
+- **PostgreSQL and StarRocks production performance:** Eliminate steady-state
+  `FOR NO KEY UPDATE` row lock contention on `platform.ocsf_devices` via
+  unlocked pre-filtering and 500-device chunking in `Availability.record_evidence/2`,
+  fix `ORDER BY id` shadowing `id::text` in `ExposurePublicationPrepareWorker`
+  with a materialized page CTE and `LEFT JOIN`s, eliminate `ExposureReadiness`
+  correlated SubPlan loops, add concurrent partial indexes for egress scope and
+  exposure readiness, split `DeviceLookup.do_lookup_devices_by_ips_sql/3` so
+  PostgreSQL always uses partial IP indexes, and skip the redundant 30s
+  StarRocks `any_ingested?` pre-probe on the partitioned trace layout (#7956).
+- **Mobile cameras and semantic video search:** Add mobile object detections,
+  bounding boxes, and semantic video search (#7925).
+- **Security and runtime upgrades:** Raise Erlang/OTP to 29.2 (#7952), Ash to
+  3.43.0 (fixing six advisories) and `ash_json_api` to 1.9.0 (EEF-CVE-2026-154051;
+  #7953), restore CIDR keyset pagination after the Ash 3.43.0 upgrade (#7958),
+  keep stored credential payloads out of version history and restrict access
+  (#7914), require credential permissions to move Ansible tokens and guard
+  device merges against active Ansible holds (#7926), close connections after
+  refused request bodies (#7923), redact raw `key` values after NUL replacement
+  (#7921), validate Ansible Git catalog URLs/refs and read only regular files
+  (#7915, #7929), and take Armis device links only from integration sources
+  (#7920).
+- **Inventory and merge reliability:** Fence metrics inventory writes against
+  device identity changes (#7896), repair stranded inventory rows after device
+  merges (#7910), and prevent activation timeouts for large source inventory
+  snapshots (#7919).
+- **Release and CI pipeline performance:** Cut release build/publish wall time
+  via global proto toolchain cleanup, parallel OCI verification/signing and
+  Harbor promotion (#7939, #7946), refresh the schema baseline through
+  `20261226200000` (#7949), tighten workflow path scopes to stop cross-subsystem
+  triggers (#7957), and short-circuit BuildBuddy PR workflows for already-merged
+  commits (#7963).
+
+## Upgrade notes
+
+- **Egress scope and exposure readiness indexes:** A concurrent PostgreSQL
+  migration (`20261227043000_add_egress_and_exposure_readiness_indexes`) adds
+  partial indexes `ocsf_devices_internet_egress_tag_idx` on
+  `platform.ocsf_devices` and `exposure_snapshot_generations_recovery_idx` on
+  `platform.exposure_snapshot_generations` using `CREATE INDEX CONCURRENTLY IF
+  NOT EXISTS` (safe for live upgrades with no write lock; #7956).
+
+## Linux package upgrades
+
+- Affected post-install scripts now stop if a shared directory they use
+  (`/var/lib/serviceradar` or `/etc/serviceradar`) or a path they explicitly
+  prepare is a symbolic link. Examples include the agent cache, the
+  endpoint-inventory directory and its subdirectories, `sidecars`,
+  `agent.json`, and collector configuration files. The NATS RPM skips the
+  remaining post-install steps if the configuration directory or its
+  `certs` directory is a link. Datasvc and sync skip link targets within
+  the configuration tree. `/var`, `/var/lib`, `/var/log`, and `/etc`
+  themselves may still be links.
+- The NATS post-install scripts prepare `/var/lib/nats`, its `jetstream`
+  directory, `/var/log/nats`, and the two log files before they start or
+  restart the service, and stop if one of them is a symbolic link or a log
+  file is not a regular file. The RPM built from the spec sets mode 750
+  on these three directories and the two log files. It no longer changes
+  permissions recursively. Both installers stop if they cannot set ownership
+  on those five paths. They warn and continue if the recursive ownership
+  change fails, which can happen when a running server removes a file.
+- While an installer holds a shared directory as root, running agents and
+  collectors cannot create or rename entries directly in it. An interrupted
+  install can leave locked directories owned by root. Replace any rejected
+  links with real directories or files and rerun the package installation
+  to finish setting ownership.
+- Netprobe refuses to start if `/run/serviceradar`,
+  `/var/lib/serviceradar`, or the `netprobe` directory in either of them
+  is a symbolic link. Replace the link with a real directory before
+  restarting the service.
+
+## Ansible Git catalog
+
+- A failed Git catalog sync now records every `fatal:` and `error:` line
+  that fits the summary, replaces credentials in addresses and proxy
+  values, and reports a cache directory that cannot be created. Matching
+  stored playbooks to repository links reads only their IDs and paths.
+
+# ServiceRadar v1.15.0
+
+This release hardens device identity and merge fencing across inventory,
+sweep, and topology pipelines, improves StarRocks trace summary and
+PostgreSQL retention performance, adds offline edge spooling resilience,
+and ships the Flutter mobile app foundation and `serviceradar-cli` v0.4.0.
+
+## Highlights since v1.14.0
+
+- **Device identity and merge hardening:** Add a device merge chain
+  resolver, enforce device identity fencing on mapper interface writes,
+  sweep ingestion, and source observation snapshots, declare device table
+  inventory for stranded-row repair, preserve stateful alert state, SNMP
+  anomaly correlation, anomaly lineage, endpoint inventory ownership, and
+  interface settings across merges, invalidate identity caches cross-node,
+  and keep operator-deleted devices deleted (#7822, #7834, #7868, #7886,
+  #7887, #7889, #7891, #7892, #7893, #7894, #7895, #7897, #7898).
+- **Strict device attribution:** Stop resolving cameras, hypervisors,
+  manual/CSV devices, integration IDs, and topology neighbors by ambiguous
+  hostnames; link devices by agent IDs and canonical UIDs, and attribute
+  observed devices with readable target context on declarative check
+  alerts (#7841, #7842, #7844, #7850, #7855, #7864, #7875, #7879, #7885).
+- **Edge agent offline resilience and SNMP:** Keep agent checks running
+  and spooling records while offline, continuously drain the edge record
+  spool while delivery progresses, prefer 64-bit IF-MIB counters with
+  reset anchors, add SNMP GET fallback and rate ceilings, enrich sweep
+  host MACs, and improve netprobe listener inventory and eBPF map sizing
+  (#7808, #7814, #7816, #7818, #7847, #7854, #7882, #7884).
+- **Mobile app and CLI:** Land the Flutter mobile client with Cameras
+  browse, live WebRTC/HLS playback, PTZ controls, dashboard v1.1 + Web RUM
+  view, alert anomaly charts, event details, instant fleet caching, and
+  `serviceradar-cli` v0.4.0 (#7799, #7817, #7828).
+
+## Fixes
+
+- **StarRocks and PostgreSQL retention performance:** Eliminate span-level
+  `ROW_NUMBER()` sorts in StarRocks trace summaries (>2x faster and <50%
+  peak memory, restoring the 512 MiB `sr_background` workload group
+  limit), fix StarRocks address literals, add `inserted_at` indexes for
+  `EdgeLedgerRetentionWorker` (>780x faster retention batch queries), and
+  batch `StatefulEvaluationLedger` pruning on an hourly schedule (#7825,
+  #7848, #7899, #7901).
+- **Alerting, cameras, and pipeline stability:** Ignore retired cameras in
+  `camera.continuous_recording_silence`, fix `ExposureDelivery` and
+  `EventWriter` transient batch redelivery and `FleetKeeper` lock
+  contention, allow collectors to reuse existing JetStream streams when
+  updates are refused, fix offline camera preflight, and preserve
+  dashboard import versions and renderer hash checks (#7803, #7810,
+  #7812, #7833, #7860, #7871, #7880, #7901).
+- **Security and access control:** Deny fleet-wide permissions when role
+  profile lookup fails, cap request bodies before authentication and defer
+  large uploads, enforce anti-framing/base-uri/object-src CSP rules in
+  both modes, bind the GoBGP management API to localhost by default,
+  enforce declarative check test permissions and web-ng action policies,
+  enforce single-use CLI device codes and OAuth token validity, restrict
+  dev routes to admins and disable them in demo values, keep log-ingest
+  subjects server-only, and validate updater unit names (#7839, #7845,
+  #7846, #7849, #7852, #7859, #7870, #7872, #7874, #7878, #7881, #7890).
+- **Observability and UI:** Fix SRQL device boolean filters, dashboard
+  alias visibility, admin jobs execution history, API docs Swagger UI,
+  Discord notification device/rule metadata, API credentials copy buttons,
+  dashboard map fallback tiles, and network health card netflow links
+  (#7800, #7801, #7802, #7805, #7813, #7815, #7819, #7865).
+
+## Upgrade notes
+
+- **Edge ledger retention indexes:** A concurrent PostgreSQL migration
+  (`20261226155000_add_edge_ledger_retention_indexes`) adds `inserted_at`
+  indexes to `platform.event_ledger`, `platform.edge_delivery_slots`, and
+  `platform.edge_sweep_batch_slots` using `CREATE INDEX CONCURRENTLY IF
+  NOT EXISTS` (safe for live upgrades with no write lock; #7899).
+- **Stateful evaluation ledger pruning:** `StatefulEvaluationLedgerPruneWorker`
+  now runs hourly (`37 * * * *`) in bounded 10,000-row batches instead of
+  a single daily unbounded delete (#7901).
+- **Demo dev routes:** `webNg.devRoutes` is now `"false"` in demo values
+  and requires admin privileges when enabled (#7839, #7846).
+
 # ServiceRadar v1.14.0
 
 This release adds interactive PTZ camera control, live AXIS camera and

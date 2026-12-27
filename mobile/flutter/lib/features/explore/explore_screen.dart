@@ -10,6 +10,7 @@ import '../../core/queries/question_model.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
+import '../../widgets/shift_states.dart';
 import 'explore_models.dart';
 import 'question_builder_sheet.dart';
 import 'question_results_screen.dart';
@@ -32,7 +33,7 @@ class ExploreScreen extends StatefulWidget {
     this.api,
     this.baseUri,
     this.auth,
-    this.now,
+    this.clock,
     this.onOpenTraffic,
     this.onOpenDashboards,
     this.onOpenDashboard,
@@ -52,7 +53,7 @@ class ExploreScreen extends StatefulWidget {
   final ServiceRadarApi? api;
   final Uri? baseUri;
   final ApiAuth? auth;
-  final DateTime? now;
+  final DateTime Function()? clock;
 
   final VoidCallback? onOpenTraffic;
   final VoidCallback? onOpenDashboards;
@@ -67,7 +68,11 @@ class ExploreScreen extends StatefulWidget {
 
 class _ExploreScreenState extends State<ExploreScreen> {
   final TextEditingController _searchController = TextEditingController();
+  String? _searchError;
+
+  DateTime get _now => (widget.clock ?? DateTime.now)();
   TrafficBreakdown? _trafficPreview;
+  bool _trafficLoading = false;
   bool _trafficUnavailable = false;
   List<DashboardSummary> _dashboards = const <DashboardSummary>[];
 
@@ -118,6 +123,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
       _trafficGeneration++;
       _trafficUnavailable = _starRocksRequired;
       _trafficPreview = null;
+      _trafficLoading = false;
       if (!_starRocksRequired && widget.trafficDataSource != null) {
         _loadTrafficPreview();
       }
@@ -167,15 +173,29 @@ class _ExploreScreenState extends State<ExploreScreen> {
   Future<void> _loadTrafficPreview() async {
     final source = widget.trafficDataSource;
     if (source == null || _starRocksRequired) return;
-    final now = widget.now ?? DateTime.now();
+    final now = _now;
     final generation = ++_trafficGeneration;
     bool isCurrent() => mounted && generation == _trafficGeneration;
+    if (!_trafficLoading) {
+      _trafficLoading = true;
+    }
     try {
       final breakdown = source is SrqlTrafficDataSource
           ? await source.loadDimensionBreakdown(
               dimension: TrafficBreakdownDimension.receiver,
               range: TrafficTimeRange.last1h,
               now: now,
+              onRevalidated: (fresh) {
+                if (!isCurrent()) return;
+                setState(() => _trafficPreview = fresh);
+              },
+              onStarRocksRequired: () {
+                if (!isCurrent()) return;
+                setState(() {
+                  _trafficPreview = null;
+                  _trafficUnavailable = true;
+                });
+              },
             )
           : await source.loadBreakdown(
               split: TrafficSplit.talkers,
@@ -183,12 +203,21 @@ class _ExploreScreenState extends State<ExploreScreen> {
               now: now,
             );
       if (!isCurrent()) return;
-      setState(() => _trafficPreview = breakdown);
+      setState(() {
+        _trafficPreview = breakdown;
+        _trafficLoading = false;
+      });
     } on TrafficStarRocksRequiredException {
       if (!isCurrent()) return;
-      setState(() => _trafficUnavailable = true);
+      setState(() {
+        _trafficPreview = null;
+        _trafficUnavailable = true;
+        _trafficLoading = false;
+      });
     } catch (_) {
       // Preview load is best-effort; tapping Traffic displays full recovery UI.
+      if (!isCurrent()) return;
+      setState(() => _trafficLoading = false);
     }
   }
 
@@ -203,7 +232,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
           starRocksRequired: _trafficUnavailable,
           dataSource: widget.trafficDataSource,
           initialBreakdown: _trafficPreview,
-          now: widget.now,
+          clock: widget.clock,
           onShareGuide: widget.onShareStarRocksGuide,
         ),
       ),
@@ -221,7 +250,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
           initialQuestion: question,
           dataSource: widget.questionDataSource,
           savedQuestions: widget.savedQuestions,
-          now: widget.now,
+          now: _now,
         ),
       ),
     );
@@ -233,14 +262,16 @@ class _ExploreScreenState extends State<ExploreScreen> {
       time: 'time:last_1h',
     );
     final store = widget.savedQuestions;
+    final dataSource = widget.questionDataSource;
     final built = await QuestionBuilderSheet.show(
       context,
       initialQuestion: initial,
-      now: widget.now,
+      now: _now,
+      loadCatalog: dataSource is SrqlQuestionResultsDataSource
+          ? dataSource.loadCatalog
+          : null,
       isStarred: store == null ? null : (q) => store.containsSrql(q.toSrql()),
-      onToggleStar: store == null
-          ? null
-          : (q) => store.toggle(q, now: widget.now),
+      onToggleStar: store == null ? null : (q) => store.toggle(q, now: _now),
     );
     if (!mounted || built == null) return;
     _openQuestion(built);
@@ -249,6 +280,17 @@ class _ExploreScreenState extends State<ExploreScreen> {
   void _submitSearch(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return;
+    if (trimmed.toLowerCase().startsWith('in:')) {
+      final parsed = SentenceQuestion.parseAny(trimmed);
+      if (parsed == null) {
+        setState(() => _searchError = 'Enter a single in:<entity> query');
+        return;
+      }
+      setState(() => _searchError = null);
+      _openQuestion(parsed);
+      return;
+    }
+    if (_searchError != null) setState(() => _searchError = null);
     final question = SentenceQuestion(
       kind: QuestionKind.logs,
       conditions: <String, QuestionCondition>{
@@ -342,7 +384,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
                       trailing: ShiftTrailing.chevron,
                       onTap: () {
                         Navigator.of(sheetContext).pop();
-                        final parsed = SentenceQuestion.parse(item.srql);
+                        final parsed = SentenceQuestion.parseAny(item.srql);
                         if (parsed != null) _openQuestion(parsed);
                       },
                     );
@@ -390,16 +432,34 @@ class _ExploreScreenState extends State<ExploreScreen> {
                 ShiftSpacing.side,
                 ShiftSpacing.medium,
               ),
-              child: ShiftPillSearchField(
-                controller: _searchController,
-                hintText: 'Device, address, alert or log text',
-                onSubmitted: _submitSearch,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  ShiftPillSearchField(
+                    controller: _searchController,
+                    hintText: 'Device, address, alert or log text',
+                    onSubmitted: _submitSearch,
+                  ),
+                  if (_searchError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: ShiftSpacing.xsmall),
+                      child: Text(
+                        _searchError!,
+                        key: const ValueKey<String>('explore_search_error'),
+                        style: ShiftTypography.caption.toTextStyle(
+                          color: palette.status.critical.foreground,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
 
             // Traffic stands FIRST (owner decision A5).
             _TrafficPreviewSection(
               breakdown: _trafficPreview,
+              loading: _trafficLoading,
               starRocksRequired: _trafficUnavailable,
               onTap: _openTraffic,
             ),
@@ -458,7 +518,9 @@ class _ExploreScreenState extends State<ExploreScreen> {
                   ),
                   trailing: ShiftTrailing.chevron,
                   onTap: () {
-                    final parsed = SentenceQuestion.parse(savedItems[i].srql);
+                    final parsed = SentenceQuestion.parseAny(
+                      savedItems[i].srql,
+                    );
                     if (parsed != null) _openQuestion(parsed);
                   },
                 ),
@@ -573,11 +635,13 @@ class _ExploreScreenState extends State<ExploreScreen> {
 class _TrafficPreviewSection extends StatelessWidget {
   const _TrafficPreviewSection({
     required this.breakdown,
+    required this.loading,
     required this.starRocksRequired,
     required this.onTap,
   });
 
   final TrafficBreakdown? breakdown;
+  final bool loading;
   final bool starRocksRequired;
   final VoidCallback onTap;
 
@@ -595,6 +659,11 @@ class _TrafficPreviewSection extends StatelessWidget {
     String leftTime = '-1h';
     String centerTime = '-30m';
     String rightTime = 'now';
+    Duration seriesBucket = const Duration(minutes: 1);
+    double? fallbackPeakBps;
+
+    final showSkeleton =
+        loading && !starRocksRequired && (b == null || b.visibleBars.isEmpty);
 
     if (starRocksRequired) {
       leftSubtitle = 'Not recorded on this server';
@@ -608,8 +677,15 @@ class _TrafficPreviewSection extends StatelessWidget {
       topLabel = top.label;
       topPctSuffix = top.label.length <= 10 ? ' receives $pct%' : ' · $pct%';
       final secs = math.max(1, b.windowEnd.difference(b.windowStart).inSeconds);
-      final rate = formatBitRate((total.toDouble() * 8.0) / secs);
+      final avgBps = (total.toDouble() * 8.0) / secs;
+      final rate = formatBitRate(avgBps);
       rightSubtitle = '$rate, last hour';
+      seriesBucket = ext?.seriesBucket ?? Duration(seconds: secs);
+      final hasPositiveSeries =
+          ext != null && ext.series.any((p) => p.totalBytes > BigInt.zero);
+      fallbackPeakBps = !hasPositiveSeries && total > BigInt.zero
+          ? avgBps
+          : null;
       if (total > BigInt.zero) {
         final t = total.toDouble();
         final s0 = bars.isNotEmpty ? (bars[0].bytes.toDouble() / t) : 0.0;
@@ -662,34 +738,57 @@ class _TrafficPreviewSection extends StatelessWidget {
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              ShiftSpacing.side,
-              2,
-              ShiftSpacing.side,
-              ShiftSpacing.small,
-            ),
-            child: _TrafficPreviewSubtitleRow(
-              topLabel: topLabel,
-              topPctSuffix: topPctSuffix,
-              fallbackText: leftSubtitle,
-              rightSubtitle: rightSubtitle,
-              leftStyle: leftStyle,
-              rightStyle: ShiftTypography.detail.toTextStyle(
-                color: palette.colors.muted,
-                platform: palette.platform,
+          if (showSkeleton)
+            Padding(
+              key: const ValueKey<String>('explore_traffic_loading'),
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.xsmall,
+                ShiftSpacing.side,
+                0,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  ShiftSkeleton.block(width: 180, height: 14),
+                  const SizedBox(height: ShiftSpacing.small),
+                  ShiftSkeleton.block(height: 70),
+                  const SizedBox(height: 18),
+                ],
+              ),
+            )
+          else ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                2,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: _TrafficPreviewSubtitleRow(
+                topLabel: topLabel,
+                topPctSuffix: topPctSuffix,
+                fallbackText: leftSubtitle,
+                rightSubtitle: rightSubtitle,
+                leftStyle: leftStyle,
+                rightStyle: ShiftTypography.detail.toTextStyle(
+                  color: palette.colors.muted,
+                  platform: palette.platform,
+                ),
               ),
             ),
-          ),
-          TrafficStackedAreaChart(
-            shares: shares,
-            series: ext?.series ?? const <TrafficTimePoint>[],
-            height: 70,
-            muted: starRocksRequired,
-            leftLabel: leftTime,
-            centerLabel: centerTime,
-            rightLabel: rightTime,
-          ),
+            TrafficStackedAreaChart(
+              shares: shares,
+              series: ext?.series ?? const <TrafficTimePoint>[],
+              seriesBucket: seriesBucket,
+              peakBitsPerSecond: fallbackPeakBps,
+              height: 70,
+              muted: starRocksRequired,
+              leftLabel: leftTime,
+              centerLabel: centerTime,
+              rightLabel: rightTime,
+            ),
+          ],
         ],
       ),
     );

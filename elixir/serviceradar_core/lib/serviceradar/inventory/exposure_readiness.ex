@@ -43,23 +43,35 @@ defmodule ServiceRadar.Inventory.ExposureReadiness do
     {generation, _} = latest_generation(scope)
 
     generation == 0 or
-      Repo.query!(
-        """
-        SELECT 1 FROM platform.exposure_snapshot_generations
-        WHERE status = 'aborted'
-          AND id > COALESCE((
-            SELECT id FROM platform.exposure_snapshot_generations completed
-            WHERE completed.status = 'complete' AND
-              (completed.control->>'scope' IS NULL OR
-               (completed.control->>'scope')::bigint =
-                 COALESCE($1, (exposure_snapshot_generations.control->>'scope')::bigint))
-            ORDER BY id DESC LIMIT 1
-          ), 0)
-          AND ($1::bigint IS NULL OR control->>'scope' IS NULL OR (control->>'scope')::bigint = $1)
-        LIMIT 1
-        """,
-        [scope]
-      ).rows != []
+      if is_nil(scope) do
+        Repo.query!(
+          """
+          SELECT 1 FROM platform.exposure_snapshot_generations g
+          WHERE g.status = 'aborted'
+            AND g.id > $1
+            AND g.id > COALESCE((
+              SELECT id FROM platform.exposure_snapshot_generations completed
+              WHERE completed.status = 'complete' AND
+                (completed.control->>'scope' IS NULL OR
+                 (completed.control->>'scope')::bigint = (g.control->>'scope')::bigint)
+              ORDER BY id DESC LIMIT 1
+            ), 0)
+          LIMIT 1
+          """,
+          [generation]
+        ).rows != []
+      else
+        Repo.query!(
+          """
+          SELECT 1 FROM platform.exposure_snapshot_generations
+          WHERE status = 'aborted'
+            AND id > $2
+            AND (control->>'scope' IS NULL OR (control->>'scope')::bigint = $1)
+          LIMIT 1
+          """,
+          [scope, generation]
+        ).rows != []
+      end
   end
 
   defp readiness(reader, scope) do
@@ -132,25 +144,38 @@ defmodule ServiceRadar.Inventory.ExposureReadiness do
       ).rows
 
     [[pending, repairs]] =
-      Postgrex.query!(
-        reader,
-        """
-        SELECT count(*), COALESCE(sum(jsonb_array_length(control->'repairs')), 0)::bigint
-        FROM platform.exposure_snapshot_generations
-        WHERE ($1::bigint IS NULL OR control->>'scope' IS NULL OR (control->>'scope')::bigint = $1)
-          AND (control->'pending' <> '{}'::jsonb OR
-            jsonb_array_length(control->'repairs') > 0 OR
-            (status <> 'complete' AND id > COALESCE((
+      if is_nil(scope) do
+        Postgrex.query!(
+          reader,
+          """
+          SELECT count(*), COALESCE(sum(jsonb_array_length(g.control->'repairs')), 0)::bigint
+          FROM platform.exposure_snapshot_generations g
+          WHERE (g.control->'pending' <> '{}'::jsonb OR
+            jsonb_array_length(g.control->'repairs') > 0 OR
+            (g.status <> 'complete' AND g.id > $1 AND g.id > COALESCE((
               SELECT id FROM platform.exposure_snapshot_generations completed
               WHERE completed.status = 'complete' AND
                 (completed.control->>'scope' IS NULL OR
-                 (completed.control->>'scope')::bigint =
-                   COALESCE($1, (exposure_snapshot_generations.control->>'scope')::bigint))
+                 (completed.control->>'scope')::bigint = (g.control->>'scope')::bigint)
               ORDER BY id DESC LIMIT 1
             ), 0)))
-        """,
-        [scope]
-      ).rows
+          """,
+          [generation]
+        ).rows
+      else
+        Postgrex.query!(
+          reader,
+          """
+          SELECT count(*), COALESCE(sum(jsonb_array_length(control->'repairs')), 0)::bigint
+          FROM platform.exposure_snapshot_generations
+          WHERE (control->>'scope' IS NULL OR (control->>'scope')::bigint = $1)
+            AND (control->'pending' <> '{}'::jsonb OR
+              jsonb_array_length(control->'repairs') > 0 OR
+              (status <> 'complete' AND id > $2))
+          """,
+          [scope, generation]
+        ).rows
+      end
 
     [[comparison_repairs]] =
       Postgrex.query!(

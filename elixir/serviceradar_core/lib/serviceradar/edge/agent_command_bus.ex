@@ -19,10 +19,12 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   alias ServiceRadar.Edge.NetperfPermitSigning
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Infrastructure.Agent, as: AgentRecord
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Monitoring.NetperfResponder
   alias ServiceRadar.NetworkDiscovery.MapperTargets
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
+  alias ServiceRadar.Scans.ScanPolicySettings
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.SweepJobs.AgentAssignment
 
@@ -912,6 +914,11 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   scheduled sweep config. `opts` accepts `:scan_run_id`, `:ports`, `:modes`,
   `:timeout_ms`, `:concurrency`, `:icmp_count`, `:mtr_protocol`,
   `:mtr_max_hops`, plus the usual `:actor`/`:context`/`:ttl_seconds`.
+
+  When `ScanPolicySettings` restricts scans to inventory, every target must be
+  the IP of a device `:actor` can read. Otherwise no command is created and the
+  result is `{:error, {:targets_not_in_inventory, targets}}`, naming the targets
+  that are not. A policy that cannot be read counts as restricted.
   """
   def dispatch_adhoc_scan(agent_id, targets, opts \\ []) when is_list(targets) do
     normalized_targets =
@@ -955,12 +962,60 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       |> Keyword.get(:ttl_seconds, adhoc_scan_ttl_seconds(length(normalized_targets), modes))
       |> max(60)
 
-    dispatch(agent_id, "scan.run_adhoc", payload,
-      ttl_seconds: ttl_seconds,
-      required_capability: "scan.run_adhoc",
-      context: Keyword.get(opts, :context, %{}),
-      actor: Keyword.get(opts, :actor)
+    actor = Keyword.get(opts, :actor)
+
+    with :ok <- ensure_adhoc_scan_targets_allowed(normalized_targets, actor) do
+      dispatch(agent_id, "scan.run_adhoc", payload,
+        ttl_seconds: ttl_seconds,
+        required_capability: "scan.run_adhoc",
+        context: Keyword.get(opts, :context, %{}),
+        actor: actor
+      )
+    end
+  end
+
+  defp ensure_adhoc_scan_targets_allowed(targets, actor) do
+    if adhoc_scans_restricted_to_inventory?() do
+      case Enum.reject(targets, &adhoc_scan_target_in_inventory?(&1, actor)) do
+        [] -> :ok
+        missing -> {:error, {:targets_not_in_inventory, missing}}
+      end
+    else
+      :ok
+    end
+  end
+
+  # The policy applies to every requester, so it is read as the system and not as
+  # the requester, who may not hold the right to read it. No stored row is the
+  # default policy, which is unrestricted.
+  defp adhoc_scans_restricted_to_inventory? do
+    case ScanPolicySettings.get_settings(
+           actor: SystemActor.system(:agent_command_bus),
+           not_found_error?: false
+         ) do
+      {:ok, nil} -> false
+      {:ok, %{restrict_to_inventory: restricted?}} -> restricted?
+      {:error, reason} -> restrict_adhoc_scans_after_failed_read(reason)
+    end
+  rescue
+    exception -> restrict_adhoc_scans_after_failed_read(exception)
+  end
+
+  defp restrict_adhoc_scans_after_failed_read(reason) do
+    Logger.warning("Scan policy could not be read; restricting ad-hoc scans to inventory",
+      reason: inspect(reason)
     )
+
+    true
+  end
+
+  defp adhoc_scan_target_in_inventory?(ip, actor) do
+    case Device.get_by_ip(ip, false, actor: actor) do
+      {:ok, [_device | _]} -> true
+      _ -> false
+    end
+  rescue
+    _exception -> false
   end
 
   defp normalize_port(value) do

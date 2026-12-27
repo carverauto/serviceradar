@@ -4,15 +4,13 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
 
   Paste or upload a list of IPs, choose modes (ICMP / TCP+ports / MTR) and the
   egress agent, and run an on-demand scan. Results stream into a table backed by
-  the durable `adhoc_scan_results` store; runs are RBAC-gated. When the
-  inventory-scoping policy is enabled, targets not already in inventory are
-  blocked with a bulk "add missing" affordance.
+  the durable `adhoc_scan_results` store; runs are RBAC-gated. A scan the core
+  refuses because the scan policy restricts targets to inventory lists the
+  missing targets with a bulk "add missing" affordance.
   """
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.Inventory.Device
-  alias ServiceRadar.Scans.ScanPolicySettings
   alias ServiceRadar.Scans.ScanResult
   alias ServiceRadar.Scans.ScanRun
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
@@ -32,10 +30,9 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
        |> assign(:page_path, "/scans")
        |> assign(:can_execute, RBAC.can?(scope, "scans.execute"))
        |> assign(:can_add_devices, RBAC.can_any?(scope, ["devices.create", "devices.import"]))
-       # Agents, scan policy and recent runs load on the connected render only;
+       # Agents and recent runs load on the connected render only;
        # the static render is discarded on connect.
        |> assign(:agents, if(connected?, do: list_agents(), else: []))
-       |> assign(:restrict_to_inventory, connected? and restrict_to_inventory?(scope))
        |> assign(:form, default_form())
        |> assign(:valid_targets, [])
        |> assign(:invalid_targets, [])
@@ -133,6 +130,7 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
   # --- scan execution ---
 
   defp run_scan(socket, scope) do
+    socket = assign(socket, :missing_ips, [])
     targets = socket.assigns.valid_targets
     modes = selected_modes(socket.assigns.form)
     agent_id = socket.assigns.form["agent_id"]
@@ -151,16 +149,7 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
         {:noreply, assign(socket, :error, "Choose an agent to run the scan from.")}
 
       true ->
-        case inventory_block(socket, scope, targets) do
-          {:block, missing} ->
-            {:noreply,
-             socket
-             |> assign(:missing_ips, missing)
-             |> assign(:error, "#{length(missing)} target(s) are not in inventory.")}
-
-          :ok ->
-            create_and_dispatch(socket, scope, targets, modes, agent_id)
-        end
+        create_and_dispatch(socket, scope, targets, modes, agent_id)
     end
   end
 
@@ -175,38 +164,45 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
       requested_by: requested_by(scope)
     }
 
-    with {:ok, run} <- ScanRun.create(attrs, actor: scope.user),
-         {:ok, command_id} <-
-           AgentCommandBus.dispatch_adhoc_scan(agent_id, targets,
-             scan_run_id: run.id,
-             modes: modes,
-             ports: socket.assigns.ports,
-             mtr_protocol: socket.assigns.form["mtr_protocol"],
-             actor: scope.user
-           ) do
-      ScanRun.update_status(run, %{scan_command_id: command_id}, actor: scope.user)
-
-      {:noreply,
-       socket
-       |> assign(:running, true)
-       |> assign(:scan_run, run)
-       |> assign(:scan_command_id, command_id)
-       |> assign(:missing_ips, [])
-       |> assign(:error, nil)
-       |> assign(:results, [])
-       |> put_flash(:info, "Scan queued for #{length(targets)} target(s).")}
-    else
-      {:error, reason} ->
-        {:noreply, assign(socket, :error, "Failed to start scan: #{inspect(reason)}")}
+    case ScanRun.create(attrs, actor: scope.user) do
+      {:ok, run} -> dispatch_run(socket, scope, run)
+      {:error, reason} -> {:noreply, assign(socket, :error, "Failed to start scan: #{inspect(reason)}")}
     end
   end
 
-  defp inventory_block(socket, scope, targets) do
-    if socket.assigns.restrict_to_inventory do
-      missing = Enum.reject(targets, &ip_in_inventory?(&1, scope))
-      if missing == [], do: :ok, else: {:block, missing}
-    else
-      :ok
+  defp dispatch_run(socket, scope, run) do
+    targets = socket.assigns.valid_targets
+
+    case AgentCommandBus.dispatch_adhoc_scan(run.agent_id, targets,
+           scan_run_id: run.id,
+           modes: run.modes,
+           ports: socket.assigns.ports,
+           mtr_protocol: socket.assigns.form["mtr_protocol"],
+           actor: scope.user
+         ) do
+      {:ok, command_id} ->
+        ScanRun.update_status(run, %{scan_command_id: command_id}, actor: scope.user)
+
+        {:noreply,
+         socket
+         |> assign(:running, true)
+         |> assign(:scan_run, run)
+         |> assign(:scan_command_id, command_id)
+         |> assign(:error, nil)
+         |> assign(:results, [])
+         |> put_flash(:info, "Scan queued for #{length(targets)} target(s).")}
+
+      {:error, {:targets_not_in_inventory, missing}} ->
+        # A refused request leaves no run behind.
+        _ = ScanRun.discard_refused(run, scope: scope)
+
+        {:noreply,
+         socket
+         |> assign(:missing_ips, missing)
+         |> assign(:error, "#{length(missing)} target(s) are not in inventory.")}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error, "Failed to start scan: #{inspect(reason)}")}
     end
   end
 
@@ -216,26 +212,6 @@ defmodule ServiceRadarWebNGWeb.ScanLive do
     AgentCommandBus.list_online_agents()
   rescue
     _ -> []
-  end
-
-  defp restrict_to_inventory?(scope) do
-    case ScanPolicySettings.get_settings(actor: scope.user) do
-      {:ok, %{restrict_to_inventory: value}} -> value == true
-      _ -> false
-    end
-  rescue
-    _ -> false
-  end
-
-  defp ip_in_inventory?(ip, scope) do
-    # get_by_ip is an Ash read: {:ok, [Device.t()]} | {:error, _}, never {:ok, nil}.
-    case Device.get_by_ip(ip, false, actor: scope.user) do
-      {:ok, []} -> false
-      {:ok, _} -> true
-      _ -> false
-    end
-  rescue
-    _ -> false
   end
 
   defp load_runs(scope) do

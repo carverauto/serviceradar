@@ -12,7 +12,7 @@ This guide shows how to deploy ServiceRadar via the bundled Helm chart. For swee
 deploying:
 
 ```bash
-helm show chart oci://registry.carverauto.dev/serviceradar/charts/serviceradar | grep '^version'
+helm show chart oci://ghcr.io/carverauto/charts/serviceradar | grep '^version'
 ```
 
 This page deliberately does not name a specific version: a hardcoded example
@@ -22,7 +22,7 @@ goes stale silently, and readers reasonably copy it as fact.
 Install/upgrade
 - Namespace: create once: `kubectl create ns serviceradar` (or change `namespace` in chart values).
 - Deploy from the official OCI chart (recommended):
-  - `helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml`
+  - `helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml`
 - Test unreleased chart changes from a source checkout (chart development only; operators use the OCI chart above):
   - `helm upgrade --install serviceradar ./helm/serviceradar -n serviceradar -f my-values.yaml`
 - Quick overrides without a file: add `--set` flags (examples below).
@@ -35,13 +35,13 @@ Install/upgrade
 
 OCI chart quick start
 - Inspect chart metadata and defaults:
-  - `helm show chart oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version>`
-  - `helm show values oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version> > default-values.yaml` (reference only; put just the keys you change in `my-values.yaml`)
+  - `helm show chart oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version>`
+  - `helm show values oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version> > default-values.yaml` (reference only; put just the keys you change in `my-values.yaml`)
 - Image tags follow the chart by default:
   - If you leave `global.imageTag` empty (the default), every first-party
     ServiceRadar image except `serviceradar-cnpg` (pinned by digest) uses the
     chart's `appVersion`, pulled as
-    `registry.carverauto.dev/serviceradar/serviceradar-<component>:v<chart-version>`.
+    `ghcr.io/carverauto/serviceradar-<component>:v<chart-version>`.
     The chart and the application it deploys are released together, so
     `--version <chart-version>` alone selects matching images and needs no
     further configuration.
@@ -56,7 +56,7 @@ OCI chart quick start
 
 HA profile overlay
 - `values.yaml` stays conservative by default. Most stateful or queue-backed services start at `1` replica unless you opt into a larger topology.
-- `values-ha.yaml` ships inside the published chart as a purpose-named HA overlay. Extract it from the chart version you install with `helm pull oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version> --untar --untardir serviceradar-<chart-version>`, then apply it with `-f serviceradar-<chart-version>/serviceradar/values-ha.yaml`, before your own `-f my-values.yaml`, as the starting point for a multi-replica deployment.
+- `values-ha.yaml` ships inside the published chart as a purpose-named HA overlay. Extract it from the chart version you install with `helm pull oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version> --untar --untardir serviceradar-<chart-version>`, then apply it with `-f serviceradar-<chart-version>/serviceradar/values-ha.yaml`, before your own `-f my-values.yaml`, as the starting point for a multi-replica deployment.
 - The HA overlay runs these at `3` replicas:
   - `core`
   - `webNg`
@@ -147,7 +147,7 @@ knobs). Rather than duplicate that reference here, see:
   per-knob reference for `sweep.tcp` SYN-scan tuning and conntrack mitigation.
 
 Inspect the current defaults for your chart version with
-`helm show values oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version>`.
+`helm show values oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version>`.
 
 ## Native NATS MQTT
 
@@ -768,7 +768,7 @@ kubectl create configmap serviceradar-device-enrichment-rules \
 Apply/verify:
 
 ```bash
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> -n serviceradar -f my-values.yaml
 kubectl logs deploy/serviceradar-core -n serviceradar | rg "Device enrichment rules loaded"
 ```
@@ -786,6 +786,9 @@ UI management:
 
 - Open **Settings → Network → Device Enrichment**.
 - Use the typed rule editor to create/update/delete rules.
+- The editor rejects rule files that exceed the YAML decoder's heap limit,
+  15-second timeout or 4 MiB decoded size limit. These limits do not apply
+  when core loads mounted rules directly at startup.
 - For writable UI-managed rules in Kubernetes, back the mount with a PVC (`existingClaim`) rather than ConfigMap/Secret.
 
 ## Outbound Mail

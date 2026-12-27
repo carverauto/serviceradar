@@ -69,6 +69,9 @@ until an operator selects it:
 
 ## Delivery and supervision models
 
+Bundle import rejects a YAML manifest if decoding exceeds the heap limit,
+takes longer than 15 seconds or produces more than 1 MiB of decoded data.
+
 An add-on declares two axes in its manifest. Together they tell the agent how to
 obtain and run it:
 

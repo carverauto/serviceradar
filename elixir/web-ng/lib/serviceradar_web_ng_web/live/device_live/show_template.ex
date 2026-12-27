@@ -36,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
+  alias ServiceRadarWebNGWeb.DeviceLive.DeletionSightingsComponents
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
@@ -48,6 +49,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.ObservabilityPaths
 
   def render(assigns) do
+    # The metadata summary renders links, so it takes the socket's enriched row,
+    # which is absent until the device has loaded. Every other section takes the
+    # row as stored.
+    metadata_row = Map.get(assigns, :device_row)
     device_row = List.first(Enum.filter(assigns.results, &is_map/1))
     rdp_desktop_target = Map.get(assigns, :rdp_desktop_target)
 
@@ -55,6 +60,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
 
     assigns =
       assigns
+      |> assign(:metadata_row, metadata_row)
       |> assign(:device_row, device_row)
       |> assign(:rdp_desktop_target, rdp_desktop_target)
       |> assign(:can_edit, edit_access.can_edit)
@@ -207,6 +213,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
                 vulnerability_score={@software.risk_score}
               />
 
+              <DeletionSightingsComponents.section
+                sightings={@deletion_sightings}
+                current_scope={@current_scope}
+                timezone={@current_scope.user.timezone || "Etc/UTC"}
+              />
+
               <.discovery_sources_section
                 :if={is_map(@device_row)}
                 device_row={@device_row}
@@ -215,8 +227,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               />
 
               <.metadata_summary_section
-                :if={is_map(@device_row)}
-                device_row={@device_row}
+                :if={is_map(@metadata_row)}
+                device_row={@metadata_row}
                 timezone={@current_scope.user.timezone || "Etc/UTC"}
               />
 

@@ -57,8 +57,21 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveFormattingTest do
     assert invalid.(field: :interval, message: "Use hours.", value: "example-value") == "Use hours."
     assert Formatting.format_mapper_save_error("Narrow the query.") == "Narrow the query."
 
+    for field <- [
+          :discovery_mode,
+          :snmp_credential_secret_id,
+          :seed,
+          :base_url,
+          :insecure_skip_verify,
+          :credential_secret_id
+        ] do
+      message = "Changing where a stored credential is used needs permission to manage credentials."
+      assert invalid.(field: field, message: message, value: "example-value") == message
+    end
+
     for reason <- [
           invalid.(field: :api_key, message: "example-secret is invalid", value: "example-secret"),
+          invalid.(field: :password, message: "example-secret is invalid", value: "example-secret"),
           Formatting.format_mapper_save_error({:database_error, "example-secret"}),
           Formatting.format_mapper_save_error(%RuntimeError{message: "example-secret"})
         ] do

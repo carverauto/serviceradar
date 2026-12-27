@@ -45,7 +45,7 @@ RUN mkdir -p /runtime-dirs/etc/serviceradar \
 
 # Runtime stage: the same shell-free distroless static-debian13 base as the Bazel image
 # (MODULE.bazel distroless_static_debian13).
-FROM registry.carverauto.dev/mirror/distroless/static-debian13@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+FROM gcr.io/distroless/static-debian13@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 COPY --from=builder --chown=10001:10001 /runtime-dirs/ /
 COPY --from=builder /src/serviceradar-datasvc /usr/local/bin/serviceradar-datasvc

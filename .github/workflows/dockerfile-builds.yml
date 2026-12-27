@@ -41,15 +41,45 @@ on:
       - 'third_party/**/*.go'
       - 'third_party/hex_vendored/**'
       - 'third_party/rust_patches/**'
-      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
-      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
-      # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
       - 'third_party/hex_vendored/**/*.md'
       - 'third_party/rust_patches/**/*.md'
-      - '**/vendor/**/*.md'
-      - '**/priv/**/*.md'
-      - '**/testdata/**/*.md'
+      - 'addons/**/vendor/**/*.md'
+      - 'config/**/vendor/**/*.md'
+      - 'docker/compose/**/vendor/**/*.md'
+      - 'elixir/**/vendor/**/*.md'
+      - 'go/**/vendor/**/*.md'
+      - 'integration_tests/**/vendor/**/*.md'
+      - 'integrations/**/vendor/**/*.md'
+      - 'js/topology-layout/**/vendor/**/*.md'
+      - 'proto/**/vendor/**/*.md'
+      - 'rust/**/vendor/**/*.md'
+      - 'third_party/hex_vendored/**/vendor/**/*.md'
+      - 'third_party/rust_patches/**/vendor/**/*.md'
+      - 'addons/**/priv/**/*.md'
+      - 'config/**/priv/**/*.md'
+      - 'docker/compose/**/priv/**/*.md'
+      - 'elixir/**/priv/**/*.md'
+      - 'go/**/priv/**/*.md'
+      - 'integration_tests/**/priv/**/*.md'
+      - 'integrations/**/priv/**/*.md'
+      - 'js/topology-layout/**/priv/**/*.md'
+      - 'proto/**/priv/**/*.md'
+      - 'rust/**/priv/**/*.md'
+      - 'third_party/hex_vendored/**/priv/**/*.md'
+      - 'third_party/rust_patches/**/priv/**/*.md'
+      - 'addons/**/testdata/**/*.md'
+      - 'config/**/testdata/**/*.md'
+      - 'docker/compose/**/testdata/**/*.md'
+      - 'elixir/**/testdata/**/*.md'
+      - 'go/**/testdata/**/*.md'
+      - 'integration_tests/**/testdata/**/*.md'
+      - 'integrations/**/testdata/**/*.md'
+      - 'js/topology-layout/**/testdata/**/*.md'
+      - 'proto/**/testdata/**/*.md'
+      - 'rust/**/testdata/**/*.md'
+      - 'third_party/hex_vendored/**/testdata/**/*.md'
+      - 'third_party/rust_patches/**/testdata/**/*.md'
       - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
       - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
   # Builds every image.
@@ -65,7 +95,7 @@ permissions:
 jobs:
   plan:
     name: Select images
-    runs-on: arc-runner-set
+    runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
@@ -88,17 +118,48 @@ jobs:
           # Go code outside go/ that the commands import.
           GO = ["go.mod", "go.sum", "go/**", "config/**", "proto/**/*.go", "demo/**/*.go",
                 "third_party/**/*.go"]
-          # The Cargo workspace: every member has to be present for Cargo to build any of them.
-          RUST = [
-              "Cargo.toml", "Cargo.lock", "config/**", "elixir/*/native/**",
-              "integration_tests/**", "js/topology-layout/**", "proto/**", "rust/**",
-              "third_party/rust_patches/**",
+          # Cargo reads every workspace member's Cargo.toml, so manifest/lock changes affect
+          # every Rust build; source edits only affect images that actually compile that crate.
+          RUST_WORKSPACE = [
+              "Cargo.toml", "Cargo.lock", "**/Cargo.toml", "third_party/rust_patches/**",
           ]
-          ELIXIR = RUST + ["addons/**", "third_party/hex_vendored/**"]
+          TRAPD_RUST = RUST_WORKSPACE + [
+              "config/**", "proto/**",
+              "rust/cert-policy/**", "rust/config-bootstrap/**", "rust/kvutil/**",
+              "rust/snmp-trap/**", "rust/trapd/**",
+          ]
+          LOG_COLLECTOR_RUST = RUST_WORKSPACE + [
+              "config/**", "proto/**",
+              "rust/cert-policy/**", "rust/config-bootstrap/**", "rust/flowgger/**",
+              "rust/kvutil/**", "rust/log-collector/**", "rust/metric-proto/**",
+              "rust/otel/**", "rust/zen-normalize/**",
+          ]
+          FLOW_COLLECTOR_RUST = RUST_WORKSPACE + [
+              "config/**", "proto/**",
+              "rust/cert-policy/**", "rust/flow-collector/**",
+          ]
+          BMP_COLLECTOR_RUST = RUST_WORKSPACE + [
+              "config/**", "proto/**",
+              "rust/bmp-collector/**", "rust/cert-policy/**",
+          ]
+          ELIXIR_RUST = RUST_WORKSPACE + [
+              "config/**", "elixir/*/native/**", "js/topology-layout/**", "proto/**",
+              "rust/anomaly-core/**", "rust/anomaly-disposition/**",
+              "rust/dgraph-migrate/**", "rust/dgraph-topology/**",
+              "rust/network-config-downparser/**", "rust/srql/**",
+              "rust/topology-atlas/**", "rust/zen-normalize/**",
+          ]
+          ELIXIR = ELIXIR_RUST + ["addons/**", "third_party/hex_vendored/**"]
           CORE = [f"elixir/{app}/**" for app in (
               "palisade", "serviceradar_core", "serviceradar_recording_control",
               "serviceradar_recording_metadata", "serviceradar_srql",
           )]
+
+          # Files never compiled by any prod Dockerfile (Bazel metadata, Go/Elixir tests, docs).
+          IGNORED_PATTERNS = [
+              "**/BUILD", "**/BUILD.bazel", "**/*.bzl", "**/*.md",
+              "elixir/*/test/**", "**/*_test.go", "**/*_test.exs",
+          ]
 
           # name, Dockerfile, heavy (needs the runner's disk cleared), inputs
           IMAGES = [
@@ -112,12 +173,13 @@ jobs:
                GO + ["docker/compose/setup-nats-context.sh"]),
               ("faker", "go/cmd/faker/Dockerfile", False, GO),
               ("compose-trapd", "docker/compose/Dockerfile.trapd", False,
-               RUST + ["docker/compose/trapd.docker.json"]),
-              ("compose-log-collector", "docker/compose/Dockerfile.log-collector", False, RUST),
-              ("flow-collector", "rust/flow-collector/Dockerfile", False, RUST),
+               TRAPD_RUST + ["docker/compose/trapd.docker.json"]),
+              ("compose-log-collector", "docker/compose/Dockerfile.log-collector", False,
+               LOG_COLLECTOR_RUST),
+              ("flow-collector", "rust/flow-collector/Dockerfile", False, FLOW_COLLECTOR_RUST),
               ("trapd", "rust/trapd/Dockerfile", False,
-               RUST + ["build/packaging/trapd/config/trapd.json"]),
-              ("bmp-collector", "rust/bmp-collector/Dockerfile", False, RUST),
+               TRAPD_RUST + ["build/packaging/trapd/config/trapd.json"]),
+              ("bmp-collector", "rust/bmp-collector/Dockerfile", False, BMP_COLLECTOR_RUST),
               ("compose-agent-gateway", "docker/compose/Dockerfile.agent-gateway", True,
                ELIXIR + CORE + ["elixir/serviceradar_agent_gateway/**"]),
               ("compose-core-elx", "docker/compose/Dockerfile.core-elx", True,
@@ -144,6 +206,7 @@ jobs:
               return re.compile(out + r"\Z")
 
 
+          ignored = [pattern(glob) for glob in IGNORED_PATTERNS]
           changed = None
           if os.environ["EVENT_NAME"] == "pull_request":
               diff = subprocess.run(
@@ -151,7 +214,10 @@ jobs:
                   capture_output=True, text=True, check=False,
               )
               if diff.returncode == 0:
-                  changed = [line for line in diff.stdout.splitlines() if line]
+                  changed = [
+                      line for line in diff.stdout.splitlines()
+                      if line and not any(p.match(line) for p in ignored)
+                  ]
 
           selected = []
           for name, dockerfile, heavy, inputs in IMAGES:
@@ -190,10 +256,15 @@ jobs:
           docker system prune --all --force
           df -h /
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Build ${{ matrix.dockerfile }}
-        env:
-          DOCKERFILE: ${{ matrix.dockerfile }}
-          DOCKER_BUILDKIT: "1"
-        run: |
-          set -euo pipefail
-          docker build --platform linux/amd64 --progress plain --file "${DOCKERFILE}" .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=dockerfile-builds-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=dockerfile-builds-${{ matrix.name }}

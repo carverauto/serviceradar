@@ -34,19 +34,23 @@ Traps complement polling by pushing urgent events:
 2. Make the trap listener reachable only from trusted device networks, for example through a private `LoadBalancer`, private `NodePort`, VPN-routed service, or Docker Compose port mapping. Keep the actual collector address in private operations material; see [Kubernetes External Ingestion](./kubernetes-ingestion.md).
 3. Confirm delivery with `tcpdump` or `kubectl logs` on the trap receiver pod.
 
-`serviceradar-trapd` is stateless; see `files/serviceradar-config.yaml` in the published chart (`helm pull oci://registry.carverauto.dev/serviceradar/charts/serviceradar --version <chart-version> --untar`) or `build/packaging/trapd/config/trapd.json` for base settings you can override through file edits or a pinned overlay.
+`serviceradar-trapd` is stateless; see `files/serviceradar-config.yaml` in the published chart (`helm pull oci://ghcr.io/carverauto/charts/serviceradar --version <chart-version> --untar`) or `build/packaging/trapd/config/trapd.json` for base settings you can override through file edits or a pinned overlay.
 
 **trapd security:** trapd's gRPC interface supports a `SecurityMode` of `mtls` (the default) or `none`. When `grpc_listen_addr` is set, `none` is rejected — the gRPC endpoint must use `mtls`. The default gRPC health/listener address is `0.0.0.0:50043`. Keep the trap UDP port (162) and the gRPC port restricted to trusted networks.
 
 ## Trap Processing Pipeline
 
 1. `serviceradar-trapd` publishes each decoded trap as JSON to the NATS JetStream
-   stream `events` on the `logs.snmp` subject. The community string is a device
-   credential, so the JSON omits both the header community and the
-   `snmpTrapCommunity.0` varbind forwarded by proxies.
+   stream `events` on the `logs.snmp` subject. See the
+   [trapd README](https://github.com/carverauto/serviceradar/blob/staging/rust/trapd/README.md#published-message)
+   for the message fields, partial records and delivery counters. The community
+   string is a device credential, so the JSON omits both the header community and
+   the `snmpTrapCommunity.0` varbind forwarded by proxies.
 2. `serviceradar_core` strips these fields from messages sent by older daemons
    before evaluating the Zen rules through a Rustler NIF and storing the
-   normalized trap log.
+   normalized trap log in the configured telemetry store. Core stores varbinds
+   under `attributes.snmp.varbinds`. When it redacts a varbind's readable
+   `value`, it also removes the corresponding `raw` hex copy.
 3. Keeping raw subjects in one stream lets you replay traps after adjusting code
    or bundled rules.
 
@@ -57,9 +61,12 @@ community. The upgrade leaves previously stored rows unchanged.
 
 ## Default Trap Rules
 
-- `snmp_severity` normalizes the severity field to a known value if the trap
-  does not supply one. It skips the forwarded community when choosing trap
-  text, using the next useful varbind or the trap OID. Review the bundled JSON under
+- `snmp_severity` passes through the supplied severity and uses the decoded
+  `attributes.snmp.trap.oid` for
+  `attributes.snmp.trap_oid` and the log body. If absent, it looks for the
+  `snmpTrapOID.0` varbind, so older receivers still work. It skips the forwarded
+  community and empty values when choosing trap text, using the next useful
+  varbind or the trap OID. Review the bundled JSON under
   `elixir/serviceradar_core/priv/zen/rules/snmp_severity.json`.
 - `passthrough` is available for cases where you only need the `.processed` suffix without transformations; it copies the input event unchanged.
 

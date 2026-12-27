@@ -27,11 +27,19 @@ routes; an empty API bearer scope grants no configuration access.
 | --- | --- |
 | Read or manage credentials and rules | `settings.credentials.manage` |
 | Read or manage controllers | `ansible.controllers.manage` |
+| Create a controller, set or replace a token reference, or change the address, agent, or TLS verification while a token remains bound | `ansible.controllers.manage` and `settings.credentials.manage` |
 | Read repositories, sync status, or template bindings | `ansible.catalog.view` |
-| Manage repositories or request synchronization | `ansible.repositories.manage` |
+| Manage repositories or request synchronization | `ansible.repositories.manage`, plus `ansible.catalog.view` to update, delete, or synchronize an existing repository |
+| Change a repository's Git URL while a credential remains bound | Repository update permissions plus `settings.credentials.manage` |
 | Read operations or inventory memberships | `ansible.runs.view` |
 | Prepare or launch an operation | `ansible.runs.launch` |
 | Approve memberships or release them from quarantine; prepare, create, or revoke bindings | `ansible.controllers.manage` |
+
+If a change requires `settings.credentials.manage` and the caller lacks it,
+the API returns a validation error on the affected controller or repository
+field. Clearing an optional reference with JSON `null` requires only the
+usual update permissions in the table. For repositories that includes
+`ansible.catalog.view` because the API reads the repository before writing.
 
 Operation preparation/launch and membership/binding mutations currently require
 a human principal. Requests associated with an OAuth client are rejected for
@@ -53,16 +61,38 @@ Each collection supports `GET` and `POST`; its `/{id}` path supports `GET`,
 | `/ansible-controllers` | `POST /{id}/enable` and `/disable`; `GET /{id}/readiness`. Deletion requires a disabled, unused controller, including no retained execution references. Dependency checks also require catalog read authority. |
 | `/ansible-repositories` | `POST /{id}/sync` returns `202` with `scheduled` or `already_scheduled`; `GET /{id}/sync` reports observed status. Catalog entries prevent deletion. |
 
+You can replace `sync_credential_secret_id` but cannot clear it. A blank string
+or JSON `null` returns HTTP 400 on `POST` and leaves the reference unchanged on
+`PATCH`. The API neither accepts nor returns the deprecated
+`credential_secret_id`, which supplies the sync credential if the sync field
+is empty. Submitting a sync ID updates the deprecated copy even when the ID
+matches the stored sync field. Terraform sends the ID when creating or
+updating a controller. A no-op apply leaves both fields untouched.
+
+New or changed token references must identify AWX credentials. The check skips
+unchanged references and the current sync credential submitted for sync.
+Selecting it for execution or callback still triggers the check. See
+[AWX / AAP](./credentials.md#awx--aap) for accepted credential kinds and
+permissions when resubmitting an ID.
+
 Controller readiness reports observed health and configured credential
 references. It makes no upstream request and does not establish launch
 readiness. Repository creation/updates may schedule catalog synchronization;
 registration and synchronization do not approve or execute playbooks.
 
 Repositories accept `name`, `description`, `git_url`, `git_ref`,
-`sync_interval_seconds`, and nullable `credential_secret_id`. Only public HTTPS
-Git URLs without embedded credentials, query parameters, or fragments are
-supported. Non-null repository credentials are currently rejected. The minimum
-sync interval is 60 seconds. List pagination returns `items` and `next_cursor`;
+`sync_interval_seconds`, and nullable `credential_secret_id`. Non-null repository
+credentials are currently rejected. The API and Settings validate every supplied
+Git field, even if unchanged. Both fields require UTF-8 without surrounding whitespace.
+
+- `git_url` (4096 bytes maximum) must be a public HTTPS URL with a host and
+  no embedded credentials, query or fragment. Redirects must stay on HTTPS.
+- `git_ref` (255 bytes maximum, default `main`) must be a Git branch or tag
+  name without whitespace or control characters. Use the short name, such as
+  `release/stable`. Each sync looks for an exact branch match first, then an
+  exact tag match. If neither exists, the sync reports a `git_ref` error.
+
+The minimum sync interval is 60 seconds. List pagination returns `items` and `next_cursor`;
 send that cursor as `after`, with an optional `limit` from 1 to 500.
 
 This controller registration example is entirely synthetic. Its agent and

@@ -391,10 +391,10 @@ defmodule ServiceRadar.DeclarativeChecks.PostureEvaluators do
     cutoff = DateTime.shift(now, second: -(window_minutes * 60))
 
     with {:ok, stopped?} <- resolve_recording_stopped(loaders),
-         {:ok, policies} <- resolve_policies(loaders) do
+         {:ok, policies} <- resolve_continuous_recording_policies(loaders) do
       continuous =
         Enum.filter(policies, fn p ->
-          field_val(p, :mode) in [:continuous, "continuous"]
+          field_val(p, :mode) in [:continuous, "continuous"] and not retired_policy?(p)
         end)
 
       if stopped? or continuous == [] do
@@ -520,6 +520,31 @@ defmodule ServiceRadar.DeclarativeChecks.PostureEvaluators do
         |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
         |> Ash.read(actor: @system_actor, domain: ServiceRadar.Camera)
     end
+  end
+
+  # Continuous recording silence must evaluate the exact policy set
+  # `ContinuousManager` records: active (non-retired) cameras with continuous
+  # recording enabled. Retired cameras intentionally stop recording and must
+  # not trigger permanent silence alerts.
+  defp resolve_continuous_recording_policies(loaders) do
+    case Map.get(loaders, :policies_loader) do
+      fun when is_function(fun, 0) ->
+        fun.()
+
+      _ when map_size(loaders) > 0 ->
+        {:ok, []}
+
+      _ ->
+        CameraRecordingPolicy.list_continuous_for_recording(actor: @system_actor)
+    end
+  end
+
+  defp retired_policy?(policy) do
+    not is_nil(field_val(policy, :retired_at)) or
+      case field_val(policy, :camera_source) do
+        %{} = source -> not is_nil(field_val(source, :retired_at))
+        _ -> false
+      end
   end
 
   defp load_redacted_secrets([], _loaders), do: {:ok, %{}}

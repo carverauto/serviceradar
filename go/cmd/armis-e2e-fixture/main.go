@@ -185,10 +185,16 @@ func produceRun(
 		GatewayID: "armis-e2e-gateway",
 		Partition: "default",
 		Source: models.SourceConfig{
-			Type:          armis.SourceType,
-			Endpoint:      strings.TrimRight(options.Endpoint, "/"),
-			Credentials:   map[string]string{"secret_key": "armis-e2e-secret", "page_size": fmt.Sprint(options.PageSize)},
-			Queries:       []models.QueryConfig{{Label: "all-devices", Query: "in:devices", SweepModes: []models.SweepMode{models.ModeICMP, models.ModeTCP}}},
+			Type:        armis.SourceType,
+			Endpoint:    strings.TrimRight(options.Endpoint, "/"),
+			Credentials: map[string]string{"secret_key": "armis-e2e-secret", "page_size": fmt.Sprint(options.PageSize)},
+			// The faker answers every AQL with its whole population, so the second query
+			// overlaps the first completely: the driver sees every ID twice and must emit
+			// each once, counting the repeat as a duplicate occurrence.
+			Queries: []models.QueryConfig{
+				{Label: "all-devices", Query: "in:devices", SweepModes: []models.SweepMode{models.ModeICMP, models.ModeTCP}},
+				{Label: "overlapping-devices", Query: "in:devices", SweepModes: []models.SweepMode{models.ModeICMP, models.ModeTCP}},
+			},
 			Partition:     "default",
 			SyncServiceID: options.SourceID,
 		},

@@ -62,7 +62,7 @@ The ServiceRadar Helm chart ships the Trivy publisher as
 `serviceradar-trivy-sidecar`. It is disabled by default.
 
 ```bash
-helm upgrade --install serviceradar oci://registry.carverauto.dev/serviceradar/charts/serviceradar \
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> \
   --namespace <namespace> --create-namespace \
   -f my-values.yaml \

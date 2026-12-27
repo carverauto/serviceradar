@@ -139,9 +139,9 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
   A source succession (`SourceSuccession`) passes reason `#{@succession_reason}` with
   `succession:`, the pair it merges; neither is accepted without the other.
 
-  `fingerprint:` is the evidence fingerprint of the pair (`BlockFingerprint`). A guard block
-  records it in its decision, so the next scheduled run can skip the pair while the evidence is
-  unchanged (`block_decision_keys/2`).
+  `fingerprint:` is the evidence fingerprint of the pair (`BlockFingerprint`). Only guards
+  listed by `block_decision_keys/2` can suppress a retry on unchanged evidence. Ansible holds
+  and execution states can change independently of that evidence.
 
   `on_merged:` is called with the merge's `MergeAudit` record as the last step of the merge
   transaction; a call that returns `{:error, _}` rolls the merge back. The remediation (design
@@ -169,16 +169,10 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
             fingerprint: fingerprint
           ) ->
         {guard, guard_evidence} = blocked
-        emit_merge_guard_telemetry(guard, reason, from_device_id, to_device_id)
 
-        record_guard_block(guard, reason, {from_device_id, to_device_id}, details,
+        handle_guard_block(guard, reason, from_device_id, to_device_id, details,
           fingerprint: fingerprint,
           guard_evidence: guard_evidence
-        )
-
-        Logger.info(
-          "Blocked merge #{from_device_id} -> #{to_device_id} " <>
-            "(reason: #{reason}, guard: #{guard})"
         )
 
         {:error, {:merge_blocked, guard}}
@@ -449,6 +443,17 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
     )
   end
 
+  defp handle_guard_block(guard, reason, from_device_id, to_device_id, details, opts) do
+    emit_merge_guard_telemetry(guard, reason, from_device_id, to_device_id)
+
+    record_guard_block(guard, reason, {from_device_id, to_device_id}, details, opts)
+
+    Logger.info(
+      "Blocked merge #{from_device_id} -> #{to_device_id} " <>
+        "(reason: #{reason}, guard: #{guard})"
+    )
+  end
+
   defp emit_merge_guard_telemetry(guard, reason, from_device_id, to_device_id) do
     :telemetry.execute(
       [:serviceradar, :identity_reconciler, :merge, :guard_blocked],
@@ -511,6 +516,10 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
            {:ok, %Device{} = from_device} <-
              Device.get_by_uid(from_device_id, false, actor: actor),
            {:ok, %Device{} = to_device} <- Device.get_by_uid(to_device_id, false, actor: actor),
+           :ok <-
+             from_device_id
+             |> ansible_automation_merge_guard()
+             |> transaction_refusal(),
            :ok <-
              from_device_id
              |> source_authority_transaction_guard(to_device_id, reason, succession, actor)
@@ -615,8 +624,7 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
 
       # The guard under the locks refused, before anything was written.
       {:ok, {:refused, error}} ->
-        maybe_record_transaction_source_conflict(error, reason, details)
-        emit_merge_failed_telemetry(reason, from_device_id, to_device_id, error)
+        record_transaction_refusal(error, reason, from_device_id, to_device_id, details)
         error
 
       # With transact a returned {:error, _} arrives here as an Ash error, having
@@ -679,13 +687,45 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
 
   # The guard's refusal under the locks, before the merge has written anything, is a value, and
   # the transaction commits nothing: an error returned through Ash.transact/3 arrives as an Ash
-  # error, which would hide the reason (a source-authority conflict, a stale succession) from
-  # the caller and from the blocked-merge record.
+  # error, hiding the refusal reason from the caller and the blocked-merge record.
   defp transaction_refusal({:error, {tag, _detail}} = error)
-       when tag in [:source_authority_conflict, :succession_stale],
+       when tag in [:source_authority_conflict, :succession_stale, :merge_blocked],
        do: {:refused, error}
 
   defp transaction_refusal(result), do: result
+
+  # Soft deletion never triggers ON DELETE RESTRICT. Check both predicates in
+  # one snapshot under the device locks shared with ExecutionTargetDeviceFence.
+  # Otherwise a failed execution could become terminal and create its hold
+  # between reads, letting even a manual merge bypass `ansible.targets.holds.clear`.
+  @ansible_automation_merge_guard_sql """
+  SELECT
+    EXISTS (
+      SELECT 1
+      FROM platform.ansible_automation_target_holds
+      WHERE canonical_device_uid = $1
+        AND active = true
+    ),
+    EXISTS (
+      SELECT 1
+      FROM platform.ansible_automation_execution_targets t
+      JOIN platform.ansible_automation_executions e ON e.id = t.execution_id
+      WHERE t.canonical_device_uid = $1
+        AND (
+          t.status IN ('pending', 'running')
+          OR e.state NOT IN ('succeeded', 'failed', 'canceled')
+        )
+    )
+  """
+
+  defp ansible_automation_merge_guard(from_device_id) do
+    case Repo.query(@ansible_automation_merge_guard_sql, [from_device_id]) do
+      {:ok, %{rows: [[true, _]]}} -> {:error, {:merge_blocked, :active_ansible_target_hold}}
+      {:ok, %{rows: [[false, true]]}} -> {:error, {:merge_blocked, :active_ansible_execution}}
+      {:ok, %{rows: [[false, false]]}} -> :ok
+      {:error, _} = error -> error
+    end
+  end
 
   defp source_authority_transaction_guard(from_device_id, to_device_id, reason, nil, _actor) do
     if manual_override_merge_reason?(reason) or reason == "unmerge" do
@@ -832,6 +872,21 @@ defmodule ServiceRadar.Inventory.Identity.MergeEngine do
 
   defp put_succession_details(details, nil), do: details
   defp put_succession_details(details, succession), do: Map.put(details, "succession", succession)
+
+  defp record_transaction_refusal(
+         {:error, {:merge_blocked, guard}},
+         reason,
+         from_device_id,
+         to_device_id,
+         details
+       ) do
+    handle_guard_block(guard, reason, from_device_id, to_device_id, details, [])
+  end
+
+  defp record_transaction_refusal(error, reason, from_device_id, to_device_id, details) do
+    maybe_record_transaction_source_conflict(error, reason, details)
+    emit_merge_failed_telemetry(reason, from_device_id, to_device_id, error)
+  end
 
   defp maybe_record_transaction_source_conflict(
          {:error, {:source_authority_conflict, conflict}},

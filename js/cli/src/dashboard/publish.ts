@@ -189,7 +189,7 @@ function errorHint(stage: "publish" | "enable", status: number, code: string, bo
       return `route "${body?.route}" is already bound to "${body?.owner_dashboard_id}" — pick a different --route or have an admin disable that dashboard first`
     case "version_already_published": {
       const sha = body?.existing_content_hash ? ` (content_hash=${String(body.existing_content_hash).slice(0, 12)}…)` : ""
-      return `dashboard ${body?.dashboard_id || ""}@${body?.version || ""} is already published with a different renderer or manifest${sha} — bump manifest.version, or run \`dashboard disable\` first`
+      return `dashboard ${body?.dashboard_id || ""}@${body?.version || ""} is already published with a different renderer or manifest${sha} — bump manifest.version and publish again; a published version cannot be changed`
     }
     case "unprocessable_renderer":
       return `the manifest's renderer.sha256 does not match the uploaded renderer bytes — rebuild with \`serviceradar-cli dashboard build\` so the digest re-stamps`

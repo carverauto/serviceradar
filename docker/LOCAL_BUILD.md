@@ -113,10 +113,10 @@ Build without cache:
 
 Compose pulls ServiceRadar images from:
 
-- `registry.carverauto.dev/serviceradar/serviceradar-core-elx:<tag>`
-- `registry.carverauto.dev/serviceradar/serviceradar-web-ng:<tag>`
-- `registry.carverauto.dev/serviceradar/serviceradar-agent-gateway:<tag>`
-- `registry.carverauto.dev/serviceradar/arancini:<tag>`
+- `ghcr.io/carverauto/serviceradar-core-elx:<tag>`
+- `ghcr.io/carverauto/serviceradar-web-ng:<tag>`
+- `ghcr.io/carverauto/serviceradar-agent-gateway:<tag>`
+- `ghcr.io/carverauto/arancini:<tag>`
 
 Typical tags are:
 
@@ -136,8 +136,8 @@ docker manifest inspect registry.carverauto.dev/serviceradar/serviceradar-core-e
 Verify your compose tag resolves:
 
 ```bash
-docker manifest inspect registry.carverauto.dev/serviceradar/serviceradar-core-elx:${APP_TAG:-latest}
-docker manifest inspect registry.carverauto.dev/serviceradar/arancini:${ARANCINI_TAG:-latest}
+docker manifest inspect ghcr.io/carverauto/serviceradar-core-elx:${APP_TAG:-latest}
+docker manifest inspect ghcr.io/carverauto/arancini:${ARANCINI_TAG:-latest}
 ```
 
 ## Troubleshooting

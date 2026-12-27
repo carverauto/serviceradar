@@ -5,19 +5,18 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.RemoteDesktopWebRTC
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.RemoteAccessSessionAccess
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @remote_desktop_permission "devices.remote_access.rdp.open"
 
   def create_session(conn, %{"id" => session_id}) do
-    with :ok <- require_remote_desktop_enabled(),
-         :ok <- require_authenticated(conn),
+    with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, @remote_desktop_permission),
          {:ok, normalized_id} <- normalize_uuid(session_id, "id"),
          {:ok, session} <- fetch_desktop_session_for_scope(normalized_id, get_scope(conn)) do
@@ -80,8 +79,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCController do
   end
 
   def submit_answer(conn, %{"id" => session_id, "viewer_session_id" => viewer_session_id} = params) do
-    with :ok <- require_remote_desktop_enabled(),
-         :ok <- require_authenticated(conn),
+    with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, @remote_desktop_permission),
          {:ok, normalized_session_id} <- normalize_uuid(session_id, "id"),
          {:ok, normalized_viewer_session_id} <- normalize_uuid(viewer_session_id, "viewer_session_id"),
@@ -101,8 +99,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCController do
   end
 
   def add_candidate(conn, %{"id" => session_id, "viewer_session_id" => viewer_session_id} = params) do
-    with :ok <- require_remote_desktop_enabled(),
-         :ok <- require_authenticated(conn),
+    with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, @remote_desktop_permission),
          {:ok, normalized_session_id} <- normalize_uuid(session_id, "id"),
          {:ok, normalized_viewer_session_id} <- normalize_uuid(viewer_session_id, "viewer_session_id"),
@@ -124,8 +121,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCController do
   # Polled by the browser until it connects: the provider keeps trickling its
   # ICE candidates after the offer, and the browser needs every one of them.
   def show_session(conn, %{"id" => session_id, "viewer_session_id" => viewer_session_id}) do
-    with :ok <- require_remote_desktop_enabled(),
-         :ok <- require_authenticated(conn),
+    with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, @remote_desktop_permission),
          {:ok, normalized_session_id} <- normalize_uuid(session_id, "id"),
          {:ok, normalized_viewer_session_id} <- normalize_uuid(viewer_session_id, "viewer_session_id"),
@@ -143,8 +139,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCController do
   end
 
   def close_session(conn, %{"id" => session_id, "viewer_session_id" => viewer_session_id}) do
-    with :ok <- require_remote_desktop_enabled(),
-         :ok <- require_authenticated(conn),
+    with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, @remote_desktop_permission),
          {:ok, normalized_session_id} <- normalize_uuid(session_id, "id"),
          {:ok, normalized_viewer_session_id} <- normalize_uuid(viewer_session_id, "viewer_session_id"),
@@ -199,43 +194,15 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCController do
   defp render_signal_error(_conn, {:error, other}), do: {:error, other}
 
   defp fetch_desktop_session_for_scope(session_id, scope) do
-    with {:ok, session} <- remote_access_session_fetcher().(session_id, scope: scope),
-         :ok <- require_desktop_session(session),
-         :ok <- require_session_owner(session, scope) do
+    with {:ok, session} <- RemoteAccessSessionAccess.fetch(session_id, scope),
+         :ok <- require_remote_desktop_enabled(),
+         :ok <- require_desktop_session(session) do
       {:ok, session}
     end
   end
 
-  defp require_desktop_session(nil), do: {:error, :not_found}
-
-  defp require_desktop_session(session) do
-    if value_to_string(Map.get(session, :protocol)) == "rdp" do
-      :ok
-    else
-      {:error, :unsupported_remote_desktop_session}
-    end
-  end
-
-  defp value_to_string(value) when is_atom(value), do: Atom.to_string(value)
-  defp value_to_string(value) when is_binary(value), do: value
-  defp value_to_string(_value), do: nil
-
-  defp require_session_owner(%{requested_by: requested_by}, scope) do
-    with actor_id when is_binary(actor_id) <- scope_actor_id(scope),
-         owner_id when is_binary(owner_id) <- normalize_id(requested_by),
-         true <- actor_id == owner_id do
-      :ok
-    else
-      _mismatch -> {:error, :not_found}
-    end
-  end
-
-  defp scope_actor_id(%{user: %{id: id}}), do: normalize_id(id)
-  defp scope_actor_id(_scope), do: nil
-
-  defp normalize_id(id) when is_binary(id), do: id
-  defp normalize_id(id) when not is_nil(id), do: to_string(id)
-  defp normalize_id(_id), do: nil
+  defp require_desktop_session(%{protocol: :rdp}), do: :ok
+  defp require_desktop_session(_session), do: {:error, :unsupported_remote_desktop_session}
 
   defp create_session_json(session_id, signal_session) do
     signal_session = stringify_keys(signal_session)
@@ -307,14 +274,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCController do
 
   defp stringify_keys(%{} = map), do: Map.new(map, fn {key, value} -> {to_string(key), value} end)
   defp stringify_keys(_other), do: %{}
-
-  defp remote_access_session_fetcher do
-    Application.get_env(
-      :serviceradar_web_ng,
-      :remote_access_session_fetcher,
-      fn session_id, opts -> RemoteAccessSession.get_by_id(session_id, opts) end
-    )
-  end
 
   defp require_remote_desktop_enabled do
     if FeatureFlags.remote_access_desktop_rdp_enabled?() do

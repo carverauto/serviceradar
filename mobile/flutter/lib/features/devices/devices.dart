@@ -1,3 +1,4 @@
+export 'device_chart_format.dart';
 export 'device_detail_screen.dart';
 export 'device_group_screen.dart';
 export 'device_models.dart';

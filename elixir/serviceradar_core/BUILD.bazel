@@ -1782,7 +1782,7 @@ ex_unit_test(
 #
 # Audited transaction-owned modules run together in the async lane at cap eight. Every module
 # with a concrete database-global, VM-global, process-global, or external-resource blocker runs
-# at cap one in one of seven serial lanes. Each BEAM points at its own
+# at cap one in a serial lane. Each BEAM points at its own
 # sr_core_test_<run-id>_<lane> clone on srql-fixtures; neither demo nor production is eligible.
 # //build:integration_shards.bzl owns the lane names, caps, pool size, and deterministic source
 # map used by both these targets and //rust/integration-db provisioning.

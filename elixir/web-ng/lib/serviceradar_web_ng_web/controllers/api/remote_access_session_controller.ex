@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   alias ServiceRadarWebNG.RemoteAccessDesktopTargets
   alias ServiceRadarWebNG.RemoteDesktopWebRTC
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.RemoteAccessSessionAccess
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
@@ -352,11 +353,9 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
 
   def show(conn, %{"id" => id}) do
     with :ok <- require_authenticated(conn),
+         :ok <- require_protocol_permission(conn),
          {:ok, normalized_id} <- normalize_uuid(id, "id"),
-         {:ok, %RemoteAccessSession{} = session} <-
-           remote_access_session_fetcher().(normalized_id, scope: get_scope(conn)),
-         :ok <- require_session_owner(get_scope(conn), session),
-         :ok <- require_session_permission(conn, session) do
+         {:ok, session} <- RemoteAccessSessionAccess.fetch(normalized_id, get_scope(conn)) do
       json(conn, %{data: session_json(session)})
     else
       {:error, :invalid_request, message} ->
@@ -364,25 +363,15 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
 
-      {:ok, nil} ->
+      {:error, :forbidden} ->
         conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, %NotFound{}} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
+        |> put_status(:forbidden)
+        |> json(%{error: "forbidden", message: "Remote access permission is required"})
 
       {:error, :not_found} ->
         conn
         |> put_status(:not_found)
         |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, :forbidden} ->
-        conn
-        |> put_status(:forbidden)
-        |> json(%{error: "forbidden", message: "Remote access permission is required"})
 
       {:error, other} ->
         {:error, other}
@@ -391,11 +380,9 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
 
   def close(conn, %{"id" => id} = params) do
     with :ok <- require_authenticated(conn),
+         :ok <- require_protocol_permission(conn),
          {:ok, normalized_id} <- normalize_uuid(id, "id"),
-         {:ok, %RemoteAccessSession{} = authorized_session} <-
-           remote_access_session_fetcher().(normalized_id, scope: get_scope(conn)),
-         :ok <- require_session_owner(get_scope(conn), authorized_session),
-         :ok <- require_session_permission(conn, authorized_session),
+         {:ok, authorized_session} <- RemoteAccessSessionAccess.fetch(normalized_id, get_scope(conn)),
          {:ok, %RemoteAccessSession{} = session} <-
            remote_access_session_manager().request_close(normalized_id,
              reason: normalize_optional_string(Map.get(params, "reason")),
@@ -414,25 +401,15 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
 
-      {:error, :not_found} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:ok, nil} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
-      {:error, %NotFound{}} ->
-        conn
-        |> put_status(:not_found)
-        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
-
       {:error, :forbidden} ->
         conn
         |> put_status(:forbidden)
         |> json(%{error: "forbidden", message: "Remote access permission is required"})
+
+      {:error, :not_found} ->
+        conn
+        |> put_status(:not_found)
+        |> json(%{error: "remote_access_session_not_found", message: "remote access session was not found"})
 
       {:error, other} ->
         {:error, other}
@@ -440,8 +417,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   end
 
   defp normalize_create_request(params, scope) when is_map(params) do
-    metadata = normalize_metadata(Map.get(params, "metadata"))
-    raw_ssh_host_key_policy = Map.get(params, "ssh_host_key_policy", metadata_value(metadata, "ssh_host_key_policy"))
     target_host = normalize_optional_string(Map.get(params, "target_host"))
 
     with {:ok, device_uid} <- normalize_required_string(Map.get(params, "device_uid"), "device_uid"),
@@ -455,11 +430,10 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
          {:ok, target_port} <- normalize_target_port(Map.get(params, "target_port"), scope),
          {:ok, terminal} <- normalize_terminal(Map.get(params, "terminal")),
          {:ok, approval_id} <- normalize_optional_uuid(Map.get(params, "approval_id"), "approval_id"),
-         {:ok, ssh_host_key_policy} <- normalize_ssh_host_key_policy(raw_ssh_host_key_policy) do
+         {:ok, ssh_host_key_policy} <- normalize_ssh_host_key_policy(Map.get(params, "ssh_host_key_policy")) do
       metadata =
-        metadata
-        |> drop_metadata_key("ssh_host_key_policy")
-        |> drop_client_controlled_metadata()
+        params
+        |> browser_metadata()
         |> put_optional("ssh_host_key_policy", ssh_host_key_policy)
 
       {:ok,
@@ -488,8 +462,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   defp normalize_create_request(_params, _scope), do: {:error, :invalid_request, "request body is required"}
 
   defp normalize_rdp_create_request(params, scope) when is_map(params) do
-    metadata = normalize_metadata(Map.get(params, "metadata"))
-
     with {:ok, launch_device_uid} <-
            normalize_required_string(Map.get(params, "device_uid"), "device_uid"),
          {:ok, desktop_target_id} <-
@@ -525,7 +497,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
          approval_id: approval_id,
          cols: nil,
          rows: nil,
-         metadata: rdp_target_metadata(desktop_target_id, target, desktop_policy, metadata),
+         metadata: rdp_target_metadata(desktop_target_id, target, desktop_policy),
          recording_policy: Map.get(target, "recording_policy", %{}),
          enhanced_recording_policy: %{}
        }}
@@ -565,11 +537,11 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     end
   end
 
-  defp rdp_target_metadata(desktop_target_id, target, desktop_policy, browser_metadata) do
-    target_metadata = Map.get(target, "metadata", %{})
-
-    target_metadata
-    |> Map.merge(drop_client_controlled_metadata(browser_metadata))
+  # The RDP console sends no metadata, so an RDP session's metadata comes only
+  # from the registered target.
+  defp rdp_target_metadata(desktop_target_id, target, desktop_policy) do
+    target
+    |> Map.get("metadata", %{})
     |> Map.put("desktop_target_id", desktop_target_id)
     |> Map.put("desktop_allowed_principals", Map.get(target, "allowed_principals", []))
     |> put_optional("target_display_name", Map.get(target, "label"))
@@ -890,6 +862,19 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     end
   end
 
+  # The SSH console sends one metadata key: the host key the operator reviewed.
+  # The server writes everything else in a session's metadata.
+  defp browser_metadata(params) do
+    case Map.get(params, "metadata") do
+      %{"ssh_host_key_approval" => %{"target" => target, "fingerprint" => fingerprint}}
+      when is_binary(target) and target != "" and is_binary(fingerprint) and fingerprint != "" ->
+        %{"ssh_host_key_approval" => %{"target" => target, "fingerprint" => fingerprint}}
+
+      _metadata ->
+        %{}
+    end
+  end
+
   defp normalize_metadata(value) when is_map(value), do: value
   defp normalize_metadata(_value), do: %{}
 
@@ -902,51 +887,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   end
 
   defp metadata_value(_map, _key), do: nil
-
-  defp drop_metadata_key(map, "ssh_host_key_policy") do
-    map
-    |> Map.delete("ssh_host_key_policy")
-    |> Map.delete(:ssh_host_key_policy)
-  end
-
-  defp drop_metadata_key(map, key) when is_binary(key) do
-    map
-    |> Map.delete(key)
-    |> then(fn map ->
-      case safe_existing_atom(key) do
-        nil -> map
-        atom_key -> Map.delete(map, atom_key)
-      end
-    end)
-  end
-
-  defp drop_client_controlled_metadata(map) do
-    Enum.reduce(map, %{}, fn {key, value}, acc ->
-      if client_controlled_metadata_key?(key) do
-        acc
-      else
-        Map.put(acc, key, drop_client_controlled_metadata_value(value))
-      end
-    end)
-  end
-
-  defp drop_client_controlled_metadata_value(value) when is_map(value), do: drop_client_controlled_metadata(value)
-
-  defp drop_client_controlled_metadata_value(value) when is_list(value),
-    do: Enum.map(value, &drop_client_controlled_metadata_value/1)
-
-  defp drop_client_controlled_metadata_value(value), do: value
-
-  defp client_controlled_metadata_key?(key) when is_atom(key), do: client_controlled_metadata_key?(Atom.to_string(key))
-
-  defp client_controlled_metadata_key?(key) when is_binary(key) do
-    normalized = String.downcase(key)
-
-    normalized in @client_controlled_metadata_denylist or
-      Enum.any?(@client_controlled_metadata_suffixes, &String.ends_with?(normalized, &1))
-  end
-
-  defp client_controlled_metadata_key?(_key), do: false
 
   defp put_optional(map, _key, nil), do: map
   defp put_optional(map, key, value), do: Map.put(map, key, value)
@@ -1133,14 +1073,6 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     )
   end
 
-  defp remote_access_session_fetcher do
-    Application.get_env(
-      :serviceradar_web_ng,
-      :remote_access_session_fetcher,
-      fn session_id, opts -> RemoteAccessSession.get_by_id(session_id, opts) end
-    )
-  end
-
   defp remote_access_device_visibility_fetcher do
     Application.get_env(
       :serviceradar_web_ng,
@@ -1188,13 +1120,13 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     end
   end
 
+  defp require_protocol_permission(conn) do
+    if RemoteAccessSessionAccess.protocol_permission?(get_scope(conn)), do: :ok, else: {:error, :forbidden}
+  end
+
   defp require_permission(conn, permission) when is_binary(permission) do
     scope = conn.assigns[:current_scope]
     if RBAC.can?(scope, permission), do: :ok, else: {:error, :forbidden}
-  end
-
-  defp require_session_permission(conn, %RemoteAccessSession{} = session) do
-    require_permission(conn, permission_for_session(session))
   end
 
   defp close_desktop_viewers(%RemoteAccessSession{} = session, scope, reason) do
@@ -1207,29 +1139,5 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
     _error -> :ok
   catch
     :exit, _reason -> :ok
-  end
-
-  defp require_session_owner(scope, %RemoteAccessSession{requested_by: requested_by}) do
-    with actor_id when is_binary(actor_id) <- scope_actor_id(scope),
-         owner_id when is_binary(owner_id) <- normalize_id(requested_by),
-         true <- actor_id == owner_id do
-      :ok
-    else
-      _mismatch -> {:error, :not_found}
-    end
-  end
-
-  defp scope_actor_id(%{user: %{id: id}}), do: normalize_id(id)
-  defp scope_actor_id(_scope), do: nil
-
-  defp normalize_id(id) when is_binary(id), do: id
-  defp normalize_id(id) when not is_nil(id), do: to_string(id)
-  defp normalize_id(_id), do: nil
-
-  defp permission_for_session(%RemoteAccessSession{} = session) do
-    case format_value(session.protocol) do
-      "rdp" -> @remote_access_rdp_permission
-      _protocol -> @remote_access_ssh_permission
-    end
   end
 end

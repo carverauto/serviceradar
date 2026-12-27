@@ -206,7 +206,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.Virtualization do
         end
       end
 
-      defp srql_href(query), do: "/devices?q=#{URI.encode(query)}"
+      defp srql_href(query), do: "/devices?" <> URI.encode_query(%{"q" => query})
 
       defp escape_query_value(value) do
         value

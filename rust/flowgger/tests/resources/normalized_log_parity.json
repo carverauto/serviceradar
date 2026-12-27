@@ -1752,5 +1752,141 @@
         "key": "generated"
       }
     ]
+  },
+  {
+    "gelf": {
+      "_detail": "synthetic",
+      "_remote_addr": "default:192.0.2.10",
+      "_syslog_format": "rfc5424",
+      "application_name": "app\u0000one",
+      "full_message": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app\u0000one 4242 ID47 [test@1 detail=\"synthetic\"] before\u0000after",
+      "host": "host01.example.com",
+      "level": 5,
+      "process_id": "4242",
+      "sd_id": "serviceradar@1",
+      "short_message": "before\u0000after",
+      "timestamp": 1893553445.2499998,
+      "version": "1.1"
+    },
+    "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app\u0000one 4242 ID47 [test@1 detail=\"synthetic\"] before\u0000after",
+    "name": "a NUL in the message, the application name and an attribute",
+    "otlp": "CukBEuYBEuMBCYDkV3PTQEcaEAkaBElORk8qEAoOYmVmb3Jl77+9YWZ0ZXIyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MhIKA2FwcBILCglhcHDvv71vbmUyLwogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSCwoJYXBw77+9b25lMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
+    "received_unix_nano": 1893553446000000000,
+    "remote_addr": "192.0.2.10",
+    "rules": [
+      {
+        "jdm": {
+          "edges": [
+            {
+              "id": "a",
+              "sourceId": "in",
+              "targetId": "step",
+              "type": "edge"
+            },
+            {
+              "id": "b",
+              "sourceId": "step",
+              "targetId": "out",
+              "type": "edge"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "in",
+              "name": "Request",
+              "type": "inputNode"
+            },
+            {
+              "content": {
+                "expressions": [
+                  {
+                    "id": "e0",
+                    "key": "attributes.app",
+                    "value": "application_name"
+                  }
+                ]
+              },
+              "id": "step",
+              "name": "Set",
+              "type": "expressionNode"
+            },
+            {
+              "id": "out",
+              "name": "Response",
+              "type": "outputNode"
+            }
+          ]
+        },
+        "key": "generated"
+      }
+    ]
+  },
+  {
+    "gelf": {
+      "_detail": "synthetic",
+      "_remote_addr": "default:192.0.2.10",
+      "_syslog_format": "rfc5424",
+      "application_name": "app",
+      "full_message": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] {\"k\\u0000ey\": {\"in\\u0000ner\": [\"v\\u0000\"]}}",
+      "host": "host01.example.com",
+      "level": 5,
+      "process_id": "4242",
+      "sd_id": "serviceradar@1",
+      "short_message": "{\"k\\u0000ey\": {\"in\\u0000ner\": [\"v\\u0000\"]}}",
+      "timestamp": 1893553445.2499998,
+      "version": "1.1"
+    },
+    "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] {\"k\\u0000ey\": {\"in\\u0000ner\": [\"v\\u0000\"]}}",
+    "name": "a NUL in the attribute names and values of JSON text",
+    "otlp": "CpICEo8CEowCCYDkV3PTQEcaEAkaBElORk8qLQoreyJrXHUwMDAwZXkiOiB7ImluXHUwMDAwbmVyIjogWyJ2XHUwMDAwIl19fTIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyJAoGa++/vWV5EhoyGAoWCghpbu+/vW5lchIKKggKBgoEdu+/vTIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
+    "received_unix_nano": 1893553446000000000,
+    "remote_addr": "192.0.2.10",
+    "rules": [
+      {
+        "jdm": {
+          "edges": [
+            {
+              "id": "a",
+              "sourceId": "in",
+              "targetId": "step",
+              "type": "edge"
+            },
+            {
+              "id": "b",
+              "sourceId": "step",
+              "targetId": "out",
+              "type": "edge"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "in",
+              "name": "Request",
+              "type": "inputNode"
+            },
+            {
+              "content": {
+                "expressions": [
+                  {
+                    "id": "e0",
+                    "key": "attributes",
+                    "value": "short_message"
+                  }
+                ]
+              },
+              "id": "step",
+              "name": "Set",
+              "type": "expressionNode"
+            },
+            {
+              "id": "out",
+              "name": "Response",
+              "type": "outputNode"
+            }
+          ]
+        },
+        "key": "generated"
+      }
+    ]
   }
 ]

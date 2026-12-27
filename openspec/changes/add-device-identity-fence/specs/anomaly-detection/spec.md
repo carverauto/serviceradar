@@ -52,15 +52,9 @@ causes a later duplicate episode.
 - **AND** no episode continues to reference a device that no longer exists
 
 ### Requirement: Episode identity granularity is explicit
-The pipeline SHALL take an explicit position on whether an episode is scoped per series or
-per series per detector, because core recomputes finding identity from the canonical device
-and collapses detector-specific edge identities into it. Where two detectors report on one
-series, the pipeline SHALL NOT silently fold one detector's episode onto another's unless
-that is the intended scope.
+The pipeline SHALL scope episodes by both series and detector.
 
-#### Scenario: Two detectors on one series resolve to the declared scope
+#### Scenario: Two detectors report on one series
 - **GIVEN** a drift report and a spike report for the same series
 - **WHEN** both are ingested
-- **THEN** they produce one episode if episode scope is per series
-- **AND** they produce separate episodes if episode scope is per series per detector
-- **AND** the outcome matches the declared scope rather than depending on arrival order
+- **THEN** they produce separate episodes regardless of arrival order

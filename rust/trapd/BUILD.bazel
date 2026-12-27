@@ -45,6 +45,7 @@ rust_binary(
         ":build_script",
         "//rust/config-bootstrap:config_bootstrap",
         "//rust/kvutil",
+        "//rust/snmp-trap:snmp_trap",
     ],
 )
 

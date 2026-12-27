@@ -111,6 +111,7 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
 
     case_result
     |> IngestAttribution.attach(attribution)
+    |> FieldParser.replace_row_nul()
     |> stabilize_ids(metadata)
   end
 
@@ -501,7 +502,7 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
         json["body"]
 
       is_map(json["body"]) or is_list(json["body"]) ->
-        json["body"] |> FieldParser.encode_json()
+        FieldParser.encode_json(json["body"])
 
       is_binary(json["message"]) ->
         json["message"]

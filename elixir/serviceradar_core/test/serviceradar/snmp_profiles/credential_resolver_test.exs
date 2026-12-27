@@ -6,6 +6,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.CredentialSecretResolutionAudit
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.DeviceAliasState
@@ -193,6 +194,32 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolverTest do
                  },
                  actor
                )
+    end
+
+    @tag :integration
+    test "a bound credential that is not an SNMP credential is refused" do
+      actor = SystemActor.system(:test)
+
+      secret =
+        Ash.create!(
+          NetworkCredentialSecret,
+          %{
+            name: "example-token-#{System.unique_integer([:positive])}",
+            provider: "example-api",
+            credential_kind: :api_token,
+            secret_payload: "example-token"
+          },
+          action: :create,
+          actor: actor
+        )
+
+      assert {:error, :not_an_snmp_credential} =
+               CredentialResolver.build_credential(
+                 %{version: :v2c, credential_secret_id: secret.id},
+                 actor
+               )
+
+      assert {:ok, []} = CredentialSecretResolutionAudit.list_for_secret(secret.id, actor: actor)
     end
 
     @tag :integration

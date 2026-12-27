@@ -7,8 +7,10 @@ use anyhow::{Context, Result};
 use prost::Message;
 
 use crate::{
-    config::{Config, effective_flow_table_max_entries, validate_capture_interfaces},
-    external_flow::default_external_flow_match_window_ms,
+    config::{
+        Config, default_external_flow_match_window_ms, effective_flow_table_max_entries,
+        validate_capture_interfaces,
+    },
     proto::netprobe::{
         DeviceBinding, DpiConfig, DpiEvent, FingerprintConfig, FingerprintEvent,
         VisibilityAgentConfig, fingerprint_event,

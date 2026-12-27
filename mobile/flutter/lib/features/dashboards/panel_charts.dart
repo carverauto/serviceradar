@@ -22,6 +22,217 @@ double clampChartValue(double value) =>
   return (minY: lo - pad, maxY: hi + pad);
 }
 
+/// Renders a `kpi_grid` panel with 2 columns on phone and 3 columns on wide
+/// screens using Shift elevated subtle tiles and semantic status indicators.
+class KpiGridPanelView extends StatelessWidget {
+  const KpiGridPanelView({super.key, required this.data});
+
+  final KpiGridPanelData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    if (data.items.isEmpty) {
+      return Text(
+        'No metrics to display.',
+        style: ShiftTypography.detail.toTextStyle(
+          color: palette.colors.muted,
+          platform: palette.platform,
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 600 ? 3 : 2;
+        const gap = ShiftSpacing.small;
+        final rowCount = (data.items.length / columns).ceil();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (var r = 0; r < rowCount; r++) ...<Widget>[
+              if (r > 0) const SizedBox(height: gap),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (var c = 0; c < columns; c++) ...<Widget>[
+                      if (c > 0) const SizedBox(width: gap),
+                      Expanded(
+                        child: (r * columns + c) < data.items.length
+                            ? _KpiGridTile(item: data.items[r * columns + c])
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _KpiGridTile extends StatelessWidget {
+  const _KpiGridTile({required this.item});
+
+  final KpiGridItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final figure =
+        cleanDisplayCell(item.text) ??
+        (item.value != null ? formatTableNumber(item.value!) : '');
+    final unit = cleanDisplayCell(item.unit);
+    final caption = cleanDisplayCell(item.caption);
+    final severity = cleanDisplayCell(item.severity);
+    final token = severity != null
+        ? statusTokenForSeverity(palette, severity)
+        : null;
+    final emphasizeFigure =
+        token != null &&
+        (token == palette.status.warning || token == palette.status.critical);
+    final figureColor = emphasizeFigure ? token.foreground : palette.colors.ink;
+
+    final summaryParts = <String>[
+      if (item.label.trim().isNotEmpty) item.label.trim(),
+      if (figure.isNotEmpty)
+        unit != null ? '$figure $unit' : figure
+      else
+        'No data',
+      if (token != null) token.word,
+      ?caption,
+    ];
+
+    return Semantics(
+      label: summaryParts.join(', '),
+      child: ExcludeSemantics(
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: palette.colors.subtle,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: palette.colors.line, width: 1),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      item.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ShiftTypography.caption.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                        weightOverride: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (token != null) ...<Widget>[
+                    const SizedBox(width: ShiftSpacing.xsmall),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: token.background,
+                        borderRadius: BorderRadius.circular(ShiftRadii.control),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: token.fill,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            token.word,
+                            style: ShiftTypography.caption
+                                .toTextStyle(
+                                  color: token.foreground,
+                                  platform: palette.platform,
+                                  weightOverride: FontWeight.w600,
+                                )
+                                .copyWith(fontSize: 10, height: 1.2),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: ShiftSpacing.small),
+              if (figure.isNotEmpty)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        figure,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.narrow.figure.toTextStyle(
+                          color: figureColor,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ),
+                    if (unit != null) ...<Widget>[
+                      const SizedBox(width: ShiftSpacing.xsmall),
+                      Text(
+                        unit,
+                        style: ShiftTypography.caption.toTextStyle(
+                          color: palette.colors.muted,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ],
+                  ],
+                )
+              else
+                Text(
+                  'No data',
+                  style: ShiftTypography.caption.toTextStyle(
+                    color: palette.colors.muted,
+                    platform: palette.platform,
+                  ),
+                ),
+              if (caption != null) ...<Widget>[
+                const SizedBox(height: ShiftSpacing.xsmall),
+                Text(
+                  caption,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: ShiftTypography.caption.toTextStyle(
+                    color: palette.colors.muted,
+                    platform: palette.platform,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Renders a `value` panel with tabular headline figure and optional sparkline.
 class ValuePanelChart extends StatelessWidget {
   const ValuePanelChart({super.key, required this.data});
@@ -332,11 +543,59 @@ class AvailabilityPanelChart extends StatelessWidget {
   }
 }
 
-/// Renders a `series` (`line` or `area`) panel using the 6 Shift chart colors.
+/// Renders a `series` (`line` or `area`) panel using the 6 Shift chart colors,
+/// optional dashed threshold lines, x-axis time labels, and interactive touch
+/// scrub tooltips.
 class SeriesPanelChart extends StatelessWidget {
   const SeriesPanelChart({super.key, required this.data});
 
   final SeriesPanelData data;
+
+  static String _formatAxisTime(DateTime timestamp, {required bool multiDay}) {
+    final local = timestamp.toLocal();
+    if (multiDay) {
+      final mo = local.month.toString().padLeft(2, '0');
+      final da = local.day.toString().padLeft(2, '0');
+      return '$mo/$da';
+    }
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  static String _formatTooltipTime(
+    DateTime timestamp, {
+    required bool multiDay,
+  }) {
+    final local = timestamp.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    if (!multiDay) return '$hh:$mm';
+    final mo = local.month.toString().padLeft(2, '0');
+    final da = local.day.toString().padLeft(2, '0');
+    return '$mo/$da $hh:$mm';
+  }
+
+  ({double minY, double maxY}) _computeRange(double dataMinY, double dataMaxY) {
+    var chartMinY = dataMinY;
+    var chartMaxY = dataMaxY;
+    final dataSpan = (dataMaxY - dataMinY).abs();
+    for (final threshold in data.thresholds) {
+      final tv = threshold.value;
+      if (!tv.isFinite) continue;
+      final inPositiveScale =
+          dataMaxY > 0 && tv >= math.min(0.0, dataMinY) && tv <= dataMaxY * 2.5;
+      final inNonPositiveScale =
+          dataMaxY <= 0 &&
+          tv >= dataMinY &&
+          tv <= dataMaxY + math.max(dataSpan * 1.5, 1.0);
+      if (inPositiveScale || inNonPositiveScale) {
+        chartMinY = math.min(chartMinY, tv);
+        chartMaxY = math.max(chartMaxY, tv);
+      }
+    }
+    return paddedChartRange(chartMinY, chartMaxY);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -367,10 +626,12 @@ class SeriesPanelChart extends StatelessWidget {
       bars.add(
         LineChartBarData(
           spots: spots,
-          isCurved: false,
+          isCurved: true,
+          curveSmoothness: 0.25,
+          preventCurveOverShooting: true,
           color: color,
           barWidth: 2,
-          dotData: const FlDotData(show: false),
+          dotData: _isolatedDotData(spots, color, palette.colors.surface),
           belowBarData: BarAreaData(
             show: isArea,
             color: color.withValues(alpha: 0.16),
@@ -389,13 +650,67 @@ class SeriesPanelChart extends StatelessWidget {
       );
     }
 
-    final range = paddedChartRange(minY, maxY);
+    final range = _computeRange(minY, maxY);
     final unit = cleanDisplayCell(data.unit);
+
+    final primaryPoints = data.series.first.points;
+    DateTime? firstTs;
+    DateTime? lastTs;
+    for (final pt in primaryPoints) {
+      if (pt.timestamp != null) {
+        firstTs ??= pt.timestamp;
+        lastTs = pt.timestamp;
+      }
+    }
+    final hasTimestamps = firstTs != null && lastTs != null && maxLen >= 2;
+    final isMultiDay =
+        hasTimestamps && lastTs.difference(firstTs).inHours >= 24;
+    final lastIndex = math.max(1, maxLen - 1);
+    final midIndex = maxLen >= 3 ? lastIndex ~/ 2 : -1;
+
+    final horizontalLines = <HorizontalLine>[
+      for (final threshold in data.thresholds)
+        if (threshold.value.isFinite &&
+            threshold.value >= range.minY &&
+            threshold.value <= range.maxY)
+          () {
+            final token = statusTokenForSeverity(palette, threshold.severity);
+            final labelText = cleanDisplayCell(threshold.label);
+            return HorizontalLine(
+              y: clampChartValue(threshold.value),
+              color: token.fill,
+              strokeWidth: 1.2,
+              dashArray: const <int>[4, 4],
+              label: labelText != null
+                  ? HorizontalLineLabel(
+                      show: true,
+                      alignment: Alignment.topRight,
+                      padding: const EdgeInsets.only(right: 4, bottom: 2),
+                      style: ShiftTypography.caption
+                          .toTextStyle(
+                            color: token.foreground,
+                            platform: palette.platform,
+                            weightOverride: FontWeight.w600,
+                          )
+                          .copyWith(fontSize: 10),
+                      labelResolver: (_) => labelText,
+                    )
+                  : HorizontalLineLabel(show: false),
+            );
+          }(),
+    ];
+
     final summary =
         '${isArea ? "Area" : "Line"} chart with ${data.series.length} '
         '${data.series.length == 1 ? "series" : "series"}, '
         '${data.series.map((s) => s.name).where((n) => n.isNotEmpty).join(", ")}'
-        '${unit != null ? " in $unit" : ""}';
+        '${unit != null ? " in $unit" : ""}'
+        '${data.thresholds.isNotEmpty ? ", ${data.thresholds.length} threshold lines" : ""}';
+
+    final legendThresholds = <PanelThreshold>[
+      for (final t in data.thresholds)
+        if (t.value.isFinite) t,
+    ];
 
     return Semantics(
       label: summary,
@@ -405,15 +720,92 @@ class SeriesPanelChart extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             SizedBox(
-              height: 168,
+              height: hasTimestamps ? 184 : 168,
               child: LineChart(
                 LineChartData(
                   minX: 0,
-                  maxX: math.max(1, maxLen - 1).toDouble(),
+                  maxX: lastIndex.toDouble(),
                   minY: range.minY,
                   maxY: range.maxY,
                   lineBarsData: bars,
-                  lineTouchData: const LineTouchData(enabled: false),
+                  extraLinesData: ExtraLinesData(
+                    horizontalLines: horizontalLines,
+                  ),
+                  lineTouchData: LineTouchData(
+                    enabled: true,
+                    handleBuiltInTouches: true,
+                    touchTooltipData: LineTouchTooltipData(
+                      fitInsideHorizontally: true,
+                      fitInsideVertically: true,
+                      maxContentWidth: 220,
+                      tooltipMargin: 10,
+                      tooltipPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      tooltipBorderRadius: BorderRadius.circular(
+                        ShiftRadii.small,
+                      ),
+                      getTooltipColor: (_) => palette.colors.ink,
+                      getTooltipItems: (touchedSpots) {
+                        var headerAdded = false;
+                        return <LineTooltipItem?>[
+                          for (final spot in touchedSpots)
+                            () {
+                              if (spot.barIndex < 0 ||
+                                  spot.barIndex >= data.series.length) {
+                                return null;
+                              }
+                              final series = data.series[spot.barIndex];
+                              final idx = spot.x.round();
+                              final ts =
+                                  (idx >= 0 && idx < series.points.length)
+                                  ? series.points[idx].timestamp
+                                  : null;
+                              final valText = formatTableNumber(spot.y);
+                              final lineText = unit != null
+                                  ? '${series.name}: $valText $unit'
+                                  : '${series.name}: $valText';
+                              final children = <TextSpan>[];
+                              if (!headerAdded && ts != null) {
+                                headerAdded = true;
+                                children.add(
+                                  TextSpan(
+                                    text:
+                                        '${_formatTooltipTime(ts, multiDay: isMultiDay)}\n',
+                                    style: ShiftTypography.caption
+                                        .toTextStyle(
+                                          color: palette.colors.surface
+                                              .withValues(alpha: 0.72),
+                                          platform: palette.platform,
+                                          weightOverride: FontWeight.w600,
+                                        )
+                                        .copyWith(fontSize: 10),
+                                  ),
+                                );
+                              }
+                              children.add(
+                                TextSpan(
+                                  text: lineText,
+                                  style: ShiftTypography.caption.toTextStyle(
+                                    color: palette.colors.surface,
+                                    platform: palette.platform,
+                                    tabularFigures: true,
+                                    weightOverride: FontWeight.w600,
+                                  ),
+                                ),
+                              );
+                              return LineTooltipItem(
+                                '',
+                                const TextStyle(),
+                                textAlign: TextAlign.left,
+                                children: children,
+                              );
+                            }(),
+                        ];
+                      },
+                    ),
+                  ),
                   gridData: FlGridData(
                     show: true,
                     drawVerticalLine: false,
@@ -428,8 +820,39 @@ class SeriesPanelChart extends StatelessWidget {
                     rightTitles: const AxisTitles(
                       sideTitles: SideTitles(showTitles: false),
                     ),
-                    bottomTitles: const AxisTitles(
-                      sideTitles: SideTitles(showTitles: false),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: hasTimestamps,
+                        reservedSize: 22,
+                        interval: 1,
+                        getTitlesWidget: (value, meta) {
+                          final idx = value.round();
+                          if (idx != 0 && idx != midIndex && idx != lastIndex) {
+                            return const SizedBox.shrink();
+                          }
+                          if (idx < 0 || idx >= primaryPoints.length) {
+                            return const SizedBox.shrink();
+                          }
+                          final ts = primaryPoints[idx].timestamp;
+                          if (ts == null) return const SizedBox.shrink();
+                          return SideTitleWidget(
+                            meta: meta,
+                            space: 6,
+                            fitInside: SideTitleFitInsideData.fromTitleMeta(
+                              meta,
+                            ),
+                            child: Text(
+                              _formatAxisTime(ts, multiDay: isMultiDay),
+                              maxLines: 1,
+                              style: ShiftTypography.caption.toTextStyle(
+                                color: palette.colors.muted,
+                                platform: palette.platform,
+                                tabularFigures: true,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     ),
                     leftTitles: AxisTitles(
                       sideTitles: SideTitles(
@@ -487,6 +910,44 @@ class SeriesPanelChart extends StatelessWidget {
                       ),
                     ],
                   ),
+                for (final t in legendThresholds)
+                  () {
+                    final token = statusTokenForSeverity(palette, t.severity);
+                    final label = cleanDisplayCell(t.label);
+                    final valText = formatTableNumber(t.value);
+                    final badgeText = label != null
+                        ? '$label ($valText${unit != null ? " $unit" : ""})'
+                        : '$valText${unit != null ? " $unit" : ""}';
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: token.background,
+                        borderRadius: BorderRadius.circular(ShiftRadii.control),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Container(width: 8, height: 2, color: token.fill),
+                          const SizedBox(width: 4),
+                          Text(
+                            badgeText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: ShiftTypography.caption
+                                .toTextStyle(
+                                  color: token.foreground,
+                                  platform: palette.platform,
+                                  weightOverride: FontWeight.w600,
+                                )
+                                .copyWith(fontSize: 10),
+                          ),
+                        ],
+                      ),
+                    );
+                  }(),
               ],
             ),
             if (data.truncated)
@@ -653,6 +1114,44 @@ bool _hasUsableTrend(List<PanelTrendPoint> points) {
   return false;
 }
 
+bool _isIsolatedSpot(List<FlSpot> spots, int index) {
+  if (index < 0 || index >= spots.length || spots[index].isNull()) {
+    return false;
+  }
+  final hasPrev = index > 0 && spots[index - 1].isNotNull();
+  final hasNext = index + 1 < spots.length && spots[index + 1].isNotNull();
+  return !hasPrev && !hasNext;
+}
+
+FlDotData _isolatedDotData(
+  List<FlSpot> spots,
+  Color color,
+  Color strokeColor, {
+  double radius = 3.5,
+}) {
+  final isolatedIndices = <int>{
+    for (var i = 0; i < spots.length; i++)
+      if (_isIsolatedSpot(spots, i)) i,
+  };
+  if (isolatedIndices.isEmpty) {
+    return const FlDotData(show: false);
+  }
+  return FlDotData(
+    show: true,
+    checkToShowDot: (spot, _) {
+      if (!spot.x.isFinite) return false;
+      final index = spot.x.round();
+      return spot.x == index.toDouble() && isolatedIndices.contains(index);
+    },
+    getDotPainter: (_, _, _, _) => FlDotCirclePainter(
+      radius: radius,
+      color: color,
+      strokeWidth: 1.5,
+      strokeColor: strokeColor,
+    ),
+  );
+}
+
 class _SparklineChart extends StatelessWidget {
   const _SparklineChart({required this.points, required this.color});
 
@@ -692,7 +1191,12 @@ class _SparklineChart extends StatelessWidget {
             isCurved: false,
             color: color,
             barWidth: 2,
-            dotData: const FlDotData(show: false),
+            dotData: _isolatedDotData(
+              spots,
+              color,
+              ShiftPalette.of(context).colors.surface,
+              radius: 2.5,
+            ),
             belowBarData: BarAreaData(
               show: true,
               color: color.withValues(alpha: 0.12),

@@ -68,7 +68,11 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
         if metric_payload?(json) do
           reject_metric_on_events_stream(json)
         else
-          parse_event(json, metadata, data)
+          {_cleaned, raw_data} = FieldParser.clean_payload(json, data)
+
+          json
+          |> parse_event(metadata, raw_data)
+          |> FieldParser.replace_row_nul()
         end
 
       {:error, _} ->
@@ -238,6 +242,7 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
           log_level: parse_string(json["log_level"]),
           log_version: parse_string(json["log_version"]),
           unmapped: jsonb_or_empty_map(json["unmapped"]),
+          # Explicit raw_data is stored as sent, except that NUL becomes U+FFFD.
           raw_data: default_when_absent(json, "raw_data", raw_data),
           created_at: DateTime.utc_now()
         }

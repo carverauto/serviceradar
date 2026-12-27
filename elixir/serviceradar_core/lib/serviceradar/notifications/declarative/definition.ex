@@ -196,6 +196,7 @@ defmodule ServiceRadar.Notifications.Declarative.Definition do
   alias ServiceRadar.Notifications.Transport
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
+  alias ServiceRadar.YAMLDocument
 
   @schema_versions [1]
 
@@ -262,15 +263,14 @@ defmodule ServiceRadar.Notifications.Declarative.Definition do
   @max_timeout_ms 120_000
   @allowed_port 443
 
-  # A YAML anchor bomb expands inside yamerl, so counting nodes afterwards is too
-  # late. The decode runs in an unlinked, monitored process with a bounded heap:
-  # an overrun kills that process and comes back as a parse error.
+  # A YAML anchor bomb expands while it is decoded, so counting nodes afterwards is
+  # too late. `ServiceRadar.YAMLDocument` stops the decode at these limits, and an
+  # overrun comes back as a parse error.
   #
-  # The wall-clock timeout is a last-resort guard behind `max_heap_size` and
-  # `yaml_elixir`'s `max_nodes` limit; keep enough headroom that heavy scheduler
-  # contention does not falsely reject a small valid document.
-  @yaml_heap_words 8_000_000
-  @yaml_timeout_ms 15_000
+  # The wall-clock timeout is a last-resort guard behind the others; keep enough
+  # headroom that heavy scheduler contention does not falsely reject a small valid
+  # document.
+  @yaml_limits [max_heap_words: 8_000_000, timeout_ms: 15_000, max_decoded_bytes: 1_048_576]
 
   @type error :: %{path: String.t(), message: String.t()}
 
@@ -500,7 +500,7 @@ defmodule ServiceRadar.Notifications.Declarative.Definition do
   @spec from_yaml(term()) :: {:ok, map()} | {:error, [error()]}
   def from_yaml(binary) when is_binary(binary) do
     with :ok <- check_input_size(binary) do
-      case bounded_yaml(binary) do
+      case YAMLDocument.decode(binary, @yaml_limits) do
         {:ok, %{} = decoded} ->
           {:ok, decoded}
 
@@ -2246,54 +2246,6 @@ defmodule ServiceRadar.Notifications.Declarative.Definition do
     else
       :ok
     end
-  end
-
-  defp bounded_yaml(binary) do
-    ensure_yaml_runtime()
-    parent = self()
-    token = make_ref()
-
-    {pid, monitor} =
-      spawn_monitor(fn ->
-        Process.flag(:max_heap_size, %{
-          size: @yaml_heap_words,
-          kill: true,
-          error_logger: false
-        })
-
-        send(parent, {token, YamlElixir.read_from_string(binary)})
-      end)
-
-    receive do
-      {^token, result} ->
-        Process.demonitor(monitor, [:flush])
-        result
-
-      {:DOWN, ^monitor, :process, ^pid, :killed} ->
-        {:error, :bounded}
-
-      {:DOWN, ^monitor, :process, ^pid, reason} ->
-        {:error, reason}
-    after
-      @yaml_timeout_ms ->
-        Process.exit(pid, :kill)
-        Process.demonitor(monitor, [:flush])
-        {:error, :bounded}
-    end
-  end
-
-  # `YamlElixir.read_from_string/1` calls `Application.start(:yamerl)`, which
-  # blocks on `application_controller` and preloads core schema modules through
-  # `code_server` on a cold VM. Run that one-time boot outside the per-document
-  # timeout so cold-start contention cannot fail a valid document as a YAML bomb.
-  defp ensure_yaml_runtime do
-    if is_nil(Process.whereis(:yamerl_sup)) do
-      _ = Application.ensure_all_started(:yamerl)
-    end
-
-    _ = Code.ensure_loaded?(YamlElixir)
-    _ = Code.ensure_loaded?(YamlElixir.Mapper)
-    :ok
   end
 
   defp message(%YamlElixir.ParsingError{} = exception), do: Exception.message(exception)

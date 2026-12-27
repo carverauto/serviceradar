@@ -2,9 +2,9 @@ defmodule ServiceRadar.Inventory.Identity.StrandedRowInventory do
   @moduledoc """
   Explicit, hand-declared inventory of device-keyed tables in `platform.*`.
 
-  `reassignable_entries/0` lists eligible targets for the planned repair job
-  (`IdentityStrandedRowRepair`, design D8). Inferring targets from column names
-  could rewrite deliberately historical references.
+  `reassignable_entries/0` lists eligible targets for
+  `ServiceRadar.Inventory.IdentityStrandedRowRepair`. Inferring targets from
+  column names could rewrite deliberately historical references.
 
   Every entry declares:
 

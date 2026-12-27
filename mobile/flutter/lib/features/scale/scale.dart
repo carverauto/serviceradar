@@ -1,3 +1,4 @@
+export 'event_detail_screen.dart';
 export 'scale_alerts_screen.dart';
 export 'scale_anomalies_screen.dart';
 export 'scale_bgp_screen.dart';

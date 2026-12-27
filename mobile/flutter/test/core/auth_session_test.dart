@@ -183,6 +183,172 @@ void main() {
       },
     );
 
+    test(
+      'session expiry and a new sign-in drop the previous fleet inventory',
+      () async {
+        final clock = FakeClock();
+        final store = InstallationStore(InMemoryKeyValueStore());
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        Future<void> seedFleets() async {
+          final at = clock.now();
+          await store.saveCachedDeviceFleet(inst.id, const {
+            'total_count': 7,
+          }, cachedAt: at);
+          await store.saveCachedCameraFleet(inst.id, const {
+            'total_count': 3,
+          }, cachedAt: at);
+          await store.saveStarredCameraIds(inst.id, {'cam-01'});
+        }
+
+        Future<bool> hasAnyFleet() async =>
+            await store.loadCachedDeviceFleet(inst.id, now: clock.now()) !=
+                null ||
+            await store.loadCachedCameraFleet(inst.id, now: clock.now()) !=
+                null;
+
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'a', refreshToken: 'r'),
+        );
+        await seedFleets();
+        final client = _TestHttpClient((req) async {
+          final body = utf8.decode(req.body!);
+          if (body.contains('grant_type=refresh_token')) {
+            return _jsonResponse(400, {'error': 'invalid_grant'});
+          }
+          return _jsonResponse(200, {
+            'access_token': 'second-operator',
+            'refresh_token': 'r2',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+          });
+        });
+        final session = OAuthSessionManager(
+          api: ServiceRadarApi(httpClient: client, now: clock.now),
+          store: store,
+          clock: clock,
+        );
+
+        final outcome = await session.refresh(
+          installation: inst,
+          baseUri: Uri.parse('https://host01.example.com'),
+          endpoints: _endpoints,
+        );
+        expect(outcome.status, RefreshStatus.sessionEnded);
+        expect(await hasAnyFleet(), isFalse);
+        expect(await store.loadStarredCameraIds(inst.id), {'cam-01'});
+
+        await seedFleets();
+        await session.completeSignIn(
+          installation: inst,
+          baseUri: Uri.parse('https://host01.example.com'),
+          endpoints: _endpoints,
+          code: 'code-2',
+          pkce: PkceChallenge.generate(),
+        );
+        expect(await hasAnyFleet(), isFalse);
+        expect(
+          (await store.loadTokens(inst.id))?.accessToken,
+          'second-operator',
+        );
+      },
+    );
+
+    test(
+      'fleet writes from before a new sign-in never reach the new session',
+      () async {
+        final clock = FakeClock();
+        final store = InstallationStore(InMemoryKeyValueStore());
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'a', refreshToken: 'r'),
+        );
+        final previousScope = await store.loadFleetCacheScope(inst.id);
+        final exchange = Completer<MobileHttpResponse>();
+        final client = _TestHttpClient((_) => exchange.future);
+        final session = OAuthSessionManager(
+          api: ServiceRadarApi(httpClient: client, now: clock.now),
+          store: store,
+          clock: clock,
+        );
+
+        final signIn = session.completeSignIn(
+          installation: inst,
+          baseUri: Uri.parse('https://host01.example.com'),
+          endpoints: _endpoints,
+          code: 'code-2',
+          pkce: PkceChallenge.generate(),
+        );
+        await store.saveCachedDeviceFleet(
+          inst.id,
+          const {'total_count': 7},
+          scope: previousScope,
+          cachedAt: clock.now(),
+        );
+        exchange.complete(
+          _jsonResponse(200, {
+            'access_token': 'second-operator',
+            'refresh_token': 'r2',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+          }),
+        );
+        await signIn;
+        final nextScope = await store.loadFleetCacheScope(inst.id);
+        expect(
+          await store.loadCachedDeviceFleet(
+            inst.id,
+            scope: nextScope,
+            now: clock.now(),
+          ),
+          isNull,
+        );
+
+        await store.saveCachedCameraFleet(
+          inst.id,
+          const {'total_count': 3},
+          scope: previousScope,
+          cachedAt: clock.now(),
+        );
+        expect(
+          await store.loadCachedCameraFleet(
+            inst.id,
+            scope: nextScope,
+            now: clock.now(),
+          ),
+          isNull,
+        );
+
+        await store.saveCachedCameraFleet(
+          inst.id,
+          const {'total_count': 4},
+          scope: nextScope,
+          cachedAt: clock.now(),
+        );
+        expect(
+          (await store.loadCachedCameraFleet(
+            inst.id,
+            scope: nextScope,
+            now: clock.now(),
+          ))?.snapshot['total_count'],
+          4,
+        );
+        expect(
+          await store.loadCachedCameraFleet(
+            inst.id,
+            scope: previousScope,
+            now: clock.now(),
+          ),
+          isNull,
+        );
+      },
+    );
+
     test('new sign-in interrupts in-flight refresh cleanly', () async {
       final clock = FakeClock();
       final store = InstallationStore(InMemoryKeyValueStore());
@@ -374,8 +540,59 @@ void main() {
         expect(uri.queryParameters['code_challenge_method'], 'S256');
         expect(uri.queryParameters['installation_id'], 'inst-1');
         expect(uri.queryParameters['device_name'], 'Field Phone');
+        expect(uri.queryParameters.containsKey('login_hint'), isFalse);
+
+        final hintedUri = session.buildAuthorizationUri(
+          baseUri: baseUri,
+          endpoints: _endpoints,
+          pkce: pkce,
+          state: 'state-2',
+          installationId: 'inst-1',
+          loginHint: '  operator@example.com  ',
+        );
+        expect(hintedUri.queryParameters['login_hint'], 'operator@example.com');
       },
     );
+
+    test('recordLastUser persists email across session expiry and sign-out until removed', () async {
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final inst = await store.upsertInstallation(
+        serverAddress: 'https://host01.example.com',
+        displayName: 'host01.example.com',
+      );
+
+      expect(
+        await store.recordLastUser(
+          inst.id,
+          userId: 'user-synthetic-1',
+          email: 'operator@example.com',
+        ),
+        isTrue,
+      );
+      // Repeating the same values is a no-op.
+      expect(
+        await store.recordLastUser(
+          inst.id,
+          userId: 'user-synthetic-1',
+          email: 'operator@example.com',
+        ),
+        isFalse,
+      );
+
+      await store.clearTokensOnly(inst.id);
+      final afterExpiry = await store.loadActiveInstallation();
+      expect(afterExpiry?.serverAddress, 'https://host01.example.com');
+      expect(afterExpiry?.lastUserId, 'user-synthetic-1');
+      expect(afterExpiry?.lastUserEmail, 'operator@example.com');
+
+      await store.wipeForSignOut(inst.id);
+      final afterSignOut = await store.loadActiveInstallation();
+      expect(afterSignOut?.serverAddress, 'https://host01.example.com');
+      expect(afterSignOut?.lastUserEmail, 'operator@example.com');
+
+      await store.removeInstallation(inst.id);
+      expect(await store.loadActiveInstallation(), isNull);
+    });
   });
 
   group('AppLockController request gate', () {

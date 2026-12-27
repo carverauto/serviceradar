@@ -135,6 +135,19 @@ defmodule ServiceRadarWebNG.Dashboards.FirstPartyPackagesManifestTest do
     assert manifest.renderer["entrypoint"] == "web_rum"
     assert Regex.match?(~r/^[0-9a-f]{64}$/, manifest.renderer["sha256"])
 
+    assert is_map(manifest.mobile_view)
+    assert manifest.mobile_view["version"] == 1
+    assert manifest.mobile_view["default_time_range"] == "last_24h"
+
+    assert Enum.uniq(Enum.map(manifest.mobile_view["panels"], & &1["section"])) == [
+             "Overview",
+             "Routes",
+             "Network & CDN",
+             "Beacons"
+           ]
+
+    assert length(manifest.mobile_view["panels"]) == 9
+
     for entity <- ["rum", "rum_beacons", "rum_beacon", "websites", "website", "web_properties", "web_property"] do
       rewritten =
         manifest_json

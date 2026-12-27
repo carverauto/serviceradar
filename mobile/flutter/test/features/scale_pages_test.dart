@@ -589,9 +589,109 @@ void main() {
       final markerRect = tester.getRect(
         find.byKey(const ValueKey<String>('scale_anomaly_center_marker')),
       );
-      expect(markerRect.center.dx, closeTo(chartRect.center.dx, 1.5));
+      final plotLeft =
+          chartRect.left + ScaleAnomalyCenteredChart.yAxisReservedWidth;
+      final plotCenterX = plotLeft + (chartRect.right - plotLeft) / 2;
+      expect(markerRect.center.dx, closeTo(plotCenterX, 1.5));
       expect(find.text('Now'), findsOneWidget);
       expect(find.text('Usual'), findsOneWidget);
+    });
+
+    testWidgets(
+      'auto-switches to All recent when no open anomalies exist and opens detail',
+      (tester) async {
+        final center = DateTime.utc(2026, 12, 24, 9, 30);
+        final items = <ScaleAnomalyItem>[
+          ScaleAnomalyItem(
+            episode: AnomalyEpisode(
+              episodeUid: 'ep-cleared-1',
+              status: 'cleared',
+              deviceUid: 'dev-cleared',
+              metricName: 'cpu_busy_percent',
+              severityId: 4,
+              openedAt: center,
+              lastSeenAt: center,
+            ),
+            deviceName: 'node-alpha',
+            metricClass: 'compute',
+          ),
+          ScaleAnomalyItem(
+            episode: AnomalyEpisode(
+              episodeUid: 'ep-stale-2',
+              status: 'stale_closed',
+              deviceUid: 'dev-stale',
+              metricName: 'memory_used_percent',
+              severityId: 3,
+              openedAt: center,
+              lastSeenAt: center,
+            ),
+            deviceName: 'node-beta',
+            metricClass: 'compute',
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrap(ScaleAnomaliesScreen(anomalies: items, now: _syntheticNow)),
+        );
+
+        expect(
+          find.text('0 open · 2 recent anomalies on 2 devices'),
+          findsOneWidget,
+        );
+        expect(find.text('Recent anomaly groups'), findsOneWidget);
+
+        await tester.tap(find.text('node-alpha'));
+        await tester.pumpAndSettle();
+        expect(find.text('Cleared'), findsOneWidget);
+
+        await tester.tap(find.text('node-beta'));
+        await tester.pumpAndSettle();
+        expect(find.text('Closed'), findsOneWidget);
+
+        // Tapping a non-open anomaly opens the detail screen.
+        await tester.tap(find.text('cpu_busy_percent'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScaleAnomalyDetailScreen), findsOneWidget);
+      },
+    );
+
+    testWidgets('switching status filter toggles Open and All recent views', (
+      tester,
+    ) async {
+      await _useTallSurface(tester);
+      final items = <ScaleAnomalyItem>[
+        ScaleAnomalyItem(
+          episode: AnomalyEpisode(
+            episodeUid: 'ep-open-1',
+            status: 'open',
+            deviceUid: 'dev-1',
+            metricName: 'disk_busy',
+            severityId: 5,
+            lastSeenAt: _syntheticNow,
+          ),
+          deviceName: 'srv-open',
+        ),
+        ScaleAnomalyItem(
+          episode: AnomalyEpisode(
+            episodeUid: 'ep-cleared-1',
+            status: 'cleared',
+            deviceUid: 'dev-2',
+            metricName: 'net_drops',
+            severityId: 3,
+            lastSeenAt: _syntheticNow,
+          ),
+          deviceName: 'srv-cleared',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(ScaleAnomaliesScreen(anomalies: items, now: _syntheticNow)),
+      );
+
+      expect(find.text('1 open anomaly on 1 device'), findsOneWidget);
+      await tester.tap(find.text('All recent'));
+      await tester.pump();
+      expect(find.text('2 anomalies (1 open) on 2 devices'), findsOneWidget);
     });
   });
 
@@ -1050,6 +1150,17 @@ void main() {
       final peers = ScaleBgpPeer.fromEventRows(const <Map<String, Object?>>[
         <String, Object?>{
           'router_ip': '198.51.100.1',
+          'peer_ip': '',
+          'event_type': 'initiation',
+          'time': '2026-12-24T07:00:00Z',
+        },
+        <String, Object?>{
+          'router_ip': '198.51.100.1',
+          'event_type': 'termination',
+          'time': '2026-12-24T07:30:00Z',
+        },
+        <String, Object?>{
+          'router_ip': '198.51.100.1',
           'peer_ip': '192.0.2.10',
           'event_type': 'peer_down',
           'time': '2026-12-24T08:00:00Z',
@@ -1062,6 +1173,7 @@ void main() {
         },
       ]);
       expect(peers, hasLength(1));
+      expect(peers.single.session.peerIp, '192.0.2.10');
       expect(peers.single.session.eventType, 'peer_up');
       expect(peers.single.flapCount, 1);
     });
@@ -1586,5 +1698,192 @@ void main() {
       expect(find.text('No matches'), findsOneWidget);
       expect(find.text('No important ports lost link'), findsNothing);
     });
+  });
+
+  group('Anomaly evidence loader and centered chart', () {
+    test('loads sysmon metric series, falls back from 400, widens to 3h, and computes median usual', () async {
+      final center = DateTime.utc(2026, 12, 24, 9, 30);
+      final queries = <String>[];
+      final item = ScaleAnomalyItem(
+        episode: AnomalyEpisode(
+          episodeUid: 'ep-cpu-1',
+          status: 'open',
+          deviceUid: 'sr:srv-synthetic-1',
+          metricName: 'cpu.usage_percent',
+          metricClass: 'cpu',
+          severityId: 5,
+          openedAt: center,
+        ),
+        deviceName: 'srv-synthetic-1',
+        metricClass: 'cpu',
+        anomalyAt: center,
+      );
+
+      final enriched = await loadAnomalyEvidenceWithRunner(
+        item,
+        runQuery: (query) async {
+          queries.add(query);
+          if (query.startsWith('in:anomaly_transitions')) {
+            throw Exception('transitions unavailable');
+          }
+          if (query.contains('bucket:5m')) {
+            // Simulate HTTP 400 / unsupported bucket query.
+            throw Exception('unsupported bucket');
+          }
+          if (query.contains('time:[2026-12-24T09:00:00Z,')) {
+            // Only 1 point in +-30m -> forces widen to +-3h.
+            return <Map<String, Object?>>[
+              <String, Object?>{
+                'timestamp': center.toIso8601String(),
+                'value': 87.5,
+              },
+            ];
+          }
+          if (query.contains('time:[2026-12-24T06:30:00Z,')) {
+            return <Map<String, Object?>>[
+              <String, Object?>{
+                'bucket': center
+                    .subtract(const Duration(hours: 2))
+                    .toIso8601String(),
+                'avg_value': 12.0,
+              },
+              <String, Object?>{
+                'bucket': center
+                    .subtract(const Duration(hours: 1))
+                    .toIso8601String(),
+                'avg_value': 16.0,
+              },
+              <String, Object?>{
+                'bucket': center
+                    .subtract(const Duration(minutes: 20))
+                    .toIso8601String(),
+                'avg_value': 20.0,
+              },
+              <String, Object?>{
+                'bucket': center.toIso8601String(),
+                'avg_value': 88.0,
+              },
+              <String, Object?>{
+                'bucket': center
+                    .add(const Duration(minutes: 30))
+                    .toIso8601String(),
+                'avg_value': 42.0,
+              },
+            ];
+          }
+          return const <Map<String, Object?>>[];
+        },
+      );
+
+      expect(
+        queries.any(
+          (q) =>
+              q.contains('bucket:30s agg:avg') ||
+              q.contains('bucket:5m agg:avg'),
+        ),
+        isTrue,
+      );
+      expect(enriched.windowHalfSpan, const Duration(hours: 3));
+      expect(enriched.series, hasLength(5));
+      expect(enriched.unit, '%');
+      expect(enriched.currentValue, 88.0);
+      // Median of pre-anomaly samples [12, 16, 20] = 16.0.
+      expect(enriched.usualValue, 16.0);
+    });
+
+    test(
+      'prefers transition driftTarget over pre-anomaly median when available',
+      () async {
+        final center = DateTime.utc(2026, 12, 24, 9, 30);
+        final item = ScaleAnomalyItem(
+          episode: AnomalyEpisode(
+            episodeUid: 'ep-lat-1',
+            status: 'open',
+            deviceUid: 'sr:rtr-synthetic-2',
+            metricName: 'icmp_latency_ms',
+            severityId: 4,
+            openedAt: center,
+          ),
+          deviceName: 'rtr-synthetic-2',
+          anomalyAt: center,
+        );
+
+        final enriched = await loadAnomalyEvidenceWithRunner(
+          item,
+          runQuery: (query) async {
+            if (query.startsWith('in:anomaly_transitions')) {
+              return <Map<String, Object?>>[
+                <String, Object?>{
+                  'episode_uid': 'ep-lat-1',
+                  'observed_at': center.toIso8601String(),
+                  'sample_value': 120.0,
+                  'drift_target': 14.5,
+                },
+              ];
+            }
+            if (query.contains('metric_name:"icmp_latency_ms"')) {
+              return <Map<String, Object?>>[
+                <String, Object?>{
+                  'timestamp': center
+                      .subtract(const Duration(minutes: 15))
+                      .toIso8601String(),
+                  'metric_value': 10.0,
+                },
+                <String, Object?>{
+                  'timestamp': center.toIso8601String(),
+                  'metric_value': 125.0,
+                },
+                <String, Object?>{
+                  'timestamp': center
+                      .add(const Duration(minutes: 10))
+                      .toIso8601String(),
+                  'metric_value': 60.0,
+                },
+              ];
+            }
+            return const <Map<String, Object?>>[];
+          },
+        );
+
+        expect(enriched.unit, 'ms');
+        expect(enriched.usualValue, 14.5);
+        expect(enriched.currentValue, 125.0);
+        expect(enriched.series, hasLength(3));
+      },
+    );
+
+    testWidgets(
+      'ScaleAnomalyCenteredChart renders single-point series with usual baseline',
+      (tester) async {
+        final center = DateTime.utc(2026, 12, 24, 9, 30);
+        await tester.pumpWidget(
+          _wrap(
+            Scaffold(
+              body: ScaleAnomalyCenteredChart(
+                anomalyAt: center,
+                windowHalfSpan: const Duration(minutes: 30),
+                usualValue: 18.0,
+                series: <AnomalyEvidencePoint>[
+                  AnomalyEvidencePoint(
+                    timestamp: center.subtract(const Duration(minutes: 12)),
+                    value: 74.0,
+                  ),
+                ],
+                unit: '%',
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          find.byKey(const ValueKey<String>('scale_anomaly_centered_chart')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('scale_anomaly_center_marker')),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

@@ -18,7 +18,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
       whole value in each rendering, including binaries that span lines.
     * **Decoded attributes.** Stored log attributes are JSON maps.
       `redact_value/1` replaces the value of each sensitive key and redacts
-      the text of every other string.
+      the text of every other string. For SNMP varbinds (maps with an
+      `"oid"` key and string `"value"` and `"raw"` fields), changing
+      `"value"` also removes `"raw"` so the hex copy cannot reveal the text.
 
   Every pass is idempotent: a value that already reads `[REDACTED]` is left as
   it is. Text that an earlier version of this redaction mangled, where the
@@ -37,7 +39,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   (`local_pwd`, `client_secret`, `message_integrity`). `integrity` is listed
   because ExSTUN carries the TURN HMAC key in it. `key` is sensitive only by the
   shape of its value: raw bytes, such as that HMAC key, are redacted, and a
-  printable `key` (an object key, a cache key) is kept.
+  printable `key` (an object key, a cache key) is kept. U+FFFD counts as a raw
+  byte: the log collector and EventWriter store it in place of NUL.
 
   An SNMP community is a device credential. Keep `snmp_community` scoped to
   SNMP because masking a bare `community` key would also erase BGP attributes
@@ -110,13 +113,23 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   """
   @spec redact_value(term()) :: term()
   def redact_value(value) when is_map(value) and not is_struct(value) do
-    value
-    |> SnmpTrapRedaction.redact_varbind()
-    |> Map.new(fn {key, nested} ->
-      if sensitive_entry?(key, nested),
-        do: {key, @redacted},
-        else: {key, key |> redact_snmp_community(nested) |> redact_value()}
-    end)
+    redacted =
+      value
+      |> SnmpTrapRedaction.redact_varbind()
+      |> Map.new(fn {key, nested} ->
+        if sensitive_entry?(key, nested),
+          do: {key, @redacted},
+          else: {key, key |> redact_snmp_community(nested) |> redact_value()}
+      end)
+
+    case {value, redacted} do
+      {%{"oid" => _oid, "value" => text, "raw" => raw}, %{"value" => redacted_text}}
+      when is_binary(text) and is_binary(raw) and redacted_text != text ->
+        Map.delete(redacted, "raw")
+
+      _unchanged ->
+        redacted
+    end
   end
 
   def redact_value(value) when is_list(value) do
@@ -324,7 +337,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   end
 
   defp raw_key_material?(key, value) when is_binary(value) do
-    normalize_key(key) == "key" and not String.printable?(value)
+    normalize_key(key) == "key" and
+      (not String.printable?(value) or String.contains?(value, "\uFFFD"))
   end
 
   defp raw_key_material?(_key, _value), do: false

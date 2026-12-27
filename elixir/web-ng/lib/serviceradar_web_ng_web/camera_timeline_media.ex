@@ -137,6 +137,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineMedia do
   end
 
   def send_error(conn, :unauthorized), do: error(conn, :unauthorized, "unauthorized")
+  def send_error(conn, :forbidden), do: error(conn, :forbidden, "forbidden")
   def send_error(conn, :permission_revoked), do: error(conn, :forbidden, "forbidden")
   def send_error(conn, %Forbidden{}), do: error(conn, :forbidden, "forbidden")
   def send_error(conn, :media_ticket_refused), do: error(conn, :forbidden, "media_ticket_refused")

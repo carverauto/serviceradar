@@ -40,6 +40,21 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
     end
   end
 
+  defmodule BrokerRegistryStub do
+    @moduledoc false
+
+    def register(session_id, meta) do
+      send(
+        Process.whereis(:remote_access_broker_test_registry_owner),
+        {:broker_registered, session_id, meta}
+      )
+
+      :ok
+    end
+
+    def unregister(_session_id), do: :ok
+  end
+
   defmodule RecordingStub do
     @moduledoc false
 
@@ -520,7 +535,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
 
     frame = %{
       "session_id" => "session-1",
-      "protocol" => "rdp",
+      "protocol" => "desktop",
       "frame_type" => "desktop.input",
       "input" => %{"kind" => "key", "key" => "Enter", "down" => true}
     }
@@ -536,6 +551,7 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
     assert_receive {:audit, control_audit}
     assert control_audit[:action] == :remote_access_desktop_control
     assert control_audit[:details].frame_type == "desktop.input"
+    assert control_audit[:details].protocol == "rdp"
     assert control_audit[:details].input_kind == "key"
     refute inspect(control_audit) =~ "Enter"
   end
@@ -627,6 +643,109 @@ defmodule ServiceRadar.Edge.RemoteAccessBrokerTest do
     assert target["metadata"]["rdp.kerberos_hostname"] == "win-01.example.com"
     refute Map.has_key?(target["metadata"], "target_tls")
     refute Map.has_key?(target["metadata"], "desktop_allowed_principals")
+  end
+
+  test "the session record names the protocol for the open frame, audits and registry" do
+    Process.register(self(), :remote_access_broker_test_registry_owner)
+
+    for {record_protocol, other_protocol} <- [{:rdp, "tcp"}, {:ssh, "app"}] do
+      expected = Atom.to_string(record_protocol)
+
+      session =
+        session_fixture()
+        |> Map.put(:protocol, record_protocol)
+        |> put_in([:metadata, "protocol"], other_protocol)
+        |> put_in([:metadata, "desktop_target_id"], "desktop-target-1")
+
+      {:ok, pid} =
+        RemoteAccessBroker.start_link(session, self(),
+          command_bus: CommandBusStub,
+          pubsub: PubSubStub,
+          broker_registry: BrokerRegistryStub,
+          audit_writer: AuditWriterStub,
+          audit_actor: audit_actor(),
+          protocol: other_protocol,
+          required_gateway_node: self()
+        )
+
+      assert_receive {:broker_registered, "session-1", %{protocol: ^expected}}
+      assert_receive {:send_console_frame, "agent-1", %{frame_type: "open", data: data}, _opts}
+      assert Jason.decode!(data)["protocol"] == expected
+
+      RemoteAccessBroker.close(pid, :done)
+
+      assert_receive {:audit, [{:action, :remote_access_session_close_requested} | _] = audit}
+      assert audit[:details].protocol == expected
+    end
+  end
+
+  test "the open audit event of application and TCP sessions names the stored protocol" do
+    for record_protocol <- [:app, :tcp] do
+      session =
+        session_fixture()
+        |> Map.merge(%{
+          id: "session-#{record_protocol}",
+          protocol: record_protocol,
+          target_host: "192.0.2.20",
+          target_port: 8443
+        })
+        |> put_in([:metadata, "protocol"], "ssh")
+
+      {:ok, pid} =
+        RemoteAccessBroker.start_link(session, self(),
+          command_bus: CommandBusStub,
+          pubsub: PubSubStub,
+          audit_writer: AuditWriterStub,
+          audit_actor: audit_actor(),
+          required_gateway_node: self()
+        )
+
+      assert_receive {:audit, [{:action, :remote_access_session_opened} | _] = audit}
+      assert audit[:details].protocol == Atom.to_string(record_protocol)
+
+      RemoteAccessBroker.close(pid, :done)
+      assert_receive {:audit, [{:action, :remote_access_session_close_requested} | _]}
+    end
+  end
+
+  test "the session record's recording policies win over session metadata" do
+    session =
+      session_fixture()
+      |> Map.put(:protocol, :rdp)
+      |> Map.put(:recording_policy, %{"mode" => "screen_content"})
+      |> Map.put(:enhanced_recording_policy, %{"required" => true, "mode" => "keystrokes"})
+      |> Map.merge(%{target_host: "192.0.2.30", target_port: 3389})
+      |> put_in([:metadata, "approval_policy"], %{"required" => true, "approvers" => ["ops"]})
+      |> put_in([:metadata, "desktop_target_id"], "desktop-target-1")
+      |> put_in([:metadata, "rdp.kerberos_hostname"], "host01.example.com")
+      |> put_in([:metadata, "recording_policy"], %{"mode" => "metadata_only"})
+      |> put_in([:metadata, "enhanced_recording_policy"], %{"required" => false})
+
+    start_supervised!(
+      {RemoteAccessBroker,
+       {session, self(),
+        command_bus: CommandBusStub,
+        pubsub: PubSubStub,
+        audit_writer: AuditWriterStub,
+        audit_actor: audit_actor(),
+        required_gateway_node: self()}}
+    )
+
+    assert_receive {:send_console_frame, "agent-1", %{frame_type: "open", data: data}, _opts}
+    decoded = Jason.decode!(data)
+    assert decoded["target"]["recording"]["screen_enabled"] == true
+
+    assert decoded["enhanced_recording_policy"] == %{
+             "required" => true,
+             "mode" => "keystrokes"
+           }
+
+    target_metadata = decoded["target"]["metadata"]
+    assert target_metadata["rdp.kerberos_hostname"] == "host01.example.com"
+    assert target_metadata["desktop_target_id"] == "desktop-target-1"
+    assert Enum.all?(target_metadata, fn {_key, value} -> is_binary(value) end)
+    refute Map.has_key?(target_metadata, "recording_policy")
+    refute Map.has_key?(target_metadata, "enhanced_recording_policy")
   end
 
   test "recording hook receives only policy-gated counters and lifecycle state" do

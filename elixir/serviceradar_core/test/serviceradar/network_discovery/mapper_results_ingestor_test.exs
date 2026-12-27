@@ -477,6 +477,27 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert result.metadata["evidence_class"] == "inferred-segment"
     end
 
+    test "provisional endpoint enrichment upgrades mapper relation defaults" do
+      devices = %{"sr:peer" => %{metadata: %{"identity_state" => "provisional"}}}
+
+      for {protocol, source, family} <- [
+            {"LLDP", "lldp", "CONNECTS_TO"},
+            {"CDP", "cdp", "CONNECTS_TO"},
+            {"SNMP-L2", "snmp-arp-fdb", "INFERRED_TO"}
+          ] do
+        record =
+          MapperResultsIngestor.normalize_topology(%{
+            "protocol" => protocol,
+            "neighbor_device_id" => "sr:peer",
+            "metadata" => %{"source" => source, "relation_family" => family}
+          })
+
+        assert record.neighbor_device_id == "sr:peer"
+        [link] = MapperResultsIngestor.enrich_resolved_topology_records([record], devices)
+        assert link.metadata["relation_family"] == "ATTACHED_TO"
+      end
+    end
+
     test "preserves endpoint-attachment evidence for UniFi wireless client topology" do
       result =
         MapperResultsIngestor.normalize_topology(%{
@@ -2483,6 +2504,174 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
                  last_run_status: :success,
                  last_run_error: nil
                }
+    end
+  end
+
+  describe "remap_interface_records/2" do
+    test "rewrites stale device ids and clears prior classification fields on redirect" do
+      records = [
+        %{
+          device_id: "sr:source",
+          interface_uid: "ifindex:1",
+          classifications: ["wan"],
+          classification_meta: %{"rule" => "source-only"},
+          classification_source: "rules"
+        },
+        %{
+          device_id: "sr:sibling",
+          interface_uid: "ifindex:2",
+          classifications: ["lan"],
+          classification_meta: %{"rule" => "keep"},
+          classification_source: "rules"
+        }
+      ]
+
+      remapped =
+        MapperResultsIngestor.remap_interface_records(records, %{
+          "sr:source" => "sr:survivor",
+          "sr:sibling" => "sr:sibling"
+        })
+
+      assert [redirected, untouched] = remapped
+      assert redirected.device_id == "sr:survivor"
+      assert redirected.interface_uid == "ifindex:1"
+      refute Map.has_key?(redirected, :classifications)
+      refute Map.has_key?(redirected, :classification_meta)
+      refute Map.has_key?(redirected, :classification_source)
+
+      assert untouched == Enum.at(records, 1)
+      assert MapperResultsIngestor.remap_interface_records(records, %{}) == records
+    end
+  end
+
+  describe "filter_persisted_interfaces/2" do
+    test "keeps only accepted records confirmed in the bulk result" do
+      accepted = [
+        %{device_id: "sr:a", interface_uid: "ifindex:1", metadata: %{"mapper_job_id" => "j1"}},
+        %{device_id: "sr:b", interface_uid: "ifindex:2", metadata: %{"mapper_job_id" => "j1"}}
+      ]
+
+      bulk_result = %Ash.BulkResult{
+        status: :success,
+        records: [%{device_id: "sr:b", interface_uid: "ifindex:2"}]
+      }
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, bulk_result) == [
+               Enum.at(accepted, 1)
+             ]
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, %Ash.BulkResult{
+               status: :success,
+               records: []
+             }) == []
+
+      assert MapperResultsIngestor.filter_persisted_interfaces(accepted, %Ash.BulkResult{
+               status: :error,
+               records: nil
+             }) == []
+    end
+  end
+
+  describe "combine_interface_attempt_results/2" do
+    test "preserves committed attempt-1 records when retry fails" do
+      first = %{
+        written_records: [%{device_id: "sr:a", interface_uid: "ifindex:1"}],
+        grouped_updates: [%{device_id: "sr:a"}]
+      }
+
+      empty = %{written_records: [], grouped_updates: []}
+
+      assert MapperResultsIngestor.combine_interface_attempt_results(first, {:error, :db_down}) ==
+               {:partial_error, first, :db_down}
+
+      assert MapperResultsIngestor.combine_interface_attempt_results(empty, {:error, :db_down}) ==
+               {:error, :db_down}
+    end
+  end
+
+  describe "build_job_run_attrs/4 with prefer_accepted_count_jobs" do
+    test "uses persisted count when a job had withheld records and keeps full count otherwise" do
+      ts = DateTime.truncate(DateTime.utc_now(), :second)
+      job_id = "job-partial"
+      full_job_id = "job-full"
+      summary = %{sweep_only?: false, run_error: nil, run_interface_count: 5, update_ts: ts}
+
+      ctx =
+        MapperResultsIngestor.build_run_context(
+          status: :success,
+          source_kind: :interfaces,
+          accepted_counts: %{job_id => 1, full_job_id => 1},
+          prefer_accepted_count_jobs: MapSet.new([job_id])
+        )
+
+      partial_attrs =
+        MapperResultsIngestor.build_job_run_attrs(%{}, job_id, summary, ctx)
+
+      full_attrs =
+        MapperResultsIngestor.build_job_run_attrs(%{}, full_job_id, summary, ctx)
+
+      assert partial_attrs.last_run_interface_count == 1
+      assert full_attrs.last_run_interface_count == 5
+    end
+  end
+
+  describe "topology fence helpers" do
+    test "topology_record_device_ids/1 returns distinct non-empty endpoints" do
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: "sr:b"
+             }) == ["sr:a", "sr:b"]
+
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: "sr:a"
+             }) == ["sr:a"]
+
+      assert MapperResultsIngestor.topology_record_device_ids(%{
+               local_device_id: "sr:a",
+               neighbor_device_id: ""
+             }) == ["sr:a"]
+    end
+
+    test "remap_topology_record/2 rewrites local and neighbor endpoints independently" do
+      record = %{local_device_id: "sr:src", neighbor_device_id: "sr:peer"}
+
+      assert MapperResultsIngestor.remap_topology_record(record, %{"sr:src" => "sr:dst"}) == %{
+               local_device_id: "sr:dst",
+               neighbor_device_id: "sr:peer"
+             }
+
+      assert MapperResultsIngestor.remap_topology_record(record, %{}) == record
+    end
+
+    test "live_topology_retry_ids/3 preserves fresh and redirected live endpoints while ignoring absent peers" do
+      stale_records = [
+        %{local_device_id: "sr:src", neighbor_device_id: "sr:fresh-peer"},
+        %{local_device_id: "sr:local", neighbor_device_id: "sr:absent-peer"}
+      ]
+
+      pins = %{
+        "sr:src" => 1,
+        "sr:fresh-peer" => 1,
+        "sr:local" => 2,
+        "sr:absent-peer" => :absent
+      }
+
+      remap = %{"sr:src" => "sr:survivor"}
+
+      assert MapperResultsIngestor.live_topology_retry_ids(stale_records, pins, remap) ==
+               MapSet.new(["sr:survivor", "sr:fresh-peer", "sr:local"])
+    end
+
+    test "combine_topology_attempt_results/2 preserves attempt-1 links when retry fails" do
+      first = %{surviving: [%{local_device_id: "sr:a"}], rejected: []}
+      empty = %{surviving: [], rejected: []}
+
+      assert MapperResultsIngestor.combine_topology_attempt_results(first, {:error, :db_down}) ==
+               {:partial_error, first, :db_down}
+
+      assert MapperResultsIngestor.combine_topology_attempt_results(empty, {:error, :db_down}) ==
+               {:error, :db_down}
     end
   end
 

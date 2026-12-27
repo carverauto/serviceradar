@@ -11,7 +11,9 @@ defmodule ServiceRadar.Inventory.DeviceSNMPCredential do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
   alias ServiceRadar.Inventory.Changes.InvalidateSnmpConfigs
+  alias ServiceRadar.NetworkDiscovery.Validations.SNMPCredential
   alias ServiceRadar.SNMPProfiles.Changes.EncryptCredentials
   alias ServiceRadar.SNMPProfiles.CredentialDsl
 
@@ -54,6 +56,8 @@ defmodule ServiceRadar.Inventory.DeviceSNMPCredential do
 
       CredentialDsl.credential_action_arguments()
 
+      validate {CredentialDestinationAuthorized, reference: :credential_secret_id}
+      validate {SNMPCredential, attribute: :credential_secret_id}
       change EncryptCredentials
       change InvalidateSnmpConfigs
     end
@@ -63,6 +67,8 @@ defmodule ServiceRadar.Inventory.DeviceSNMPCredential do
 
       CredentialDsl.credential_action_arguments()
 
+      validate {CredentialDestinationAuthorized, reference: :credential_secret_id}
+      validate {SNMPCredential, attribute: :credential_secret_id}
       change EncryptCredentials
       change InvalidateSnmpConfigs
     end
@@ -86,6 +92,8 @@ defmodule ServiceRadar.Inventory.DeviceSNMPCredential do
 
       CredentialDsl.credential_action_arguments()
 
+      validate {CredentialDestinationAuthorized, reference: :credential_secret_id}
+      validate {SNMPCredential, attribute: :credential_secret_id}
       change set_attribute(:device_id, arg(:device_id))
       change EncryptCredentials
       change InvalidateSnmpConfigs

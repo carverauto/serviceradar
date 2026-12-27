@@ -1,9 +1,12 @@
 defmodule ServiceRadar.NetworkDiscovery.MapperControllerResource do
   @moduledoc false
 
+  alias ServiceRadar.Credentials.Validations.CredentialDestinationAuthorized
+  alias ServiceRadar.NetworkDiscovery.Validations.ControllerCredential
   alias ServiceRadar.Observability.ResourceAttributeAst
 
   defmacro __using__(opts) do
+    controller = Keyword.fetch!(opts, :controller)
     table = Keyword.fetch!(opts, :table)
     index_name = Keyword.fetch!(opts, :index_name)
     secret_field = Keyword.fetch!(opts, :secret_field)
@@ -25,6 +28,20 @@ defmodule ServiceRadar.NetworkDiscovery.MapperControllerResource do
 
     mapper_job_id_field = Macro.var(:mapper_job_id, nil)
     by_job_filter = quote(do: expr(unquote(mapper_job_id_field) == ^arg(:mapper_job_id)))
+
+    # Runs before the URL is normalized: an atomic update writes the submitted
+    # URL, so that is the value to compare with the stored one.
+    credential_validations = [
+      quote do
+        validate {CredentialDestinationAuthorized,
+                  reference: :credential_secret_id,
+                  destination: [:base_url, :insecure_skip_verify],
+                  inline_secret: unquote(secret_field)}
+      end,
+      quote do
+        validate {ControllerCredential, controller: unquote(controller)}
+      end
+    ]
 
     common_fields = [
       {:name, :string, [description: name_description]},
@@ -81,11 +98,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperControllerResource do
 
         create :create do
           accept unquote(create_accept)
+          unquote_splicing(credential_validations)
           change unquote(normalizer_change)
         end
 
         update :update do
           accept unquote(update_accept)
+          unquote_splicing(credential_validations)
           change unquote(normalizer_change)
         end
 

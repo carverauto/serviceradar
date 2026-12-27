@@ -59,6 +59,14 @@ Land + observe in this order. Each step is independently revertible.
    in place — enforced CSP still emits reports for the bits the
    browser blocked.
 
+   In report-only mode, pages with a CSP also send an enforced policy
+   of `frame-ancestors 'self'; base-uri 'self'; object-src 'none'`.
+   This allows same-origin framing, blocks cross-origin base URLs and
+   blocks embedded objects. Enforce mode preserves the router's stricter
+   `frame-ancestors 'none'` on browser and API docs pages, blocking even
+   same-origin framing. In both modes, the security headers plug sends
+   `X-Frame-Options: SAMEORIGIN` even on responses without a CSP.
+
 ## 2. Required env vars (release builds)
 
 `config/prod.exs` reads these at `mix release` time. Builds will
@@ -182,10 +190,10 @@ another spelling no longer locks the account and must be added again.
 
 If a specific route serves third-party content that violates CSP:
 
-- Short-term: flip CSP back to `:report_only` via runtime config
-  without redeploying.
-- Per-route: add a custom pipeline that excludes
-  `ServiceRadarWebNGWeb.Plugs.SecurityHeaders` for the affected route.
+- Switch back to `:report_only` via runtime config without redeploying.
+  The three rules in rollout step 8 still apply.
+- Keep the security headers plug in the pipeline. Removing it drops
+  the frame header and leaves the router's CSP in force.
 - Long-term: extend `@csp` in `router.ex` with the specific
   directive (`script-src 'self' https://trusted.example`).
 
@@ -199,13 +207,22 @@ or action (`since` / `until` time-range filtering is supported at the
 `AuditHistory.list_recent/1` module API level, not as page controls);
 select a row to inspect **Changes** and **Action inputs**, each rendered
 as pretty-printed JSON with values over 8 KB replaced by a
-`(N bytes, truncated)` placeholder. For StatefulAlertRule, these show
+`(N bytes, truncated)` placeholder. **Action inputs** is blank when the
+resource does not store inputs. For StatefulAlertRule, these show
 changed attributes and the submitted mutation values respectively,
-alongside actor attribution. PaperTrail version rows honor each
-resource's per-resource read policy; StatefulAlertRule (AshEvents) rows
-are gated by the shared `settings.audit.view` policy. Actor filtering
-for PaperTrail resources is applied post-merge after the per-source
-reads.
+alongside actor attribution. StatefulAlertRule (AshEvents) rows are
+gated by the shared `settings.audit.view` policy.
+
+PaperTrail reads apply the policies defined on each version resource.
+Without `settings.credentials.manage`, network credential secrets and
+rules still appear in the resource filter, but selecting either returns
+no rows. New credential secret versions record the actor, action and
+changed public fields. They omit both the plaintext and encrypted payload.
+
+The actor filter accepts the value shown in the **Actor** column or the
+actor's id. It selects matching rows before the page is cut, for
+StatefulAlertRule events and for every PaperTrail resource on the default
+list. Rows that record no actor show a dash and match no actor filter.
 
 **Origin** shows the recorded source for StatefulAlertRule events and `—`
 for PaperTrail versions. Source classification is defined by

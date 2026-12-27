@@ -71,6 +71,38 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLiveTest do
     assert has_element?(lv, "td", "farm01 - Carver, MN")
   end
 
+  test "local CIDRs page forward with a cursor in the order the page shows them", %{scope: scope} do
+    partition = "cidr-paging-#{System.unique_integer([:positive])}"
+
+    for {cidr, enabled} <- [
+          {"2001:db8::/32", true},
+          {"198.51.100.0/24", false},
+          {"203.0.113.0/24", true},
+          {"192.0.2.0/24", true}
+        ] do
+      NetflowLocalCidr
+      |> Ash.Changeset.for_create(
+        :create,
+        %{partition: partition, cidr: cidr, enabled: enabled},
+        actor: system_actor()
+      )
+      |> Ash.create!()
+    end
+
+    query =
+      NetflowLocalCidr
+      |> Ash.Query.for_read(:list, %{})
+      |> Ash.Query.filter(partition == ^partition)
+      |> Ash.Query.sort(enabled: :desc, partition: :asc, cidr: :asc)
+
+    first_page = Ash.read!(query, scope: scope, page: [limit: 2])
+    assert Enum.map(first_page.results, & &1.cidr) == ["192.0.2.0/24", "203.0.113.0/24"]
+
+    cursor = List.last(first_page.results).__metadata__.keyset
+    next_page = Ash.read!(query, scope: scope, page: [limit: 2, after: cursor])
+    assert Enum.map(next_page.results, & &1.cidr) == ["2001:db8::/32", "198.51.100.0/24"]
+  end
+
   test "updates optional netflow settings", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/settings/flows")
 

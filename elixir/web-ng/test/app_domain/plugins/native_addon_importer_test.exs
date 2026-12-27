@@ -2281,19 +2281,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporterTest do
     private_key: private_key
   } do
     install_fixtures(private_key)
-    mismatched_yaml = String.replace(@manifest_yaml, "id: sample-addon", "id: different-addon")
-    mismatched_bundle = bundle_with_manifest(mismatched_yaml)
-    Process.put(:native_addon_bundle, mismatched_bundle)
-
-    Process.put(:native_addon_index_body, Jason.encode!(index_map([])))
-    Process.put(:native_addon_manifest, oci_manifest())
-
-    Process.put(
-      :native_addon_blobs,
-      :native_addon_blobs
-      |> Process.get()
-      |> Map.put(bundle_digest(), mismatched_bundle)
-    )
+    install_bundle(String.replace(@manifest_yaml, "id: sample-addon", "id: different-addon"))
 
     assert {:error,
             {:native_addon_identity_mismatch, %{entry_addon_id: "sample-addon", manifest_addon_id: "different-addon"}}} =
@@ -2308,7 +2296,35 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonImporterTest do
     assert sample_packages() == []
   end
 
+  test "rejects a cosign-verified bundle whose manifest decodes past the size limit", %{
+    private_key: private_key
+  } do
+    install_fixtures(private_key)
+    text = String.duplicate("x", 60_000)
+    install_bundle(@manifest_yaml <> "notes: &text #{text}\nmore:\n" <> String.duplicate("  - *text\n", 20))
+
+    assert {:error, :invalid_addon_manifest} =
+             NativeAddonImporter.import(%{
+               "repo_url" => @repo_url,
+               "release_tag" => "v1.0.0",
+               "addon_id" => "sample-addon",
+               "version" => "1.0.0"
+             })
+
+    refute_received {:uploaded, _key, _size}
+    assert sample_packages() == []
+  end
+
   # --- fixtures -----------------------------------------------------------------
+
+  # Replaces the installed bundle with one that carries `manifest_yaml`.
+  defp install_bundle(manifest_yaml) do
+    bundle = bundle_with_manifest(manifest_yaml)
+    Process.put(:native_addon_bundle, bundle)
+    Process.put(:native_addon_index_body, Jason.encode!(index_map([])))
+    Process.put(:native_addon_manifest, oci_manifest())
+    Process.put(:native_addon_blobs, Map.put(Process.get(:native_addon_blobs), bundle_digest(), bundle))
+  end
 
   defp install_fixtures(private_key, opts \\ []) do
     platforms = Keyword.get(opts, :platforms, ["amd64"])

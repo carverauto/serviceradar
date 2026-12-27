@@ -549,7 +549,8 @@ omitting them preserves their values.
 AWX/AAP controller creation requires `name`, `base_url`, `agent_id`, and
 `sync_credential_secret_id`. Optional execution and callback bindings use
 `execution_credential_secret_id` and `callback_credential_secret_id`; PATCH
-with JSON `null` clears either optional binding. Tokens are never echoed back.
+with JSON `null` clears either optional binding. The sync binding is required,
+so `null` leaves it unchanged. Tokens are never echoed back.
 
 Assignment responses include `plugin_id` for identity matching. Assignment
 PATCH accepts `plugin_package_id` to select an approved package version.
@@ -564,8 +565,9 @@ if it is absent; otherwise, it updates only the CLI policy fields, preserving
 the default role and IdP role mappings. The scope permits configuration calls
 and plugin/package reads; each endpoint still checks RBAC:
 `settings.credentials.manage` for secrets and
-rules, `ansible.controllers.manage` for controllers, `plugins.view` for plugin
-reads, and `plugins.assign` for assignment writes.
+rules, `plugins.view` for plugin reads, and `plugins.assign` for assignment
+writes. For controller access and the additional checks on credential use,
+see [Ansible API permissions](./ansible-provisioning-api.md#authentication-and-permissions).
 
 ## Provider setup
 
@@ -719,6 +721,35 @@ AWX is **credential-only**: its descriptor sets `supports_rules: false`, so an A
 token is a credential, bound to an Ansible Controller record. There is no AWX
 credential rule, and the AWX bridge is a command bridge -- each dispatch carries
 its own grant. Full detail in [Ansible Integration](./ansible.md).
+
+Ansible settings changes are recorded under the signed-in user. In addition
+to the relevant Ansible management permission, you need
+`settings.credentials.manage` for the following actions.
+
+- Create a controller, paste a token, or set or replace a sync, execution,
+  callback, or legacy token reference.
+- Change the controller's base URL, agent, or TLS verification while any token
+  reference remains set.
+- Set or replace a playbook repository credential or change its Git URL while
+  a credential remains bound. The [provisioning API](./ansible-provisioning-api.md#configuration-lifecycle)
+  has additional restrictions on repository credentials.
+
+You can clear the execution or callback reference or rename a controller
+without credential management permission. You can replace the required sync reference
+but cannot clear it. The deprecated `credential_secret_id` stores a copy for
+older pods. Setting either reference updates the other. If the sync field is
+empty, the controller uses the deprecated copy for sync.
+
+Resubmitting the ID already stored in `sync_credential_secret_id` repairs a
+different deprecated copy without requiring credential management permission.
+Explicitly filling an empty sync field or changing the deprecated field still
+requires that permission, even if the credential is already in use for sync.
+
+New or changed controller references require provider `awx` and kind
+`api_token` or `opaque`. The controller skips this check for unchanged
+references and for the credential already in use for sync when copied to
+either sync field. Selecting that credential for execution or callback still
+requires the AWX check.
 
 1. **Create three purpose-scoped AWX tokens** in AWX, per
    [Ansible: store purpose-scoped tokens](./ansible.md#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker):
@@ -1087,6 +1118,14 @@ Credential**, a reusable SNMP credential selected on the discovery job form. A
 job can therefore keep a v2c credential while matching switches use scoped v3
 credentials. The job credential never comes from the default SNMP profile, the
 mapper host's credential, or a monitoring rule.
+
+Changing where a stored credential is used needs the
+`settings.credentials.manage` permission. This covers selecting a credential
+for a job, controller, or device; a controller's URL or TLS verification while
+it has a stored secret; and the seeds, SRQL query, and discovery mode of a job
+that has an SNMP credential. Users without the permission can still edit the
+other settings. See [AWX / AAP](#awx--aap) for Ansible controllers and
+playbook repositories.
 
 An SNMP discovery job without a credential still saves and runs, but probes
 only devices that have their own credential; the Discovery list marks it

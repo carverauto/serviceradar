@@ -135,6 +135,68 @@ fn implicitly_promotes_device_model_wildcards_to_like() {
 }
 
 #[test]
+fn promotes_camera_display_name_and_region_wildcards_only_for_camera_sources() {
+    for field in ["display_name", "region"] {
+        let query = format!("in:camera_sources {field}:%needle%");
+        let ast = parse(&query).unwrap();
+        assert_eq!(ast.filters.len(), 1, "{query}");
+        assert_eq!(ast.filters[0].field, field, "{query}");
+        assert!(matches!(ast.filters[0].op, FilterOp::Like), "{query}");
+        assert_eq!(ast.filters[0].value.as_scalar().unwrap(), "%needle%");
+
+        let negated_query = format!("in:camera_sources !{field}:%needle%");
+        let negated_ast = parse(&negated_query).unwrap();
+        assert_eq!(negated_ast.filters.len(), 1, "{negated_query}");
+        assert!(
+            matches!(negated_ast.filters[0].op, FilterOp::NotLike),
+            "{negated_query}"
+        );
+
+        let exact_query = format!("in:camera_sources {field}:needle");
+        let exact_ast = parse(&exact_query).unwrap();
+        assert_eq!(exact_ast.filters.len(), 1, "{exact_query}");
+        assert!(
+            matches!(exact_ast.filters[0].op, FilterOp::Eq),
+            "{exact_query}"
+        );
+    }
+
+    for query in [
+        "in:devices display_name:%needle%",
+        "in:devices region:%needle%",
+    ] {
+        let ast = parse(query).unwrap();
+        assert_eq!(ast.filters.len(), 1, "{query}");
+        assert!(
+            matches!(ast.filters[0].op, FilterOp::Eq),
+            "non-camera query '{query}' must not promote % wildcard to Like"
+        );
+    }
+
+    for query in [
+        "in:devices !display_name:%needle%",
+        "in:devices !region:%needle%",
+    ] {
+        let ast = parse(query).unwrap();
+        assert_eq!(ast.filters.len(), 1, "{query}");
+        assert!(
+            matches!(ast.filters[0].op, FilterOp::NotEq),
+            "non-camera query '{query}' must not promote negated % wildcard to NotLike"
+        );
+    }
+}
+
+#[test]
+fn negated_region_wildcard_selects_cameras_without_a_region() {
+    let ast = parse("in:camera_sources !region:%_%").unwrap();
+
+    assert_eq!(ast.filters.len(), 1);
+    assert_eq!(ast.filters[0].field, "region");
+    assert!(matches!(ast.filters[0].op, FilterOp::NotLike));
+    assert_eq!(ast.filters[0].value.as_scalar().unwrap(), "%_%");
+}
+
+#[test]
 fn implicitly_promotes_device_type_wildcards_to_like() {
     for query in ["in:devices type:%kiosk%", "in:devices device_type:%kiosk%"] {
         let ast = parse(query).unwrap();

@@ -8,13 +8,13 @@ what hex_archive downloads.
 
 HEX_PACKAGES = [
     ("acceptor_pool", "acceptor_pool", "1.0.1", "f172f3d74513e8edd445c257d596fc84dbdd56d2c6fa287434269648ae5a421e"),
-    ("ash", "ash", "3.42.1", "6a095af35fd3eb83a791af9b9ec4129fd6d612dd775c8fad8649dd4fa664ab23"),
+    ("ash", "ash", "3.43.0", "cac1a374eadbcd65739352db90cd1553159f3d26c3450b459a26d82547467d50"),
     ("ash_admin", "ash_admin", "1.5.2", "f703a6298d4ba10902899df6193f499d2ab7db493d334b23b0b00a966487a0a5"),
     ("ash_ai", "ash_ai", "1.1.1", "a6faf5187e6828f02a2f3a65cbfd645fbf3e56f6f16e8bc66e943c119939d25f"),
     ("ash_cloak", "ash_cloak", "0.4.0", "d55bde03e90f8e31436ebec069681cbdab0875de52efe0939e5e2c3f32b91efd"),
     ("ash_credo", "ash_credo", "0.19.0", "bf9be3caa72699b013330cbb6468362fb3a3bd6574f32a7ba2b79fec10400ae7"),
     ("ash_events", "ash_events", "0.7.0", "336b3b22da849d1a121dd536d0020c236ddd183507b78491a7420a5bc7925cd5"),
-    ("ash_json_api", "ash_json_api", "1.7.1", "0ff72b51d99c93f7ee655d2d5e10b29f5561ad36a0ee11dadcbcec7a4b995368"),
+    ("ash_json_api", "ash_json_api", "1.9.0", "cc3b9e197004ac1a3f0bb29015bf5d1c167628408a2334c887b492f7dbc3120b"),
     ("ash_oban", "ash_oban", "0.8.14", "d3002ba8be675257393e6d6719a871c502f39c6c0901bfbeef9eb62c06838279"),
     ("ash_paper_trail", "ash_paper_trail", "0.7.0", "6c2a2153aad2b5568288e06531c5c057aad049fe5d522b6e91a3991cc91fc7d5"),
     ("ash_phoenix", "ash_phoenix", "2.3.27", "0126f0953b02609e272d568ecb02183e11370d40ec9d0ddebd55a797341e4ceb"),

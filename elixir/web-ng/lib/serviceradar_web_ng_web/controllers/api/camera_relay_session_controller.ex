@@ -9,9 +9,11 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraRelayWebRTC
+  alias ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraTileProfile
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
@@ -26,9 +28,14 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
              stream_profile_id,
              scope: get_scope(conn)
            ) do
+      payload =
+        session
+        |> relay_session_json(conn)
+        |> maybe_put_preloaded_webrtc_session(conn, session, request.include_webrtc_offer, get_scope(conn))
+
       conn
       |> put_status(:created)
-      |> json(%{data: relay_session_json(session, conn)})
+      |> json(%{data: payload})
     else
       {:error, :invalid_request, message} ->
         conn
@@ -216,7 +223,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
       {:ok,
        %{
          camera_source_id: camera_source_id,
-         profile: profile
+         profile: profile,
+         include_webrtc_offer: parse_boolean_param(Map.get(params, "include_webrtc_offer")) == true
        }}
     end
   end
@@ -240,6 +248,14 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   end
 
   defp normalize_optional_string(_value), do: nil
+
+  defp parse_boolean_param(value) when value in [true, false], do: value
+  defp parse_boolean_param("true"), do: true
+  defp parse_boolean_param("false"), do: false
+  defp parse_boolean_param("on"), do: true
+  defp parse_boolean_param("1"), do: true
+  defp parse_boolean_param("0"), do: false
+  defp parse_boolean_param(_value), do: nil
 
   @doc "A relay session as clients get it."
   def relay_session_json(session, conn) do
@@ -305,6 +321,40 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   defp relay_playback_state(%{status: status}) when status in [:closed, "closed"], do: "closed"
   defp relay_playback_state(%{status: status}) when status in [:failed, "failed"], do: "failed"
   defp relay_playback_state(_session), do: "pending"
+
+  defp maybe_put_preloaded_webrtc_session(payload, conn, session, true, scope) do
+    case maybe_preload_webrtc_session(conn, session, scope) do
+      nil -> payload
+      webrtc_session -> Map.put(payload, :webrtc_session, webrtc_session)
+    end
+  end
+
+  defp maybe_put_preloaded_webrtc_session(payload, _conn, _session, _include?, _scope), do: payload
+
+  defp maybe_preload_webrtc_session(conn, %{id: relay_session_id} = session, scope) when is_binary(relay_session_id) do
+    if CameraRelayWebRTC.enabled?() and relay_playback_state(session) == "ready" do
+      case CameraRelayWebRTC.create_session(relay_session_id, scope: scope) do
+        {:ok, %{viewer_session_id: viewer_session_id, offer_sdp: offer_sdp} = signal_session}
+        when is_binary(viewer_session_id) and viewer_session_id != "" and
+               is_binary(offer_sdp) and offer_sdp != "" ->
+          case StreamSignIn.check(conn, scope.user.id).() do
+            :ok ->
+              CameraRelayWebRTCController.create_session_json(relay_session_id, signal_session)
+
+            {:error, _reason} ->
+              _ = CameraRelayWebRTC.close_session(relay_session_id, viewer_session_id, scope: scope)
+              nil
+          end
+
+        _other ->
+          nil
+      end
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp maybe_preload_webrtc_session(_conn, _session, _scope), do: nil
 
   defp relay_session_manager do
     Application.get_env(
