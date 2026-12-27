@@ -990,5 +990,145 @@ defmodule ServiceRadar.Camera.InventoryIngestorTest do
     assert_receive {:axis_source, "00005E005344"}
   end
 
+  describe "axis descriptors from plugin builds that named a camera by its host" do
+    setup do
+      status = %{
+        plugin_id: "axis-camera",
+        agent_id: "agent-cam-1",
+        gateway_id: "gw-1",
+        partition: "default",
+        plugin_provenance: %{"assignment_id" => Ecto.UUID.generate()}
+      }
+
+      %{status: status}
+    end
+
+    defp legacy_axis_descriptor(camera_id, device_uid) do
+      %{
+        "device_uid" => device_uid,
+        "vendor" => "axis",
+        "camera_id" => camera_id,
+        "display_name" => "AXIS M3045",
+        "source_url" => "rtsp://192.0.2.43/axis-media/media.amp",
+        "metadata" => %{"camera_host" => "cam01.example.com", "plugin_id" => "axis-camera"},
+        "stream_profiles" => [
+          %{
+            "profile_name" => "main",
+            "vendor_profile_id" => "main",
+            "source_url_override" => "rtsp://192.0.2.43/axis-media/media.amp",
+            "rtsp_transport" => "tcp"
+          }
+        ]
+      }
+    end
+
+    defp ingest_recording(payload, status) do
+      parent = self()
+
+      InventoryIngestor.ingest(payload, status,
+        source_upsert: fn attrs, _ ->
+          send(parent, {:legacy_axis_source, attrs.vendor_camera_id, attrs.device_uid})
+          {:ok, %{id: Ecto.UUID.generate()}}
+        end,
+        profile_upsert: fn attrs, _ -> {:ok, attrs} end,
+        resolve_device_uid: &preserve_explicit_device_uid/3,
+        device_sync: fn _, _, _, _ -> :ok end
+      )
+    end
+
+    test "top-level hostname camera id is replaced by the MAC in device_uid", %{status: status} do
+      payload = %{
+        "camera_descriptors" => [
+          legacy_axis_descriptor("cam01.example.com", "00:00:5e:00:53:45")
+        ]
+      }
+
+      assert :ok = ingest_recording(payload, status)
+      assert_receive {:legacy_axis_source, "00005E005345", "00005E005345"}
+    end
+
+    test "nested hostname camera id is replaced by the MAC in device_uid", %{status: status} do
+      payload = %{
+        "details" => %{
+          "camera_descriptors" => [
+            legacy_axis_descriptor("cam01.example.com", "00:00:5e:00:53:46")
+          ]
+        }
+      }
+
+      assert :ok = ingest_recording(payload, status)
+      assert_receive {:legacy_axis_source, "00005E005346", "00005E005346"}
+    end
+
+    test "hostname camera id without a MAC is refused and the snapshot is not complete",
+         %{status: status} do
+      for payload <- [
+            %{
+              "inventory_complete" => true,
+              "camera_descriptors" => [
+                legacy_axis_descriptor("cam01.example.com", "cam01.example.com")
+              ]
+            },
+            %{
+              "details" => %{
+                "inventory_complete" => true,
+                "camera_descriptors" => [
+                  legacy_axis_descriptor("cam01.example.com", "cam01.example.com")
+                ]
+              }
+            }
+          ] do
+        assert {:refused, :missing_camera_identity, %{skipped_count: 1}} =
+                 ingest_recording(payload, status)
+      end
+
+      refute_received {:legacy_axis_source, _, _}
+    end
+
+    test "an explicit camera id that is not the host is kept", %{status: status} do
+      payload = %{
+        "camera_descriptors" => [legacy_axis_descriptor("ACCC8E000002", "ACCC8E000002")]
+      }
+
+      assert :ok = ingest_recording(payload, status)
+      assert_receive {:legacy_axis_source, "ACCC8E000002", "ACCC8E000002"}
+    end
+  end
+
+  test "legacy axis payload takes the first non-blank serial field" do
+    status = %{
+      plugin_id: "axis-camera",
+      agent_id: "agent-cam-1",
+      gateway_id: "gw-1",
+      partition: "default"
+    }
+
+    payload = %{
+      "metadata" => %{"plugin" => "axis-camera"},
+      "camera_host" => "cam01.example.com",
+      "device_info" => %{
+        "S.Nbr" => " ",
+        "SerialNumber" => "ACCC8E000003",
+        "MACAddress" => "00:00:5e:00:53:47"
+      },
+      "streams" => [%{"id" => "main", "url" => "rtsp://192.0.2.44/axis-media/media.amp"}]
+    }
+
+    parent = self()
+
+    assert :ok =
+             InventoryIngestor.ingest(payload, status,
+               source_upsert: fn attrs, _ ->
+                 send(parent, {:axis_source, attrs.vendor_camera_id})
+                 {:ok, %{id: Ecto.UUID.generate()}}
+               end,
+               profile_upsert: fn attrs, _ -> {:ok, attrs} end,
+               resolve_device_uid: &preserve_explicit_device_uid/3,
+               device_sync: fn _, _, _, _ -> :ok end
+             )
+
+    assert_receive {:axis_source, "ACCC8E000003"}
+  end
+
   defp preserve_explicit_device_uid(_descriptor, _status, _actor), do: nil
 end

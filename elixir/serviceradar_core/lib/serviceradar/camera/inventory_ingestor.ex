@@ -80,6 +80,17 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   ]
   @profile_id_keys ["vendor_profile_id", "vendorProfileId", "profile_id", "profileId", "id"]
   @settled_reasons []
+  @axis_identity_refused "axis_hostname_camera_id_refused"
+  @camera_id_keys ["vendor_camera_id", "vendorCameraId", "camera_id", "cameraId", "id"]
+  @device_uid_keys [
+    "device_uid",
+    "deviceUid",
+    "device_id",
+    "deviceId",
+    "canonical_device_id",
+    "canonicalDeviceId",
+    "uid"
+  ]
   @camera_discovery_source "camera_plugin"
   @refused_reasons [
     :invalid_camera_inventory_payload,
@@ -183,6 +194,10 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
 
   defp status_metadata(_status), do: %{agent_id: nil, assignment_id: nil}
 
+  defp ingest_descriptor(%{@axis_identity_refused => true}, _context) do
+    {:skipped_missing_identity, "hostname-derived axis camera id"}
+  end
+
   defp ingest_descriptor(descriptor, context) do
     with {:ok, descriptor} <-
            resolve_descriptor_device_uid(
@@ -236,6 +251,8 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp build_ingest_context(payload, status, opts) do
+    descriptors = extract_camera_descriptors(payload)
+
     %{
       payload: payload,
       status: status,
@@ -245,8 +262,10 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       profile_upsert: Keyword.get(opts, :profile_upsert, &upsert_profile/2),
       device_sync: Keyword.get(opts, :device_sync, &screened_device_sync/4),
       resolve_device_uid: Keyword.get(opts, :resolve_device_uid, &default_resolve_device_uid/3),
-      descriptors: extract_camera_descriptors(payload),
-      inventory_complete?: inventory_complete?(payload)
+      descriptors: descriptors,
+      inventory_complete?:
+        inventory_complete?(payload) and
+          not Enum.any?(descriptors, &Map.get(&1, @axis_identity_refused, false))
     }
   end
 
@@ -304,49 +323,67 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   """
   @spec extract_camera_descriptors(map()) :: [map()]
   def extract_camera_descriptors(payload) when is_map(payload) do
-    direct_descriptors =
-      payload
-      |> list_value(["camera_descriptors", "cameraDescriptors", "cameras"])
-      |> Enum.filter(&is_map/1)
-
-    case direct_descriptors do
+    case explicit_camera_descriptors(payload) do
       [] ->
         payload
         |> details_payload_or_self()
         |> extract_details_camera_descriptors()
 
-      _ ->
+      direct_descriptors ->
         direct_descriptors
     end
   end
 
   def extract_camera_descriptors(_payload), do: []
 
+  defp explicit_camera_descriptors(map) do
+    map
+    |> list_value(["camera_descriptors", "cameraDescriptors", "cameras"])
+    |> Enum.filter(&is_map/1)
+    |> Enum.map(&apply_axis_camera_identity_rule/1)
+  end
+
+  # Axis plugin results that predate the identity rule named a serial-less camera by its host,
+  # even a DNS name. Such an id is replaced by the MAC the descriptor carries, or refused.
+  defp apply_axis_camera_identity_rule(descriptor) do
+    {vendor, camera_id} = source_identity(descriptor)
+    metadata = map_value(descriptor, ["metadata"]) || %{}
+
+    host =
+      first_present([
+        string_value(descriptor, ["camera_host", "cameraHost", "host", "hostname"]),
+        string_value(metadata, ["camera_host", "cameraHost", "host", "hostname"])
+      ])
+
+    if hostname_axis_camera_id?(vendor, camera_id, host) do
+      case descriptor |> string_value(@device_uid_keys) |> normalize_mac() do
+        nil ->
+          Map.put(descriptor, @axis_identity_refused, true)
+
+        mac ->
+          descriptor
+          |> Map.drop(@camera_id_keys ++ @device_uid_keys)
+          |> Map.merge(%{"camera_id" => mac, "device_uid" => mac})
+      end
+    else
+      descriptor
+    end
+  end
+
+  defp hostname_axis_camera_id?(vendor, camera_id, host) do
+    String.downcase(vendor || "") == "axis" and not blank?(camera_id) and not blank?(host) and
+      String.downcase(camera_id) == String.downcase(host) and not ip_address?(host)
+  end
+
   defp source_identity(descriptor) do
-    {string_value(descriptor, ["vendor"]),
-     string_value(descriptor, [
-       "vendor_camera_id",
-       "vendorCameraId",
-       "camera_id",
-       "cameraId",
-       "id"
-     ])}
+    {string_value(descriptor, ["vendor"]), string_value(descriptor, @camera_id_keys)}
   end
 
   defp normalize_source(descriptor, descriptors, payload, status, observed_at)
        when is_map(descriptor) do
     {vendor, vendor_camera_id} = source_identity(descriptor)
 
-    device_uid =
-      string_value(descriptor, [
-        "device_uid",
-        "deviceUid",
-        "device_id",
-        "deviceId",
-        "canonical_device_id",
-        "canonicalDeviceId",
-        "uid"
-      ])
+    device_uid = string_value(descriptor, @device_uid_keys)
 
     if blank?(device_uid) or blank?(vendor) or blank?(vendor_camera_id) do
       {:skip, "missing required camera identity fields"}
@@ -497,12 +534,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp extract_details_camera_descriptors(details) when is_map(details) do
-    detail_descriptors =
-      details
-      |> list_value(["camera_descriptors", "cameraDescriptors", "cameras"])
-      |> Enum.filter(&is_map/1)
-
-    case detail_descriptors do
+    case explicit_camera_descriptors(details) do
       [] ->
         generic_descriptors = extract_enrichment_camera_descriptors(details)
 
@@ -511,7 +543,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
           _ -> generic_descriptors
         end
 
-      _ ->
+      detail_descriptors ->
         detail_descriptors
     end
   end
@@ -1790,7 +1822,11 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     host = string_value(details, ["camera_host"])
     device_info = map_value(details, ["device_info"]) || %{}
     streams = list_value(details, ["streams"])
-    serial = string_value(device_info, ["S.Nbr", "SerialNumber", "Serial"])
+
+    serial =
+      ["S.Nbr", "SerialNumber", "Serial"]
+      |> Enum.map(&string_value(device_info, [&1]))
+      |> first_present()
 
     macs =
       Enum.map(
