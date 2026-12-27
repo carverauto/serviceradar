@@ -32,7 +32,7 @@ pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
 const BUNDLED_RULE_PACK_SHA256: &str =
-    "e617c077981a704820b730dfbb26f43ec2249053c7a312470b5c634cb2a5d3f1";
+    "a3254fae7d8c4514233d1a6715c635536e722af53c0834be1567ed5ffbf2a622";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -470,13 +470,22 @@ impl AssetClassificationBatch {
 
 type HostKey = (u32, AnchorKey);
 
-/// Bounded map with TTL expiry and coldest-entry eviction, ordered by last
-/// observation time so updates and expiry avoid full-map scans.
+/// Bounded map with TTL expiry by last observation time and capacity eviction
+/// by least-recent access, each kept in its own ordered index so updates and
+/// expiry avoid full-map scans and equal timestamps cannot reorder recency.
 struct TimedLru<V> {
     capacity: usize,
     ttl_ns: i64,
-    entries: HashMap<HostKey, (i64, V)>,
-    order: BTreeSet<(i64, HostKey)>,
+    next_access: u64,
+    entries: HashMap<HostKey, TimedEntry<V>>,
+    by_last_seen: BTreeSet<(i64, HostKey)>,
+    by_access: BTreeSet<(u64, HostKey)>,
+}
+
+struct TimedEntry<V> {
+    last_seen: i64,
+    access: u64,
+    value: V,
 }
 
 impl<V: Default> TimedLru<V> {
@@ -484,18 +493,26 @@ impl<V: Default> TimedLru<V> {
         Self {
             capacity: capacity.max(1),
             ttl_ns: ttl.as_nanos().min(i64::MAX as u128) as i64,
+            next_access: 0,
             entries: HashMap::new(),
-            order: BTreeSet::new(),
+            by_last_seen: BTreeSet::new(),
+            by_access: BTreeSet::new(),
+        }
+    }
+
+    fn remove(&mut self, key: &HostKey) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.by_last_seen.remove(&(entry.last_seen, *key));
+            self.by_access.remove(&(entry.access, *key));
         }
     }
 
     fn evict_expired(&mut self, now_unix_nano: i64) {
-        while let Some(&(last_seen, key)) = self.order.first() {
+        while let Some(&(last_seen, key)) = self.by_last_seen.first() {
             if now_unix_nano.saturating_sub(last_seen) <= self.ttl_ns {
                 break;
             }
-            self.order.pop_first();
-            self.entries.remove(&key);
+            self.remove(&key);
         }
     }
 
@@ -503,27 +520,34 @@ impl<V: Default> TimedLru<V> {
         self.evict_expired(now_unix_nano);
         if !self.entries.contains_key(&key)
             && self.entries.len() >= self.capacity
-            && let Some((_, coldest)) = self.order.pop_first()
+            && let Some(&(_, coldest)) = self.by_access.first()
         {
-            self.entries.remove(&coldest);
+            self.remove(&coldest);
         }
-        let mut inserted = false;
-        let slot = self.entries.entry(key).or_insert_with(|| {
-            inserted = true;
-            (now_unix_nano, V::default())
+        let access = self.next_access;
+        self.next_access += 1;
+        let slot = self.entries.entry(key).or_insert_with(|| TimedEntry {
+            last_seen: now_unix_nano,
+            access,
+            value: V::default(),
         });
-        if inserted {
-            self.order.insert((now_unix_nano, key));
-        } else if now_unix_nano > slot.0 {
-            self.order.remove(&(slot.0, key));
-            slot.0 = now_unix_nano;
-            self.order.insert((now_unix_nano, key));
+        if slot.access != access {
+            self.by_access.remove(&(slot.access, key));
+            slot.access = access;
         }
-        &mut slot.1
+        self.by_access.insert((access, key));
+        if now_unix_nano > slot.last_seen {
+            self.by_last_seen.remove(&(slot.last_seen, key));
+            slot.last_seen = now_unix_nano;
+        }
+        self.by_last_seen.insert((slot.last_seen, key));
+        &mut slot.value
     }
 
-    fn get(&self, key: &HostKey) -> Option<&(i64, V)> {
-        self.entries.get(key)
+    fn get(&self, key: &HostKey) -> Option<(i64, &V)> {
+        self.entries
+            .get(key)
+            .map(|entry| (entry.last_seen, &entry.value))
     }
 
     fn len(&self) -> usize {
@@ -855,7 +879,7 @@ impl ClassifierEngine {
             evidence_sources,
             rule_pack_version: self.pack.version.clone(),
             rule_pack_sha256: self.pack.sha256.clone(),
-            observed_at_unix_nano: *last_seen_ns,
+            observed_at_unix_nano: last_seen_ns,
             captured_hostname: self
                 .capture_flags
                 .dhcp_hostname
@@ -1066,7 +1090,7 @@ mod tests {
         );
         assert_eq!(
             round_trip.rule_pack_sha256,
-            "e617c077981a704820b730dfbb26f43ec2249053c7a312470b5c634cb2a5d3f1"
+            "a3254fae7d8c4514233d1a6715c635536e722af53c0834be1567ed5ffbf2a622"
         );
     }
 
@@ -1178,6 +1202,36 @@ mod tests {
             let warm = AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
             assert!(engine.classify(1, warm).is_some());
         }
+    }
+
+    #[test]
+    fn same_timestamp_access_order_decides_lru_eviction() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let linux = || HostSignals {
+            p0f_os_family: Some("Linux".to_owned()),
+            ..Default::default()
+        };
+        let ip = |idx: u8| AnchorKey::Ip(format!("192.0.2.{idx}").parse().unwrap());
+        for idx in 1..=4u8 {
+            engine.observe(1, ip(idx), EvidenceFamily::TcpP0f, linux(), 5);
+        }
+        engine.observe(1, ip(1), EvidenceFamily::TcpP0f, linux(), 5);
+        engine.observe(1, ip(5), EvidenceFamily::TcpP0f, linux(), 5);
+        assert!(engine.classify(1, ip(1)).is_some());
+        assert!(engine.classify(1, ip(2)).is_none());
+
+        let obs = engine.classify(1, ip(1)).unwrap();
+        let mut coalescer =
+            ClassificationCoalescer::new(Duration::from_secs(60), 2, DEFAULT_CACHE_TTL);
+        let a = AnchorKey::Ip("198.51.100.1".parse().unwrap());
+        let b = AnchorKey::Ip("198.51.100.2".parse().unwrap());
+        let c = AnchorKey::Ip("198.51.100.3".parse().unwrap());
+        assert!(coalescer.should_emit(a, &obs));
+        assert!(coalescer.should_emit(b, &obs));
+        assert!(!coalescer.should_emit(a, &obs));
+        assert!(coalescer.should_emit(c, &obs));
+        assert!(!coalescer.should_emit(a, &obs));
+        assert!(coalescer.should_emit(b, &obs));
     }
 
     #[test]
@@ -1356,6 +1410,27 @@ mod tests {
                     EvidenceFamily::SipSdp,
                     HostSignals {
                         protocol: Some("sip".to_owned()),
+                        ..Default::default()
+                    },
+                    1,
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rtsp_media_server_without_onvif_evidence_is_not_classified() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let media_server = AnchorKey::Ip("192.0.2.98".parse().unwrap());
+        assert!(
+            engine
+                .observe(
+                    1,
+                    media_server,
+                    EvidenceFamily::RtspOnvif,
+                    HostSignals {
+                        protocol: Some("rtsp".to_owned()),
+                        rtsp_server: Some("ExampleMediaServer/1.0".to_owned()),
                         ..Default::default()
                     },
                     1,
@@ -1581,7 +1656,7 @@ mod tests {
         let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
         assert_eq!(
             pack.sha256,
-            "e617c077981a704820b730dfbb26f43ec2249053c7a312470b5c634cb2a5d3f1"
+            "a3254fae7d8c4514233d1a6715c635536e722af53c0834be1567ed5ffbf2a622"
         );
         let tampered =
             BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);

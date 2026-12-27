@@ -177,20 +177,6 @@
       }
     },
     {
-      "id": "rtsp-server-generic-camera",
-      "enabled": true,
-      "family": "rtsp_onvif",
-      "priority": 650,
-      "confidence": 74,
-      "match": {
-        "protocols_contains": ["rtsp"]
-      },
-      "set": {
-        "asset_class": "ip_camera",
-        "role": "video_stream"
-      }
-    },
-    {
       "id": "ipp-printer-generic",
       "enabled": true,
       "family": "ipp_jetdirect",

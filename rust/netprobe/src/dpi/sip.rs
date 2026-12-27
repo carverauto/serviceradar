@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::dpi::text_headers::{bounded_slice, header_token, split_header_block};
+use crate::dpi::text_headers::{bounded_slice, header_token, iter_headers, split_header_block};
 
 const MIN_PHONE_DIGITS: usize = 7;
 
@@ -38,9 +38,15 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
         return None;
     }
 
-    let banner = header_token(headers, "server")
-        .and_then(|value| product_tokens(&value))
-        .or_else(|| header_token(headers, "user-agent").and_then(|value| product_tokens(&value)));
+    let banner = if is_request && via_entries(headers) > 1 {
+        None
+    } else {
+        header_token(headers, "server")
+            .and_then(|value| product_tokens(&value))
+            .or_else(|| {
+                header_token(headers, "user-agent").and_then(|value| product_tokens(&value))
+            })
+    };
     let (has_audio, has_video) = scan_sdp_media(slice);
 
     Some(SipObservation {
@@ -49,6 +55,20 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
         has_audio,
         has_video,
     })
+}
+
+/// Count `Via` hops across repeated `Via`/`v` header lines and comma-separated
+/// values; a request carrying more than one was relayed by an intermediary.
+fn via_entries(headers: &str) -> usize {
+    iter_headers(headers)
+        .filter(|(name, _)| name.eq_ignore_ascii_case("via") || name.eq_ignore_ascii_case("v"))
+        .map(|(_, value)| {
+            value
+                .split(',')
+                .filter(|hop| !hop.trim().is_empty())
+                .count()
+        })
+        .sum()
 }
 
 /// Keep only product/version tokens: each retained token starts with an ASCII
@@ -146,6 +166,37 @@ User-Agent: ExamplePhone urn:example:alice 555.010 1234 T54W 2.4\r\n\r\n";
         let punctuated = b"SIP/2.0 200 OK\r\nServer: ExamplePhone 555 - 0100\r\n\r\n";
         let obs = parse_sip(punctuated).expect("SIP response parses");
         assert_eq!(obs.banner.as_deref(), Some("ExamplePhone"));
+    }
+
+    #[test]
+    fn forwarded_requests_do_not_carry_the_originating_handset_banner() {
+        let separate_lines = b"INVITE sip:200@pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/UDP 192.0.2.5:5060;branch=z9hG4bK-proxy\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
+User-Agent: Yealink SIP-T54W\r\n\r\n";
+        assert_eq!(parse_sip(separate_lines).unwrap().banner, None);
+
+        let compact_and_comma = b"INVITE sip:200@pbx.example.com SIP/2.0\r\n\
+v: SIP/2.0/UDP 192.0.2.5:5060;branch=z9hG4bK-proxy, SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
+User-Agent: Yealink SIP-T54W\r\n\r\n";
+        assert_eq!(parse_sip(compact_and_comma).unwrap().banner, None);
+
+        let direct = b"INVITE sip:200@pbx.example.com SIP/2.0\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
+User-Agent: Yealink SIP-T54W\r\n\r\n";
+        assert_eq!(
+            parse_sip(direct).unwrap().banner.as_deref(),
+            Some("Yealink SIP-T54W")
+        );
+
+        let response = b"SIP/2.0 200 OK\r\n\
+Via: SIP/2.0/UDP 192.0.2.5:5060;branch=z9hG4bK-proxy\r\n\
+Via: SIP/2.0/UDP 192.0.2.40:5060;branch=z9hG4bK-phone\r\n\
+Server: ExamplePBX\r\n\r\n";
+        assert_eq!(
+            parse_sip(response).unwrap().banner.as_deref(),
+            Some("ExamplePBX")
+        );
     }
 
     #[test]

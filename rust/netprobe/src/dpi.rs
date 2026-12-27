@@ -808,7 +808,7 @@ mod tests {
                 udp_packet(
                     3702,
                     49152,
-                    b"<s:Envelope><d:ProbeMatches><d:Types>dn:NetworkVideoTransmitter</d:Types></d:ProbeMatches></s:Envelope>",
+                    b"<s:Envelope><d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types></d:ProbeMatch></d:ProbeMatches></s:Envelope>",
                 ),
                 source,
                 EvidenceFamily::RtspOnvif,

@@ -67,24 +67,24 @@ fn parse_rtsp(slice: &[u8]) -> Option<CameraObservation> {
 
 fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
     let text = std::str::from_utf8(slice).ok()?;
-    if !text.contains("ProbeMatches") && !text.contains("wsdd:Hello") && !text.contains(":Hello") {
-        return None;
-    }
-    if open_tags(text)
-        .filter(|(name, _)| *name == "ProbeMatch")
-        .nth(1)
-        .is_some()
-    {
-        return None;
-    }
+    let entry = match element_body(text, "ProbeMatches") {
+        Some(matches) => {
+            if open_tags(matches)
+                .filter(|(name, _)| local_name(name) == "ProbeMatch")
+                .nth(1)
+                .is_some()
+            {
+                return None;
+            }
+            element_body(matches, "ProbeMatch")?
+        }
+        None => element_body(text, "Hello")?,
+    };
 
     let mut device_types = Vec::new();
-    if let Some(types_raw) = extract_xml_element_text(text, "Types") {
+    if let Some(types_raw) = element_body(entry, "Types") {
         for token in types_raw.split_whitespace().take(16) {
-            let local = token
-                .rsplit_once(':')
-                .map(|(_, name)| name)
-                .unwrap_or(token);
+            let local = local_name(token);
             if ONVIF_TYPE_ALLOWLIST.contains(&local)
                 && !device_types.iter().any(|existing| existing == local)
             {
@@ -94,15 +94,14 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
     }
 
     let mut hardware: Vec<String> = Vec::new();
-    if let Some(scopes_raw) = extract_xml_element_text(text, "Scopes") {
+    if let Some(scopes_raw) = element_body(entry, "Scopes") {
         for scope in scopes_raw.split_whitespace().take(32) {
-            if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/") {
-                if let Some(value) = sanitize_scope_value(value)
-                    && !hardware.contains(&value)
-                    && hardware.len() < 8
-                {
-                    hardware.push(value);
-                }
+            if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/")
+                && let Some(value) = sanitize_scope_value(value)
+                && !hardware.contains(&value)
+                && hardware.len() < 8
+            {
+                hardware.push(value);
             }
         }
     }
@@ -119,14 +118,19 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
     })
 }
 
-/// Bounded walk over opening (non self-closing) tags, yielding each tag's local
-/// name and the offset just past its `>`.
+fn local_name(qualified: &str) -> &str {
+    qualified
+        .rsplit_once(':')
+        .map(|(_, name)| name)
+        .unwrap_or(qualified)
+}
+
+/// Linear walk over opening (non self-closing) tags of an already bounded
+/// slice, yielding each tag's qualified name and the offset just past its `>`.
 fn open_tags(xml: &str) -> impl Iterator<Item = (&str, usize)> {
     let mut pos = 0usize;
-    let mut steps = 0usize;
     std::iter::from_fn(move || {
-        while pos < xml.len() && steps < 64 {
-            steps += 1;
+        while pos < xml.len() {
             let open = pos + xml[pos..].find('<')?;
             let tag_end = open + xml[open..].find('>')?;
             let tag = xml[open + 1..tag_end].trim();
@@ -135,20 +139,19 @@ fn open_tags(xml: &str) -> impl Iterator<Item = (&str, usize)> {
             if tag_name.starts_with('/') || tag.ends_with('/') {
                 continue;
             }
-            let local = tag_name
-                .rsplit_once(':')
-                .map(|(_, name)| name)
-                .unwrap_or(tag_name);
-            return Some((local, pos));
+            return Some((tag_name, pos));
         }
         None
     })
 }
 
-fn extract_xml_element_text<'a>(xml: &'a str, local_name: &str) -> Option<&'a str> {
-    let (_, content_start) = open_tags(xml).find(|(name, _)| *name == local_name)?;
-    let close_rel = xml[content_start..].find('<')?;
-    Some(&xml[content_start..content_start + close_rel])
+/// Body of the first element with `local` name, only when its matching close
+/// tag is present, so truncated elements and sibling content are never read.
+fn element_body<'a>(xml: &'a str, local: &str) -> Option<&'a str> {
+    let (qualified, start) = open_tags(xml).find(|(name, _)| local_name(name) == local)?;
+    let close = format!("</{qualified}>");
+    let len = xml[start..].find(&close)?;
+    Some(&xml[start..start + len])
 }
 
 fn sanitize_scope_value(raw: &str) -> Option<String> {
@@ -180,15 +183,20 @@ mod tests {
         assert!(!format!("{obs:?}").contains("secret-site"));
         assert!(!format!("{obs:?}").contains("token=abc"));
 
-        for prefix_len in 0..onvif.len() {
-            let _ = parse_rtsp_or_onvif(&onvif[..prefix_len]);
+        let matches_closed = onvif
+            .windows(b"</d:ProbeMatches>".len())
+            .position(|window| window == b"</d:ProbeMatches>")
+            .unwrap()
+            + b"</d:ProbeMatches>".len();
+        for prefix_len in 0..matches_closed {
+            assert!(parse_rtsp_or_onvif(&onvif[..prefix_len]).is_none());
         }
     }
 
     #[test]
     fn keeps_every_distinct_hardware_scope_in_one_announcement() {
-        let onvif = br#"<d:ProbeMatches><d:Types>dn:NetworkVideoTransmitter</d:Types>
-<d:Scopes>onvif://www.onvif.org/hardware/CAM-A onvif://www.onvif.org/hardware/CAM-B onvif://www.onvif.org/hardware/CAM-A</d:Scopes></d:ProbeMatches>"#;
+        let onvif = br#"<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>
+<d:Scopes>onvif://www.onvif.org/hardware/CAM-A onvif://www.onvif.org/hardware/CAM-B onvif://www.onvif.org/hardware/CAM-A</d:Scopes></d:ProbeMatch></d:ProbeMatches>"#;
         let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
         assert_eq!(obs.hardware, vec!["CAM-A", "CAM-B"]);
     }
@@ -200,6 +208,46 @@ mod tests {
 <d:ProbeMatch><d:Types>dn:NetworkVideoStorage</d:Types><d:Scopes>onvif://www.onvif.org/hardware/NVR-A</d:Scopes></d:ProbeMatch>
 </d:ProbeMatches>"#;
         assert!(parse_rtsp_or_onvif(onvif).is_none());
+    }
+
+    #[test]
+    fn declines_a_second_probe_match_beyond_many_tags() {
+        let filler = "<d:X>x</d:X>".repeat(80);
+        let onvif = format!(
+            "<d:ProbeMatches><d:ProbeMatch>{filler}<d:Types>dn:NetworkVideoTransmitter</d:Types></d:ProbeMatch>\
+<d:ProbeMatch><d:Types>dn:NetworkVideoStorage</d:Types></d:ProbeMatch></d:ProbeMatches>"
+        );
+        assert!(onvif.len() < crate::dpi::text_headers::MAX_SNAP_BYTES);
+        assert!(parse_rtsp_or_onvif(onvif.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn declines_probe_matches_closed_beyond_the_inspection_window() {
+        let filler = "<d:X>x</d:X>".repeat(200);
+        let onvif = format!(
+            "<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types></d:ProbeMatch>{filler}\
+<d:ProbeMatch><d:Types>dn:NetworkVideoStorage</d:Types></d:ProbeMatch></d:ProbeMatches>"
+        );
+        assert!(onvif.len() > crate::dpi::text_headers::MAX_SNAP_BYTES);
+        assert!(parse_rtsp_or_onvif(onvif.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn ignores_types_and_scopes_outside_the_probe_match() {
+        let onvif = br#"<s:Envelope><s:Header><d:Types>dn:NetworkVideoStorage</d:Types></s:Header>
+<s:Body><d:ProbeMatches><d:ProbeMatch><a:EndpointReference><a:Address>urn:uuid:00000000-0000-0000-0000-000000000001</a:Address></a:EndpointReference></d:ProbeMatch>
+<d:Scopes>onvif://www.onvif.org/hardware/NVR-A</d:Scopes></d:ProbeMatches></s:Body></s:Envelope>"#;
+        assert!(parse_rtsp_or_onvif(onvif).is_none());
+    }
+
+    #[test]
+    fn parses_a_complete_hello_announcement() {
+        let hello = br#"<s:Envelope><s:Body><d:Hello><d:Types>dn:NetworkVideoTransmitter</d:Types>
+<d:Scopes>onvif://www.onvif.org/hardware/CAM-200</d:Scopes></d:Hello></s:Body></s:Envelope>"#;
+        let obs = parse_rtsp_or_onvif(hello).expect("ONVIF Hello parses");
+        assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter"]);
+        assert_eq!(obs.hardware, vec!["CAM-200"]);
+        assert!(parse_rtsp_or_onvif(&hello[..hello.len() - 30]).is_none());
     }
 
     #[test]
