@@ -3,11 +3,11 @@ defmodule ServiceRadarWebNGWeb.Api.UserApiCredentialController do
   JSON API controller for self-service OAuth2 API credentials and `docs.search`
   client credentials.
 
-  Enforces interactive user sessions (`typ: "api"` tokens and static API keys are
-  rejected by `:interactive_user_only`), `settings.api_credentials.manage`, strict
-  self-only ownership (`client.user_id == scope.user.id`), `Accounts.sudo_mode?/2`
-  + `BrowserApproval.client_credentials` on secret minting/rotation/mutation, and
-  separate `revoke` (`POST .../revoke`) vs `delete` (`DELETE .../:id`) actions.
+  Only the owner can manage credentials, even with administrator permissions.
+  All actions require an interactive session and `settings.api_credentials.manage`.
+  Mutations require sudo mode. Creating or rotating a secret also requires
+  `BrowserApproval.client_credentials/3`. Revocation disables the client and
+  preserves its record until deletion.
   """
 
   use ServiceRadarWebNGWeb, :controller

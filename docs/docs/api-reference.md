@@ -20,10 +20,11 @@ Most requests use a session or a bearer token.
 - **Session** — when the API is called from a logged-in browser session, the
   existing session cookie is used automatically. This is what the
   ServiceRadar UI itself relies on.
-- **API credentials** — for CLI tools, scripts, and external integrations,
-  use a bearer token. Create one in the ServiceRadar UI under **Settings →
-  API Credentials** (`/settings/api-credentials`), then send it on each
-  request:
+- **API credentials** - For scripts and integrations, create an OAuth client
+  under **Settings > API Credentials** (`/settings/api-credentials`) or through
+  the [self-service API](#session-and-account-management). Exchange its client
+  ID and secret at `POST /oauth/token` with `grant_type=client_credentials`.
+  Send the returned access token on each request:
 
   ```
   Authorization: Bearer <your-token>
@@ -33,7 +34,8 @@ Treat API tokens like passwords: store them in a secret manager or
 environment variable, never in source control.
 
 To let an IDE or agent use those credentials over the Model Context
-Protocol, add the `mcp` scope and see [MCP Integration](./mcp-integration.md).
+Protocol, add the `mcp` scope and see the
+[client credentials example](./mcp-integration.md#client-credentials-automation).
 
 ### Session and account management
 
