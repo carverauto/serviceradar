@@ -240,8 +240,8 @@ the distribution of history depth per key under the 15-minute horizon, and the b
 of the chosen store.
 
 **Store**: standalone pure-Rust shard crate `rust/ownership-index` (`serviceradar-ownership-index`,
-zero external dependencies, zero BEAM/NIF coupling) with compact `SRO1` binary framing, embedded
-directly by `serviceradar-telemetry-writer` (#7829, PR #7837) instead of Elixir Broadway
+zero external dependencies, zero BEAM/NIF coupling) with compact `SRO1` binary framing, intended for direct use
+by `serviceradar-telemetry-writer` (#7829, PR #7837) instead of Elixir Broadway
 `EventWriter` or a BEAM NIF. The JSON/ETS spike exceeded both Phase 0 gates on heavy reuse and
 replay time; the pure-Rust store uses three typed flat key slabs (`Endpoint`, `ExactPeer`,
 `RelaxedPeer`), tombstone-free `u32` open-addressing slot tables, 28-byte `IntervalNode` entries in
@@ -847,7 +847,7 @@ before issuing the terminal receipt. Pending, nested, missing or truncated opera
 state must make coverage unavailable. It must not silently move a completion across an
 interval boundary, discard the last interval, or treat a timeout as a barrier.
 
-Before implementation resumes, that proof must still establish all of the following:
+A formal closure proof would still need to establish all of the following.
 
 1. A finite cutoff that preserves or explicitly rejects every pending completion and
    every unorderable source failure, including a task paused around an exit callback.
@@ -869,15 +869,13 @@ load/attach API. A raw syscall shim or dependency change, and any restriction of
 eligible kernel population, must return as a concrete decision with spike evidence.
 Neither a sentinel alone nor a successful `close()` solves the pending-exit failure.
 
-Until this closure gate is satisfied, the collector stays exploratory and Phase 0
-measurements remain unavailable for acceptance. Tasks 0.6-0.8 stay exploratory. Do not
-label the prerequisite ready or start P2-P8. The recorded investigation is task 0.9 only.
+The investigation completed task 0.9 only. Tasks 0.6-0.8 remain exploratory.
 
 **Waiver approved (2026-12-26):** the product owner waived Decision 13's formal zero-loss
 kernel closure proof (task 0.10) for the standalone diagnostic collector (`0.6`-`0.8`) and
 authorized pragmatic live lab checks to obtain the `0.1` and `0.4` measurements without that
-proof. The waiver covers task 0.10 only. It does not complete or skip `0.1` or `0.4`, and it
-does not remove P1 as the build gate before P2-P8. The source-investigation findings in
+proof. No broader lab rollout is authorized. The waiver covers task 0.10 only.
+Tasks `0.1` and `0.4` remain open, and P1 remains the build gate before P2-P8. The source-investigation findings in
 [closure-spike.md](closure-spike.md) remain unchanged as the historical record of the kernel
 trampoline/fprobe gap.
 
@@ -894,17 +892,13 @@ This is the reviewed implementation plan for #5738. The shared
 records that delivery. This plan does not certify live validation of that
 workstream.
 
-**Current pickup (updated 2026-12-27):** Decision 13's formal closure proof (task 0.10) was
-waived by the product owner on 2026-12-26 for the standalone diagnostic collector, with
-pragmatic live lab checks authorized for `0.1` and `0.4`; the historical
-[spike findings](closure-spike.md) and
-[executable models](../../../build/tla/netprobe_closure/README.md) remain preserved. Both
-synthetic Phase 0 store and replay gates (`0.2` and `0.3`) now pass with the standalone
-pure-Rust `rust/ownership-index` crate (`serviceradar-ownership-index`) and `SRO1` compact
-binary wire framing, targeting direct embedding in `serviceradar-telemetry-writer` (#7829,
-PR #7837) rather than Elixir Broadway `EventWriter` or a Rustler NIF. P1 still requires the
-`0.1` ownership-rate projection and the `0.4` summary-key measurements before P2-P8 start.
-Beyond those pragmatic checks, no lab rollout is authorized.
+**Status on 2026-12-27**
+
+The [synthetic store and replay results](#pure-rust-ownership-shard-store-and-sro1-replay-results-2026-12-27)
+close tasks 0.2 and 0.3. Collect the remaining P1 measurements under the
+[Decision 13 waiver](#13-approved-finite-capture-closure-before-accepting-measurements).
+The [executable models](../../../build/tla/netprobe_closure/README.md) preserve the
+counterexamples and conditional protocol checks.
 
 ### PR sequence and review boundaries
 
@@ -917,7 +911,7 @@ is introduced to make an intermediate PR deployable.
 | Order | Scope and tasks | Evidence required before advancing |
 | --- | --- | --- |
 | P0 | This plan and approved Decision 10 | Strict OpenSpec validation; coordinator approval of Decision 10 recorded on 2026-10-22. That approval covers the plan only and is not a deployment authorization |
-| P1 | Phase 0 measurements and synthetic store/replay spike (0.1-0.5) | 0.2 and 0.3 passed (2026-12-27) via `rust/ownership-index` + `SRO1` (~121-190 B/key, ~9-16 s replay at 2.5M keys); 0.10 waived (2026-12-26) with pragmatic lab checks authorized for 0.1 and 0.4; P1 still requires 0.1 (median projected ownership rate <= 5 events/s/host) and 0.4 (full summary-key distribution and cap frequency), with only rounded anonymous lab measurements |
+| P1 | Phase 0 measurements and synthetic store/replay spike (0.1-0.5) | P1 still requires 0.1 (median projected ownership rate <= 5 events/s/host) and 0.4 (full summary-key distribution and cap frequency), with only rounded anonymous lab measurements |
 | P2 | Additive lease, address, snapshot and summary wire messages; regenerated bindings; agent relay support (1.1, transport portion of 2.1, wire portion of 5.3) | Old-producer/new-consumer decoding; complete synthetic batches survive netprobe -> agent -> gateway -> core, including `ExecutableOwnership`; protobuf breaking and generated-artifact checks |
 | P3 | Ownership/summary publishers, streams, NATS permissions, history and summary warehouse processors (2.3-2.5, 5.1-5.2, 5.4-5.5) | Disjoint subjects, retention-bound refusal, whole-unit publish acknowledgement, append-only history/summary rows, retry behavior and StarRocks-required behavior |
 | P4 | Bounded index, time history, owner interning, expiry, placement, replay and batched lookup (3.1-3.8) | Port reuse, duplicate/reordered events, snapshots, history eviction, budget refusal, shard movement and warming tests; measured P1 store representation carried forward |
@@ -1033,9 +1027,9 @@ ratio exceeds 25%, its approved async-view fallback must be selected before expo
 
 ## Phase 0 preflight evidence (2026-10-22)
 
-No Phase 0 task is checked off by these preliminary results. Lab tasks 0.1 and 0.4 lack the
-inputs described in Decision 11. The complete store/history and replay gates still
-need measurement, and no default history cap has been selected from lab data.
+The preliminary ETS experiments below preceded the
+[Rust follow-up](#pure-rust-ownership-shard-store-and-sro1-replay-results-2026-12-27).
+They did not establish a default history cap from lab data.
 
 ### Synthetic ETS memory floor
 
@@ -1069,9 +1063,7 @@ inferred by multiplying the populate rate by an event count.
 
 All three corpus checks passed: keys did not collide, current and historical intervals resolved,
 and expired/missing intervals returned no owner. A passing ExUnit result verifies the experiment;
-the printed `memory_floor_gate` is the separate capacity verdict. No Rust implementation is
-selected from these assumed distributions alone. Decision 2's Rust fallback remains the approved
-choice if the complete, representative ETS store exceeds the gate.
+the printed `memory_floor_gate` is the separate capacity verdict. The experiment measured only the ETS memory floor.
 
 Reproduce the scale run (small 25k-key corpora run by default in the benchmark targets):
 
@@ -1093,7 +1085,7 @@ could contaminate the next profile's memory baseline.
 publishing, persistence across a graceful broker restart, and reconstruction of empty packed
 ETS tables through a new explicit-ack pull consumer. All three 2.5M-key corpora passed their
 correctness checks, but **all three exceeded both the 120-second replay target and the
-200-byte/key memory target**. Tasks 0.2 and 0.3 remain open; this is not a complete shard.
+200-byte/key memory target**. This baseline alone did not satisfy tasks 0.2 and 0.3.
 
 | Invented history profile | Events over two logical hours | JSON payload | Replay time | Memory floor per active key |
 | --- | --- | --- | --- | --- |
@@ -1138,10 +1130,7 @@ Missing shard costs remain expiry scheduling, snapshot membership and omission h
 address-presence indexes, owner reclamation/enrichment, placement, notifications, budgets and
 concurrent readers/writers. The experiment prunes against a fixed replay-time cutoff, and does
 not prove all production ordering, snapshot or replay-to-live handoff semantics. Passing ExUnit
-checks confirms corpus reconstruction; the printed timing/memory verdicts are separate. No
-default history cap or Rust implementation is selected from these assumed profiles. Before
-accepting P1, the complete representative store and replay path must meet the original gates;
-any architecture adjustment still requires a concrete reviewed decision.
+checks confirms corpus reconstruction; the printed timing/memory verdicts are separate. The later Rust spike used the same gates.
 
 Evidence for this uninstrumented baseline: [all three scale runs](https://carverauto.buildbuddy.io/invocation/36684ef2-51b7-4560-8892-f463319a71d1),
 [small corpus checks](https://carverauto.buildbuddy.io/invocation/4ac6a3cf-4ae6-456a-a527-e351b34c2076),
@@ -1164,55 +1153,18 @@ its correctness checks and the original gates.
 
 ### Pure-Rust ownership shard store and SRO1 replay results (2026-12-27)
 
-Tasks `0.2` and `0.3` pass using the standalone pure-Rust crate `rust/ownership-index`
-(`serviceradar-ownership-index`, zero external dependencies, zero BEAM/NIF coupling) and
-compact `SRO1` binary framing with a batch-local owner dictionary. The crate is designed to
-be embedded directly by `serviceradar-telemetry-writer` (#7829, PR #7837), avoiding Elixir
-Broadway `EventWriter` and Rustler NIF boundary overhead.
-
-All measurements below ran sequentially on remote RBE (`-c opt --config=remote`) against the
-pinned file-backed NATS 2.14.0 broker, using the identical synthetic `2001:db8::/32` corpus,
-500-event batches, 8-message pulls, graceful broker restart, and full reconstruction checks
-as `ownership_replay_spike_test.exs`. In addition, every `connected` endpoint lease carries a
-representative remote endpoint (one of 4,096 synthetic upstream services, varying per
-port-reuse generation) that lookups must return, address presence covers all 2.5M unique
-local IPv6 addresses, unchanged renewal rounds are sent as `RENEW` (only new leases are
-`OPEN`), and the replay timer and memory measurement include the initial `advance_time(0)`
-wheel drain that reconciles expired leases into a query-ready shard. Accounted allocation is
-exact for slabs and vectors and a bucket-level estimate (every bucket plus control bytes) for
-std hash maps; the OS RSS delta is reported alongside as an independent check. Rounded results:
-
-| Keys / profile | Events | `SRO1` wire | Replay (`<= 120 s`) | Accounted alloc B/key (`<= 200 B`) | RSS delta B/key | Lookup rate (1k batches) |
-| --- | --- | --- | --- | --- | --- | --- |
-| 100k / single | ~0.5M | ~39 MB | ~0.2 s | ~134 B | ~122 B | ~4.8M keys/s |
-| 100k / mixed | ~0.6M | ~52 MB | ~0.3 s | ~152 B | ~143 B | ~4.8M keys/s |
-| 100k / reuse | ~0.9M | ~84 MB | ~0.6 s | ~203 B | ~192 B | ~3.0M keys/s |
-| 2.5M / single | ~12.5M | ~1.0 GB | ~9 s | ~121 B | ~118 B | ~1.6M keys/s |
-| 2.5M / mixed | ~15.2M | ~1.3 GB | ~10 s | ~141 B | ~139 B | ~1.8M keys/s |
-| 2.5M / reuse | ~23.3M | ~2.1 GB | ~16 s | ~190 B | ~189 B | ~1.6M keys/s |
-
-The gate applies to the 2.5M-key shard. At 100k keys, fixed 16,384-entry chunk headroom is
-spread over 25x fewer keys, which puts the 100k `reuse` run above 200 B/key.
-
-At 2.5M keys (`reuse`), accounted allocated memory was ~474 MB (OS RSS delta ~472 MB, within
-0.5%): `IntervalNode` slab ~231 MB (8.25M x 28 B, including the interned-remote index), key
-slabs ~111 MB (including a 16-byte per-key block holding the history head, wheel deadline and
-the doubly-linked wheel links, which replaced the separate wheel node slab), key slot tables
-~20 MB, address presence + slots ~77 MB (30.8 B/key due to 2.5M distinct synthetic IPv6
-addresses; < 0.5 B/key when 128-2,000 keys share a host IP), per-agent snapshot keys ~21 MB,
-the 16,384-slot wheel head array ~0.07 MB, interned owners + agents ~14 MB (19,532 owners with
-256-byte cmdline and `ExecutableOwnership`), and the interned remote table ~0.1 MB.
+The standalone Rust shard and `SRO1` framing passed both synthetic gates on RBE.
+Across the three 2.5M-key profiles, the shard used about 121-190 B/key including
+15 minutes of history (limit 200 B/key). Replaying two logical hours through the
+initial wheel drain took about 9-16 seconds (limit 120 seconds). End-to-end replay
+throughput was about 1.4-1.6M events/s. See the [profile measurements and BuildBuddy
+runs](replay-costs.md#pure-rust-shard-store-and-sro1-binary-wire-follow-up-2026-12-27)
+for the lookup rates, allocation breakdown, RSS comparison and reproduction command.
 
 Compared against the key-copy JSON/ETS scale runs in [replay-costs.md](replay-costs.md),
 replay improved by ~17x (`single`), ~25x (`mixed`), and ~27x (`reuse`), while wire payload
 shrank ~8-9x and memory dropped by ~43 B/key (`single`), ~53 B/key (`mixed`), and ~80 B/key
 (`reuse`).
-
-Evidence:
-- 2.5M `single`: [invocation 2cbc1db9](https://carverauto.buildbuddy.io/invocation/2cbc1db9-5810-4b78-9600-0a7364c089ad)
-- 2.5M `mixed`: [invocation dce9e7bd](https://carverauto.buildbuddy.io/invocation/dce9e7bd-4f25-42f8-8a19-568e7a6aabc7)
-- 2.5M `reuse`: [invocation aa826781](https://carverauto.buildbuddy.io/invocation/aa826781-f081-44ed-a81d-070128373958)
-- 100k `single` / `mixed` / `reuse`: [9f1ea683](https://carverauto.buildbuddy.io/invocation/9f1ea683-a1f1-4dc2-b286-be927d67eb98), [ebcd72f4](https://carverauto.buildbuddy.io/invocation/ebcd72f4-2ac7-4137-99b9-771dd85359b5), [9f3be774](https://carverauto.buildbuddy.io/invocation/9f3be774-dd2c-4033-8c46-a4b5c27ed233)
 
 Still deferred to Phases 3-4 (not part of the shard store spike): cross-shard watch
 registrations, late decision states, distributed shard placement/rebalancing, live CNPG
@@ -1282,8 +1234,8 @@ Load is generated from invented data in 192.0.2.0/24, 198.51.100.0/24, 203.0.113
 - **Ownership volume is higher than expected** (outbound-heavy hosts such as proxies and
   crawlers). Mitigation: the Phase 0 measurement gates the build; per-agent budgets with
   explicit shedding; renewal period is configurable.
-- **Memory blowup in ETS.** Mitigation: the Phase 0 spike, per-shard budgets with refusal
-  accounting, and a Rust NIF store behind the same interface.
+- **Shard memory growth under heavy reuse.** Decision 2 bounds history and accounts
+  for refusals at the shard budget.
 - **Cross-node lookup latency** when shards are spread across nodes. Mitigation: one batched
   call per shard per flow batch; small installs place every shard on their one flow node.
 - **Clock skew** between exporters and agents. Mitigation: a skew tolerance on the time-T

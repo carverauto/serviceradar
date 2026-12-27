@@ -4,7 +4,8 @@
 //! Compact binary framing (`SRO1`) for batched ownership lease events.
 //!
 //! Each batch deduplicates owner records in a batch-local dictionary, replacing
-//! repeated JSON objects and base64-encoded keys with fixed-width binary records.
+//! repeated JSON objects with owner indices. Owner strings have a u16 length
+//! prefix. The key family and remote flag determine the event layout.
 
 use crate::types::{
     AddrKey, EndpointKey, ExactPeerKey, KeyFamily, LeaseOp, OwnedExecOwnership, OwnedOwner,

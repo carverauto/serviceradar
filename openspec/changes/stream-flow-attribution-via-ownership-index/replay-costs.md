@@ -142,15 +142,10 @@ needed.
 
 The allocation question is resolved for this bounded experiment: key-copy is the
 best measured memory setting, and history-copy showed no structural improvement
-in the single-history comparison. The next useful timing experiment should keep
-the corpus and reconstruction checks fixed and compare an agreed event encoding
-against the JSON baseline. Decode dominates every measured profile; this is a
-reason to measure that boundary, not a production encoding decision.
-
-No result here includes the missing expiry, snapshot, address-presence, placement,
-enrichment, notification, budget, concurrency or replay-to-live shard behavior.
-No production storage or wire decision is selected, and the original gates remain.
-
+in the single-history comparison. JSON decoding dominated all three profiles,
+prompting the binary encoding experiment below. The ETS measurements exclude expiry,
+snapshot handling, address presence, placement, enrichment, notifications, budgets,
+concurrency and replay-to-live handoff.
 
 ## Pure-Rust shard store and SRO1 binary wire follow-up (2026-12-27)
 
@@ -163,7 +158,8 @@ heavy reuse past 200 bytes/key, the follow-up replaced both with:
 - Compact `SRO1` binary batch framing with a batch-local owner dictionary (replacing repeated
   JSON owner objects and base64-encoded keys).
 
-The benchmark keeps the exact synthetic `2001:db8::/32` corpus, owner context (256-byte
+The six runs executed sequentially on RBE. The benchmark keeps the synthetic
+`2001:db8::/32` corpus, owner context (256-byte
 cmdline and `ExecutableOwnership`), history depth profiles, 500-event batching, 8-message
 pulls, file-backed NATS 2.14.0 broker, graceful restart, and every reconstruction assertion.
 It adds address presence, lazy timing-wheel expiry, per-agent snapshot tracking, and a
@@ -185,8 +181,8 @@ bucket-level estimate for std hash maps; printed as `bytes_per_key_exact`) and L
 | 2.5M / mixed | 15,150,006 | 1.30 GB | 9.59 s | 7.01 s | 2.21 s | 141.3 B | 138.8 B | 1.75M/s | [2.5M mixed](https://carverauto.buildbuddy.io/invocation/dce9e7bd-4f25-42f8-8a19-568e7a6aabc7) |
 | 2.5M / reuse | 23,250,006 | 2.12 GB | 15.77 s | 11.48 s | 3.62 s | 189.6 B | 188.8 B | 1.60M/s | [2.5M reuse](https://carverauto.buildbuddy.io/invocation/aa826781-f081-44ed-a81d-070128373958) |
 
-The 200 B/key gate applies at 2.5M keys. The 100k `reuse` run exceeds it because the fixed
-16,384-entry chunk headroom of each slab is spread over 25x fewer keys.
+The benchmark asserts both gates only at 2.5M keys. The 100k `reuse` run exceeds
+200 B/key because the fixed 16,384-entry chunk headroom of each slab is spread over 25x fewer keys.
 
 Seeding (outside the replay timer) took `7.16 s`, `8.30 s`, and `13.34 s` at 2.5M keys
 (`single`, `mixed`, `reuse`). Raw test output prints the seed line with the label
@@ -202,6 +198,7 @@ Seeding (outside the replay timer) took `7.16 s`, `8.30 s`, and `13.34 s` at 2.5
 | mixed | 110.6 MB | 19.9 MB | 111.0 MB | 14.4 MB | 76.9 MB | 0.07 MB | 20.1 MB | 0.1 MB | 353.2 MB | 347.1 MB |
 | reuse | 110.6 MB | 19.9 MB | 231.2 MB | 14.4 MB | 76.9 MB | 0.07 MB | 20.7 MB | 0.1 MB | 474.0 MB | 472.0 MB |
 
+At 2.5M keys the corpus uses 19,532 owners. The `reuse` profile retains 8.25M intervals.
 The synthetic corpus assigns 2.5M unique IPv6 addresses (one per key), inflating address
 presence to 30.8 B/key. In realistic deployments where 128-2,000 keys share a host IP, that
 component drops below 0.5 B/key (leaving ~91 B, ~111 B, and ~159 B per key).
@@ -219,7 +216,5 @@ Replace `reuse` with `single` or `mixed`, or `2500000` with `100000`. Default CI
 integration checks run `//rust/ownership-index:ownership_index_test` and
 `//rust/ownership-index:replay_integration_test` (2,500 keys, `mixed`).
 
-Decision 13's formal zero-loss kernel closure proof (`task 0.10`) was waived by the product
-owner on 2026-12-26 for the standalone diagnostic collector, with pragmatic live lab checks
-authorized for `0.1` and `0.4`. The waiver covers `0.10` only: `0.1` and `0.4` remain open,
-and P1 remains the build gate before P2-P8.
+The [Decision 13 waiver](design.md#13-approved-finite-capture-closure-before-accepting-measurements)
+governs the separate lab measurements.
