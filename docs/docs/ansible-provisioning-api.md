@@ -45,7 +45,10 @@ A controller's sync reference is required: JSON `null` or a blank string for
 `sync_credential_secret_id` leaves it unchanged on update and is refused on
 create, so the API can replace it but not clear it. The deprecated `credential_secret_id`, which the API neither
 accepts nor returns, holds a copy, and setting the sync reference also sets that
-copy. An older controller whose sync reference is `null` uses the copy for sync.
+copy. Submitting the sync reference the controller already uses also sets the
+copy when it holds another credential; this does not change the credential in
+use, so it needs no credential management permission. An older controller whose
+sync reference is `null` uses the copy for sync.
 
 A controller token reference must point to an AWX credential. The API checks
 this when a reference is set or changed. It does not check a reference that

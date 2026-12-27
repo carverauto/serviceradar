@@ -378,13 +378,33 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
         token = secret!("awx", :api_token).id
         attrs = controller |> Map.take(resubmitted) |> Map.put(column, token)
 
-        assert {:ok, _} =
-                 controller
-                 |> Ash.Changeset.for_update(:update, attrs, actor: @credential_manager)
-                 |> Ash.update(actor: @credential_manager)
+        assert {:ok, _} = update_through_changeset(controller, attrs, @credential_manager)
 
         assert sync_columns(controller) == {token, token}
       end
+    end
+
+    test "resubmitting the stored sync token brings a differing deprecated copy in line" do
+      sync = secret!("awx", :api_token).id
+      deprecated = secret!("awx", :api_token).id
+
+      for actor <- [@credential_manager, @ansible_manager] do
+        controller = store_sync_columns!(awx_controller!(), sync, deprecated)
+        edit = %{name: unique_name(), sync_credential_secret_id: sync}
+
+        assert {:ok, _} = update_through_changeset(controller, edit, actor)
+        assert sync_columns(controller) == {sync, sync}
+      end
+
+      controller = store_sync_columns!(awx_controller!(), sync, deprecated)
+      renamed = %{name: unique_name()}
+      assert {:ok, _} = update_through_changeset(controller, renamed, @ansible_manager)
+      assert sync_columns(controller) == {sync, deprecated}
+
+      chosen = secret!("awx", :api_token).id
+      edit = %{sync_credential_secret_id: sync, credential_secret_id: chosen}
+      assert {:ok, _} = update_through_changeset(controller, edit, @credential_manager)
+      assert sync_columns(controller) == {chosen, chosen}
     end
 
     test "clearing the sync token needs the permission when that puts another token into use" do
@@ -473,6 +493,13 @@ defmodule ServiceRadar.Credentials.CredentialDestinationAuthorizationDbTest do
     do: Ash.create(resource, attrs, action: :create, actor: actor)
 
   defp update(record, attrs, actor), do: Ash.update(record, attrs, action: :update, actor: actor)
+
+  # The call the provisioning API makes.
+  defp update_through_changeset(record, attrs, actor) do
+    record
+    |> Ash.Changeset.for_update(:update, attrs, actor: actor)
+    |> Ash.update(actor: actor)
+  end
 
   defp reload(%resource{id: id}, load \\ []),
     do: Ash.get!(resource, id, actor: @system, load: load)

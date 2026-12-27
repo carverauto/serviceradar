@@ -9,12 +9,18 @@ defmodule ServiceRadar.Automation.Ansible.Changes.SyncLegacyControllerCredential
   never fills execution or callback credentials, so compatibility cannot turn
   a read principal into a mutating one.
 
-  Clearing either column leaves the other one as it is.
+  Submitting the sync credential the record already has also copies it into the
+  legacy column when that column holds another one, so a row stored by an older
+  release converges on its next save. Clearing either column leaves the other one
+  as it is.
   """
 
   use Ash.Resource.Change
 
   alias ServiceRadar.Credentials.Validations.CredentialReference
+  alias ServiceRadar.Validations.ProposedValue
+
+  @sync "sync_credential_secret_id"
 
   @impl true
   def change(changeset, _opts, _context) do
@@ -33,6 +39,14 @@ defmodule ServiceRadar.Automation.Ansible.Changes.SyncLegacyControllerCredential
           Ash.Changeset.get_attribute(changeset, :credential_secret_id)
         )
 
+      Map.has_key?(changeset.params, @sync) or
+          Map.has_key?(changeset.params, :sync_credential_secret_id) ->
+        mirror(
+          changeset,
+          :credential_secret_id,
+          converged(changeset, changeset.data.sync_credential_secret_id)
+        )
+
       true ->
         changeset
     end
@@ -45,16 +59,33 @@ defmodule ServiceRadar.Automation.Ansible.Changes.SyncLegacyControllerCredential
   def atomic(changeset, _opts, _context) do
     case CredentialReference.changed(changeset, :sync_credential_secret_id) do
       :unchanged ->
-        changeset
-        |> CredentialReference.changed(:credential_secret_id)
-        |> mirror_atomically(:sync_credential_secret_id)
+        case CredentialReference.changed(changeset, :credential_secret_id) do
+          :unchanged ->
+            converge_atomically(changeset)
+
+          written ->
+            mirror_atomically(written, :sync_credential_secret_id)
+        end
 
       written ->
         mirror_atomically(written, :credential_secret_id)
     end
   end
 
-  defp mirror_atomically(:unchanged, _attribute), do: :ok
+  defp converge_atomically(changeset) do
+    case ProposedValue.fetch(changeset, :sync_credential_secret_id) do
+      {:changed, sync_id} ->
+        mirror_atomically({:changed, converged(changeset, sync_id)}, :credential_secret_id)
+
+      _omitted ->
+        :ok
+    end
+  end
+
+  defp converged(changeset, sync_id) do
+    if sync_id != changeset.data.credential_secret_id, do: sync_id
+  end
+
   defp mirror_atomically({:changed, nil}, _attribute), do: :ok
   defp mirror_atomically({:changed, value}, attribute), do: {:atomic, %{attribute => value}}
   defp mirror_atomically({:not_atomic, _reason} = not_atomic, _attribute), do: not_atomic

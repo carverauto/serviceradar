@@ -738,10 +738,15 @@ You can clear the execution or callback reference or rename a controller
 without credential management permission. The sync reference is required, so
 it can be replaced but not cleared. Setting it also sets the legacy reference,
 and an update that sets only the legacy reference also sets the sync reference.
+Submitting the sync reference a controller already uses also copies it into
+the legacy reference when that holds another credential; this does not change
+the credential in use, so it needs no credential management permission.
 When you set or replace a controller reference, the credential must have
 provider `awx` and kind `api_token` or `opaque`. Unchanged references are not
 checked again, and neither is the credential a controller already uses for
 sync when a save copies it to the other of the sync and legacy references.
+That credential is checked when it is set as the execution or callback
+reference.
 
 1. **Create three purpose-scoped AWX tokens** in AWX, per
    [Ansible: store purpose-scoped tokens](./ansible.md#1-store-purpose-scoped-awx-api-tokens-in-the-credential-broker):

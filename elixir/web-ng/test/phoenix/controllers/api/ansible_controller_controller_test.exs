@@ -2,8 +2,12 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleControllerControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import ServiceRadarWebNG.AshTestHelpers,
-    only: [admin_user_fixture: 0, viewer_user_fixture: 0]
+    only: [admin_user_fixture: 0, system_actor: 0, viewer_user_fixture: 0]
 
+  alias ServiceRadar.Automation.Ansible.Controller
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.AnsibleControllers
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.TestSupport.AnsibleControllersStub
 
@@ -118,6 +122,56 @@ defmodule ServiceRadarWebNGWeb.Api.AnsibleControllerControllerTest do
              json_response(conn, 400)
 
     refute_received {:ansible_controllers_create, _attrs, _opts}
+  end
+
+  test "PATCH with the stored sync credential converges the deprecated copy", %{conn: conn} do
+    Application.put_env(:serviceradar_web_ng, :ansible_controllers, AnsibleControllers)
+    sync_id = awx_secret!().id
+    deprecated_id = awx_secret!().id
+
+    {:ok, controller} =
+      Controller.create_controller(
+        %{
+          name: "lab-awx-#{System.unique_integer([:positive])}",
+          agent_id: "agent-a",
+          base_url: "https://awx.example.com",
+          enabled: false,
+          sync_credential_secret_id: sync_id
+        },
+        actor: system_actor()
+      )
+
+    Repo.query!(
+      "UPDATE platform.ansible_controllers SET credential_secret_id = $1 WHERE id = $2",
+      [Ecto.UUID.dump!(deprecated_id), Ecto.UUID.dump!(controller.id)]
+    )
+
+    conn =
+      patch(conn, ~p"/api/admin/ansible-controllers/#{controller.id}", %{
+        "name" => "renamed-awx",
+        "sync_credential_secret_id" => sync_id
+      })
+
+    assert %{"name" => "renamed-awx", "sync_credential_secret_id" => ^sync_id} =
+             json_response(conn, 200)
+
+    assert %{sync_credential_secret_id: ^sync_id, credential_secret_id: ^sync_id} =
+             Controller.get_by_id!(controller.id, actor: system_actor())
+  end
+
+  defp awx_secret! do
+    {:ok, secret} =
+      NetworkCredentialSecret.create_secret(
+        %{
+          name: "Example #{System.unique_integer([:positive])}",
+          provider: "awx",
+          credential_kind: :api_token,
+          secret_payload: "example-token"
+        },
+        actor: system_actor()
+      )
+
+    secret
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
