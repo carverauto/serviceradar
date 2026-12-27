@@ -70,6 +70,13 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
     if !text.contains("ProbeMatches") && !text.contains("wsdd:Hello") && !text.contains(":Hello") {
         return None;
     }
+    if open_tags(text)
+        .filter(|(name, _)| *name == "ProbeMatch")
+        .nth(1)
+        .is_some()
+    {
+        return None;
+    }
 
     let mut device_types = Vec::new();
     if let Some(types_raw) = extract_xml_element_text(text, "Types") {
@@ -112,32 +119,36 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
     })
 }
 
-fn extract_xml_element_text<'a>(xml: &'a str, local_name: &str) -> Option<&'a str> {
+/// Bounded walk over opening (non self-closing) tags, yielding each tag's local
+/// name and the offset just past its `>`.
+fn open_tags(xml: &str) -> impl Iterator<Item = (&str, usize)> {
     let mut pos = 0usize;
     let mut steps = 0usize;
-    while pos < xml.len() && steps < 64 {
-        steps += 1;
-        let open_rel = xml[pos..].find('<')?;
-        let open = pos + open_rel;
-        let tag_end_rel = xml[open..].find('>')?;
-        let tag_end = open + tag_end_rel;
-        let tag = xml[open + 1..tag_end].trim();
-        let tag_name = tag.split_whitespace().next().unwrap_or("");
-        let matches = !tag_name.starts_with('/')
-            && !tag.ends_with('/')
-            && tag_name
+    std::iter::from_fn(move || {
+        while pos < xml.len() && steps < 64 {
+            steps += 1;
+            let open = pos + xml[pos..].find('<')?;
+            let tag_end = open + xml[open..].find('>')?;
+            let tag = xml[open + 1..tag_end].trim();
+            pos = tag_end + 1;
+            let tag_name = tag.split_whitespace().next().unwrap_or("");
+            if tag_name.starts_with('/') || tag.ends_with('/') {
+                continue;
+            }
+            let local = tag_name
                 .rsplit_once(':')
                 .map(|(_, name)| name)
-                .unwrap_or(tag_name)
-                == local_name;
-        if matches {
-            let content_start = tag_end + 1;
-            let close_rel = xml[content_start..].find('<')?;
-            return Some(&xml[content_start..content_start + close_rel]);
+                .unwrap_or(tag_name);
+            return Some((local, pos));
         }
-        pos = tag_end + 1;
-    }
-    None
+        None
+    })
+}
+
+fn extract_xml_element_text<'a>(xml: &'a str, local_name: &str) -> Option<&'a str> {
+    let (_, content_start) = open_tags(xml).find(|(name, _)| *name == local_name)?;
+    let close_rel = xml[content_start..].find('<')?;
+    Some(&xml[content_start..content_start + close_rel])
 }
 
 fn sanitize_scope_value(raw: &str) -> Option<String> {
@@ -180,6 +191,15 @@ mod tests {
 <d:Scopes>onvif://www.onvif.org/hardware/CAM-A onvif://www.onvif.org/hardware/CAM-B onvif://www.onvif.org/hardware/CAM-A</d:Scopes></d:ProbeMatches>"#;
         let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
         assert_eq!(obs.hardware, vec!["CAM-A", "CAM-B"]);
+    }
+
+    #[test]
+    fn declines_responses_with_more_than_one_probe_match() {
+        let onvif = br#"<d:ProbeMatches>
+<d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types></d:ProbeMatch>
+<d:ProbeMatch><d:Types>dn:NetworkVideoStorage</d:Types><d:Scopes>onvif://www.onvif.org/hardware/NVR-A</d:Scopes></d:ProbeMatch>
+</d:ProbeMatches>"#;
+        assert!(parse_rtsp_or_onvif(onvif).is_none());
     }
 
     #[test]

@@ -249,20 +249,6 @@
       }
     },
     {
-      "id": "sip-sdp-voip-generic",
-      "enabled": true,
-      "family": "sip_sdp",
-      "priority": 640,
-      "confidence": 72,
-      "match": {
-        "protocols_contains": ["sip"]
-      },
-      "set": {
-        "asset_class": "voip_phone",
-        "role": "voip_endpoint"
-      }
-    },
-    {
       "id": "ssdp-gateway-router",
       "enabled": true,
       "family": "ssdp",

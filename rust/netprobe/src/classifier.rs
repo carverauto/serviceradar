@@ -32,7 +32,7 @@ pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
 const BUNDLED_RULE_PACK_SHA256: &str =
-    "57c92f263ff3c743869393e87a59b9c080f3fc2dc76f512728dd4dfb303fcf41";
+    "e617c077981a704820b730dfbb26f43ec2249053c7a312470b5c634cb2a5d3f1";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -531,23 +531,46 @@ impl<V: Default> TimedLru<V> {
     }
 }
 
+/// The retained evidence for one family, with the packet-derived model and
+/// firmware hints reported by that same evidence so a weaker or replaced
+/// observation cannot lend metadata to the retained rule outcome.
 struct FamilyState {
     rule_index: Option<usize>,
     observed_at_unix_nano: i64,
+    hints: FamilyHints,
 }
 
-/// Packet-derived model and firmware hints, kept with the evidence family that
-/// reported them so incompatible evidence cannot lend metadata to the winner.
 #[derive(Default)]
 struct FamilyHints {
     models: BTreeSet<String>,
     firmware_version: Option<String>,
 }
 
+impl FamilyHints {
+    fn merge_from(&mut self, signals: &HostSignals) {
+        for model in signals
+            .mdns_model
+            .iter()
+            .chain(signals.onvif_hardware.iter())
+            .chain(signals.ipp_model_hint.iter())
+        {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() && self.models.len() < 8 {
+                self.models.insert(trimmed.to_owned());
+            }
+        }
+        if self.firmware_version.is_none()
+            && let Some(fw) = signals.firmware_version.as_deref()
+            && !fw.trim().is_empty()
+        {
+            self.firmware_version = Some(fw.trim().to_owned());
+        }
+    }
+}
+
 #[derive(Default)]
 struct CachedHost {
     families: BTreeMap<EvidenceFamily, FamilyState>,
-    hints: BTreeMap<EvidenceFamily, FamilyHints>,
     observed_protocols: BTreeSet<String>,
     captured_hostname: Option<String>,
     captured_vendor_class: Option<String>,
@@ -587,24 +610,6 @@ impl HostSignalCache {
         {
             host.observed_protocols.insert(proto.to_ascii_lowercase());
         }
-        let hints = host.hints.entry(family).or_default();
-        for model in signals
-            .mdns_model
-            .iter()
-            .chain(signals.onvif_hardware.iter())
-            .chain(signals.ipp_model_hint.iter())
-        {
-            let trimmed = model.trim();
-            if !trimmed.is_empty() && hints.models.len() < 8 {
-                hints.models.insert(trimmed.to_owned());
-            }
-        }
-        if hints.firmware_version.is_none()
-            && let Some(fw) = signals.firmware_version.as_deref()
-            && !fw.trim().is_empty()
-        {
-            hints.firmware_version = Some(fw.trim().to_owned());
-        }
         if capture_flags.dhcp_hostname
             && let Some(hostname) = signals.dhcp_hostname.as_deref()
         {
@@ -618,19 +623,27 @@ impl HostSignalCache {
 
         // One slot per orthogonal family: repeated traffic never duplicates
         // entries or inflates confidence, and never downgrades stronger evidence.
-        let keeps_stronger = host.families.get(&family).is_some_and(|existing| {
-            existing
-                .rule_index
-                .is_some_and(|held| rule_index.is_none_or(|new| new > held))
-        });
-        if !keeps_stronger {
-            host.families.insert(
-                family,
-                FamilyState {
-                    rule_index,
-                    observed_at_unix_nano,
-                },
-            );
+        match host.families.get_mut(&family) {
+            Some(existing)
+                if existing
+                    .rule_index
+                    .is_some_and(|held| rule_index.is_none_or(|new| new > held)) => {}
+            Some(existing) if existing.rule_index == rule_index => {
+                existing.observed_at_unix_nano = observed_at_unix_nano;
+                existing.hints.merge_from(&signals);
+            }
+            _ => {
+                let mut hints = FamilyHints::default();
+                hints.merge_from(&signals);
+                host.families.insert(
+                    family,
+                    FamilyState {
+                        rule_index,
+                        observed_at_unix_nano,
+                        hints,
+                    },
+                );
+            }
         }
     }
 
@@ -759,7 +772,7 @@ impl ClassifierEngine {
         // compatible rule outcomes name more than one distinct model.
         let compatible_hints: Vec<&FamilyHints> = compatible
             .iter()
-            .filter_map(|rule| host.hints.get(&rule.family))
+            .filter_map(|rule| host.families.get(&rule.family).map(|state| &state.hints))
             .collect();
         let mut models: BTreeMap<String, &str> = BTreeMap::new();
         for candidate in compatible_hints
@@ -1053,7 +1066,7 @@ mod tests {
         );
         assert_eq!(
             round_trip.rule_pack_sha256,
-            "57c92f263ff3c743869393e87a59b9c080f3fc2dc76f512728dd4dfb303fcf41"
+            "e617c077981a704820b730dfbb26f43ec2249053c7a312470b5c634cb2a5d3f1"
         );
     }
 
@@ -1273,6 +1286,7 @@ mod tests {
         assert!(coalescer.should_emit(anchor, &dhcp));
         let sip = || HostSignals {
             protocol: Some("sip".to_owned()),
+            sip_banner: Some("Yealink SIP-T54W".to_owned()),
             ..Default::default()
         };
         let first_sip = engine
@@ -1328,6 +1342,52 @@ mod tests {
         assert_eq!(obs.vendor_name, None);
         assert!(obs.disagreement);
         assert!(obs.confidence <= DISAGREEMENT_CONFIDENCE_CAP);
+    }
+
+    #[test]
+    fn bannerless_sip_alone_is_not_classified() {
+        let mut engine = test_engine(CaptureFlags::default());
+        let proxy = AnchorKey::Ip("192.0.2.97".parse().unwrap());
+        assert!(
+            engine
+                .observe(
+                    1,
+                    proxy,
+                    EvidenceFamily::SipSdp,
+                    HostSignals {
+                        protocol: Some("sip".to_owned()),
+                        ..Default::default()
+                    },
+                    1,
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn family_hints_follow_the_retained_onvif_evidence_in_either_order() {
+        let storage = || HostSignals {
+            protocol: Some("onvif".to_owned()),
+            onvif_types: vec!["NetworkVideoStorage".to_owned()],
+            onvif_hardware: vec!["NVR-A".to_owned()],
+            ..Default::default()
+        };
+        let transmitter = || HostSignals {
+            protocol: Some("onvif".to_owned()),
+            onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
+            onvif_hardware: vec!["CAM-1".to_owned()],
+            ..Default::default()
+        };
+        for (first, second) in [(storage(), transmitter()), (transmitter(), storage())] {
+            let mut engine = test_engine(CaptureFlags::default());
+            let anchor = AnchorKey::Ip("192.0.2.98".parse().unwrap());
+            engine.observe(1, anchor, EvidenceFamily::RtspOnvif, first, 1);
+            let obs = engine
+                .observe(1, anchor, EvidenceFamily::RtspOnvif, second, 2)
+                .unwrap();
+            assert_eq!(obs.asset_class, "nvr");
+            assert_eq!(obs.model.as_deref(), Some("NVR-A"));
+        }
     }
 
     #[test]
@@ -1521,7 +1581,7 @@ mod tests {
         let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
         assert_eq!(
             pack.sha256,
-            "57c92f263ff3c743869393e87a59b9c080f3fc2dc76f512728dd4dfb303fcf41"
+            "e617c077981a704820b730dfbb26f43ec2249053c7a312470b5c634cb2a5d3f1"
         );
         let tampered =
             BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);

@@ -51,43 +51,22 @@ pub fn parse_sip(payload: &[u8]) -> Option<SipObservation> {
     })
 }
 
-/// Keep only product/version tokens: drop any token carrying a URI scheme
-/// (`:`), `@`, or seven or more digits, and any run of letterless numeric
-/// tokens that together hold seven or more digits (a split phone number).
+/// Keep only product/version tokens: each retained token starts with an ASCII
+/// letter and carries no URI scheme (`:`), `@`, or seven or more digits, so
+/// bare numbers and punctuation (including split phone numbers) are dropped.
 fn product_tokens(banner: &str) -> Option<String> {
-    let mut kept: Vec<&str> = Vec::new();
-    let mut numeric_run: Vec<&str> = Vec::new();
-    let mut run_digits = 0usize;
-    for token in banner.split_whitespace() {
-        let digits = digit_count(token);
-        if digits > 0 && !token.chars().any(|c| c.is_alphabetic()) {
-            run_digits += digits;
-            numeric_run.push(token);
-            continue;
-        }
-        flush_numeric_run(&mut kept, &mut numeric_run, &mut run_digits);
-        if !is_identifying(token) {
-            kept.push(token);
-        }
-    }
-    flush_numeric_run(&mut kept, &mut numeric_run, &mut run_digits);
+    let kept: Vec<&str> = banner
+        .split_whitespace()
+        .filter(|token| is_product_token(token))
+        .collect();
     (!kept.is_empty()).then(|| kept.join(" "))
 }
 
-fn flush_numeric_run<'a>(kept: &mut Vec<&'a str>, run: &mut Vec<&'a str>, run_digits: &mut usize) {
-    if *run_digits < MIN_PHONE_DIGITS {
-        kept.extend(run.iter().copied().filter(|token| !is_identifying(token)));
-    }
-    run.clear();
-    *run_digits = 0;
-}
-
-fn digit_count(token: &str) -> usize {
-    token.chars().filter(char::is_ascii_digit).count()
-}
-
-fn is_identifying(token: &str) -> bool {
-    token.contains(':') || token.contains('@') || digit_count(token) >= MIN_PHONE_DIGITS
+fn is_product_token(token: &str) -> bool {
+    token.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !token.contains(':')
+        && !token.contains('@')
+        && token.chars().filter(char::is_ascii_digit).count() < MIN_PHONE_DIGITS
 }
 
 fn scan_sdp_media(slice: &[u8]) -> (bool, bool) {
@@ -141,7 +120,7 @@ m=video 4002 RTP/AVP 96\r\n";
         let server = b"SIP/2.0 200 OK\r\n\
 Server: ExamplePBX 20.1 <sip:100@pbx.example.com> tel:+15550100123\r\n\r\n";
         let obs = parse_sip(server).expect("SIP response parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX 20.1"));
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX"));
 
         let agent = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
 User-Agent: ExamplePhone +1 555 0100 123 user@pbx.example.com T54W 96.86.0.70\r\n\r\n";
@@ -157,12 +136,16 @@ User-Agent: ExamplePhone\r\n\r\n";
         let separated = b"SIP/2.0 200 OK\r\n\
 Server: ExamplePBX https://example.com/contact 555.010.1234 ext=5550101234 2.4.1\r\n\r\n";
         let obs = parse_sip(separated).expect("SIP response parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX 2.4.1"));
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePBX"));
 
         let urn_and_split_number = b"REGISTER sip:pbx.example.com SIP/2.0\r\n\
 User-Agent: ExamplePhone urn:example:alice 555.010 1234 T54W 2.4\r\n\r\n";
         let obs = parse_sip(urn_and_split_number).expect("SIP request parses");
-        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W 2.4"));
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone T54W"));
+
+        let punctuated = b"SIP/2.0 200 OK\r\nServer: ExamplePhone 555 - 0100\r\n\r\n";
+        let obs = parse_sip(punctuated).expect("SIP response parses");
+        assert_eq!(obs.banner.as_deref(), Some("ExamplePhone"));
     }
 
     #[test]
