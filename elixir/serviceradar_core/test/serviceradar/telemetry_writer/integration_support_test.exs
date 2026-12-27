@@ -189,20 +189,7 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert custom_json["max_ack_pending"] == 512
 
       grants_json =
-        [
-          %{
-            grant_id: "g-1",
-            agent_id: "agent-1",
-            partition: "default",
-            spool_id: "spool-1",
-            seq_start: 1,
-            seq_end: 10,
-            not_before_ns: 100,
-            expires_at_ns: 200,
-            signature: "sig"
-          }
-        ]
-        |> SnapshotPublisher.encode_edge_grants_snapshot([
+        SnapshotPublisher.encode_edge_grants_snapshot([
           %{
             revocation_id: "r-1",
             agent_id: "agent-1",
@@ -210,10 +197,11 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
             start_ns: 150,
             end_ns: 160
           }
-        ])
+        ], %{"scope" => "default"})
         |> Jason.decode!()
 
-      assert [%{"grant_id" => "g-1", "seq_end" => 10}] = grants_json["grants"]
+      assert grants_json["grants"] == []
+      assert grants_json["partitions"] == %{"scope" => "default"}
       assert [%{"revocation_id" => "r-1", "spool_id" => nil}] = grants_json["revoked_intervals"]
     end
   end

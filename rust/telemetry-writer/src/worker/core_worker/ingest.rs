@@ -87,6 +87,7 @@ impl CoreWorker {
                 ingest_agent_id: header(headers, "Sr-Agent-Id").unwrap_or(""),
                 ingest_partition: header(headers, "Sr-Partition").unwrap_or(""),
                 log_schema: header(headers, "Sr-Log-Schema"),
+                content_type: header(headers, "Content-Type"),
                 leaf_source: headers.and_then(|h| {
                     extract_leaf_source_header(h.iter().flat_map(|(k, vs)| {
                         vs.iter()

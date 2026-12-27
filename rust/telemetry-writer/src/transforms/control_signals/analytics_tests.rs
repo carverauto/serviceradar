@@ -41,6 +41,7 @@ fn base_msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
         ingest_agent_id: "",
         ingest_partition: "default",
         log_schema: None,
+        content_type: None,
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,

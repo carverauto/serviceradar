@@ -110,6 +110,7 @@ pub(crate) fn msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
         ingest_agent_id: "",
         ingest_partition: "",
         log_schema: None,
+        content_type: None,
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,
@@ -119,7 +120,6 @@ pub(crate) fn msg<'a>(subject: &'a str, payload: &'a [u8]) -> MessageView<'a> {
 
 fn run(m: &MessageView<'_>, sinks: &mut [TableRowSink]) -> TransformOutcome {
     let reg = SnapshotRegistry::new();
-    crate::transforms::metrics::tests::apply_test_snapshot(&reg, "settings", br#"{"otlp_log_subjects":["logs.custom"]}"#);
     let ctx = TransformContext {
         snapshots: &reg,
         starrocks_enabled: true,
@@ -148,7 +148,6 @@ fn swapped_order_request(record: &[u8]) -> Vec<u8> {
     pb::bytes(1, &resource_logs, &mut req);
     req
 }
-
 #[test]
 fn otlp_resource_and_scope_apply_when_children_precede_them_on_the_wire() {
     let mut record = Vec::new();
@@ -169,7 +168,6 @@ fn otlp_resource_and_scope_apply_when_children_precede_them_on_the_wire() {
     assert_eq!(row["ingest_partition"], "");
     assert_eq!(row["body"], "hello");
 }
-
 #[test]
 fn otlp_record_decode_errors_dead_letter() {
     let mut record = Vec::new();
@@ -350,6 +348,7 @@ fn missing_sender_timestamps_derive_stable_uuid_v7_from_received_at() {
     ] {
         let mut m = msg(subject, &req);
         m.log_schema = schema;
+        m.content_type = subject.ends_with(".custom").then_some("application/x-protobuf");
         let mut sinks_a = ndjson_sinks();
         let mut sinks_b = ndjson_sinks();
         assert_eq!(run(&m, &mut sinks_a), TransformOutcome::Stored);

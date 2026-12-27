@@ -114,4 +114,15 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
     let delivery = sibling.next_message().await.unwrap().unwrap();
     assert_eq!(delivery.message.payload.as_ref(), b"ok");
     assert!(sibling.next_heartbeat().is_some());
+    super::super::acks::with_progress(
+        &mut bindings,
+        Instant::now() + Duration::from_secs(2),
+        tokio::time::sleep(Duration::from_millis(650)),
+    ).await;
+    publisher.publish("logs.v1.b002.example", "second".into()).await.unwrap();
+    publisher.flush().await.unwrap();
+    let sibling = bindings[1].session.as_mut().unwrap();
+    sibling.pull(1, 1 << 20).await.unwrap().unwrap();
+    let next = sibling.next_message().await.unwrap().unwrap();
+    assert_eq!(next.message.payload.as_ref(), b"second");
 }

@@ -410,7 +410,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     with {:ok, scopes} <- query_maps.(q, "SELECT id::text AS scope_id, slug FROM platform.partitions"),
          {:ok, revoked} <- query_maps.(q, @revoked_intervals_sql) do
       partitions = Map.new(scopes, &{&1["scope_id"], &1["slug"]})
-      {:ok, SnapshotPublisher.encode_edge_grants_snapshot([], revoked, partitions)}
+      {:ok, SnapshotPublisher.encode_edge_grants_snapshot(revoked, partitions)}
     end
   end
 

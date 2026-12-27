@@ -397,28 +397,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     Jason.encode!(%{"entries" => entries})
   end
 
-  @doc """
-  Encodes active edge late-admission grants and revoked intervals into JSON
-  matching `RawEdgeGrantsSnapshot`.
-  """
-  @spec encode_edge_grants_snapshot([map()], [map()], map()) :: binary()
-  def encode_edge_grants_snapshot(grants, revoked_intervals, partitions \\ %{})
-      when is_list(grants) and is_list(revoked_intervals) do
-    encoded_grants =
-      Enum.map(grants, fn grant ->
-        %{
-          "grant_id" => to_string(fetch(grant, :grant_id, "")),
-          "agent_id" => to_string(fetch(grant, :agent_id, "")),
-          "partition" => to_string(fetch(grant, :partition, "default")),
-          "spool_id" => to_string(fetch(grant, :spool_id, "")),
-          "seq_start" => fetch(grant, :seq_start, 0),
-          "seq_end" => fetch(grant, :seq_end, 0),
-          "not_before_ns" => fetch(grant, :not_before_ns, 0),
-          "expires_at_ns" => fetch(grant, :expires_at_ns, 0),
-          "signature" => to_string(fetch(grant, :signature, ""))
-        }
-      end)
-
+  @spec encode_edge_grants_snapshot([map()], map()) :: binary()
+  def encode_edge_grants_snapshot(revoked_intervals, partitions)
+      when is_list(revoked_intervals) and is_map(partitions) do
     encoded_revocations =
       Enum.map(revoked_intervals, fn interval ->
         %{
@@ -433,7 +414,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
       end)
 
     Jason.encode!(%{
-      "grants" => encoded_grants,
+      "grants" => [],
       "partitions" => partitions,
       "revoked_intervals" => encoded_revocations
     })

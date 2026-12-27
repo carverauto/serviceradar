@@ -144,6 +144,9 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       existing = Map.new(ServiceRadar.EventWriter.Config.load().streams, fn source ->
         {source.stream_name, %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
       end)
+      existing = put_in(existing, ["events", "state"], %{"subjects" => %{
+        "logs.collector.only.example" => 1, "logs.v1.b017.example" => 1
+      }})
       streams = start_supervised!({Agent, fn ->
         %{streams: existing, durables: %{}, updates: []}
       end})
@@ -242,7 +245,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         assert "#{subject}.v1.>" in st.streams["events"]["config"]["subjects"]
       end
 
-      for {subject, expected} <- [{"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
+      for {subject, expected} <- [{"logs.collector.only.example", [0]}, {"logs.custom.region.example", [0]}, {"logs.v1.b000.example", [0]},
                                   {"logs.v1.b017.example", [17]}, {"logs.v1.b127.example", [127]}] do
         matches = for block <- 0..127,
                       token = String.pad_leading(Integer.to_string(block), 3, "0"),

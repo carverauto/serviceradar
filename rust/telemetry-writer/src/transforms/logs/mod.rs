@@ -84,9 +84,11 @@ pub fn transform(
         }
     }
     let configured = tail(subject).is_some_and(|suffix| {
-        suffix == "otel" || ctx.snapshots.settings.load().is_some_and(|settings| {
-            settings.value.otlp_log_subjects.iter().any(|s| tail(s) == Some(suffix))
-        })
+        suffix == "otel"
+            || msg.content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"))
+            || ctx.snapshots.settings.load().is_some_and(|settings| {
+                settings.value.otlp_log_subjects.iter().any(|s| tail(s) == Some(suffix))
+            })
     });
     if !configured {
         return Ok(TransformOutcome::DeadLetter {

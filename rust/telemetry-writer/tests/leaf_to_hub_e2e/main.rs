@@ -331,6 +331,7 @@ async fn leaf_to_hub_outage_and_recovery_one_path_no_duplicates() {
             ingest_agent_id: "edge-agent-01",
             ingest_partition: "default",
             log_schema: None,
+            content_type: None,
             leaf_source: Some(leaf_src),
             late_admission_grant: None,
             edge_transport_provenance: None,

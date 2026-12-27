@@ -426,7 +426,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         cond do
           spec.block != 0 -> partitioned
           prefix == source.subject -> [source.subject, partitioned]
-          true -> [partitioned | legacy_filters(prefix, source.subject)]
+          true -> [partitioned | legacy_filters(prefix, [source.subject | Keyword.get(opts, :log_subjects, [])])]
         end
 
       %{spec |
@@ -438,11 +438,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     end
   end
 
-  def otlp_log_subjects, do: concrete_log_subjects(nil)
-
-  defp concrete_log_subjects(subject) do
+  def otlp_log_subjects(extra \\ []) do
     names = ~w(OTEL_LOGS_SUBJECT NATS_LOGS_SUBJECT AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT)
-    for value <- [subject | Enum.map(names, &System.get_env/1)],
+    for value <- extra ++ Enum.map(names, &System.get_env/1),
         is_binary(value),
         name = String.trim(value),
         String.starts_with?(name, "logs."),
@@ -451,7 +449,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
         do: name
   end
 
-  defp legacy_filters(prefix, subject) do
+  defp legacy_filters(prefix, subjects) do
     roots =
       case prefix do
         "logs" -> ~w(auth internal normalized otel snmp syslog)
@@ -467,7 +465,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
       case prefix do
         "arancini.updates" -> ["arancini.updates.*.*.*"]
         "logs" ->
-          for name <- concrete_log_subjects(subject),
+          for name <- otlp_log_subjects(subjects),
               ["logs", root, _, _ | _] <- [String.split(name, ".")],
               root not in roots,
               not Regex.match?(~r/^logs\.v1\.b[0-9]{3}\./, name),

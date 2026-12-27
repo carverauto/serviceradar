@@ -30,6 +30,7 @@ use super::msg_id::ensure_msg_id_header;
 /// know.
 fn build_headers(identity: Option<&str>, device_ids: &[String]) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
+    headers.insert("Content-Type", "application/x-protobuf");
     if let Some(id) = identity {
         headers.insert(INGEST_IDENTITY_HEADER, id);
     }

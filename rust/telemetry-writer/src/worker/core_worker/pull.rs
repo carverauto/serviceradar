@@ -230,7 +230,7 @@ impl CoreWorker {
             if self.leases.maintenance_wait().is_zero() {
                 return false;
             }
-            if !matches!(tokio::time::timeout(wait, self.try_bind(io, bi)).await, Ok(true)) {
+            if !matches!(tokio::time::timeout(wait, self.try_bind(io, bi, Instant::now() + wait)).await, Ok(true)) {
                 all_bound = false;
             }
         }
@@ -293,7 +293,7 @@ impl CoreWorker {
         any
     }
 
-    async fn try_bind(&mut self, io: &mut Io, bi: usize) -> bool {
+    async fn try_bind(&mut self, io: &mut Io, bi: usize, deadline: Instant) -> bool {
         let now = Instant::now();
         let binding = self.bindings[bi].binding;
         let ordered_single_worker = if binding.block_leased {
@@ -327,9 +327,11 @@ impl CoreWorker {
                 }
             }
         }
+        let mut consumer = self.bindings[bi].consumer.take().expect("consumer set above");
+        let result = super::acks::with_progress(&mut self.bindings, deadline, consumer.try_bind_once()).await;
         let state = &mut self.bindings[bi];
-        let consumer = state.consumer.as_mut().expect("consumer set above");
-        let bound = match consumer.try_bind_once().await {
+        let consumer = state.consumer.insert(consumer);
+        let bound = match result {
             Ok(true) => consumer.start_session(ordered_single_worker),
             Ok(false) => {
                 debug!(stream = binding.stream, consumer = %state.durable, "durable not yet created");

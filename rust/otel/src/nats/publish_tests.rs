@@ -31,6 +31,7 @@ fn build_headers_stamps_ingest_identity() {
         headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
         Some("tenant-a")
     );
+    assert_eq!(headers.get("Content-Type").unwrap().as_str(), "application/x-protobuf");
     assert!(headers.get(SR_DEVICE_ID_HEADER).is_none());
 }
 

@@ -389,7 +389,9 @@ async fn balance_workers(total: u16, disjoint: bool) {
         let subject = if block == 0 { "logs.custom.region.example".into() }
             else { format!("logs.v1.b{block:03}.example") };
         let export = bytes::Bytes::from_static(b"\x0a\x0b\x12\x09\x12\x07\x2a\x05\x0a\x03log");
-        nats.js.publish(subject, export).await.unwrap().await.unwrap();
+        let mut headers = async_nats::HeaderMap::new();
+        headers.insert("Content-Type", "application/x-protobuf");
+        nats.js.publish_with_headers(subject, headers, export).await.unwrap().await.unwrap();
     }
     while workers.iter().map(|worker| worker.pool.health_state().totals().messages_acked).sum::<u64>()
         < u64::from(total) {

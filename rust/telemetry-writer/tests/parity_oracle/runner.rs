@@ -388,6 +388,7 @@ pub fn build_msg<'a>(case: &'a OracleCase, payload: &'a [u8], stream_seq: u64) -
         ingest_agent_id: if edge_transport_provenance.is_some() { "" } else { "agent-example-01" },
         ingest_partition: if edge_transport_provenance.is_some() { "" } else { "default" },
         log_schema: case.log_schema.as_deref(),
+        content_type: None,
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance,

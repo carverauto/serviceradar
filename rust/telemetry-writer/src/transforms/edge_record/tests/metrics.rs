@@ -95,13 +95,14 @@ fn relay_logs_use_the_attested_agent_and_scope_without_ingest_headers() {
 
 #[test]
 fn scope_resolution_and_revocation_precede_nested_projection() {
-    let frame = wrap_edge_record("serviceradar.metrics.batch", 1, b"bad");
+    let mut frame = wrap_edge_record("serviceradar.metrics.batch", 1, b"bad");
+    enc_bytes(8, &[56, 1], &mut frame);
     for (payload, expected) in [
-        (br#"{}"#.as_slice(), "unknown_network_scope"),
+        (br#"{}"#.as_slice(), None),
         (br#"{"partitions":{"02020202-0202-0202-0202-020202020202":"example"},
             "revoked_intervals":[{"revocation_id":"rev","agent_id":"ag-1",
             "partition":"example","start_ns":0,"end_ns":2000000000000000000}]}"#.as_slice(),
-            "certificate_revoked_interval"),
+            Some("certificate_revoked_interval")),
     ] {
         let reg = SnapshotRegistry::new();
         crate::transforms::metrics::tests::apply_test_snapshot(&reg, "edge_grants", payload);
@@ -113,6 +114,15 @@ fn scope_resolution_and_revocation_precede_nested_projection() {
             &mut make_sinks(),
             &mut TransformOutputs::default(),
         ).unwrap();
-        assert_eq!(edge_refusal(&result), expected);
+        match expected {
+            Some(reason) => assert_eq!(edge_refusal(&result), reason),
+            None => {
+                assert_eq!(result, TransformOutcome::DeferRetry);
+                let audit = base_msg("telemetry.edge-record-audit.v1", &frame);
+                let result = transform(&audit, &ctx, &mut ScratchArena::with_defaults(),
+                    &mut make_sinks(), &mut TransformOutputs::default()).unwrap();
+                assert_eq!(result, TransformOutcome::DeferRetry);
+            }
+        }
     }
 }

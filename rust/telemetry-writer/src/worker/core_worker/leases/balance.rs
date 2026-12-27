@@ -58,7 +58,9 @@ impl CoreWorker {
             }
             if let Some(lease) = leases.held.remove(&id) {
                 let release = client.release_handoff(&lease, Default::default());
-                if !matches!(tokio::time::timeout(wait, release).await, Ok(Ok(()))) {
+                let result = super::super::acks::with_progress(&mut self.bindings,
+                    Instant::now() + wait, tokio::time::timeout(wait, release)).await;
+                if !matches!(result, Ok(Ok(()))) {
                     warn!(block_id = id, "block lease handoff failed");
                 }
             }

@@ -175,7 +175,7 @@ pub fn transform(
         return Ok(TransformOutcome::DeferRetry);
     };
     let Some(partition) = grants.value.partition(&scope_str) else {
-        return Ok(refuse(msg, "unknown_network_scope", "network scope has no partition"));
+        return Ok(TransformOutcome::DeferRetry);
     };
     let identity = format!("agent:{agent_id}");
     let msg = &MessageView {

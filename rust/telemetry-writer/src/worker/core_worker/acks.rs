@@ -23,7 +23,7 @@ use jetstream_pull::AckBatcher;
 use tracing::warn;
 
 use super::ingest::clone_handle;
-use super::{CoreWorker, Io};
+use super::{BindingState, CoreWorker, Io};
 
 impl CoreWorker {
     /// Moves ack-ready handles from the tracker onto their binding's queue.
@@ -136,21 +136,44 @@ impl CoreWorker {
 
 impl CoreWorker {
     pub(super) fn next_heartbeat(&self) -> Option<Instant> {
-        self.bindings.iter()
-            .filter_map(|b| b.session.as_ref()?.next_heartbeat())
-            .min()
+        next_heartbeat(&self.bindings)
     }
 
     pub(super) async fn heartbeat_if_due(&mut self, deadline: Instant) {
         if self.next_heartbeat().is_none_or(|at| at > Instant::now()) { return; }
         let deadline = self.lease_deadline(Some(deadline)).unwrap();
-        for b in &mut self.bindings {
-            if Instant::now() >= deadline { return; }
-            if let Some(session) = b.session.as_mut()
-                && let Err(err) = session.send_due_heartbeats(deadline).await
-            {
-                warn!(consumer = %b.durable, error = %err, "progress heartbeat failed");
-            }
+        send_progress(&mut self.bindings, deadline).await;
+    }
+}
+
+fn next_heartbeat(bindings: &[BindingState]) -> Option<Instant> {
+    bindings.iter().filter_map(|b| b.session.as_ref()?.next_heartbeat()).min()
+}
+
+async fn send_progress(bindings: &mut [BindingState], deadline: Instant) {
+    for b in bindings {
+        if Instant::now() >= deadline { return; }
+        if let Some(session) = b.session.as_mut()
+            && let Err(err) = session.send_due_heartbeats(deadline).await
+        {
+            warn!(consumer = %b.durable, error = %err, "progress heartbeat failed");
         }
     }
+}
+
+pub(super) async fn with_progress<T>(
+    bindings: &mut [BindingState],
+    deadline: Instant,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    while let Some(at) = next_heartbeat(bindings).filter(|at| *at < deadline) {
+        if Instant::now() >= deadline { break; }
+        tokio::select! {
+            biased;
+            result = &mut work => return result,
+            _ = tokio::time::sleep_until(at.into()) => send_progress(bindings, deadline).await,
+        }
+    }
+    work.await
 }

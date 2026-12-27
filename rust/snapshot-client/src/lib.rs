@@ -15,7 +15,7 @@ pub use manifest_entry::DEFAULT_MAX_PAYLOAD_BYTES;
 pub use registry::{SnapshotRegistry, required_snapshots_for_dataset};
 pub use snapshots::{
     AgentAttributionEntry, AxisEventRule, AxisMqttSnapshot, CidrPrefix, ConfirmedAddressEntry,
-    DeviceAttributionSnapshot, EdgeGrant, EdgeGrantsSnapshot, FlowAppRule, FlowAppRulesSnapshot,
+    DeviceAttributionSnapshot, EdgeGrantsSnapshot, FlowAppRule, FlowAppRulesSnapshot,
     GeoEntry, GeoPrefixEntry, InterfaceMetadataEntry, MqttDeviceAttribution, NetworkTriesSnapshot,
     OuiTableSnapshot, PluginAssignmentEntry, PrefixTable, PrefixTagEntry, ProviderPrefixEntry,
     RawAxisMqttSnapshot, RawDeviceAttributionSnapshot, RawEdgeGrantsSnapshot, RawFlowAppRule,

@@ -414,7 +414,11 @@ impl CoreWorker {
             .is_none_or(|t| t.elapsed() >= READINESS_PROBE_INTERVAL);
         if due {
             self.last_store_probe = Some(Instant::now());
-            self.store_ready = io.store.probe().await;
+            let wait = self.leases.remaining().unwrap_or(READINESS_PROBE_INTERVAL)
+                .min(READINESS_PROBE_INTERVAL);
+            let probe = tokio::time::timeout(wait, io.store.probe());
+            self.store_ready = acks::with_progress(&mut self.bindings, Instant::now() + wait, probe)
+                .await.unwrap_or(false);
         }
         let nats_ok = matches!(
             io.client.connection_state(),
@@ -423,7 +427,7 @@ impl CoreWorker {
         let snapshots_ok = self.snapshots.is_ready_for_datasets(&self.snapshot_keys);
         let bindings_ok = if nats_ok && !self.shutting_down() {
             let leases_ok = !self.has_eligible_ordered_binding()
-                || self.leases.ensure_assigned(&io.js, &self.metrics).await;
+                || self.leases.ensure_assigned(&io.js, &self.metrics, &mut self.bindings).await;
             leases_ok && !self.leases.maintenance_wait().is_zero() && self.bind_eligible(io).await
         } else {
             false

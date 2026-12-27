@@ -1,6 +1,6 @@
 use crate::{
     AgentAttributionEntry, AxisEventRule, AxisMqttSnapshot, ConfirmedAddressEntry,
-    DEFAULT_MANIFEST_BUCKET, DeviceAttributionSnapshot, EdgeGrant, EdgeGrantsSnapshot,
+    DEFAULT_MANIFEST_BUCKET, DeviceAttributionSnapshot, EdgeGrantsSnapshot,
     FlowAppRulesSnapshot, GeoEntry, GeoPrefixEntry, InterfaceMetadataEntry, MqttDeviceAttribution,
     NetworkTriesSnapshot, OuiTableSnapshot, PluginAssignmentEntry, PrefixTagEntry,
     ProviderPrefixEntry, RawAxisMqttSnapshot, RawDeviceAttributionSnapshot, RawEdgeGrantsSnapshot,
@@ -395,20 +395,10 @@ fn network_tries_and_axis_mqtt_perform_expected_lookups() {
 }
 
 #[test]
-fn edge_grants_enforce_expiry_seq_bounds_and_revocation_windows() {
+fn edge_snapshot_resolves_partitions_and_revocation_windows() {
     let grants = EdgeGrantsSnapshot::from_raw(RawEdgeGrantsSnapshot {
-        partitions: Default::default(),
-        grants: vec![EdgeGrant {
-            grant_id: "g-1".into(),
-            agent_id: "agent-01".into(),
-            partition: "default".into(),
-            spool_id: "spool-a".into(),
-            seq_start: 100,
-            seq_end: 200,
-            not_before_ns: 1_000,
-            expires_at_ns: 2_000,
-            signature: "sig".into(),
-        }],
+        partitions: [("scope".into(), "default".into())].into(),
+        grants: [],
         revoked_intervals: vec![
             RevokedInterval {
                 revocation_id: "rev-spool".into(),
@@ -432,16 +422,11 @@ fn edge_grants_enforce_expiry_seq_bounds_and_revocation_windows() {
     })
     .expect("builds");
 
-    // Active grant, non-revoked timestamp.
-    assert!(grants.is_late_admission_allowed("agent-01", "default", "spool-a", 150, 700, 1_500));
-    // Revoked spool-specific interval overrides active grant.
-    assert!(!grants.is_late_admission_allowed("agent-01", "default", "spool-a", 150, 550, 1_500));
-    // Revoked agent-wide interval overrides active grant.
-    assert!(!grants.is_late_admission_allowed("agent-01", "default", "spool-a", 150, 925, 1_500));
-    // Out-of-range sequence denied.
-    assert!(!grants.is_late_admission_allowed("agent-01", "default", "spool-a", 250, 700, 1_500));
-    // Expired grant denied.
-    assert!(!grants.is_late_admission_allowed("agent-01", "default", "spool-a", 150, 700, 2_500));
+    assert_eq!(grants.partition("scope"), Some("default"));
+    assert_eq!(grants.partition("missing"), None);
+    assert!(grants.is_interval_revoked("agent-01", "default", Some("spool-a"), 550));
+    assert!(grants.is_interval_revoked("agent-01", "default", Some("spool-b"), 925));
+    assert!(!grants.is_interval_revoked("agent-01", "default", Some("spool-a"), 700));
     // Different spool is not affected by spool-specific revocation.
     assert!(!grants.is_interval_revoked("agent-01", "default", Some("spool-b"), 550));
 }

@@ -78,6 +78,7 @@ fn bench_case(
         ingest_agent_id: "agent-example-01",
         ingest_partition: "default",
         log_schema,
+        content_type: None,
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance: None,

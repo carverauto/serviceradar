@@ -383,9 +383,7 @@ pub fn worker_pool(url: &str, store_url: &str, dataset: DatasetId) -> Arc<Worker
 pub fn seeded_pool(cfg: WriterConfig, dataset: DatasetId) -> Arc<WorkerPool> {
     let pool = Arc::new(WorkerPool::new(cfg));
     for name in required_snapshots_for_dataset(dataset.snapshot_key()) {
-        let payload: &[u8] = if name.as_str() == "settings" {
-            br#"{"otlp_log_subjects":["logs.custom.region.example","logs.example"]}"#
-        } else { b"{}" };
+        let payload = b"{}";
         let manifest = SnapshotManifest {
             name: name.as_str().to_owned(),
             version: 1,

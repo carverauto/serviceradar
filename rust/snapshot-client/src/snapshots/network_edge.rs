@@ -342,19 +342,6 @@ impl AxisMqttSnapshot {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EdgeGrant {
-    pub grant_id: String,
-    pub agent_id: String,
-    pub partition: String,
-    pub spool_id: String,
-    pub seq_start: u64,
-    pub seq_end: u64,
-    pub not_before_ns: i64,
-    pub expires_at_ns: i64,
-    pub signature: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevokedInterval {
     pub revocation_id: String,
     pub agent_id: String,
@@ -372,33 +359,19 @@ pub struct RawEdgeGrantsSnapshot {
     #[serde(default)]
     pub partitions: HashMap<String, String>,
     #[serde(default)]
-    pub grants: Vec<EdgeGrant>,
+    pub grants: [(); 0],
     #[serde(default)]
     pub revoked_intervals: Vec<RevokedInterval>,
 }
 
-/// Active core-signed late-admission grants and revoked interval windows (D12).
 #[derive(Debug, Clone, Default)]
 pub struct EdgeGrantsSnapshot {
     partitions: HashMap<String, String>,
-    grants_by_scope: HashMap<(String, String, String), Vec<EdgeGrant>>,
     revocations_by_agent: HashMap<(String, String), Vec<RevokedInterval>>,
 }
 
 impl EdgeGrantsSnapshot {
     pub fn from_raw(raw: RawEdgeGrantsSnapshot) -> Result<Self, SnapshotError> {
-        let mut grants_by_scope: HashMap<(String, String, String), Vec<EdgeGrant>> = HashMap::new();
-        for grant in raw.grants {
-            grants_by_scope
-                .entry((
-                    grant.agent_id.clone(),
-                    grant.partition.clone(),
-                    grant.spool_id.clone(),
-                ))
-                .or_default()
-                .push(grant);
-        }
-
         let mut revocations_by_agent: HashMap<(String, String), Vec<RevokedInterval>> =
             HashMap::new();
         for interval in raw.revoked_intervals {
@@ -410,7 +383,6 @@ impl EdgeGrantsSnapshot {
 
         Ok(Self {
             partitions: raw.partitions,
-            grants_by_scope,
             revocations_by_agent,
         })
     }
@@ -440,44 +412,6 @@ impl EdgeGrantsSnapshot {
             };
             spool_matches && timestamp_ns >= interval.start_ns && timestamp_ns <= interval.end_ns
         })
-    }
-
-    pub fn find_active_grant(
-        &self,
-        agent_id: &str,
-        partition: &str,
-        spool_id: &str,
-        seq: u64,
-        now_ns: i64,
-    ) -> Option<&EdgeGrant> {
-        let grants = self.grants_by_scope.get(&(
-            agent_id.to_string(),
-            partition.to_string(),
-            spool_id.to_string(),
-        ))?;
-        grants.iter().find(|grant| {
-            seq >= grant.seq_start
-                && seq <= grant.seq_end
-                && now_ns >= grant.not_before_ns
-                && now_ns <= grant.expires_at_ns
-        })
-    }
-
-    /// Returns `true` only when the interval is not revoked and an active grant covers `(seq, now_ns)`.
-    pub fn is_late_admission_allowed(
-        &self,
-        agent_id: &str,
-        partition: &str,
-        spool_id: &str,
-        seq: u64,
-        timestamp_ns: i64,
-        now_ns: i64,
-    ) -> bool {
-        if self.is_interval_revoked(agent_id, partition, Some(spool_id), timestamp_ns) {
-            return false;
-        }
-        self.find_active_grant(agent_id, partition, spool_id, seq, now_ns)
-            .is_some()
     }
 }
 

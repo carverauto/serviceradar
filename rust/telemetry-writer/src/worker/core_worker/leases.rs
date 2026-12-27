@@ -249,7 +249,7 @@ impl LeaseManager {
     ///
     /// Never stalls the worker when another replica owns a block: contention
     /// simply leaves that block unheld so only the lease owner binds its durable.
-    pub(super) async fn ensure_assigned(&mut self, js: &Context, metrics: &WorkerMetrics) -> bool {
+    pub(super) async fn ensure_assigned(&mut self, js: &Context, metrics: &WorkerMetrics, bindings: &mut [BindingState]) -> bool {
         if self.assigned_blocks.is_empty() {
             self.publish_metric(metrics);
             return true;
@@ -260,13 +260,16 @@ impl LeaseManager {
             {
                 return self.acquisition_ok;
             }
-            if !self.ensure_bound(js).await {
+            let wait = self.remaining().unwrap_or(self.ttl).min(self.ttl / 2);
+            let bind = tokio::time::timeout(wait, self.ensure_bound(js));
+            if !super::acks::with_progress(bindings, Instant::now() + wait, bind).await.unwrap_or(false) {
                 return false;
             }
             let Some(client) = &self.client else { return false };
             let wait = self.remaining().unwrap_or(self.ttl).min(self.ttl / 2);
             let membership = client.active_replicas(&self.replica, self.mask);
-            let active = match tokio::time::timeout(wait, membership).await {
+            let active = match super::acks::with_progress(bindings, Instant::now() + wait,
+                tokio::time::timeout(wait, membership)).await {
                 Ok(Ok(active)) => active,
                 err => {
                     self.last_acquire_attempt = Some(Instant::now());
@@ -291,7 +294,8 @@ impl LeaseManager {
             .map(|id| async move { (id, client.acquire(id).await) })
             .buffer_unordered(16);
         loop {
-            let (block_id, result) = match tokio::time::timeout_at(deadline.into(), requests.next()).await {
+            let (block_id, result) = match super::acks::with_progress(bindings, deadline,
+                tokio::time::timeout_at(deadline.into(), requests.next())).await {
                 Ok(Some(next)) => next,
                 Ok(None) => break,
                 Err(_) => {
@@ -361,7 +365,8 @@ impl LeaseManager {
             .map(|lease| async move { (lease.block_id, client.renew(&lease).await) })
             .buffer_unordered(16);
         while let Ok(Some((block_id, result))) =
-            tokio::time::timeout_at(deadline.into(), renewals.next()).await
+            super::acks::with_progress(bindings, deadline,
+                tokio::time::timeout_at(deadline.into(), renewals.next())).await
         {
             match result {
                 Ok(renewed) => {
