@@ -103,6 +103,15 @@ defmodule ServiceRadarWebNGWeb.Api.MtrController do
     send_error(conn, :conflict, "agent_busy", "Agent already has a bulk MTR job in progress")
   end
 
+  defp render_error(conn, {:agent_partition_ambiguous, _agent_id}) do
+    send_error(
+      conn,
+      :conflict,
+      "agent_partition_ambiguous",
+      "Agent has control sessions in more than one partition"
+    )
+  end
+
   defp render_error(conn, {:agent_capability_missing, _agent_id, _cap}) do
     send_error(conn, :unprocessable_entity, "agent_capability_missing", "Agent does not advertise MTR capability")
   end

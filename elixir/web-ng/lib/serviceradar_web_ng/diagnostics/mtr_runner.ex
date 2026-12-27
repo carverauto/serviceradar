@@ -5,9 +5,9 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   """
 
   alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadar.Identity.CurrentUserAuthority
   alias ServiceRadar.Observability.MtrAutomationDispatcher
   alias ServiceRadarWebNG.Diagnostics.MtrOptions
-  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.SRQL.EntityAccess
 
   @run_permission "scans.execute"
@@ -159,8 +159,9 @@ defmodule ServiceRadarWebNG.Diagnostics.MtrRunner do
   end
 
   defp authorize(scope) do
-    with {:ok, refreshed_scope} <- RBAC.authorize_current(scope, [@run_permission]) do
-      {:ok, refreshed_scope, refreshed_scope.user}
+    case CurrentUserAuthority.authorize(scope, [@run_permission]) do
+      {:ok, %{user: user, permissions: permissions}} -> {:ok, %{scope | user: user, permissions: permissions}, user}
+      {:error, _reason} -> {:error, :permission_revoked}
     end
   end
 

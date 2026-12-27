@@ -14,12 +14,12 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
     @moduledoc false
     def dispatch(agent_id, "mtr.run", payload, opts) do
       notify({:mtr_run, agent_id, payload, opts})
-      {:ok, "cmd-mtr-1"}
+      Application.get_env(:serviceradar_web_ng, :mtr_api_dispatch_result, {:ok, "cmd-mtr-1"})
     end
 
     def dispatch_bulk_mtr(agent_id, targets, opts) do
       notify({:mtr_bulk, agent_id, targets, opts})
-      {:ok, "cmd-mtr-bulk-1"}
+      Application.get_env(:serviceradar_web_ng, :mtr_api_dispatch_result, {:ok, "cmd-mtr-bulk-1"})
     end
 
     defp notify(msg) do
@@ -37,6 +37,7 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
     on_exit(fn ->
       restore_env(:mtr_command_bus, previous_bus)
       Application.delete_env(:serviceradar_web_ng, :mtr_api_test_pid)
+      Application.delete_env(:serviceradar_web_ng, :mtr_api_dispatch_result)
     end)
 
     :ok
@@ -180,6 +181,24 @@ defmodule ServiceRadarWebNGWeb.Api.MtrControllerTest do
       |> json_response(403)
 
     assert forbidden_srql["error"] == "forbidden"
+  end
+
+  test "an agent with sessions in more than one partition is a conflict, not a dispatch failure" do
+    Application.put_env(
+      :serviceradar_web_ng,
+      :mtr_api_dispatch_result,
+      {:error, {:agent_partition_ambiguous, "agent-01"}}
+    )
+
+    conn =
+      build_conn() |> log_in_api_user(operator_user_fixture()) |> put_req_header("content-type", "application/json")
+
+    for {path, body} <- [
+          {~p"/api/v1/diagnostics/mtr", %{"agent_id" => "agent-01", "target" => "192.0.2.10"}},
+          {~p"/api/v1/diagnostics/mtr/bulk", %{"agent_id" => "agent-01", "targets" => ["192.0.2.10"]}}
+        ] do
+      assert conn |> post(path, body) |> json_response(409) |> Map.get("error") == "agent_partition_ambiguous"
+    end
   end
 
   test "mobile scope reaches mobile MTR endpoints and enforces live permission revocation" do

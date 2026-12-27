@@ -33,21 +33,6 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Bulk do
     MtrRunner.resolve_targets(params, selector_limit, scope)
   end
 
-  def target_query(params) when is_map(params), do: MtrRunner.target_query(params)
-
-  def validate_agent(""), do: {:error, :missing_agent}
-  def validate_agent(nil), do: {:error, :missing_agent}
-  def validate_agent(_agent_id), do: :ok
-
-  def parse_positive_integer(nil, default), do: default
-
-  def parse_positive_integer(value, default) do
-    case Integer.parse(to_string(value)) do
-      {parsed, ""} when parsed > 0 -> parsed
-      _ -> default
-    end
-  end
-
   def count(job, key, default) do
     payload = job.result_payload || job.progress_payload || %{}
     Map.get(payload, key, default)

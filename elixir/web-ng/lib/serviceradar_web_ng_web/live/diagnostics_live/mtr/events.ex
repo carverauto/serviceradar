@@ -97,20 +97,21 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
 
   def handle_event("run_bulk_mtr", %{"bulk_mtr" => params}, socket) do
     socket = assign(socket, :bulk_mtr_form, to_form(Bulk.normalize_form_params(params), as: :bulk_mtr))
-    agent_id = params[Config.payload_agent_id_key()] || ""
 
-    with :ok <- Bulk.validate_agent(agent_id),
-         {:ok, %{target_count: target_count}} <-
-           MtrRunner.run_bulk(socket.assigns.current_scope, params) do
-      {:noreply,
-       socket
-       |> assign(:show_bulk_mtr_modal, false)
-       |> assign(:bulk_mtr_error, nil)
-       |> put_flash(:info, "Bulk MTR job queued for #{target_count} targets")
-       |> Loader.refresh_diagnostics()}
-    else
-      {:error, :permission_revoked} -> {:noreply, put_flash(socket, :error, @run_denied)}
-      {:error, reason} -> {:noreply, assign(socket, :bulk_mtr_error, bulk_error(reason))}
+    case MtrRunner.run_bulk(socket.assigns.current_scope, params) do
+      {:ok, %{target_count: target_count}} ->
+        {:noreply,
+         socket
+         |> assign(:show_bulk_mtr_modal, false)
+         |> assign(:bulk_mtr_error, nil)
+         |> put_flash(:info, "Bulk MTR job queued for #{target_count} targets")
+         |> Loader.refresh_diagnostics()}
+
+      {:error, :permission_revoked} ->
+        {:noreply, put_flash(socket, :error, @run_denied)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :bulk_mtr_error, bulk_error(reason))}
     end
   end
 
