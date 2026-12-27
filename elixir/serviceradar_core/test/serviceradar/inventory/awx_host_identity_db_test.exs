@@ -17,6 +17,7 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
   alias ServiceRadar.Inventory.DeviceDiscoveryIngestor
   alias ServiceRadar.Inventory.DeviceIdentifier
   alias ServiceRadar.Inventory.Identity.Deduplication
+  alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.IntegrationIdentity
   alias ServiceRadar.Inventory.ProxmoxEnrichmentIngestor
   alias ServiceRadar.Inventory.SyncIngestor
@@ -1559,8 +1560,9 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
       scoped_id = "awx:v2:ctrl-purged-#{suffix}:host:1"
       payload = awx_batch_payload([%{"integration_id" => scoped_id}])
 
-      assert :ok = DeviceDiscoveryIngestor.ingest(payload, %{partition: "default"}, actor: actor)
-      seed_uid = integration_owner(scoped_id)
+      # Model the historical merge without creating and deleting an immutable fleet ordinal.
+      seed_uid =
+        Ids.generate_deterministic_device_id(%{integration_id: scoped_id, partition: "default"})
 
       survivor_uid =
         create_device!(actor, %{hostname: "survivor-#{suffix}", discovery_sources: ["sweep"]})
@@ -1573,9 +1575,6 @@ defmodule ServiceRadar.Inventory.AwxHostIdentityDbTest do
         """,
         [seed_uid, survivor_uid]
       )
-
-      Repo.query!("DELETE FROM platform.device_identifiers WHERE device_id = $1", [seed_uid])
-      Repo.query!("DELETE FROM platform.ocsf_devices WHERE uid = $1", [seed_uid])
 
       Repo.query!(
         "UPDATE platform.ocsf_devices SET source_retired_at = now() WHERE uid = $1",

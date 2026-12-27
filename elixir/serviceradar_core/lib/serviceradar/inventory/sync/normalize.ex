@@ -65,14 +65,6 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
     |> maybe_keep_transient(:awx_admitted_uid, update)
   end
 
-  defp maybe_keep_transient(normalized, key, source) do
-    case Map.get(source, key) do
-      nil -> normalized
-      [] -> normalized
-      value -> Map.put(normalized, key, value)
-    end
-  end
-
   def normalize_update(_update) do
     %{
       device_id: nil,
@@ -96,6 +88,14 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       source_instance: nil,
       facts: %{}
     }
+  end
+
+  defp maybe_keep_transient(normalized, key, source) do
+    case Map.get(source, key) do
+      nil -> normalized
+      [] -> normalized
+      value -> Map.put(normalized, key, value)
+    end
   end
 
   def parse_timestamp(nil), do: nil
@@ -447,11 +447,11 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
     end
   end
 
-  defp alias_address_key(value),
-    do: Address.key(value) || value |> String.trim() |> String.downcase()
-
   def strip_ip_alias_inputs(metadata, _refused_ip) when is_map(metadata), do: metadata
   def strip_ip_alias_inputs(_metadata, _refused_ip), do: %{}
+
+  defp alias_address_key(value),
+    do: Address.key(value) || value |> String.trim() |> String.downcase()
 
   @doc """
   Strips retired name-keyed AWX identifiers (`awx:host:*`) from single and

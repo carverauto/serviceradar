@@ -113,7 +113,7 @@ holder without a review.
 
 #### Scenario: AWX host-label agreement opens a review and claims nothing
 - **GIVEN** an agent-managed device `host01.example.com` holding address `192.0.2.20` and MAC `00:00:5e:00:53:21`
-- **AND** an AWX host named `HOST01` with `ansible_host` `192.0.2.20`, no MAC and no Proxmox guest link
+- **AND** an AWX host named `HOST01` with a new valid controller-scoped ID, `ansible_host` `192.0.2.20`, no MAC and no Proxmox guest link
 - **WHEN** the AWX inventory sync is ingested
 - **THEN** the AWX record SHALL NOT be merged into the agent-managed device
 - **AND** the agent-managed device SHALL NOT be claimed as the AWX host's inventory record

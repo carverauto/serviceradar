@@ -1049,7 +1049,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
       remap_records_to_existing_ip(records, strong_uids)
 
     awx_refused =
-      for %{awx_refused_ip: ip} = record <- remapped_records,
+      for record <- remapped_records,
+          ip <- Map.get(record, :awx_refused_ips, []),
           key <- [Address.key(ip)],
           key != nil,
           into: MapSet.new(),
@@ -1065,7 +1066,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           :awx_refused_address_claims,
           :awx_admitted,
           :sibling_alias_entries,
-          :awx_refused_ip
+          :awx_refused_ips
         ])
       )
       |> DeviceRecords.merge_records_by_uid()
@@ -1173,6 +1174,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           acc
         )
       end)
+
+    {remapped_records, conflicts} = refuse_awx_secondary_aliases(remapped_records, conflicts)
 
     # One batched diagnostic write instead of an insert per IP collision, and one batched write
     # of the matching identity decisions. Pre-refused AWX/guest-inferred address claims ride
@@ -2096,6 +2099,29 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
   # Grouped by {partition, ip}: two records sharing an IP in DIFFERENT partitions
   # are not in conflict, they are the monitoring and isolation copies of one
   # address and both must survive the batch.
+  # A sibling can win primary selection before the active-IP check. The AWX address
+  # still cannot become an alias if another device takes it in this batch.
+  defp refuse_awx_secondary_aliases(records, conflicts) do
+    if Enum.any?(records, &Map.get(&1, :awx_admitted)) do
+      owners = incoming_ip_owners(records)
+
+      Enum.map_reduce(records, conflicts, fn record, acc ->
+        for claim <- Map.get(record, :address_claims, []),
+            Map.get(record, :awx_admitted),
+            claim.source_type == "awx",
+            [holder] <- [Map.get(owners, {record_partition(record), address_key(claim.ip)})],
+            holder != record.uid,
+            reduce: {record, acc} do
+          {current, claims} ->
+            {refuse_awx_alias(current, claim.ip),
+             [claimed_ip_conflict(record, holder, claim.ip) | claims]}
+        end
+      end)
+    else
+      {records, conflicts}
+    end
+  end
+
   defp incoming_ip_owners(records) do
     records
     |> Enum.filter(&SourcePolicy.valid_ip?(Map.get(&1, :ip)))
@@ -2133,14 +2159,18 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
     record = Map.put(record, :ip, nil)
 
     if Map.get(record, :awx_admitted) == true and is_binary(ip) do
-      siblings = Map.get(record, :sibling_alias_entries) || MapSet.new()
-
-      record
-      |> Map.put(:awx_refused_ip, ip)
-      |> Map.update(:metadata, %{}, &drop_refused_alias_inputs(&1, ip, siblings))
+      refuse_awx_alias(record, ip)
     else
       record
     end
+  end
+
+  defp refuse_awx_alias(record, ip) do
+    siblings = Map.get(record, :sibling_alias_entries) || MapSet.new()
+
+    record
+    |> Map.update(:awx_refused_ips, [ip], &[ip | &1])
+    |> Map.update(:metadata, %{}, &drop_refused_alias_inputs(&1, ip, siblings))
   end
 
   defp drop_refused_alias_inputs(metadata, ip, siblings) when is_map(metadata) do

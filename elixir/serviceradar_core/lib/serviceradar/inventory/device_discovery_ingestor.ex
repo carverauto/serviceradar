@@ -2143,8 +2143,6 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     |> Enum.sort()
   end
 
-  defp admissible_awx_macs(_update), do: []
-
   defp awx_reported_ip(update) do
     ip = Map.get(update, "ip")
     if is_binary(ip) and valid_ip?(ip), do: String.trim(ip)

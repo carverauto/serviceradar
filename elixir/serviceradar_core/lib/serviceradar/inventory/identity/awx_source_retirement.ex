@@ -17,12 +17,10 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   a complete observation the controller's current memberships are exactly the hosts it
   reported, so they are the reported set.
 
-  A live, unmarked record is linked to the controller when it holds one of the controller's v2
-  AWX `integration_id`s or its `metadata.awx.controller_id` names the controller. A linked record
-  is current when it holds the v2 id of a reported host, or its `metadata.awx.host_id` names a
-  reported host whose v2 id no other live record holds. Any other linked record is either
-  `:absent` (its host is not reported) or `:superseded` (its host is reported, and another
-  record holds the host's v2 id).
+  The plan groups v2 identifiers and host evidence from `metadata.awx_memberships` and
+  `metadata.awx` by controller. One reported v2 id keeps the record current, as does a
+  reported host in metadata unless another live record holds its v2 id. Otherwise the
+  controller's link is `:absent` or `:superseded`.
 
   Retiring an absent or superseded record:
 
@@ -30,15 +28,14 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
       `awx:host:<name>` ids) to `device_identifier_archive` with `archive_reason`
       `source_absent`, through `SourceRetirement.archive_identifiers/3`, and records one
       `source_id_retired` identity decision per id;
-    * marks the record `source_retired` when AWX was its only source (`discovery_sources` holds
-      nothing but `awx`) and it is retired-only (`SourceRetirement`, design D5), so that
+    * marks the record `source_retired` when no other controller links it, AWX was its only
+      source and it is retired-only (`SourceRetirement`, design D5), so that
       `ServiceRadar.Inventory.SourceRetiredExpiry` soft-deletes it after the grace period. A
       marked record also releases every other identifier it holds (an address or MAC AWX gave
       it) to the archive, with a decision each, so that no lookup still finds a record awaiting
       deletion and the device that really has them can register them;
-    * otherwise removes only its AWX source: `awx` leaves `discovery_sources`,
-      `metadata.awx` is dropped, and an AWX `metadata.integration_id` drops with
-      `metadata.legacy_integration_ids`.
+    * otherwise strips this controller's evidence, retaining the AWX source while another
+      controller still links the record.
 
   A current record keeps its AWX source and loses only the v2 ids of hosts no longer reported,
   the metadata tuples of inventories whose membership of a still-reported host expired, and
@@ -53,13 +50,6 @@ defmodule ServiceRadar.Inventory.Identity.AwxSourceRetirement do
   for the record that replaced it) by its `last_seen_time`. The pass honours
   `source_retirement_enabled`, and the mass guard (`source_retirement_max_fraction`) and its
   override, as the collection-scoped pass (`SourceRetirement.run/2`) does.
-
-  Residual risk, accepted pending a product decision: a host AWX reports again while its record
-  is still marked, and whose report lands on that record (by address or MAC), does not clear the
-  mark, because an `integration_id` is not a mark-clearing identifier type
-  (`trg_device_identifiers_clear_source_retired`). The record stays hidden until the grace pass
-  deletes it, and the host returns as a new record on a later sync. A re-created AWX host gets a
-  new host id, so this needs the same host to come back within the grace period.
 
   Each record retires in its own transaction, under the controller's observation lock (the lock
   `AwxInventoryObservationFence` takes), then the record's lock and the identifier owner lock,

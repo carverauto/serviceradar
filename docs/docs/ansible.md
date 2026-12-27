@@ -46,7 +46,7 @@ AWX usually lives in the customer's private network. ServiceRadar core cannot re
 | Entrypoint | Mode | Purpose |
 |---|---|---|
 | `run_check` | On-demand via `CommandRequest` | AWX health, catalog, launch, status, and cancellation verbs |
-| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses — DIRE merges the records and flips `Device.ansible_managed = true` |
+| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses — DIRE marks admitted devices with `Device.ansible_managed = true` |
 
 **Two playbook sources**, both surfaced as `Playbook` rows with a `source_type` discriminator:
 
@@ -97,13 +97,9 @@ verification against the release key for plugin imports; see the [WASM Plugins](
 guide for the publishing flow. Then assign both plugin manifests to the agent(s)
 that reach your AWX network. The `inventory_sync` assignment is what drives the
 `Device.ansible_managed` flag — without it, no devices flip to ansible-managed.
-It also retires devices: once a complete sync of a controller no longer reports a
-host, and the host has gone unreported for `source_retirement_min_absence_hours`,
-the device loses its AWX source. A device only AWX reported, and otherwise
-retired-only, is hidden and then deleted after the retired-record grace period; a
-device another source also reports stays, without its AWX data. A partial sync
-retires nothing. See
-[DIRE identity model](./dire-identity-model.md) for the rule.
+A complete sync can retire missing memberships. See the
+[DIRE identity model](./dire-identity-model.md) for when a device loses its AWX source.
+
 
 When several `awx` assignments coexist on the agent, `AwxClient` selects the
 command assignment in this order: the sole enabled `awx` assignment, a unique
@@ -293,8 +289,11 @@ If the `inventory_sync` plugin assignment is wired up on the controller's agent,
 1. Plugin runs on schedule.
 2. Plugin calls AWX inventory API.
 3. Plugin skips any host whose variables carry no IP (`ansible_host` or `ansible_ssh_host`), no NIC MAC and no Proxmox guest reference (node name and VMID), then emits a `DeviceDiscovery` aggregate (`source: "awx"`) for the remaining hosts via `result.WithDeviceDiscovery(...)`.
-4. Agent → gateway → DIRE merges the record into the device that already owns that AWX host (controller + host id) or that shares a universally administered MAC. A locally administered MAC (such as the veth MAC a CNI gives every Kubernetes node) never finds or corroborates a match, though any MAC can contradict one. An exact `ansible_host` address also merges when the first DNS label of the host name agrees (case-insensitive; `host01` agrees with `host01.example.com`; an address is not a host name), when a Proxmox guest anchors the record, or when the device at that address has no MAC. The address alone does not merge into a device that has a MAC, or into an agent-managed device under a different name. A host name without that address never merges, and a MAC that contradicts the device's MACs refuses the match. A Proxmox guest anchors an AWX host only when the guest reports the host's `ansible_host` address or shares a universally administered MAC with it, with no universally administered MAC contradicting it; the Proxmox node name and VMID only narrow the candidates, because clusters reuse both, and several qualifying guests anchor none. The device that holds the address survives; a linked Proxmox guest survives over both. The merge is audited as `awx_host_network_match`, or `awx_proxmox_network_match` when a guest anchors it.
-5. Matched devices get `ansible_managed = true`. Each AWX host also becomes a durable membership `(controller, inventory, AWX host ID)` whose link to a device is `proposed` when exactly one device matches, `unlinked` when none does, and `quarantined` when several do or a previously approved link changed, with the reason recorded on the row. Memberships are listed under **Settings → Ansible → Memberships**; see the next step.
+4. DIRE admits each reported host under its controller-scoped host ID. Without a valid ID, the host needs an admissible MAC or DIRE skips it (`no_identity_evidence`). Core extracts the inventory fields it needs and removes raw host `variables` before storing plugin status.
+   - Within the partition, DIRE looks for a single active owner of the scoped ID. Only a shared universally administered unicast MAC can link the host to a different device. A Proxmox guest NIC can supply that match, but a guest claim cannot take over an agent-managed device. When the merge checks pass, merges keep the MAC holder and are audited as `awx_host_network_match` or `awx_proxmox_network_match`.
+   - DIRE ignores locally administered MACs. If MAC ownership is ambiguous, a claim or merge is blocked, or different devices claim the same new MAC in one batch, DIRE discards the entire incoming MAC set. A valid scoped ID still admits the host. Without one, an unclaimed admissible MAC can seed a device.
+   - Neither a name nor an address links devices. If another active device holds the reported address, DIRE records a conflict and keeps `metadata.awx.ansible_host` without adding the address as an alias. Matching first DNS labels (ignoring case) open an `awx_host_name` review. An address inferred from a guest cannot trigger that review.
+5. Admitted devices get `ansible_managed = true`. Each AWX host also becomes a durable membership `(controller, inventory, AWX host ID)` whose link to a device is `proposed` when exactly one device matches, `unlinked` when none does, and `quarantined` when several do or a previously approved link changed, with the reason recorded on the row. Memberships are listed under **Settings → Ansible → Memberships**; see the next step.
 
 No manual "mark Ansible-managed" toggle exists — the state is fully derived.
 
@@ -309,7 +308,7 @@ A launch only targets a device through an **approved** membership. Inventory syn
 5. If inventory sync changed the proposal after you opened it, the approval is refused and the dialog reloads with the current evidence. Review it again; nothing is approved on your behalf.
 6. To approve several proposals at once, tick their checkboxes (the header checkbox selects every approvable row in the current view) and click **Approve selected**. The dialog reloads and lists each membership's current evidence; nothing is submitted until you confirm. ServiceRadar then approves each membership separately with the evidence shown for it and reports each result. A membership whose proposal changed in between is not approved; it stays selected and is shown again with its current evidence for you to confirm. Changing the controller, inventory, or filter clears the selection.
 
-Unlinked, quarantined, disabled, and ambiguous memberships show why they cannot be approved. There is no way to force a link: fix the host's address or MAC in AWX, or resolve duplicate devices, and let the next sync propose it. A quarantined membership stays quarantined after the fix until someone releases it:
+Unlinked, quarantined, disabled, and ambiguous memberships show why they cannot be approved. There is no way to force a link: check the AWX host ID and NIC MACs, or resolve duplicate devices, and let the next sync propose it. A quarantined membership stays quarantined after the fix until someone releases it:
 
 1. Click **Release quarantine** on the quarantined row. A dialog shows the recorded reason and time, the source tuple, and the evidence from the last sync.
 2. Click **Release quarantine** in the dialog. ServiceRadar re-checks which devices carry the AWX host now. If exactly one does, the row becomes `proposed` and you approve it with **Review** as usual; the release does not approve it. If none does, the row becomes `unlinked`. If several do, nothing changes and the dialog lists those devices; resolve the duplicates and try again.
@@ -487,7 +486,7 @@ Services page keeps the last failed card are in
 - Confirm the `inventory_sync` plugin manifest is assigned (separate from the on-demand manifest).
 - Confirm the agent can reach AWX (same constraint as health).
 - Check `DiscoveryRecord` ingestion in DIRE — the AWX hosts may be matching onto different devices. Look for `awx` in the device's `discovery_sources` set.
-- A host whose variables carry no IP or MAC is skipped at the producer and never emitted; if an expected host is missing, check its AWX host variables. AWX hosts no device matches appear as `unlinked` memberships under **Settings → Ansible → Memberships**; check the agent logs for `inventory_sync` discovery records.
+- Check the [inventory flow](#4-watch-inventory-flow-in-automatically) for plugin reporting and DIRE admission rules. AWX hosts no device matches appear as `unlinked` memberships under **Settings → Ansible → Memberships**; check the agent logs for `inventory_sync` discovery records.
 
 ### A membership stays `quarantined`
 
