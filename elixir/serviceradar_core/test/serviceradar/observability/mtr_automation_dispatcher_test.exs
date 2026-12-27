@@ -64,49 +64,56 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcherTest do
   end
 
   describe "target_contexts_from_srql/3" do
-    test "an explicit query limit caps the selection below the caller's limit" do
-      translate_fn = fn
-        "in:devices limit:1 sort:uid:asc", _page_size, nil, nil, nil ->
-          {:ok,
-           Jason.encode!(%{
-             "sql" => "select ip, hostname, uid, partition_id, gateway_id from devices_page_1",
-             "params" => [],
-             "pagination" => %{"limit" => 2, "next_cursor" => "cursor-2"}
-           })}
+    for query <- [
+          "in:devices limit:1",
+          "in:devices LIMIT:1",
+          ~s(in:devices limit:"1"),
+          "in:devices limit:5 limit:1"
+        ] do
+      test "#{query} caps the selection below the caller's limit" do
+        translate_fn = fn
+          _query, _page_size, nil, nil, nil ->
+            {:ok,
+             Jason.encode!(%{
+               "sql" => "select ip, hostname, uid, partition_id, gateway_id from devices_page_1",
+               "params" => [],
+               "pagination" => %{"limit" => 2, "next_cursor" => "cursor-2"}
+             })}
 
-        "in:devices limit:1 sort:uid:asc", _page_size, "cursor-2", nil, nil ->
-          {:ok,
-           Jason.encode!(%{
-             "sql" => "select ip, hostname, uid, partition_id, gateway_id from devices_page_2",
-             "params" => []
-           })}
+          _query, _page_size, "cursor-2", nil, nil ->
+            {:ok,
+             Jason.encode!(%{
+               "sql" => "select ip, hostname, uid, partition_id, gateway_id from devices_page_2",
+               "params" => []
+             })}
+        end
+
+        query_fn = fn
+          "select ip, hostname, uid, partition_id, gateway_id from devices_page_1", [] ->
+            {:ok,
+             %Postgrex.Result{
+               columns: ["ip", "hostname", "uid", "partition_id", "gateway_id"],
+               rows: [
+                 ["192.0.2.10", "edge-01", "dev-1", "p1", "gw-1"],
+                 ["192.0.2.11", "edge-02", "dev-2", "p1", "gw-1"]
+               ]
+             }}
+
+          "select ip, hostname, uid, partition_id, gateway_id from devices_page_2", [] ->
+            {:ok,
+             %Postgrex.Result{
+               columns: ["ip", "hostname", "uid", "partition_id", "gateway_id"],
+               rows: [["192.0.2.12", "edge-03", "dev-3", "p1", "gw-1"]]
+             }}
+        end
+
+        assert {:ok, [%{target_device_uid: "dev-1"}]} =
+                 MtrAutomationDispatcher.target_contexts_from_srql(unquote(query), 100,
+                   translate_fn: translate_fn,
+                   query_fn: query_fn,
+                   managed_target_filter_fn: & &1
+                 )
       end
-
-      query_fn = fn
-        "select ip, hostname, uid, partition_id, gateway_id from devices_page_1", [] ->
-          {:ok,
-           %Postgrex.Result{
-             columns: ["ip", "hostname", "uid", "partition_id", "gateway_id"],
-             rows: [
-               ["192.0.2.10", "edge-01", "dev-1", "p1", "gw-1"],
-               ["192.0.2.11", "edge-02", "dev-2", "p1", "gw-1"]
-             ]
-           }}
-
-        "select ip, hostname, uid, partition_id, gateway_id from devices_page_2", [] ->
-          {:ok,
-           %Postgrex.Result{
-             columns: ["ip", "hostname", "uid", "partition_id", "gateway_id"],
-             rows: [["192.0.2.12", "edge-03", "dev-3", "p1", "gw-1"]]
-           }}
-      end
-
-      assert {:ok, [%{target_device_uid: "dev-1"}]} =
-               MtrAutomationDispatcher.target_contexts_from_srql("in:devices limit:1", 100,
-                 translate_fn: translate_fn,
-                 query_fn: query_fn,
-                 managed_target_filter_fn: & &1
-               )
     end
 
     test "normalizes device SRQL queries and materializes target contexts" do

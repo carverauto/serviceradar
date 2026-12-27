@@ -34,60 +34,6 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   @spec default_run_params() :: map()
   def default_run_params, do: @default_run_params
 
-  @spec build_spoke_selector(map()) :: map()
-  def build_spoke_selector(params) when is_map(params) do
-    %{}
-    |> maybe_put_nonempty("partition_id", blank_to_nil(Map.get(params, "spoke_partition_id")))
-    |> maybe_put_nonempty("tags", parse_spoke_tags(Map.get(params, "spoke_tags_text")))
-    |> maybe_put_nonempty("srql_query", blank_to_nil(Map.get(params, "spoke_srql_query")))
-    |> maybe_put_nonempty("agent_uids", parse_agent_uids(Map.get(params, "spoke_agent_uids_text")))
-  end
-
-  @spec parse_spoke_tags(String.t() | nil) :: map() | nil
-  def parse_spoke_tags(nil), do: nil
-
-  def parse_spoke_tags(text) when is_binary(text) do
-    tags =
-      text
-      |> String.split(~r/[,\n]+/, trim: true)
-      |> Enum.reduce(%{}, fn entry, acc ->
-        case String.split(entry, "=", parts: 2) do
-          [k, v] ->
-            key = String.trim(k)
-            val = String.trim(v)
-            if key != "" and val != "", do: Map.put(acc, key, val), else: acc
-
-          _ ->
-            acc
-        end
-      end)
-
-    if map_size(tags) == 0, do: nil, else: tags
-  end
-
-  def parse_spoke_tags(_), do: nil
-
-  @spec parse_agent_uids(String.t() | [String.t()] | nil) :: [String.t()] | nil
-  def parse_agent_uids(nil), do: nil
-
-  def parse_agent_uids(uids) when is_list(uids) do
-    cleaned =
-      uids
-      |> Enum.map(&trim_string/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.uniq()
-
-    if cleaned == [], do: nil, else: cleaned
-  end
-
-  def parse_agent_uids(text) when is_binary(text) do
-    text
-    |> String.split(~r/[,\s]+/, trim: true)
-    |> parse_agent_uids()
-  end
-
-  def parse_agent_uids(_), do: nil
-
   @spec build_run_params(map()) :: {:ok, map()} | {:error, {:invalid_run_param, String.t(), String.t()}}
   def build_run_params(params) when is_map(params) do
     with {:ok, target_port} <- parse_run_int(params, "target_port", "Target Port", 1, 65_535),
@@ -588,16 +534,4 @@ defmodule ServiceRadarWebNG.Monitoring.NetperfService do
   defp trim_string(value) when is_binary(value), do: String.trim(value)
   defp trim_string(_), do: ""
 
-  defp blank_to_nil(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
-
-  defp blank_to_nil(_), do: nil
-
-  defp maybe_put_nonempty(map, _key, nil), do: map
-  defp maybe_put_nonempty(map, _key, ""), do: map
-  defp maybe_put_nonempty(map, key, value), do: Map.put(map, key, value)
 end

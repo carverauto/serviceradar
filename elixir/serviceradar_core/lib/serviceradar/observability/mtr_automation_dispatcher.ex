@@ -13,6 +13,7 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   alias ServiceRadar.Observability.MtrVantageSelector
   alias ServiceRadar.Observability.SRQLRunner
   alias ServiceRadar.Repo
+  alias ServiceRadar.SRQLAst
   alias ServiceRadar.SRQLQuery
 
   require Ash.Query
@@ -181,15 +182,18 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   end
 
   defp srql_target_selection(srql_query, limit, opts) do
-    limit = min_target_limit(limit, explicit_query_limit(srql_query))
-    query = normalize_srql_target_query(srql_query, page_size_for(limit, opts))
-    collect_target_contexts(query, 0, limit, nil, [], MapSet.new(), MapSet.new(), opts)
+    with {:ok, query_limit} <- explicit_query_limit(srql_query) do
+      limit = min_target_limit(limit, query_limit)
+      query = normalize_srql_target_query(srql_query, page_size_for(limit, opts))
+      collect_target_contexts(query, 0, limit, nil, [], MapSet.new(), MapSet.new(), opts)
+    end
   end
 
   defp explicit_query_limit(srql_query) do
-    case Regex.run(~r/(?:^|\s)limit:(\d+)(?:\s|$)/, srql_query, capture: :all_but_first) do
-      [digits] -> normalize_target_limit(String.to_integer(digits))
-      nil -> nil
+    query = srql_query |> String.trim() |> normalize_srql_entity_prefix()
+
+    with {:ok, ast} <- SRQLAst.parse(query) do
+      {:ok, normalize_target_limit(ast["limit"])}
     end
   end
 
@@ -1059,23 +1063,17 @@ defmodule ServiceRadar.Observability.MtrAutomationDispatcher do
   end
 
   # `page_size` bounds one page, not the result set: collect_target_contexts/8
-  # keeps following the cursor. An explicit `limit:` already in the operator's
-  # query is left alone, because there it means the ceiling they asked for.
+  # keeps following the cursor. SRQL applies the last `limit:`, so the appended
+  # page size wins; an operator's own `limit:` is honored as the selection
+  # ceiling by srql_target_selection/3, which never pages past it.
   defp normalize_srql_target_query(query, page_size) when is_binary(query) do
     query =
       query
       |> String.trim()
       |> normalize_srql_entity_prefix()
 
-    query =
-      if String.contains?(query, " limit:") or String.starts_with?(query, "limit:") do
-        query
-      else
-        "#{query} limit:#{page_size}"
-      end
-
     # Paged by uid, a device selection is read with keyset cursors.
-    SRQLQuery.page_by_uid(query)
+    SRQLQuery.page_by_uid("#{query} limit:#{page_size}")
   end
 
   defp maybe_put_cursor(opts, nil), do: opts

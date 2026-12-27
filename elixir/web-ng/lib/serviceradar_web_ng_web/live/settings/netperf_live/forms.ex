@@ -184,10 +184,37 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   end
 
   @spec build_spoke_selector(map()) :: map()
-  def build_spoke_selector(params) when is_map(params), do: NetperfService.build_spoke_selector(params)
+  def build_spoke_selector(params) when is_map(params) do
+    %{}
+    |> maybe_put_nonempty("partition_id", blank_to_nil(Map.get(params, "spoke_partition_id")))
+    |> maybe_put_nonempty("tags", parse_spoke_tags(Map.get(params, "spoke_tags_text")))
+    |> maybe_put_nonempty("srql_query", blank_to_nil(Map.get(params, "spoke_srql_query")))
+    |> maybe_put_nonempty("agent_uids", parse_agent_uids(Map.get(params, "spoke_agent_uids_text")))
+  end
 
   @spec parse_spoke_tags(String.t() | nil) :: map() | nil
-  def parse_spoke_tags(value), do: NetperfService.parse_spoke_tags(value)
+  def parse_spoke_tags(nil), do: nil
+
+  def parse_spoke_tags(text) when is_binary(text) do
+    tags =
+      text
+      |> String.split(~r/[,\n]+/, trim: true)
+      |> Enum.reduce(%{}, fn entry, acc ->
+        case String.split(entry, "=", parts: 2) do
+          [k, v] ->
+            key = String.trim(k)
+            val = String.trim(v)
+            if key != "" and val != "", do: Map.put(acc, key, val), else: acc
+
+          _ ->
+            acc
+        end
+      end)
+
+    if map_size(tags) == 0, do: nil, else: tags
+  end
+
+  def parse_spoke_tags(_), do: nil
 
   @spec format_spoke_tags(map() | nil) :: String.t()
   def format_spoke_tags(tags) when is_map(tags) do
@@ -199,7 +226,25 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   def format_spoke_tags(_), do: ""
 
   @spec parse_agent_uids(String.t() | [String.t()] | nil) :: [String.t()] | nil
-  def parse_agent_uids(value), do: NetperfService.parse_agent_uids(value)
+  def parse_agent_uids(nil), do: nil
+
+  def parse_agent_uids(uids) when is_list(uids) do
+    cleaned =
+      uids
+      |> Enum.map(&trim_string/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+
+    if cleaned == [], do: nil, else: cleaned
+  end
+
+  def parse_agent_uids(text) when is_binary(text) do
+    text
+    |> String.split(~r/[,\s]+/, trim: true)
+    |> parse_agent_uids()
+  end
+
+  def parse_agent_uids(_), do: nil
 
   @spec format_agent_uids([String.t()] | nil) :: String.t()
   def format_agent_uids(uids) when is_list(uids) do
@@ -438,6 +483,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetperfLive.Forms do
   end
 
   defp blank_to_nil(_), do: nil
+
+  defp maybe_put_nonempty(map, _key, nil), do: map
+  defp maybe_put_nonempty(map, _key, ""), do: map
+  defp maybe_put_nonempty(map, key, value), do: Map.put(map, key, value)
 
   defp maybe_fill_blank_if_untargeted(params, key, _value, ["run", key]), do: params
 
