@@ -1,3 +1,10 @@
+# Unreleased
+
+## Ansible controllers
+
+- Setting a controller's sync token on an update now also sets the deprecated
+  `credential_secret_id`, and the reverse.
+
 # ServiceRadar v1.15.1
 
 This patch release eliminates the top PostgreSQL lock contention and query

@@ -191,7 +191,7 @@ Navigate to **Settings → Ansible → Controllers** and click **+ Add controlle
 | Agent ID | The ServiceRadar agent that reaches this AWX. Must have both plugin assignments. |
 | Description | Optional. |
 | Base URL | `https://awx.internal.example.com` — must include scheme. |
-| Sync credential | Required. Used only by `awx.ping`, catalog/list/fetch reads, and scheduled inventory discovery. A pasted token on this form creates a sync-only encrypted secret. |
+| Sync credential | Required. It can be replaced later but not cleared. Used only by `awx.ping`, catalog/list/fetch reads, and scheduled inventory discovery. A pasted token on this form creates a sync-only encrypted secret. |
 | Execution credential | Required before launching or observing jobs. Used only for launch, job/event/host-summary reads, recent-job reconciliation, cancellation, and the strict review-time lookup that pins this execution principal's numeric AWX user ID. That lookup is limited to `GET /api/v2/me/`. There is no fallback to the sync credential. |
 | Callback credential lifecycle | Required only for callback-enabled playbooks. Used only to create/fetch/delete the reviewed ephemeral custom credential. It may explicitly select the execution secret; there is no automatic fallback. |
 | Inventory sync (s) | Plugin-side cadence for `inventory_sync`. Default 300. |
@@ -201,7 +201,13 @@ Save. Within `AWX_CONTROLLER_HEALTH_INTERVAL_SECONDS` (default 30), `ControllerH
 
 That successful ping also records API token expiry on the credentials bound to the controller. The sync credential's `next_rotation_due_at` is the ping's `token_expires_at` when the controller sends one. With no explicit expiry, the due time is `last_rotated_at` plus the access-token lifetime on the ping, or 90 days after `last_rotated_at` when the ping omits a lifetime. A due time already stored on the sync credential stays in place when a later ping has neither an explicit expiry nor a lifetime. Execution and callback credentials on the same controller take `last_rotated_at` plus the ping's access-token lifetime, or plus 90 days, and keep a stored due time when the ping has no lifetime. Pasting a token on this form sets the 90-day due time when the secret is created. Inside the default 14-day lead before the due time, the credential's rotation state becomes `rotation_due`, and the controllers table shows a Rotation due badge beside the health status. A ping that AWX rejects with HTTP 401 or 403 sets the controller to `:auth_failed` and leaves the stored due time unchanged. See [Status flips to `:auth_failed`](#status-flips-to-auth_failed).
 
-When upgrading a controller created before the purpose split, the migration copies its previous single secret reference into all three purpose fields. This preserves exactly the access the controller already had; it does not grant any new AWX role. Rotate the three fields to the least-privilege principals above, verify two sync cycles plus one exact canary run and callback cleanup, wait for in-flight commands and the five-minute broker-grant TTL, then revoke the superseded AWX token. During the one-release rolling-upgrade window, a row written by an older ServiceRadar pod may use the deprecated field for sync only. Execution and callback never fall back to it.
+When upgrading a controller created before the purpose split, the migration copies its previous single secret reference into all three purpose fields. This preserves exactly the access the controller already had; it does not grant any new AWX role. Rotate the three fields to the least-privilege principals above, verify two sync cycles plus one exact canary run and callback cleanup, wait for in-flight commands and the five-minute broker-grant TTL, then revoke the superseded AWX token.
+
+During the one-release rolling upgrade, the deprecated `credential_secret_id` keeps a copy of the sync credential for older pods. If the sync field is empty, only sync can use that copy. Execution and callback never fall back to it.
+
+Saving in Settings with credential management permission writes the selected sync credential to both fields, even if they previously differed. Without that permission, saving an unchanged selection submits neither field. See [AWX / AAP](./credentials.md#awx--aap) for the permission rules and [the provisioning API](./ansible-provisioning-api.md#configuration-lifecycle) for API and Terraform updates.
+
+New or changed selections must be AWX credentials. Saving the current sync credential skips this check for both sync fields. Selecting that same credential for execution or callback still triggers the check.
 
 If the status stays `:unknown` past two health intervals, see [Troubleshooting](#troubleshooting).
 
