@@ -174,14 +174,15 @@ impl NetprobeEbpfRuntime {
         // A capture failure on a host whose default route is one of the capture
         // interfaces must never take down kprobe flow attribution.
         let default_route_carriers = DefaultRouteCarriers::discover();
-        let default_route_capture = config
+        let mut default_route_capture = config
             .capture_interfaces
             .iter()
             .any(|interface| default_route_carriers.contains(interface));
         match start_capture(
             &mut ebpf,
             config,
-            &default_route_carriers,
+            default_route_carriers,
+            &mut default_route_capture,
             metrics,
             fingerprint_events.clone(),
             dpi_events.clone(),
@@ -255,7 +256,8 @@ struct CaptureRuntimes {
 fn start_capture(
     ebpf: &mut Ebpf,
     config: &Config,
-    default_route_carriers: &DefaultRouteCarriers,
+    startup_carriers: DefaultRouteCarriers,
+    default_route_capture: &mut bool,
     metrics: Metrics,
     fingerprint_events: broadcast::Sender<FingerprintEvent>,
     dpi_events: broadcast::Sender<DpiEvent>,
@@ -264,15 +266,8 @@ fn start_capture(
     fingerprint_gate: Arc<std::sync::Mutex<FingerprintEventGate>>,
     dpi_gate: Arc<DpiEventGate>,
 ) -> Result<CaptureRuntimes> {
-    // Partition configured interfaces so default-route NICs use the safe
-    // TC ingress+egress packet tap (always returning TC_ACT_OK, never XDP
-    // redirect) while dedicated/mirror NICs keep AF_XDP capture.
     let interfaces = af_xdp::resolve_interfaces(&config.capture_interfaces)
         .context("failed to resolve capture interfaces")?;
-    let (tap_interfaces, af_xdp_interfaces) =
-        partition_capture_interfaces(&interfaces, |name| default_route_carriers.contains(name));
-    let tap_names = interface_names(&tap_interfaces);
-    let af_xdp_names = interface_names(&af_xdp_interfaces);
 
     let fingerprint_accumulator = FingerprintAccumulator::default();
     let p0f_runtime = P0fSignatureRuntime::start_from_ebpf(
@@ -314,6 +309,20 @@ fn start_capture(
         "mDNS unavailable"
     };
 
+    // Partition configured interfaces so default-route NICs use the safe
+    // TC ingress+egress packet tap (always returning TC_ACT_OK, never XDP
+    // redirect) while dedicated/mirror NICs keep AF_XDP capture. A fresh
+    // discovery taken just before any capture consumer starts is merged with
+    // the startup one, so an interface either reports as a carrier (or any
+    // incomplete discovery) is captured through TC, and the XDP guard checks
+    // the same merged set.
+    let default_route_carriers = DefaultRouteCarriers::discover().merge(startup_carriers);
+    let (tap_interfaces, af_xdp_interfaces) =
+        partition_capture_interfaces(&interfaces, |name| default_route_carriers.contains(name));
+    *default_route_capture |= !tap_interfaces.is_empty();
+    let tap_names = interface_names(&tap_interfaces);
+    let af_xdp_names = interface_names(&af_xdp_interfaces);
+
     // Start the TC packet tap consumer BEFORE populating interface_allowlist
     // and tc_tail_calls so no sample is emitted without a reader, and so a
     // perf-buffer failure degrades cleanly to census + mDNS + p0f + kprobe
@@ -343,7 +352,12 @@ fn start_capture(
     let has_tap = !tap_interfaces.is_empty();
     let (mut active_af_xdp_interfaces, mut af_xdp_consumers) = if !af_xdp_interfaces.is_empty() {
         let mirror_setup = isolate_mirror_setup(has_tap, &af_xdp_names, || {
-            start_mirror_af_xdp(ebpf, &af_xdp_interfaces, &af_xdp_names)
+            start_mirror_af_xdp(
+                ebpf,
+                &af_xdp_interfaces,
+                &af_xdp_names,
+                &default_route_carriers,
+            )
         });
         match mirror_setup {
             Ok(Some(consumers)) => (af_xdp_interfaces.clone(), Some(consumers)),
@@ -556,13 +570,14 @@ fn start_mirror_af_xdp(
     ebpf: &mut Ebpf,
     af_xdp_interfaces: &[af_xdp::AfXdpInterface],
     af_xdp_names: &[String],
+    default_route_carriers: &DefaultRouteCarriers,
 ) -> Result<af_xdp::AfXdpConsumers> {
     populate_xsk_slot_bases(ebpf, af_xdp_interfaces)?;
     let xsk_registry = Arc::new(af_xdp::AyaXskSocketRegistry::from_ebpf(ebpf)?);
     let consumers =
         af_xdp::AfXdpConsumers::start_resolved_with_registry(af_xdp_interfaces, xsk_registry)
             .context("failed to start AF_XDP interface consumers")?;
-    attach_xdp_program(ebpf, af_xdp_names)?;
+    attach_xdp_program(ebpf, af_xdp_names, default_route_carriers)?;
     Ok(consumers)
 }
 
@@ -1084,6 +1099,12 @@ impl DefaultRouteCarriers {
         }
     }
 
+    fn merge(mut self, other: Self) -> Self {
+        self.carriers.extend(other.carriers);
+        self.complete &= other.complete;
+        self
+    }
+
     fn contains(&self, interface: &str) -> bool {
         !self.complete || self.carriers.contains(interface)
     }
@@ -1547,13 +1568,17 @@ where
     carriers
 }
 
-fn attach_xdp_program(ebpf: &mut Ebpf, interfaces: &[String]) -> Result<()> {
+fn attach_xdp_program(
+    ebpf: &mut Ebpf,
+    interfaces: &[String],
+    default_route_carriers: &DefaultRouteCarriers,
+) -> Result<()> {
     // SAFETY GUARD (#3): the XDP program XDP_REDIRECTs ingress into the AF_XDP
     // XSKMAP, which CONSUMES the frame — the kernel network stack never sees it.
     // Attaching it to the host's primary/default-route NIC therefore black-holes
     // host connectivity (SSH, the agent's own gateway traffic, etc.). Refuse it;
     // only dedicated or mirror/SPAN interfaces should use XDP redirect.
-    DefaultRouteCarriers::discover().ensure_none_of(interfaces)?;
+    default_route_carriers.ensure_none_of(interfaces)?;
     let program: &mut Xdp = ebpf
         .program_mut("netprobe_xdp_ingress")
         .ok_or_else(|| {
@@ -2911,6 +2936,48 @@ mod mode_tests {
                 .ensure_none_of(&["eth-mirror1".to_owned(), "eth-policy0".to_owned()])
                 .is_err()
         );
+    }
+
+    fn known_carriers(names: &[&str]) -> DefaultRouteCarriers {
+        DefaultRouteCarriers::from_discovery(
+            names.iter().map(|name| (*name).to_owned()).collect(),
+            Ok(()),
+            proc_unused,
+            HashSet::new(),
+            no_lower,
+        )
+    }
+
+    #[test]
+    fn fresh_discovery_promotes_mirrors_to_tc_tap_instead_of_rejecting_them() {
+        let interfaces = vec![
+            iface("eth-policy0", 2, 1),
+            iface("eth-mirror1", 3, 4),
+            iface("eth-mirror2", 4, 4),
+        ];
+        let mirror_names = |selected: &[AfXdpInterface]| -> Vec<String> {
+            selected.iter().map(|i| i.name.clone()).collect()
+        };
+
+        let added = known_carriers(&["eth-mirror1"]).merge(known_carriers(&["eth-policy0"]));
+        let (tap, af_xdp) = partition_capture_interfaces(&interfaces, |name| added.contains(name));
+        assert_eq!(tap, interfaces[..2].to_vec());
+        assert_eq!(af_xdp, vec![interfaces[2].clone()]);
+        added.ensure_none_of(&mirror_names(&af_xdp)).unwrap();
+
+        let incomplete = DefaultRouteCarriers::from_discovery(
+            HashSet::new(),
+            Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+            HashSet::new,
+            HashSet::new(),
+            no_lower,
+        )
+        .merge(known_carriers(&["eth-policy0"]));
+        let (tap, af_xdp) =
+            partition_capture_interfaces(&interfaces, |name| incomplete.contains(name));
+        assert_eq!(tap, interfaces);
+        assert!(af_xdp.is_empty());
+        incomplete.ensure_none_of(&mirror_names(&af_xdp)).unwrap();
     }
 
     #[derive(Default)]
