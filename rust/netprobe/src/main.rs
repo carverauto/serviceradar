@@ -27,7 +27,6 @@ mod ebpf_loader;
 mod ebpf_runtime;
 mod event_queue;
 mod executable_ownership;
-mod external_flow;
 #[allow(dead_code)]
 mod fingerprint;
 mod framing;
@@ -75,7 +74,6 @@ use tokio::sync::{broadcast, watch};
 use crate::{
     capture::service::{AfPacketActivator, CaptureService},
     config::Config,
-    external_flow::SharedExternalFlowMatcher,
     lifecycle::SystemStartupOps,
     metrics::{Metrics, serve_metrics},
     runtime_config::{DpiEventGate, FingerprintEventGate, RuntimeConfig},
@@ -222,8 +220,6 @@ async fn main() -> Result<()> {
     // than a backlog of superseded views.
     let (mdns_snapshot_tx, _) = broadcast::channel(4);
     let runtime_config = RuntimeConfig::new(&config);
-    let external_flow_matcher =
-        SharedExternalFlowMatcher::new(runtime_config.external_flow_match_window_ms());
     let _fingerprint_gate = Arc::new(Mutex::new(FingerprintEventGate::new(
         runtime_config.clone(),
     )));
@@ -277,7 +273,6 @@ async fn main() -> Result<()> {
                     process_snapshot_tx.clone(),
                     census_snapshot_tx.clone(),
                     mdns_snapshot_tx.clone(),
-                    external_flow_matcher.clone(),
                     Arc::clone(&_fingerprint_gate),
                     Arc::clone(&_dpi_gate),
                 )
@@ -359,11 +354,9 @@ async fn main() -> Result<()> {
     let mut ipc_task = tokio::spawn(
         IpcServer::new(
             args.socket,
-            flow_attribution_event_tx,
             flow_attribution_event_rx,
             census_snapshot_tx,
             mdns_snapshot_tx,
-            external_flow_matcher,
             runtime_config,
             metrics,
             capture_service,

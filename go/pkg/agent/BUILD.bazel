@@ -128,6 +128,7 @@ copy_file(
 go_library(
     name = "agent",
     srcs = [
+        "active_fingerprint.go",
         "addon_activation.go",
         "addon_artifacts.go",
         "addon_capabilities.go",
@@ -456,6 +457,7 @@ go_library(
 go_test(
     name = "agent_test",
     srcs = [
+        "active_fingerprint_test.go",
         "addon_activation_test.go",
         "addon_capabilities_test.go",
         "addon_cgroup_root_linux_test.go",

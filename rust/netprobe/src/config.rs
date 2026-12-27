@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use crate::external_flow::default_external_flow_match_window_ms;
 
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
@@ -14,6 +13,7 @@ pub const DEFAULT_PROCESS_SNAPSHOT_INTERVAL_S: u64 = 0;
 pub const DEFAULT_FLOW_ATTRIBUTION_RESEND_INTERVAL_S: u64 = 0;
 pub const DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS: bool = true;
 pub const DEFAULT_FLOW_ATTRIBUTION_IPC_BATCH: bool = true;
+pub const DEFAULT_EXTERNAL_FLOW_MATCH_WINDOW_MS: u32 = 120_000;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -216,6 +216,10 @@ fn default_process_snapshot_interval_s() -> u64 {
 
 fn default_flow_attribution_resend_interval_s() -> u64 {
     DEFAULT_FLOW_ATTRIBUTION_RESEND_INTERVAL_S
+}
+
+pub fn default_external_flow_match_window_ms() -> u32 {
+    DEFAULT_EXTERNAL_FLOW_MATCH_WINDOW_MS
 }
 
 fn default_emit_raw_flow_attribution_events() -> bool {

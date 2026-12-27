@@ -142,22 +142,18 @@ the legacy producers.
   `netprobe/census_translator.go`, `netprobe/mdns_translator.go`, `netprobe/census_assembler.go`,
   `netprobe/mdns_assembler.go`, `netprobe/chunk_assembler.go`, `DrainCensusSnapshots`,
   `DrainMdnsSnapshots`, and the tag-30/31 readLoop arms
-- [~] 5.4 **PRODUCERS AND DECODERS DONE; THE DELETION IS BLOCKED ON 5.5.** Shipped: goldens
-  captured from the Go translators before anything was removed (#3981); the three schemas
-  registered with Elixir decoders proven key-for-key against them (#3982); the process decoder's
-  subject moved into its payload plus a guard refusing a multi-part snapshot that would overwrite
-  rather than reassemble (#3990); `collector_ip` plumbed agent -> netprobe, without which netprobe
-  can neither choose a DPI subject nor name the host a process listing describes (#3991); and
-  netprobe emitting all three as `DISCOVERY_V1` while ceasing to write them on the legacy IPC
-  socket (#3995, #3996). All three MOVED rather than dual-emitted, because the add-on ships
-  independently of the agent.
-  Still open: delete `netprobe/translator.go` and the netprobe half of
-  `push_loop_mapper_netprobe.go`. Blocked because the agent's own banner-grab handler injects
-  ACTIVE fingerprints into the same sidecar queue (`banner_grab_handler.go:102`
-  `EnqueueFingerprintEvent`), so the translator still has a live producer. See 5.5.
-  Note the drain split needs no code: `EnqueueFingerprintEvent` writes to the AGENT-LOCAL channel,
-  so with netprobe no longer sending passive fingerprints over IPC, that channel now naturally
-  contains only the agent's own active ones.
+- [x] 5.4 **DONE.** Shipped: goldens captured from the Go translators before anything was removed
+  (#3981); the three schemas registered with Elixir decoders proven key-for-key against them
+  (#3982); the process decoder's subject moved into its payload plus a guard refusing a multi-part
+  snapshot that would overwrite rather than reassemble (#3990); `collector_ip` plumbed agent ->
+  netprobe (#3991); and netprobe emitting all three as `DISCOVERY_V1` while ceasing to write them
+  on the legacy IPC socket (#3995, #3996). Follow-up (#3900): relocated the agent-local active
+  banner-grab fingerprint queue and `sweep_active` translation into
+  `go/pkg/agent/active_fingerprint.go`, removed passive DPI/process/fingerprint queues and drains
+  from `go/pkg/agent/netprobe/sidecar.go` and `go/pkg/agent/push_loop_mapper_netprobe.go`, and
+  deleted `go/pkg/agent/netprobe/{translator.go,translator_test.go,enrichment_golden_test.go}`
+  while keeping `testdata/enrichment_golden/*.json` and `enrichment_golden_fixtures` for Elixir
+  parity tests. Moving active banner-grab fingerprints onto `DISCOVERY_V1` remains tracked by 7.4.
   Original text: Move DPI, fingerprint and process snapshots onto `DISCOVERY_V1`; delete
   `netprobe/translator.go` and the netprobe half of `push_loop_mapper_netprobe.go`. Process snapshots
   gain real snapshot semantics, fixing today's partial-fragment device updates (netprobe splits them
@@ -345,7 +341,30 @@ the legacy producers.
   bounded core admission, and truthful negative acknowledgement are owned by
   `harden-flow-attribution-pipeline`.
 
-- [~] 5.7 **AUDITED 2026-08-25; ALL THREE ARMS STAY. Do not delete on the strength of this task's
+- [~] 5.7 **AUDITED 2026-08-25; UPDATED FOR #3900.** Earlier audit confirmed why blindly deleting
+  all three proto arms from `netprobe.proto` was unsafe. Current state:
+  * **tag-21 `flow_attribution_event`:** STAYS (live runtime toggle via `flow_attribution_ipc_batch`).
+  * **`ExternalFlowRecord`/`ExternalFlowAck` runtime matcher & Go client helpers:** RETIRED (#3900).
+    Deleted `rust/netprobe/src/external_flow.rs`, the write-only matcher hooks in `attribution.rs`
+    and `ebpf_runtime.rs`, the `ExternalFlowRecord` handler and `external_flow_*` metrics in
+    `server.rs`/`metrics.rs`, and test-only `IngestExternalFlow`/`StreamExternalFlow` in
+    `go/pkg/agent/netprobe/client.go`. `proto/agent/netprobe/v1/netprobe.proto` is left unchanged
+    (no tag deletion or renumbering), and `external_flow_match_window_ms` remains accepted in
+    config schemas/parsers so persisted `AddonAssignment.params` rows still validate;
+    `default_external_flow_match_window_ms()` moved to `rust/netprobe/src/config.rs`.
+  * **`StartRemoteCapture`/`PcapngBlock`:** STAYS (live remote pcapng capture sessions).
+  * **`buf.yaml` breaking check and silent unknown-frame handling:** DONE via #4026
+    (`buf.yaml` enables `breaking: use: [WIRE_JSON]`; `client.go` logs unhandled frames;
+    `server.rs` ignores `sequence == 0` legacy frames without unsolicited error replies).
+  * **`addon_config_json.rs` bool defaults:** FIXED (#3900). `flow_attribution_ipc_batch` and
+    `emit_raw_flow_attribution_events` now default to `true` (matching `config.rs` and
+    `addons/netprobe/config.schema.json`), pinned by `an_empty_object_parses_to_all_defaults`.
+  * **`MatchBanners` legacy IPC fallback:** STAYS for version skew (`v1.15.0` ships netprobe
+    `0.2.84` with `banner_command.rs`, while `addons/netprobe/addon.yaml` declares
+    `base_agent: ">=1.2.0"`).
+
+  Historical audit record (2026-08-25; superseded lines noted above):
+  **Do not delete on the strength of this task's
   original wording -- two of its three claims are false, and the third is a live product decision that
   went the other way.** Ten agents swept go/, rust/, elixir/, proto/, docs/, helm/, addons/,
   openspec/ and git history; each "dead" verdict then faced three independent skeptics (production
@@ -433,7 +452,16 @@ the legacy producers.
 
 - [ ] 6.1 Delete `go/pkg/agent/netprobe/` and the netprobe `oneof` arms; netprobe stops binding the
   legacy socket. Land only after 5.1-5.7 are confirmed in the fleet
-- [ ] 6.2 **STILL BLOCKED as of 2026-08-24** -- re-checked, not assumed. `VERSION` is 1.4.42, the
+- [x] 6.2 **DONE (via #6389, commit `3d3b38ec72`).** `v1.15.0` no longer ships
+  `go/pkg/agent/push_loop_netprobe_census.go`, and `@census_service_types` / `@mdns_service_types`
+  are already absent from `elixir/serviceradar_core/lib/` (retired in `3d3b38ec72`,
+  `refactor(core): retire unreached legacy ingest tree (#6389)`). Caveat:
+  `ServiceRadar.Ingestion.ResultIngestor` (`elixir/serviceradar_core/lib/serviceradar/ingestion/result_ingestor.ex:104`)
+  still ends in `defp process(_status, _opts), do: :ok`, so any unrecognized legacy `results`
+  status from an older pre-`v1.15.0` agent is dropped silently rather than logged loudly.
+
+  Historical note (2026-08-24):
+  **STILL BLOCKED as of 2026-08-24** -- re-checked, not assumed. `VERSION` is 1.4.42, the
   newest tag is `v1.4.42`, and `git cat-file -e v1.4.42:go/pkg/agent/push_loop_netprobe_census.go`
   still resolves, so the RELEASED agent still emits `netprobe-census`. Unblocks itself once a
   release ships without that producer. Full reasoning below.

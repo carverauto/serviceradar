@@ -28,7 +28,6 @@ use crate::executable_ownership::{
     ExecutableOwnershipRecord, ExecutableOwnershipResolver, ResolverCounters,
 };
 #[cfg(target_os = "linux")]
-use crate::external_flow::SharedExternalFlowMatcher;
 use crate::proto::netprobe::{
     ExecutableOwnership, FlowAttributionEvent, ProcessSnapshot, ProcessSnapshotEntry,
 };
@@ -1795,7 +1794,6 @@ impl FlowAttributionRuntime {
         mut reader: AyaAttributionReader,
         tx: Option<EventSender<Arc<FlowAttributionEvent>>>,
         process_snapshot_tx: ProcessSnapshotSender,
-        external_flow_matcher: SharedExternalFlowMatcher,
         metrics: Metrics,
         runtime_config: FlowAttributionRuntimeConfig,
     ) -> std::io::Result<Self> {
@@ -1829,7 +1827,6 @@ impl FlowAttributionRuntime {
                     drain_ring(
                         &mut reader,
                         tx.as_ref(),
-                        &external_flow_matcher,
                         &metrics,
                         &mut cache,
                         &mut process_index,
@@ -1841,7 +1838,6 @@ impl FlowAttributionRuntime {
                     if !enriched.is_empty() {
                         refresh_enriched_attributions(
                             tx.as_ref(),
-                            &external_flow_matcher,
                             &metrics,
                             &mut cache,
                             &process_index,
@@ -1864,7 +1860,6 @@ impl FlowAttributionRuntime {
                     {
                         resend_cache(
                             tx.as_ref(),
-                            &external_flow_matcher,
                             &metrics,
                             &mut cache,
                             &mut process_index,
@@ -1879,7 +1874,6 @@ impl FlowAttributionRuntime {
                         prune_attribution_cache(
                             &mut cache,
                             &mut process_index,
-                            &external_flow_matcher,
                             &mut expiry_queue,
                             &mut next_expiry_sequence,
                             Instant::now(),
@@ -2209,7 +2203,6 @@ impl Ord for AttributionExpiry {
 fn drain_ring(
     reader: &mut AyaAttributionReader,
     tx: Option<&EventSender<Arc<FlowAttributionEvent>>>,
-    external_flow_matcher: &SharedExternalFlowMatcher,
     metrics: &Metrics,
     cache: &mut FlowAttributionCache,
     process_index: &mut ProcessAttributionIndex,
@@ -2371,7 +2364,6 @@ fn drain_ring(
                 ATTRIBUTION_OUTCOME_NEW,
                 coalesce_service,
             );
-            external_flow_matcher.observe_attribution_key(key.flow, &event);
             emit_raw_flow_attribution_event(tx, metrics, Arc::clone(&event));
             insert_cached_attribution(
                 cache,
@@ -2401,7 +2393,6 @@ fn drain_ring(
 #[cfg(target_os = "linux")]
 fn resend_cache(
     tx: Option<&EventSender<Arc<FlowAttributionEvent>>>,
-    external_flow_matcher: &SharedExternalFlowMatcher,
     metrics: &Metrics,
     cache: &mut FlowAttributionCache,
     process_index: &mut ProcessAttributionIndex,
@@ -2411,7 +2402,6 @@ fn resend_cache(
     prune_attribution_cache(
         cache,
         process_index,
-        external_flow_matcher,
         expiry_queue,
         next_expiry_sequence,
         Instant::now(),
@@ -2507,7 +2497,6 @@ fn push_attribution_expiry(
 fn prune_attribution_cache(
     cache: &mut FlowAttributionCache,
     process_index: &mut ProcessAttributionIndex,
-    external_flow_matcher: &SharedExternalFlowMatcher,
     expiry_queue: &mut AttributionExpiryQueue,
     next_expiry_sequence: &mut u64,
     now: Instant,
@@ -2554,7 +2543,6 @@ fn prune_attribution_cache(
 
     for key in remove_keys {
         if remove_cached_attribution(cache, process_index, &key).is_some() {
-            external_flow_matcher.remove_flow(&key.flow);
         }
     }
 }
@@ -2562,7 +2550,6 @@ fn prune_attribution_cache(
 #[cfg(target_os = "linux")]
 fn refresh_enriched_attributions(
     tx: Option<&EventSender<Arc<FlowAttributionEvent>>>,
-    external_flow_matcher: &SharedExternalFlowMatcher,
     metrics: &Metrics,
     cache: &mut FlowAttributionCache,
     process_index: &ProcessAttributionIndex,
@@ -2583,7 +2570,6 @@ fn refresh_enriched_attributions(
             Arc::make_mut(&mut entry.event).observed_at_unix_nano = now_unix_nano();
             let now = Instant::now();
             entry.last_seen = now;
-            external_flow_matcher.observe_attribution_key(key.flow, &entry.event);
             emit_cached_attribution(tx, metrics, entry, now);
         }
     }
@@ -3356,7 +3342,6 @@ mod tests {
     };
     use crate::af_xdp_classifier::FlowKey;
     #[cfg(target_os = "linux")]
-    use crate::external_flow::SharedExternalFlowMatcher;
 
     #[test]
     fn comm_stops_at_nul() {
@@ -4330,7 +4315,6 @@ mod tests {
         let mut process_index = ProcessAttributionIndex::default();
         let mut expiry_queue = AttributionExpiryQueue::default();
         let mut next_expiry_sequence = 0_u64;
-        let matcher = SharedExternalFlowMatcher::new(0);
         let metrics = crate::metrics::Metrics::new().unwrap();
         let matching_process = ProcessDetailsCacheKey {
             tgid: 123,
@@ -4366,7 +4350,6 @@ mod tests {
 
         refresh_enriched_attributions(
             None,
-            &matcher,
             &metrics,
             &mut cache,
             &process_index,
@@ -4399,7 +4382,6 @@ mod tests {
         let mut process_index = ProcessAttributionIndex::default();
         let mut expiry_queue = AttributionExpiryQueue::default();
         let mut next_expiry_sequence = 0_u64;
-        let matcher = SharedExternalFlowMatcher::new(0);
         let metrics = crate::metrics::Metrics::new().unwrap();
         let (tx, mut rx) = crate::event_queue::bounded(4);
         let process = ProcessDetailsCacheKey {
@@ -4421,7 +4403,6 @@ mod tests {
 
         refresh_enriched_attributions(
             Some(&tx),
-            &matcher,
             &metrics,
             &mut cache,
             &process_index,
@@ -4558,7 +4539,6 @@ mod tests {
         let mut process_index = ProcessAttributionIndex::default();
         let mut expiry_queue = AttributionExpiryQueue::default();
         let mut next_expiry_sequence = 0_u64;
-        let matcher = SharedExternalFlowMatcher::new(0);
 
         for i in 0..(FLOW_ATTRIBUTION_CACHE_MAX_ENTRIES + 8) {
             let tgid = 123 + i as u32;
@@ -4588,7 +4568,6 @@ mod tests {
         prune_attribution_cache(
             &mut cache,
             &mut process_index,
-            &matcher,
             &mut expiry_queue,
             &mut next_expiry_sequence,
             std::time::Instant::now(),

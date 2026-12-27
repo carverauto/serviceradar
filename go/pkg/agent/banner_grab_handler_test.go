@@ -119,9 +119,9 @@ func TestHandleBannerObservationsMatchesAndEnqueuesFingerprintEvents(t *testing.
 		t.Fatalf("handleBannerObservations() error = %v", err)
 	}
 
-	events := sidecar.DrainEvents(10)
+	events := server.drainActiveFingerprints(10)
 	if len(events) != 1 {
-		t.Fatalf("DrainEvents() len = %d, want 1", len(events))
+		t.Fatalf("drainActiveFingerprints() len = %d, want 1", len(events))
 	}
 
 	event := events[0]

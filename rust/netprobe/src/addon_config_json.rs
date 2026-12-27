@@ -17,7 +17,10 @@
 
 use serde::Deserialize;
 
-use crate::proto::netprobe::{DeviceBinding, DpiConfig, FingerprintConfig, VisibilityAgentConfig};
+use crate::{
+    config::{DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS, DEFAULT_FLOW_ATTRIBUTION_IPC_BATCH},
+    proto::netprobe::{DeviceBinding, DpiConfig, FingerprintConfig, VisibilityAgentConfig},
+};
 
 /// Every property of `addons/netprobe/config.schema.json`.
 ///
@@ -29,7 +32,7 @@ use crate::proto::netprobe::{DeviceBinding, DpiConfig, FingerprintConfig, Visibi
 /// property must not brick an older netprobe that has not learned it yet; the
 /// cost of ignoring one is a setting that does not take effect, and the cost of
 /// rejecting is a collector that will not configure at all.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct AddonConfigJson {
     #[serde(default)]
     pub enabled: bool,
@@ -43,9 +46,9 @@ pub struct AddonConfigJson {
     pub process_snapshot_interval_s: u32,
     #[serde(default)]
     pub external_flow_match_window_ms: u32,
-    #[serde(default)]
+    #[serde(default = "default_flow_attribution_ipc_batch")]
     pub flow_attribution_ipc_batch: bool,
-    #[serde(default)]
+    #[serde(default = "default_emit_raw_flow_attribution_events")]
     pub emit_raw_flow_attribution_events: bool,
     #[serde(default)]
     pub dpi: Option<DpiJson>,
@@ -54,6 +57,32 @@ pub struct AddonConfigJson {
     /// Agent-stamped, never operator-set. See VisibilityAgentConfig.collector_ip.
     #[serde(default)]
     pub collector_ip: String,
+}
+
+impl Default for AddonConfigJson {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            capture_interfaces: Vec::new(),
+            default_sample_interval_ms: 0,
+            flow_table_max_entries: 0,
+            process_snapshot_interval_s: 0,
+            external_flow_match_window_ms: 0,
+            flow_attribution_ipc_batch: DEFAULT_FLOW_ATTRIBUTION_IPC_BATCH,
+            emit_raw_flow_attribution_events: DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS,
+            dpi: None,
+            device_bindings: Vec::new(),
+            collector_ip: String::new(),
+        }
+    }
+}
+
+fn default_flow_attribution_ipc_batch() -> bool {
+    DEFAULT_FLOW_ATTRIBUTION_IPC_BATCH
+}
+
+fn default_emit_raw_flow_attribution_events() -> bool {
+    DEFAULT_EMIT_RAW_FLOW_ATTRIBUTION_EVENTS
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -188,6 +217,8 @@ mod tests {
         assert!(config.capture_interfaces.is_empty());
         assert!(config.device_bindings.is_empty());
         assert!(config.dpi.is_none());
+        assert!(config.flow_attribution_ipc_batch);
+        assert!(config.emit_raw_flow_attribution_events);
     }
 
     #[test]

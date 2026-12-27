@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result};
 use tokio::{
     net::{UnixListener, UnixStream},
-    sync::mpsc::error::{TryRecvError, TrySendError},
+    sync::mpsc::error::TryRecvError,
     sync::{Mutex, broadcast, mpsc, watch},
     time::{Instant, timeout},
 };
@@ -18,8 +18,7 @@ use tokio::{
 use crate::{
     capabilities,
     capture::service::{AfPacketActivator, BlockSender, CaptureService, StartedSession},
-    event_queue::{EventReceiver, EventSender},
-    external_flow::{ExternalFlowIngest, SharedExternalFlowMatcher},
+    event_queue::EventReceiver,
     fingerprint::{
         FINGERPRINT_ENGINE_VERSION, JA4_BASE_SPEC_REVISION, MUONFP_CORPUS_REVISION,
         P0F_CORPUS_REVISION, RECOG_CORPUS_REVISION, SATORI_CORPUS_REVISION,
@@ -29,7 +28,7 @@ use crate::{
     ipc::match_banner,
     metrics::Metrics,
     proto::netprobe::{
-        ConfigAck, DeviceCensusSnapshot, ErrorFrame, ExternalFlowAck, ExternalFlowRecord,
+        ConfigAck, DeviceCensusSnapshot, ErrorFrame,
         FlowAttributionEvent, FlowAttributionEventBatch, MdnsSnapshot, NetprobeFrame, PcapngBlock,
         PingAck, StartRemoteCapture, netprobe_frame,
     },
@@ -55,11 +54,9 @@ const FLOW_ATTRIBUTION_IPC_BATCH_WAIT: Duration = Duration::from_millis(250);
 pub struct IpcServer {
     socket_path: PathBuf,
     active_client: Arc<AtomicBool>,
-    flow_attribution_events: EventSender<Arc<FlowAttributionEvent>>,
     flow_attribution_rx: Arc<Mutex<EventReceiver<Arc<FlowAttributionEvent>>>>,
     census_snapshots: broadcast::Sender<DeviceCensusSnapshot>,
     mdns_snapshots: broadcast::Sender<MdnsSnapshot>,
-    external_flow_matcher: SharedExternalFlowMatcher,
     runtime_config: RuntimeConfig,
     metrics: Metrics,
     /// `None` when netprobe holds no pre-opened capture descriptors, which is
@@ -70,14 +67,11 @@ pub struct IpcServer {
 }
 
 impl IpcServer {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         socket_path: impl Into<PathBuf>,
-        flow_attribution_events: EventSender<Arc<FlowAttributionEvent>>,
         flow_attribution_rx: EventReceiver<Arc<FlowAttributionEvent>>,
         census_snapshots: broadcast::Sender<DeviceCensusSnapshot>,
         mdns_snapshots: broadcast::Sender<MdnsSnapshot>,
-        external_flow_matcher: SharedExternalFlowMatcher,
         runtime_config: RuntimeConfig,
         metrics: Metrics,
         capture: Option<Arc<CaptureService<AfPacketActivator>>>,
@@ -86,11 +80,9 @@ impl IpcServer {
             socket_path: socket_path.into(),
             capture,
             active_client: Arc::new(AtomicBool::new(false)),
-            flow_attribution_events,
             flow_attribution_rx: Arc::new(Mutex::new(flow_attribution_rx)),
             census_snapshots,
             mdns_snapshots,
-            external_flow_matcher,
             runtime_config,
             metrics,
         }
@@ -123,11 +115,9 @@ impl IpcServer {
                     }
 
                     let active_client = Arc::clone(&self.active_client);
-                    let flow_attribution_tx = self.flow_attribution_events.clone();
                     let flow_attribution_rx = Arc::clone(&self.flow_attribution_rx);
                     let census_snapshot_rx = self.census_snapshots.subscribe();
                     let mdns_snapshot_rx = self.mdns_snapshots.subscribe();
-                    let external_flow_matcher = self.external_flow_matcher.clone();
                     let runtime_config = self.runtime_config.clone();
                     let metrics = self.metrics.clone();
                     let capture = self.capture.clone();
@@ -147,11 +137,9 @@ impl IpcServer {
                         let _guard = ActiveClientGuard(active_client);
                         let result = handle_client(
                             stream,
-                            flow_attribution_tx,
                             flow_attribution_rx,
                             census_snapshot_rx,
                             mdns_snapshot_rx,
-                            external_flow_matcher,
                             runtime_config,
                             metrics,
                             capture,
@@ -201,14 +189,11 @@ async fn reject_concurrent_client(mut stream: UnixStream) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_client(
     stream: UnixStream,
-    flow_attribution_tx: EventSender<Arc<FlowAttributionEvent>>,
     flow_attribution_events: Arc<Mutex<EventReceiver<Arc<FlowAttributionEvent>>>>,
     mut census_snapshots: broadcast::Receiver<DeviceCensusSnapshot>,
     mut mdns_snapshots: broadcast::Receiver<MdnsSnapshot>,
-    external_flows: SharedExternalFlowMatcher,
     runtime_config: RuntimeConfig,
     metrics: Metrics,
     capture: Option<Arc<CaptureService<AfPacketActivator>>>,
@@ -245,9 +230,6 @@ async fn handle_client(
                 if let Some(response) = response_for_frame(
                     frame,
                     &runtime_config,
-                    &external_flows,
-                    &metrics,
-                    &flow_attribution_tx,
                 ).await? {
                     write_reused_frame(&mut writer, &response, &mut encode_buffer, &metrics).await?;
                 }
@@ -584,9 +566,6 @@ impl BlockSender for CaptureBlockSink {
 async fn response_for_frame(
     frame: NetprobeFrame,
     runtime_config: &RuntimeConfig,
-    external_flows: &SharedExternalFlowMatcher,
-    metrics: &Metrics,
-    flow_attribution_events: &EventSender<Arc<FlowAttributionEvent>>,
 ) -> Result<Option<NetprobeFrame>, crate::framing::FramingError> {
     let sequence = frame.sequence;
     match frame.payload {
@@ -647,23 +626,9 @@ async fn response_for_frame(
                 match_banner::match_banner_batch(&batch),
             )),
         })),
-        Some(netprobe_frame::Payload::ExternalFlowRecord(record)) => {
-            external_flows.set_match_window_ms(runtime_config.external_flow_match_window_ms());
-            let ack = ingest_external_flow_record(
-                record,
-                external_flows,
-                metrics,
-                flow_attribution_events,
-            );
-            if sequence == 0 {
-                Ok(None)
-            } else {
-                Ok(Some(NetprobeFrame {
-                    sequence,
-                    payload: Some(netprobe_frame::Payload::ExternalFlowAck(ack)),
-                }))
-            }
-        }
+        // Fire-and-forget legacy frames (e.g., retired ExternalFlowRecord at sequence 0)
+        // must not trigger unsolicited error replies.
+        _ if sequence == 0 => Ok(None),
         _ => Ok(Some(NetprobeFrame {
             sequence,
             payload: Some(netprobe_frame::Payload::Error(ErrorFrame {
@@ -671,49 +636,6 @@ async fn response_for_frame(
                 message: "frame type is not supported by the Phase 1 skeleton".to_string(),
             })),
         })),
-    }
-}
-
-fn ingest_external_flow_record(
-    record: ExternalFlowRecord,
-    external_flows: &SharedExternalFlowMatcher,
-    metrics: &Metrics,
-    flow_attribution_events: &EventSender<Arc<FlowAttributionEvent>>,
-) -> ExternalFlowAck {
-    match external_flows.ingest(&record, now_unix_nano()) {
-        ExternalFlowIngest::Matched(event) => {
-            metrics.inc_flow_attribution_events();
-            metrics.inc_external_flow_matched();
-            match flow_attribution_events.try_send(Arc::new(event)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    metrics.inc_flow_attribution_events_dropped("queue_full", 1);
-                }
-                Err(TrySendError::Closed(_)) => {
-                    metrics.inc_flow_attribution_events_dropped("no_receiver", 1);
-                }
-            }
-            ExternalFlowAck {
-                accepted: 1,
-                matched: 1,
-                ..Default::default()
-            }
-        }
-        ExternalFlowIngest::Unmatched => {
-            metrics.inc_external_flow_unmatched();
-            ExternalFlowAck {
-                accepted: 1,
-                unmatched: 1,
-                ..Default::default()
-            }
-        }
-        ExternalFlowIngest::Invalid => {
-            metrics.inc_external_flow_invalid();
-            ExternalFlowAck {
-                invalid: 1,
-                ..Default::default()
-            }
-        }
     }
 }
 
@@ -734,11 +656,7 @@ mod tests {
         sync::{broadcast, watch},
     };
 
-    use super::{
-        AfPacketActivator, CaptureService, ErrorFrame, IpcServer, StartRemoteCapture,
-        ingest_external_flow_record,
-    };
-    use crate::external_flow::SharedExternalFlowMatcher;
+    use super::{AfPacketActivator, CaptureService, ErrorFrame, IpcServer, StartRemoteCapture};
     use crate::{
         config::Config,
         fingerprint::{
@@ -749,7 +667,7 @@ mod tests {
         framing::{read_frame, write_frame},
         metrics::Metrics,
         proto::netprobe::{
-            ApplyConfig, DeviceCensusSnapshot, ExternalFlowRecord, FlowAttributionEvent,
+            ApplyConfig, DeviceCensusSnapshot, FlowAttributionEvent,
             MdnsSnapshot, NetprobeFrame, Ping, VisibilityAgentConfig, netprobe_frame,
         },
         runtime_config::RuntimeConfig,
@@ -760,16 +678,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let socket = dir.path().join("ipc.sock");
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
+        let (_flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
         let server = IpcServer::new(
             &socket,
-            flow_tx,
             flow_rx,
             census_tx,
             mdns_tx,
-            test_external_flow_matcher(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -820,16 +736,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let socket = dir.path().join("ipc.sock");
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
+        let (_flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
         let server = IpcServer::new(
             &socket,
-            flow_tx,
             flow_rx,
             census_tx,
             mdns_tx,
-            test_external_flow_matcher(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -858,15 +772,11 @@ mod tests {
         let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
-        let matcher = test_external_flow_matcher();
-        matcher.observe_attribution(&flow_attribution_event());
         let server = IpcServer::new(
             &socket,
-            flow_tx.clone(),
             flow_rx,
             census_tx,
             mdns_tx,
-            matcher,
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -898,14 +808,11 @@ mod tests {
         let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
-        let matcher = SharedExternalFlowMatcher::new(0);
         let server = IpcServer::new(
             &socket,
-            flow_tx.clone(),
             flow_rx,
             census_tx,
             mdns_tx,
-            matcher.clone(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -954,119 +861,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(pids, vec![123, 124, 125]);
         assert!(batch.batch_start_unix_nano <= batch.batch_end_unix_nano);
-        assert!(matches!(
-            matcher.ingest(&external_flow_record(), 123),
-            crate::external_flow::ExternalFlowIngest::Unmatched
-        ));
-
-        shutdown_tx.send(true).unwrap();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn ingests_external_flow_record_and_acks_match() {
-        let dir = TempDir::new().unwrap();
-        let socket = dir.path().join("ipc.sock");
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
-        let (census_tx, _) = broadcast::channel(16);
-        let (mdns_tx, _) = broadcast::channel(16);
-        let matcher = test_external_flow_matcher();
-        matcher.observe_attribution(&flow_attribution_event());
-        let server = IpcServer::new(
-            &socket,
-            flow_tx.clone(),
-            flow_rx,
-            census_tx,
-            mdns_tx,
-            matcher,
-            RuntimeConfig::new(&Config::default()),
-            Metrics::new().unwrap(),
-            None,
-        );
-        let task = tokio::spawn(server.run(shutdown_rx));
-
-        wait_for_socket(&socket).await;
-
-        let mut client = UnixStream::connect(&socket).await.unwrap();
-        flow_tx
-            .try_send(Arc::new(flow_attribution_event()))
-            .unwrap();
-
-        let local = read_frame(&mut client).await.unwrap().unwrap();
-        assert_eq!(first_flow_attribution_event(local).pid, 123);
-
-        write_frame(
-            &mut client,
-            &NetprobeFrame {
-                sequence: 9,
-                payload: Some(netprobe_frame::Payload::ExternalFlowRecord(
-                    external_flow_record(),
-                )),
-            },
-        )
-        .await
-        .unwrap();
-
-        let response = read_frame(&mut client).await.unwrap().unwrap();
-        assert_eq!(response.sequence, 9);
-        let Some(netprobe_frame::Payload::ExternalFlowAck(ack)) = response.payload else {
-            panic!("expected matched external flow ack");
-        };
-        assert_eq!(ack.accepted, 1);
-        assert_eq!(ack.matched, 1);
-        assert_eq!(ack.unmatched, 0);
-        assert_eq!(ack.invalid, 0);
-
-        shutdown_tx.send(true).unwrap();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn acks_unmatched_external_flow_record_requests() {
-        let dir = TempDir::new().unwrap();
-        let socket = dir.path().join("ipc.sock");
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
-        let (census_tx, _) = broadcast::channel(16);
-        let (mdns_tx, _) = broadcast::channel(16);
-        let server = IpcServer::new(
-            &socket,
-            flow_tx,
-            flow_rx,
-            census_tx,
-            mdns_tx,
-            test_external_flow_matcher(),
-            RuntimeConfig::new(&Config::default()),
-            Metrics::new().unwrap(),
-            None,
-        );
-        let task = tokio::spawn(server.run(shutdown_rx));
-
-        wait_for_socket(&socket).await;
-
-        let mut client = UnixStream::connect(&socket).await.unwrap();
-        write_frame(
-            &mut client,
-            &NetprobeFrame {
-                sequence: 99,
-                payload: Some(netprobe_frame::Payload::ExternalFlowRecord(
-                    external_flow_record(),
-                )),
-            },
-        )
-        .await
-        .unwrap();
-
-        let response = read_frame(&mut client).await.unwrap().unwrap();
-        assert_eq!(response.sequence, 99);
-        let Some(netprobe_frame::Payload::ExternalFlowAck(ack)) = response.payload else {
-            panic!("expected external flow ack");
-        };
-        assert_eq!(ack.accepted, 1);
-        assert_eq!(ack.matched, 0);
-        assert_eq!(ack.unmatched, 1);
-
         shutdown_tx.send(true).unwrap();
         task.await.unwrap().unwrap();
     }
@@ -1080,16 +874,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let socket = dir.path().join("ipc.sock");
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
+        let (_flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
         let server = IpcServer::new(
             &socket,
-            flow_tx,
             flow_rx,
             census_tx,
             mdns_tx.clone(),
-            test_external_flow_matcher(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -1188,16 +980,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let socket = dir.path().join("ipc.sock");
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
+        let (_flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
         let server = IpcServer::new(
             &socket,
-            flow_tx,
             flow_rx,
             census_tx.clone(),
             mdns_tx,
-            test_external_flow_matcher(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -1232,16 +1022,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let socket = dir.path().join("ipc.sock");
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
+        let (_flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
         let server = IpcServer::new(
             &socket,
-            flow_tx,
             flow_rx,
             census_tx,
             mdns_tx,
-            test_external_flow_matcher(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -1293,16 +1081,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let socket = dir.path().join("ipc.sock");
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
+        let (_flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
         let server = IpcServer::new(
             &socket,
-            flow_tx,
             flow_rx,
             census_tx,
             mdns_tx,
-            test_external_flow_matcher(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             None,
@@ -1360,16 +1146,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let socket = dir.path().join("ipc.sock");
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (flow_tx, flow_rx) = crate::event_queue::bounded(16);
+        let (_flow_tx, flow_rx) = crate::event_queue::bounded(16);
         let (census_tx, _) = broadcast::channel(16);
         let (mdns_tx, _) = broadcast::channel(16);
         let server = IpcServer::new(
             &socket,
-            flow_tx,
             flow_rx,
             census_tx,
             mdns_tx,
-            test_external_flow_matcher(),
             RuntimeConfig::new(&Config::default()),
             Metrics::new().unwrap(),
             capture,
@@ -1463,10 +1247,6 @@ mod tests {
         panic!("socket did not appear");
     }
 
-    fn test_external_flow_matcher() -> SharedExternalFlowMatcher {
-        SharedExternalFlowMatcher::new(0)
-    }
-
     async fn wait_for_event_receiver<T: Clone>(event_tx: &broadcast::Sender<T>) {
         for _ in 0..50 {
             if event_tx.receiver_count() > 0 {
@@ -1475,125 +1255,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("server did not subscribe to fingerprint events");
-    }
-
-    // Exercises the deprecated-but-still-supported tcp evidence path.
-    #[allow(deprecated)]
-    #[tokio::test]
-    async fn ingest_external_flow_record_emits_matched_via_queue_and_bumps_counter() {
-        let metrics = Metrics::new().unwrap();
-        let matcher = SharedExternalFlowMatcher::new(0);
-        matcher.observe_attribution(&flow_attribution_event());
-        let (event_tx, mut event_rx) = crate::event_queue::bounded(8);
-
-        let ack =
-            ingest_external_flow_record(external_flow_record(), &matcher, &metrics, &event_tx);
-
-        assert_eq!(ack.accepted, 1);
-        assert_eq!(ack.matched, 1);
-        assert_eq!(ack.unmatched, 0);
-        assert_eq!(ack.invalid, 0);
-
-        let event = event_rx.try_recv().expect("queued event present");
-        assert_eq!(event.source, "external_netflow");
-        assert_eq!(event.external_flow_id, 42);
-
-        assert_eq!(
-            counter_value(
-                &metrics,
-                "serviceradar_netprobe_external_flow_matched_total"
-            ),
-            1
-        );
-        assert_eq!(
-            counter_value(
-                &metrics,
-                "serviceradar_netprobe_external_flow_unmatched_total"
-            ),
-            0
-        );
-        assert_eq!(
-            counter_value(
-                &metrics,
-                "serviceradar_netprobe_external_flow_invalid_total"
-            ),
-            0
-        );
-    }
-
-    #[tokio::test]
-    async fn ingest_external_flow_record_drops_unmatched_and_bumps_counter() {
-        let metrics = Metrics::new().unwrap();
-        // Empty matcher — no attribution observed — every well-formed
-        // external record reports Unmatched.
-        let matcher = SharedExternalFlowMatcher::new(0);
-        let (event_tx, mut event_rx) = crate::event_queue::bounded(8);
-
-        let ack =
-            ingest_external_flow_record(external_flow_record(), &matcher, &metrics, &event_tx);
-
-        assert_eq!(ack.accepted, 1);
-        assert_eq!(ack.unmatched, 1);
-        assert_eq!(ack.matched, 0);
-        assert!(event_rx.try_recv().is_err());
-        assert_eq!(
-            counter_value(
-                &metrics,
-                "serviceradar_netprobe_external_flow_unmatched_total"
-            ),
-            1
-        );
-        assert_eq!(
-            counter_value(
-                &metrics,
-                "serviceradar_netprobe_external_flow_matched_total"
-            ),
-            0
-        );
-    }
-
-    #[tokio::test]
-    async fn ingest_external_flow_record_drops_invalid_and_bumps_counter() {
-        let metrics = Metrics::new().unwrap();
-        let matcher = SharedExternalFlowMatcher::new(0);
-        let (event_tx, mut event_rx) = crate::event_queue::bounded(8);
-
-        // Default record has empty IP buffers, so `flow_key_from_external_record`
-        // returns None and the matcher reports Invalid.
-        let ack = ingest_external_flow_record(
-            ExternalFlowRecord::default(),
-            &matcher,
-            &metrics,
-            &event_tx,
-        );
-
-        assert_eq!(ack.invalid, 1);
-        assert_eq!(ack.accepted, 0);
-        assert!(event_rx.try_recv().is_err());
-        assert_eq!(
-            counter_value(
-                &metrics,
-                "serviceradar_netprobe_external_flow_invalid_total"
-            ),
-            1
-        );
-        assert_eq!(
-            counter_value(
-                &metrics,
-                "serviceradar_netprobe_external_flow_matched_total"
-            ),
-            0
-        );
-    }
-
-    fn counter_value(metrics: &Metrics, name: &str) -> u64 {
-        metrics
-            .registry()
-            .gather()
-            .into_iter()
-            .find(|family| family.name() == name)
-            .and_then(|family| family.get_metric().first().map(|m| m.get_counter().value()))
-            .unwrap_or(0.0) as u64
     }
 
     fn first_flow_attribution_event(frame: NetprobeFrame) -> FlowAttributionEvent {
@@ -1629,18 +1290,4 @@ mod tests {
         }
     }
 
-    fn external_flow_record() -> ExternalFlowRecord {
-        ExternalFlowRecord {
-            external_flow_id: 42,
-            source_ip: vec![198, 51, 100, 20],
-            destination_ip: vec![192, 0, 2, 10],
-            source_port: 443,
-            destination_port: 49_152,
-            transport_protocol: "tcp".to_string(),
-            time_flow_end_ns: 123,
-            bytes: 4096,
-            packets: 9,
-            ..Default::default()
-        }
-    }
 }

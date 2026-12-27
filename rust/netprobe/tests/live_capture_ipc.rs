@@ -33,7 +33,6 @@ use serviceradar_netprobe::{
     },
     config::Config,
     event_queue,
-    external_flow::SharedExternalFlowMatcher,
     framing::{read_frame, write_frame},
     metrics::Metrics,
     proto::netprobe::{
@@ -104,16 +103,14 @@ async fn start_netprobe_ipc(interfaces: &[&str]) -> Harness {
     ));
 
     let (shutdown, shutdown_rx) = watch::channel(false);
-    let (flow_tx, flow_rx) = event_queue::bounded(16);
+    let (_flow_tx, flow_rx) = event_queue::bounded(16);
     let (census_tx, _) = broadcast::channel(16);
     let (mdns_tx, _) = broadcast::channel(16);
     let server = IpcServer::new(
         &socket,
-        flow_tx,
         flow_rx,
         census_tx,
         mdns_tx,
-        SharedExternalFlowMatcher::new(0),
         RuntimeConfig::new(&config),
         Metrics::new().unwrap(),
         Some(Arc::clone(&service)),
