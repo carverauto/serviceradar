@@ -34,7 +34,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuditEventsLiveTest do
     %{conn: log_in_user(conn, user), events: events, marker: marker, at: at}
   end
 
-  test "the events load on the connected page, not in the static render", %{conn: conn, events: [event | _]} do
+  test "the events load on the connected page, not in the static render", %{conn: conn, marker: marker} do
+    # The newest row, so events other tests recorded cannot push it off the first page.
+    event = record(DateTime.utc_now(), marker)
     static_html = conn |> get("/settings/audit/events") |> html_response(200)
 
     assert static_html =~ "Loading security events."
