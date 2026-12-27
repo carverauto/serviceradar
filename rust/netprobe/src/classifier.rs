@@ -149,7 +149,7 @@ pub struct HostSignals {
     pub ipp_model_hint: Option<String>,
     pub rtsp_server: Option<String>,
     pub onvif_types: Vec<String>,
-    pub onvif_hardware: Vec<String>,
+    pub onvif_hardware: ModelState,
     pub sip_banner: Option<String>,
     pub sip_has_audio: bool,
     pub sip_has_video: bool,
@@ -579,7 +579,7 @@ struct FamilyState {
 /// Lossless, constant-size fold of model names compared case-insensitively:
 /// no model, exactly one, or more than one distinct model.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) enum ModelState {
+pub enum ModelState {
     #[default]
     Unseen,
     Unique(String),
@@ -587,7 +587,7 @@ pub(crate) enum ModelState {
 }
 
 impl ModelState {
-    fn add(&mut self, candidate: &str) {
+    pub fn add(&mut self, candidate: &str) {
         let trimmed = candidate.trim();
         if trimmed.is_empty() {
             return;
@@ -600,7 +600,7 @@ impl ModelState {
         }
     }
 
-    fn merge(&mut self, other: &ModelState) {
+    pub fn merge(&mut self, other: &ModelState) {
         match other {
             Self::Unseen => {}
             Self::Unique(model) => self.add(model),
@@ -619,10 +619,10 @@ struct FamilyHints {
 impl FamilyHints {
     fn merge_from(&mut self, signals: &HostSignals, rule_models: &ModelState) {
         self.rule_models.merge(rule_models);
+        self.packet_models.merge(&signals.onvif_hardware);
         for model in signals
             .mdns_model
             .iter()
-            .chain(signals.onvif_hardware.iter())
             .chain(signals.ipp_model_hint.iter())
         {
             self.packet_models.add(model);
@@ -1224,7 +1224,7 @@ mod tests {
                 HostSignals {
                     protocol: Some("onvif".to_owned()),
                     onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
-                    onvif_hardware: vec!["Model-B".to_owned()],
+                    onvif_hardware: ModelState::Unique("Model-B".to_owned()),
                     ..Default::default()
                 },
                 2_000,
@@ -1429,7 +1429,7 @@ mod tests {
                 HostSignals {
                     protocol: Some("onvif".to_owned()),
                     onvif_types: vec!["NetworkVideoDisplay".to_owned()],
-                    onvif_hardware: vec!["Display-B".to_owned()],
+                    onvif_hardware: ModelState::Unique("Display-B".to_owned()),
                     ..Default::default()
                 },
                 2,
@@ -1444,7 +1444,7 @@ mod tests {
         let display = || HostSignals {
             protocol: Some("onvif".to_owned()),
             onvif_types: vec!["NetworkVideoDisplay".to_owned()],
-            onvif_hardware: vec!["Display-A".to_owned()],
+            onvif_hardware: ModelState::Unique("Display-A".to_owned()),
             ..Default::default()
         };
         let storage = || HostSignals {
@@ -1719,13 +1719,13 @@ mod tests {
         let storage = || HostSignals {
             protocol: Some("onvif".to_owned()),
             onvif_types: vec!["NetworkVideoStorage".to_owned()],
-            onvif_hardware: vec!["NVR-A".to_owned()],
+            onvif_hardware: ModelState::Unique("NVR-A".to_owned()),
             ..Default::default()
         };
         let transmitter = || HostSignals {
             protocol: Some("onvif".to_owned()),
             onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
-            onvif_hardware: vec!["CAM-1".to_owned()],
+            onvif_hardware: ModelState::Unique("CAM-1".to_owned()),
             ..Default::default()
         };
         for (first, second) in [(storage(), transmitter()), (transmitter(), storage())] {
@@ -1786,7 +1786,7 @@ mod tests {
                 HostSignals {
                     protocol: Some("onvif".to_owned()),
                     onvif_types: vec!["NetworkVideoTransmitter".to_owned()],
-                    onvif_hardware: vec!["CAM-A".to_owned(), "CAM-B".to_owned()],
+                    onvif_hardware: ModelState::Conflict,
                     ..Default::default()
                 },
                 1,

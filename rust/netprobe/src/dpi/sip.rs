@@ -211,12 +211,9 @@ fn is_extension_prefix(name: &str) -> bool {
 
 fn is_extension_token(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
-    EXTENSION_PREFIXES.iter().any(|prefix| {
-        lower.strip_prefix(prefix).is_some_and(|rest| {
-            let digits = rest.strip_prefix(['.', '_', '-']).unwrap_or(rest);
-            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-        })
-    })
+    EXTENSION_PREFIXES
+        .iter()
+        .any(|prefix| lower.strip_prefix(prefix).is_some_and(is_number_like))
 }
 
 fn scan_sdp_media(slice: &[u8]) -> (bool, bool) {
@@ -307,6 +304,11 @@ m=video 4002 RTP/AVP 96\r\n";
                 Some("ExamplePhone T54W"),
             ),
             ("Yealink/96.86.0.70 SIP-T54W", Some("Yealink SIP-T54W")),
+            (
+                "ExamplePhone ext.12-34 ext/12-34 x12.34 T54W",
+                Some("ExamplePhone T54W"),
+            ),
+            ("ExamplePhone/ext_12-34", Some("ExamplePhone")),
             ("ExamplePhone/x1234", Some("ExamplePhone")),
             (
                 "Yealink/2.4.1 ExamplePhone/555-0100-1234",

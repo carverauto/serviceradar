@@ -5,6 +5,7 @@
 //! never builds an unbounded XML DOM and never emits credentials,
 //! paths, or non-allowlisted scopes.
 
+use crate::classifier::ModelState;
 use crate::dpi::text_headers::{
     MAX_TOKEN_LEN, bounded_slice, header_token, sanitize_token, split_header_block,
 };
@@ -20,7 +21,7 @@ pub struct CameraObservation {
     pub protocol: CameraProtocol,
     pub server: Option<String>,
     pub device_types: Vec<String>,
-    pub hardware: Vec<String>,
+    pub hardware: ModelState,
 }
 
 const RTSP_METHODS: &[&str] = &[
@@ -60,7 +61,7 @@ fn parse_rtsp(slice: &[u8]) -> Option<CameraObservation> {
         protocol: CameraProtocol::Rtsp,
         server: header_token(headers, "server"),
         device_types: Vec::new(),
-        hardware: Vec::new(),
+        hardware: ModelState::default(),
     })
 }
 
@@ -92,21 +93,18 @@ fn parse_onvif_ws_discovery(slice: &[u8]) -> Option<CameraObservation> {
         }
     }
 
-    let mut hardware: Vec<String> = Vec::new();
+    let mut hardware = ModelState::default();
     if let Some(scopes_raw) = element_body(entry, "Scopes") {
         for scope in scopes_raw.split_whitespace() {
             if let Some(value) = scope.strip_prefix("onvif://www.onvif.org/hardware/")
                 && let Some(value) = sanitize_scope_value(value)
-                && !hardware
-                    .iter()
-                    .any(|held| held.eq_ignore_ascii_case(&value))
             {
-                hardware.push(value);
+                hardware.add(&value);
             }
         }
     }
 
-    if device_types.is_empty() && hardware.is_empty() {
+    if device_types.is_empty() && hardware == ModelState::Unseen {
         return None;
     }
 
@@ -162,7 +160,7 @@ fn sanitize_scope_value(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CameraProtocol, parse_rtsp_or_onvif};
+    use super::{CameraProtocol, ModelState, parse_rtsp_or_onvif};
 
     #[test]
     fn parses_rtsp_server_and_onvif_allowlisted_scopes_only() {
@@ -178,7 +176,7 @@ mod tests {
         let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
         assert_eq!(obs.protocol, CameraProtocol::OnvifWsDiscovery);
         assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter"]);
-        assert_eq!(obs.hardware, vec!["CAM-100"]);
+        assert_eq!(obs.hardware, ModelState::Unique("CAM-100".to_owned()));
         assert!(!format!("{obs:?}").contains("Lobby"));
         assert!(!format!("{obs:?}").contains("secret-site"));
         assert!(!format!("{obs:?}").contains("token=abc"));
@@ -194,11 +192,19 @@ mod tests {
     }
 
     #[test]
-    fn keeps_every_distinct_hardware_scope_in_one_announcement() {
+    fn repeated_hardware_scopes_differing_only_in_case_stay_unique() {
+        let onvif = br#"<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>
+<d:Scopes>onvif://www.onvif.org/hardware/CAM-A onvif://www.onvif.org/hardware/cam-a</d:Scopes></d:ProbeMatch></d:ProbeMatches>"#;
+        let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
+        assert_eq!(obs.hardware, ModelState::Unique("CAM-A".to_owned()));
+    }
+
+    #[test]
+    fn distinct_hardware_scopes_in_one_announcement_conflict() {
         let onvif = br#"<d:ProbeMatches><d:ProbeMatch><d:Types>dn:NetworkVideoTransmitter</d:Types>
 <d:Scopes>onvif://www.onvif.org/hardware/CAM-A onvif://www.onvif.org/hardware/CAM-B onvif://www.onvif.org/hardware/CAM-A</d:Scopes></d:ProbeMatch></d:ProbeMatches>"#;
         let obs = parse_rtsp_or_onvif(onvif).expect("ONVIF ProbeMatches parses");
-        assert_eq!(obs.hardware, vec!["CAM-A", "CAM-B"]);
+        assert_eq!(obs.hardware, ModelState::Conflict);
     }
 
     #[test]
@@ -213,7 +219,7 @@ onvif://www.onvif.org/hardware/CAM-B</d:Scopes></d:ProbeMatch></d:ProbeMatches>"
         );
         assert!(onvif.len() < crate::dpi::text_headers::MAX_SNAP_BYTES);
         let obs = parse_rtsp_or_onvif(onvif.as_bytes()).expect("ONVIF ProbeMatches parses");
-        assert_eq!(obs.hardware, vec!["CAM-A", "CAM-B"]);
+        assert_eq!(obs.hardware, ModelState::Conflict);
     }
 
     #[test]
@@ -261,7 +267,7 @@ onvif://www.onvif.org/hardware/CAM-B</d:Scopes></d:ProbeMatch></d:ProbeMatches>"
 <d:Scopes>onvif://www.onvif.org/hardware/CAM-200</d:Scopes></d:Hello></s:Body></s:Envelope>"#;
         let obs = parse_rtsp_or_onvif(hello).expect("ONVIF Hello parses");
         assert_eq!(obs.device_types, vec!["NetworkVideoTransmitter"]);
-        assert_eq!(obs.hardware, vec!["CAM-200"]);
+        assert_eq!(obs.hardware, ModelState::Unique("CAM-200".to_owned()));
         assert!(parse_rtsp_or_onvif(&hello[..hello.len() - 30]).is_none());
     }
 

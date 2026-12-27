@@ -249,7 +249,7 @@ fn parse_dhcpv4_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
     if !ended && offset < payload.len() {
         prl_complete = false;
     }
-    if !prl_complete {
+    if bounds.classification && !prl_complete {
         summary.parameter_request_list.clear();
     }
 
@@ -322,7 +322,7 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
                 let remaining = bounds
                     .max_prl_len
                     .saturating_sub(summary.parameter_request_list.len());
-                prl_complete &= value.len() / 2 <= remaining;
+                prl_complete &= value.len() % 2 == 0 && value.len() / 2 <= remaining;
                 for chunk in value.as_chunks::<2>().0.iter().take(remaining) {
                     summary
                         .parameter_request_list
@@ -346,10 +346,10 @@ fn parse_dhcpv6_with(payload: &[u8], bounds: ParseBounds) -> Option<DhcpInternal
         }
     }
 
-    if offset + 4 <= payload.len() {
+    if offset < payload.len() {
         prl_complete = false;
     }
-    if !prl_complete {
+    if bounds.classification && !prl_complete {
         summary.parameter_request_list.clear();
     }
 
@@ -567,6 +567,42 @@ mod tests {
                 .parameter_request_list
                 .is_empty()
         );
+
+        let mut odd_oro = vec![1u8, 0xaa, 0xbb, 0xcc];
+        odd_oro.extend_from_slice(&dhcpv6_option(6, &[&[0x00, 0x17, 0x00]]));
+        assert!(
+            parse_dhcpv6_internal(&odd_oro)
+                .expect("parses")
+                .summary
+                .parameter_request_list
+                .is_empty()
+        );
+        assert_eq!(
+            parse_dhcpv6(&odd_oro)
+                .expect("parses")
+                .parameter_request_list,
+            vec![23]
+        );
+        for trailing in 1..=3usize {
+            let mut short_tail = vec![1u8, 0xaa, 0xbb, 0xcc];
+            short_tail.extend_from_slice(&dhcpv6_option(6, &[&23u16.to_be_bytes()]));
+            short_tail.extend_from_slice(&[0x00, 0x06, 0x00][..trailing]);
+            assert!(
+                parse_dhcpv6_internal(&short_tail)
+                    .expect("parses")
+                    .summary
+                    .parameter_request_list
+                    .is_empty(),
+                "trailing={trailing}"
+            );
+            assert_eq!(
+                parse_dhcpv6(&short_tail)
+                    .expect("parses")
+                    .parameter_request_list,
+                vec![23],
+                "trailing={trailing}"
+            );
+        }
 
         let mut exactly_64 = vec![0u8; 240];
         exactly_64[0] = 1;
