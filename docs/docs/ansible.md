@@ -46,7 +46,7 @@ AWX usually lives in the customer's private network. ServiceRadar core cannot re
 | Entrypoint | Mode | Purpose |
 |---|---|---|
 | `run_check` | On-demand via `CommandRequest` | AWX health, catalog, launch, status, and cancellation verbs |
-| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses; DIRE adds `awx` to admitted devices' `discovery_sources` and records the AWX host under `metadata.awx` and `metadata.awx_memberships` |
+| `inventory_sync` | Scheduled assignment | Walks AWX inventories and emits a `DeviceDiscovery` aggregate via the same pipeline `proxmox-inventory` uses. See [inventory admission](#4-watch-inventory-flow-in-automatically). |
 
 **Two playbook sources**, both surfaced as `Playbook` rows with a `source_type` discriminator:
 
@@ -95,11 +95,9 @@ ServiceRadar ships the `awx` plugin as a signed, ready-to-import package. Import
 it through ServiceRadar's plugin staging flow — the platform requires cosign
 verification against the release key for plugin imports; see the [WASM Plugins](./wasm-plugins.md)
 guide for the publishing flow. Then assign both plugin manifests to the agent(s)
-that reach your AWX network. The `inventory_sync` assignment is what records AWX membership on devices.
-Without it, no device gains the `awx` discovery source or AWX membership evidence.
+that reach your AWX network. Assign `inventory_sync` to [sync AWX memberships](#4-watch-inventory-flow-in-automatically).
 A complete sync can retire missing memberships. See the
 [DIRE identity model](./dire-identity-model.md) for when a device loses its AWX source.
-
 
 When several `awx` assignments coexist on the agent, `AwxClient` selects the
 command assignment in this order: the sole enabled `awx` assignment, a unique
@@ -358,7 +356,7 @@ The binding filter reflects whether a catalog row carries an AWX job-template ID
 
 The Launch page validates the targets:
 
-- All devices must be `ansible_managed`.
+- Each target needs an [approved AWX membership](#5-approve-awx-memberships) in the selected inventory.
 - All devices must point at the same AWX controller. Mixed-controller selections are rejected with a clear error.
 
 **Run Action** lists provider-neutral, non-Ansible actions only. All Ansible
@@ -366,7 +364,7 @@ execution starts through **Launch Playbook** and its reviewed typed inputs.
 
 ### Launch against a single device
 
-On a device detail page, the Ansible panel shows **Launch Playbook** when all of the following are true: you have `ansible.runs.launch`, the device is not soft-deleted, and the device is `ansible_managed`.
+On a device detail page, the Ansible panel recognizes [AWX inventory evidence](#4-watch-inventory-flow-in-automatically) such as the `awx` discovery source. It shows **Launch Playbook** if you have `ansible.runs.launch` and the device is not soft-deleted. The button stays disabled until a playbook is available.
 
 Clicking it opens the launch flow with that device pre-filled. With `ansible.runs.view`, the same panel also shows recent canonical operation history, with evidence links to `/ansible/operations/:id`; launch-only operators do not receive operation-history links or content.
 
