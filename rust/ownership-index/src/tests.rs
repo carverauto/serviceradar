@@ -4319,3 +4319,114 @@ fn cache_resolved_workload_counts_like_an_explicit_one() {
     }
     assert_accounting(&shard);
 }
+
+#[test]
+fn shorter_capped_open_never_replaces_metadata_seen_later() {
+    // Oracle: design.md requires arrival-order independence and keeps the
+    // metadata of the latest observation. OPEN [0, 80) observed at 20 with
+    // remote R2 expires and is omitted at 90; an OPEN observed at 10 (validity
+    // to 70) is older, so the owner and remote from 20 remain.
+    let newer = owner(b"agent-order", 1, b"ctr-newer", b"");
+    let older = owner(b"agent-order", 1, b"ctr-older", b"");
+    let sock = EndpointKey::new(1, 6, ip6(217), 443);
+    let key = EventKey::Endpoint(sock);
+    let r2 = RemoteEndpoint {
+        ip: ip6(218),
+        port: 443,
+    };
+    let r1 = RemoteEndpoint {
+        ip: ip6(219),
+        port: 443,
+    };
+    let mut shard = OwnershipShard::new(ShardConfig {
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    let mut first = socket_ev(LeaseOp::Open, key, 1, 0, 20, 60, false);
+    first.remote = Some(r2);
+    assert_eq!(shard.apply_event(&newer, &first), Ok(true));
+    shard.advance_time(81);
+    assert!(shard.begin_snapshot(b"agent-order", 90));
+    assert_eq!(shard.complete_snapshot(b"agent-order"), 0);
+    let mut late = socket_ev(LeaseOp::Open, key, 1, 0, 10, 60, false);
+    late.remote = Some(r1);
+    assert_eq!(shard.apply_event(&older, &late), Ok(true));
+    match shard.lookup_with_skew(&LookupKey::Endpoint(sock), 30, 0) {
+        LookupOutcome::Found {
+            owner_id, remote, ..
+        } => {
+            assert_eq!(shard.owner(owner_id).unwrap().container_id, b"ctr-newer");
+            assert_eq!(remote, Some(r2));
+        }
+        other => panic!("expected owner, got {other:?}"),
+    }
+    assert_accounting(&shard);
+}
+
+#[test]
+fn refused_member_renewed_before_completion_stays_live() {
+    // Oracle: the snapshot contract closes only leases the snapshot omitted.
+    // A reported at 70 was refused by the history cap, then renewed at 90
+    // after B closed; completing the snapshot must not close A.
+    let a = owner(b"agent-renewed", 1, b"", b"");
+    let b = owner(b"agent-renewed", 2, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(220), 443);
+    let key = EventKey::Endpoint(sock);
+    let mut shard = OwnershipShard::new(ShardConfig {
+        history_cap: 1,
+        horizon_secs: 100,
+        ..ShardConfig::default()
+    });
+    shard.advance_time(0);
+    assert!(shard.begin_snapshot(b"agent-renewed", 70));
+    let report_b = socket_ev(LeaseOp::Snapshot, key, 2, 60, 70, 600, false);
+    assert_eq!(shard.apply_event(&b, &report_b), Ok(true));
+    let report_a = socket_ev(LeaseOp::Snapshot, key, 1, 0, 70, 60, false);
+    assert_eq!(shard.apply_event(&a, &report_a), Ok(true));
+    let close_b = socket_ev(LeaseOp::Close, key, 2, 60, 80, 600, true);
+    assert_eq!(shard.apply_event(&b, &close_b), Ok(true));
+    let renew_a = socket_ev(LeaseOp::Renew, key, 1, 0, 90, 60, false);
+    assert_eq!(shard.apply_event(&a, &renew_a), Ok(true));
+    shard.complete_snapshot(b"agent-renewed");
+    assert!(matches!(
+        shard.lookup_with_skew(&LookupKey::Endpoint(sock), 100, 0),
+        LookupOutcome::Found { closed: false, .. }
+    ));
+    assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 100), Some(1));
+    assert_accounting(&shard);
+}
+
+#[test]
+fn close_after_ttl_lapse_matches_close_before_open() {
+    // Oracle: design.md requires arrival-order independence, and a CLOSE at
+    // 65 ends validity at 65. OPEN [0, 60) with CLOSE(65) is owned at 63 in
+    // either delivery order.
+    let o = owner(b"agent-lapse", 1, b"", b"");
+    let sock = EndpointKey::new(1, 6, ip6(221), 443);
+    let key = EventKey::Endpoint(sock);
+    let open = socket_ev(LeaseOp::Open, key, 1, 0, 0, 60, false);
+    let close = socket_ev(LeaseOp::Close, key, 1, 0, 65, 60, true);
+    for close_first in [true, false] {
+        let mut shard = OwnershipShard::new(ShardConfig {
+            horizon_secs: 100,
+            ..ShardConfig::default()
+        });
+        shard.advance_time(0);
+        let order = if close_first {
+            [&close, &open]
+        } else {
+            [&open, &close]
+        };
+        for ev in order {
+            assert_eq!(shard.apply_event(&o, ev), Ok(true));
+        }
+        assert_eq!(
+            found_pid(&shard, &LookupKey::Endpoint(sock), 63),
+            Some(1),
+            "close_first={close_first}"
+        );
+        assert_eq!(found_pid(&shard, &LookupKey::Endpoint(sock), 65), None);
+        assert_accounting(&shard);
+    }
+}
