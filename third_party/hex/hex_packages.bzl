@@ -14,7 +14,7 @@ HEX_PACKAGES = [
     ("ash_cloak", "ash_cloak", "0.4.0", "d55bde03e90f8e31436ebec069681cbdab0875de52efe0939e5e2c3f32b91efd"),
     ("ash_credo", "ash_credo", "0.19.0", "bf9be3caa72699b013330cbb6468362fb3a3bd6574f32a7ba2b79fec10400ae7"),
     ("ash_events", "ash_events", "0.7.0", "336b3b22da849d1a121dd536d0020c236ddd183507b78491a7420a5bc7925cd5"),
-    ("ash_json_api", "ash_json_api", "1.7.1", "0ff72b51d99c93f7ee655d2d5e10b29f5561ad36a0ee11dadcbcec7a4b995368"),
+    ("ash_json_api", "ash_json_api", "1.9.0", "cc3b9e197004ac1a3f0bb29015bf5d1c167628408a2334c887b492f7dbc3120b"),
     ("ash_oban", "ash_oban", "0.8.14", "d3002ba8be675257393e6d6719a871c502f39c6c0901bfbeef9eb62c06838279"),
     ("ash_paper_trail", "ash_paper_trail", "0.7.0", "6c2a2153aad2b5568288e06531c5c057aad049fe5d522b6e91a3991cc91fc7d5"),
     ("ash_phoenix", "ash_phoenix", "2.3.27", "0126f0953b02609e272d568ecb02183e11370d40ec9d0ddebd55a797341e4ceb"),
