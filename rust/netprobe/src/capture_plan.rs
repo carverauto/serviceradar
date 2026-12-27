@@ -96,8 +96,10 @@ impl CapturePlan {
 
     /// Moves interfaces that were present when the plan was made but could not
     /// be captured at startup (they disappeared before opening or resolution)
-    /// from `present` to `missing`.
+    /// from `present` to `missing`, and drops them from `available`.
     pub fn mark_missing(&mut self, names: &[String]) {
+        self.available
+            .retain(|available| !names.contains(available));
         for name in names {
             if let Some(index) = self.present.iter().position(|present| present == name) {
                 self.missing.push(self.present.remove(index));
@@ -195,6 +197,13 @@ mod tests {
 
         assert_eq!(plan.present, names(&["eth-test0"]));
         assert_eq!(plan.missing, names(&["eth-test1"]));
+        assert_eq!(plan.available, names(&["eth-test0"]));
+        assert_eq!(
+            plan.health_details()
+                .get(DETAIL_AVAILABLE)
+                .map(String::as_str),
+            Some("eth-test0")
+        );
         assert_eq!(
             plan.health_details()
                 .get(DETAIL_MISSING)

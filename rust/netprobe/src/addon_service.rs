@@ -865,6 +865,18 @@ mod tests {
                 .map(String::as_str),
             Some("eth-test1")
         );
+        assert_eq!(
+            health
+                .details
+                .get(crate::capture_plan::DETAIL_AVAILABLE)
+                .map(String::as_str),
+            Some("eth-test0")
+        );
+        assert!(
+            !health
+                .degradation_reason
+                .contains("available: eth-test0, eth-test1")
+        );
     }
 
     #[tokio::test]

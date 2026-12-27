@@ -342,13 +342,13 @@ fn start_capture(
     };
     default_route_carriers.carriers.extend(binding.confirmed);
     tap_interfaces.extend(binding.promoted);
-    let has_carrier_tap = default_route_carriers.confirms_any_carrier(&config.capture_interfaces);
-    *default_route_capture |= has_carrier_tap;
     let tap_names = interface_names(&tap_interfaces);
+    let has_carrier_tap = default_route_carriers.confirms_any_carrier(&tap_names);
+    *default_route_capture |= has_carrier_tap;
     let mirror_names = interface_names(&binding.mirrors);
     if let Err(err) = isolate_unresolved_mirrors(
         &default_route_carriers,
-        &config.capture_interfaces,
+        &tap_names,
         &unresolved_mirrors,
         mirror_resolution,
     ) {
@@ -591,10 +591,11 @@ where
 }
 
 // Interfaces that failed resolution are dropped with a warning only while a
-// confirmed default-route carrier is captured; otherwise the failure is fatal.
+// resolved, confirmed default-route carrier is on the TC tap; otherwise the
+// failure is fatal.
 fn isolate_unresolved_mirrors(
     carriers: &DefaultRouteCarriers,
-    configured: &[String],
+    tap_interfaces: &[String],
     unresolved: &[String],
     resolution: Result<()>,
 ) -> Result<()> {
@@ -602,7 +603,7 @@ fn isolate_unresolved_mirrors(
         return Ok(());
     }
     isolate_mirror_setup(
-        carriers.confirms_any_carrier(configured),
+        carriers.confirms_any_carrier(tap_interfaces),
         unresolved,
         || resolution,
     )
@@ -1376,10 +1377,24 @@ fn ifindex_to_name(ifindex: u32) -> Option<String> {
 // Returns every default-route ifindex discovered, plus whether discovery
 // completed. On failure the ifindexes found before it are still returned.
 fn ipv4_default_route_ifindexes_netlink() -> (Vec<u32>, io::Result<()>) {
-    let (ifindexes, status) = dump_ipv4_default_route_ifindexes_once();
+    retry_interrupted_dump(dump_ipv4_default_route_ifindexes_once)
+}
+
+// An interrupted dump is retried once. A complete retry is authoritative; a
+// failed retry keeps every ifindex either attempt found.
+fn retry_interrupted_dump<F>(mut dump: F) -> (Vec<u32>, io::Result<()>)
+where
+    F: FnMut() -> (Vec<u32>, io::Result<()>),
+{
+    let (mut ifindexes, status) = dump();
     match status {
         Err(err) if err.kind() == io::ErrorKind::Interrupted => {
-            dump_ipv4_default_route_ifindexes_once()
+            let (retried, status) = dump();
+            if status.is_ok() {
+                return (retried, status);
+            }
+            ifindexes.extend(retried);
+            (ifindexes, status)
         }
         status => (ifindexes, status),
     }
@@ -2734,8 +2749,9 @@ mod mode_tests {
         DefaultRouteCarriers, DefaultRoutes, NexthopObject, TcProgramSet, allowlist_entry_config,
         attach_capture_tc_programs, bind_mirrors_rechecking_routes, build_allowlist_entries,
         collect_default_route, collect_nexthop, default_route_carriers, default_route_ifindexes,
-        isolate_mirror_setup, isolate_unresolved_mirrors, netlink_align, parse_netlink_dump,
-        partition_capture_interfaces, resolve_capture_interfaces, resolve_nexthop_ifindexes,
+        interface_names, isolate_mirror_setup, isolate_unresolved_mirrors, netlink_align,
+        parse_netlink_dump, partition_capture_interfaces, resolve_capture_interfaces,
+        resolve_nexthop_ifindexes, retry_interrupted_dump,
     };
 
     // eBPF ABI (rust/netprobe/ebpf/src/lib.rs): INTERFACE_FLAG_TC_TAP = 1 << 0.
@@ -3420,16 +3436,21 @@ mod mode_tests {
         let (taps, mirrors) = partition_capture_interfaces(&interfaces, |name| name == "eth0");
         assert_eq!(taps, vec![iface("eth0", 2, 1)]);
         assert!(mirrors.is_empty());
-        isolate_unresolved_mirrors(&carriers, &names, &unresolved, mirror_resolution).unwrap();
+        isolate_unresolved_mirrors(
+            &carriers,
+            &interface_names(&taps),
+            &unresolved,
+            mirror_resolution,
+        )
+        .unwrap();
 
         let mirror_only = vec!["eth-mirror1".to_owned()];
         let no_carriers = known_carriers(&[]);
         let (interfaces, unresolved, mirror_resolution) =
             resolve_capture_interfaces(&mirror_only, &no_carriers, resolve).unwrap();
         assert!(interfaces.is_empty());
-        let err =
-            isolate_unresolved_mirrors(&no_carriers, &mirror_only, &unresolved, mirror_resolution)
-                .unwrap_err();
+        let err = isolate_unresolved_mirrors(&no_carriers, &[], &unresolved, mirror_resolution)
+            .unwrap_err();
         assert!(format!("{err:#}").contains("eth-mirror1 vanished"));
 
         let tap_failure =
@@ -3455,7 +3476,13 @@ mod mode_tests {
             partition_capture_interfaces(&interfaces, |name| carriers.contains(name));
         assert_eq!(taps, vec![iface("eth0", 2, 1)]);
         assert!(mirrors.is_empty());
-        isolate_unresolved_mirrors(&carriers, &names, &unresolved, mirror_resolution).unwrap();
+        isolate_unresolved_mirrors(
+            &carriers,
+            &interface_names(&taps),
+            &unresolved,
+            mirror_resolution,
+        )
+        .unwrap();
 
         let mirrors_only = vec!["eth-mirror1".to_owned(), "eth-mirror2".to_owned()];
         let no_confirmed = incomplete_carriers();
@@ -3472,7 +3499,7 @@ mod mode_tests {
         assert_eq!(taps, vec![iface("eth-mirror1", 3, 1)]);
         let err = isolate_unresolved_mirrors(
             &no_confirmed,
-            &mirrors_only,
+            &interface_names(&taps),
             &unresolved,
             mirror_resolution,
         )
@@ -3486,6 +3513,76 @@ mod mode_tests {
             }
         };
         assert!(resolve_capture_interfaces(&names, &carriers, carrier_vanished).is_err());
+    }
+
+    #[test]
+    fn a_carrier_that_failed_resolution_never_permits_isolating_a_mirror_failure() {
+        let names = vec!["eth-a".to_owned(), "eth-b".to_owned()];
+        let resolve = |name: &str| -> anyhow::Result<Vec<AfXdpInterface>> {
+            match name {
+                "eth-b" => Ok(vec![iface("eth-b", 3, 1)]),
+                other => anyhow::bail!("{other} vanished"),
+            }
+        };
+        let startup = known_carriers(&[]);
+        let (interfaces, unresolved, mirror_resolution) =
+            resolve_capture_interfaces(&names, &startup, resolve).unwrap();
+        assert_eq!(unresolved, vec!["eth-a".to_owned()]);
+        let (taps, candidates) =
+            partition_capture_interfaces(&interfaces, |name| startup.contains(name));
+        assert!(taps.is_empty());
+
+        let mut discoveries = VecDeque::from([known_carriers(&["eth-a"])]);
+        let binding = bind_mirrors_rechecking_routes(
+            &candidates,
+            |_mirrors| -> anyhow::Result<()> { anyhow::bail!("XDP attach failed on eth-b") },
+            || discoveries.pop_front().unwrap(),
+        );
+        let mut carriers = startup;
+        carriers.carriers.extend(binding.confirmed);
+        assert!(carriers.is_confirmed_carrier("eth-a"));
+        let mut tap_names = interface_names(&taps);
+        tap_names.extend(interface_names(&binding.promoted));
+        assert!(tap_names.is_empty());
+
+        let err = isolate_unresolved_mirrors(&carriers, &tap_names, &unresolved, mirror_resolution)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("eth-a vanished"));
+        let err = isolate_mirror_setup(
+            carriers.confirms_any_carrier(&tap_names),
+            &interface_names(&binding.mirrors),
+            || binding.bound,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("XDP attach failed on eth-b"));
+    }
+
+    #[test]
+    fn an_interrupted_dump_whose_retry_fails_keeps_both_attempts() {
+        let mut attempts = VecDeque::from([
+            (
+                vec![7],
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+            ),
+            (
+                vec![9],
+                Err(std::io::Error::from_raw_os_error(nix::libc::EBUSY)),
+            ),
+        ]);
+        let (ifindexes, status) = retry_interrupted_dump(|| attempts.pop_front().unwrap());
+        assert_eq!(ifindexes, vec![7, 9]);
+        assert_eq!(status.unwrap_err().raw_os_error(), Some(nix::libc::EBUSY));
+
+        let mut attempts = VecDeque::from([
+            (
+                vec![7],
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+            ),
+            (vec![9], Ok(())),
+        ]);
+        let (ifindexes, status) = retry_interrupted_dump(|| attempts.pop_front().unwrap());
+        assert_eq!(ifindexes, vec![9]);
+        assert!(status.is_ok());
     }
 
     #[test]
