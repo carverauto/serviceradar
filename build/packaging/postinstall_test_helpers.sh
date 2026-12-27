@@ -3,11 +3,41 @@
 # sets test_root to its scratch root before it calls them.
 
 # Owners that the tests put into the installers in place of "root:root",
-# "serviceradar:serviceradar" and "root:serviceradar". Without root those accounts
-# are the runner's own uid, so the recorded chown calls carry these tokens instead.
+# "serviceradar:serviceradar", "root:serviceradar", "nats:nats" and
+# "nats:serviceradar". Without root those accounts are the runner's own uid, so the
+# recorded chown calls carry these tokens instead.
 root_token=held-by-root:held-by-root
 service_token=held-by-service:held-by-service
 rootgroup_token=held-by-root:held-by-service
+nats_token=held-by-nats:held-by-nats
+natsgroup_token=held-by-nats:held-by-service
+
+# Rewrites, in an installer on stdin, the directories that hold the shared ones to
+# the scratch root, and /bin/pwd to the stand-in for it.
+rewrite_trusted_parents() {
+    sed -E \
+        -e "s#(cd -P|root_path) /(var/lib|var/log|etc)([ )])#\\1 $test_root/\\2\\3#g" \
+        -e "s#/bin/pwd#$test_root/bin/entered-pwd#g"
+}
+
+# write_entered_pwd [PATH]
+# Puts the stand-in for /bin/pwd in the scratch root. Given PATH, it replaces that
+# directory by a link to the outside directory just before it answers for a shell that
+# is in it.
+write_entered_pwd() {
+    {
+        echo '#!/usr/bin/env bash'
+        printf 'test_root=%q\npath=%q\n' "$test_root" "${1:-}"
+        cat <<'EOF'
+if [[ -n "$path" && ! -L "$path" && "$(/bin/pwd -P)" == "$path" ]]; then
+    mv "$path" "$test_root/moved"
+    ln -s "$test_root/outside" "$path"
+fi
+exec /bin/pwd "$@"
+EOF
+    } > "$test_root/bin/entered-pwd"
+    chmod +x "$test_root/bin/entered-pwd"
+}
 
 # Prints the owner that the last recorded chown gave a path, counting a recursive
 # chown of one of its ancestors.
@@ -66,6 +96,7 @@ note_chown() {
         if [[ -z "$owner" ]]; then
             owner="$arg"
         else
+            [[ "$arg" != . ]] || arg="$PWD"
             echo "$owner ${arg%/} $recursive" >> "$test_root/owners.log"
         fi
     done

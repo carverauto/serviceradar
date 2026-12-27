@@ -1,15 +1,59 @@
 #!/bin/sh
 set -e
 
+# What /var/lib and /etc resolve to is trusted: only root can change it, and root may
+# have made one of them, or /var, a link. It is resolved once, here. The rest of a
+# path is not trusted, because the service account may be able to replace entries
+# there, so in_dir compares it literally.
+real_state_dir="$(cd -P /var/lib && /bin/pwd -P)/serviceradar"
+real_config_dir="$(cd -P /etc && /bin/pwd -P)/serviceradar"
+
+# in_dir DIR COMMAND...
+# Run COMMAND on ".", from inside DIR, if the shell really is in DIR and not in the
+# target of a link. Whatever happens to the path afterwards, the command reaches that
+# directory. /bin/pwd asks the kernel where the shell is. The builtin is not used,
+# because in bash it answers from the path name that cd was given.
+in_dir() (
+    dir="$1"
+    shift
+    case "$dir" in
+        /var/lib/serviceradar*) expected="$real_state_dir${dir#/var/lib/serviceradar}" ;;
+        /etc/serviceradar*) expected="$real_config_dir${dir#/etc/serviceradar}" ;;
+        *)
+            echo "Error: $dir is not in a shared directory" >&2
+            exit 1
+            ;;
+    esac
+    cd -P "$dir" || exit 1
+    if [ "$(/bin/pwd -P)" != "$expected" ]; then
+        echo "Error: refusing symlinked $dir" >&2
+        exit 1
+    fi
+    "$@" .
+)
+
+# Print the write access that group and others have to a directory, as a chmod
+# argument. A lock takes away nothing else, so nothing else is saved and given back:
+# the setuid, setgid and sticky bits never pass through this script.
+shared_write_access() {
+    access="$(in_dir "$1" stat -c '%A')" || return 1
+    case "$access" in
+        ?????w??w*) echo go+w ;;
+        ?????w*) echo g+w ;;
+        ????????w*) echo o+w ;;
+        *) echo go-w ;;
+    esac
+}
+
 # Without a mode argument, group and others lose write access while the directory is
-# locked, and the mode it had is saved. restore_saved_modes gives the saved modes
-# back, children first; it also runs when the script stops early, while the
-# directories that hold them are still locked.
+# locked, and what they had is saved. restore_saved_modes gives it back, children
+# first; it also runs when the script stops early. The scanner add-on's unit sets 2770
+# on the endpoint-inventory directories. Its setgid bit is not touched here.
 saved_modes=""
 restore_saved_modes() {
     restore_status=0
     for entry in $saved_modes; do
-        chmod "${entry%%:*}" "${entry#*:}" || restore_status=1
+        in_dir "${entry#*:}" chmod "${entry%%:*}" || restore_status=1
     done
     saved_modes=""
     return "$restore_status"
@@ -17,6 +61,9 @@ restore_saved_modes() {
 trap 'restore_saved_modes || exit 1' EXIT
 trap 'exit 1' HUP INT TERM
 
+# systemd gives a directory that a unit lists in StateDirectory= back to its owner
+# when the unit starts, which can happen while this script runs. A lock on a parent is
+# therefore not enough to rely on a path below it; each change goes through in_dir.
 lock_runtime_dir() {
     dir="$1"
     mode="${2:-}"
@@ -29,31 +76,17 @@ lock_runtime_dir() {
         exit 1
     fi
     mkdir -p "$dir"
-    if [ -L "$dir" ] || [ ! -d "$dir" ]; then
-        echo "Error: refusing non-directory $dir" >&2
-        exit 1
-    fi
     if [ -z "$mode" ]; then
-        saved_mode="$(stat -c '%a' "$dir")"
+        saved_mode="$(shared_write_access "$dir")"
         saved_modes="$saved_mode:$dir $saved_modes"
     fi
-    chown -h root:root "$dir"
-    if [ -n "$mode" ]; then
-        chmod "$mode" "$dir"
-    else
-        chmod go-w "$dir"
-    fi
+    in_dir "$dir" chown root:root
+    in_dir "$dir" chmod "${mode:-go-w}"
 }
 
 own_runtime_dir() {
-    dir="$1"
-    mode="$2"
-    if [ -L "$dir" ] || [ ! -d "$dir" ]; then
-        echo "Error: refusing non-directory $dir" >&2
-        exit 1
-    fi
-    chown -h serviceradar:serviceradar "$dir"
-    chmod "$mode" "$dir"
+    in_dir "$1" chown serviceradar:serviceradar
+    in_dir "$1" chmod "$2"
 }
 
 # Create serviceradar group if it doesn't exist
@@ -133,13 +166,13 @@ if [ -L /etc/serviceradar/host-trust ]; then
     exit 1
 fi
 if [ -d /etc/serviceradar/host-trust ]; then
-    chown -h root:root /etc/serviceradar/host-trust
-    chmod 0755 /etc/serviceradar/host-trust
+    in_dir /etc/serviceradar/host-trust chown root:root
+    in_dir /etc/serviceradar/host-trust chmod 0755
 fi
 restore_saved_modes
 chown -h -R serviceradar:serviceradar /etc/serviceradar/checkers
 chown -h -R serviceradar:serviceradar /etc/serviceradar/sidecars
-chmod 755 /etc/serviceradar/
+in_dir /etc/serviceradar chmod 755
 
 if [ -x /usr/local/bin/serviceradar-agent-updater ]; then
     chown root:serviceradar /usr/local/bin/serviceradar-agent-updater
