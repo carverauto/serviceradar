@@ -268,3 +268,23 @@ fn redact_query_rows_json_follows_policy_and_entity() {
     assert!(redact_query_rows_json("in:logs", "not json", enabled).is_err());
     assert!(redact_query_rows_json("in:logs", rows, "{").is_err());
 }
+
+#[test]
+fn promoted_text_follows_the_same_policy_as_the_original_log() {
+    let raw = "password=example-pass";
+    let masked = "password=[REDACTED]";
+    let rows = json!([{
+        "body": raw, "title": raw, "description": raw, "message": raw,
+        "metadata": {"event_summary": {"body": raw}, "event_id": "event-1"}
+    }]).to_string();
+    for query in ["in:logs", "in:events", "in:alerts"] {
+        assert_eq!(redact_query_rows_json(query, &rows, r#"{"enabled":false}"#).unwrap(), None);
+        let result = redact_query_rows_json(query, &rows, r#"{"enabled":true}"#).unwrap().unwrap();
+        let page: serde_json::Value = serde_json::from_str(&result).unwrap();
+        for key in ["body", "title", "description", "message"] {
+            assert_eq!(page[0][key], masked);
+        }
+        assert_eq!(page[0]["metadata"]["event_summary"]["body"], masked);
+        assert_eq!(page[0]["metadata"]["event_id"], "event-1");
+    }
+}

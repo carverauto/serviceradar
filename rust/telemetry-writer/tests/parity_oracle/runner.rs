@@ -83,6 +83,9 @@ pub struct FireKeyVector {
 
 #[derive(Debug, Deserialize)]
 pub struct OracleCase {
+    pub published_at_us: Option<i64>,
+    pub stored_at_us: Option<i64>,
+    pub expected_created_at: Option<String>,
     pub id: String,
     pub family: String,
     pub dataset: String,
@@ -393,7 +396,7 @@ pub fn build_msg<'a>(case: &'a OracleCase, payload: &'a [u8], stream_seq: u64) -
         leaf_source: None,
         late_admission_grant: None,
         edge_transport_provenance,
-        received_at_us: SYNTHETIC_TS_MICROS,
+        received_at_us: case.published_at_us.unwrap_or(SYNTHETIC_TS_MICROS),
     }
 }
 

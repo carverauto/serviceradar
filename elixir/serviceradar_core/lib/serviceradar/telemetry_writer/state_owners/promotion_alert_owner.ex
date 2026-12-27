@@ -194,7 +194,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
 
   defp build_alert_config(payload, fire_key, rule_id, event_id) do
     base_override = decode_json_map(get_field(payload, :alert_config_json))
-    summary = decode_json_map(get_field(payload, :event_summary_json))
 
     metadata =
       base_override
@@ -206,12 +205,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner do
         "event_id" => event_id
       })
       |> maybe_put_map("service_name", non_empty_or_nil(get_field(payload, :service_name)))
-      |> maybe_put_map("event_summary", if(map_size(summary) > 0, do: summary))
 
     base_override
     |> maybe_put_default("title", non_empty_or_nil(get_field(payload, :title)))
     |> maybe_put_default("description", non_empty_or_nil(get_field(payload, :description)))
-    |> maybe_put_default("severity", non_empty_or_nil(get_field(payload, :severity)))
     |> Map.put("metadata", metadata)
   end
 

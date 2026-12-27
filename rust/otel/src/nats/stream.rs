@@ -108,7 +108,7 @@ fn required_subjects(config: &NATSConfig) -> Vec<String> {
 fn create_stream_config(config: &NATSConfig) -> jetstream::stream::Config {
     jetstream::stream::Config {
         name: config.stream.clone(),
-        subjects: required_subjects(config),
+        subjects: reconcile_subjects(&[], &required_subjects(config)),
         storage: StorageType::File,
         max_bytes: config.max_bytes,
         max_age: config.max_age,

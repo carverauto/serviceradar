@@ -286,10 +286,9 @@ fn emit_span(
         sink.push_i32(saturating_i32(dropped_attrs)); // 23: dropped_attributes_count
         sink.push_i32(saturating_i32(dropped_events)); // 24: dropped_events_count
         sink.push_i32(saturating_i32(dropped_links)); // 25: dropped_links_count
-        sink.push_timestamp_micros(msg.received_at_us); // 26: created_at
-        sink.push_str(msg.ingest_identity); // 27: ingest_identity
-        sink.push_str(msg.ingest_agent_id); // 28: ingest_agent_id
-        sink.push_str(msg.ingest_partition); // 29: ingest_partition
+        sink.push_str(msg.ingest_identity); // 26: ingest_identity
+        sink.push_str(msg.ingest_agent_id); // 27: ingest_agent_id
+        sink.push_str(msg.ingest_partition); // 28: ingest_partition
         sink.end_row()?;
     }
     Ok(Some(timestamp_us))

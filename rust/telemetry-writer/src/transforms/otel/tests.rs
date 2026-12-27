@@ -230,6 +230,7 @@ fn otlp_trace_saturates_u64_nanos_and_dead_letters_bad_attributes() {
     );
     assert_eq!(res, TransformOutcome::Stored);
     let row = &rows(&sinks, TableId::OtelTraces)[0];
+    assert!(row.get("created_at").is_none());
     assert_eq!(row["start_time_unix_nano"], i64::MAX);
     assert_eq!(row["timestamp"], "2554-07-21 23:34:33.709551");
     assert_eq!(row["ingest_partition"], "");
@@ -269,6 +270,7 @@ fn json_trace_parses_string_nanos_and_stores_null_not_literal_null() {
     );
     assert_eq!(res, TransformOutcome::Stored);
     let row = &rows(&sinks, TableId::OtelTraces)[0];
+    assert!(row.get("created_at").is_none());
     assert_eq!(row["start_time_unix_nano"], i64::MAX);
     assert_eq!(row["end_time_unix_nano"], 1_700_000_000_000_000_000i64);
     assert_eq!(row["timestamp"], "2026-01-02 03:04:05.000000");

@@ -108,7 +108,8 @@ message PromotionAlertRequest {
   string device_uid = 9;
   string service_name = 10;
   int64 event_timestamp_ns = 11;
-  string event_summary_json = 12;
+  reserved 12;
+  reserved "event_summary_json";
 }
 
 message DeviceSnmpFact {

@@ -29,7 +29,7 @@ mod runner;
 use serviceradar_telemetry_proto::state_input::Payload as StatePayload;
 use serviceradar_telemetry_proto::{fire_key_uuidv7, fire_key_uuidv7_for_event};
 use serviceradar_telemetry_writer::arena::{ScratchArena, SinkFormat, TableRowSink};
-use serviceradar_telemetry_writer::tables::TableId;
+use serviceradar_telemetry_writer::tables::{TableId, trace_load_columns};
 use serviceradar_telemetry_writer::transforms::ids::{
     deterministic_uuid_v7, length_prefixed_key_id, otel_span_id_hex, otel_trace_id_hex,
     otlp_attributes_hash_v2, timestamp_ms_from_micros,
@@ -289,6 +289,16 @@ fn oracle_all_10_families_transform_parity() {
             let table = parse_table(&expected_tbl.table);
             let sink = &sinks[table.index()];
             let columns = table.starrocks_columns();
+            if table == TableId::OtelTraces {
+                let stored = case.stored_at_us.unwrap();
+                assert_eq!(stored - case.published_at_us.unwrap(), 600_000_000);
+                let expected = case.expected_created_at.as_deref().unwrap();
+                let mapping = trace_load_columns(stored);
+                assert_eq!(mapping[columns.len()], format!("created_at='{expected}'"));
+                assert!(!columns.contains(&"created_at"));
+                let copy = table.cnpg_copy_spec().unwrap();
+                assert!(!copy.columns.iter().any(|col| col.name == "created_at"));
+            }
             let rows = parse_csv_rows(sink.bytes());
             assert_eq!(sink.row_count(), expected_tbl.rows.len(), "{} {:?}", case.id, table);
             assert_eq!(rows.len(), expected_tbl.rows.len(), "{} {:?}", case.id, table);

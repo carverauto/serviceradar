@@ -80,6 +80,7 @@ pub fn is_telemetry_entity(entity: &Entity) -> bool {
         entity,
         Entity::Logs
             | Entity::Events
+            | Entity::Alerts
             | Entity::SecurityEvents
             | Entity::SecurityFindings
             | Entity::ScanActivity

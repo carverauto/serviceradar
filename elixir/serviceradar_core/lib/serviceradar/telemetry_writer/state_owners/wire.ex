@@ -80,7 +80,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.PromotionAlertRequest do
   field :device_uid, 9, type: :string
   field :service_name, 10, type: :string
   field :event_timestamp_ns, 11, type: :int64
-  field :event_summary_json, 12, type: :string
 end
 
 defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.DeviceSnmpFact do

@@ -53,8 +53,6 @@ pub struct PromotionAlertRequest {
     pub service_name: String,
     #[prost(int64, tag = "11")]
     pub event_timestamp_ns: i64,
-    #[prost(string, tag = "12")]
-    pub event_summary_json: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]

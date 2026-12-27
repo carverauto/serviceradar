@@ -310,10 +310,9 @@ pub(super) fn transform_json_trace(
         )); // 23
         sink.push_i32(dropped("dropped_events_count", "droppedEventsCount")); // 24
         sink.push_i32(dropped("dropped_links_count", "droppedLinksCount")); // 25
-        sink.push_timestamp_micros(msg.received_at_us); // 26
-        sink.push_str(msg.ingest_identity); // 27
-        sink.push_str(msg.ingest_agent_id); // 28
-        sink.push_str(msg.ingest_partition); // 29
+        sink.push_str(msg.ingest_identity); // 26
+        sink.push_str(msg.ingest_agent_id); // 27
+        sink.push_str(msg.ingest_partition); // 28
         if let Err(err) = sink.end_row() {
             return Ok(wire::row_rejected(&err));
         }

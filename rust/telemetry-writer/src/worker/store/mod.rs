@@ -32,7 +32,7 @@ use tokio::net::TcpStream;
 pub use cnpg::CnpgStore;
 
 use crate::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM};
-use crate::tables::TableId;
+use crate::tables::{TableId, trace_load_columns};
 
 /// Why a load did not commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,13 +153,9 @@ impl StarRocksStore {
                 partial_update: *table == TableId::FlowAttributionUpdate,
                 merge_condition: matches!(table, TableId::OcsfNetworkActivity | TableId::FlowAttributionUpdate)
                     .then(|| "attribution_version".to_owned()),
-                columns: Some(
-                    table
-                        .starrocks_columns()
-                        .iter()
-                        .map(|c| (*c).to_owned())
-                        .collect(),
-                ),
+                columns: (*table != TableId::OtelTraces).then(|| {
+                    table.starrocks_columns().iter().map(|c| (*c).to_owned()).collect()
+                }),
                 ..LoadOptions::default()
             })
             .collect();
@@ -209,14 +205,21 @@ impl StarRocksStore {
         opts: &LoadOptions,
     ) -> Result<u64, StoreFailure> {
         let mut guard;
-        let _trace_lock = if table == TableId::OtelTraces {
+        let _trace_lock;
+        let trace_opts;
+        let opts = if table == TableId::OtelTraces {
             guard = self.trace_gate.as_ref().ok_or_else(||
                 StoreFailure::Transient("trace write gate requires CNPG".into()))?.lock().await;
-            Some(guard.connect().await?.try_shared_lock(7_203_950_116).await
+            _trace_lock = guard.connect().await?.try_shared_lock(7_203_950_116).await
                 .map_err(|err| StoreFailure::Transient(err.to_string()))?
-                .ok_or_else(|| StoreFailure::Transient("trace migration paused writes".into()))?)
+                .ok_or_else(|| StoreFailure::Transient("trace migration paused writes".into()))?;
+            trace_opts = LoadOptions {
+                columns: Some(trace_load_columns(chrono::Utc::now().timestamp_micros())),
+                ..opts.clone()
+            };
+            &trace_opts
         } else {
-            None
+            opts
         };
         match self.client.load(table.starrocks_table_name(), &load, opts).await {
             Ok(LoadOutcome::Committed { loaded_rows, .. }) => Ok(loaded_rows),

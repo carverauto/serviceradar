@@ -33,6 +33,19 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
     assert row["attributes"]["service"] == "svc-a"
   end
 
+  test "promoted alerts and original logs share the read policy" do
+    raw = "password=example-pass"
+    masked = "password=[REDACTED]"
+    rows = [%{"description" => raw, "metadata" => %{"event_summary" => %{"body" => raw}}}]
+    enabled = policy(%{read_time_redaction_enabled: true})
+
+    assert {:ok, ^rows} = Redaction.redact_rows(rows, "in:alerts", policy(%{}))
+    assert {:ok, [alert]} = Redaction.redact_rows(rows, "in:alerts", enabled)
+    assert alert["description"] == masked
+    assert get_in(alert, ["metadata", "event_summary", "body"]) == masked
+    assert {:ok, [%{"body" => ^masked}]} = Redaction.redact_rows([%{"body" => raw}], @log_query, enabled)
+  end
+
   test "an enabled policy leaves non-telemetry entities as they are" do
     enabled = policy(%{read_time_redaction_enabled: true})
     assert {:ok, @rows} = Redaction.redact_rows(@rows, "in:devices", enabled)

@@ -425,8 +425,6 @@ pub(super) fn emit_promoted_event(
         } else {
             req.alert_config_json.push_str("{}");
         }
-        req.event_summary_json.clear();
-        write!(req.event_summary_json, "{log_val}").unwrap();
         outputs.state_inputs.push(input);
     }
     Ok(())

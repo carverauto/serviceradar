@@ -103,7 +103,18 @@ fn owner_of(config: &jetstream::stream::Config) -> Option<&str> {
 
 #[test]
 fn creation_and_reconciliation_cover_default_and_explicit_log_subjects() {
+    for signal in ["metrics", "traces"] {
+        let config = NATSConfig {
+            subject: "events.otlp".into(),
+            logs_subject: Some(format!("events.otlp.{signal}.logs")),
+            ..NATSConfig::default()
+        };
+        let created = create_stream_config(&config);
+        assert_eq!(created.subjects, ["events.otlp.traces.>", "events.otlp.metrics.>", "rum.beacons.>"]);
+        assert!(plan_reconcile(&created, 0, &config).missing_subjects.is_empty());
+    }
     for (subject, logs_subject, expected) in [
+        ("events.otlp", Some("events.otlp.traces".to_owned()), "events.otlp.traces"),
         ("otel", None, "logs.otel"),
         ("events.otlp", None, "events.otlp.logs"),
         ("events.otlp", Some("events.otlp.metrics".to_owned()), "events.otlp.metrics"),

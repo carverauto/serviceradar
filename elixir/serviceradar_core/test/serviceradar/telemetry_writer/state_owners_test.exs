@@ -243,6 +243,38 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
                PromotionAlertOwner.fire_key("promo-rule-1", embedded, 0)
     end
 
+    test "only explicit rule severity overrides the numeric OCSF event severity" do
+      Process.put(:fake_repo_query, fn _, _ -> {:ok, %{rows: []}} end)
+
+      for {id, label, override} <- [
+            {6, "Fatal", nil},
+            {1, "Informational", nil},
+            {2, "Low", nil},
+            {6, "Fatal", "info"}
+          ] do
+        config = if override, do: %{"severity" => override}, else: %{}
+
+        payload = %{
+          promotion_rule_id: "rule-1",
+          event_id: "evt-1",
+          event_timestamp_ns: 1_765_500_000_123_000_000,
+          severity_id: id,
+          severity: label,
+          alert_config_json: Jason.encode!(config)
+        }
+
+        creator = fn event, opts ->
+          assert event.severity_id == id
+          assert event.severity == label
+          assert Map.take(opts[:alert], ["severity"]) == config
+          refute Map.has_key?(opts[:alert]["metadata"], "event_summary")
+          {:ok, :skipped}
+        end
+
+        assert {:ok, :skipped, _} = PromotionAlertOwner.apply(payload, repo: FakeRepo, alert_creator: creator)
+      end
+    end
+
     test "creates one alert, stamps its fire key, and treats a redelivery as a duplicate" do
       parent = self()
       alert_id = uuid(40)

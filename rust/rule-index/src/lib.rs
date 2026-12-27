@@ -1,7 +1,7 @@
 //! Compiled rule index for stateful alert rules and log promotion rules.
 //!
 //! Compiles an immutable, versioned [`RuleSetSnapshot`] into per-signal lookup
-//! indexes (NATS-wildcard / prefix subject trie, equality buckets for hot
+//! indexes (subject prefix trie, equality buckets for hot
 //! fields, severity floor index, catch-all bucket, and pre-compiled regexes),
 //! then matches incoming records in `O(trie depth + candidate rules)` with
 //! predicate semantics matching `StatefulAlertEngine.RuleMatcher` and

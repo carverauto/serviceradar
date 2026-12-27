@@ -222,7 +222,6 @@ pub(super) fn cnpg_copy_spec(table: TableId) -> Option<TableCopySpec> {
                 col("dropped_attributes_count", Integer),
                 col("dropped_events_count", Integer),
                 col("dropped_links_count", Integer),
-                col("created_at", Timestamptz),
                 col("ingest_identity", Text),
                 col("ingest_agent_id", Text),
                 col("ingest_partition", Text),

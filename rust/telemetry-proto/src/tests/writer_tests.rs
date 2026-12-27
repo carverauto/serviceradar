@@ -68,7 +68,6 @@ fn state_input_round_trips_all_families() {
                 device_uid: "sr:synthetic-dev-000001".to_owned(),
                 service_name: "auth".to_owned(),
                 event_timestamp_ns: 1_765_500_000_000_000_002,
-                event_summary_json: r#"{"count":1}"#.to_owned(),
             }),
         ),
         base_state_input(

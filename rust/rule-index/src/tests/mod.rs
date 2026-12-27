@@ -114,29 +114,25 @@ fn core_health_event_row(new_state: &str, entity_id: &str) -> Value {
 }
 
 #[test]
-fn subject_trie_handles_exact_single_tail_and_prefix_rules() {
+fn subject_trie_selects_root_and_nested_prefix_candidates() {
     let mut trie = SubjectTrie::new();
-    trie.insert_pattern("logs.syslog", 1);
-    trie.insert_pattern("logs.*", 2);
-    trie.insert_pattern("logs.>", 3);
-    trie.insert_prefix("logs.internal.", 4);
-    trie.insert_prefix("falco", 5);
-    trie.insert_pattern(">", 6);
+    trie.insert_prefix("logs.internal.health", 1);
+    trie.insert_prefix("logs.", 2);
+    trie.insert_prefix("falco", 3);
 
     let mut out = Vec::new();
+    trie.lookup("logs.internal.health_v2", &mut out);
+    out.sort_unstable();
+    assert_eq!(out, vec![1, 2, 3]);
+
+    out.clear();
     trie.lookup("logs.syslog", &mut out);
     out.sort_unstable();
-    assert_eq!(out, vec![1, 2, 3, 5, 6]);
+    assert_eq!(out, vec![2, 3]);
 
     out.clear();
-    trie.lookup("logs.internal.health", &mut out);
-    out.sort_unstable();
-    assert_eq!(out, vec![3, 4, 5, 6]);
-
-    out.clear();
-    trie.lookup("logs", &mut out);
-    out.sort_unstable();
-    assert_eq!(out, vec![5, 6]);
+    trie.lookup("falcon", &mut out);
+    assert_eq!(out, vec![3]);
 }
 
 #[test]
