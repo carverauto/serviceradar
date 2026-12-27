@@ -33,7 +33,7 @@ defmodule ServiceRadarWebNGWeb.Api.InboundWebhookController do
          true <- allowed?(endpoint.cidrs, ClientIP.get(conn)) || :forbidden,
          :ok <- throttle(endpoint),
          [type] <- get_req_header(conn, "content-type"),
-         {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type),
+         true <- json_content_type?(type),
          [kind] <- get_req_header(conn, "x-github-event"),
          true <- Regex.match?(~r/\A[a-z_]{1,64}\z/, kind),
          [delivery] <- get_req_header(conn, "x-github-delivery"),
@@ -48,6 +48,13 @@ defmodule ServiceRadarWebNGWeb.Api.InboundWebhookController do
       result when is_map_key(@status, result) -> result
       _ -> :invalid
     end
+  end
+
+  # Plug.Conn.Utils.media_type/1 silently drops malformed parameters.
+  defp json_content_type?(type) do
+    match?({"application", "json", _}, :cow_http_hd.parse_content_type(type))
+  rescue
+    _ -> false
   end
 
   defp throttle(endpoint) do
