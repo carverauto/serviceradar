@@ -206,6 +206,31 @@ defmodule ServiceRadar.Security.AuditHistoryAshEventsTest do
       refute by_other.id in sources
     end
 
+    test "an email finds no rows for a caller who may not read that user" do
+      author = user_fixture(:operator)
+
+      # Neither settings.auth.manage nor analytics.share_principals.view, so
+      # this caller may read no user but itself.
+      auditor = %{
+        id: Ecto.UUID.generate(),
+        role: :operator,
+        permissions: MapSet.new(["settings.audit.view"])
+      }
+
+      rule =
+        StatefulAlertRule
+        |> Ash.Changeset.for_create(:create, rule_params(), actor: author)
+        |> Ash.create!()
+
+      opts = [actor: auditor, resource_types: [StatefulAlertRule]]
+
+      assert [entry] = AuditHistory.list_recent([actor_id: author.id] ++ opts)
+      assert entry.version.version_source_id == rule.id
+      assert AuditHistory.recorded_actor(entry.version) == %{id: author.id, email: nil}
+
+      assert AuditHistory.list_recent([actor_id: to_string(author.email)] ++ opts) == []
+    end
+
     test "an actor without settings.audit.view sees no rows for that resource" do
       operator = user_fixture(:operator)
 
