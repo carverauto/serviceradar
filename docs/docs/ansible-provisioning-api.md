@@ -35,11 +35,11 @@ routes; an empty API bearer scope grants no configuration access.
 
 Creating a controller, or setting or replacing one of its credential
 references, also needs `settings.credentials.manage`. So does changing its
-address, agent, or TLS verification while a reference is set. For a repository,
-the same applies to setting or replacing its credential, and to changing its Git
-URL while it has one. Clearing an optional reference (sending `null`) needs only
-the permission to manage the controller or repository. Without the credential
-permission the request fails with a validation error on the field.
+address, agent, or TLS verification while a reference is set. So does changing
+the Git URL of a repository that has a credential. Clearing an optional
+reference (sending `null`) needs only the permission to manage the controller or
+repository. Without the credential permission the request fails with a
+validation error on the field.
 
 Operation preparation/launch and membership/binding mutations currently require
 a human principal. Requests associated with an OAuth client are rejected for
