@@ -358,6 +358,13 @@ impl RulePack {
         Self::parse(raw, sha256)
     }
 
+    /// Load an operator-supplied rule pack JSON file without a pinned digest.
+    /// Computes and records the SHA-256 and runs all structural validations.
+    pub fn from_json_unchecked(raw: &str) -> Result<Self> {
+        let sha256 = hex_lower(&Sha256::digest(raw.as_bytes()));
+        Self::parse(raw, sha256)
+    }
+
     fn parse(raw: &str, sha256: String) -> Result<Self> {
         let parsed: RawRulePack = serde_json::from_str(raw)?;
         if parsed.schema_version != 1 {

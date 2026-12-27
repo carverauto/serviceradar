@@ -44,6 +44,7 @@ pub mod p0f_encode;
 #[allow(dead_code)]
 pub mod p0f_matcher;
 pub mod packet_tap;
+pub mod pcap_replay;
 pub mod proto;
 #[allow(dead_code)]
 pub mod recog;

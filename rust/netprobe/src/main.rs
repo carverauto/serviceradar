@@ -56,6 +56,8 @@ mod p0f_encode;
 mod p0f_matcher;
 #[allow(dead_code)]
 mod packet_tap;
+#[allow(dead_code)]
+mod pcap_replay;
 mod proto;
 #[allow(dead_code)]
 mod recog;
@@ -72,7 +74,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use tokio::sync::{broadcast, watch};
 
 use crate::{
@@ -103,8 +105,11 @@ fn default_addon_socket_path(ipc_socket: &Path) -> PathBuf {
 #[derive(Debug, Parser)]
 #[command(author, version, about)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     #[arg(long, env = "SERVICERADAR_NETPROBE_SOCKET")]
-    socket: PathBuf,
+    socket: Option<PathBuf>,
 
     /// Socket for the generic AddonService contract, served alongside the
     /// legacy IPC socket above.
@@ -160,6 +165,33 @@ struct Args {
     socket_to_pid_max_entries: Option<u32>,
 }
 
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Replay a classic PCAP or PCAPNG capture through passive DPI and asset classification.
+    Replay(ReplayArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct ReplayArgs {
+    /// Path to a classic .pcap or .pcapng capture file (detected by magic bytes).
+    #[arg(long)]
+    pcap: PathBuf,
+
+    /// Output format for the replay summary.
+    #[arg(long, value_enum, default_value = "table")]
+    format: ReplayOutputFormat,
+
+    /// Optional path to a custom asset classification rule pack JSON file.
+    #[arg(long)]
+    rules: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ReplayOutputFormat {
+    Table,
+    Json,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum LogFormat {
     Text,
@@ -182,6 +214,13 @@ enum VisibilityRuntime {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(Command::Replay(replay_args)) = args.command {
+        return run_replay(replay_args);
+    }
+    let socket = args
+        .socket
+        .clone()
+        .context("--socket is required unless running a subcommand (e.g. `replay`)")?;
     init_logging(args.log_format);
 
     let mut config = load_config(args.config.as_ref())?;
@@ -317,7 +356,7 @@ async fn main() -> Result<()> {
         let addon_socket = args
             .addon_socket
             .clone()
-            .unwrap_or_else(|| default_addon_socket_path(&args.socket));
+            .unwrap_or_else(|| default_addon_socket_path(&socket));
         let (asset_classification_tx, _asset_classification_rx) =
             tokio::sync::broadcast::channel(64);
         let addon = addon_service::NetprobeAddon::new(
@@ -370,7 +409,7 @@ async fn main() -> Result<()> {
 
     let mut ipc_task = tokio::spawn(
         IpcServer::new(
-            args.socket,
+            socket,
             flow_attribution_event_rx,
             census_snapshot_tx,
             mdns_snapshot_tx,
@@ -410,6 +449,27 @@ async fn main() -> Result<()> {
         Ok(result) => result,
         Err(_) => anyhow::bail!("netprobe did not shut down within 5 seconds"),
     }
+}
+
+fn run_replay(args: ReplayArgs) -> Result<()> {
+    let rule_pack = match args.rules.as_ref() {
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .with_context(|| format!("failed to read rule pack {}", path.display()))?;
+            Arc::new(
+                crate::classifier::RulePack::from_json_unchecked(&raw)
+                    .with_context(|| format!("failed to parse rule pack {}", path.display()))?,
+            )
+        }
+        None => Arc::new(crate::classifier::RulePack::bundled()?),
+    };
+    let options = pcap_replay::ReplayOptions::with_rule_pack(rule_pack);
+    let report = pcap_replay::replay_file(&args.pcap, options)?;
+    match args.format {
+        ReplayOutputFormat::Table => print!("{}", pcap_replay::format_table(&report)),
+        ReplayOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+    }
+    Ok(())
 }
 
 fn init_logging(format: LogFormat) {
@@ -566,6 +626,29 @@ mod tests {
             err.to_string()
                 .contains("netprobe continuous capture requires --ebpf-object")
         );
+    }
+
+    #[test]
+    fn cli_replay_subcommand_parses_without_socket() {
+        let args = Args::try_parse_from([
+            "netprobe",
+            "replay",
+            "--pcap",
+            "/tmp/sample.pcapng",
+            "--format",
+            "json",
+            "--rules",
+            "/tmp/rules.json",
+        ])
+        .expect("parse replay subcommand");
+
+        assert!(args.socket.is_none());
+        let Some(super::Command::Replay(replay)) = args.command else {
+            panic!("expected Replay subcommand");
+        };
+        assert_eq!(replay.pcap, PathBuf::from("/tmp/sample.pcapng"));
+        assert!(matches!(replay.format, super::ReplayOutputFormat::Json));
+        assert_eq!(replay.rules, Some(PathBuf::from("/tmp/rules.json")));
     }
 
     #[test]
