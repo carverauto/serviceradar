@@ -73,7 +73,8 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
   path, and the recorded outcome.
 
   Options: `:git_runner` (default: the clone on disk as it is), `:git_url`, `:git_ref`, `:stored`
-  (paths the catalog already holds) and `:upsert` (answers each row).
+  (paths the catalog already holds) and `:upsert` (answers each row). Reading the stored
+  rows sends `:stored_rows_read` to the test process.
   """
   def sync_catalog(base, opts \\ []) do
     test_pid = self()
@@ -92,7 +93,10 @@ defmodule ServiceRadar.TestSupport.GitCatalogFixtures do
         actor: nil,
         base_dir: base,
         git_runner: Keyword.get(opts, :git_runner, &on_disk_git/3),
-        list_fn: fn "repo-1", _opts -> {:ok, stored} end,
+        list_fn: fn "repo-1", _opts ->
+          send(test_pid, :stored_rows_read)
+          {:ok, stored}
+        end,
         upsert_fn: fn args, _opts ->
           send(test_pid, {ref, :row, args})
           upsert.(args)

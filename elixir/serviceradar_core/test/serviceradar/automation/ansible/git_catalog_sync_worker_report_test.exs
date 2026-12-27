@@ -33,6 +33,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
       )
 
     assert result == :ok
+    assert_received :stored_rows_read
 
     assert Enum.sort(Map.keys(rows)) ==
              ["first.yml", "linked/deploy.yml", "playbooks/deploy.yml", "site.yml"]
@@ -166,6 +167,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
       sync_catalog(base, git_runner: &index_on_disk/3, stored: ["plays/site.yml"])
 
     assert result == :ok
+    assert_received :stored_rows_read
     assert Enum.sort(Map.keys(rows)) == ["plays/site.yml", "site.yml"]
     reason = "a symbolic link in the repository"
 
@@ -199,9 +201,11 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     File.rm_rf!(plays)
     File.write!(plays, "")
 
-    {result, rows, recorded} = sync_catalog(base, git_runner: &index_on_disk/3)
+    {result, rows, recorded} =
+      sync_catalog(base, git_runner: &index_on_disk/3, stored: ["plays/site.yml"])
 
     assert result == :ok
+    refute_received :stored_rows_read
     assert Map.keys(rows) == ["site.yml"]
 
     assert recorded.parse_diagnostics == %{
@@ -278,6 +282,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorkerReportTest do
     {result, rows, recorded} = sync_catalog(base, git_runner: &index_on_disk/3)
 
     assert result == :ok
+    refute_received :stored_rows_read
     assert Map.keys(rows) == ["site.yml"]
 
     names = [~S("caf\xE9.yml"), ~S("d\xE9p/site.yaml")]

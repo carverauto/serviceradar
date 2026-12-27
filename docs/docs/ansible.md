@@ -268,7 +268,7 @@ Navigate to **Settings → Ansible → Repositories** and click **+ Add reposito
 
 At sync time, `GitCatalogSyncWorker` clones or refreshes the repository in `$ANSIBLE_CATALOG_BASE_DIR/<repository_id>/` and scans non-hidden directories for non-hidden `.yml` and `.yaml` files. The exact repository-relative path identifies each Git catalog row. The first play must be a mapping. Its fields supply the metadata, and the catalog ignores nulls, lists and mappings in the tag list.
 
-The worker reads only regular files inside the clone. It does not follow symbolic links, to a file or to a directory, so use the playbook's real path. Playbooks stored earlier at a path that is now a link, below a linked directory, or that the worker cannot reach become skipped entries at the next sync.
+The worker reads only regular files inside the clone. It does not follow symbolic links, to a file or to a directory, so use the playbook's real path. Playbooks stored earlier at a path that is now a link, or below a linked directory, become skipped entries at the next sync.
 
 Two limits apply to each file, and either one can be reached first:
 
@@ -282,7 +282,7 @@ The repository's last sync summary lists, each with its reason:
 - as `skipped`: every skipped playbook file, every symbolic link that Git tracks (including links to directories and to files that are not playbooks), the stored playbooks under a linked directory, every playbook file whose path is not valid UTF-8, and every playbook file that Git tracks but the worker could not reach, for example under a directory that cannot be listed. Such a path is shown in quotes with each invalid byte written as `\xHH`. If the catalog entry for a skipped path could not be saved, its reason ends with `row not written:` and the cause.
 - as `not recorded`: every other playbook file that could not be read or whose catalog entry could not be saved, for example because the play has a blank tag.
 
-When an entry could not be saved, in either list, an entry saved by an earlier sync keeps its previous content. The same applies to a file that could not be read.
+When an entry could not be saved, in either list, an entry saved by an earlier sync keeps its previous content. The same applies to a file that could not be read or that the worker could not reach.
 
 > Git-sourced rows are catalog metadata only in the current hardened workflow. An `awx_job_template_id` stored on an older git row does not make it launchable and does not confer execution authority. Launches use AWX-sourced rows backed by a current approved template binding.
 

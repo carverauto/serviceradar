@@ -19,7 +19,7 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
   that cannot be listed, is reported as skipped too.
 
   A skipped playbook file gets an error row with the reason. So does a stored
-  row at any tracked path that is not read, or under a tracked link. A row whose
+  row at a tracked link's path or under a tracked link. A row whose
   file is no longer in the repository is left as it is. A playbook file whose
   path is not valid UTF-8 gets no row, since the catalog cannot store the path;
   it is only reported.
@@ -141,7 +141,8 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
          relpaths = discover_yaml_files(repo_dir),
          walked = MapSet.new(relpaths),
          unread = unread_paths(tracked, walked),
-         {:ok, stored} <- stored_unread(unread, walked, repo, opts) do
+         links = for({:link, path} <- tracked, do: path),
+         {:ok, stored} <- stored_under_links(links, walked, repo, opts) do
       reasons = Map.merge(unread, stored)
       ingested = ingest_playbooks(repo, repo_dir, relpaths ++ Map.keys(stored), reasons, opts)
 
@@ -312,34 +313,28 @@ defmodule ServiceRadar.Automation.Ansible.GitCatalogSyncWorker do
     end
   end
 
-  # Stored rows the walk did not return at an unread path, or below a link (imported when
-  # a link to a directory was still followed), with the reason they are not read.
-  defp stored_unread(unread, _walked, _repo, _opts) when map_size(unread) == 0, do: {:ok, %{}}
+  # Stored rows the walk did not return at a tracked link's path, or below one (imported
+  # when a link to a directory was still followed). Read only when git tracks a link.
+  defp stored_under_links([], _walked, _repo, _opts), do: {:ok, %{}}
 
-  defp stored_unread(unread, walked, repo, opts) do
+  defp stored_under_links(links, walked, repo, opts) do
     list_fn = Keyword.get(opts, :list_fn, &Playbook.list_by_repository/2)
-    prefixes = for {path, @link_reason} <- unread, do: path <> "/"
+    prefixes = Enum.map(links, &(&1 <> "/"))
 
     case list_fn.(repo.id, actor: Keyword.fetch!(opts, :actor)) do
       {:ok, rows} ->
         stored =
           for %{path: path} <- rows,
               not MapSet.member?(walked, path),
-              reason = stored_reason(unread, prefixes, path),
+              path in links or String.starts_with?(path, prefixes),
               into: %{},
-              do: {path, reason}
+              do: {path, @link_reason}
 
         {:ok, stored}
 
       {:error, reason} ->
         {:error, {:stored_playbooks, short_reason(reason)}}
     end
-  end
-
-  defp stored_reason(unread, prefixes, path) do
-    Map.get_lazy(unread, path, fn ->
-      if prefixes != [] and String.starts_with?(path, prefixes), do: @link_reason
-    end)
   end
 
   # The walk's own rule: a YAML file with no hidden component in its path.
