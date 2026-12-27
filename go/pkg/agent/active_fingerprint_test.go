@@ -17,7 +17,6 @@
 package agent
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -93,7 +92,7 @@ func TestActiveFingerprintToDiscoveredDeviceValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := activeFingerprintToDiscoveredDevice(tt.event, activeFingerprintTranslationOptions{})
-			require.True(t, errors.Is(err, tt.want), "got %v, want %v", err, tt.want)
+			require.ErrorIs(t, err, tt.want)
 		})
 	}
 }
