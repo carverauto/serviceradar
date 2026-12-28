@@ -32,13 +32,10 @@ defmodule ServiceRadar.Notifications.Dedupe do
 
   ## Alerts with no incident identity
 
-  Two alert-creation paths bypass the stateful engine entirely and create alerts
-  with no deduplication at all - `LogPromotion.update_alert_counts/2` and
-  `TrivyReports.maybe_create_priority_alert/3` - and design D5 calls them out by
-  name. Such an alert has no `{rule_id, group_key}`, so its identity is the
-  alert itself and the key is `alert=<alert_id>`. That is the correct answer
-  rather than a fallback: those paths create a fresh alert per occurrence, so
-  each one genuinely is its own incident. An alert with neither identity yields
+  An alert without a `{rule_id, group_key}` pair uses `alert=<alert_id>`.
+  For example, `TrivyOwner` prevents duplicate alert creation on replay, but
+  separate Critical transitions can still produce distinct alerts. Each alert
+  has its own notification identity. An alert with neither identity yields
   `{:error, :no_incident_identity}` and never a guessed key, because a guessed
   key silently merges unrelated incidents.
 

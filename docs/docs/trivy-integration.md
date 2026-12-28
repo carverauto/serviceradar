@@ -18,15 +18,19 @@ The ServiceRadar sidecar watches the resulting Kubernetes report resources.
 
 - The sidecar publishes each existing report as a protobuf OTLP `KeyValueList`
   on `trivy.report.>` in NATS JetStream.
-- The Rust telemetry writer projects the log row and forwards the original
-  protobuf fields to Core. Core updates `trivy_reports` and `trivy_findings`
-  in CNPG and evaluates report transitions.
+- The Rust telemetry writer stores the log and sends a typed `TrivyReportInput`
+  to Core. The Core owner holding the block lease updates `trivy_reports` and
+  `trivy_findings` in CNPG and publishes finding transitions.
+- For explicit agent attribution, set the `serviceradar.agent_id` label on the
+  Kubernetes report. Without it, the sidecar leaves the agent ID unset. Core
+  can still correlate the workload using pod identity. A node hostname alone
+  cannot establish an agent ID.
 - **Events**: A report whose severity is High or above appears in the event log
   when that changes, not on every rescan: one `Create` event when it first
   reaches High, one `Update` event when its severity or finding count changes,
   and one `Close` event when it drops below High. Identical rescans add no
-  event, and alerts for Critical reports fire on those changes. The report's
-  current state stays in `trivy_reports` and its findings in `trivy_findings`.
+  event. Each Critical transition can trigger one alert, even if the report
+  contains multiple findings or the transition is retried.
 - **Querying**: Once ingested, vulnerability data is available for review through the
   ServiceRadar UI and SRQL like any other dataset.
 
@@ -120,10 +124,10 @@ kubectl -n <namespace> exec deploy/serviceradar-tools -- \
   nats --context serviceradar stream info trivy_reports
 
 kubectl -n <namespace> exec cnpg-1 -- psql -U serviceradar -d serviceradar \
-  -c "SELECT kind, resource_namespace, resource_name, created_at FROM platform.trivy_reports ORDER BY created_at DESC LIMIT 20;"
+  -c "SELECT report_kind, resource_namespace, resource_name, observed_at FROM platform.trivy_reports ORDER BY observed_at DESC LIMIT 20;"
 
 kubectl -n <namespace> exec cnpg-1 -- psql -U serviceradar -d serviceradar \
-  -c "SELECT severity, finding_class, title FROM platform.trivy_findings ORDER BY observed_at DESC LIMIT 20;"
+  -c "SELECT severity_text, finding_type, title FROM platform.trivy_findings ORDER BY observed_at DESC LIMIT 20;"
 ```
 
 ## Docker Compose Setup
@@ -185,7 +189,7 @@ Docker host route for that API endpoint.
 docker compose exec tools nats --context serviceradar stream info trivy_reports
 curl -fsS http://127.0.0.1:9108/metrics | grep trivy_sidecar_published_total
 docker compose exec cnpg psql -U serviceradar -d serviceradar \
-  -c "SELECT kind, resource_namespace, resource_name FROM platform.trivy_reports ORDER BY created_at DESC LIMIT 20;"
+  -c "SELECT report_kind, resource_namespace, resource_name FROM platform.trivy_reports ORDER BY observed_at DESC LIMIT 20;"
 ```
 
 ## Verifying

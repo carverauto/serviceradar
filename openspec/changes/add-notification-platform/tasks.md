@@ -242,10 +242,8 @@ Conventions that apply to every phase:
       scheduler" contradicts the delivery-keyed continuation model and is not the
       rule here. Both schedulers run on the already-declared `:notifications` Oban
       queue (`config/config.exs:36`); no new queue is needed.
-- [x] 1.2.7 Route the two engine-bypassing alert creators through the
-      notification-layer dedupe and suppression path:
-      `LogPromotion.update_alert_counts/2` (`log_promotion.ex:711-717`) and
-      `TrivyReports.maybe_create_priority_alert/3` (`trivy_reports.ex:992`).
+- [x] 1.2.7 Apply notification deduplication and suppression to alerts created
+      outside the stateful engine (see the observability-rule-management spec).
 - [x] 1.2.8 Implement resolve-time notification close-out for channels that
       already fired, gated on `NotificationEscalationPolicy.resolve_notifies`.
 - [x] 1.2.9 Add a snooze-expiry path that resumes the notification cadence once

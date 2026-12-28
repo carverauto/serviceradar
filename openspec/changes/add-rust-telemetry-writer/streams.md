@@ -43,7 +43,7 @@ attribute identities keep their existing 16-level canonical cutoff.
 | `vulnerability.assessment.transitions.>` | `ExposureTransitions` | rows to `exposure_facts`, `exposure_transitions_log`, `exposure_retired_ordinals` (StarRocks only; not consumed without it) | delivery journal `exposure_delivery_batches`, bucket ownership (design D2, protocol task 0.6) |
 | `exposure.dimensions.*` | `ExposureDimensions` | rows to `exposure_cve_dim`, `exposure_package_dim` (StarRocks only; not consumed without it) | delivery lanes 16 and 17, per the delivery protocol (task 0.6) |
 | `exposure.>` (recovery) | `ExposureSnapshots` | rows for snapshot pages (StarRocks only; not consumed without it) | `exposure_snapshot_generations`, `exposure_delivery_batches`, finalizer fence, bucket delivery lanes, per the delivery protocol (task 0.6) |
-| `trivy.report.>` | `TrivyReports` | OTLP KeyValueList, rows to `logs`; state input | service catalog; `trivy_reports`, `trivy_findings`, `last_promoted_digest`; decides each finding transition and publishes its event on an `events.` subject; creates the priority `Alert` for a Critical transition, as `AlertGenerator` does today; records the new digest only after that publish has a PubAck and, for a Critical transition, the alert exists (protocol task 0.6) |
+| `trivy.report.>` | Retired | OTLP KeyValueList, rows to `logs`; `TrivyReportInput` | Block-leased [TrivyOwner](../../../elixir/serviceradar_core/lib/serviceradar/telemetry_writer/state_owners/trivy_owner.ex) owns report and finding state, transition publication and Critical alerts |
 | `inventory.k8s.nodes` | `K8sNodes` | node snapshot protobuf | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
 | `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | public endpoint snapshot protobuf | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
 | `arancini.updates.>`, `arancini.peers.>` | `AnalyticsSignals` | [Cap'n Proto updates and protobuf peer transitions](../../../rust/bmp-collector/README.md), rows to `bmp_routing_events` and `events`, candidates | typed `bmp_peer_sessions` inputs |
@@ -127,7 +127,7 @@ D2 replaces those broadcasts with a notification subject.
 
 ## Processors that need one writer today
 
-`TrivyReports`, `K8sPublicEndpoints`, `BmpRouterState` and `AnalyticsSignals`
+`K8sPublicEndpoints`, `BmpRouterState` and `AnalyticsSignals`
 for the Arancini, SIEM and prediction subjects run on the coordinator
 only. Their state moves to core owners that take the fenced block leases of
 `scale-alert-evaluation-pipeline` (its task 6.7), fed by state inputs whose
