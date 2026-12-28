@@ -164,12 +164,13 @@ Pass it explicitly through sudo so srctl can verify the signed token.
 Use the HTTPS Core API URL for the deployment that issued the token.
 
 ```bash
-read -r -p "Core API URL (https) " core_url
-read -r -p "Trusted onboarding public key (base64) " onboarding_key
-read -r -s -p "Single-use enrollment token " token
-echo
-sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY="$onboarding_key" /usr/local/bin/srctl enroll --core-url "$core_url" --token "$token"
-unset token onboarding_key core_url
+(
+  read -r -p "Core API URL (https) " core_url || exit 1
+  read -r -p "Trusted onboarding public key (base64) " onboarding_key || exit 1
+  read -r -s -p "Single-use enrollment token " token || exit 1
+  echo
+  sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY="$onboarding_key" /usr/local/bin/srctl enroll --core-url "$core_url" --token "$token"
+)
 ```
 
 | Flag | Description |
