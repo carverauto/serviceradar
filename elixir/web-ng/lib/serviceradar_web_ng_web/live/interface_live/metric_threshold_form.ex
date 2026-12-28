@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm do
   @moduledoc false
 
   import Phoenix.Component, only: [assign: 3, to_form: 2]
+  import ServiceRadarWebNGWeb.InterfaceLive.Show.Presentation
+  import ServiceRadarWebNGWeb.InterfaceLive.Show.Settings
 
   alias ServiceRadar.Inventory.InterfaceMetrics
 
@@ -41,7 +43,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm do
   def threshold_config(settings, metric) do
     metric_name =
       case metric do
-        %{} -> Map.get(metric, "name") || Map.get(metric, :name) || "Unknown"
+        %{} -> metric_raw_name(metric)
         name -> name
       end
 
@@ -102,9 +104,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm do
     if config_value(config, :threshold_type, default) == "percentage", do: "percentage", else: "absolute"
   end
 
-  defp percentage_available?(metric_name, interface),
-    do: InterfaceMetrics.octet_counter?(metric_name) and is_number(InterfaceMetrics.link_speed_bps(interface))
-
   defp submitted_number(text, min) do
     case text |> String.replace(~r/\A(-?)\./, "\\g{1}0.") |> Float.parse() do
       {number, ""} when is_nil(min) -> number
@@ -113,32 +112,99 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm do
     end
   end
 
-  defp settings_map_value(nil, _key), do: %{}
-  defp settings_map_value(settings, key) when is_struct(settings), do: normalize_map(Map.get(settings, key))
-  defp settings_map_value(settings, key) when is_map(settings), do: normalize_map(Map.get(settings, key))
-  defp settings_map_value(_, _), do: %{}
+  def metric_event_enabled?(settings, metric, interface) do
+    config = threshold_config(settings, metric)
 
-  defp normalize_map(value) when is_map(value), do: value
-  defp normalize_map(_), do: %{}
-
-  defp config_value(config, key, default \\ nil)
-
-  defp config_value(config, key, default) when is_map(config) do
-    Enum.find([Map.get(config, key), Map.get(config, Atom.to_string(key))], default, &(not is_nil(&1)))
+    InterfaceMetrics.evaluated_threshold?(
+      settings_list_value(settings, :metrics_selected),
+      metric_raw_name(metric),
+      config
+    ) and (config_value(config, :threshold_type) != "percentage" or has_interface_speed?(interface))
   end
 
-  defp config_value(_, _key, default), do: default
+  def metric_alert_enabled?(settings, metric, interface) do
+    alert = settings |> threshold_config(metric) |> config_value(:alert)
 
-  defp parse_int(nil), do: nil
-  defp parse_int(""), do: nil
+    metric_event_enabled?(settings, metric, interface) and
+      InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false)
+  end
 
-  defp parse_int(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {int, ""} -> int
-      _ -> nil
+  def invalid_percentage?(metric_name, threshold_type),
+    do: threshold_type == "percentage" and not InterfaceMetrics.octet_counter?(metric_name)
+
+  def edited_metric_config(params, metric_name, stored, interface) do
+    [shown, edited] =
+      for values <- [form_values(metric_name, stored, interface), params] do
+        values
+        |> Map.new(fn {key, value} -> {key, value |> to_string() |> String.replace(["\r", "\n"], "")} end)
+        |> build_metric_config()
+      end
+
+    cond do
+      edited == shown -> stored
+      stored == %{} -> edited
+      edited["severity"] == shown["severity"] -> apply_edits(stored, shown, edited)
+      true -> stored |> apply_edits(shown, edited) |> Map.update!("event", &Map.delete(&1, "severity_id"))
     end
   end
 
-  defp parse_int(value) when is_integer(value), do: value
-  defp parse_int(_), do: nil
+  defp apply_edits(stored, shown, edited) do
+    for key <- Map.keys(Map.merge(shown, edited)), shown[key] != edited[key], reduce: stored do
+      config ->
+        case edited[key] do
+          nil -> Map.delete(config, key)
+          %{} = nested -> Map.put(config, key, config |> settings_map_value(key) |> apply_edits(shown[key], nested))
+          value -> Map.put(config, key, value)
+        end
+    end
+  end
+
+  defp build_metric_config(params) do
+    event = %{}
+    event = maybe_put(event, "severity", blank_to_nil(params["event_severity"]))
+    event = maybe_put(event, "message", blank_to_nil(params["event_message"]))
+
+    alert = %{
+      "enabled" => param_bool(params["alert_enabled"], false),
+      "threshold" => parse_int(params["alert_threshold"]) || 1,
+      "window_seconds" => parse_int(params["alert_window_seconds"]) || 300,
+      "cooldown_seconds" => parse_int(params["alert_cooldown_seconds"]) || 300,
+      "renotify_seconds" => parse_int(params["alert_renotify_seconds"]) || 21_600,
+      "severity" => blank_to_nil(params["alert_severity"]),
+      "title" => blank_to_nil(params["alert_title"]),
+      "description" => blank_to_nil(params["alert_description"])
+    }
+
+    %{
+      "enabled" => param_bool(params["enabled"], true),
+      "threshold_type" => params["threshold_type"],
+      "comparison" => blank_to_nil(params["comparison"]),
+      "value" => InterfaceMetrics.threshold_number(params["value"]),
+      "duration_seconds" => InterfaceMetrics.duration_seconds(params["duration_seconds"]),
+      "severity" => blank_to_nil(params["event_severity"]),
+      "event" => compact_map(event),
+      "alert" => compact_map(alert)
+    }
+  end
+
+  def param_bool(nil, default), do: default
+  def param_bool("true", _default), do: true
+  def param_bool("on", _default), do: true
+  def param_bool(true, _default), do: true
+  def param_bool(false, _default), do: false
+  def param_bool("false", _default), do: false
+  def param_bool(_value, default), do: default
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  def blank_to_nil(nil), do: nil
+  def blank_to_nil(""), do: nil
+  def blank_to_nil(value), do: value
+
+  defp compact_map(map) do
+    map
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
+  end
 end

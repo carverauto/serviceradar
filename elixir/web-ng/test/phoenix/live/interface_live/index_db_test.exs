@@ -73,6 +73,52 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.IndexDbTest do
       %{socket: socket, uid: uid, user: user}
     end
 
+    test "an editor who loses update access sees the saved Sysmon selection without controls", %{
+      socket: socket,
+      conn: conn,
+      user: user,
+      uid: uid
+    } do
+      device = socket.assigns.device_uid
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          timestamp: DateTime.utc_now(:second),
+          device_id: device,
+          interface_uid: uid,
+          if_name: "example0",
+          if_index: 7,
+          metadata: %{"source" => "sysmon"},
+          available_metrics: []
+        }
+      ])
+
+      selected = ["network.packets_recv"]
+
+      assert {:ok, _} =
+               InterfaceSettings.upsert(device, uid, %{sysmon_metrics_selected: selected}, scope: Scope.for_user(user))
+
+      {:ok, view, _} = live(log_in_user(conn, user), ~p"/devices/#{device}/interfaces/#{uid}")
+      selector = "#sysmon-interface-metrics [phx-click=toggle_metric]"
+      button = selector <> "[phx-value-metric='network.packets_recv']"
+      assert has_element?(view, button <> "[aria-pressed=true]:not([disabled])")
+
+      user
+      |> Ash.Changeset.for_update(:update_role, %{role: :viewer}, actor: AshTestHelpers.system_actor())
+      |> Ash.update!()
+
+      assert view |> element(button) |> render_click() =~ "permission"
+      refute has_element?(view, selector)
+      assert has_element?(view, "#sysmon-interface-metrics", "1 of 4 selected")
+      assert has_element?(view, "[data-metric='network.packets_recv']", "Selected")
+      assert has_element?(view, "[data-metric='network.packets_sent']", "Hidden")
+
+      assert render_click(view, "toggle_metric", %{"metric" => "network.packets_sent"}) =~ "permission"
+      refute has_element?(view, selector)
+      assert {:ok, saved} = InterfaceSettings.get_by_interface(device, uid, actor: AshTestHelpers.system_actor())
+      assert saved.sysmon_metrics_selected == selected
+    end
+
     test "an editor loses update access before a queued save or bulk submit", %{socket: socket, uid: uid, user: user} do
       editing = InterfaceRuntime.open_bulk_edit(socket)
       assert editing.assigns.show_interfaces_bulk_edit
