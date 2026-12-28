@@ -70,15 +70,13 @@ spec:
           value: {{ coalesce .Values.partitionId (default (dict) .Values.agent).partitionId "default" | quote }}
         - name: TRAPD_OUTPUT_FORMAT
           value: {{ .Values.trapd.outputFormat | default "legacy-json" | quote }}
-        {{- if .Values.trapd.shippedCatalogPath }}
         - name: TRAPD_SHIPPED_CATALOG_PATH
-          value: {{ .Values.trapd.shippedCatalogPath | quote }}
-        {{- end }}
+          value: {{ .Values.trapd.shippedCatalogPath | default "/usr/share/serviceradar/mibs/catalog.bin" | quote }}
         {{- include "serviceradar.configSyncEnv" (dict "cfg" (default (dict) .Values.configSync.trapd)) | nindent 8 }}
         resources:
           limits:
             cpu: "500m"
-            memory: "512Mi"
+            memory: "768Mi"
           requests:
             cpu: "100m"
             memory: "128Mi"
