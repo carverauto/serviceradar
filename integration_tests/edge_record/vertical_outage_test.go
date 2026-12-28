@@ -203,7 +203,7 @@ func (h *harness) testRedeliveryAfterLedgerRollback(t *testing.T) {
 	h.releaseIngestProbe(t, fx3.EventID, probeBeforeCommit, 2)
 
 	if heldFloor >= storedSeq {
-		t.Errorf("durable ack floor %d reached stream sequence %d before any delivery committed; telemetry writer acknowledged a rolled-back message", heldFloor, storedSeq)
+		t.Errorf("durable ack floor %d reached stream sequence %d before any delivery committed; Core's StateConsumer acknowledged a rolled-back message", heldFloor, storedSeq)
 	}
 	if held != (fixtureRowSnapshot{}) {
 		t.Errorf("committed rows while the redelivery is held = %+v, want none: the first transaction must have rolled back", held)

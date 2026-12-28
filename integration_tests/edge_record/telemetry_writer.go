@@ -153,6 +153,18 @@ func StartTelemetryWriter(
 	return p, nil
 }
 
+func (p *TelemetryWriterProcess) earlyExitError() error {
+	var state any
+	if p.cmd != nil {
+		state = p.cmd.ProcessState
+	}
+	return fmt.Errorf(
+		"%w (%v)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
+		errors.Join(errWriterExit, p.waitErr), state,
+		tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
+	)
+}
+
 func (p *TelemetryWriterProcess) waitReady(ctx context.Context, timeout time.Duration) error {
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -164,10 +176,7 @@ func (p *TelemetryWriterProcess) waitReady(ctx context.Context, timeout time.Dur
 	for waitCtx.Err() == nil {
 		select {
 		case <-p.exited:
-			return fmt.Errorf(
-				"%w (%s)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
-				errors.Join(errWriterExit, p.waitErr), p.cmd.ProcessState, tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
-			)
+			return p.earlyExitError()
 		default:
 		}
 
@@ -193,10 +202,7 @@ func (p *TelemetryWriterProcess) waitReady(ctx context.Context, timeout time.Dur
 		select {
 		case <-p.exited:
 			timer.Stop()
-			return fmt.Errorf(
-				"%w (%s)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
-				errors.Join(errWriterExit, p.waitErr), p.cmd.ProcessState, tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
-			)
+			return p.earlyExitError()
 		case <-waitCtx.Done():
 			timer.Stop()
 		case <-timer.C:
