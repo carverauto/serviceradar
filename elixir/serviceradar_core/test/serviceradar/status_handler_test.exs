@@ -221,8 +221,16 @@ defmodule ServiceRadar.StatusHandlerTest do
               payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
               payload: verdict_event,
               metadata: %{
+                "serviceradar.signal_schema.producer_id" => "anomaly",
+                "serviceradar.signal_schema.producer_version" => "0.3.28",
                 "serviceradar.signal_schema.schema_id" =>
                   "com.carverauto.anomaly.detection_finding",
+                "serviceradar.signal_schema.schema_version" => "1.0.0",
+                "serviceradar.signal_schema.display_contract_id" =>
+                  "com.carverauto.anomaly.detection_finding.display",
+                "serviceradar.signal_schema.display_contract_version" => "1.1.0",
+                "serviceradar.signal_schema.display_contract" =>
+                  "display/detection_finding.display.json",
                 "serviceradar.signal_schema.signal_type" => "event",
                 "serviceradar.signal_schema.payload_kind" => "ocsf_event"
               }
@@ -245,7 +253,7 @@ defmodule ServiceRadar.StatusHandlerTest do
 
       assert_receive {:published, subject, payload}
       assert String.starts_with?(subject, "signals.analytics.predictions.edge.")
-      refute_receive {:published, "pdns.ocsf", _payload}
+      refute_receive {:published, _other_subject, _payload}
 
       assert {:ok, decoded} = TelemetryFields.decode(payload)
       assert decoded["signal_type"] == "causal"
@@ -253,6 +261,20 @@ defmodule ServiceRadar.StatusHandlerTest do
       assert decoded["class_uid"] == 2004
       assert decoded["verdict_source"] == "edge-spike"
       assert get_in(decoded, ["anomaly", "series_key"]) == "sysmon:cpu:host-a:0"
+      assert decoded["metadata"]["service_radar"]["addon_id"] == "anomaly"
+      assert decoded["metadata"]["service_radar"]["agent_id"] == "host-a"
+      assert decoded["metadata"]["service_radar"]["gateway_id"] == "gateway-a"
+      assert decoded["metadata"]["service_radar"]["partition_id"] == "prod-east"
+      assert decoded["metadata"]["service_radar"]["source_ip"] == "192.0.2.55"
+      assert decoded["metadata"]["service_radar"]["source_type"] == "anomaly"
+      assert decoded["metadata"]["service_radar"]["source_instance"] == "host-a"
+      assert decoded["metadata"]["service_radar"]["event_id"] == "anomaly-verdict-1"
+
+      assert decoded["metadata"]["service_radar"]["observed_time_unix_nano"] ==
+               1_812_456_000_000_000_000
+
+      assert decoded["metadata"]["service_radar"]["event_time_unix_nano"] ==
+               1_812_456_000_000_000_000
     end
 
     test "re-keys an edge verdict to the canonical series_key from source_identity (§3.4b)" do
@@ -291,8 +313,15 @@ defmodule ServiceRadar.StatusHandlerTest do
           "activity_id" => 1,
           "severity_id" => 4,
           "provider" => "anomaly_detection",
-          "verdict_source" => "edge-spike",
+          "verdict_source" => "edge-drift",
           "device_uid" => "host-a",
+          "metadata" => %{
+            "service_radar" => %{
+              "addon_id" => "spoofed-addon",
+              "agent_id" => "spoofed-agent",
+              "partition_id" => "spoofed-partition"
+            }
+          },
           "source_identity" => source_identity,
           "anomaly" => %{
             "series_key" => "edge-hint-provisional",
@@ -314,8 +343,16 @@ defmodule ServiceRadar.StatusHandlerTest do
               payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
               payload: verdict_event,
               metadata: %{
+                "serviceradar.signal_schema.producer_id" => "anomaly",
+                "serviceradar.signal_schema.producer_version" => "0.3.28",
                 "serviceradar.signal_schema.schema_id" =>
                   "com.carverauto.anomaly.detection_finding",
+                "serviceradar.signal_schema.schema_version" => "1.0.0",
+                "serviceradar.signal_schema.display_contract_id" =>
+                  "com.carverauto.anomaly.detection_finding.display",
+                "serviceradar.signal_schema.display_contract_version" => "1.1.0",
+                "serviceradar.signal_schema.display_contract" =>
+                  "display/detection_finding.display.json",
                 "serviceradar.signal_schema.signal_type" => "event",
                 "serviceradar.signal_schema.payload_kind" => "ocsf_event"
               }
@@ -349,8 +386,16 @@ defmodule ServiceRadar.StatusHandlerTest do
       assert get_in(decoded, ["anomaly", "series_key"]) == canonical
       assert get_in(decoded, ["source_identity", "series_key"]) == canonical
       assert decoded["source_identity"]["partition"] == "spoofed-partition"
+      assert decoded["metadata"]["service_radar"]["addon_id"] == "anomaly"
+      assert decoded["metadata"]["service_radar"]["agent_id"] == "host-a"
+      assert decoded["metadata"]["service_radar"]["partition_id"] == "prod-east"
+
+      assert decoded["metadata"]["service_radar"]["signal_schema"]["schema_id"] ==
+               "com.carverauto.anomaly.detection_finding"
+
       assert canonical =~ "partition=#{Base.encode16("prod-east", case: :lower)}"
       refute canonical =~ Base.encode16("spoofed-partition", case: :lower)
+      refute_receive {:published, _other_subject, _payload}
     end
 
     test "ignores malformed add-on telemetry messages without crashing" do

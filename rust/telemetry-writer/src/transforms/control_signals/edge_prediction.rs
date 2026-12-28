@@ -3,11 +3,13 @@
 //! The edge verdict is already re-keyed by Core. Project its OTLP field
 //! list once for the state owner and read routing fields from the same bytes.
 use crate::arena::{ScratchArena, TableRowSink};
-use crate::transforms::events::{collector, parse_value_timestamp_micros, severity_name};
+use crate::transforms::events::{collector, severity_name};
 use crate::transforms::logs::nul::replace_json_nul_cow;
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
+use chrono::DateTime;
+use serde_json::Value;
 use serviceradar_rule_index::Node;
 use serviceradar_telemetry_proto::{
     AnalyticsPredictionInput, StateFamily, StateInput, state_input,
@@ -51,20 +53,25 @@ pub fn transform_analytics_signals(
             detail: msg.subject.to_owned(),
         });
     };
-    let observed_at_us = [
-        "timestamp",
-        "time",
-        "observed_at",
-        "event_time",
-        "transition_at",
-    ]
-    .iter()
-    .find_map(|key| {
-        root.get(key)?
-            .scalar()
-            .and_then(parse_value_timestamp_micros)
-    })
-    .unwrap_or(msg.received_at_us);
+    let observed_at_ns = nested("anomaly", "observed_at_unix_nano")
+        .and_then(Node::scalar)
+        .and_then(parse_value_timestamp_nanos)
+        .or_else(|| {
+            [
+                "timestamp",
+                "time",
+                "observed_at",
+                "event_time",
+                "transition_at",
+            ]
+            .iter()
+            .find_map(|key| {
+                root.get(key)?
+                    .scalar()
+                    .and_then(parse_value_timestamp_nanos)
+            })
+        })
+        .unwrap_or_else(|| msg.received_at_us.saturating_mul(1_000));
     let severity = root
         .get("severity")
         .and_then(Node::as_str)
@@ -109,10 +116,60 @@ pub fn transform_analytics_signals(
     series.clone_into(&mut prediction.series_key);
     transition.clone_into(&mut prediction.transition_kind);
     severity.clone_into(&mut prediction.severity);
-    prediction.observed_at_ns = observed_at_us.saturating_mul(1000);
+    prediction.observed_at_ns = observed_at_ns;
     json.as_ref().clone_into(&mut prediction.payload_json);
     outputs.state_inputs.push(input);
     Ok(TransformOutcome::Stored)
+}
+
+fn parse_value_timestamp_nanos(v: &Value) -> Option<i64> {
+    match v {
+        Value::String(s) => parse_timestamp_nanos(s),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                epoch_i64_to_nanos(i)
+            } else if let Some(u) = n.as_u64() {
+                i64::try_from(u).ok().and_then(epoch_i64_to_nanos)
+            } else {
+                n.as_f64().and_then(|f| epoch_i64_to_nanos(f as i64))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_timestamp_nanos(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return dt.timestamp_nanos_opt();
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f") {
+        return naive.and_utc().timestamp_nanos_opt();
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f") {
+        return naive.and_utc().timestamp_nanos_opt();
+    }
+    s.parse::<i64>().ok().and_then(epoch_i64_to_nanos)
+}
+
+#[inline]
+fn epoch_i64_to_nanos(value: i64) -> Option<i64> {
+    if value <= 0 {
+        return None;
+    }
+    let abs = value.unsigned_abs();
+    if abs >= 1_000_000_000_000_000_000 {
+        Some(value)
+    } else if abs >= 1_000_000_000_000_000 {
+        value.checked_mul(1_000)
+    } else if abs >= 1_000_000_000_000 {
+        value.checked_mul(1_000_000)
+    } else {
+        value.checked_mul(1_000_000_000)
+    }
 }
 
 // The pool stores at most 256 inputs. Cap their retained string buffers at

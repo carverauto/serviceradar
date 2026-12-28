@@ -62,6 +62,25 @@ impl Projector {
     }
 
     fn project(&mut self, dataset: DatasetId, subject: &str, payload: &[u8]) -> TransformOutcome {
+        self.project_with_attribution(
+            dataset,
+            subject,
+            payload,
+            "agent:synthetic-agent",
+            "synthetic-agent",
+            "default",
+        )
+    }
+
+    fn project_with_attribution(
+        &mut self,
+        dataset: DatasetId,
+        subject: &str,
+        payload: &[u8],
+        ingest_identity: &str,
+        ingest_agent_id: &str,
+        ingest_partition: &str,
+    ) -> TransformOutcome {
         self.scratch.reset_scratch();
         self.sinks.iter_mut().for_each(TableRowSink::clear_reuse);
         self.outputs.clear();
@@ -75,9 +94,9 @@ impl Projector {
                 "EVENTS"
             },
             stream_seq: 7,
-            ingest_identity: "agent:synthetic",
-            ingest_agent_id: "synthetic-agent",
-            ingest_partition: "default",
+            ingest_identity,
+            ingest_agent_id,
+            ingest_partition,
             log_schema: None,
             content_type: None,
             otlp_signal: None,
@@ -141,7 +160,14 @@ fn otlp_export_keeps_body_service_and_attributes() {
     let mut p = Projector::new(SinkFormat::StarRocksNdJson);
     for subject in ["logs.otel.addon", "logs.v1.b000.otel.plugin"] {
         assert_eq!(
-            p.project(DatasetId::Logs, subject, &log()),
+            p.project_with_attribution(
+                DatasetId::Logs,
+                subject,
+                &log(),
+                "agent:synthetic-agent",
+                "synthetic-agent",
+                "site-east",
+            ),
             TransformOutcome::Stored
         );
         let row = p.row(TableId::Logs);
@@ -149,20 +175,33 @@ fn otlp_export_keeps_body_service_and_attributes() {
         assert_eq!(row["service_name"], "example");
         assert_eq!(row["severity_number"], 9);
         assert_eq!(row["attributes"]["cached"], false);
+        assert_eq!(row["ingest_identity"], "agent:synthetic-agent");
+        assert_eq!(row["ingest_agent_id"], "synthetic-agent");
+        assert_eq!(row["ingest_partition"], "site-east");
     }
 }
 
 #[test]
 fn edge_verdict_produces_one_typed_prediction() {
-    let event = json!({"event_identity":"example","anomaly":{"series_key":"synthetic:cpu","state":"active"},
-        "time":"2026-01-15T12:00:00.123456Z","severity":"warning"});
+    let exact_ns = 1_750_000_000_123_456_789_i64;
+    let event = json!({
+        "event_identity": "example",
+        "time": exact_ns / 1_000_000,
+        "severity_id": 4,
+        "anomaly": {
+            "series_key": "synthetic:cpu",
+            "state": "anomaly_open",
+            "observed_at_unix_nano": exact_ns
+        }
+    });
     let mut p = Projector::new(SinkFormat::CnpgBinaryCopy);
     for subject in [
         "signals.analytics.predictions.edge.example",
         "signals.analytics.predictions.v1.b017.edge.example",
     ] {
+        let payload = frame(&event);
         assert_eq!(
-            p.project(DatasetId::AnalyticsSignals, subject, &frame(&event)),
+            p.project(DatasetId::AnalyticsSignals, subject, &payload),
             TransformOutcome::Stored
         );
         let [input] = p.outputs.state_inputs.as_slice() else {
@@ -172,24 +211,186 @@ fn edge_verdict_produces_one_typed_prediction() {
             panic!("wrong payload")
         };
         assert_eq!(pred.series_key, "synthetic:cpu");
-        assert_eq!(pred.transition_kind, "active");
-        assert_eq!(pred.severity, "warning");
+        assert_eq!(pred.transition_kind, "anomaly_open");
+        assert_eq!(pred.severity, "High");
         assert_eq!(input.idempotency_key, "pred:example:EVENTS:7");
         assert_eq!(
             input.block,
             u32::from(serviceradar_telemetry_proto::block_for_key("synthetic:cpu"))
         );
-        assert_eq!(pred.observed_at_ns, 1_768_478_400_123_456_000);
+        assert_eq!(pred.observed_at_ns, exact_ns);
         assert_eq!(
             serde_json::from_str::<Value>(&pred.payload_json).unwrap(),
             event
         );
-        let payload = frame(&event);
         p.outputs.clear();
         assert!(sealed(|| (0..1_000).all(|_| {
             p.project(DatasetId::AnalyticsSignals, subject, &payload) == TransformOutcome::Stored
                 && p.outputs.state_inputs.len() == 1
         })));
+    }
+
+    let iso_event = json!({
+        "event_identity": "example-iso",
+        "anomaly": {"series_key": "synthetic:cpu", "state": "active"},
+        "time": "2026-01-15T12:00:00.123456789Z",
+        "severity": "warning"
+    });
+    assert_eq!(
+        p.project(
+            DatasetId::AnalyticsSignals,
+            "signals.analytics.predictions.edge.example",
+            &frame(&iso_event),
+        ),
+        TransformOutcome::Stored
+    );
+    let [iso_input] = p.outputs.state_inputs.as_slice() else {
+        panic!("expected one state input")
+    };
+    let Some(Payload::AnalyticsPredictionInput(iso_pred)) = &iso_input.payload else {
+        panic!("wrong payload")
+    };
+    assert_eq!(iso_pred.observed_at_ns, 1_768_478_400_123_456_789);
+}
+
+fn nested_object(levels: usize, leaf: Value) -> Value {
+    (0..levels).fold(leaf, |acc, idx| json!({ format!("l{idx}"): acc }))
+}
+
+fn nested_leaf<'a>(mut value: &'a Value, levels: usize) -> &'a Value {
+    for idx in (0..levels).rev() {
+        value = &value[format!("l{idx}")];
+    }
+    value
+}
+
+fn otlp_log_with_nested_attr(levels: usize) -> Vec<u8> {
+    fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+        while v >= 0x80 {
+            out.push((v as u8) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+    fn encode_len(field: u32, data: &[u8], out: &mut Vec<u8>) {
+        encode_varint((u64::from(field) << 3) | 2, out);
+        encode_varint(data.len() as u64, out);
+        out.extend_from_slice(data);
+    }
+    let attrs_kvlist = frame(&json!({ "nested": nested_object(levels, json!("leaf")) }));
+    let mut body_av = Vec::new();
+    encode_len(1, b"nested log", &mut body_av);
+    let mut lr_with_attrs = Vec::new();
+    lr_with_attrs.push(0x09);
+    lr_with_attrs.extend_from_slice(&1_750_000_000_123_000_000_u64.to_le_bytes());
+    encode_len(5, &body_av, &mut lr_with_attrs);
+    let mut pos = 1usize;
+    let mut len = 0usize;
+    let mut shift = 0u32;
+    loop {
+        let b = attrs_kvlist[pos];
+        pos += 1;
+        len |= usize::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    encode_len(6, &attrs_kvlist[pos..pos + len], &mut lr_with_attrs);
+    let mut scope_logs = Vec::new();
+    encode_len(2, &lr_with_attrs, &mut scope_logs);
+    let mut resource_logs = Vec::new();
+    encode_len(2, &scope_logs, &mut resource_logs);
+    let mut req = Vec::new();
+    encode_len(1, &resource_logs, &mut req);
+    req
+}
+
+#[test]
+fn collector_nesting_depth_32_preserved_and_33_rejected_across_signals() {
+    let mut p = Projector::new(SinkFormat::StarRocksNdJson);
+
+    let ok_event = frame(&dns(nested_object(31, json!("leaf"))));
+    let deep_event = frame(&dns(nested_object(32, json!("leaf"))));
+    for (dataset, subject) in [
+        (DatasetId::Events, "events.ocsf.collector.v1"),
+        (DatasetId::PowerDns, "pdns.ocsf"),
+    ] {
+        assert_eq!(
+            p.project(dataset, subject, &ok_event),
+            TransformOutcome::Stored
+        );
+        let row = p.row(TableId::Events);
+        let restored: Value = serde_json::from_str(row["raw_data"].as_str().unwrap()).unwrap();
+        assert_eq!(nested_leaf(&restored["unmapped"], 31), "leaf");
+
+        assert!(matches!(
+            p.project(dataset, subject, &deep_event),
+            TransformOutcome::DeadLetter { .. }
+        ));
+        assert!(p.sinks.iter().all(|s| s.row_count() == 0));
+    }
+
+    let ok_pred = frame(&json!({
+        "event_identity": "example",
+        "anomaly": {
+            "series_key": "synthetic:cpu",
+            "state": "anomaly_open",
+            "observed_at_unix_nano": 1_750_000_000_123_456_789_i64
+        },
+        "unmapped": nested_object(31, json!("leaf"))
+    }));
+    let deep_pred = frame(&json!({
+        "event_identity": "example",
+        "anomaly": {
+            "series_key": "synthetic:cpu",
+            "state": "anomaly_open",
+            "observed_at_unix_nano": 1_750_000_000_123_456_789_i64
+        },
+        "unmapped": nested_object(32, json!("leaf"))
+    }));
+    assert_eq!(
+        p.project(
+            DatasetId::AnalyticsSignals,
+            "signals.analytics.predictions.edge.example",
+            &ok_pred,
+        ),
+        TransformOutcome::Stored
+    );
+    let [input] = p.outputs.state_inputs.as_slice() else {
+        panic!("expected one state input")
+    };
+    let Some(Payload::AnalyticsPredictionInput(pred)) = &input.payload else {
+        panic!("wrong payload")
+    };
+    let pred_json: Value = serde_json::from_str(&pred.payload_json).unwrap();
+    assert_eq!(nested_leaf(&pred_json["unmapped"], 31), "leaf");
+
+    assert!(matches!(
+        p.project(
+            DatasetId::AnalyticsSignals,
+            "signals.analytics.predictions.edge.example",
+            &deep_pred,
+        ),
+        TransformOutcome::DeadLetter { .. }
+    ));
+    assert!(p.outputs.state_inputs.is_empty());
+
+    let ok_log = otlp_log_with_nested_attr(31);
+    let deep_log = otlp_log_with_nested_attr(32);
+    for subject in ["logs.otel.plugin", "logs.otel.addon"] {
+        assert_eq!(
+            p.project(DatasetId::Logs, subject, &ok_log),
+            TransformOutcome::Stored
+        );
+        let row = p.row(TableId::Logs);
+        assert_eq!(nested_leaf(&row["attributes"]["nested"], 31), "leaf");
+
+        assert!(matches!(
+            p.project(DatasetId::Logs, subject, &deep_log),
+            TransformOutcome::DeadLetter { .. }
+        ));
+        assert!(p.sinks.iter().all(|s| s.row_count() == 0));
     }
 }
 

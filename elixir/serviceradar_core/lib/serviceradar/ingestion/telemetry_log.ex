@@ -9,29 +9,22 @@ defmodule ServiceRadar.Ingestion.TelemetryLog do
   alias Opentelemetry.Proto.Resource.V1.Resource
   alias ServiceRadar.Ingestion.TelemetryFields
 
+  @iso_fractional_regex ~r/[.,](\d+)(?:[Zz]|[+-]\d{2}(?::?\d{2})?)$/
+
   def encode(log, record) do
     row = %LogRecord{
-      time_unix_nano:
-        timestamp(
-          log["timestamp"] || log["time_unix_nano"] || log["timeUnixNano"],
-          record.event_time_unix_nano
-        ),
+      time_unix_nano: timestamp(log["timestamp"], record.event_time_unix_nano),
       observed_time_unix_nano:
-        timestamp(
-          log["observed_timestamp"] || log["observedTimestamp"] ||
-            log["observed_time_unix_nano"] || log["observedTimeUnixNano"],
-          record.observed_time_unix_nano
-        ),
-      body: TelemetryFields.value(Map.get(log, "body", log["message"])),
-      severity_text: text(log["severity_text"] || log["severityText"] || log["level"]),
-      severity_number: number(log["severity_number"] || log["severityNumber"], 24),
-      event_name: text(log["event_name"] || log["eventName"]),
+        timestamp(log["observed_timestamp"], record.observed_time_unix_nano),
+      body: TelemetryFields.value(Map.get(log, "body")),
+      severity_text: text(log["severity_text"]),
+      severity_number: number(log["severity_number"], 24),
+      event_name: text(log["event_name"]),
       attributes: TelemetryFields.attributes(log["attributes"]),
-      trace_id: identifier(log["trace_id"] || log["traceId"], 16),
-      span_id: identifier(log["span_id"] || log["spanId"], 8),
-      flags: number(log["trace_flags"] || log["traceFlags"] || log["flags"], 4_294_967_295),
-      dropped_attributes_count:
-        number(log["dropped_attributes_count"] || log["droppedAttributesCount"], 4_294_967_295)
+      trace_id: identifier(log["trace_id"], 16),
+      span_id: identifier(log["span_id"], 8),
+      flags: number(log["trace_flags"], 4_294_967_295),
+      dropped_attributes_count: number(log["dropped_attributes_count"], 4_294_967_295)
     }
 
     scope = %ScopeLogs{scope: scope(log), log_records: [row]}
@@ -42,7 +35,7 @@ defmodule ServiceRadar.Ingestion.TelemetryLog do
   end
 
   defp resource(log) do
-    attrs = as_map(log["resource_attributes"] || log["resourceAttributes"] || log["resource"])
+    attrs = as_map(log["resource_attributes"])
 
     attrs =
       Enum.reduce(
@@ -54,7 +47,7 @@ defmodule ServiceRadar.Ingestion.TelemetryLog do
         ],
         attrs,
         fn {key, field}, acc ->
-          case log[field] || log[key] do
+          case log[field] do
             v when is_binary(v) and v != "" -> Map.put(acc, key, v)
             _ -> acc
           end
@@ -65,12 +58,10 @@ defmodule ServiceRadar.Ingestion.TelemetryLog do
   end
 
   defp scope(log) do
-    scope = as_map(log["scope"] || log["instrumentation_scope"])
-
     %InstrumentationScope{
-      name: text(log["scope_name"] || log["scopeName"] || scope["name"]),
-      version: text(log["scope_version"] || log["scopeVersion"] || scope["version"]),
-      attributes: TelemetryFields.attributes(log["scope_attributes"] || scope["attributes"])
+      name: text(log["scope_name"]),
+      version: text(log["scope_version"]),
+      attributes: TelemetryFields.attributes(log["scope_attributes"])
     }
   end
 
@@ -93,7 +84,7 @@ defmodule ServiceRadar.Ingestion.TelemetryLog do
   defp timestamp(value, fallback) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _} ->
-        max(0, DateTime.to_unix(dt, :nanosecond))
+        max(0, DateTime.to_unix(dt, :second) * 1_000_000_000 + iso_fractional_nanos(value))
 
       _ ->
         case Integer.parse(value) do
@@ -104,14 +95,20 @@ defmodule ServiceRadar.Ingestion.TelemetryLog do
   end
 
   defp timestamp(_, fallback), do: max(fallback, 0)
-  defp number(n, max) when is_integer(n) and n >= 0 and n <= max, do: n
 
-  defp number(s, max) when is_binary(s) do
-    case Integer.parse(s) do
-      {n, ""} -> number(n, max)
-      _ -> 0
+  defp iso_fractional_nanos(value) do
+    case Regex.run(@iso_fractional_regex, value, capture: :all_but_first) do
+      [digits] ->
+        digits
+        |> String.slice(0, 9)
+        |> String.pad_trailing(9, "0")
+        |> String.to_integer()
+
+      _ ->
+        0
     end
   end
 
+  defp number(n, max) when is_integer(n) and n >= 0 and n <= max, do: n
   defp number(_, _), do: 0
 end

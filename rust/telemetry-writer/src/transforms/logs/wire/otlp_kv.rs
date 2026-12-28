@@ -26,6 +26,8 @@ use super::{
     push_base64_str, push_canonical_str, push_json_str,
 };
 
+const MAX_ANY_VALUE_DEPTH: u8 = 32;
+
 /// Reads an OTLP `KeyValue` message into `(key, Option<any_value_bytes>)`.
 #[inline]
 pub(crate) fn read_otlp_kv(bytes: &[u8]) -> Result<(&str, Option<&[u8]>), WireError> {
@@ -98,8 +100,8 @@ pub(crate) fn write_any_value_body(bytes: &[u8], dst: &mut String) -> Result<boo
             let _ = write!(dst, "{v}");
         }
         AnyValueField::Double(f) => push_json_f64(dst, f),
-        AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, 0, false)?,
-        AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, false, 0)?,
+        AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, 1, false)?,
+        AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, false, 1)?,
         AnyValueField::Bytes(raw) => push_base64_str(dst, raw),
     }
     Ok(true)
@@ -122,9 +124,8 @@ pub(crate) fn write_any_value_json(
     depth: u8,
     sort_keys: bool,
 ) -> Result<(), WireError> {
-    if depth >= 16 {
-        dst.push_str("null");
-        return Ok(());
+    if depth >= MAX_ANY_VALUE_DEPTH {
+        return Err(WireError::new("any_value nesting limit exceeded"));
     }
     match last_any_value(bytes)? {
         None => dst.push_str("null"),
@@ -153,9 +154,8 @@ pub(crate) fn write_any_value_canonical(
     dst: &mut Vec<u8>,
     depth: u8,
 ) -> Result<(), WireError> {
-    if depth >= 16 {
-        dst.extend_from_slice(b"null");
-        return Ok(());
+    if depth >= MAX_ANY_VALUE_DEPTH {
+        return Err(WireError::new("any_value nesting limit exceeded"));
     }
     match last_any_value(bytes)? {
         None => dst.extend_from_slice(b"null"),

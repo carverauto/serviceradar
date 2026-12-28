@@ -230,11 +230,18 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
          opts
        ) do
     with {:ok, event} <- TelemetryFields.decode(payload),
-         :ok <- ensure_ocsf_shape(event, metadata) do
-      if anomaly_verdict?(event) do
-        publish_edge_anomaly_verdict(event, metadata, opts)
+         :ok <- ensure_ocsf_shape(event, metadata),
+         {:ok, enriched} <- TelemetryMetadata.enrich_ocsf_event(event, record, batch, metadata) do
+      if anomaly_verdict?(enriched) do
+        publish_edge_anomaly_verdict(enriched, metadata, opts)
       else
-        publish_generic_ocsf_event(event, record, batch, metadata, opts)
+        publish_or_report(
+          "OCSF",
+          ocsf_subject(metadata, enriched),
+          TelemetryFields.encode!(enriched),
+          metadata,
+          opts
+        )
       end
     else
       # A mis-bucketed metric is dropped at the source, not republished. It is not
@@ -247,30 +254,12 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
     end
   end
 
-  defp publish_generic_ocsf_event(event, record, batch, metadata, opts) do
-    case TelemetryMetadata.enrich_ocsf_event(event, record, batch, metadata) do
-      {:ok, enriched} ->
-        publish_or_report(
-          "OCSF",
-          ocsf_subject(metadata, enriched),
-          TelemetryFields.encode!(enriched),
-          metadata,
-          opts
-        )
-
-      {:error, reason} ->
-        log_package_telemetry_publish_failure("OCSF", reason, metadata)
-    end
-  end
-
   # The prediction owner consumes edge verdicts with the same series key as
   # centrally generated signals. Keep the two wire formats on distinct subjects.
   defp anomaly_verdict?(event) when is_map(event) do
     Map.get(event, "signal_type") in ["causal", "prediction"] and
       Map.get(event, "event_type") == "anomaly"
   end
-
-  defp anomaly_verdict?(_), do: false
 
   defp publish_edge_anomaly_verdict(event, metadata, opts) do
     # The edge add-on routes on a provisional producer hint; re-key the verdict to
@@ -332,8 +321,13 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   defp ensure_ocsf_shape(_event, _metadata), do: :ok
 
   defp metric_shaped_payload?(event) do
-    String.starts_with?(to_string(Map.get(event, "schema", "")), "serviceradar.metric") or
-      Map.has_key?(event, "temporality") or Map.has_key?(event, "points")
+    schema_metric? =
+      case Map.get(event, "schema") do
+        schema when is_binary(schema) -> String.starts_with?(schema, "serviceradar.metric")
+        _ -> false
+      end
+
+    schema_metric? or Map.has_key?(event, "temporality") or Map.has_key?(event, "points")
   end
 
   defp drop_misbucketed_metric(metadata, reason) do
@@ -376,7 +370,7 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   end
 
   defp publish_or_report(signal_type, subject, payload, metadata, opts) do
-    case publish(subject, payload, opts) do
+    case publish(subject, payload, metadata, opts) do
       :ok ->
         :ok
 
@@ -443,7 +437,7 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   defp otel_log_subject(%{producer_type: :plugin}), do: @plugin_otel_log_subject
   defp otel_log_subject(_metadata), do: @addon_otel_log_subject
 
-  defp publish(subject, payload, opts) do
+  defp publish(subject, payload, metadata, opts) do
     config = Application.get_env(:serviceradar_core, ServiceRadar.StatusHandler, [])
 
     case Keyword.get(config, :addon_telemetry_publisher) do
@@ -453,7 +447,7 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
         JetStreamPublish.publish(
           subject,
           payload,
-          [msg_id: msg_id] ++ Keyword.take(opts, [:request])
+          [msg_id: msg_id, headers: attested_headers(metadata)] ++ Keyword.take(opts, [:request])
         )
 
       {mod, fun, args} ->
@@ -463,6 +457,23 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
         fun.(subject, payload)
     end
   end
+
+  defp attested_headers(metadata) do
+    []
+    |> maybe_header("Sr-Agent-Id", metadata[:agent_id])
+    |> maybe_header("Sr-Partition", metadata[:partition_id])
+    |> maybe_header("Sr-Ingest-Identity", ingest_identity(metadata[:agent_id]))
+  end
+
+  defp ingest_identity(agent_id) when is_binary(agent_id) and agent_id != "",
+    do: "agent:" <> agent_id
+
+  defp ingest_identity(_agent_id), do: nil
+
+  defp maybe_header(headers, name, value) when is_binary(value) and value != "",
+    do: headers ++ [{name, value}]
+
+  defp maybe_header(headers, _name, _value), do: headers
 
   defp byte_size_or_nil(value) when is_binary(value), do: byte_size(value)
   defp byte_size_or_nil(_), do: nil

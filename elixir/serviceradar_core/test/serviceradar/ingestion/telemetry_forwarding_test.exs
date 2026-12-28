@@ -2,6 +2,9 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
   use ExUnit.Case, async: false
 
   alias Opentelemetry.Proto.Collector.Logs.V1.ExportLogsServiceRequest
+  alias Opentelemetry.Proto.Common.V1.AnyValue
+  alias Opentelemetry.Proto.Common.V1.KeyValue
+  alias Opentelemetry.Proto.Common.V1.KeyValueList
   alias Serviceradar.Agent.Addon.V1.TelemetryBatch
   alias Serviceradar.Agent.Addon.V1.TelemetryRecord
   alias Serviceradar.Agent.Addon.V1.TelemetrySource
@@ -141,7 +144,7 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
                "payload_kind" => "ocsf_event"
              }
 
-      refute_receive {:published, "pdns.ocsf", _payload}
+      refute_receive {:published, _subject, _payload}
     end
 
     test "drops a metric body mislabeled as an OCSF event instead of publishing it to the events plane" do
@@ -183,8 +186,8 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
 
       assert :ok = StatusIngestor.ingest(status)
 
-      # Dropped at the source: nothing reaches the OCSF events plane.
-      refute_receive {:published, "pdns.ocsf", _payload}
+      # Dropped at the source: nothing reaches any events plane subject.
+      refute_receive {:published, _subject, _payload}
     end
 
     test "strips malformed signal schema references from otherwise valid OCSF records" do
@@ -281,7 +284,7 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
       assert :ok = StatusIngestor.ingest(status)
 
       assert_receive {:published, "events.ocsf.collector.v1", payload}
-      refute_receive {:published, "pdns.ocsf", _payload}
+      refute_receive {:published, _subject, _payload}
       assert {:ok, decoded} = TelemetryFields.decode(payload)
       assert decoded["class_uid"] == 1008
       assert decoded["metadata"]["service_radar"]["addon_id"] == "otel-addon"
@@ -410,14 +413,187 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
       assert decoded["attributes"]["service_radar"]["plugin_id"] == "axis-assignment"
       assert decoded["attributes"]["service_radar"]["signal_schema"]["payload_kind"] == "otel_log"
     end
+
+    test "preserves native bytes_value through Core enrichment for events, verdicts, and logs" do
+      raw = <<0, 1, 2, 255>>
+
+      ocsf_payload =
+        TelemetryFields.encode!(%{
+          "class_uid" => 1008,
+          "unmapped" => %{"packet" => {:bytes, raw}}
+        })
+
+      verdict_payload =
+        TelemetryFields.encode!(%{
+          "class_uid" => 2004,
+          "signal_type" => "prediction",
+          "event_type" => "anomaly",
+          "anomaly" => %{"series_key" => "synthetic:cpu", "raw_blob" => {:bytes, raw}}
+        })
+
+      log_payload =
+        TelemetryFields.encode!(%{
+          "body" => {:bytes, raw},
+          "attributes" => %{"payload_bytes" => {:bytes, raw}}
+        })
+
+      batch =
+        TelemetryBatch.encode(%TelemetryBatch{
+          source: %TelemetrySource{source_type: "addon-bin", source_instance: "host-1"},
+          records: [
+            %TelemetryRecord{
+              event_id: "evt-bytes",
+              observed_time_unix_nano: 1_812_456_000_000_000_000,
+              event_time_unix_nano: 1_812_456_000_000_000_000,
+              payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
+              payload: ocsf_payload
+            },
+            %TelemetryRecord{
+              event_id: "verdict-bytes",
+              observed_time_unix_nano: 1_812_456_000_000_000_000,
+              event_time_unix_nano: 1_812_456_000_000_000_000,
+              payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
+              payload: verdict_payload
+            },
+            %TelemetryRecord{
+              event_id: "log-bytes",
+              observed_time_unix_nano: 1_812_456_000_000_000_000,
+              event_time_unix_nano: 1_812_456_000_000_000_000,
+              payload_kind: :TELEMETRY_PAYLOAD_KIND_OTEL_LOG,
+              payload: log_payload
+            }
+          ]
+        })
+
+      status = %{
+        source: "addon:bin",
+        service_type: "native-addon",
+        service_name: "addon-telemetry",
+        agent_id: "agent-a",
+        partition: "site-east",
+        message: batch
+      }
+
+      assert :ok = StatusIngestor.ingest(status)
+
+      assert_receive {:published, "events.ocsf.collector.v1", encoded_event}
+      %KeyValueList{values: event_kvs} = KeyValueList.decode(encoded_event)
+
+      assert %KeyValue{
+               value: %AnyValue{
+                 value:
+                   {:kvlist_value,
+                    %KeyValueList{
+                      values: [%KeyValue{key: "packet", value: %AnyValue{value: {:bytes_value, ^raw}}}]
+                    }}
+               }
+             } = Enum.find(event_kvs, &(&1.key == "unmapped"))
+
+      assert_receive {:published, "signals.analytics.predictions.edge." <> _, encoded_verdict}
+      %KeyValueList{values: verdict_kvs} = KeyValueList.decode(encoded_verdict)
+      %KeyValue{value: %AnyValue{value: {:kvlist_value, %KeyValueList{values: anomaly_kvs}}}} =
+        Enum.find(verdict_kvs, &(&1.key == "anomaly"))
+
+      assert %KeyValue{value: %AnyValue{value: {:bytes_value, ^raw}}} =
+               Enum.find(anomaly_kvs, &(&1.key == "raw_blob"))
+
+      assert_receive {:published, "logs.otel.addon", encoded_log}
+
+      assert %ExportLogsServiceRequest{
+               resource_logs: [%{scope_logs: [%{log_records: [log_record]}]}]
+             } = ExportLogsServiceRequest.decode(encoded_log)
+
+      assert log_record.body == %AnyValue{value: {:bytes_value, raw}}
+
+      assert %KeyValue{value: %AnyValue{value: {:bytes_value, ^raw}}} =
+               Enum.find(log_record.attributes, &(&1.key == "payload_bytes"))
+    end
   end
 
-  test "the native SDK frame decodes without a text or numeric conversion" do
+  test "TelemetryLog preserves all nine nanosecond digits for ISO timestamps and ignores unsupported aliases" do
+    record = %TelemetryRecord{
+      event_time_unix_nano: 1_750_000_000_000_000_001,
+      observed_time_unix_nano: 1_750_000_000_000_000_002
+    }
+
+    assert {:ok, exact_bytes} =
+             TelemetryLog.encode(
+               %{
+                 "timestamp" => "2026-06-08T12:00:00.123456789Z",
+                 "observed_timestamp" => "2026-06-08T14:00:00.987654321+02:00",
+                 "body" => "nanosecond log",
+                 "severity_text" => "WARN",
+                 "severity_number" => 13,
+                 "trace_id" => "0102030405060708090a0b0c0d0e0f10",
+                 "span_id" => "0102030405060708",
+                 "trace_flags" => 1,
+                 "scope_name" => "sdk.scope",
+                 "scope_version" => "1.0.0"
+               },
+               record
+             )
+
+    assert %ExportLogsServiceRequest{
+             resource_logs: [%{scope_logs: [%{scope: scope, log_records: [log]}]}]
+           } = ExportLogsServiceRequest.decode(exact_bytes)
+
+    base_sec = DateTime.to_unix(~U[2026-06-08 12:00:00Z], :second)
+    assert log.time_unix_nano == base_sec * 1_000_000_000 + 123_456_789
+    assert log.observed_time_unix_nano == base_sec * 1_000_000_000 + 987_654_321
+    assert scope.name == "sdk.scope"
+    assert scope.version == "1.0.0"
+
+    assert {:ok, alias_bytes} =
+             TelemetryLog.encode(
+               %{
+                 "timeUnixNano" => 1_800_000_000_000_000_000,
+                 "observedTimestamp" => "2026-06-08T12:00:00.123456789Z",
+                 "message" => "ignored shorthand",
+                 "level" => "ERROR",
+                 "severityText" => "FATAL",
+                 "severityNumber" => 21,
+                 "eventName" => "ignored.event",
+                 "traceId" => "0102030405060708090a0b0c0d0e0f10",
+                 "spanId" => "0102030405060708",
+                 "traceFlags" => 1,
+                 "resourceAttributes" => %{"service.name" => "ignored-svc"},
+                 "scopeName" => "ignored-scope"
+               },
+               record
+             )
+
+    assert %ExportLogsServiceRequest{
+             resource_logs: [
+               %{resource: resource, scope_logs: [%{scope: empty_scope, log_records: [fallback_log]}]}
+             ]
+           } = ExportLogsServiceRequest.decode(alias_bytes)
+
+    assert fallback_log.time_unix_nano == record.event_time_unix_nano
+    assert fallback_log.observed_time_unix_nano == record.observed_time_unix_nano
+    assert fallback_log.body == %AnyValue{value: nil}
+    assert fallback_log.severity_text == ""
+    assert fallback_log.severity_number == :SEVERITY_NUMBER_UNSPECIFIED
+    assert fallback_log.event_name == ""
+    assert fallback_log.trace_id == ""
+    assert fallback_log.span_id == ""
+    assert fallback_log.flags == 0
+    assert resource.attributes == []
+    assert empty_scope.name == ""
+  end
+
+  test "the native SDK frame decodes without a text or numeric conversion and enforces nesting depth 32" do
     assert {:ok, %{"id" => "a"}} =
              TelemetryFields.decode(<<10, 9, 10, 2, "id", 18, 3, 10, 1, "a">>)
 
     assert {:error, :invalid_field_list} = TelemetryFields.decode(~s({"id":"a"}))
     assert {:error, :invalid_field_list} = TelemetryFields.decode(<<10, 9, 10, 2, "id">>)
+
+    nested = fn depth ->
+      Enum.reduce(1..depth, "leaf", fn i, acc -> %{"l#{i}" => acc} end)
+    end
+
+    assert {:ok, _} = TelemetryFields.decode(TelemetryFields.encode!(nested.(32)))
+    assert {:error, :invalid_field_list} = TelemetryFields.decode(TelemetryFields.encode!(nested.(33)))
   end
 
   def stub_publish(subject, payload, pid) when is_pid(pid) do

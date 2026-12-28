@@ -10,9 +10,11 @@ defmodule ServiceRadar.Ingestion.TelemetryFields do
   alias Opentelemetry.Proto.Common.V1.KeyValue
   alias Opentelemetry.Proto.Common.V1.KeyValueList
 
+  @max_depth 32
+
   def decode(<<10, _::binary>> = bytes) do
     case KeyValueList.decode(bytes) do
-      %KeyValueList{values: [_ | _] = values} -> {:ok, fields(values)}
+      %KeyValueList{values: [_ | _] = values} -> {:ok, fields(values, 0)}
       _ -> {:error, :invalid_field_list}
     end
   rescue
@@ -35,6 +37,7 @@ defmodule ServiceRadar.Ingestion.TelemetryFields do
   def attributes(_), do: []
 
   def value(nil), do: %AnyValue{}
+  def value({:bytes, bytes}) when is_binary(bytes), do: %AnyValue{value: {:bytes_value, bytes}}
   def value(s) when is_binary(s), do: %AnyValue{value: {:string_value, s}}
 
   def value(i) when is_integer(i) and i in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
@@ -50,17 +53,23 @@ defmodule ServiceRadar.Ingestion.TelemetryFields do
   def value(items) when is_list(items),
     do: %AnyValue{value: {:array_value, %ArrayValue{values: Enum.map(items, &value/1)}}}
 
-  def fields(values) do
+  def fields(values, depth \\ 0) do
     Enum.reduce(values, %{}, fn %KeyValue{key: key, value: any}, acc ->
       if key == "" or Map.has_key?(acc, key), do: raise(ArgumentError, "duplicate or empty field")
-      Map.put(acc, key, unpack(any))
+      Map.put(acc, key, unpack(any, depth + 1))
     end)
   end
 
-  defp unpack(nil), do: nil
-  defp unpack(%AnyValue{value: nil}), do: nil
-  defp unpack(%AnyValue{value: {:kvlist_value, list}}), do: fields(list.values)
-  defp unpack(%AnyValue{value: {:array_value, list}}), do: Enum.map(list.values, &unpack/1)
-  defp unpack(%AnyValue{value: {:bytes_value, bytes}}), do: Base.encode64(bytes)
-  defp unpack(%AnyValue{value: {_, scalar}}), do: scalar
+  defp unpack(_any, depth) when depth > @max_depth,
+    do: raise(ArgumentError, "nesting limit exceeded")
+
+  defp unpack(nil, _depth), do: nil
+  defp unpack(%AnyValue{value: nil}, _depth), do: nil
+  defp unpack(%AnyValue{value: {:kvlist_value, list}}, depth), do: fields(list.values, depth)
+
+  defp unpack(%AnyValue{value: {:array_value, list}}, depth),
+    do: Enum.map(list.values, &unpack(&1, depth + 1))
+
+  defp unpack(%AnyValue{value: {:bytes_value, bytes}}, _depth), do: {:bytes, bytes}
+  defp unpack(%AnyValue{value: {_, scalar}}, _depth), do: scalar
 end
