@@ -18,9 +18,19 @@
     "typescript": "^5.7.0"
   },
   "overrides": {
+    "brace-expansion": "2.1.7",
+    "fast-csv": "5.1.0",
+    "jszip": "3.10.2",
+    "lodash": "4.18.1",
+    "lodash-es": "4.18.1",
+    "lodash.omit": "4.18.0",
+    "minimatch": "5.1.9",
     "react": "19.2.9",
     "react-dom": "19.2.9",
     "react-is": "19.2.8",
+    "tmp": "0.2.7",
+    "unzipper": "0.12.5",
+    "zod": "4.6.6",
     "hoist-non-react-statics>react-is": "19.2.8"
   }
 }
