@@ -232,7 +232,7 @@ mod tests {
             .position(|c| c.trim().trim_matches('"') == "value")
             .unwrap();
         if warehouse {
-            assert_eq!(table, TableId::TimeseriesMetrics.starrocks_table_name());
+            assert_eq!(table, "timeseries_metrics");
             let rows: Vec<_> = raw
                 .strip_suffix(&[CSV_ROW_DELIM])
                 .unwrap()
