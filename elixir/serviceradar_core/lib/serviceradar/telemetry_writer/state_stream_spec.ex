@@ -423,6 +423,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @single_leased_ordered ~w(PDNS_OCSF FALCO SIEM_CAUSAL TRIVY
                             ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS
                             ANALYTICS_INVENTORY MQTT_EVENTS)
+  @retired_ordered [{"events", "BMP_CAUSAL"}]
   @ordered @sharded_ordered ++ @single_leased_ordered
 
   @doc "All source stream config names owned by `StateStreamReconciler`."
@@ -436,6 +437,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @doc "Low-volume ordered stream config names collapsed onto a single leased consumer."
   @spec single_leased_ordered_names() :: [String.t()]
   def single_leased_ordered_names, do: @single_leased_ordered
+
+  @doc "Retired ordered source `{stream, config_name}` pairs pruned during reconciliation."
+  @spec retired_ordered_sources() :: [{String.t(), String.t()}]
+  def retired_ordered_sources, do: @retired_ordered
 
   defdelegate writer_durables(cutover_open), to: Durables
 

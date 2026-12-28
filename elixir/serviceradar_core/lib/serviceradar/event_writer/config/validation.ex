@@ -19,12 +19,13 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
     %{stream_name: "events", consumer_name: "zen-consumer"},
     # EventWriter's former FLOW_ATTRIBUTION stream config; EVENTS now reads
     # events.flow.attribution and routes it to the :flow_attribution batcher.
-    %{stream_name: "events", consumer_name: "serviceradar-event-writer-flow-attribution"}
+    %{stream_name: "events", consumer_name: "serviceradar-event-writer-flow-attribution"},
+    %{stream_name: "events", consumer_name: "serviceradar-event-writer-bmp-causal"}
   ]
 
   def retired_consumers_for(consumer_name) when is_binary(consumer_name) do
-    events_flow_drains =
-      Enum.map(["SFLOW_RAW", "NETFLOW_RAW"], fn source_name ->
+    events_retired =
+      Enum.map(["SFLOW_RAW", "NETFLOW_RAW", "BMP_CAUSAL"], fn source_name ->
         %{stream_name: "events", consumer_name: Sizing.durable_name(consumer_name, source_name)}
       end)
 
@@ -35,7 +36,7 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
       %{stream_name: "attributed_flow", consumer_name: attributed_durable}
     ]
 
-    Enum.uniq(@retired_consumers ++ events_flow_drains ++ attributed_retired)
+    Enum.uniq(@retired_consumers ++ events_retired ++ attributed_retired)
   end
 
   # WorkQueue permits only one durable whose filter covers a subject. Every worker

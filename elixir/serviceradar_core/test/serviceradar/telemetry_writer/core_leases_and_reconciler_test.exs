@@ -72,6 +72,13 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         "events.serviceradar-event-writer-falco-b007" => %{
           "filter_subject" => "falco.logs.v1.b007.>"
         },
+        "events.serviceradar-event-writer-bmp-causal" => %{"filter_subject" => "bmp.events.>"},
+        "events.serviceradar-event-writer-bmp-causal-b000" => %{
+          "filter_subject" => "bmp.events.v1.b000.>"
+        },
+        "events.serviceradar-event-writer-bmp-causal-b127" => %{
+          "filter_subject" => "bmp.events.v1.b127.>"
+        },
         "metrics.serviceradar-event-writer-metrics" => %{"filter_subject" => "metrics.>"},
         "metrics.serviceradar-event-writer-metrics-b099" => %{
           "filter_subject" => "metrics.v1.b099.>"
@@ -256,6 +263,32 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         Enum.find_index(events, &(&1 == {:delete, "events.serviceradar-event-writer-logs"}))
 
       assert is_integer(create_logs0) and is_integer(del_logs) and create_logs0 < del_logs
+
+      create_arancini_updates =
+        Enum.find_index(
+          events,
+          &(&1 == {:create, "ARANCINI_CAUSAL.serviceradar-event-writer-arancini-causal"})
+        )
+
+      create_arancini_peers =
+        Enum.find_index(
+          events,
+          &(&1 == {:create, "ARANCINI_CAUSAL.serviceradar-event-writer-arancini-peers"})
+        )
+
+      for retired_bmp <- [
+            "events.serviceradar-event-writer-bmp-causal",
+            "events.serviceradar-event-writer-bmp-causal-b000",
+            "events.serviceradar-event-writer-bmp-causal-b127"
+          ] do
+        del_idx = Enum.find_index(events, &(&1 == {:delete, retired_bmp}))
+
+        assert is_integer(del_idx) and is_integer(create_arancini_updates) and
+                 is_integer(create_arancini_peers) and
+                 create_arancini_updates < del_idx and create_arancini_peers < del_idx
+
+        refute {:create, retired_bmp} in events
+      end
 
       for obsolete <- Map.keys(legacy_durables) do
         refute Map.has_key?(st.durables, obsolete),

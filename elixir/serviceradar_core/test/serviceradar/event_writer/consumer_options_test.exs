@@ -80,12 +80,13 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       end
     end
 
-    test "retires orphan raw-flow drain and attributed-flow durables on events and attributed_flow" do
+    test "retires orphan raw-flow drain, attributed-flow, and legacy BMP durables" do
       config = Config.load()
       retired = MapSet.new(config.retired_consumers, &{&1.stream_name, &1.consumer_name})
 
       assert MapSet.member?(retired, {"events", "serviceradar-event-writer-sflow-raw"})
       assert MapSet.member?(retired, {"events", "serviceradar-event-writer-netflow-raw"})
+      assert MapSet.member?(retired, {"events", "serviceradar-event-writer-bmp-causal"})
       assert MapSet.member?(retired, {"events", "serviceradar-event-writer-attributed-flow"})
 
       assert MapSet.member?(
@@ -95,6 +96,21 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
 
       refute MapSet.member?(retired, {"flows", "serviceradar-event-writer-sflow-raw"})
       refute MapSet.member?(retired, {"flows", "serviceradar-event-writer-netflow-raw"})
+
+      previous = System.get_env("EVENT_WRITER_CONSUMER_NAME")
+      System.put_env("EVENT_WRITER_CONSUMER_NAME", "custom-consumer")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("EVENT_WRITER_CONSUMER_NAME", previous),
+          else: System.delete_env("EVENT_WRITER_CONSUMER_NAME")
+      end)
+
+      custom_retired =
+        MapSet.new(Config.load().retired_consumers, &{&1.stream_name, &1.consumer_name})
+
+      assert MapSet.member?(custom_retired, {"events", "custom-consumer-bmp-causal"})
+      assert MapSet.member?(custom_retired, {"events", "serviceradar-event-writer-bmp-causal"})
     end
 
     test "uses default batch settings" do
