@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -66,8 +67,7 @@ pub struct NatsRulesConfig {
 
     /// The JetStream domain that holds the rules bucket. Leave it unset for a
     /// collector connected to the hub; an edge collector, which reaches the
-    /// hub through its leaf, sets the hub's JetStream domain (edge support is
-    /// delivered later).
+    /// hub through its leaf, sets the hub's JetStream domain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
 
@@ -90,6 +90,12 @@ pub struct NatsTlsConfig {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_file: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_policy_file: Option<PathBuf>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_policy_local_leaf_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +290,8 @@ mod tests {
             cert_file = "/certs/client.pem"
             key_file = "/certs/client-key.pem"
             ca_file = "/certs/root.pem"
+            cert_policy_file = "/managed/policy.json"
+            cert_policy_local_leaf_file = "/managed/leaf.json"
 
             [rules.datasvc]
             address = "datasvc.example.com:50057"
@@ -306,6 +314,8 @@ mod tests {
                     cert_file: "/certs/client.pem".to_string(),
                     key_file: "/certs/client-key.pem".to_string(),
                     ca_file: Some("/certs/root.pem".to_string()),
+                    cert_policy_file: Some("/managed/policy.json".into()),
+                    cert_policy_local_leaf_file: Some("/managed/leaf.json".into()),
                 }),
             }
         );

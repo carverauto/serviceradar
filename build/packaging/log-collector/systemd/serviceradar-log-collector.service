@@ -1,5 +1,5 @@
 [Unit]
-Description=ServiceRadar Log Collector (syslog/GELF + OTEL)
+Description=ServiceRadar Log Collector (syslog + OTLP)
 After=network-online.target
 
 [Service]

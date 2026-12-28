@@ -323,6 +323,18 @@ PACKAGES = {
         },
         "files": [
             {
+                "src": "config/flowgger.toml",
+                "dest": "/etc/serviceradar/flowgger.toml",
+                "mode": "0644",
+                "rpm_filetag": "config(noreplace)",
+            },
+            {
+                "src": "config/otel.toml",
+                "dest": "/etc/serviceradar/otel.toml",
+                "mode": "0644",
+                "rpm_filetag": "config(noreplace)",
+            },
+            {
                 "src": "config/log-collector.toml",
                 "dest": "/etc/serviceradar/log-collector.toml",
                 "mode": "0644",
@@ -336,7 +348,9 @@ PACKAGES = {
         "postinst": "scripts/postinstall.sh",
         "prerm": "scripts/preremove.sh",
         "conffiles": [
+            "/etc/serviceradar/flowgger.toml",
             "/etc/serviceradar/log-collector.toml",
+            "/etc/serviceradar/otel.toml",
         ],
     },
     "flow-collector": {

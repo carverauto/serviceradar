@@ -18,6 +18,7 @@ package accounts
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,14 +161,19 @@ func validateUserPermissions(
 		return nil
 	}
 
+	leafDomain := serviceLeafDomain(credType, custom)
+	collectorSite, collectorAllowed := collectorPublishScope(credType, custom)
 	for _, subject := range custom.PublishAllow {
+		if allowedLeafLinkSubject(leafDomain, subject) {
+			continue
+		}
 		// Core provisions SNMP_TRAPS on leaf domains. Keep these API
 		// requests publish-only, with no access to other stream operations.
 		if credType == CredentialTypeService && (subject == "$JS.*.API.STREAM.INFO.SNMP_TRAPS" ||
 			subject == "$JS.*.API.STREAM.CREATE.SNMP_TRAPS") {
 			continue
 		}
-		if credType == CredentialTypeCollector && allowedCollectorPublishSystemSubject(subject) {
+		if collectorAllowed && allowedCollectorPublishSystemSubject(collectorSite, subject) {
 			continue
 		}
 		if !userSubjectWithinApprovedScope(namespace, credType, subject) {
@@ -180,6 +186,9 @@ func validateUserPermissions(
 		}
 	}
 	for _, subject := range custom.SubscribeAllow {
+		if allowedLeafLinkSubject(leafDomain, subject) {
+			continue
+		}
 		if !userSubjectWithinApprovedScope(namespace, credType, subject) {
 			return fmt.Errorf("%w: subscribe subject %q", ErrSubjectOutOfScope, subject)
 		}
@@ -193,7 +202,45 @@ func validateUserPermissions(
 	return nil
 }
 
-func allowedCollectorPublishSystemSubject(subject string) bool {
+const hubJetStreamDomain = "hub"
+
+func collectorPublishScope(credType UserCredentialType, custom *UserPermissions) (string, bool) {
+	if credType != CredentialTypeCollector {
+		return "", false
+	}
+	var site string
+	var defaultDomain, hubRules bool
+	for _, subject := range custom.PublishAllow {
+		domain, op, ok := splitJetStreamAPISubject(subject)
+		if !ok {
+			continue
+		}
+		switch {
+		case isCollectorStreamOp(op):
+			if domain == "" {
+				defaultDomain = true
+			} else if isEdgeJetStreamDomain(domain) {
+				if site != "" && site != domain {
+					return "", false
+				}
+				site = domain
+			}
+		case isRuleBucketRead(op):
+			switch domain {
+			case "":
+				defaultDomain = true
+			case hubJetStreamDomain:
+				hubRules = true
+			}
+		}
+	}
+	if defaultDomain && (site != "" || hubRules) {
+		return "", false
+	}
+	return site, true
+}
+
+func allowedCollectorPublishSystemSubject(site, subject string) bool {
 	if subject == "$JS.FC.KV_serviceradar-zen-rules.>" {
 		return true
 	}
@@ -203,30 +250,73 @@ func allowedCollectorPublishSystemSubject(subject string) bool {
 		return false
 	}
 
-	if domain == "" || isEdgeJetStreamDomain(domain) {
-		switch op {
-		case "STREAM.INFO.events",
-			"STREAM.CREATE.events",
-			"STREAM.UPDATE.events",
-			"STREAM.INFO.flows",
-			"STREAM.CREATE.flows",
-			"STREAM.UPDATE.flows":
-			return true
-		}
+	if isCollectorStreamOp(op) {
+		return domain == site
 	}
 
-	if domain == "" || domain == "hub" {
-		switch op {
-		case "STREAM.INFO.KV_serviceradar-zen-rules",
-			"DIRECT.GET.KV_serviceradar-zen-rules.>",
-			"CONSUMER.CREATE.KV_serviceradar-zen-rules",
-			"CONSUMER.CREATE.KV_serviceradar-zen-rules.>",
-			"CONSUMER.DELETE.KV_serviceradar-zen-rules.>":
-			return true
+	if isRuleBucketRead(op) {
+		if site != "" {
+			return domain == hubJetStreamDomain
 		}
+		return domain == "" || domain == hubJetStreamDomain
 	}
 
 	return false
+}
+
+func isCollectorStreamOp(op string) bool {
+	switch op {
+	case "STREAM.INFO.events",
+		"STREAM.CREATE.events",
+		"STREAM.UPDATE.events",
+		"STREAM.INFO.flows",
+		"STREAM.CREATE.flows",
+		"STREAM.UPDATE.flows":
+		return true
+	}
+	return false
+}
+
+func isRuleBucketRead(op string) bool {
+	switch op {
+	case "STREAM.INFO.KV_serviceradar-zen-rules",
+		"DIRECT.GET.KV_serviceradar-zen-rules.>",
+		"CONSUMER.CREATE.KV_serviceradar-zen-rules",
+		"CONSUMER.CREATE.KV_serviceradar-zen-rules.>",
+		"CONSUMER.DELETE.KV_serviceradar-zen-rules.>":
+		return true
+	}
+	return false
+}
+
+// A leaf relays requests and replies in both directions. Only its symmetric
+// service grant can carry a single site API and the hub rule-bucket requests.
+func serviceLeafDomain(credType UserCredentialType, custom *UserPermissions) string {
+	if credType != CredentialTypeService || !slices.Equal(custom.PublishAllow, custom.SubscribeAllow) {
+		return ""
+	}
+	var site string
+	for _, subject := range custom.PublishAllow {
+		domain, op, ok := splitJetStreamAPISubject(subject)
+		if ok && op == ">" && isEdgeJetStreamDomain(domain) {
+			if site != "" && site != domain {
+				return ""
+			}
+			site = domain
+		}
+	}
+	return site
+}
+
+func allowedLeafLinkSubject(site, subject string) bool {
+	if site == "" {
+		return false
+	}
+	if subject == "$JS.S.>" || subject == "$JSC.R.>" {
+		return true
+	}
+	domain, op, ok := splitJetStreamAPISubject(subject)
+	return ok && ((domain == site && op == ">") || (domain == hubJetStreamDomain && isRuleBucketRead(op)))
 }
 
 func splitJetStreamAPISubject(subject string) (string, string, bool) {
@@ -246,18 +336,11 @@ func splitJetStreamAPISubject(subject string) (string, string, bool) {
 
 func isEdgeJetStreamDomain(domain string) bool {
 	id, ok := strings.CutPrefix(domain, "edge_")
-	if !ok || id == "" {
+	if !ok || len(id) != 32 {
 		return false
 	}
 	for _, r := range id {
-		switch {
-		case r >= 'a' && r <= 'z',
-			r >= 'A' && r <= 'Z',
-			r >= '0' && r <= '9',
-			r == '_',
-			r == '-':
-			continue
-		default:
+		if (r < 'a' || r > 'f') && (r < '0' || r > '9') {
 			return false
 		}
 	}

@@ -37,15 +37,50 @@ defmodule ServiceRadarWebNG.Edge.CollectorEnrollment do
     end
   end
 
-  def redeem(package_id, token, source_ip, format) when format in [:files, :tarball] do
+  def parse_preflight_headers(host_certs, skip_overwrite) do
+    with {:ok, certs} <- parse_host_certs_header(host_certs),
+         {:ok, skip?} <- parse_skip_overwrite_header(skip_overwrite) do
+      {:ok, [host_certs: certs, skip_overwrite: skip?]}
+    end
+  end
+
+  def redeem(package_id, token, source_ip, format, opts \\ []) when format in [:files, :tarball] do
     with {:ok, package} <- get_package(package_id),
          :ok <- validate_package_ready(package),
          :ok <- validate_download_token(package, token),
          {:ok, creds} <- get_nats_creds(package),
          {:ok, key} <- get_tls_key(package),
+         :ok <- validate_client_preflight(package, key, opts),
          {:ok, content} <- prepare(format, package, creds, key),
          {:ok, downloaded} <- mark_downloaded(package, source_ip) do
       {:ok, downloaded, content}
+    end
+  end
+
+  defp parse_host_certs_header(nil), do: {:ok, nil}
+  defp parse_host_certs_header(""), do: {:ok, nil}
+  defp parse_host_certs_header("complete"), do: {:ok, :complete}
+  defp parse_host_certs_header("partial"), do: {:ok, :partial}
+  defp parse_host_certs_header("absent"), do: {:ok, :absent}
+  defp parse_host_certs_header(_), do: {:error, :invalid_preflight_header}
+
+  defp parse_skip_overwrite_header(nil), do: {:ok, false}
+  defp parse_skip_overwrite_header(""), do: {:ok, false}
+  defp parse_skip_overwrite_header("true"), do: {:ok, true}
+  defp parse_skip_overwrite_header("false"), do: {:ok, false}
+  defp parse_skip_overwrite_header(_), do: {:error, :invalid_preflight_header}
+
+  defp validate_client_preflight(%{collector_type: type}, _key, _opts) when type in [:falcosidekick, :bmp], do: :ok
+
+  defp validate_client_preflight(_package, key, opts) do
+    host_certs = Keyword.get(opts, :host_certs)
+    skip_overwrite = Keyword.get(opts, :skip_overwrite, false)
+
+    cond do
+      is_nil(host_certs) -> :ok
+      is_nil(key) and host_certs != :complete -> {:error, :host_certs_required}
+      not is_nil(key) and skip_overwrite and host_certs != :absent -> {:error, :certs_exist}
+      true -> :ok
     end
   end
 

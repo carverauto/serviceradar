@@ -190,14 +190,25 @@ py_test(
     deps = [":chart_render"],
 )
 
+# RBE uses the pinned Linux jq to run the rendered bootstrap script.
+alias(
+    name = "collector_test_jq",
+    actual = select({
+        ":linux_arm64": "@jq_linux_arm64//file",
+        "//conditions:default": "@jq_linux_amd64//file",
+    }),
+)
+
 py_test(
     name = "collector_config_test",
     srcs = ["collector_config_test.py"],
     data = [
         ":chart_files",
         ":helm_unittest_binary",
+        ":collector_test_jq",
     ],
     env = {
+        "SERVICERADAR_LINUX_JQ": "$(rootpath :collector_test_jq)",
         "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
     },
     deps = [":chart_render"],

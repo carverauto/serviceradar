@@ -46,7 +46,9 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.LogCollectorLauncher d
     cert_file = #{Jason.encode!(tls.cert_file)}
     key_file = #{Jason.encode!(tls.key_file)}
     ca_file = #{Jason.encode!(tls.ca_file)}
-    """
+    """ <>
+      setting("cert_policy_file", opts[:policy_file]) <>
+      setting("cert_policy_local_leaf_file", opts[:local_leaf_file])
   end
 
   defp setting(_key, nil), do: ""

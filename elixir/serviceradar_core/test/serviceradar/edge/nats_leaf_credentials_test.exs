@@ -2,6 +2,7 @@ defmodule ServiceRadar.Edge.NatsLeafCredentialsTest do
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadar.Edge.NatsLeafCredentials
 
@@ -41,7 +42,7 @@ defmodule ServiceRadar.Edge.NatsLeafCredentialsTest do
       restore(:nats_account_seed, seed)
     end)
 
-    site = %{id: Ash.UUID.generate(), slug: "nyc-#{System.unique_integer([:positive])}"}
+    site = %{id: Ash.UUID.generate(), slug: "example-#{System.unique_integer([:positive])}"}
     %{site: site}
   end
 
@@ -54,7 +55,7 @@ defmodule ServiceRadar.Edge.NatsLeafCredentialsTest do
   end
 
   test "mints leaf-scoped creds through the account client and records them", %{site: site} do
-    Application.put_env(:serviceradar, :nats_account_name, "tenant-account")
+    Application.put_env(:serviceradar, :nats_account_name, "example-account")
     Application.put_env(:serviceradar, :nats_account_seed, "SAEXAMPLESEED")
 
     assert {:ok, creds} = NatsLeafCredentials.mint(site, account_client: AccountClientStub)
@@ -63,10 +64,32 @@ defmodule ServiceRadar.Edge.NatsLeafCredentialsTest do
 
     user_name = "leaf-#{site.slug}"
 
-    assert_received {:minted, "tenant-account", "SAEXAMPLESEED", ^user_name, :service,
+    assert_received {:minted, "example-account", "SAEXAMPLESEED", ^user_name, :service,
                      permissions}
 
-    refute "config.>" in permissions.subscribe_allow
+    expected =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_type: "nats-leaf",
+        edge_site_id: site.id
+      })
+
+    assert permissions == %{
+             publish_allow: expected.publish,
+             subscribe_allow: expected.subscribe,
+             publish_deny: expected.publish_deny,
+             subscribe_deny: expected.subscribe_deny
+           }
+
+    api = "$JS.edge_#{String.replace(site.id, "-", "")}.API.>"
+
+    for allow <- [permissions.publish_allow, permissions.subscribe_allow] do
+      assert api in allow
+      assert "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules" in allow
+      assert "$JS.S.>" in allow
+      refute "$JS.API.>" in allow
+      refute "logs.>" in allow
+      refute "config.>" in allow
+    end
 
     assert {:ok, [credential]} =
              NatsCredential

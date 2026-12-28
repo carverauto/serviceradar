@@ -49,7 +49,10 @@ fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending()
     let authority = CertifiedIssuer::self_signed(authority, KeyPair::generate().unwrap()).unwrap();
     let leaf = || {
         let mut params = CertificateParams::default();
-        params.subject_alt_names = vec![SanType::IpAddress("127.0.0.1".parse().unwrap())];
+        params.subject_alt_names = vec![
+            SanType::IpAddress("127.0.0.1".parse().unwrap()),
+            SanType::DnsName("leaf.example.com".try_into().unwrap()),
+        ];
         let key = KeyPair::generate().unwrap();
         let certificate = params.signed_by(&key, &authority).unwrap();
         (certificate.pem(), key.serialize_pem())
@@ -108,16 +111,36 @@ fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending()
             })
             .await
             .unwrap();
+        let binding = privileged.path().join("binding.json");
+        let bind = |endpoint: &str| {
+            std::fs::write(
+                &binding,
+                format!(
+                    r#"{{"version":1,"endpoint":"{endpoint}","server_dns_name":"leaf.example.com"}}"#
+                ),
+            )
+            .unwrap();
+        };
         let (worker, tx) = worker_with(
             &broker.url,
             2,
             1024,
             500,
             &format!(
-                "nats_tls_ca_file = {:?}\nnats_tls_cert = {:?}\nnats_tls_key = {:?}\nnats_cert_policy_file = {:?}",
-                authority_file, client_certificate, client_key, policy
+                r#"nats_tls_ca_file = {authority_file:?}
+nats_tls_cert = {client_certificate:?}
+nats_tls_key = {client_key:?}
+nats_cert_policy_file = {policy:?}
+nats_cert_policy_local_leaf_file = {binding:?}"#
             ),
         );
+        bind("tls://127.0.0.1:1");
+        let publisher = NATSPublisher {
+            cfg: worker.cfg.clone(),
+        };
+        let err = publisher.connect_once().await.err().unwrap();
+        assert!(err.to_string().contains("endpoint differs"), "{err}");
+        bind(&broker.url);
         tx.send(sized_record(b'a', 64)).unwrap();
         tx.send(sized_record(b'b', 64)).unwrap();
         drop(tx);

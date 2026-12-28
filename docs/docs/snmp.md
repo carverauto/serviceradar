@@ -59,8 +59,11 @@ state directory survives replacement of the receiver.
    community string in the packet header and any forwarded community varbind.
 2. Trapd publishes zstd-compressed OTLP protobuf batches on
    `traps.snmp.v1.<partition>.b<block>`. Core owns the bounded `SNMP_TRAPS`
-   work queue and creates it on enrolled leaves with a trap collector. A full
-   queue refuses new batches. Trapd retries from its bounded local spool.
+   work queue and creates it on enrolled leaves with a trap collector. If
+   bundle provisioning fails, an unblocked managed trapd on the same site
+   still qualifies unless its package is revoked. The hub sources stored
+   batches through JetStream. The leaf link denies raw trap forwarding.
+   A full queue refuses new batches. Trapd retries from its bounded local spool.
 3. The Rust telemetry writer checks the schema, decodes the partition from the
    subject and resolves the sender against confirmed device addresses. It
    writes log rows to StarRocks when enabled and to CNPG otherwise.

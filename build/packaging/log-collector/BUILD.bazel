@@ -1,7 +1,7 @@
-load("//build/packaging:package_rules.bzl", "serviceradar_package_from_config")
-load("//build/packaging:packages.bzl", "PACKAGES")
 load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//build/packaging:package_rules.bzl", "serviceradar_package_from_config")
+load("//build/packaging:packages.bzl", "PACKAGES")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -31,5 +31,11 @@ py_test(
     size = "small",
     srcs = ["flowgger_config_test.py"],
     args = ["$(rootpath :config/flowgger.toml)"],
-    data = ["config/flowgger.toml"],
+    data = [
+        "config/flowgger.toml",
+        "config/log-collector.toml",
+        "config/otel.toml",
+        "//build/packaging:components.json",
+    ],
+    env = {"PACKAGE_MANIFEST": json.encode(PACKAGES["log-collector"])},
 )

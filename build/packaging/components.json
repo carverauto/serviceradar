@@ -241,12 +241,22 @@
       "source_path": "rust/log-collector"
     },
     "conffiles": [
-      "/etc/serviceradar/log-collector.toml"
+      "/etc/serviceradar/flowgger.toml",
+      "/etc/serviceradar/log-collector.toml",
+      "/etc/serviceradar/otel.toml"
     ],
     "config_files": [
       {
+        "dest": "/etc/serviceradar/flowgger.toml",
+        "source": "build/packaging/log-collector/config/flowgger.toml"
+      },
+      {
         "dest": "/etc/serviceradar/log-collector.toml",
         "source": "build/packaging/log-collector/config/log-collector.toml"
+      },
+      {
+        "dest": "/etc/serviceradar/otel.toml",
+        "source": "build/packaging/log-collector/config/otel.toml"
       }
     ],
     "custom_steps": [],

@@ -88,3 +88,27 @@ rust_test(
         "@crates//:tokio",
     ],
 )
+
+# The policy and binding must have root-owned ancestors.
+rust_test(
+    name = "managed_rule_reader_test",
+    args = [
+        "--ignored",
+        "managed_rule_reader_checks_enrolled_leaf",
+    ],
+    crate = ":log-collector",
+    crate_features = [
+        "syslog",
+        "otel",
+    ],
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
+    exec_properties = {"test.dockerUser": "0"},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)

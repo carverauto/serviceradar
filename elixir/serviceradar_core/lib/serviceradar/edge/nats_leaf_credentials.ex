@@ -13,22 +13,8 @@ defmodule ServiceRadar.Edge.NatsLeafCredentials do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsCredential
-
-  @leaf_permissions %{
-    publish_allow: [
-      "logs.>",
-      "otel.>",
-      "events.>",
-      "netflow.>",
-      "flows.raw.>",
-      "falco.>",
-      "$JS.API.>",
-      "$JS.ACK.>",
-      "_INBOX.>"
-    ],
-    subscribe_allow: ["$JS.API.>", "$JS.ACK.>", "_INBOX.>"]
-  }
 
   @doc """
   Returns `{:ok, creds_file_content}`, `{:ok, nil}` when no NATS account is
@@ -51,7 +37,7 @@ defmodule ServiceRadar.Edge.NatsLeafCredentials do
                  account_seed,
                  user_name,
                  :service,
-                 permissions: @leaf_permissions
+                 permissions: leaf_permissions(edge_site.id)
                ),
              {:ok, _credential} <- record_credential(edge_site, user_name, creds) do
           {:ok, creds.creds_file_content}
@@ -59,8 +45,20 @@ defmodule ServiceRadar.Edge.NatsLeafCredentials do
     end
   end
 
-  @doc false
-  def leaf_permissions, do: @leaf_permissions
+  defp leaf_permissions(site_id) do
+    grants =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_type: "nats-leaf",
+        edge_site_id: site_id
+      })
+
+    %{
+      publish_allow: grants.publish,
+      subscribe_allow: grants.subscribe,
+      publish_deny: grants.publish_deny,
+      subscribe_deny: grants.subscribe_deny
+    }
+  end
 
   defp account_config do
     name = Application.get_env(:serviceradar, :nats_account_name)

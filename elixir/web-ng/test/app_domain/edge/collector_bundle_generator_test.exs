@@ -377,13 +377,49 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
   end
 
   describe "update_command/3" do
+    defp run_download(package, command, files \\ []) do
+      {:ok, tarball} =
+        CollectorBundleGenerator.create_tarball(package, sample_nats_creds(), nil,
+          nats_url: "nats://nats.example.org:4222"
+        )
+
+      assert {:ok, entries} = :erl_tar.table({:binary, tarball}, [:compressed, :verbose])
+
+      assert Enum.any?(entries, fn {name, _, _, _, mode, _, _} ->
+               String.ends_with?(to_string(name), "/creds/nats.creds") and Bitwise.band(mode, 0o777) == 0o600
+             end)
+
+      run_update_command(command, tarball, token: "runtime-signed-token", certificate_files: files)
+    end
+
+    defp assert_updater_started(status, output, exec_lines) do
+      assert ["sudo sh -c " <> _, "sudo ./update.sh"] = exec_lines
+      assert output =~ "ServiceRadar Collector Update"
+      assert output =~ "Collector Type: log-collector"
+      assert status == 1, output
+      assert output =~ "must be run as root" or output =~ "Service serviceradar-log-collector not found"
+    end
+
+    test "reports host certificate state before requesting a one-use bundle" do
+      package = sample_flowgger_package()
+      command = CollectorBundleGenerator.update_command(package, "", base_url: "https://collector.example.org")
+      certs = [{"collector.pem", "cert"}, {"ca-chain.pem", "ca"}]
+      empty = [{"collector-key.pem", ""} | certs]
+      complete = [{"collector-key.pem", "key"} | certs]
+
+      for {files, state} <- [{[], "absent"}, {certs, "partial"}, {empty, "partial"}, {complete, "complete"}] do
+        {_, _, args, _} = run_download(package, command, files)
+        assert "x-serviceradar-host-certs: #{state}" in args
+        refute Enum.any?(args, &String.starts_with?(&1, "x-serviceradar-skip-overwrite"))
+      end
+    end
+
     test "uses the public collector bundle path for standard collectors" do
+      package = sample_flowgger_package()
+
       command =
         CollectorBundleGenerator.update_command(
-          %CollectorPackage{
-            id: "12345678-abcd-efgh-ijkl-1234567890ab",
-            collector_type: :flowgger
-          },
+          package,
           "sentinel-token-value",
           base_url: "https://demo.serviceradar.cloud"
         )
@@ -391,22 +427,23 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       refute command =~ "sentinel-token-value"
 
       {status, output, curl_args, exec_lines} =
-        run_update_command(command, "12345678", token: "runtime-signed-token")
+        run_download(package, command)
 
-      assert status == 0, output
       assert "POST" in curl_args
       assert "x-serviceradar-download-token: runtime-signed-token" in curl_args
 
       assert List.last(curl_args) ==
-               "https://demo.serviceradar.cloud/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle"
+               "https://demo.serviceradar.cloud/api/collectors/#{package.id}/bundle"
 
-      assert exec_lines == ["sudo ./update.sh", "ran update.sh"]
+      assert_updater_started(status, output, exec_lines)
     end
 
     test "uses deploy.sh for falcosidekick bundles" do
+      package = sample_falcosidekick_package()
+
       command =
         CollectorBundleGenerator.update_command(
-          sample_falcosidekick_package(),
+          package,
           "sentinel-token-value",
           base_url: "https://demo.serviceradar.cloud"
         )
@@ -414,42 +451,43 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       refute command =~ "sentinel-token-value"
 
       {status, output, curl_args, exec_lines} =
-        run_update_command(command, "12345678", token: "runtime-signed-token")
+        run_download(package, command)
 
-      assert status == 0, output
       assert "POST" in curl_args
       assert "x-serviceradar-download-token: runtime-signed-token" in curl_args
 
       assert List.last(curl_args) ==
-               "https://demo.serviceradar.cloud/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle"
+               "https://demo.serviceradar.cloud/api/collectors/#{package.id}/bundle"
 
-      assert exec_lines == ["ran deploy.sh"]
+      refute Enum.any?(curl_args, &String.starts_with?(&1, "x-serviceradar-host-certs"))
+      assert status == 0, output
+      assert output =~ "ServiceRadar Falcosidekick Deploy"
+      assert Enum.any?(exec_lines, &String.starts_with?(&1, "helm upgrade --install "))
+      refute Enum.any?(exec_lines, &String.starts_with?(&1, "sudo "))
     end
 
     test "quotes bundle URLs as shell literals" do
       marker = Path.join(System.tmp_dir!(), "update-cmd-injection-#{System.unique_integer([:positive])}")
       on_exit(fn -> File.rm_rf(marker) end)
 
+      package = sample_flowgger_package()
+
       command =
         CollectorBundleGenerator.update_command(
-          %CollectorPackage{
-            id: "12345678-abcd-efgh-ijkl-1234567890ab",
-            collector_type: :flowgger
-          },
+          package,
           "download-token",
           base_url: "https://demo.serviceradar.cloud/$(touch #{marker})"
         )
 
       {status, output, curl_args, exec_lines} =
-        run_update_command(command, "12345678", token: "runtime-signed-token")
+        run_download(package, command)
 
-      assert status == 0, output
       refute File.exists?(marker)
 
       assert List.last(curl_args) ==
-               "https://demo.serviceradar.cloud/$(touch #{marker})/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle"
+               "https://demo.serviceradar.cloud/$(touch #{marker})/api/collectors/#{package.id}/bundle"
 
-      assert exec_lines == ["sudo ./update.sh", "ran update.sh"]
+      assert_updater_started(status, output, exec_lines)
     end
   end
 end

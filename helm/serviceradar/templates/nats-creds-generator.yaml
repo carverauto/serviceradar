@@ -1,6 +1,7 @@
 {{- $auto := include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.natsCreds) "autoGenerate") | eq "true" -}}
 {{- if and $auto (not (or .Values.natsCreds.platform .Values.natsCreds.core .Values.natsCreds.system .Values.natsCreds.operator)) }}
 {{- $toolsTag := include "serviceradar.imageTag" (dict "Values" .Values "Chart" .Chart "service" "tools") -}}
+{{- $hook := ternary "pre-upgrade" "pre-install" .Release.IsUpgrade -}}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -11,7 +12,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 ---
@@ -24,17 +25,19 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 rules:
 - apiGroups: [""]
   resources: ["secrets"]
   resourceNames: ["serviceradar-nats-creds"]
-  verbs: ["get", "patch"]
+  verbs: ["get"]
+{{- if not .Release.IsUpgrade }}
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["create"]
+{{- end }}
 ---
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
@@ -45,7 +48,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 roleRef:
@@ -66,7 +69,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
@@ -102,28 +105,38 @@ spec:
           REQUIRED_KEYS="operator.seed system.creds platform.creds core.creds system_account.pub"
 
           existing_secret=$(mktemp)
-          has_secret=false
-          if curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
-            -o "${existing_secret}" \
-            "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets/${SECRET_NAME}" >/dev/null 2>&1; then
-            has_secret=true
-          fi
-
-          missing_keys=""
-          if [ "${has_secret}" = true ]; then
-            for key in ${REQUIRED_KEYS}; do
-              if ! jq -e --arg k "${key}" '.data | has($k)' "${existing_secret}" >/dev/null; then
-                missing_keys="${missing_keys} ${key}"
+          status=$(curl -sS --cacert "$CACERT" --header "Authorization: Bearer $TOKEN" \
+            -o "$existing_secret" -w '%{http_code}' \
+            "$APISERVER/api/v1/namespaces/$NAMESPACE/secrets/$SECRET_NAME")
+          case "$status" in
+            200)
+              # The Secret contains user credentials, not the account signing key.
+              # Bootstrapping again would replace every existing identity.
+              for key in $REQUIRED_KEYS; do
+                if ! jq -e --arg k "$key" '.data[$k] | type == "string" and length > 0 and ((try @base64d catch "") | gsub("\\A\\s+|\\s+\\z"; "") | length > 0)' "$existing_secret" >/dev/null; then
+                  echo "Secret $SECRET_NAME is missing $key. Provision $key under the existing NATS identities before upgrading. No credentials were changed." >&2
+                  exit 1
+                fi
+              done
+              if ! jq -e '(.data["core.creds"] | @base64d | gsub("\\A\\s+|\\s+\\z"; "")) != (.data["platform.creds"] | @base64d | gsub("\\A\\s+|\\s+\\z"; ""))' "$existing_secret" >/dev/null; then
+                echo "Secret $SECRET_NAME must contain distinct core.creds and platform.creds values. Provision distinct NATS identities before upgrading. No credentials were changed." >&2
+                exit 1
               fi
-            done
-            if [ -z "${missing_keys#"${missing_keys%%[![:space:]]*}"}" ]; then
-              echo "✅ Secret ${SECRET_NAME} already has required keys; skipping generation"
+              echo "Reusing existing NATS identities"
               exit 0
-            fi
-            echo "ℹ️ Secret ${SECRET_NAME} exists but missing keys:${missing_keys}"
-          else
-            echo "ℹ️ Secret ${SECRET_NAME} not found; generating new one"
-          fi
+              ;;
+            404)
+              {{- if .Release.IsUpgrade }}
+              echo "Secret $SECRET_NAME is missing. Refusing to bootstrap fresh NATS identities during upgrade. Restore $SECRET_NAME or supply existing credentials before upgrading." >&2
+              exit 1
+              {{- end }}
+              ;;
+            *)
+              echo "Cannot check $SECRET_NAME (HTTP $status). No credentials were changed." >&2
+              exit 1
+              ;;
+          esac
+{{- if not .Release.IsUpgrade }}
 
           tmp_dir=$(mktemp -d)
           serviceradar-cli nats-bootstrap --local --output-dir "${tmp_dir}" --output json >/dev/null
@@ -149,33 +162,26 @@ spec:
               "system_account.pub": $system_pub
             }}')
 
-          if [ "${has_secret}" = true ]; then
-            curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
-              -H "Content-Type: application/merge-patch+json" \
-              -X PATCH \
-              -d "${data_json}" \
-              "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets/${SECRET_NAME}" >/dev/null
-          else
-            secret_json=$(jq -n \
-              --arg name "${SECRET_NAME}" \
-              --arg namespace "${NAMESPACE}" \
-              --argjson data "${data_json}" \
-              '{
-                apiVersion: "v1",
-                kind: "Secret",
-                metadata: {
-                  name: $name,
-                  namespace: $namespace
-                },
-                type: "Opaque",
-                data: $data.data
-              }')
-            curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
-              -H "Content-Type: application/json" \
-              -X POST \
-              -d "${secret_json}" \
-              "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets" >/dev/null
-          fi
+          secret_json=$(jq -n \
+            --arg name "${SECRET_NAME}" \
+            --arg namespace "${NAMESPACE}" \
+            --argjson data "${data_json}" \
+            '{
+              apiVersion: "v1",
+              kind: "Secret",
+              metadata: {
+                name: $name,
+                namespace: $namespace
+              },
+              type: "Opaque",
+              data: $data.data
+            }')
+          curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json" \
+            -X POST \
+            -d "${secret_json}" \
+            "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets" >/dev/null
+{{- end }}
         volumeMounts:
         - name: tmp
           mountPath: /tmp

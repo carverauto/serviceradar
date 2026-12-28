@@ -152,6 +152,13 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   and the credential separately. The primary configuration alone can omit
   required files. See `ServiceRadarWebNG.Edge.CollectorBundleGenerator` for
   the layout and TLS prerequisites.
+
+  Both download endpoints accept `X-ServiceRadar-Host-Certs` (`complete`,
+  `partial` or `absent`) to check host certificates before consuming the token.
+  Send `X-ServiceRadar-Skip-Overwrite: true` to protect existing certificates
+  when the bundle includes a key. A failed check returns HTTP 412 with
+  `X-ServiceRadar-Preflight-Error` set to `host_certs_required` or `certs_exist`.
+  BMP and Falcosidekick skip this check.
   """
   def download(conn, %{"id" => id}) do
     download_token = conn |> body_param("download_token") |> normalize_download_token()
@@ -160,16 +167,15 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
     if download_token in [nil, ""] do
       return_error(conn, :bad_request, "download_token is required")
     else
-      with :ok <- require_collectors_enabled(conn) do
-        case CollectorEnrollment.redeem(id, download_token, source_ip, :files) do
-          {:ok, package, result} ->
-            conn
-            |> put_resp_header("cache-control", "private, no-store")
-            |> json(Map.put(result, :package, package_to_json(package)))
-
-          {:error, reason} ->
-            handle_download_error(conn, reason)
-        end
+      with :ok <- require_collectors_enabled(conn),
+           {:ok, preflight} <- extract_preflight_opts(conn),
+           {:ok, package, result} <- CollectorEnrollment.redeem(id, download_token, source_ip, :files, preflight) do
+        conn
+        |> put_resp_header("cache-control", "private, no-store")
+        |> json(Map.put(result, :package, package_to_json(package)))
+      else
+        {:error, reason} -> handle_download_error(conn, reason)
+        %Plug.Conn{} = conn -> conn
       end
     end
   end
@@ -189,36 +195,37 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
     if download_token in [nil, ""] do
       return_error(conn, :bad_request, "download token is required")
     else
-      with :ok <- require_collectors_enabled(conn) do
-        case CollectorEnrollment.redeem(id, download_token, source_ip, :tarball) do
-          {:ok, package, tarball} ->
-            filename = CollectorBundleGenerator.bundle_filename(package)
+      with :ok <- require_collectors_enabled(conn),
+           {:ok, preflight} <- extract_preflight_opts(conn),
+           {:ok, package, tarball} <- CollectorEnrollment.redeem(id, download_token, source_ip, :tarball, preflight) do
+        filename = CollectorBundleGenerator.bundle_filename(package)
 
-            conn
-            |> put_resp_header("cache-control", "private, no-store")
-            |> put_resp_content_type("application/gzip")
-            |> put_resp_header("content-disposition", "attachment; filename=\"#{filename}\"")
-            |> send_resp(200, tarball)
-
-          {:error, reason} ->
-            handle_download_error(conn, reason)
-        end
+        conn
+        |> put_resp_header("cache-control", "private, no-store")
+        |> put_resp_content_type("application/gzip")
+        |> put_resp_header("content-disposition", "attachment; filename=\"#{filename}\"")
+        |> send_resp(200, tarball)
+      else
+        {:error, reason} -> handle_download_error(conn, reason)
+        %Plug.Conn{} = conn -> conn
       end
     end
   end
 
   defp extract_download_token(conn) do
-    conn
-    |> Plug.Conn.get_req_header("x-serviceradar-download-token")
-    |> List.first()
-    |> normalize_download_token()
-    |> case do
-      nil ->
-        conn |> body_param("download_token") |> normalize_download_token()
+    header_value(conn, "x-serviceradar-download-token") ||
+      conn |> body_param("download_token") |> normalize_download_token()
+  end
 
-      token ->
-        token
-    end
+  defp extract_preflight_opts(conn) do
+    CollectorEnrollment.parse_preflight_headers(
+      header_value(conn, "x-serviceradar-host-certs"),
+      header_value(conn, "x-serviceradar-skip-overwrite")
+    )
+  end
+
+  defp header_value(conn, name) do
+    conn |> Plug.Conn.get_req_header(name) |> List.first() |> normalize_download_token()
   end
 
   defp normalize_download_token(value) when is_binary(value) do
@@ -410,37 +417,36 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
     }
   end
 
-  defp return_error(conn, status, message) do
-    conn
-    |> put_status(status)
-    |> json(%{error: message})
-  end
+  defp return_error(conn, status, message), do: conn |> put_status(status) |> json(%{error: message})
 
   defp handle_download_error(_conn, :not_found), do: {:error, :not_found}
+  defp handle_download_error(conn, :not_ready), do: return_error(conn, :conflict, "package is not ready for download")
+  defp handle_download_error(conn, :invalid_token), do: return_error(conn, :unauthorized, "invalid download token")
+  defp handle_download_error(conn, :token_expired), do: return_error(conn, :gone, "download token expired")
 
-  defp handle_download_error(conn, :not_ready) do
-    return_error(conn, :conflict, "package is not ready for download")
+  defp handle_download_error(conn, :invalid_preflight_header),
+    do: return_error(conn, :bad_request, "invalid enrollment preflight header")
+
+  defp handle_download_error(conn, :host_certs_required) do
+    conn
+    |> put_resp_header("x-serviceradar-preflight-error", "host_certs_required")
+    |> return_error(:precondition_failed, "host TLS certificates are required before enrollment")
   end
 
-  defp handle_download_error(conn, :invalid_token) do
-    return_error(conn, :unauthorized, "invalid download token")
+  defp handle_download_error(conn, :certs_exist) do
+    conn
+    |> put_resp_header("x-serviceradar-preflight-error", "certs_exist")
+    |> return_error(:precondition_failed, "collector certificates already exist")
   end
 
-  defp handle_download_error(conn, :token_expired) do
-    return_error(conn, :gone, "download token expired")
-  end
+  defp handle_download_error(conn, :nats_creds_not_found),
+    do: return_error(conn, :internal_server_error, "NATS credentials not provisioned")
 
-  defp handle_download_error(conn, :nats_creds_not_found) do
-    return_error(conn, :internal_server_error, "NATS credentials not provisioned")
-  end
+  defp handle_download_error(conn, reason) when reason in [:tls_key_not_found, :tls_cert_not_found],
+    do: return_error(conn, :internal_server_error, "TLS certificates not provisioned")
 
-  defp handle_download_error(conn, reason) when reason in [:tls_key_not_found, :tls_cert_not_found] do
-    return_error(conn, :internal_server_error, "TLS certificates not provisioned")
-  end
-
-  defp handle_download_error(conn, :managed_enrollment_required) do
-    return_error(conn, :conflict, "managed enrollment required")
-  end
+  defp handle_download_error(conn, :managed_enrollment_required),
+    do: return_error(conn, :conflict, "managed enrollment required")
 
   defp handle_download_error(conn, _reason) do
     Logger.error("Collector bundle request failed")
@@ -455,25 +461,19 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   end
 
   defp require_collectors_enabled(conn) do
-    if Capabilities.collectors_enabled?() do
-      :ok
-    else
-      return_error(conn, :forbidden, "collector onboarding is disabled for this deployment")
-    end
+    if Capabilities.collectors_enabled?(),
+      do: :ok,
+      else: return_error(conn, :forbidden, "collector onboarding is disabled for this deployment")
   end
 
   defp require_permission(conn, permission) do
-    scope = conn.assigns[:current_scope]
-    if RBAC.can?(scope, permission), do: :ok, else: {:error, :forbidden}
+    if RBAC.can?(conn.assigns[:current_scope], permission), do: :ok, else: {:error, :forbidden}
   end
 
   defp get_user_actor(conn) do
     case conn.assigns[:current_scope] do
-      %Scope{user: user} when not is_nil(user) ->
-        conn.assigns[:ash_actor] || user
-
-      _ ->
-        nil
+      %Scope{user: user} when not is_nil(user) -> conn.assigns[:ash_actor] || user
+      _ -> nil
     end
   end
 

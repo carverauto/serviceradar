@@ -4,6 +4,7 @@
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -207,13 +208,29 @@ class NatsCredsDistributionTest(unittest.TestCase):
             [{"key": "platform.creds", "path": "platform.creds"}],
         )
 
+        install_role = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Role",
+            name="serviceradar-nats-creds-generator",
+            upgrade=False,
+        )
+        self.assertEqual(install_role["metadata"]["annotations"]["helm.sh/hook"], "pre-install")
+        self.assertEqual(
+            [rule["verbs"] for rule in install_role["rules"]],
+            [["get"], ["create"]],
+        )
+
         gen = render_document(
             "templates/nats-creds-generator.yaml",
             {},
             namespace="serviceradar-test",
             kind="Job",
             name="serviceradar-nats-creds-generator",
+            upgrade=False,
         )
+        self.assertEqual(gen["metadata"]["annotations"]["helm.sh/hook"], "pre-install")
         script = gen["spec"]["template"]["spec"]["containers"][0]["args"][0]
         posted = run_nats_creds_generator(script, existing_secret=None)
         self.assertEqual(posted["method"], "POST")
@@ -224,23 +241,88 @@ class NatsCredsDistributionTest(unittest.TestCase):
         self.assertEqual(decoded["platform.creds"], "synthetic-platform-creds")
         self.assertEqual(decoded["system.creds"], "synthetic-system-creds")
 
-        patched = run_nats_creds_generator(
-            script,
-            existing_secret={
-                "data": {
-                    "operator.seed": "b3A=",
-                    "system.creds": "c3lz",
-                    "platform.creds": "cGxhdA==",
-                    "system_account.pub": "cHVi",
-                }
-            },
+        installed = posted["body"]["data"]
+        self.assertIsNone(run_nats_creds_generator(script, existing_secret={"data": installed}))
+        self.check_incomplete_secret(script, installed, "install")
+        for status in (403, 503):
+            with self.subTest(phase="install", status=status):
+                run_nats_creds_generator(
+                    script, existing_secret=None, status=status, rejection=f"HTTP {status}"
+                )
+
+        upgrade_role = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Role",
+            name="serviceradar-nats-creds-generator",
+            upgrade=True,
         )
-        self.assertEqual(patched["method"], "PATCH")
+        self.assertEqual(upgrade_role["metadata"]["annotations"]["helm.sh/hook"], "pre-upgrade")
         self.assertEqual(
-            base64.b64decode(patched["body"]["data"]["core.creds"]).decode(),
-            "synthetic-core-creds",
+            [rule["verbs"] for rule in upgrade_role["rules"]],
+            [["get"]],
         )
 
+        upgrade_gen = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Job",
+            name="serviceradar-nats-creds-generator",
+            upgrade=True,
+        )
+        self.assertEqual(upgrade_gen["metadata"]["annotations"]["helm.sh/hook"], "pre-upgrade")
+        upgrade_script = upgrade_gen["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        run_nats_creds_generator(
+            upgrade_script,
+            existing_secret=None,
+            rejection="Refusing to bootstrap fresh NATS identities during upgrade",
+        )
+        self.assertIsNone(
+            run_nats_creds_generator(upgrade_script, existing_secret={"data": installed})
+        )
+        self.check_incomplete_secret(upgrade_script, installed, "upgrade")
+        for status in (403, 503):
+            with self.subTest(phase="upgrade", status=status):
+                run_nats_creds_generator(
+                    upgrade_script, existing_secret=None, status=status, rejection=f"HTTP {status}"
+                )
+
+    def check_incomplete_secret(self, script, installed, phase):
+        blank_value = base64.b64encode(b" \n\t ").decode()
+        for key in installed:
+            for bad_value in (None, "", 7, blank_value):
+                with self.subTest(phase=phase, key=key, value=bad_value):
+                    data = installed.copy()
+                    if bad_value is None:
+                        del data[key]
+                    else:
+                        data[key] = bad_value
+                    run_nats_creds_generator(
+                        script, existing_secret={"data": data}, rejection=f"missing {key}"
+                    )
+        padded_platform = base64.b64encode(
+            b" " + base64.b64decode(installed["platform.creds"]) + b"\n"
+        ).decode()
+        padded_core = base64.b64encode(
+            b" " + base64.b64decode(installed["core.creds"]) + b"\n"
+        ).decode()
+        for label, overrides in (
+            ("core-copied-from-platform", {"core.creds": installed["platform.creds"]}),
+            ("platform-copied-from-core", {"platform.creds": installed["core.creds"]}),
+            ("core-copied-from-platform-whitespace", {"core.creds": padded_platform}),
+            ("platform-copied-from-core-whitespace", {"platform.creds": padded_core}),
+        ):
+            with self.subTest(phase=phase, case=label):
+                data = {**installed, **overrides}
+                run_nats_creds_generator(
+                    script,
+                    existing_secret={"data": data},
+                    rejection="distinct core.creds and platform.creds",
+                )
+
+    def test_manual_credentials_are_separate_for_core_and_platform(self):
         manual = render_document(
             "templates/nats-creds.yaml",
             {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"},
@@ -251,8 +333,23 @@ class NatsCredsDistributionTest(unittest.TestCase):
         self.assertEqual(manual["stringData"]["platform.creds"], "plat-manual")
         self.assertEqual(manual["stringData"]["core.creds"], "core-manual")
 
+        for values in (
+            {"natsCreds.platform": "platform-only"},
+            {"natsCreds.core": "core-only"},
+            {"natsCreds.platform": "same", "natsCreds.core": "same"},
+            {"natsCreds.platform": "same", "natsCreds.core": " same "},
+        ):
+            with self.subTest(values=values), self.assertRaisesRegex(AssertionError, "distinct"):
+                render_document(
+                    "templates/nats-creds.yaml",
+                    values,
+                    namespace="serviceradar-test",
+                    kind="Secret",
+                    name="serviceradar-nats-creds",
+                )
 
-def run_nats_creds_generator(script, *, existing_secret):
+
+def run_nats_creds_generator(script, *, existing_secret, status=None, rejection=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         sa = root / "sa"
@@ -268,10 +365,12 @@ def run_nats_creds_generator(script, *, existing_secret):
         if existing_secret is not None:
             existing_file.write_text(json.dumps(existing_secret))
 
+        issued = root / "issued"
         cli_stub = bin_dir / "serviceradar-cli"
         cli_stub.write_text(
             f"#!{sys.executable}\n"
             "import pathlib, sys\n"
+            f"pathlib.Path({str(issued)!r}).touch()\n"
             "out = pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
             "for name, val in [('operator.seed', 'synthetic-op-seed'), ('system.creds', 'synthetic-system-creds'), ('platform.creds', 'synthetic-platform-creds'), ('core.creds', 'synthetic-core-creds'), ('system_account.pub', 'synthetic-sys-pub')]:\n"
             "    (out / name).write_text(val)\n"
@@ -286,41 +385,25 @@ def run_nats_creds_generator(script, *, existing_secret):
             f"captured = pathlib.Path({str(captured)!r})\n"
             "args = sys.argv[1:]\n"
             "if '-o' in args:\n"
-            "    if not existing.exists():\n"
-            "        sys.exit(22)\n"
-            "    pathlib.Path(args[args.index('-o') + 1]).write_text(existing.read_text())\n"
-            "    sys.exit(0)\n"
+            f"    status = {status!r} or (200 if existing.exists() else 404)\n"
+            "    if status == 200:\n"
+            "        pathlib.Path(args[args.index('-o') + 1]).write_text(existing.read_text())\n"
+            "    if '-w' in args and args[args.index('-w') + 1] == '%{http_code}':\n"
+            "        print(status)\n"
+            "    sys.exit(22 if status >= 400 and '-fsS' in args else 0)\n"
             "method = args[args.index('-X') + 1]\n"
             "body = json.loads(args[args.index('-d') + 1])\n"
             "captured.write_text(json.dumps({'method': method, 'body': body}))\n"
         )
         curl_stub.chmod(0o755)
 
-        jq_stub = bin_dir / "jq"
-        jq_stub.write_text(
-            f"#!{sys.executable}\n"
-            "import json, sys\n"
-            "args = sys.argv[1:]\n"
-            "if '-e' in args:\n"
-            "    key = args[args.index('--arg') + 2]\n"
-            "    doc = json.loads(open(args[-1]).read())\n"
-            "    sys.exit(0 if key in doc.get('data', {}) else 1)\n"
-            "vals = {}\n"
-            "i = 0\n"
-            "while i < len(args):\n"
-            "    if args[i] == '--arg':\n"
-            "        vals[args[i + 1]] = args[i + 2]; i += 3\n"
-            "    elif args[i] == '--argjson':\n"
-            "        vals[args[i + 1]] = json.loads(args[i + 2]); i += 3\n"
-            "    else:\n"
-            "        i += 1\n"
-            "if 'data' in vals:\n"
-            "    out = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': vals['name'], 'namespace': vals['namespace']}, 'type': 'Opaque', 'data': vals['data']['data']}\n"
-            "else:\n"
-            "    out = {'data': {'operator.seed': vals['operator_seed'], 'system.creds': vals['system_creds'], 'platform.creds': vals['platform_creds'], 'core.creds': vals['core_creds'], 'system_account.pub': vals['system_pub']}}\n"
-            "print(json.dumps(out))\n"
-        )
-        jq_stub.chmod(0o755)
+        # Run the chart's jq expressions, including the existing-Secret guard.
+        jq = os.environ.get("SERVICERADAR_LINUX_JQ") if sys.platform == "linux" else None
+        if not jq:
+            jq = shutil.which("jq")
+        if not jq or not os.access(jq, os.X_OK):
+            raise FileNotFoundError("the collector hook test requires jq")
+        (bin_dir / "jq").symlink_to(Path(jq).resolve())
 
         rewritten = script.replace(
             'SERVICEACCOUNT="/var/run/secrets/kubernetes.io/serviceaccount"',
@@ -334,6 +417,15 @@ def run_nats_creds_generator(script, *, existing_secret):
             text=True,
             check=False,
         )
+        if rejection or existing_secret is not None:
+            if captured.exists() or issued.exists():
+                raise AssertionError("existing credentials must never be regenerated or mutated")
+            if rejection:
+                if proc.returncode == 0 or rejection not in proc.stderr:
+                    raise AssertionError(f"expected {rejection!r} error, got {proc.stderr!r}")
+                return None
+            proc.check_returncode()
+            return None
         if proc.returncode != 0:
             raise AssertionError(f"nats-creds-generator failed ({proc.returncode}): {proc.stdout}\n{proc.stderr}")
         return json.loads(captured.read_text())

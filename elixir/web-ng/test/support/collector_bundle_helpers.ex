@@ -144,6 +144,20 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
       File.write!(dest, content)
     end)
 
+    stub_deployment_tools(bin, log, secret_present?)
+
+    env =
+      System.get_env()
+      |> Map.put("PATH", bin <> ":" <> System.get_env("PATH", ""))
+      |> Map.to_list()
+
+    script_path = Path.join(bundle, "deploy.sh")
+    {output, status} = System.cmd("bash", [script_path], env: env, stderr_to_stdout: true)
+    commands = log |> File.read!() |> String.split("\n", trim: true)
+    {status, output, commands, bundle}
+  end
+
+  defp stub_deployment_tools(bin, log, secret_present?) do
     kubectl = """
     #!/bin/bash
     printf 'kubectl %s\\n' "$*" >> "#{log}"
@@ -166,19 +180,9 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     File.write!(Path.join(bin, "helm"), helm)
     File.chmod!(Path.join(bin, "kubectl"), 0o755)
     File.chmod!(Path.join(bin, "helm"), 0o755)
-
-    env =
-      System.get_env()
-      |> Map.put("PATH", bin <> ":" <> System.get_env("PATH", ""))
-      |> Map.to_list()
-
-    script_path = Path.join(bundle, "deploy.sh")
-    {output, status} = System.cmd("bash", [script_path], env: env, stderr_to_stdout: true)
-    commands = log |> File.read!() |> String.split("\n", trim: true)
-    {status, output, commands, bundle}
   end
 
-  def run_update_command(command, short_id, opts \\ []) do
+  def run_update_command(command, tarball, opts \\ []) do
     token = Keyword.get(opts, :token, "runtime-download-token")
     root = Path.join(System.tmp_dir!(), "update-cmd-#{System.unique_integer([:positive])}")
     work = Path.join(root, "work")
@@ -194,17 +198,16 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     File.write!(curl_log, "")
     File.write!(exec_log, "")
 
-    stage = Path.join(root, "stage")
-    pkg_dir = Path.join(stage, "collector-package-#{short_id}")
-    File.mkdir_p!(pkg_dir)
+    certs = Path.join(root, "certs")
+    File.mkdir_p!(certs)
+    for {name, body} <- Keyword.get(opts, :certificate_files, []), do: File.write!(Path.join(certs, name), body)
+    command = String.replace(command, "/etc/serviceradar/certs", certs)
 
-    for script <- ["update.sh", "deploy.sh"] do
-      path = Path.join(pkg_dir, script)
-      File.write!(path, "#!/bin/bash\nprintf 'ran %s\\n' #{script} >> \"#{exec_log}\"\n")
-      File.chmod!(path, 0o755)
-    end
-
-    {_, 0} = System.cmd("tar", ["czf", archive, "-C", stage, "collector-package-#{short_id}"])
+    File.write!(archive, tarball)
+    stub_deployment_tools(bin, exec_log, true)
+    # Stop the real updater at its service preflight, even under a root test runner.
+    File.write!(Path.join(bin, "systemctl"), "#!/bin/bash\nexit 1\n")
+    File.chmod!(Path.join(bin, "systemctl"), 0o755)
 
     curl = """
     #!/bin/bash

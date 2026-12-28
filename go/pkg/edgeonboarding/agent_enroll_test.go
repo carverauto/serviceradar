@@ -5,8 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -287,48 +285,6 @@ func TestEnrollAgentValidatesExplicitCoreHostOverride(t *testing.T) {
 	require.ErrorIs(t, err, ErrCoreAPIURLMustUseHTTPS)
 }
 
-func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.T) {
-	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
-
-	dir := t.TempDir()
-	configDir := filepath.Join(dir, "config")
-	certsDir := filepath.Join(dir, "certs")
-	credsDir := filepath.Join(dir, "creds")
-
-	var expectedToken string
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/collectors/collector-pkg/bundle", r.URL.Path)
-		assert.Equal(t, expectedToken, r.Header.Get(downloadTokenHeader))
-		_, err := testCollectorBundle(t).WriteTo(w)
-		if !assert.NoError(t, err) {
-			return
-		}
-	}))
-	defer server.Close()
-
-	token := signedCollectorToken(t, server.URL, "collector-pkg", "collector-secret")
-	expectedToken = token
-	err := EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
-		Token:      token,
-		ConfigDir:  configDir,
-		CertsDir:   certsDir,
-		CredsDir:   credsDir,
-		HTTPClient: server.Client(),
-	})
-	require.NoError(t, err)
-
-	scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
-	creds, err := os.ReadFile(scopedCredsPath)
-	require.NoError(t, err)
-	assert.Equal(t, "collector-creds", string(creds))
-	assert.False(t, fileExists(filepath.Join(credsDir, bundleCollectorNATSCredsName)))
-
-	config, err := os.ReadFile(filepath.Join(configDir, "collector.toml"))
-	require.NoError(t, err)
-	assert.Contains(t, string(config), scopedCredsPath)
-	assert.NotContains(t, string(config), legacySharedNATSCredsPath)
-}
-
 func TestExtractEnvOverridesRejectsProtectedKeys(t *testing.T) {
 	t.Parallel()
 
@@ -352,49 +308,6 @@ func TestNormalizeCoreURLRequiresHTTPS(t *testing.T) {
 
 	_, err = normalizeCoreURL("http://demo.serviceradar.cloud")
 	require.ErrorIs(t, err, ErrCoreAPIURLMustUseHTTPS)
-}
-
-func TestParseCollectorTokenRequiresHTTPS(t *testing.T) {
-	token := signedCollectorToken(t, "http://demo.serviceradar.cloud", "pkg-1", "secret")
-	_, err := parseCollectorToken(token, "")
-	require.ErrorIs(t, err, ErrCoreAPIURLMustUseHTTPS)
-}
-
-func TestParseCollectorTokenExplicitBaseURLOverridesEmbeddedURL(t *testing.T) {
-	token := signedCollectorToken(t, "https://stale.example.com", "pkg-1", "secret")
-	payload, err := parseCollectorToken(token, "https://current.example.com/")
-	require.NoError(t, err)
-	require.Equal(t, "https://current.example.com", payload.BaseURL)
-}
-
-func TestParseCollectorTokenRejectsUnsignedFormats(t *testing.T) {
-	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
-
-	_, err := parseCollectorToken("collectorpkg-v1:abc", "https://demo.serviceradar.cloud")
-	require.ErrorIs(t, err, ErrCollectorTokenInvalid)
-
-	legacyRaw := base64.RawURLEncoding.EncodeToString([]byte(`{"u":"https://demo","p":"pkg-1","t":"secret"}`))
-	_, err = parseCollectorToken(legacyRaw, "https://demo.serviceradar.cloud")
-	require.ErrorIs(t, err, ErrCollectorTokenInvalid)
-}
-
-func TestNewBundleDownloadRequestUsesPostAndHeader(t *testing.T) {
-	t.Parallel()
-
-	req, err := newBundleDownloadRequest(
-		context.Background(),
-		"https://demo.serviceradar.cloud/api/edge-packages/pkg-1/bundle",
-		"token-123",
-	)
-	require.NoError(t, err)
-
-	assert.Equal(t, http.MethodPost, req.Method)
-	assert.Equal(
-		t,
-		"https://demo.serviceradar.cloud/api/edge-packages/pkg-1/bundle",
-		req.URL.String(),
-	)
-	assert.Equal(t, "token-123", req.Header.Get(downloadTokenHeader))
 }
 
 // noopRestartService stubs out the post-enrollment systemctl restart so the
@@ -495,62 +408,6 @@ func testAgentBundleWith(t *testing.T, options ...agentBundleOpt) *bytes.Reader 
 	require.NoError(t, gzw.Close())
 
 	return bytes.NewReader(archive.Bytes())
-}
-
-func testCollectorBundle(t *testing.T) *bytes.Reader {
-	t.Helper()
-
-	var archive bytes.Buffer
-	gzw := gzip.NewWriter(&archive)
-	tw := tar.NewWriter(gzw)
-
-	writeBundleFile := func(name string, body []byte) {
-		t.Helper()
-
-		hdr := &tar.Header{
-			Name: name,
-			Size: int64(len(body)),
-			Mode: 0o600,
-		}
-		require.NoError(t, tw.WriteHeader(hdr))
-		_, err := tw.Write(body)
-		require.NoError(t, err)
-	}
-
-	writeBundleFile("collector-package/config/collector.toml", []byte(`nats_creds_file = "/etc/serviceradar/creds/nats.creds"`))
-	writeBundleFile("collector-package/certs/collector.pem", []byte("cert"))
-	writeBundleFile("collector-package/certs/collector-key.pem", []byte("key"))
-	writeBundleFile("collector-package/certs/ca-chain.pem", []byte("ca"))
-	writeBundleFile("collector-package/creds/nats.creds", []byte("collector-creds"))
-
-	require.NoError(t, tw.Close())
-	require.NoError(t, gzw.Close())
-
-	return bytes.NewReader(archive.Bytes())
-}
-
-func signedCollectorToken(t *testing.T, baseURL, packageID, secret string) string {
-	t.Helper()
-	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
-
-	seed, err := base64.StdEncoding.DecodeString(testOnboardingTokenPrivateKey)
-	require.NoError(t, err)
-
-	privateKey := ed25519.NewKeyFromSeed(seed)
-	payload := map[string]any{
-		"u": baseURL,
-		"p": packageID,
-		"t": secret,
-	}
-
-	data, err := json.Marshal(payload)
-	require.NoError(t, err)
-
-	signature := ed25519.Sign(privateKey, data)
-	return collectorTokenV2Prefix +
-		base64.RawURLEncoding.EncodeToString(data) +
-		onboardingTokenSignatureSep +
-		base64.RawURLEncoding.EncodeToString(signature)
 }
 
 func TestAgentRestartCommandMatchesEachInstaller(t *testing.T) {

@@ -93,7 +93,7 @@ prepare_root() {
         chmod 0700 "$test_root/usr/local/lib/serviceradar/bin/serviceradar-$name"
     done
     for name in bumblebee-scan.json serviceradar-addon-example.json flow-collector.json \
-        log-collector.toml profiler.toml trapd.json; do
+        flowgger.toml log-collector.toml otel.toml profiler.toml trapd.json; do
         touch "$test_root/etc/serviceradar/$name"
     done
     chmod 0755 "$test_root/etc/serviceradar" "$test_root/var/lib/serviceradar"

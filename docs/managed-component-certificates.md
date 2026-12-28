@@ -152,10 +152,12 @@ These interfaces do not themselves prove a deployment's active connection closur
 local NATS authorization reload, or all collector listener enforcement. Those require
 the receiver and host acceptance checks in the managed-component OpenSpec proposal.
 
-Managed leaf JetStream domains are stable per site (`edge_` plus the site UUID without
-dashes). Bound collectors address that domain; their exact stream API permissions
-cover both the addressed and broker-mapped subject forms. Unbound collectors use
-the hub's default domain.
+Managed leaf JetStream domains use `edge_` followed by the site's UUID as 32
+lowercase hexadecimal digits. Each leaf link and each bound collector can
+address only one site's stream API. Unbound collectors use the default domain.
+The syslog rule reader uses the publisher's certificate policy and local leaf
+binding to read and watch the rule bucket in the `hub` domain through the leaf.
+The link grants no rule writes.
 
 ## Infrastructure adoption
 
