@@ -20,6 +20,7 @@ defmodule ServiceRadar.TestSupport.InlineTelemetryPublisher do
     "SIEM_CAUSAL" => Processors.AnalyticsSignals,
     "LOGS" => Processors.Logs,
     "EDGE_RECORD" => Processors.EdgeRecord,
+    "EDGE_RECORD_AUDIT" => Processors.EdgeRecord,
     "EDGE_RECORD_RECOVERY" => Processors.EdgeRecord,
     "MTR_RESULTS" => Processors.Mtr,
     "EXPOSURE_TRANSITIONS" => Processors.ExposureTransitions,
