@@ -480,10 +480,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     |> element("input[phx-click='toggle_device_select'][phx-value-uid='#{uid}']")
     |> render_click()
 
-    html =
-      view
-      |> element("button[phx-click='run_action_for_selection']")
-      |> render_click()
+    view
+    |> element("button[phx-click='run_action_for_selection']")
+    |> render_click()
+
+    html = view |> element("#northbound_action_modal") |> render()
 
     assert html =~ "Disable Switch Port"
     assert html =~ "Change ticket or operator reason"
@@ -551,10 +552,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> render_click()
     end
 
-    html =
-      view
-      |> element("button[phx-click='run_action_for_selection']")
-      |> render_click()
+    view
+    |> element("button[phx-click='run_action_for_selection']")
+    |> render_click()
+
+    html = view |> element("#northbound_action_modal") |> render()
 
     refute html =~ "AWX-managed"
     refute html =~ "will be skipped"
@@ -978,16 +980,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     uid = "test-device-pubsub-#{System.unique_integer([:positive])}"
     hostname = "pubsub-host-#{System.unique_integer([:positive])}"
 
-    {:ok, view, _html} = live(conn, ~p"/devices?limit=10")
-    refute render(view) =~ hostname
+    {:ok, view, _html} = live(conn, ~p"/devices?#{%{q: "in:devices hostname:#{hostname} limit:10"}}")
+    refute table_row_for(render(view), hostname)
 
     {:ok, _device} =
       Device
-      |> Ash.Changeset.for_create(:create, %{uid: uid, hostname: hostname, ip: "10.10.10.10"})
+      |> Ash.Changeset.for_create(:create, %{uid: uid, hostname: hostname, ip: "192.0.2.10"})
       |> Ash.create(scope: scope)
 
-    # The list debounces device broadcasts (one reload per second), so wait for it.
-    assert render_until(view, hostname, 5_000) =~ hostname
+    # The list batches PubSub refreshes for five seconds before querying again.
+    # Match the device row because the hostname is also in the query text.
+    html = render_until_row_contains(view, hostname, uid, 10_000)
+    assert table_row_for(html, hostname) =~ uid
   end
 
   @tag :web_ng_shared_fixture_db
