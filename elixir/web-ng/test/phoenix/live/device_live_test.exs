@@ -484,9 +484,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     |> element("button[phx-click='run_action_for_selection']")
     |> render_click()
 
+    assert_northbound_modal_selection(
+      view,
+      "northbound_action_modal",
+      action,
+      "1 selected device(s)"
+    )
+
     html = view |> element("#northbound_action_modal") |> render()
 
-    assert html =~ "Disable Switch Port"
     assert html =~ "Change ticket or operator reason"
     refute html =~ "AWX"
     refute html =~ "raw extra_vars"
@@ -555,6 +561,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     view
     |> element("button[phx-click='run_action_for_selection']")
     |> render_click()
+
+    assert_northbound_modal_selection(
+      view,
+      "northbound_action_modal",
+      action,
+      "2 selected device(s)"
+    )
 
     html = view |> element("#northbound_action_modal") |> render()
 
@@ -2889,12 +2902,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> element("input[phx-click='toggle_interface_select'][phx-value-uid='#{interface_uid}']")
       |> render_click()
 
-      html =
-        view
-        |> element("button[phx-click='run_action_for_interface_selection']")
-        |> render_click()
+      view
+      |> element("button[phx-click='run_action_for_interface_selection']")
+      |> render_click()
 
-      assert html =~ "Disable Switch Port"
+      assert_northbound_modal_selection(
+        view,
+        "northbound_interface_action_modal",
+        action,
+        "1 selected interface(s)"
+      )
 
       html =
         view
@@ -4004,6 +4021,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
   defp northbound_descriptor_id("device"), do: "018f2fd1-f0ff-7cf0-9dc0-000000000101"
   defp northbound_descriptor_id(_scope), do: "018f2fd1-f0ff-7cf0-9dc0-000000000202"
+
+  defp assert_northbound_modal_selection(view, modal_id, action, expected_selection) do
+    assert has_element?(
+             view,
+             "##{modal_id} select[name='action[action_id]'] option[value='#{action.id}'][selected]",
+             ~r/\A\s*#{Regex.escape(action.label)}\s*\z/
+           )
+
+    assert has_element?(
+             view,
+             "##{modal_id} p",
+             ~r/\A\s*#{Regex.escape(expected_selection)}\s*\z/
+           )
+  end
 
   defp insert_anomaly_episode!(attrs) do
     now = DateTime.utc_now()
