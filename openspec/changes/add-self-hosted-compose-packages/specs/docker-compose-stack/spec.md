@@ -17,7 +17,7 @@ ServiceRadar SHALL publish a checksummed, versioned archive of the full default 
 ServiceRadar SHALL provide tested installation instructions for Unraid, Synology DSM and a Linux VM on Proxmox VE, identifying supported versions, architecture, resources, storage and network prerequisites.
 
 #### Scenario: NAS management ports in use
-- **WHEN** an Unraid or Synology operator selects alternate HTTP and HTTPS ports because the host uses ports 80 and 443
+- **WHEN** an Unraid operator selects alternate HTTP and HTTPS ports because the host uses ports 80 and 443
 - **THEN** the effective Compose project publishes only the selected ports for Caddy and preserves internal service bindings
 - **AND** the operator can log in at the documented address without moving the NAS management service
 
@@ -40,7 +40,7 @@ The package SHALL provide an upgrade and recovery procedure that preserves proje
 ### Requirement: Native Synology package lifecycle
 The Synology distribution SHALL install through DSM Package Center and delegate the Compose project lifecycle to Container Manager.
 
-#### Scenario: Manual installation and restart
-- **WHEN** an operator installs the SPK on a supported DSM host with Container Manager and starts it
-- **THEN** DSM manages one project and the web login is reachable
+#### Scenario: Fresh manual installation and start after stop
+- **WHEN** an operator installs and starts the trial SPK on a DSM host with Container Manager and no existing ServiceRadar installation
+- **THEN** DSM manages one project and the web login is reachable through the only published port, bound to host loopback
 - **AND** stopping the package stops the project and starting it again reuses its data volumes

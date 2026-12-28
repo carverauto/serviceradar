@@ -3,7 +3,7 @@
 This target wraps a trusted, checksummed ServiceRadar Compose release from
 the same source version. It is for fresh installations on x86_64 DSM 7.2.1+
 with Container Manager 20.10.23-1432+. It does not migrate pre-existing
-Compose projects.
+Compose projects or include optional Compose profiles.
 The result is unsigned. Do not disable DSM signature checks or change global
 trust settings to install it.
 
@@ -42,7 +42,8 @@ a higher revision when rebuilding for the same application version.
    a restart mechanism. Upgrade and restore support are still under test.
 
 The package uses the [DSM Docker Project worker](https://help.synology.com/developer-guide/resource_acquisition/docker-project.html).
-The package account checks HTTP readiness without direct Docker access.
+The package account checks `/health/ready` over loopback without direct Docker
+access. A login redirect alone does not confirm database readiness.
 
 ## DSM compatibility
 

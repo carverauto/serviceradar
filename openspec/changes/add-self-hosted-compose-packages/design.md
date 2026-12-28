@@ -16,8 +16,9 @@ track each bootstrap, image and volume change independently.
    guest storage and a reachable guest address. Install Docker only inside
    that guest. Use the DSM Docker Project worker for Synology. Package Center owns
    installation and lifecycle. Keep CLI instructions for the other targets.
-3. Keep operator settings separate from shipped files. Check effective
-   published ports, including TCP and UDP syslog, before startup. Offer
+3. For standalone Compose installations, keep operator settings separate
+   from shipped files. Check published ports, including TCP and UDP syslog,
+   before startup. Offer
    alternate web ports without changing container ports. Verify the public
    URL, certificate hostname and login through Caddy on a nonstandard port.
 4. Keep project identity and mutable paths stable across archive versions.

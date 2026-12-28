@@ -10,7 +10,7 @@
 
 - [ ] 2.1 Document checksum verification, prerequisites, storage, port checks, startup, initial login, health checks, backups, upgrade and restore.
 - [ ] 2.2 Exercise Unraid with occupied management ports and persistent project storage.
-- [ ] 2.3 Exercise Synology DSM with a persistent shared folder and verify mount permissions.
+- [ ] 2.3 Verify mount permissions for the DSM project's named volumes.
 - [ ] 2.4 Exercise Proxmox VE in a Linux VM and verify guest reboot and network reachability.
 - [ ] 2.5 On each advertised target, verify login, agent connectivity, retained synthetic inventory and credentials after restart, upgrade and backup restore. Publish the tested matrix and link the guides from the quick start.
 

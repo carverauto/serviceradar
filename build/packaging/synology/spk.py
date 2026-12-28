@@ -103,13 +103,14 @@ def project_files(data, version):
         if "build" in service or ":latest" in service["image"]:
             raise ValueError(f"{name}: expected a release image")
         for index, mount in enumerate(service.get("volumes", [])):
-            if not isinstance(mount, str):
-                continue
-            if "docker.sock" in mount:
+            source = mount if isinstance(mount, str) else mount.get("source", "")
+            if "docker.sock" in source:
                 raise ValueError(f"{name}: Docker socket mount")
-            if mount.startswith("./logs:"):
+            if isinstance(mount, str) and mount.startswith("./logs:"):
                 service["volumes"][index] = "logs:" + mount.split(":", 1)[1]
     if version == "1.15.1":
+        if not services["web-ng"]["image"].endswith(":v" + version):
+            raise ValueError("release version and web image differ")
         install_mdex(files, services["web-ng"])
     services["caddy"]["ports"] = ["127.0.0.1:18080:80"]
     files["serviceradar/compose.yaml"] = yaml.safe_dump(project, sort_keys=False).encode()

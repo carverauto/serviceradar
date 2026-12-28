@@ -19,7 +19,10 @@ from build.packaging.synology import spk
 
 class SynologyPackageTest(unittest.TestCase):
     def setUp(self):
-        self.source = gzip.compress(spk.pack({
+        self.source = self.release()
+
+    def release(self, **web_options):
+        return gzip.compress(spk.pack({
             "serviceradar/docker/compose/flowgger.docker.toml": (
                 b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
             ),
@@ -28,7 +31,7 @@ class SynologyPackageTest(unittest.TestCase):
                     "image": "example.invalid/core:v1.15.1",
                     "environment": ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME}}"],
                 },
-                "web-ng": {"image": "example.invalid/ui:v1.15.1"},
+                "web-ng": {"image": "example.invalid/ui:v1.15.1", **web_options},
                 "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
                 "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
                 "db-credentials": {"image": "alpine:3.24",
@@ -149,6 +152,19 @@ class SynologyPackageTest(unittest.TestCase):
     def test_mislabeled_release_fails(self):
         with self.assertRaisesRegex(ValueError, "version"):
             spk.package(self.source, "2.4.0", 1)
+
+    def test_rejects_different_web_image_before_applying_mdex(self):
+        source = self.release(image="example.invalid/ui:v1.15.2")
+        with self.assertRaisesRegex(ValueError, "web image"):
+            spk.package(source, "1.15.1", 1)
+
+    def test_rejects_docker_socket_in_retained_service(self):
+        for mount in [
+            "/var/run/docker.sock:/run/engine",
+            {"type": "bind", "source": "/var/run/docker.sock", "target": "/run/engine"},
+        ]:
+            with self.subTest(mount=mount), self.assertRaisesRegex(ValueError, "Docker socket"):
+                spk.package(self.release(volumes=[mount]), "1.15.1", 1)
 
 
 if __name__ == "__main__":
