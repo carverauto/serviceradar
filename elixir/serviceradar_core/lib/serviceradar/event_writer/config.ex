@@ -446,7 +446,7 @@ defmodule ServiceRadar.EventWriter.Config do
   Whether a stream is consumed by the coordinator alone rather than by every
   worker replica.
 
-  These streams feed processors that rely on one EventWriter processing a
+  Some streams feed processors that rely on one EventWriter processing a
   batcher's batches one at a time: they read current state and write a merge of
   it without a lock or a version fence, so two replicas processing the same key
   at once would lose or duplicate a transition. They stay on the coordinator
@@ -454,12 +454,11 @@ defmodule ServiceRadar.EventWriter.Config do
 
     * `ANALYTICS_PREDICTIONS` - anomaly episodes merge `producer_states` from an
       unlocked read and have no unique open-episode index.
-    * `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `SIEM_CAUSAL` - causal
-      prediction events decide "new transition" from a read of existing ids,
-      then replace (`ARANCINI_PEERS` also projects `platform.bmp_peer_sessions`).
-    * `ARANCINI_ROUTERS` - serializes router BMP connection lifecycle updates
-      for `platform.bmp_router_connections` and `platform.bmp_peer_sessions`
-      confidence transitions on the coordinator.
+    * `SIEM_CAUSAL` - causal prediction events decide "new transition" from
+      a read of existing ids, then replace.
+    * `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `ARANCINI_ROUTERS` - the Rust
+      telemetry writer handles BMP ingestion. Core's BMP projector uses the
+      source stream sequence to order peer and router transitions.
     * `K8S_INVENTORY` - public endpoint snapshots soft-delete rows missing from
       the snapshot with no fence against an older snapshot committing last.
     * `TRIVY` - report and finding upserts are last-arrival-wins with unsorted

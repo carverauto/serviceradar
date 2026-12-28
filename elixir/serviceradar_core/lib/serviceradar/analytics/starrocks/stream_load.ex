@@ -639,8 +639,7 @@ defmodule ServiceRadar.Analytics.StarRocks.StreamLoad do
   end
 
   # A struct is a value, not a document. An encoded row can still carry one
-  # inside a JSON column (a BMP routing event's metadata holds its DateTime
-  # `event_time`), and structs need not implement Enumerable.
+  # inside a JSON column, and structs need not implement Enumerable.
   defp canonical_term(%_{} = struct), do: struct
 
   defp canonical_term(%{} = map) do

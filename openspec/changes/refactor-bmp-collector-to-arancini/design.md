@@ -15,9 +15,9 @@ one place. Both Cargo and Bazel resolve its revision from the workspace lock.
   announcements and withdrawals both use `arancini.updates.>`. A standard,
   unpacked Cap'n Proto `Update` carries direction, optional Add-Path ID,
   attributes and timestamps. The writer reads segments from the message.
-  Presence bits distinguish absent attributes and path IDs from zero, and
-  the BMP header timestamp remains absent when the sender supplied zero.
-  Receipt time can still date the stored row.
+  Presence bits distinguish absent attributes and path IDs from zero.
+  See the [collector README](../../../rust/bmp-collector/README.md) for
+  timestamp handling.
 - Use `BmpPeerEvent` on `arancini.peers.>` and `BmpRouterEvent` on
   `arancini.routers.>`. The writer forwards typed state and the source
   sequence to Core. The dedicated state owners project peer and router

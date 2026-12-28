@@ -8,8 +8,8 @@
 
 ServiceRadar has **two parallel planes** that both feed the UI:
 
-1. **Bulk telemetry plane** — metrics, logs, events and flows ride **NATS JetStream** into
-   `serviceradar_core`, the bulk writer. Flows are stored only in StarRocks
+1. **Bulk telemetry plane** — metrics, logs, events and flows ride **NATS JetStream** to
+   telemetry writers. Flows are stored only in StarRocks
    ([NetFlow](../../docs/docs/netflow.md#flow-storage-and-delivery)). Other telemetry is written
    to StarRocks when it is enabled, and to CNPG otherwise.
 2. **Control / coordination plane** — `agent-gateway`, `core`, and `web-ng` form one
@@ -95,11 +95,11 @@ Which opted-in agent metric producers use the durable edge-record lane is in [Da
 | 6 | core → CNPG | **Ecto `insert_all`** | `EventWriter.BulkInsert.insert_all/3` (`bulk_insert.ex:26-50`), chunked under the 65,535 bind-param limit (`:13-15`). Acks after successful write (`event_writer/jetstream_ack.ex`) |
 | 7 | web-ng → CNPG | **SRQL → SQL via Ecto** | reads for the UI (`data-pipeline.md:59`, `architecture.md:46`) |
 
-**Only `serviceradar_core` writes bulk telemetry to the DB.** Collectors and gateways never touch CNPG.
+Collectors and gateways never write telemetry directly to the database.
 
 ### JetStream streams & subjects
 
-Consumer stream config in `elixir/serviceradar_core/config/runtime.exs:1537-1656`:
+Consumer stream config in `elixir/serviceradar_core/config/runtime.exs`:
 
 | Stream / consumer | Subject | Processor | Ref (runtime.exs) |
 |---|---|---|---|
@@ -111,7 +111,7 @@ Consumer stream config in `elixir/serviceradar_core/config/runtime.exs:1537-1656
 | `OTEL_TRACES` | `otel.traces.>` | OtelTraces | 1583-1589 |
 | `LOGS` (`events`) | `logs.>` | Logs | 1590-1597 |
 | `METRICS` (`metrics`) | `metrics.>` | Metrics | 1598-1612 |
-| `ARANCINI_CAUSAL` | `arancini.updates.>` | AnalyticsSignals | 1620-1626 |
+| `ARANCINI_CAUSAL` | [BMP subjects](../../docs/docs/bgp-routing.md#bmp-ingest) | Rust telemetry writer | 2103-2118 |
 | `SIEM_CAUSAL` | `siem.events.>` | AnalyticsSignals | 1627-1633 |
 | `ANALYTICS_PREDICTIONS` (`events`) | `signals.analytics.predictions.>` | AnalyticsSignals | 1634-1641 |
 | `SFLOW_RAW` | `flows.raw.sflow` | Flows | 1642-1648 |
@@ -289,10 +289,9 @@ CNPG (`mapper_topology_links`) and `runtime_topology_projection_meta` still trac
 ## 6. Three things to internalize
 
 1. **NATS is the telemetry bus; ERTS is the coordination bus.** Bulk data (metrics/logs/events/flows)
-   rides JetStream into core→CNPG. Live status/config coordination rides the Erlang mTLS cluster
+   rides JetStream to the telemetry writers. Live status/config coordination rides the Erlang mTLS cluster
    (gateway↔core↔web-ng) via PubSub/RPC. The UI gets history from CNPG and live changes from PubSub.
-2. **Core is the sole DB writer for telemetry; web-ng is a reader.** Everything funnels through
-   `event_writer`'s Broadway pipeline.
+2. **Web-ng reads telemetry.** See the [data pipeline](../../docs/docs/data-pipeline.md) for storage and ingestion paths.
 3. **SRQL is embedded, not a service.** The Rust translator runs as an in-process NIF inside web-ng;
    the crate's standalone HTTP server was removed (issue #4873).
 

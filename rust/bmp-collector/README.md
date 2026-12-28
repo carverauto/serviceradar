@@ -30,9 +30,10 @@ message decoder. Each IPv4 or IPv6 announcement or withdrawal carries one
 unpacked Cap'n Proto [Update](../../elixir/serviceradar_srql/native/srql_nif/schemas/update.capnp)
 frame. Use the schema's presence flags to distinguish absent attributes from
 explicit zeros. The Rust telemetry writer reads the frame directly from the
-JetStream payload and writes the routing row and OCSF event. It preserves the
-original BMP header time in metadata even when it uses the collector receipt
-time because the header time is zero.
+JetStream payload and writes the routing row and OCSF event. Metadata preserves both
+timestamps, including a zero BMP header time represented as the Unix epoch.
+The row time uses the BMP header time, then the collector receipt time if the
+header time is zero, then the writer receipt time if both are zero.
 
 Peer and router [protobuf events](../../proto/writer/telemetry_writer.proto)
 use Unix timestamps in nanoseconds. The writer forwards typed events and the
