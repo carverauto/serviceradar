@@ -258,9 +258,11 @@ defmodule ServiceRadar.Webhooks.RecordConsumerTest do
       if String.starts_with?(subject, "$JS.API.CONSUMER.MSG.NEXT.") do
         inbox = Keyword.fetch!(opts, :reply_to)
         {subscriber, sid} = Map.fetch!(sub_map, inbox)
+        delivery = :atomics.add_get(pulls, 1, 1)
+
         # Only two deliveries. An empty third pull stops the immediate repoll loop.
-        if :atomics.add_get(pulls, 1, 1) <= 2 do
-          send(parent, {:pull_requested, inbox, sid})
+        if delivery <= 2 do
+          send(parent, {:pull_requested, delivery, inbox, sid})
 
           send(
             subscriber,
@@ -269,8 +271,8 @@ defmodule ServiceRadar.Webhooks.RecordConsumerTest do
                gnat: conn,
                sid: sid,
                topic: "addons.records.webhook.v1",
-               reply_to: "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.1",
-               body: ~s({"schema":"applied.v1"})
+               reply_to: "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.#{delivery}",
+               body: ~s({"schema":"applied.v1","delivery":#{delivery}})
              }}
           )
         else
@@ -302,13 +304,17 @@ defmodule ServiceRadar.Webhooks.RecordConsumerTest do
     send(consumer, :poll)
     assert_receive {:gnat_sub, "_INBOX.webhook_records.e2e.slot.0", sid}
 
-    for _delivery <- 1..2 do
-      assert_receive {:pull_requested, "_INBOX.webhook_records.e2e.slot.0", ^sid}
-      assert_receive {:consumed, "addons.records.webhook.v1", ~s({"schema":"applied.v1"})}
-      assert_receive {:gnat_pub, "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.1", "+ACK"}
+    for delivery <- 1..2 do
+      expected_body = ~s({"schema":"applied.v1","delivery":#{delivery}})
+      expected_ack = "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.#{delivery}"
+
+      assert_receive {:pull_requested, ^delivery, "_INBOX.webhook_records.e2e.slot.0", ^sid}
+      assert_receive {:consumed, "addons.records.webhook.v1", ^expected_body}
+      assert_receive {:gnat_pub, ^expected_ack, "+ACK"}
     end
 
     assert_receive {:drained, ^sid}
+    refute_received {:gnat_pub, "$JS.ACK." <> _, _}
     refute_received {:gnat_sub, _, _}
     refute_received {:gnat_unsub, _}
   end
