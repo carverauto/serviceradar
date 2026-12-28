@@ -158,7 +158,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.Settings do
               <div>
                 <div class="text-sm font-semibold">SSO sign-in</div>
                 <p class="text-xs text-sr-muted">
-                  What your identity provider sent at sign-in, and which role mappings it matched.
+                  Your sign-in identity and the role mappings it matched.
                   Role changes apply at your next sign-in.
                 </p>
               </div>
@@ -167,13 +167,20 @@ defmodule ServiceRadarWebNGWeb.UserLive.Settings do
 
               <%= if @sso_diagnosis do %>
                 <dl class="space-y-2 text-sm">
-                  <div :for={{key, value} <- @sso_diagnosis.identity} class="flex gap-2">
+                  <div
+                    :for={{key, value} <- profile_identity(@sso_diagnosis.identity)}
+                    class="flex gap-2"
+                  >
                     <dt class="w-32 shrink-0 text-sr-muted"><code>{key}</code></dt>
                     <dd class="break-all text-sr-ink">{value}</dd>
                   </div>
-                  <div :for={{key, values} <- @sso_diagnosis.role_claims} class="flex gap-2">
+                  <div
+                    :for={{key, values} <- @sso_diagnosis.role_claims}
+                    data-role-claim={key}
+                    class="flex gap-2"
+                  >
                     <dt class="w-32 shrink-0 text-sr-muted"><code>{key}</code></dt>
-                    <dd class="break-all text-sr-ink">{Enum.join(values, ", ")}</dd>
+                    <dd class="text-sr-ink">{format_role_claim_count(values)}</dd>
                   </div>
                   <div
                     :if={@sso_diagnosis.role_claims == []}
@@ -219,16 +226,6 @@ defmodule ServiceRadarWebNGWeb.UserLive.Settings do
                   <% end %>
                 </div>
               <% end %>
-
-              <details :if={@sso_raw_claims != []} class="text-xs">
-                <summary class="cursor-pointer text-sr-muted">All claims</summary>
-                <dl class="mt-2 space-y-1">
-                  <div :for={{key, value} <- @sso_raw_claims} class="flex gap-2">
-                    <dt class="w-40 shrink-0 text-sr-muted"><code>{key}</code></dt>
-                    <dd class="break-all font-mono text-sr-ink">{value}</dd>
-                  </div>
-                </dl>
-              </details>
             </div>
           </.ui_panel>
 
@@ -463,7 +460,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.Settings do
   # names of what they grant are database reads, so those load once connected. The
   # system actor reads them because a viewer may not read authorization settings,
   # which would otherwise show every SSO user "no mapping matched".
-  @hidden_claim_keys ~w[service_radar_auth_method nonce at_hash c_hash sid]
+  @profile_identity_keys ~w[email preferred_username upn]
 
   defp assign_sso_diagnosis(socket, scope) do
     claims = scope.identity_claims || %{}
@@ -482,8 +479,14 @@ defmodule ServiceRadarWebNGWeb.UserLive.Settings do
     |> assign(:sso_session?, sso_session?)
     |> assign(:sso_diagnosis, diagnosis)
     |> assign(:sso_grant_labels, labels)
-    |> assign(:sso_raw_claims, if(sso_session?, do: raw_claims(claims), else: []))
   end
+
+  defp profile_identity(identity) do
+    Enum.filter(identity, fn {key, _value} -> key in @profile_identity_keys end)
+  end
+
+  defp format_role_claim_count([_one]), do: "1 value present in token"
+  defp format_role_claim_count(values), do: "#{length(values)} values present in token"
 
   defp grant_labels(%{resolution: %{matched: []}}, _actor), do: %{profiles: %{}, groups: %{}}
 
@@ -497,19 +500,6 @@ defmodule ServiceRadarWebNGWeb.UserLive.Settings do
       {:error, _reason} -> %{}
     end
   end
-
-  defp raw_claims(claims) do
-    claims
-    |> Enum.reject(fn {key, _value} -> key in @hidden_claim_keys end)
-    |> Enum.sort_by(fn {key, _value} -> key end)
-    |> Enum.map(fn {key, value} -> {key, render_claim_value(value)} end)
-  end
-
-  defp render_claim_value(value) when is_binary(value), do: value
-  defp render_claim_value(value) when is_list(value), do: Enum.map_join(value, ", ", &render_claim_value/1)
-  defp render_claim_value(value) when is_map(value), do: Jason.encode!(value)
-  defp render_claim_value(nil), do: ""
-  defp render_claim_value(value), do: to_string(value)
 
   defp mapping_grant(mapping, labels) do
     role = RoleMappingSupport.get_key(mapping, "role")

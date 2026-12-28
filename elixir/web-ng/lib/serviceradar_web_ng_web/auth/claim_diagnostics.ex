@@ -115,7 +115,10 @@ defmodule ServiceRadarWebNGWeb.Auth.ClaimDiagnostics do
   end
 
   defp claim_values(nil), do: []
-  defp claim_values(list) when is_list(list), do: list |> Enum.map(&stringify/1) |> Enum.reject(&(&1 == ""))
+
+  defp claim_values(list) when is_list(list),
+    do: list |> Enum.map(&stringify/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq()
+
   defp claim_values(value), do: Enum.reject([stringify(value)], &(&1 == ""))
 
   defp stringify(nil), do: ""
