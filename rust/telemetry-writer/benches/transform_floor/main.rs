@@ -20,7 +20,7 @@
 //! - `metrics_batch_100pts`:  <= 1 µs/point   (>= 1,000,000 points/core-s)
 //! - `otel_traces_proto`:     <= 5 µs/span    (>= 200,000 spans/core-s)
 //! - `flows_netflow_proto`:   <= 2 µs/flow    (>= 500,000 flows/core-s)
-//! - `events_ocsf_json`:      <= 5 µs/event   (>= 200,000 events/core-s)
+//! - `pdns_ocsf_protobuf`:      <= 5 µs/event   (>= 200,000 events/core-s)
 //!
 //! All fixtures are strictly synthetic (RFC 5737 IPs, RFC 7042 MACs,
 //! `example.com` / `host01.example.com`, synthetic UUIDs).
@@ -39,7 +39,7 @@ use snapshot_client::SnapshotRegistry;
 
 use payloads::{
     SYNTHETIC_TS_MICROS, build_flow_message_payload, build_metric_batch_payload,
-    build_ocsf_event_json, build_otel_trace_payload, build_otlp_logs_payload, build_snapshots,
+    build_otel_trace_payload, build_otlp_logs_payload, build_pdns_ocsf_protobuf, build_snapshots,
     prealloc_sinks,
 };
 
@@ -50,7 +50,7 @@ const BUDGET_NS_PER_ELEMENT: &[(&str, u64)] = &[
     ("metrics_batch_100pts", 1_000),
     ("otel_traces_proto", 5_000),
     ("flows_netflow_proto", 2_000),
-    ("events_ocsf_json", 5_000),
+    ("pdns_ocsf_protobuf", 5_000),
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -219,7 +219,7 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
     let metrics_payload = build_metric_batch_payload(100);
     let traces_payload = build_otel_trace_payload();
     let flows_payload = build_flow_message_payload();
-    let events_payload = build_ocsf_event_json();
+    let events_payload = build_pdns_ocsf_protobuf();
 
     bench_case(
         c,
@@ -278,7 +278,7 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
     );
     bench_case(
         c,
-        "events_ocsf_json",
+        "pdns_ocsf_protobuf",
         1,
         DatasetId::PowerDns,
         "pdns.ocsf",

@@ -8,8 +8,8 @@ RPZ policy hits are first-class threat-intelligence signals (a blocked domain is
 ## What Changes
 - **Add a generic add-on telemetry contract.** Extend `AddonService` (`proto/agent/addon/v1/addon.proto`) with a new add-on→agent server-streaming RPC carrying bounded, source-agnostic telemetry batches (source kind/instance, event identity, observed/event timestamps, payload kind, encoded payload bytes, producer counters). Add-ons opt in by advertising a capability string (e.g. `native-telemetry:v1`) in the existing `InfoResponse.capabilities`, so legacy Info/Configure/Health-only add-ons keep working untouched.
 - **Add the PowerDNS Rust native add-on.** A new `rust/` add-on (go-plugin/AutoMTLS supervised, like `addons/rust-sample-addon`) owns a long-lived localhost TCP listener, frames PowerDNS protobuf messages (2-byte big-endian length prefix), decodes `PBDNSMessage` (proto2) including the RPZ `DNSResponse.appliedPolicy*` fields, and maps selected records into normalized **OCSF DNS Activity (class_uid 4003)** events emitted through the generic contract.
-- **Route add-on telemetry through the existing agent path.** The agent drains add-on batches into the already-proven `AgentGatewayService.StreamStatus` path using a `GatewayServiceStatus.source` discriminator (e.g. `addon:powerdns`) — the same mechanism netprobe flow-attribution, sysmon-metrics, plugin-telemetry, and results already use. No new gateway RPC. Core uses gateway-attested partition/agent/gateway identity (from the mTLS CN `<component_id>.<partition_id>.serviceradar`) and treats add-on-supplied identity as source metadata only.
-- **Reuse the existing OCSF ingestion path.** Publish OCSF DNS events to a new NATS subject (`pdns.ocsf`, following the `{domain}.{type}` convention used by `trivy.report.>`), consumed by the existing `db-event-writer` Go consumer and written to `ocsf_events` keyed on `class_uid=4003`. Idempotency rides the existing `ON CONFLICT (id, time) DO NOTHING` insert (`go/pkg/db/ocsf_events.go:50`). No direct DB writes from add-on or DNS host.
+- **Route add-on telemetry through the agent.** Stamp the configured producer on the telemetry batch and spool the authenticated edge record.
+- **Use the Rust telemetry writer.** Core publishes OCSF DNS Activity on `pdns.ocsf` as OTLP KeyValueList protobuf. The writer projects events to the configured telemetry backend.
 - **Default to RPZ/policy hits only.** Full DNS query/response logging is explicit opt-in; defaults keep volume bounded with queue/batch limits and drop counters.
 
 ## Dependencies and Sequencing
@@ -24,9 +24,9 @@ RPZ policy hits are first-class threat-intelligence signals (a blocked domain is
   - `proto/agent/addon/v1/addon.proto` — new telemetry streaming RPC + batch messages
   - `rust/addon-sdk` — telemetry emitter API + capability advertisement helper
   - `go/pkg/addon`, `go/pkg/agent/addon` — manager drains telemetry only from capability-advertising add-ons
-  - `go/pkg/agent` — batching, bounded queues, drop counters, forward via `StreamStatus` with `source=addon:<id>` (template: `go/pkg/agent/push_loop_flow_attribution.go`)
+  - `go/pkg/agent` handles bounded queues, drop counters and edge record framing.
   - new `rust/` PowerDNS protobuf add-on package + vendored `dnsmessage.proto` (proto2) + `addons/<name>/addon.yaml`
-  - `elixir/serviceradar_core` — register `pdns.ocsf` stream in `lib/serviceradar/event_writer/config.ex` + a DNS RPZ processor (template: `processors/trivy_reports.ex`); reuse `OCSF.class_dns_activity` (`ocsf.ex:53`)
-  - `go/pkg/consumers/db-event-writer` — consume `pdns.ocsf` → `ocsf_events`
+  - `elixir/serviceradar_core` checks grants, enriches telemetry and waits for JetStream to confirm storage.
+  - `rust/telemetry-writer` decodes protobuf, requires DNS Activity class 4003 on `pdns.ocsf` and writes event rows.
   - SRQL catalog (`elixir/web-ng/.../srql/catalog.ex`) — DNS event query fields
   - Bazel `BUILD` files for the new `.proto`/prost sources and add-on package (required, or `bazel test` breaks even when `cargo`/`go test` pass)

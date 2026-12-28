@@ -13,6 +13,10 @@ defmodule ServiceRadar.Observability.CausalPredictionSubject do
     "#{@subject_root}.#{token(value, fallback)}"
   end
 
+  @doc "The edge verdict subject carries a binary OTLP KeyValueList."
+  @spec edge(term()) :: String.t()
+  def edge(value), do: "#{@subject_root}.edge.#{token(value)}"
+
   @spec token(term(), String.t()) :: String.t()
   def token(value, fallback \\ "anomaly") do
     value

@@ -120,7 +120,9 @@ pub(crate) fn shed_record(
         }
     });
 
-    let payload = serde_json::to_vec(&body).unwrap_or_default();
+    let serde_json::Value::Object(payload) = body else {
+        unreachable!("locally constructed OCSF record is an object")
+    };
     let record = ocsf_event_record(event_id, ts_nano as i64, ts_nano as i64, payload);
     attach_signal_schema_ref(record, &shed_signal_schema_ref())
 }
@@ -219,7 +221,9 @@ pub(crate) fn emission_shed_record(
         }
     });
 
-    let payload = serde_json::to_vec(&body).unwrap_or_default();
+    let serde_json::Value::Object(payload) = body else {
+        unreachable!("locally constructed OCSF record is an object")
+    };
     let record = ocsf_event_record(event_id, ts_nano as i64, ts_nano as i64, payload);
     attach_signal_schema_ref(record, &emission_shed_signal_schema_ref())
 }

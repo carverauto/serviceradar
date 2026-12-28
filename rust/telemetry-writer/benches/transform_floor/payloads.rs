@@ -171,8 +171,8 @@ pub fn build_flow_message_payload() -> Vec<u8> {
     flow
 }
 
-pub fn build_ocsf_event_json() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+pub fn build_pdns_ocsf_protobuf() -> Vec<u8> {
+    let mut event = serde_json::json!({
         "id": "019bc18c-0a00-7000-8000-000000000010",
         "time": "2026-01-15T12:00:00.123456Z",
         "class_uid": 4003,
@@ -186,8 +186,8 @@ pub fn build_ocsf_event_json() -> Vec<u8> {
         "message": "query host01.example.com A NOERROR",
         "status": "Success",
         "status_id": 1
-    }))
-    .unwrap()
+    });
+    addon_sdk::ocsf::encode(std::mem::take(event.as_object_mut().unwrap()))
 }
 
 fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {

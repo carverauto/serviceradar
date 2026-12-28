@@ -97,13 +97,18 @@ impl WorkerPool {
 
     /// Triggers graceful shutdown across every thread; readiness drops at once.
     pub fn request_shutdown(&self) {
-        self.health_state.shutdown_deadline.get_or_init(|| {
-            std::time::Instant::now() + self.config.shutdown_drain_timeout
-        });
         self.health_state
+            .shutdown_deadline
+            .get_or_init(|| std::time::Instant::now() + self.config.shutdown_drain_timeout);
+        // Draining workers can still hold the watch read guard. A second
+        // broadcast would queue a writer ahead of their own shutdown reads.
+        if !self
+            .health_state
             .shutting_down
-            .store(true, Ordering::Release);
-        self.shutdown_tx.send_replace(true);
+            .swap(true, Ordering::Release)
+        {
+            self.shutdown_tx.send_replace(true);
+        }
     }
 
     /// Spawns the worker and replica-services threads and joins them.
@@ -336,7 +341,9 @@ mod tests {
         let deadline = *pool.health_state.shutdown_deadline.get().unwrap();
         pool.request_shutdown();
         assert_eq!(pool.health_state.shutdown_deadline.get(), Some(&deadline));
-        rx.recv_timeout(Duration::from_millis(750)).unwrap().unwrap();
+        rx.recv_timeout(Duration::from_millis(750))
+            .unwrap()
+            .unwrap();
         handle.join().unwrap();
     }
 
@@ -345,19 +352,23 @@ mod tests {
         let mut cfg = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
         cfg.worker_count = 2;
         let pool = WorkerPool::new(cfg);
-        let rx = pool.shutdown_signal();
+        let mut rx = pool.shutdown_signal();
         for w in &pool.health_state().workers {
             w.set_readiness(true, true, true, true);
         }
         assert!(pool.health_state().is_ready());
         pool.request_shutdown();
-        assert!(*rx.borrow());
+        assert!(*rx.borrow_and_update());
+        pool.request_shutdown();
+        assert!(!rx.has_changed().unwrap());
         assert!(!pool.health_state().is_ready());
     }
 }
 
 pub(super) fn default_worker_count() -> usize {
-    let count = allowed_cpus().len().min(thread::available_parallelism().map_or(1, usize::from));
+    let count = allowed_cpus()
+        .len()
+        .min(thread::available_parallelism().map_or(1, usize::from));
     #[cfg(target_os = "linux")]
     let count = count.min(cpu_quota().unwrap_or(count));
     count.max(1)
@@ -370,16 +381,26 @@ fn cpu_quota() -> Option<usize> {
         let (quota, period) = limit.split_once(' ')?;
         return quota_cores(quota, period);
     }
-    ["cpu", "cpu,cpuacct", "cpuacct,cpu"].into_iter().find_map(|controller| {
-        let read = |key| read_to_string(format!("/sys/fs/cgroup/{controller}/cpu.cfs_{key}_us")).ok();
-        quota_cores(&read("quota")?, &read("period")?)
-    })
+    ["cpu", "cpu,cpuacct", "cpuacct,cpu"]
+        .into_iter()
+        .find_map(|controller| {
+            let read =
+                |key| read_to_string(format!("/sys/fs/cgroup/{controller}/cpu.cfs_{key}_us")).ok();
+            quota_cores(&read("quota")?, &read("period")?)
+        })
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn quota_cores(quota: &str, period: &str) -> Option<usize> {
     let period = period.trim().parse::<std::num::NonZeroUsize>().ok()?;
-    Some(quota.trim().parse::<usize>().ok()?.div_ceil(period.get()).max(1))
+    Some(
+        quota
+            .trim()
+            .parse::<usize>()
+            .ok()?
+            .div_ceil(period.get())
+            .max(1),
+    )
 }
 
 #[test]

@@ -18,6 +18,15 @@ The helper wraps one encoded `serviceradar.metric.v1.MetricBatch` in a
 in [Data Pipeline](../../docs/docs/data-pipeline.md). Add-ons must not smuggle
 metrics through JSON plugin results or source-specific JSON arrays.
 
+## Native events
+
+Use `addon_sdk::ocsf_event_record` with the owned event fields. It creates a
+protobuf OTLP `KeyValueList` and sets `serviceradar.payload_codec` to
+`otlp.kvlist.v1`. Integer nanosecond timestamps retain their precision. Send
+that record in the telemetry batch. See
+[Plugin and native add-on telemetry](../../docs/docs/data-pipeline.md#plugin-and-native-add-on-telemetry)
+for routing and wire formats.
+
 ## Quick start
 
 ```rust
