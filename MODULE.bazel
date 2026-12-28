@@ -2337,6 +2337,14 @@ exports_files(["nats"])
     ],
 )
 
+# DSM x86_64 includes CPUs without AVX. Used only for the 1.15.1 SPK.
+http_file(
+    name = "mdex_native_nif_legacy_cpu",
+    downloaded_file_path = "mdex-legacy.tar.gz",
+    sha256 = "2aca77a6df24f9a2a06148649171a318f78e97604635a83672a8085db2739fa6",
+    urls = ["https://github.com/leandrocp/mdex_native/releases/download/v0.3.6/libmdex_native_nif-v0.3.6-nif-2.15-x86_64-unknown-linux-gnu--legacy_cpu.so.tar.gz"],
+)
+
 http_file(
     name = "kubectl_linux_amd64",
     downloaded_file_path = "kubectl",
