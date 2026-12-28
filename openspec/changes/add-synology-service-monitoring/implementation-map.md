@@ -42,26 +42,17 @@ unless rooted at the repository.
   response data to the guest. Form injection alone cannot protect DSM
   sessions or restrict an operation dispatched through a common CGI path.
 - `go/pkg/agent/plugin_runtime_inventory.go` accepts camera descriptors
-  through `emit_inventory_batch`. DSM packages (and, in the separately gated
-  container milestone, minimal sanitized container service summaries) need a
-  provider-neutral typed record rather than raw provider or inspect payloads.
+  through `emit_inventory_batch`. DSM services need their own typed record.
 - The native `rust/workload-identity/src/lib.rs` Docker backend uses a local
   runtime socket. Its list filters to running containers and its inspection
   state reads the PID. It can supply identity where already deployed. It
-  cannot establish stopped, unhealthy or successfully completed services. On
-  Synology, the current NAS agent is containerized and has no Docker daemon
-  socket; do not grant the agent or WASM socket access. Any host-side
-  minimal sanitized one-way status snapshot alternative is limited to
-  separate design and feasibility assessment and does not authorize helper
-  deployment, SPK privilege changes, a new listener or a second agent.
+  cannot establish stopped, unhealthy or successfully completed services.
 
 ## Boundaries with pending changes
 
 - [Service-oriented monitoring](../add-service-oriented-plugin-monitoring/design.md)
   owns the broader target model. Use one service identity and one set of
-  check instances across DSM packages and separately gated container
-  candidates. Do not create a Synology-only or container-only service
-  registry.
+  check instances. Do not create a Synology-only service registry.
 - [Row targets](../add-declarative-check-row-targets/proposal.md) cover
   evaluating rows of telemetry, not granting access to endpoints. A disk
   or an installed package is not automatically a network check target.

@@ -23,19 +23,11 @@ The control plane SHALL use one authorized service inventory resolver for previe
 ### Requirement: Operator-controlled activation of discovered services
 The system SHALL provide authorized API and UI operations to list, preview, apply and disable selected service monitoring using the same domain service, validation, scope, permissions and audit rules.
 
-Candidates discovered by any approved source, including separately gated optional sources such as container discovery, MUST reuse these same inventory, selection, alert, API, SRQL and credential boundaries without creating parallel registries or auto-activating unopted-in sources.
-
 #### Scenario: Select only one candidate
 - **GIVEN** two unmonitored candidates on a device with no prior status history
 - **WHEN** an authorized operator applies the same selection twice
 - **THEN** only the selected candidate is monitored and exactly one corresponding check binding exists
 - **AND** its identity, device association, source, freshness and selection state are queryable through authorized SRQL
-
-#### Scenario: Additional gated discovery source reuses shared boundaries
-- **GIVEN** a device already has package candidates and an operator explicitly opts into an approved read-only container source
-- **WHEN** container candidates are ingested and previewed on that device
-- **THEN** they appear through the same authorized inventory, preview, selection, alert, API, SRQL and credential boundaries
-- **AND** newly discovered candidates remain unmonitored until explicitly selected and approved
 
 #### Scenario: Prevent unauthorized target changes
 - **WHEN** a caller lacks permission or changes an approved target, agent or credential outside the authorized selection
