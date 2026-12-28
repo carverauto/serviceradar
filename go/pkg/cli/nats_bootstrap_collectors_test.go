@@ -91,37 +91,7 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 		}
 	}
 
-	// Populate streams and data under the existing platform account before upgrade.
-	withPlatformJetStream(t, credsDir, storeDir, func(js nats.JetStreamContext) {
-		if _, err := js.AddStream(&nats.StreamConfig{
-			Name:     "events",
-			Subjects: []string{"logs.normalized.syslog", "logs.otel", "otel.>"},
-			MaxBytes: 16 * 1024 * 1024,
-		}); err != nil {
-			t.Fatalf("create events stream: %v", err)
-		}
-		if _, err := js.AddStream(&nats.StreamConfig{
-			Name:      "SNMP_TRAPS",
-			Subjects:  []string{"traps.snmp.v1.>"},
-			Retention: nats.WorkQueuePolicy,
-			MaxBytes:  16 * 1024 * 1024,
-		}); err != nil {
-			t.Fatalf("create SNMP_TRAPS stream: %v", err)
-		}
-		kv, err := js.CreateKeyValue(&nats.KeyValueConfig{
-			Bucket:   "serviceradar-zen-rules",
-			MaxBytes: 1024 * 1024,
-		})
-		if err != nil {
-			t.Fatalf("create rule bucket: %v", err)
-		}
-		if _, err := kv.Put("zen/rulesets/events/logs.syslog.json", []byte(`{"digest":"sha256:pre-upgrade"}`)); err != nil {
-			t.Fatalf("seed rule bucket: %v", err)
-		}
-		if _, err := js.Publish("logs.otel", []byte("pre-upgrade-record")); err != nil {
-			t.Fatalf("seed events stream: %v", err)
-		}
-	})
+	seedPreUpgradeJetStream(t, credsDir, storeDir)
 
 	// Missing operator seed must fail cleanly rather than rotating the account.
 	var out bytes.Buffer
@@ -228,6 +198,40 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 			t.Fatalf("existing flow-collector.creds failed after migration: %v", err)
 		}
 		flowConn.Close()
+	})
+}
+
+func seedPreUpgradeJetStream(t *testing.T, credsDir, storeDir string) {
+	t.Helper()
+	withPlatformJetStream(t, credsDir, storeDir, func(js nats.JetStreamContext) {
+		if _, err := js.AddStream(&nats.StreamConfig{
+			Name:     "events",
+			Subjects: []string{"logs.normalized.syslog", "logs.otel", "otel.>"},
+			MaxBytes: 16 * 1024 * 1024,
+		}); err != nil {
+			t.Fatalf("create events stream: %v", err)
+		}
+		if _, err := js.AddStream(&nats.StreamConfig{
+			Name:      "SNMP_TRAPS",
+			Subjects:  []string{"traps.snmp.v1.>"},
+			Retention: nats.WorkQueuePolicy,
+			MaxBytes:  16 * 1024 * 1024,
+		}); err != nil {
+			t.Fatalf("create SNMP_TRAPS stream: %v", err)
+		}
+		kv, err := js.CreateKeyValue(&nats.KeyValueConfig{
+			Bucket:   "serviceradar-zen-rules",
+			MaxBytes: 1024 * 1024,
+		})
+		if err != nil {
+			t.Fatalf("create rule bucket: %v", err)
+		}
+		if _, err := kv.Put("zen/rulesets/events/logs.syslog.json", []byte(`{"digest":"sha256:pre-upgrade"}`)); err != nil {
+			t.Fatalf("seed rule bucket: %v", err)
+		}
+		if _, err := js.Publish("logs.otel", []byte("pre-upgrade-record")); err != nil {
+			t.Fatalf("seed events stream: %v", err)
+		}
 	})
 }
 
