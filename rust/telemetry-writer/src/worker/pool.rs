@@ -97,12 +97,16 @@ impl WorkerPool {
 
     /// Triggers graceful shutdown across every thread; readiness drops at once.
     pub fn request_shutdown(&self) {
-        self.health_state.shutdown_deadline.get_or_init(|| {
-            std::time::Instant::now() + self.config.shutdown_drain_timeout
-        });
+        self.health_state
+            .shutdown_deadline
+            .get_or_init(|| std::time::Instant::now() + self.config.shutdown_drain_timeout);
         // Draining workers can still hold the watch read guard. A second
         // broadcast would queue a writer ahead of their own shutdown reads.
-        if !self.health_state.shutting_down.swap(true, Ordering::Release) {
+        if !self
+            .health_state
+            .shutting_down
+            .swap(true, Ordering::Release)
+        {
             self.shutdown_tx.send_replace(true);
         }
     }

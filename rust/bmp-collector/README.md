@@ -39,10 +39,13 @@ Peer and router [protobuf events](../../proto/writer/telemetry_writer.proto)
 use Unix timestamps in nanoseconds. The writer forwards typed events and the
 source stream sequence to Core for state projection.
 
-Before upgrading, pause the collector and let the existing consumers finish
-pending JSON messages and state inputs. Upgrade Core and the writer together
-before resuming with the binary collector. The writer dead-letters JSON on
-all three Arancini subject families, including replays of retained messages.
+Before starting the new Core, pause BMP publishers and let the existing
+consumers finish pending JSON messages and state inputs. During JetStream
+reconciliation, Core deletes the retired `serviceradar-event-writer-bmp-causal`
+consumer and its `-bNNN` variants on the `events` stream. The `bmp.events.>`
+namespace remains reserved. Upgrade Core and the writer together before
+resuming with the binary collector. The writer dead-letters JSON on all
+three Arancini subject families, including replays of retained messages.
 
 On startup and stream reconciliation, the collector ensures `ARANCINI_CAUSAL`
 covers three subject families (preserving any additional configured or existing

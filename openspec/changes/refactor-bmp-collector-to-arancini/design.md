@@ -42,7 +42,5 @@ allocations and compare encoding and transform costs with Criterion.
 
 ## Rollout
 
-Pause intake and finish pending work before switching the writer and Core.
-Resume with the binary collector. Replaying a retained record with the wrong
-wire format produces a dead letter. The collector README describes stream
-sizing, subject forms, and restart behavior.
+Follow the [collector upgrade guidance](../../../rust/bmp-collector/README.md)
+for the cutover sequence and retired JetStream consumers.

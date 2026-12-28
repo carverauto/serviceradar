@@ -222,10 +222,23 @@ pub fn block_durable_name(base: &str, consumer: &str, block_id: u16) -> String {
 
 pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
     let (prefix, rest) = subject.split_once(".v1.b")?;
-    if !matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
-        | "trivy.report" | "siem.events" | "arancini.updates"
-        | "arancini.peers" | "signals.analytics.inventory" | "signals.analytics.predictions"
-        | "mqtt.events") { return None; }
+    if !matches!(
+        prefix,
+        "logs"
+            | "events"
+            | "metrics"
+            | "pdns.ocsf"
+            | "falco.logs"
+            | "trivy.report"
+            | "siem.events"
+            | "arancini.updates"
+            | "arancini.peers"
+            | "signals.analytics.inventory"
+            | "signals.analytics.predictions"
+            | "mqtt.events"
+    ) {
+        return None;
+    }
     let (block, tail) = rest.split_once('.')?;
     if block.len() != 3 || tail.is_empty() || !block.bytes().all(|b| b.is_ascii_digit()) {
         return None;
