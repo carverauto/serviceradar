@@ -171,51 +171,21 @@ func TestCollector_LoopbackUDP_Counter64WireGaugePreservesDecreasingLevels(t *te
 	}
 }
 
-func TestCollector_CounterWireValue_NumericSiblingTypes(t *testing.T) {
-	tests := []struct {
-		name     string
-		dataType DataType
-		input    CounterValue
-		wantVal  interface{}
-	}{
-		{
-			name:     "gauge accepts Counter32 wrapper",
-			dataType: TypeGauge,
-			input:    CounterValue{Value: 512, Width: 32},
-			wantVal:  float64(512),
-		},
-		{
-			name:     "float accepts Counter64 wrapper",
-			dataType: TypeFloat,
-			input:    CounterValue{Value: 4096, Width: 64},
-			wantVal:  float64(4096),
-		},
-		{
-			name:     "bytes accepts Counter64 wrapper",
-			dataType: TypeBytes,
-			input:    CounterValue{Value: 8192, Width: 64},
-			wantVal:  uint64(8192),
-		},
-	}
+func TestCollector_Counter32WireGauge(t *testing.T) {
+	const oid = ".1.3.6.1.4.1.6574.3.1.1.4.1"
+	collector := newTestCollector(nil, []OIDConfig{
+		{OID: oid, Name: "metric", DataType: TypeGauge, Scale: 1},
+	})
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			const oid = ".1.3.6.1.4.1.6574.3.1.1.4.1"
-			collector := newTestCollector(nil, []OIDConfig{
-				{OID: oid, Name: "metric", DataType: tt.dataType, Scale: 1},
-			})
+	require.NoError(t, collector.processResult(context.Background(), oid, CounterValue{Value: 512, Width: 32}))
 
-			require.NoError(t, collector.processResult(context.Background(), oid, tt.input))
-
-			points := drainDataPoints(collector)
-			require.Len(t, points, 1)
-			require.Equal(t, tt.dataType, points[0].DataType)
-			require.Equal(t, tt.wantVal, points[0].Value)
-			require.Equal(t, 0, points[0].CounterWidth)
-			require.False(t, points[0].IsMonotonic)
-			require.Empty(t, points[0].Kind)
-			require.Empty(t, points[0].Temporality)
-			require.False(t, points[0].Delta)
-		})
-	}
+	points := drainDataPoints(collector)
+	require.Len(t, points, 1)
+	require.Equal(t, TypeGauge, points[0].DataType)
+	require.Equal(t, float64(512), points[0].Value)
+	require.Equal(t, 0, points[0].CounterWidth)
+	require.False(t, points[0].IsMonotonic)
+	require.Empty(t, points[0].Kind)
+	require.Empty(t, points[0].Temporality)
+	require.False(t, points[0].Delta)
 }

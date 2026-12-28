@@ -157,8 +157,6 @@ func (*SNMPCollector) convertCounter(value interface{}) (uint64, error) {
 
 func (*SNMPCollector) convertFloat(value interface{}) (float64, error) {
 	switch v := value.(type) {
-	case CounterValue:
-		return float64(v.Value), nil
 	case float64:
 		return v, nil
 	case float32:
@@ -213,8 +211,6 @@ func (*SNMPCollector) convertBoolean(value interface{}) (bool, error) {
 // convertBytes converts a byte value to a uint64.
 func (*SNMPCollector) convertBytes(value interface{}) (uint64, error) {
 	switch v := value.(type) {
-	case CounterValue:
-		return v.Value, nil
 	case uint64:
 		return v, nil
 	case uint32:
