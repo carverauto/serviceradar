@@ -160,12 +160,13 @@ and merge rules so preview and compilation always agree:
   `compiled_oids == []`, which happens for two distinct reasons that preview
   MUST separate:
   1. **Empty template input (`MissingOIDs` / No OIDs)**:
-     `load_template_oids/2` returns `[]` (`MissingOIDs.missing?/2` is true
-     because attached templates name no OIDs). Preview reports **No OIDs**
+     `load_template_oids/2` returns `{:ok, []}`. For an enabled profile
+     with a normalized target query, `MissingOIDs.missing?/2` is true
+     for that empty list. Preview reports **No OIDs**
      and directs first setup to attach a validated UUID-backed template to
      that profile or add a limit-checked explicit `SNMPTarget` on it.
   2. **Conflicting template OID definitions (`ambiguous_oid`)**:
-     `load_template_oids/2` returns a non-empty OID list (so
+     `load_template_oids/2` returns `{:ok, oids}` with a non-empty list (so
      `MissingOIDs.missing?/2` is false and the profile is NOT marked
      **No OIDs**), but `compile_template_oids/3` rejects a canonical OID
      with different compiled definitions and returns `compiled_oids = []`.
@@ -212,7 +213,8 @@ capacity checks, and before-and-after coverage checks). Merge identical OID
 definitions once. For a canonical OID, compare the complete compiled maps,
 including name, data type, scale, delta, mode and the effective WALK bounds
 (`max_rows` and `walk_timeout_seconds` when present). Reject conflicting
-definitions, report each source and leave working configs intact on failure. Existing `shared-oids/v1` deduplication
+definitions, report each source and leave working configs intact on failure.
+Existing `shared-oids/v1` deduplication
 (`SNMPCompiler.shared_oids_document/1`) continues to key on each compiled
 target's effective OID list unchanged. Templates share the profile's
 `poll_interval`; do not promise per-OID schedules. Use existing config
@@ -253,9 +255,9 @@ creating a validated UUID-backed custom template (from an unseeded vendor
 browsing entry or custom numeric OIDs), previewing before-and-after
 effective per-agent compiled impact and applying guarded profile or
 explicit-target updates. Do not expose in-place editing of existing shared
-templates through this workflow; template additions from Device Details
-create a new custom template and attach it through a guarded profile update,
-while fleet template editing remains at `/settings/snmp`. Follow existing
+templates through this workflow. A guarded profile update can attach an
+existing template by UUID or a newly created custom template. Fleet
+template editing remains at `/settings/snmp`. Follow existing
 API conventions for methods, pagination and error responses. Enforce the
 same scope, RBAC permissions, narrow-scope registration where applicable,
 validation and audit trail in domain services for web, CLI and API clients.
