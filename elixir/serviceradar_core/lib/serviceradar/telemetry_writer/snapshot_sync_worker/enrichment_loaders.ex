@@ -30,13 +30,27 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
 
   @confirmed_addresses_sql """
   SELECT
-    COALESCE(a.partition, 'default') AS partition,
+    COALESCE(d.partition, 'default') AS partition,
+    d.ip AS ip,
+    d.uid AS device_uid,
+    d.deleted_at
+  FROM platform.ocsf_devices d
+  WHERE d.deleted_at IS NULL
+    AND d.ip IS NOT NULL
+    AND d.ip <> ''
+    AND d.uid IS NOT NULL
+    AND d.uid <> ''
+  UNION
+  SELECT
+    COALESCE(a.partition, d.partition, 'default') AS partition,
     a.alias_value AS ip,
-    a.device_id AS device_uid, d.deleted_at
+    a.device_id AS device_uid,
+    d.deleted_at
   FROM platform.device_alias_states a
   JOIN platform.ocsf_devices d ON d.uid = a.device_id
-  WHERE a.alias_type = 'ip'
-    AND a.state = 'confirmed'
+  WHERE a.alias_type IN ('ip', 'interface_ip')
+    AND a.state IN ('confirmed', 'updated')
+    AND d.deleted_at IS NULL
     AND a.alias_value IS NOT NULL
     AND a.alias_value <> ''
     AND a.device_id IS NOT NULL
@@ -224,7 +238,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     high ++ low
   end
 
-  @doc "Loads confirmed addresses, agents, interfaces, and enabled plugin assignments."
+  @doc "Loads live primary and confirmed/updated alias addresses, agents, interfaces, and enabled plugin assignments."
   @spec load_device_attribution(function(), function()) :: {:ok, binary()} | {:error, term()}
   def load_device_attribution(query_maps, q) do
     with {:ok, addr_rows} <- query_maps.(q, @confirmed_addresses_sql),
@@ -254,6 +268,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
             confirmed: true
           }
         end)
+        |> Enum.uniq_by(&{&1.partition, &1.ip, &1.device_uid})
 
       interfaces =
         Enum.map(live.(iface_rows), fn row ->

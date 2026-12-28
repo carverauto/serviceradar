@@ -9,6 +9,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
   @opts [time_range: "last_1h", bucket: "5m", aggregate: :avg, limit: 40]
   @host_alpha "sr:host-alpha"
   @host_bravo "sr:host-bravo"
+  @table :icmp_data_test_stubs
+
+  setup_all do
+    :ets.new(@table, [:named_table, :public, :set])
+    :ok
+  end
 
   test "a sparse dedicated source does not hide sweep and legacy latency history" do
     respond_with([
@@ -32,15 +38,56 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
            ]
   end
 
+  test "loads latency sources concurrently while preserving source precedence" do
+    parent = self()
+
+    barrier =
+      spawn_link(fn ->
+        pids =
+          for _ <- 1..3 do
+            receive do
+              {:arrived, pid} -> pid
+            after
+              500 -> exit(:barrier_timeout)
+            end
+          end
+
+        Enum.each(pids, &send(&1, :go))
+      end)
+
+    stub(fn query, _opts ->
+      send(barrier, {:arrived, self()})
+
+      receive do
+        :go -> :ok
+      after
+        500 -> raise "sources did not execute concurrently"
+      end
+
+      send(parent, {:icmp_query, query})
+
+      case source_index(query) do
+        0 -> rows([point(@host_alpha, 250_000)])
+        1 -> rows([point(@host_alpha, 900_000), point(@host_bravo, 750_000)])
+        2 -> rows([point(@host_bravo, 9.0)])
+      end
+    end)
+
+    assert {:ok, result} = load([@host_alpha, @host_bravo])
+
+    assert Enum.map(result, &{&1["series"], &1["value"]}) == [
+             {@host_alpha, 0.25},
+             {@host_bravo, 0.75}
+           ]
+  end
+
   test "dedicated latency is preferred and canonical sub-millisecond values become milliseconds" do
     respond_with([rows([point(@host_alpha, 250_000)]), rows([]), rows([])])
 
     assert {:ok, [%{"value" => 0.25}]} = load([@host_alpha])
-    assert_receive {:icmp_query, query, %{scope: @scope}}
-    assert query =~ "metric_type:icmp metric_name:icmp_response_time_ns"
-    assert query =~ "time:last_1h bucket:5m agg:avg series:uid"
-    assert_receive {:icmp_query, _sweep, %{scope: @scope}}
-    assert_receive {:icmp_query, _legacy, %{scope: @scope}}
+    queries = collect_queries(3)
+    assert Enum.any?(queries, &(&1 =~ "metric_type:icmp metric_name:icmp_response_time_ns"))
+    assert Enum.any?(queries, &(&1 =~ "time:last_1h bucket:5m agg:avg series:uid"))
     refute_receive {:icmp_query, _, _}
   end
 
@@ -58,11 +105,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
              {@host_bravo, 0.75}
            ]
 
-    assert_receive {:icmp_query, _dedicated, _}
-    assert_receive {:icmp_query, sweep, _}
-    assert sweep =~ "metric_type:sweep metric_name:sweep.host.icmp_response_time_ns"
+    queries = collect_queries(3)
+    sweep = Enum.find(queries, &(&1 =~ "metric_type:sweep metric_name:sweep.host.icmp_response_time_ns"))
     assert sweep =~ ~s[uid:("#{@host_alpha}","#{@host_bravo}")]
-    assert_receive {:icmp_query, _legacy, _}
     refute_receive {:icmp_query, _, _}
   end
 
@@ -78,12 +123,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
 
     assert {:ok, result} = load([@host_alpha])
     assert Enum.map(result, & &1["value"]) == [1.25, 2.0]
-    assert_receive {:icmp_query, _dedicated, _}
-    assert_receive {:icmp_query, _sweep, _}
-    assert_receive {:icmp_query, legacy, _}
+    queries = collect_queries(3)
 
-    assert legacy =~
-             ~s(!metric_name:["icmp_response_time_ns","icmp_packet_loss","icmp_available"])
+    assert Enum.any?(
+             queries,
+             &(&1 =~ ~s(!metric_name:["icmp_response_time_ns","icmp_packet_loss","icmp_available"]))
+           )
   end
 
   test "one source per device bucket prevents duplicates from overlapping producers" do
@@ -110,11 +155,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
                converged?: false
              )
 
-    assert_receive {:icmp_query, dedicated, _}
-    assert_receive {:icmp_query, sweep, _}
-    assert dedicated =~ "metric_name:icmp_available"
+    queries = collect_queries(2)
+    dedicated = Enum.find(queries, &(&1 =~ "metric_name:icmp_available"))
+    sweep = Enum.find(queries, &(&1 =~ "metric_name:sweep.host.available"))
     assert dedicated =~ "time:[1999-06-15T00:00:00Z,1999-06-16T00:00:00Z] bucket:30m agg:max"
-    assert sweep =~ "metric_name:sweep.host.available"
     assert sweep =~ "bucket:30m agg:max series:target_device_ip"
     assert sweep =~ "limit:500"
     refute_receive {:icmp_query, _, _}
@@ -131,8 +175,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
                Keyword.put(@opts, :agent_id, "agent-north")
              )
 
-    for _source <- 1..2 do
-      assert_receive {:icmp_query, query, _}
+    for query <- collect_queries(2) do
       assert query =~ ~s(agent_id:"agent-north")
       assert query =~ "agg:min"
     end
@@ -144,23 +187,44 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
     assert {:ok, [%{"value" => 1}]} =
              ICMPData.load_availability(__MODULE__, @host_alpha, @scope, @opts)
 
-    for _source <- 1..2 do
-      assert_receive {:icmp_query, query, _}
+    for query <- collect_queries(2) do
       assert query =~ "agg:max"
       refute query =~ "agent_id:"
     end
   end
 
-  test "query errors remain errors and do not trigger another metrics scan" do
-    respond_with([{:error, :query_unavailable}])
+  test "query errors propagate the first error in source order" do
+    gate = make_ref()
+    parent = self()
 
-    assert {:error, :query_unavailable} = load([@host_alpha])
-    assert_receive {:icmp_query, _, _}
-    refute_receive {:icmp_query, _, _}
+    stub(fn query, _opts ->
+      case source_index(query) do
+        0 ->
+          send(parent, {:first_waiting, self(), gate})
+
+          receive do
+            {:release, ^gate} -> {:error, :query_unavailable}
+          after
+            500 -> {:error, :timed_out}
+          end
+
+        1 ->
+          {:error, :later_source_error}
+
+        2 ->
+          rows([])
+      end
+    end)
+
+    task = Task.async(fn -> load([@host_alpha]) end)
+    assert_receive {:first_waiting, worker, ^gate}
+    send(worker, {:release, gate})
+
+    assert {:error, :query_unavailable} = Task.await(task, 1_000)
   end
 
   test "unexpected responses fail explicitly" do
-    respond_with([{:ok, %{}}])
+    respond_with([{:ok, %{}}, rows([]), rows([])])
     assert {:error, :invalid_icmp_metrics_response} = load([@host_alpha])
   end
 
@@ -175,14 +239,55 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
   end
 
   def query(query, opts) do
-    send(self(), {:icmp_query, query, opts})
-    [response | remaining] = Process.get(:icmp_responses, [])
-    Process.put(:icmp_responses, remaining)
-    response
+    {owner, fun} = lookup_stub()
+    fun.(owner, query, opts)
   end
 
   defp load(uids), do: ICMPData.load(__MODULE__, uids, @scope, @opts)
-  defp respond_with(responses), do: Process.put(:icmp_responses, responses)
+
+  defp respond_with(responses) do
+    stub(fn query, opts ->
+      send(owner_pid(), {:icmp_query, query, opts})
+      Enum.at(responses, source_index(query)) || rows([])
+    end)
+  end
+
+  defp stub(fun) do
+    owner = self()
+    :ets.insert(@table, {owner, fn _owner, query, opts -> fun.(query, opts) end})
+    on_exit(fn -> :ets.delete(@table, owner) end)
+  end
+
+  defp lookup_stub do
+    owner = owner_pid()
+    [{^owner, fun}] = :ets.lookup(@table, owner)
+    {owner, fun}
+  end
+
+  defp owner_pid do
+    case Process.get(:"$callers") do
+      [_ | _] = callers -> List.last(callers)
+      _ -> self()
+    end
+  end
+
+  defp collect_queries(count) do
+    for _ <- 1..count do
+      assert_receive {:icmp_query, query, %{scope: @scope}}
+      query
+    end
+  end
+
+  defp source_index(query) do
+    cond do
+      query =~ "metric_name:icmp_response_time_ns" -> 0
+      query =~ "metric_name:sweep.host.icmp_response_time_ns" -> 1
+      query =~ "!metric_name:" -> 2
+      query =~ "metric_name:icmp_available" -> 0
+      query =~ "metric_name:sweep.host.available" -> 1
+    end
+  end
+
   defp rows(points), do: {:ok, %{"results" => points}}
 
   defp point(uid, value) do

@@ -9,6 +9,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
   @device_uid "sr:host-alpha"
   @current_address "192.0.2.10"
   @former_address "192.0.2.20"
+  @table :availability_data_test_stubs
+
+  setup_all do
+    :ets.new(@table, [:named_table, :public, :set])
+    :ok
+  end
 
   test "a full day preserves unknown gaps and counts only observed status buckets" do
     respond_with([
@@ -35,12 +41,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
     assert_in_delta Enum.sum(Enum.map(result.segments, & &1.width)), 100.0, 0.00001
     assert_in_delta hd(result.segments).width * 2, Enum.at(result.segments, 1).width, 0.00001
 
-    assert_receive {:query, query, %{scope: @scope}}
-    assert query =~ "time:[1999-06-15T12:15:00Z,1999-06-16T12:15:00Z]"
-    assert query =~ "metric_name:icmp_available"
-    assert query =~ "agg:max"
-    assert_receive {:query, sweep, _}
-    assert sweep =~ "metric_name:sweep.host.available"
+    queries = collect_queries(2)
+    dedicated = Enum.find(queries, &(&1 =~ "metric_name:icmp_available"))
+    sweep = Enum.find(queries, &(&1 =~ "metric_name:sweep.host.available"))
+    assert dedicated =~ "time:[1999-06-15T12:15:00Z,1999-06-16T12:15:00Z]"
+    assert dedicated =~ "agg:max"
+    assert is_binary(sweep)
     refute_receive {:query, _, _}
   end
 
@@ -118,10 +124,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
     respond_with([rows([]), rows([point("1999-06-16T01:00:00Z", "0")])])
     assert %{offline_checks: 1, uptime_pct: percent} = load()
     assert percent == 0.0
-    assert_receive {:query, dedicated, _}
-    assert_receive {:query, sweep, _}
-    assert dedicated =~ "metric_name:icmp_available"
-    assert sweep =~ "metric_name:sweep.host.available"
+    queries = collect_queries(2)
+    dedicated = Enum.find(queries, &(&1 =~ "metric_name:icmp_available"))
+    sweep = Enum.find(queries, &(&1 =~ "metric_name:sweep.host.available"))
+    assert is_binary(dedicated)
+    assert is_binary(sweep)
 
     assert Enum.find(String.split(dedicated), &String.starts_with?(&1, "time:")) ==
              Enum.find(String.split(sweep), &String.starts_with?(&1, "time:"))
@@ -153,9 +160,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
     respond_with([rows([]), rows([point("1999-06-16T01:00:00Z", 1)])])
 
     assert %{online_checks: 1, offline_checks: 0, uptime_pct: 100.0} = load()
-    assert_receive {:query, _dedicated, _}
-    assert_receive {:query, sweep, _}
-    assert sweep =~ "metric_name:sweep.host.available"
+    queries = collect_queries(2)
+    sweep = Enum.find(queries, &(&1 =~ "metric_name:sweep.host.available"))
+    assert is_binary(sweep)
     refute sweep =~ "icmp_available"
   end
 
@@ -186,9 +193,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
   end
 
   test "a query failure does not become an unknown or healthy result or query an unsupported entity" do
-    respond_with([{:error, :query_unavailable}])
+    respond_with([{:error, :query_unavailable}, rows([])])
     assert is_nil(load())
-    assert_receive {:query, _, _}
+    assert_receive {:query, query, %{scope: @scope}}
+    assert query =~ "in:timeseries_metrics"
+
+    # The concurrent sweep task may be cancelled before or after dispatching its query.
+    receive do
+      {:query, sweep_query, %{scope: @scope}} -> assert sweep_query =~ "in:timeseries_metrics"
+    after
+      0 -> :ok
+    end
+
     refute_receive {:query, _, _}
   end
 
@@ -318,16 +334,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
   end
 
   def query(query, opts) do
-    send(self(), {:query, query, opts})
+    owner = owner_pid()
+    send(owner, {:query, query, opts})
 
-    case Process.get(:availability_samples) do
-      nil ->
-        [response | remaining] = Process.get(:availability_responses)
-        Process.put(:availability_responses, remaining)
-        response
-
-      samples ->
+    case :ets.lookup(@table, owner) do
+      [{^owner, {:samples, samples}}] ->
         rows(aggregate(query, samples))
+
+      [{^owner, {:responses, responses}}] ->
+        Enum.at(responses, source_index(query)) || rows([])
+    end
+  end
+
+  defp owner_pid do
+    case Process.get(:"$callers") do
+      [_ | _] = callers -> List.last(callers)
+      _ -> self()
+    end
+  end
+
+  defp collect_queries(count) do
+    for _ <- 1..count do
+      assert_receive {:query, query, %{scope: @scope}}
+      query
+    end
+  end
+
+  defp source_index(query) do
+    cond do
+      query =~ "in:device_availability_history" -> 0
+      query =~ "metric_name:icmp_available" -> 0
+      query =~ "metric_name:sweep.host.available" -> 1
     end
   end
 
@@ -349,7 +386,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
     end
   end
 
-  defp samples_for_sweep(samples), do: Process.put(:availability_samples, List.flatten(samples))
+  defp samples_for_sweep(samples) do
+    owner = self()
+    :ets.insert(@table, {owner, {:samples, List.flatten(samples)}})
+    on_exit(fn -> :ets.delete(@table, owner) end)
+  end
 
   defp sample(timestamp, address, values) do
     for value <- values do
@@ -389,7 +430,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityDataTest do
   end
 
   defp respond_with([{:ok, _} = preferred]), do: respond_with([preferred, rows([])])
-  defp respond_with(responses), do: Process.put(:availability_responses, responses)
+
+  defp respond_with(responses) do
+    owner = self()
+    :ets.insert(@table, {owner, {:responses, responses}})
+    on_exit(fn -> :ets.delete(@table, owner) end)
+  end
+
   defp rows(points), do: {:ok, %{"results" => points}}
   defp point(timestamp, value), do: %{"series" => @device_uid, "timestamp" => timestamp, "value" => value}
 end

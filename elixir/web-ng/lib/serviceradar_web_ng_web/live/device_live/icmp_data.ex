@@ -58,21 +58,29 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPData do
   defp load_sources(_sources, _srql_module, [], _scope, _opts, _selection), do: {:ok, []}
 
   defp load_sources(sources, srql_module, device_uids, scope, opts, selection) do
-    sources
-    |> Enum.reduce_while({:ok, []}, fn {filter, unit}, {:ok, batches} ->
-      query = query(device_uids, filter, opts)
-
-      case srql_module.query(query, %{scope: scope}) do
-        {:ok, %{"results" => rows}} when is_list(rows) ->
-          rows = normalize_rows(rows, device_uids, unit, opts)
-          {:cont, {:ok, [rows | batches]}}
-
-        {:error, _} = error ->
-          {:halt, error}
-
-        _ ->
-          {:halt, {:error, :invalid_icmp_metrics_response}}
+    stream =
+      if length(sources) <= 1 do
+        Enum.map(sources, &{:ok, fetch_source(&1, srql_module, device_uids, scope, opts)})
+      else
+        Task.async_stream(
+          sources,
+          &fetch_source(&1, srql_module, device_uids, scope, opts),
+          max_concurrency: length(sources),
+          ordered: true,
+          timeout: :infinity
+        )
       end
+
+    stream
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, {:ok, rows}}, {:ok, batches} ->
+        {:cont, {:ok, [rows | batches]}}
+
+      {:ok, {:error, _} = error}, _acc ->
+        {:halt, error}
+
+      {:exit, reason}, _acc ->
+        {:halt, {:error, reason}}
     end)
     |> case do
       {:ok, batches} ->
@@ -80,6 +88,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPData do
 
       error ->
         error
+    end
+  end
+
+  defp fetch_source({filter, unit}, srql_module, device_uids, scope, opts) do
+    query = query(device_uids, filter, opts)
+
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => rows}} when is_list(rows) ->
+        {:ok, normalize_rows(rows, device_uids, unit, opts)}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, :invalid_icmp_metrics_response}
     end
   end
 

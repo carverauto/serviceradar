@@ -94,14 +94,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
             __MODULE__
           )
 
-        assert_receive {:availability_query, task, query}
-        assert query =~ "metric_name:icmp_available"
         request_ref = pending.assigns.availability_request_ref
-        send(task, :finish)
-
-        assert_receive {:availability_query, ^task, sweep_query}
-        assert sweep_query =~ "metric_name:sweep.host.available"
-        send(task, :finish)
+        scans = collect_availability_queries(2)
+        queries = Enum.map(scans, fn {_task, query} -> query end)
+        assert Enum.any?(queries, &(&1 =~ "metric_name:icmp_available"))
+        assert Enum.any?(queries, &(&1 =~ "metric_name:sweep.host.available"))
+        Enum.each(scans, fn {task, _query} -> send(task, :finish) end)
 
         assert_receive {:phoenix, :async_result,
                         {:start,
@@ -175,16 +173,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
       socket = Phoenix.Component.assign(availability_socket(), :active_tab, "details")
 
       first = DeviceTabRuntime.reload_availability(socket, @device_uid, __MODULE__)
-      assert_receive {:availability_query, task, _query}
+      first_scans = collect_availability_queries(2)
       first_ref = first.assigns.availability_request_ref
 
       noticed = DeviceTabRuntime.reload_availability(first, @device_uid, __MODULE__)
       assert noticed.assigns.availability_request_ref == first_ref
       refute_received {:availability_query, _task, _query}
 
-      send(task, :finish)
-      assert_receive {:availability_query, ^task, _sweep_query}
-      send(task, :finish)
+      Enum.each(first_scans, fn {task, _query} -> send(task, :finish) end)
 
       key = {:device_availability, @device_uid, first_ref}
       assert_receive {:phoenix, :async_result, {:start, {_async_ref, nil, ^key, result}}}
@@ -194,16 +190,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
         |> DeviceTabRuntime.finish_availability_refresh(@device_uid, first_ref, result)
         |> DeviceTabRuntime.run_pending_availability_reload(__MODULE__)
 
-      assert_receive {:availability_query, second_task, _query}
+      second_scans = collect_availability_queries(2)
       assert is_reference(second.assigns.availability_request_ref)
       refute second.assigns.availability_request_ref == first_ref
 
       assert DeviceTabRuntime.run_pending_availability_reload(second, __MODULE__) == second
       refute_received {:availability_query, _task, _query}
 
-      send(second_task, :finish)
-      assert_receive {:availability_query, ^second_task, _sweep_query}
-      send(second_task, :finish)
+      Enum.each(second_scans, fn {task, _query} -> send(task, :finish) end)
     end
 
     test "a source change cancels the old scan and starts one for the selected agent" do
@@ -215,8 +209,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
           __MODULE__
         )
 
-      assert_receive {:availability_query, old_task, _query}
-      monitor = Process.monitor(old_task)
+      old_scans = collect_availability_queries(2)
+      monitors = Enum.map(old_scans, fn {task, _query} -> {task, Process.monitor(task)} end)
       old_ref = pending.assigns.availability_request_ref
 
       changed = DeviceTabRuntime.availability_source_updated(pending, "agent-north")
@@ -236,10 +230,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
           __MODULE__
         )
 
-      assert_receive {:DOWN, ^monitor, :process, ^old_task, {:shutdown, :cancel}}
-      assert_receive {:availability_query, new_task, query}
-      assert query =~ ~s(agent_id:"agent-north")
-      refute query =~ "agent-original"
+      for {old_task, monitor} <- monitors do
+        assert_receive {:DOWN, ^monitor, :process, ^old_task, {:shutdown, :cancel}}
+      end
+
+      new_scans = collect_availability_queries(2)
+
+      for {_new_task, query} <- new_scans do
+        assert query =~ ~s(agent_id:"agent-north")
+        refute query =~ "agent-original"
+      end
+
       assert is_nil(restarted.assigns.availability)
       refute restarted.assigns.availability_request_ref == old_ref
 
@@ -250,7 +251,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
                {:ok, %{uptime_pct: 0}}
              ) == restarted
 
-      send(new_task, :finish)
+      Enum.each(new_scans, fn {new_task, _query} -> send(new_task, :finish) end)
     end
 
     test "explicit source invalidation cancels pending work before navigation reloads the device" do
@@ -330,6 +331,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
       refute query =~ "agent_id:"
       assert pending.assigns.availability_request_source == {@device_uid, nil}
       send(task, :finish)
+    end
+  end
+
+  defp collect_availability_queries(count) do
+    for _ <- 1..count do
+      assert_receive {:availability_query, task, query}
+      {task, query}
     end
   end
 
