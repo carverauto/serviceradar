@@ -28,18 +28,30 @@ a higher revision when rebuilding for the same application version.
    storage and memory against the Compose release guide. The images and
    bootstrap packages require registry and Alpine mirror access.
 2. Verify the SPK checksum. Use Package Center > Manual Install and select
-   the SPK. DSM registers the serviceradar project with Container Manager.
+   the SPK. In the ServiceRadar administrator step, enter and confirm a new
+   password for `root@localhost`. Use 12-72 printable ASCII characters with
+   no leading or trailing spaces. Save it in a password manager.
+   DSM registers the serviceradar project with Container Manager.
    Start ServiceRadar in Package Center. Monitor project tasks and verify
    bootstrap jobs complete successfully. Keep package logs private.
 3. From your workstation, run
    `ssh -L 18080:127.0.0.1:18080 user@nas.example.com`. Open
-   <http://localhost:18080> and use the generated administrator credentials
-   from the config-updater task in Container Manager. Confirm the local agent
-   connects. The trial publishes no remote ingestion or gateway ports.
+   <http://localhost:18080> and sign in as `root@localhost` with the password
+   you chose in Package Center. The SSH account needs local forwarding to
+   `127.0.0.1:18080`. Confirm the local agent connects. The trial publishes
+   no remote ingestion or gateway ports.
 4. Stop the package in Package Center. Verify the project stops and the URL
    becomes unreachable. Start it again and verify the same login and data.
    Back up named volumes before upgrades or removal. Do not use uninstall as
    a restart mechanism. Upgrade and restore support are still under test.
+
+The [install wizard](https://help.synology.com/developer-guide/synology_package/wizard/WIZARD_UIFILES_v2.html)
+runs only on a fresh installation. An unattended fresh install without wizard
+values fails. On first start, config-updater transfers the password from
+private package storage to the existing administrator volume and removes the
+staging copy. It suppresses credential output. Restarting or upgrading keeps
+the existing login. To change it, sign in and change your password in the
+application. Upgrading cannot erase old container logs from earlier trials.
 
 The package uses the [DSM Docker Project worker](https://help.synology.com/developer-guide/resource_acquisition/docker-project.html).
 The package account checks `/health/ready` over loopback without direct Docker

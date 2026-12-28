@@ -43,3 +43,9 @@ installs only. Exclude the legacy database migration helper that needs the
 Docker socket. Keep internal services on the project network and publish web
 access only on loopback for the trial. Retain data on named volumes.
 Verify DSM package state, project state and web reachability independently.
+
+The install wizard supplies the initial administrator password through DSM's
+install hooks. Stage it in private package storage until config-updater seeds
+the administrator volume. Do not pass the value in Compose settings or log
+the upstream bootstrap output. Remove the staging file once seeded. Existing
+installations keep their credentials through restarts and upgrades.

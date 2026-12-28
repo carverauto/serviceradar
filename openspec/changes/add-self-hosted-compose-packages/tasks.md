@@ -19,3 +19,4 @@
 - [x] 3.1 Build an SPK from a verified release archive with Container Manager project metadata.
 - [ ] 3.2 Verify installation, start, stop, restart and volume retention on DSM.
 - [ ] 3.3 Validate upgrades and backup restore before claiming platform support.
+- [ ] 3.4 Verify the fresh-install wizard and sign in with the chosen password on DSM.

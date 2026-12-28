@@ -32,6 +32,11 @@ class SynologyPackageTest(unittest.TestCase):
                     "environment": ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME}}"],
                 },
                 "web-ng": {"image": "example.invalid/ui:v1.15.1", **web_options},
+                "config-updater": {
+                    "image": "alpine:3.24",
+                    "command": "sh /bootstrap-admin.sh",
+                    "volumes": ["admin-creds:/etc/serviceradar/admin", "./bootstrap-admin.sh:/bootstrap-admin.sh:ro"],
+                },
                 "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
                 "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
                 "db-credentials": {"image": "alpine:3.24",
@@ -69,7 +74,7 @@ class SynologyPackageTest(unittest.TestCase):
             for entry in [listeners["input"], *listeners["inputs"]]:
                 self.assertEqual(entry["listen"], "0.0.0.0:1514")
         services = compose["services"]
-        self.assertEqual(set(services), {"caddy", "web-ng", "core-elx", "db-credentials", "dgraph"})
+        self.assertEqual(set(services), {"caddy", "config-updater", "web-ng", "core-elx", "db-credentials", "dgraph"})
         self.assertNotIn("depends_on", services["db-credentials"])
         self.assertEqual(services["db-credentials"]["user"], "0:0")
         self.assertEqual(services["core-elx"]["user"], "10001:10001")
@@ -78,6 +83,69 @@ class SynologyPackageTest(unittest.TestCase):
         self.assertNotIn("ports", services["dgraph"])
         self.assertNotIn("cpus", services["dgraph"])
         self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
+
+    def test_wizard_bootstraps_once_without_disclosing_password(self):
+        with tarfile.open(fileobj=io.BytesIO(spk.package(self.source, "1.15.1", 8))) as outer:
+            wizard, = json.load(outer.extractfile("WIZARD_UIFILES/install_uifile"))
+            fields = [field for item in wizard["items"] if item.get("type") == "password"
+                      for field in item["subitems"]]
+            self.assertEqual(len(fields), 2)
+            password, confirm = [field["key"] for field in fields]
+            self.assertNotEqual(password, confirm)
+            hooks = [outer.extractfile("scripts/" + step).read() for step in ("preinst", "postinst")]
+            payload = outer.extractfile("package.tgz").read()
+        secret = "Example $()'&! 123"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"SYNOPKG_PKG_STATUS": "INSTALL", "SYNOPKG_PKGVAR": tmp}
+            for hook in hooks:
+                for bad in ("", "short", "x" * 73, " leading space", "trailing space ", "two\nlines now"):
+                    result = subprocess.run(["sh"], input=hook, capture_output=True,
+                                            env={**env, password: bad, confirm: bad})
+                    self.assertNotEqual(result.returncode, 0)
+                result = subprocess.run(["sh"], input=hook, capture_output=True,
+                                        env={**env, password: secret, confirm: "different value"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(secret.encode(), result.stdout + result.stderr)
+                result = subprocess.run(["sh"], input=hook, capture_output=True, check=True,
+                                        env={**env, password: secret, confirm: secret})
+                self.assertNotIn(secret.encode(), result.stdout + result.stderr)
+
+            staged = root / "bootstrap/admin-password"
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(staged.read_text(), secret)
+            with tarfile.open(fileobj=io.BytesIO(payload)) as inner:
+                project = yaml.safe_load(inner.extractfile("serviceradar/compose.yaml"))
+                worker = project["services"]["config-updater"]
+                self.assertIn("/var/packages/ServiceRadar/var/bootstrap:/bootstrap", worker["volumes"])
+                source, target, mode = next(v.split(":") for v in worker["volumes"]
+                                            if v.endswith(":/dsm-bootstrap.sh:ro"))
+                script = inner.extractfile("serviceradar/" + source.removeprefix("./")).read()
+                self.assertEqual(worker["command"], ["sh", target])
+                self.assertEqual(worker["working_dir"], "/")
+            admin = root / "etc/serviceradar/admin"
+            admin.mkdir(parents=True)
+            destination = admin / "admin-password"
+            # Simulate an upstream bootstrap which prints the password on both streams.
+            (root / "bootstrap-admin.sh").write_text(
+                "cat etc/serviceradar/admin/admin-password\n"
+                "cat etc/serviceradar/admin/admin-password >&2\ntouch initialized\n"
+            )
+            result = subprocess.run(["sh"], cwd=root, input=script, capture_output=True, check=True)
+            self.assertTrue((root / "initialized").exists())
+            self.assertNotIn(secret.encode(), result.stdout + result.stderr)
+            self.assertEqual(destination.read_text(), secret)
+            self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(staged.exists())
+            destination.write_text("Changed after first login")
+            for hook in hooks:
+                subprocess.run(["sh"], input=hook, check=True, env={**env, "SYNOPKG_PKG_STATUS": "UPGRADE"})
+            subprocess.run(["sh"], cwd=root, input=script, check=True, capture_output=True)
+            self.assertEqual(destination.read_text(), "Changed after first login")
+            destination.unlink()
+            (root / "initialized").unlink()
+            self.assertNotEqual(subprocess.run(["sh"], cwd=root, input=script, capture_output=True).returncode, 0)
+            self.assertFalse((root / "initialized").exists())
 
     def test_status_script_checks_health_ready(self):
         data = spk.package(self.source, "1.15.1", 1)

@@ -44,3 +44,9 @@ The Synology distribution SHALL install through DSM Package Center and delegate 
 - **WHEN** an operator installs and starts the trial SPK on a DSM host with Container Manager and no existing ServiceRadar installation
 - **THEN** DSM manages one project and the web login is reachable through the only published port, bound to host loopback
 - **AND** stopping the package stops the project and starting it again reuses its data volumes
+
+#### Scenario: Set the administrator password during installation
+- **WHEN** the operator starts a fresh manual installation
+- **THEN** Package Center requests a masked password and confirmation for root@localhost and rejects missing, invalid or mismatched values
+- **AND** the first successful bootstrap uses the selected password without printing credentials or embedding them in project configuration
+- **AND** subsequent starts and upgrades preserve the existing administrator login

@@ -13,6 +13,8 @@ import tarfile
 import yaml
 from python.runfiles import runfiles
 
+from build.packaging.synology import wizard
+
 
 # Container Manager owns the project. The package account needs no Docker access.
 STATUS = b"""#!/bin/sh
@@ -112,6 +114,7 @@ def project_files(data, version):
         if not services["web-ng"]["image"].endswith(":v" + version):
             raise ValueError("release version and web image differ")
         install_mdex(files, services["web-ng"])
+    wizard.configure_worker(files, services["config-updater"])
     services["caddy"]["ports"] = ["127.0.0.1:18080:80"]
     files["serviceradar/compose.yaml"] = yaml.safe_dump(project, sort_keys=False).encode()
     return files
@@ -137,12 +140,15 @@ startable="yes"
 '''
     members = {
         "INFO": info.encode(),
+        "WIZARD_UIFILES/install_uifile": wizard.install_ui(),
+        "scripts/preinst": wizard.VALIDATE,
+        "scripts/postinst": wizard.POSTINST,
         "package.tgz": payload,
         "conf/resource": json.dumps(resource).encode(),
         "conf/privilege": json.dumps({"defaults": {"run-as": "package"}}).encode(),
         "scripts/start-stop-status": STATUS,
     }
-    for step in ("preinst", "postinst", "preuninst", "postuninst", "preupgrade", "postupgrade"):
+    for step in ("preuninst", "postuninst", "preupgrade", "postupgrade"):
         members["scripts/" + step] = b"#!/bin/sh\nexit 0\n"
     return pack(members)
 
