@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
   use ExUnit.Case, async: true
 
+  import ServiceRadarWebNG.CollectorBundleHelpers, only: [parse_toml!: 1]
+
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator
@@ -39,25 +41,30 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
 
     assert launcher["otel"]["enabled"] == true
     assert launcher["flowgger"]["enabled"] == false
-    refute Map.has_key?(launcher, "rules")
+    assert Enum.sort(Map.keys(launcher)) == ["flowgger", "health", "otel"]
 
-    assert flowgger["output"]["nats_subject"] == "logs.normalized.syslog"
+    root = "/etc/serviceradar/managed-components/example-collector/current/client"
 
-    assert flowgger["output"]["nats_tls_cert"] ==
-             "/etc/serviceradar/managed-components/example-collector/current/client/component.pem"
+    tls = %{
+      "cert_file" => "#{root}/component.pem",
+      "key_file" => "#{root}/component-key.pem",
+      "ca_file" => "#{root}/root.pem",
+      "cert_policy_file" => "/etc/serviceradar/managed-components/policy.json"
+    }
 
-    refute Map.has_key?(flowgger["output"], "nats_creds_file")
-    refute Map.has_key?(flowgger["output"], "nats_cert_policy_local_leaf_file")
+    out = flowgger["output"]
+    assert out["nats_subject"] == "logs.normalized.syslog"
+    assert out["nats_tls_cert"] == tls["cert_file"]
+    assert out["nats_tls_key"] == tls["key_file"]
+    assert out["nats_tls_ca_file"] == tls["ca_file"]
+    assert out["nats_cert_policy_file"] == tls["cert_policy_file"]
+    refute Map.has_key?(out, "nats_creds_file")
+    refute Map.has_key?(out, "nats_cert_policy_local_leaf_file")
 
-    assert otel["nats"]["tls"]["cert_file"] ==
-             "/etc/serviceradar/managed-components/example-collector/current/client/component.pem"
-
+    assert flowgger["grpc"] == Map.merge(tls, %{"listen_addr" => "127.0.0.1:50044", "mode" => "mtls"})
+    assert otel["nats"]["tls"] == tls
+    assert otel["grpc_tls"] == tls
     refute Map.has_key?(otel["nats"], "creds_file")
-    refute Map.has_key?(otel["nats"]["tls"], "cert_policy_local_leaf_file")
-
-    for file <- ["log-collector.toml", "flowgger.toml", "otel.toml"] do
-      refute files[file] =~ "PRIVATE KEY"
-    end
   end
 
   test "a downloaded syslog bundle publishes to its leaf and fetches rules from the hub" do
@@ -355,48 +362,5 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
     else
       {:error, {status, output, config}}
     end
-  end
-
-  defp parse_toml!(content) do
-    {doc, _path} =
-      content
-      |> String.split("\n")
-      |> Enum.reduce({%{}, []}, fn raw_line, {doc, path} ->
-        line = String.trim(raw_line)
-
-        cond do
-          line == "" or String.starts_with?(line, "#") ->
-            {doc, path}
-
-          String.starts_with?(line, "[") and String.ends_with?(line, "]") ->
-            table_path =
-              line
-              |> String.slice(1..-2//1)
-              |> String.split(".")
-              |> Enum.map(&String.trim/1)
-
-            {put_table(doc, table_path), table_path}
-
-          true ->
-            [raw_key, raw_value] = String.split(line, "=", parts: 2)
-            key = String.trim(raw_key)
-            value = raw_value |> String.trim() |> Jason.decode!()
-            {put_nested(doc, path ++ [key], value), path}
-        end
-      end)
-
-    doc
-  end
-
-  defp put_table(doc, [key]), do: Map.put_new(doc, key, %{})
-
-  defp put_table(doc, [head | tail]) do
-    Map.update(doc, head, put_table(%{}, tail), &put_table(&1, tail))
-  end
-
-  defp put_nested(doc, [key], value), do: Map.put(doc, key, value)
-
-  defp put_nested(doc, [head | tail], value) do
-    Map.update(doc, head, put_nested(%{}, tail, value), &put_nested(&1, tail, value))
   end
 end

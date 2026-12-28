@@ -155,6 +155,9 @@ func generatePlatformAccount(
 	}
 	permissions := &accounts.UserPermissions{
 		PublishAllow: slices.Concat(platformSubjects, []string{
+			// Core provisions only the trap stream on leaf domains.
+			"$JS.*.API.STREAM.INFO.SNMP_TRAPS",
+			"$JS.*.API.STREAM.CREATE.SNMP_TRAPS",
 			// Large-object PUTs reply to JetStream flow-control.
 			"$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>",
 			"$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.>",
@@ -304,6 +307,8 @@ func GeneratePartitionCoreCreds(
 			"events.>",
 			"config.>",
 			"$JS.API.>",
+			"$JS.*.API.STREAM.INFO.SNMP_TRAPS",
+			"$JS.*.API.STREAM.CREATE.SNMP_TRAPS",
 			"$JS.ACK.>",
 			"_INBOX.>",
 		},

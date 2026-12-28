@@ -57,8 +57,8 @@ func TestPartitionCoreACL_RuntimePublishSemantics(t *testing.T) {
 	corePassword := "alpha-core-secret"
 	otherPassword := "beta-core-secret"
 
-	corePerms := partitionCorePermissions("alpha")
-	otherPerms := partitionCorePermissions("beta")
+	corePerms := partitionCorePermissions(t, "alpha")
+	otherPerms := partitionCorePermissions(t, "beta")
 
 	opts := &server.Options{
 		Host: "127.0.0.1",
@@ -106,8 +106,10 @@ func TestPartitionCoreACL_RuntimePublishSemantics(t *testing.T) {
 	}
 	t.Cleanup(func() { nc.Close() })
 
-	if err := nc.Publish("live.logs.internal.audit", []byte(`{"own":true}`)); err != nil {
-		t.Fatalf("core-alpha publish live.logs.internal.audit: %v", err)
+	for _, subject := range []string{"live.logs.internal.audit", "$JS.edge_example.API.STREAM.INFO.SNMP_TRAPS", "$JS.edge_example.API.STREAM.CREATE.SNMP_TRAPS"} {
+		if err := nc.Publish(subject, []byte("{}")); err != nil {
+			t.Fatalf("core-alpha publish %s: %v", subject, err)
+		}
 	}
 	if err := nc.Flush(); err != nil {
 		t.Fatalf("flush after allowed publish: %v", err)
@@ -155,41 +157,18 @@ func TestPartitionCoreACL_RuntimePublishSemantics(t *testing.T) {
 	}
 }
 
-// partitionCorePermissions returns the static-user shape of the
-// per-partition core publish/subscribe ACL. It MUST mirror the
-// runtime shape produced by GeneratePartitionCoreCreds — if that
-// function widens or narrows the publish set, update this helper.
-func partitionCorePermissions(partitionID string) *server.Permissions {
-	_ = partitionID
-
+// Exercise the permissions in the actual signed Core credential without
+// maintaining a separate copy of the ACL for the embedded broker.
+func partitionCorePermissions(t *testing.T, partitionID string) *server.Permissions {
+	t.Helper()
+	creds, err := GeneratePartitionCoreCreds("platform", bootstrapTestAccount(t), partitionID, 0)
+	if err != nil {
+		t.Fatalf("issue Core credentials: %v", err)
+	}
+	claims := decodeUserClaims(t, creds.CredsFileContent)
 	return &server.Permissions{
-		Publish: &server.SubjectPermission{
-			Allow: []string{
-				"flow.raw.>",
-				"flows.raw.>",
-				"logs.>",
-				"live.logs.>",
-				"events.>",
-				"config.>",
-				"$JS.API.>",
-				"$JS.ACK.>",
-				"_INBOX.>",
-			},
-			Deny: []string{"$SYS.>", "logs.normalized.>"},
-		},
-		Subscribe: &server.SubjectPermission{
-			Allow: []string{
-				"flow.raw.>",
-				"flows.raw.>",
-				"logs.>",
-				"events.>",
-				"config.>",
-				"$JS.API.>",
-				"$JS.ACK.>",
-				"_INBOX.>",
-			},
-			Deny: []string{"$SYS.>"},
-		},
+		Publish:   &server.SubjectPermission{Allow: claims.Pub.Allow, Deny: claims.Pub.Deny},
+		Subscribe: &server.SubjectPermission{Allow: claims.Sub.Allow, Deny: claims.Sub.Deny},
 	}
 }
 

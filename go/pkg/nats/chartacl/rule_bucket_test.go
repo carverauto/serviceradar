@@ -310,3 +310,19 @@ func assertCollectorDenied(t *testing.T, collector jetstream.JetStream, denied *
 		}
 	}
 }
+
+// A Core request must reach the leaf API via the hub. An observer on the
+// hub stands in for the leaf so missing grants fail before any API response.
+func TestChartCoreProvisionsOnlyTrapStreamOnLeafDomains(t *testing.T) {
+	pki := newTestPKI(t)
+	srv := startServer(t, renderChart(t, pki, nil).conf)
+	const api = "$JS.edge_example.API.STREAM."
+	requests := []string{api + "INFO.SNMP_TRAPS", api + "CREATE.SNMP_TRAPS"}
+	assertPublishes(t, srv, pki, identityPublishes{
+		name: "core", dn: coreSubject, allowed: requests,
+		denied: []string{api + "DELETE.SNMP_TRAPS", api + "UPDATE.SNMP_TRAPS", api + "CREATE.events", api + "INFO.events"},
+	})
+	for _, dn := range []string{webNgSubject, logCollectorSubject} {
+		assertPublishes(t, srv, pki, identityPublishes{name: dn, dn: dn, denied: requests})
+	}
+}

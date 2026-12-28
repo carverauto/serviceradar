@@ -75,49 +75,47 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
   """
   @spec create_tarball(CollectorPackage.t(), String.t(), String.t() | nil, keyword()) ::
           {:ok, binary()} | {:error, term()}
-  def create_tarball(package, nats_creds, tls_key_pem, opts \\ [])
-  def create_tarball(%{collector_type: :bmp}, _creds, _key, _opts), do: {:error, :managed_enrollment_required}
-
-  def create_tarball(package, nats_creds, tls_key_pem, opts) do
-    package_dir = "collector-package-#{short_id(package.id)}"
-
-    case package.collector_type do
-      :falcosidekick ->
-        # Falcosidekick deploys via Helm in k8s and reuses the shared
-        # serviceradar-runtime-certs secret that already exists in-cluster.
-        files = [
-          {"#{package_dir}/creds/nats.creds", nats_creds},
-          {"#{package_dir}/#{Configuration.filename(package)}", Configuration.render(package, opts)},
-          {"#{package_dir}/deploy.sh", BundleFiles.generate_falcosidekick_deploy_script(package)},
-          {"#{package_dir}/README.md", BundleFiles.generate_readme(package)}
-        ]
-
-        create_tar_gz(Enum.reject(files, fn {_name, content} -> is_nil(content) end))
-
-      _ ->
-        with {:ok, tls_files} <- tls_bundle_files(package_dir, package, tls_key_pem) do
-          configs =
-            for {name, content} <- Configuration.download_files(package, opts) do
-              {"#{package_dir}/config/#{name}", content}
-            end
-
-          files =
-            [
-              {"#{package_dir}/creds/nats.creds", nats_creds},
-              {"#{package_dir}/update.sh", BundleFiles.generate_update_script(package)},
-              {"#{package_dir}/README.md", BundleFiles.generate_readme(package, tls_key_pem)}
-            ] ++ tls_files ++ configs
-
-          create_tar_gz(Enum.reject(files, fn {_name, content} -> is_nil(content) end))
-        end
+  def create_tarball(package, nats_creds, tls_key_pem, opts \\ []) do
+    with {:ok, files} <- bundle_files(package, nats_creds, tls_key_pem, opts) do
+      dir = "collector-package-#{short_id(package.id)}"
+      create_tar_gz(Enum.map(files, fn {file, content} -> {"#{dir}/#{file}", content} end))
     end
   end
 
-  defp tls_bundle_files(package_dir, package, tls_key_pem) do
+  @doc "Relative paths and file contents shared by the download API and tarball."
+  def bundle_files(package, nats_creds, tls_key_pem, opts \\ [])
+  def bundle_files(%{collector_type: :bmp}, _, _, _), do: {:error, :managed_enrollment_required}
+
+  def bundle_files(%{collector_type: :falcosidekick} = package, nats_creds, _key, opts) do
+    # Falcosidekick deploys via Helm with the shared in-cluster runtime certificates.
+    {:ok,
+     [
+       {"creds/nats.creds", nats_creds},
+       {Configuration.filename(package), Configuration.render(package, opts)},
+       {"deploy.sh", BundleFiles.generate_falcosidekick_deploy_script(package)},
+       {"README.md", BundleFiles.generate_readme(package)}
+     ]}
+  end
+
+  def bundle_files(package, nats_creds, tls_key_pem, opts) do
+    with {:ok, certs} <- tls_bundle_files(package, tls_key_pem) do
+      configs = for {name, content} <- Configuration.download_files(package, opts), do: {"config/#{name}", content}
+
+      files = [
+        {"creds/nats.creds", nats_creds},
+        {"update.sh", BundleFiles.generate_update_script(package)},
+        {"README.md", BundleFiles.generate_readme(package, tls_key_pem)}
+      ]
+
+      {:ok, files ++ certs ++ configs}
+    end
+  end
+
+  defp tls_bundle_files(package, tls_key_pem) do
     entries = [
-      {"#{package_dir}/certs/collector.pem", non_blank(package.tls_cert_pem)},
-      {"#{package_dir}/certs/collector-key.pem", non_blank(tls_key_pem)},
-      {"#{package_dir}/certs/ca-chain.pem", non_blank(package.ca_chain_pem)}
+      {"certs/collector.pem", non_blank(package.tls_cert_pem)},
+      {"certs/collector-key.pem", non_blank(tls_key_pem)},
+      {"certs/ca-chain.pem", non_blank(package.ca_chain_pem)}
     ]
 
     case Enum.count(entries, fn {_path, content} -> not is_nil(content) end) do

@@ -29,6 +29,8 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
   defmodule BrokenCollectorBundleGenerator do
     @moduledoc false
+    def bundle_files(_, _, _, _), do: {:error, %{secret: "collector-bundle-secret"}}
+
     def create_tarball(_package, _creds, _tls_key, _opts \\ []), do: {:error, %{secret: "collector-bundle-secret"}}
   end
 
@@ -248,11 +250,18 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
       assert json_response(conn, 500)["error"] == "bundle creation failed"
       refute conn.resp_body =~ "collector-bundle-secret"
+
+      failed = post(build_conn(), ~p"/api/admin/collectors/#{package.id}/download", %{"download_token" => token})
+      assert json_response(failed, 500)["error"] == "bundle creation failed"
+      refute failed.resp_body =~ "collector-bundle-secret"
+      retained = Ash.get!(CollectorPackage, package.id, actor: system_actor())
+      assert retained.status == :ready
+      assert retained.download_token_hash == package.download_token_hash
     end
   end
 
   describe "POST /api/admin/collectors/:id/download install script" do
-    test "returns a shell-literal-safe install script", %{conn: _conn} do
+    test "keeps site and hostname out of the install script", %{conn: _conn} do
       {package, token} =
         create_ready_collector_package(:flowgger, %{
           site: "$(touch /tmp/site-pwned)",
@@ -264,10 +273,55 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
       install_script = json_response(conn, 200)["install_script"]
 
-      assert install_script =~ "SITE='$(touch /tmp/site-pwned)'"
-      assert install_script =~ "HOSTNAME='$(touch /tmp/host-pwned)'"
-      refute install_script =~ ~s|SITE="$(touch /tmp/site-pwned)"|
-      refute install_script =~ ~s|HOSTNAME="$(touch /tmp/host-pwned)"|
+      refute install_script =~ package.site
+      refute install_script =~ package.hostname
+      assert install_script =~ "log-collector"
+    end
+
+    for {type, filename} <- [
+          flowgger: "flowgger.toml",
+          otel: "otel.toml",
+          netflow: "flow-collector.json",
+          sflow: "flow-collector.json",
+          trapd: "trapd.json",
+          falcosidekick: "falcosidekick.yaml"
+        ] do
+      test "delivers the complete #{type} bundle once", %{conn: conn} do
+        type = unquote(type)
+        name = unquote(filename)
+        falco? = type == :falcosidekick
+        {package, token} = create_ready_collector_package(type, %{tls: not falco?})
+        route = ~p"/api/admin/collectors/#{package.id}/download"
+        response = post(conn, route, %{"download_token" => token})
+        assert get_resp_header(response, "cache-control") == ["private, no-store"]
+        body = json_response(response, 200)
+        files = body["files"]
+        config = if falco?, do: name, else: "config/#{name}"
+        installer = if falco?, do: "deploy.sh", else: "update.sh"
+
+        assert body["package"]["id"] == package.id
+        assert body["collector_config_filename"] == name
+        assert body["collector_config"] == Map.fetch!(files, config)
+        assert body["install_script"] == Map.fetch!(files, installer)
+        assert body["nats_creds_file"] == sample_nats_creds()
+        assert files["creds/nats.creds"] == sample_nats_creds()
+
+        if type in [:flowgger, :otel] do
+          launcher = ServiceRadarWebNG.CollectorBundleHelpers.parse_toml!(files["config/log-collector.toml"])
+          assert launcher[to_string(type)]["enabled"]
+        end
+
+        if falco? do
+          refute Map.has_key?(files, "certs/collector-key.pem")
+        else
+          assert files["certs/collector-key.pem"] == sample_tls_key()
+          assert files["certs/collector.pem"] == sample_tls_cert()
+          assert files["certs/ca-chain.pem"] == sample_ca_chain()
+        end
+
+        replay = post(build_conn(), route, %{"download_token" => token})
+        assert json_response(replay, 409) == %{"error" => "package is not ready for download"}
+      end
     end
   end
 
@@ -353,35 +407,35 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
   end
 
   defp sample_nats_creds do
-    """
+    String.trim_trailing("""
     -----BEGIN NATS USER JWT-----
     dGVzdC11c2VyLWp3dA==
     ------END NATS USER JWT------
-    """
+    """)
   end
 
   defp sample_tls_cert do
-    """
+    String.trim_trailing("""
     -----BEGIN CERTIFICATE-----
     dGVzdC10bHMtY2VydA==
     -----END CERTIFICATE-----
-    """
+    """)
   end
 
   defp sample_tls_key do
-    """
+    String.trim_trailing("""
     -----BEGIN PRIVATE KEY-----
     dGVzdC10bHMta2V5
     -----END PRIVATE KEY-----
-    """
+    """)
   end
 
   defp sample_ca_chain do
-    """
+    String.trim_trailing("""
     -----BEGIN CERTIFICATE-----
     dGVzdC1jYS1jaGFpbg==
     -----END CERTIFICATE-----
-    """
+    """)
   end
 
   defp sample_user_public_key(unique) do

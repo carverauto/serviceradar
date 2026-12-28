@@ -448,3 +448,25 @@ func TestAccountSigner_MultipleAccounts(t *testing.T) {
 		seen[result.AccountSeed] = true
 	}
 }
+
+func TestTrapProvisioningSubjectScope(t *testing.T) {
+	for _, subject := range []string{"$JS.*.API.STREAM.INFO.SNMP_TRAPS", "$JS.*.API.STREAM.CREATE.SNMP_TRAPS"} {
+		pub := &UserPermissions{PublishAllow: []string{subject}}
+		if err := validateUserPermissions("platform", CredentialTypeService, pub); err != nil {
+			t.Errorf("service cannot provision traps: %v", err)
+		}
+		if validateUserPermissions("platform", CredentialTypeCollector, pub) == nil {
+			t.Errorf("collector permitted to publish %s", subject)
+		}
+		sub := &UserPermissions{SubscribeAllow: []string{subject}}
+		if validateUserPermissions("platform", CredentialTypeService, sub) == nil {
+			t.Errorf("service permitted to subscribe to %s", subject)
+		}
+	}
+	for _, subject := range []string{"$JS.*.API.>", "$JS.*.API.STREAM.CREATE.events", "$JS.*.API.STREAM.DELETE.SNMP_TRAPS"} {
+		pub := &UserPermissions{PublishAllow: []string{subject}}
+		if validateUserPermissions("platform", CredentialTypeService, pub) == nil {
+			t.Errorf("unexpected leaf management permission: %s", subject)
+		}
+	}
+}

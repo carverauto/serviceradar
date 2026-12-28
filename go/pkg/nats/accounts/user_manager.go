@@ -161,6 +161,12 @@ func validateUserPermissions(
 	}
 
 	for _, subject := range custom.PublishAllow {
+		// Core provisions SNMP_TRAPS on leaf domains. Keep these API
+		// requests publish-only, with no access to other stream operations.
+		if credType == CredentialTypeService && (subject == "$JS.*.API.STREAM.INFO.SNMP_TRAPS" ||
+			subject == "$JS.*.API.STREAM.CREATE.SNMP_TRAPS") {
+			continue
+		}
 		if !userSubjectWithinApprovedScope(namespace, credType, subject) {
 			return fmt.Errorf("%w: publish subject %q", ErrSubjectOutOfScope, subject)
 		}
