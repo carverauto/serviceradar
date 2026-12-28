@@ -2,9 +2,6 @@ package k8sinventory
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log"
 	"sync"
@@ -158,11 +155,8 @@ func (c *Controller) rebuildAndPublish(ctx context.Context) error {
 		return err
 	}
 
-	payload, err := json.Marshal(snap)
-	if err != nil {
-		return fmt.Errorf("marshal snapshot: %w", err)
-	}
-	hash, err := stableSnapshotHash(snap)
+	msg := endpointMessage(snap)
+	hash, buf, err := snapshotDigest(msg)
 	if err != nil {
 		return err
 	}
@@ -173,6 +167,10 @@ func (c *Controller) rebuildAndPublish(ctx context.Context) error {
 
 	published := false
 	if !endpointsUnchanged {
+		payload, err := encodeEndpoints(c.cfg.PublishMode, snap, msg, buf)
+		if err != nil {
+			return fmt.Errorf("encode snapshot: %w", err)
+		}
 		if err := c.publishWithRetry(ctx, c.cfg.Subject, payload); err != nil {
 			return err
 		}
@@ -219,11 +217,8 @@ func (c *Controller) publishNodesIfEnabled(ctx context.Context, opts SnapshotOpt
 	if err != nil {
 		return false, err
 	}
-	payload, err := json.Marshal(nodeSnap)
-	if err != nil {
-		return false, fmt.Errorf("marshal node snapshot: %w", err)
-	}
-	hash, err := stableNodeSnapshotHash(nodeSnap)
+	msg := nodeMessage(nodeSnap)
+	hash, buf, err := snapshotDigest(msg)
 	if err != nil {
 		return false, err
 	}
@@ -232,6 +227,10 @@ func (c *Controller) publishNodesIfEnabled(ctx context.Context, opts SnapshotOpt
 	c.mu.Unlock()
 	if unchanged {
 		return false, nil
+	}
+	payload, err := encodeNodes(c.cfg.PublishMode, nodeSnap, msg, buf)
+	if err != nil {
+		return false, fmt.Errorf("encode node snapshot: %w", err)
 	}
 	if err := c.publishWithRetry(ctx, defaultNodeSubject, payload); err != nil {
 		return false, err
@@ -242,43 +241,6 @@ func (c *Controller) publishNodesIfEnabled(ctx context.Context, opts SnapshotOpt
 	c.metrics.IncPublish()
 	log.Printf("k8s-inventory: published nodes count=%d bytes=%d", len(nodeSnap.Nodes), len(payload))
 	return true, nil
-}
-
-// stableSnapshotHash ignores wall-clock fields so unchanged inventory does not republish.
-func stableSnapshotHash(snap Snapshot) (string, error) {
-	stable := snap
-	stable.GeneratedAt = time.Time{}
-	if len(snap.Endpoints) > 0 {
-		stable.Endpoints = make([]Endpoint, len(snap.Endpoints))
-		copy(stable.Endpoints, snap.Endpoints)
-		for i := range stable.Endpoints {
-			stable.Endpoints[i].ObservedAt = time.Time{}
-		}
-	}
-	raw, err := json.Marshal(stable)
-	if err != nil {
-		return "", fmt.Errorf("marshal stable snapshot: %w", err)
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func stableNodeSnapshotHash(snap NodeSnapshot) (string, error) {
-	stable := snap
-	stable.GeneratedAt = time.Time{}
-	if len(snap.Nodes) > 0 {
-		stable.Nodes = make([]NodeInventory, len(snap.Nodes))
-		copy(stable.Nodes, snap.Nodes)
-		for i := range stable.Nodes {
-			stable.Nodes[i].ObservedAt = time.Time{}
-		}
-	}
-	raw, err := json.Marshal(stable)
-	if err != nil {
-		return "", fmt.Errorf("marshal stable node snapshot: %w", err)
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 func (c *Controller) publishWithRetry(ctx context.Context, subject string, payload []byte) error {

@@ -120,7 +120,10 @@ rust_test(
 
 rust_test(
     name = "parity_oracle_test",
-    srcs = glob(["tests/parity_oracle/**/*.rs"]) + ["fixtures/wire.rs"],
+    srcs = glob(["tests/parity_oracle/**/*.rs"]) + [
+        "fixtures/wire.rs",
+        "src/test_collectors.rs",
+    ],
     compile_data = ["fixtures/oracle/manifest.json"],
     crate_root = "tests/parity_oracle/main.rs",
     data = ["fixtures/oracle/manifest.json"],
@@ -201,5 +204,32 @@ rust_test(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
     ],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "inventory_transport_test",
+    srcs = [
+        "fixtures/inventory.rs",
+        "src/test_collectors.rs",
+        "tests/inventory_transport.rs",
+    ],
+    crate_root = "tests/inventory_transport.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_DERANDOMIZE": "false",
+        "HEGEL_TEST_CASES": "1000",
+    },
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "inventory_bench_test",
+    srcs = [
+        "benches/inventory.rs",
+        "fixtures/inventory.rs",
+        "src/test_collectors.rs",
+    ],
+    crate_root = "benches/inventory.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )

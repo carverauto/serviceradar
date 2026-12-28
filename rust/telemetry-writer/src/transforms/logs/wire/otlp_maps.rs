@@ -59,12 +59,18 @@ pub(super) fn write_kv_fields_mode(
 ) -> Result<usize, WireError> {
     let mut r = WireReader::new(parent_bytes);
     let mut count = 0usize;
+    let mut prev_key: Option<&str> = None;
     dst.push('{');
     while let Some((tag, wt)) = r.next_tag()? {
         if tag == field_num && wt == WIRE_LEN_DELIM {
             let kv_bytes = r.read_len_delimited()?;
             let (k, v) = read_otlp_kv(kv_bytes)?;
-            if k.is_empty() {
+            if mode == DisplayMode::Collector {
+                if k.is_empty() || prev_key.is_some_and(|prev| k <= prev) {
+                    return Err(WireError::new("duplicate, empty, or unsorted collector field"));
+                }
+                prev_key = Some(k);
+            } else if k.is_empty() {
                 continue;
             }
             if let Some(prefix) = skip_prefix

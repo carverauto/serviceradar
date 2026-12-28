@@ -2,11 +2,14 @@ package k8sinventory
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	collectorv1 "github.com/carverauto/serviceradar/proto/collector/v1"
+	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
+	"google.golang.org/protobuf/proto"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -19,7 +22,7 @@ func TestController_PublishesOnChangeAndSkipsUnchanged(t *testing.T) {
 
 	cfg := Config{
 		ClusterID:            "demo",
-		PublishMode:          "none",
+		PublishMode:          publishModeNATS,
 		Subject:              "inventory.k8s.public_endpoints",
 		EnableGatewayAPI:     true,
 		Resync:               time.Hour,
@@ -73,11 +76,11 @@ func TestController_PublishesOnChangeAndSkipsUnchanged(t *testing.T) {
 		t.Fatalf("want 2 publishes after change, got %d", rec.Len())
 	}
 
-	var snap Snapshot
-	if err := json.Unmarshal(rec.PayloadAt(1), &snap); err != nil {
+	var snap edgev1.K8SPublicEndpointsSnapshotV1
+	if err := proto.Unmarshal(rec.PayloadAt(1), &snap); err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Endpoints) != 1 || snap.Endpoints[0].IP != "198.51.100.2" {
+	if snap.GetSchemaVersion() != "serviceradar.k8s_public_endpoints.v1" || snap.GetGeneratedAt() == "" || len(snap.Endpoints) != 1 || snap.Endpoints[0].Ip != "198.51.100.2" {
 		t.Fatalf("snapshot payload: %+v", snap.Endpoints)
 	}
 	if rec.SubjectAt(0) != cfg.Subject {
@@ -90,7 +93,7 @@ func TestController_PublishesNodeSnapshotWhenEnabled(t *testing.T) {
 
 	cfg := Config{
 		ClusterID:            "cluster-a",
-		PublishMode:          "none",
+		PublishMode:          publishModeNATS,
 		Subject:              "inventory.k8s.public_endpoints",
 		EnableNodes:          true,
 		Resync:               time.Hour,
@@ -122,12 +125,12 @@ func TestController_PublishesNodeSnapshotWhenEnabled(t *testing.T) {
 			continue
 		}
 		foundNodes = true
-		var snap NodeSnapshot
-		if err := json.Unmarshal(rec.PayloadAt(i), &snap); err != nil {
+		var snap collectorv1.NodeSnapshot
+		if err := proto.Unmarshal(rec.PayloadAt(i), &snap); err != nil {
 			t.Fatal(err)
 		}
-		if snap.ClusterID != "cluster-a" || len(snap.Nodes) != 1 {
-			t.Fatalf("node snapshot: %+v", snap)
+		if snap.GetSchemaVersion() != "serviceradar.k8s_nodes.v1" || snap.GetGeneratedAt() == "" || snap.ClusterId != "cluster-a" || len(snap.Nodes) != 1 {
+			t.Fatalf("node snapshot: %+v", &snap)
 		}
 		if snap.Nodes[0].Name != "node-worker-1.example.com" || snap.Nodes[0].Ready {
 			t.Fatalf("node: %+v", snap.Nodes[0])

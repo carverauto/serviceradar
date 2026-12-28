@@ -58,3 +58,7 @@ tempfile = { workspace = true }
 [[bench]]
 name = "transform_floor"
 harness = false
+
+[[bench]]
+name = "inventory"
+harness = false

@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@rules_proto//proto:defs.bzl", "proto_library")
+
+proto_library(
+    name = "collector_proto",
+    srcs = ["k8s_nodes.proto"],
+    visibility = ["//visibility:public"],
+)
+
+go_library(
+    name = "collectorv1",
+    srcs = ["k8s_nodes.pb.go"],
+    importpath = "github.com/carverauto/serviceradar/proto/collector/v1",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+    ],
+)

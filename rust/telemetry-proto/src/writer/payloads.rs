@@ -256,10 +256,10 @@ pub struct TrivyReportInput {
     pub finding_count: u32,
     #[prost(int64, tag = "12")]
     pub observed_at_ns: i64,
-    #[prost(string, tag = "13")]
-    pub report_json: String,
     #[prost(string, tag = "14")]
     pub observation_id: String,
+    #[prost(bytes = "vec", tag = "15")]
+    pub report_fields: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
@@ -270,8 +270,8 @@ pub struct K8sNodeSnapshotInput {
     pub snapshot_at_ns: i64,
     #[prost(uint32, tag = "3")]
     pub node_count: u32,
-    #[prost(string, tag = "4")]
-    pub nodes_json: String,
+    #[prost(bytes = "vec", tag = "5")]
+    pub snapshot_proto: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
@@ -284,10 +284,10 @@ pub struct K8sPublicEndpointsInput {
     pub snapshot_at_ns: i64,
     #[prost(uint32, tag = "4")]
     pub endpoint_count: u32,
-    #[prost(string, tag = "5")]
-    pub endpoints_json: String,
-    #[prost(string, tag = "6")]
-    pub correlation_hints_json: String,
+    #[prost(bytes = "vec", tag = "7")]
+    pub snapshot_proto: Vec<u8>,
+    #[prost(string, tag = "8")]
+    pub ingest_partition: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]

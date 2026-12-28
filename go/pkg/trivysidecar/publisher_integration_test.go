@@ -48,7 +48,11 @@ func TestNATSPublisherPublishesToJetStream(t *testing.T) {
 	}
 	defer publisher.Close()
 
-	if err := publisher.Publish(ctx, "trivy.report.vulnerability", []byte(`{"ok":true}`)); err != nil {
+	payload, err := encodeReport(Envelope{ReportKind: "VulnerabilityReport", EventID: "event-12", ClusterID: "test-cluster", Name: "synthetic-report", ObservedAt: time.Unix(1893456000, 0), Report: map[string]any{"report": map[string]any{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publisher.Publish(ctx, "trivy.report.vulnerability", payload); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 
@@ -73,6 +77,13 @@ func TestNATSPublisherPublishesToJetStream(t *testing.T) {
 
 	if info.State.Msgs < 1 {
 		t.Fatalf("expected at least 1 message in stream, got %d", info.State.Msgs)
+	}
+	stored, err := stream.GetMsg(ctx, info.State.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Subject != "trivy.report.vulnerability" || reportField(t, readReport(t, stored.Data), "event_id").GetStringValue() != "event-12" {
+		t.Fatal("JetStream lost the report identity")
 	}
 }
 

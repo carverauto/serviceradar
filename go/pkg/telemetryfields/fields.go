@@ -72,6 +72,13 @@ func fieldValue(v any, depth int) (*otlp.AnyValue, bool) {
 		field.Value = &otlp.AnyValue_IntValue{IntValue: int64(x)}
 	case int64:
 		field.Value = &otlp.AnyValue_IntValue{IntValue: x}
+	case int32:
+		field.Value = &otlp.AnyValue_IntValue{IntValue: int64(x)}
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, false
+		}
+		field.Value = &otlp.AnyValue_DoubleValue{DoubleValue: x}
 	case json.Number:
 		if i, err := x.Int64(); err == nil {
 			field.Value = &otlp.AnyValue_IntValue{IntValue: i}
@@ -83,15 +90,17 @@ func fieldValue(v any, depth int) (*otlp.AnyValue, bool) {
 			return nil, false
 		}
 	case []any:
-		values := make([]*otlp.AnyValue, len(x))
-		for i, item := range x {
-			part, ok := fieldValue(item, depth+1)
-			if !ok {
-				return nil, false
-			}
-			values[i] = part
+		return array(x, depth)
+	case []string:
+		return array(x, depth)
+	case []map[string]any:
+		return array(x, depth)
+	case map[string]string:
+		fields := make(map[string]any, len(x))
+		for key, val := range x {
+			fields[key] = val
 		}
-		field.Value = &otlp.AnyValue_ArrayValue{ArrayValue: &otlp.ArrayValue{Values: values}}
+		return fieldValue(fields, depth)
 	case map[string]any:
 		if x == nil {
 			return field, true
@@ -105,4 +114,15 @@ func fieldValue(v any, depth int) (*otlp.AnyValue, bool) {
 		return nil, false
 	}
 	return field, true
+}
+func array[T any](rows []T, depth int) (*otlp.AnyValue, bool) {
+	values := make([]*otlp.AnyValue, len(rows))
+	for i, item := range rows {
+		part, ok := fieldValue(item, depth+1)
+		if !ok {
+			return nil, false
+		}
+		values[i] = part
+	}
+	return &otlp.AnyValue{Value: &otlp.AnyValue_ArrayValue{ArrayValue: &otlp.ArrayValue{Values: values}}}, true
 }

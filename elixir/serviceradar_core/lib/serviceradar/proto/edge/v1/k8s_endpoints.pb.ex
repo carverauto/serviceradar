@@ -17,6 +17,8 @@ defmodule Serviceradar.Edge.V1.K8sPublicEndpointsSnapshotV1 do
     repeated: true,
     type: Serviceradar.Edge.V1.K8sCorrelationHintV1,
     json_name: "correlationHints"
+
+  field :endpoint_count, 8, proto3_optional: true, type: :uint32, json_name: "endpointCount"
 end
 
 defmodule Serviceradar.Edge.V1.K8sPublicEndpointV1.AnnotationsEntry do

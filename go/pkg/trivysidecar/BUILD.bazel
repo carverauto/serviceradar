@@ -13,10 +13,12 @@ go_library(
         "runtime.go",
         "service.go",
         "utils.go",
+        "wire.go",
     ],
     importpath = "github.com/carverauto/serviceradar/go/pkg/trivysidecar",
     visibility = ["//visibility:public"],
     deps = [
+        "//go/pkg/telemetryfields",
         "//go/pkg/tlsclient",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -51,6 +53,8 @@ go_test(
         "@io_k8s_apimachinery//pkg/runtime",
         "@io_k8s_apimachinery//pkg/types",
         "@io_k8s_client_go//dynamic/fake",
+        "@io_opentelemetry_go_proto_otlp//common/v1:common",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 

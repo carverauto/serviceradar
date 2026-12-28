@@ -19,6 +19,7 @@ package telemetryfields
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"testing"
 
 	otlp "go.opentelemetry.io/proto/otlp/common/v1"
@@ -29,6 +30,7 @@ func TestMarshalPreservesScalarKindsAndEmptyValues(t *testing.T) {
 	fields := map[string]any{
 		"nested":  []any{nil, false, "", int64(9_007_199_254_740_993), json.Number("1.25"), map[string]any{}, []any{}},
 		"counter": json.Number("18446744073709551615"),
+		"typed":   []any{int32(7), float64(2.5), []string{"a"}, []map[string]any{{"k": "v"}}, map[string]string{"m": "n"}},
 	}
 	encoded, ok := Marshal(fields)
 	if !ok {
@@ -38,8 +40,9 @@ func TestMarshalPreservesScalarKindsAndEmptyValues(t *testing.T) {
 	if err := proto.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if len(decoded.Values) != 2 || decoded.Values[0].Key != "counter" ||
-		decoded.Values[0].Value.GetStringValue() != "18446744073709551615" || decoded.Values[1].Key != "nested" {
+	if len(decoded.Values) != 3 || decoded.Values[0].Key != "counter" ||
+		decoded.Values[0].Value.GetStringValue() != "18446744073709551615" || decoded.Values[1].Key != "nested" ||
+		decoded.Values[2].Key != "typed" {
 		t.Fatalf("unexpected fields: %v", &decoded)
 	}
 	values := decoded.Values[1].Value.GetArrayValue().GetValues()
@@ -53,8 +56,15 @@ func TestMarshalPreservesScalarKindsAndEmptyValues(t *testing.T) {
 	if s, ok := values[2].Value.(*otlp.AnyValue_StringValue); !ok || s.StringValue != "" {
 		t.Fatal("lost empty string")
 	}
+	typed := decoded.Values[2].Value.GetArrayValue().GetValues()
+	if len(typed) != 5 || typed[0].GetIntValue() != 7 || typed[1].GetDoubleValue() != 2.5 ||
+		typed[2].GetArrayValue().GetValues()[0].GetStringValue() != "a" ||
+		typed[3].GetArrayValue().GetValues()[0].GetKvlistValue().GetValues()[0].GetValue().GetStringValue() != "v" ||
+		typed[4].GetKvlistValue().GetValues()[0].GetValue().GetStringValue() != "n" {
+		t.Fatalf("unexpected typed values: %v", typed)
+	}
 	for range 100 {
-		again, ok := Marshal(map[string]any{"counter": fields["counter"], "nested": fields["nested"]})
+		again, ok := Marshal(map[string]any{"counter": fields["counter"], "nested": fields["nested"], "typed": fields["typed"]})
 		if !ok || !bytes.Equal(encoded, again) {
 			t.Fatal("retry payload changed")
 		}
@@ -63,11 +73,10 @@ func TestMarshalPreservesScalarKindsAndEmptyValues(t *testing.T) {
 
 func TestMarshalRejectsInvalidOrExcessiveFields(t *testing.T) {
 	for _, x := range []map[string]any{
-		nil, {}, {"": 1}, {"invalid": float64(1.25)},
+		nil, {}, {"": 1}, {"invalid": math.Inf(1)}, {"invalid": math.NaN()},
 		{"invalid": json.Number("Inf")}, {"invalid": json.Number("NaN")}, {"invalid": json.Number("1e309")},
 		{"invalid": "\xff"}, {"invalid": struct{}{}}, {"inner": map[string]any{"": "bad"}},
-		{"invalid": int32(1)}, {"invalid": []string{"a"}},
-		{"invalid": []map[string]any{{"a": 1}}}, {"invalid": map[string]string{"a": "b"}},
+		{"inner": map[string]string{"": "bad"}},
 	} {
 		if _, ok := Marshal(x); ok {
 			t.Fatalf("accepted invalid field %v", x)

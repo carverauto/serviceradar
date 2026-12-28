@@ -4,9 +4,8 @@ defmodule ServiceRadar.Edge.Projectors.K8sPublicEndpoints do
   `ServiceRadar.EventWriter.Processors.K8sPublicEndpoints`, the destination
   agent-forwarded Kubernetes public endpoint snapshots have today.
 
-  Each snapshot is rebuilt as the JSON snapshot payload the gateway forwarded on
-  the status path before the edge-record cutover, stamped with the authenticated agent identity and partition headers from the
-  record's producer context and network scope, so `Processors.K8sPublicEndpoints`
+  The projector pairs the decoded snapshot map with authenticated agent and
+  partition headers from the record so `Processors.K8sPublicEndpoints`
   enforces `platform.k8s_inventory_cluster_bindings`, upserts
   `platform.public_endpoints_current`, soft-deletes missing cluster endpoints,
   and updates `platform.k8s_public_endpoint_snapshots` identically.
@@ -79,7 +78,7 @@ defmodule ServiceRadar.Edge.Projectors.K8sPublicEndpoints do
 
   @doc """
   Checks that the record's standing grant is current, rebuilds the snapshot
-  JSON map, and invokes `ServiceRadar.EventWriter.Processors.K8sPublicEndpoints.ingest_message/1`
+  map, and invokes `ServiceRadar.EventWriter.Processors.K8sPublicEndpoints.ingest_message/1`
   with authenticated agent/partition attribution headers.
   """
   @spec project(EdgeRecordV1.t(), K8sPublicEndpointsSnapshotV1.t()) ::
@@ -90,7 +89,7 @@ defmodule ServiceRadar.Edge.Projectors.K8sPublicEndpoints do
         payload = snapshot_payload(snap, agent_id)
 
         message = %{
-          data: Jason.encode!(payload),
+          data: payload,
           metadata: %{
             headers: [
               {"Sr-Ingest-Identity", "agent:" <> agent_id},
@@ -161,7 +160,8 @@ defmodule ServiceRadar.Edge.Projectors.K8sPublicEndpoints do
     end
   end
 
-  defp snapshot_payload(%K8sPublicEndpointsSnapshotV1{} = snap, agent_id) do
+  @doc false
+  def snapshot_payload(%K8sPublicEndpointsSnapshotV1{} = snap, agent_id) do
     schema_version =
       if DiscoveryCommon.present?(snap.schema_version),
         do: snap.schema_version,
