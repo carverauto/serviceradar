@@ -183,6 +183,10 @@ on the NAS.
 | Drive I/O, Volume I/O | Read and write counters, utilization and latency |
 | Standard System Uptime and Interface Counters | Uptime, traffic, discards, errors and link state |
 
+Use an agent that supports Counter64 values as gauges. Older agents skip
+RAID free and total capacity and raw 64-bit SMART readings. Chart these
+values as levels because they can decrease.
+
 Add optional groups only when the device supports them.
 
 - **Physical Ports**, **Service Usage**, **SMB Performance** and **NFS

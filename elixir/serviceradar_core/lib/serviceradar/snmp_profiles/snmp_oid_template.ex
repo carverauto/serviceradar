@@ -10,18 +10,13 @@ defmodule ServiceRadar.SNMPProfiles.SNMPOIDTemplate do
 
   - `name`: Template name (e.g., "Interface Statistics")
   - `description`: Description of what the template monitors
-  - `vendor`: Vendor category (standard, cisco, juniper, arista, custom)
+  - `vendor`: Vendor category for a built-in or custom template
   - `category`: Functional category (interface, cpu-memory, environment, bgp, etc.)
   - `oids`: List of OID configurations
   - `is_builtin`: Whether this is a built-in template (read-only)
 
-  ## Vendor Categories
-
-  - `standard`: MIB-II / RFC standard OIDs (work with most devices)
-  - `cisco`: Cisco-specific OIDs
-  - `juniper`: Juniper-specific OIDs
-  - `arista`: Arista-specific OIDs
-  - `custom`: User-created templates
+  See `ServiceRadar.SNMPProfiles.BuiltinTemplates.vendors/0` for the built-in
+  vendor categories.
 
   ## OID List Format
 
