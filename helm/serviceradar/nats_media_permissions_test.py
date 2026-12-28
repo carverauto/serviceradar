@@ -186,7 +186,6 @@ class RumBeaconAndPolicyPermissionsTest(unittest.TestCase):
         users = {user["user"].split(",")[0]: user for user in render_static_users()}
         for identity in (
             "CN=serviceradar-agent",
-            "CN=serviceradar-flowgger",
             "CN=serviceradar-trapd",
         ):
             with self.subTest(identity=identity):

@@ -160,6 +160,7 @@ py_test(
     name = "addon_record_consumer_permissions_test",
     srcs = [
         "addon_record_consumer_permissions_test.py",
+        "nats_acl.py",
         "nats_static_user_permissions_test.py",
     ],
     data = [

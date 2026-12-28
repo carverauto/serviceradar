@@ -10,8 +10,7 @@ same NATS subject matching nats_static_user_permissions_test uses.
 
 import unittest
 
-from nats_static_user_permissions_test import (
-    ADDON_STREAM_ACCESS,
+from nats_acl import (
     chart_subject,
     covers,
     index_users_by_subject,
@@ -19,6 +18,7 @@ from nats_static_user_permissions_test import (
     may_publish,
     render_static_users,
 )
+from nats_static_user_permissions_test import ADDON_STREAM_ACCESS
 
 CONSUMERS = [
     {"identity": "example-consumer", "addons": ["ref-addon"], "returns": True},
