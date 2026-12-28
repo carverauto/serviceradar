@@ -31,6 +31,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
   alias ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Scratch
   alias ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Scripts
   alias ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Subprocess
+  alias ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Topology
   alias ServiceRadar.DB.FixtureConfig
   alias ServiceRadar.Repo.SchemaBootstrap
 
@@ -84,7 +85,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
       Scratch.install_required_extensions!(admin_opts, scratch_db)
 
       on_exit(fn ->
-        Scratch.drop_database!(admin_opts, scratch_db)
+        drop_database!(admin_opts, scratch_db)
       end)
 
       {:ok, scratch_db: scratch_db}
@@ -97,7 +98,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     scratch_db: scratch_db,
     subprocess_ca_file: subprocess_ca_file
   } do
-    first = Subprocess.run_startup_migrations!(admin_url, scratch_db, subprocess_ca_file)
+    first = run_startup_migrations!(admin_url, scratch_db, subprocess_ca_file)
 
     assert first["missing_relations"] == []
     assert first["baseline_count"] == 1
@@ -143,7 +144,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
              "TimescaleDB compression or policy jobs; regenerate the baseline with " <>
              "`bazel run //build/schema_baseline:generate`"
 
-    second = Subprocess.run_startup_migrations!(admin_url, scratch_db, subprocess_ca_file)
+    second = run_startup_migrations!(admin_url, scratch_db, subprocess_ca_file)
 
     assert second["missing_relations"] == []
     assert second["baseline_count"] == 1
@@ -187,7 +188,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     assert expected_applied < length(on_disk),
            "baseline covers no migrations; this test could not detect a full replay"
 
-    result = Subprocess.run_migrator_bootstrap!(admin_url, scratch_db, subprocess_ca_file)
+    result = run_migrator_bootstrap!(admin_url, scratch_db, subprocess_ca_file)
 
     assert result["applied_count"] == expected_applied,
            """
@@ -209,13 +210,12 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     subprocess_ca_file: subprocess_ca_file
   } do
     code =
-      Scripts.subprocess_preamble() <>
-        ~S'''
-        result = ServiceRadar.TestSupport.BaselineRepairProbe.upgrade!()
-        IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
-        '''
+      ~S'''
+      result = ServiceRadar.TestSupport.BaselineRepairProbe.upgrade!()
+      IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
+      '''
 
-    result = Subprocess.run_subprocess!(admin_url, scratch_db, subprocess_ca_file, code)
+    result = run_subprocess!(admin_url, scratch_db, subprocess_ca_file, code)
     assert result["missing_after"] == []
     assert result["repeated"] == []
     assert Enum.all?(result["credited"], &(&1 not in result["applied"]))
@@ -243,31 +243,29 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     Scratch.install_required_extensions!(admin_opts, replay_db)
 
     on_exit(fn ->
-      Scratch.drop_database!(admin_opts, replay_db)
+      drop_database!(admin_opts, replay_db)
     end)
 
     baseline =
-      Subprocess.run_subprocess!(
+      run_subprocess!(
         admin_url,
         scratch_db,
         subprocess_ca_file,
-        Scripts.subprocess_preamble() <>
-          ~S'''
-          result = ServiceRadar.TestSupport.BaselineRepairProbe.apply_baseline_snapshot!()
-          IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
-          '''
+        ~S'''
+        result = ServiceRadar.TestSupport.BaselineRepairProbe.apply_baseline_snapshot!()
+        IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
+        '''
       )
 
     replay =
-      Subprocess.run_subprocess!(
+      run_subprocess!(
         admin_url,
         replay_db,
         subprocess_ca_file,
-        Scripts.subprocess_preamble() <>
-          ~S'''
-          result = ServiceRadar.TestSupport.BaselineRepairProbe.replay_covered_snapshot!()
-          IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
-          '''
+        ~S'''
+        result = ServiceRadar.TestSupport.BaselineRepairProbe.replay_covered_snapshot!()
+        IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
+        '''
       )
 
     assert baseline["ledgers"]["schema_migrations"] != []
@@ -315,7 +313,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
            "baseline covers no migrations; this test could not detect a full replay"
 
     result =
-      Subprocess.run_migrator_bootstrap_with_source!(
+      run_migrator_bootstrap_with_source!(
         admin_url,
         scratch_db,
         subprocess_ca_file,
@@ -342,7 +340,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     scratch_db: scratch_db,
     subprocess_ca_file: subprocess_ca_file
   } do
-    result = Subprocess.run_topology_forward_repair!(admin_url, scratch_db, subprocess_ca_file)
+    result = run_topology_forward_repair!(admin_url, scratch_db, subprocess_ca_file)
 
     # Validate branch: the re-versioned migration accepts the four existing world tables and
     # leaves the invented seeded rows untouched.
@@ -393,5 +391,109 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     end)
 
     assert System.monotonic_time(:millisecond) - started_at >= 4_500
+  end
+
+  defp drop_database!(admin_opts, database) do
+    case Scratch.drop_database(admin_opts, database) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        raise "failed to drop bootstrap scratch database #{database}: #{inspect(reason)}"
+    end
+  end
+
+  defp run_migrator_bootstrap!(admin_url, database, subprocess_ca_file) do
+    run_subprocess!(admin_url, database, subprocess_ca_file, Scripts.migrator_code())
+  end
+
+  defp run_migrator_bootstrap_with_source!(admin_url, database, subprocess_ca_file, source) do
+    run_subprocess!(
+      admin_url,
+      database,
+      subprocess_ca_file,
+      Scripts.migrator_code("platform.#{source}"),
+      [{"SERVICERADAR_TEST_MIGRATION_SOURCE", source}]
+    )
+  end
+
+  defp run_startup_migrations!(admin_url, database, subprocess_ca_file) do
+    run_subprocess!(admin_url, database, subprocess_ca_file, Scripts.startup_code())
+  end
+
+  defp run_topology_forward_repair!(admin_url, database, subprocess_ca_file) do
+    run_subprocess!(
+      admin_url,
+      database,
+      subprocess_ca_file,
+      Topology.topology_forward_repair_code()
+    )
+  end
+
+  defp run_subprocess!(admin_url, database, ca_file, code, extra_env \\ []) do
+    Subprocess.run_subprocess!(
+      admin_url,
+      database,
+      ca_file,
+      subprocess_preamble() <> code,
+      [{"SERVICERADAR_TEST_DATABASE_POOL_SIZE", "2"} | extra_env]
+    )
+  end
+
+  # Everything up to and including `ServiceRadar.Repo.start_link()`. Shared by the startup path
+  # and the migrator path so the two cannot drift in how they boot the Repo -- the
+  # comments here were all earned by a specific failure and are worth having in one place.
+  defp subprocess_preamble do
+    ~S'''
+    {:ok, _} = Application.ensure_all_started(:postgrex)
+    {:ok, _} = Application.ensure_all_started(:ecto_sql)
+    Logger.configure(level: :warning)
+
+    # Load the project config the way `mix run` used to.
+    #
+    # `mix run` evaluated config/config.exs and config/runtime.exs before running the given
+    # code; plain `elixir -e` evaluates neither. Without them ServiceRadar.Repo starts with no
+    # connection settings at all -- config/runtime.exs is what turns
+    # SERVICERADAR_TEST_DATABASE_URL (handed to this process in subprocess_env/2) into the
+    # Repo's url/ssl/pool options. The Repo then retries a connection it can never make and
+    # the parent blocks in System.cmd until ExUnit's timeout kills the whole test, with no
+    # error to show for it.
+    #
+    # Loaded persistently for the same reason //build:elixir_test_config_loader.exs does:
+    # Application.load/1 on an app configured earlier resets its env from its .app file.
+    for file <- ["config/config.exs", "config/runtime.exs"], File.exists?(file) do
+      file
+      |> Config.Reader.read!(env: :test, target: :host)
+      |> Application.put_all_env(persistent: true)
+    end
+
+    Application.put_env(:serviceradar_core, :run_startup_migrations, true)
+    Application.put_env(:serviceradar_core, :repo_enabled, true)
+
+    # config/test.exs gives the Repo an SQL Sandbox pool. That is right for ordinary tests and
+    # wrong for this production-startup subprocess: a long migration holds the sandbox-owned
+    # connection until its 120-second ownership timeout kills the child midway through the
+    # baseline. The subprocess owns a unique scratch database, so use the normal pool exactly
+    # as the standalone migration lifecycle target does.
+    repo_opts =
+      :serviceradar_core
+      |> Application.get_env(ServiceRadar.Repo, [])
+      |> Keyword.drop([:pool, :ownership_timeout, :pool_size])
+      |> Keyword.put(:timeout, :infinity)
+      |> Keyword.put(:pool_size, 2)
+
+    # Test-only hook so one test can boot the Repo the way web-ng configures it
+    # (`migration_source: "ash_schema_migrations"`). Unset everywhere else, where this
+    # changes nothing.
+    repo_opts =
+      case System.get_env("SERVICERADAR_TEST_MIGRATION_SOURCE") do
+        nil -> repo_opts
+        "" -> repo_opts
+        source -> Keyword.put(repo_opts, :migration_source, source)
+      end
+
+    Application.put_env(:serviceradar_core, ServiceRadar.Repo, repo_opts)
+    {:ok, _pid} = ServiceRadar.Repo.start_link()
+    '''
   end
 end

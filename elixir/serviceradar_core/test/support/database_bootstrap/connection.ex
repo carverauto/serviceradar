@@ -43,7 +43,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Connection do
     end
   end
 
-  def subprocess_env(admin_url, database, subprocess_ca_file, extra_env \\ []) do
+  def subprocess_env(admin_url, database, subprocess_ca_file, extra_env) do
     uri = URI.parse(admin_url)
     # Same resolution as the parent's connection, and as ServiceRadar.Repo's. The subprocess
     # boots the real Repo, so handing it a mode the parent did not use would have it fail the
@@ -57,7 +57,6 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Connection do
       [
         {"MIX_ENV", "test"},
         {"SERVICERADAR_TEST_DATABASE_URL", database_url(admin_url, database)},
-        {"SERVICERADAR_TEST_DATABASE_POOL_SIZE", "2"},
         {"CNPG_HOST", uri.host || "localhost"},
         {"CNPG_PORT", Integer.to_string(uri.port || 5432)},
         {"CNPG_DATABASE", database},

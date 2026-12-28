@@ -146,17 +146,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Scratch do
     "'#{String.replace(value, "'", "''")}'"
   end
 
-  def drop_database!(admin_opts, database) do
-    case drop_database(admin_opts, database) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        raise "failed to drop bootstrap scratch database #{database}: #{inspect(reason)}"
-    end
-  end
-
-  defp drop_database(admin_opts, database) do
+  def drop_database(admin_opts, database) do
     Enum.reduce_while(1..5, {:error, :not_attempted}, fn attempt, _acc ->
       case drop_database_once(admin_opts, database) do
         :ok ->

@@ -4,39 +4,10 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Subprocess do
   import ExUnit.Assertions
 
   alias ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Connection
-  alias ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Scripts
-  alias ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest.Topology
 
   @result_prefix "BOOTSTRAP_RESULT:"
 
-  def run_migrator_bootstrap!(admin_url, database, subprocess_ca_file) do
-    run_subprocess!(admin_url, database, subprocess_ca_file, Scripts.migrator_code())
-  end
-
-  def run_migrator_bootstrap_with_source!(admin_url, database, subprocess_ca_file, source) do
-    run_subprocess!(
-      admin_url,
-      database,
-      subprocess_ca_file,
-      Scripts.migrator_code("platform.#{source}"),
-      [{"SERVICERADAR_TEST_MIGRATION_SOURCE", source}]
-    )
-  end
-
-  def run_startup_migrations!(admin_url, database, subprocess_ca_file) do
-    run_subprocess!(admin_url, database, subprocess_ca_file, Scripts.startup_code())
-  end
-
-  def run_topology_forward_repair!(admin_url, database, subprocess_ca_file) do
-    run_subprocess!(
-      admin_url,
-      database,
-      subprocess_ca_file,
-      Topology.topology_forward_repair_code()
-    )
-  end
-
-  def run_subprocess!(admin_url, database, subprocess_ca_file, code, extra_env \\ []) do
+  def run_subprocess!(admin_url, database, subprocess_ca_file, code, extra_env) do
     env = Connection.subprocess_env(admin_url, database, subprocess_ca_file, extra_env)
 
     # `elixir -e`, not `mix run -e`.
