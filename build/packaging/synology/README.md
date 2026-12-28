@@ -90,7 +90,9 @@ private IPv4 address of the NAS. Use a distinct revision for that build.
 The DNS name must resolve to that address from the agent host. In DSM,
 configure a reverse proxy with a trusted HTTPS certificate on port 443
 to HTTP on 127.0.0.1 port 18080. Preserve the Host header and enable
-WebSockets. Restrict inbound access to intended clients.
+WebSockets. Restrict inbound access to intended clients. The site-specific
+build accepts the configured HTTPS origin and the SSH tunnel at
+`http://localhost:18080` or `http://127.0.0.1:18080`.
 
 Use that HTTPS origin when creating an agent package. The remote agent
 downloads its bundle over HTTPS and connects to the same DNS name on

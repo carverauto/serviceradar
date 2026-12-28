@@ -93,3 +93,6 @@ elixir/serviceradar_core/test/fixtures/vulnerability_data/conformance/assess/ori
 # at the tip; retained in PR history.
 e4672c8eb00abfc48ca844547ef0cef7417b143f:elixir/web-ng/test/app_domain/plugins/storage_test.exs:generic-api-key:113
 c357a82cca991df3ad81b3e0366c6717c34bcb38:elixir/web-ng/test/app_domain/plugins/storage_test.exs:generic-api-key:114
+# A synthetic DSM wizard input in the Compose archive test is now generated
+# at runtime. This one historical test literal remains in the PR scan range.
+4ec6c5f117d6af66aeb99d94a8ff7e53e348f3cc:build/packaging/synology/spk_test.py:generic-api-key:189

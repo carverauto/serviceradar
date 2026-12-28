@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import struct
 import subprocess
 import tarfile
@@ -90,6 +91,9 @@ class SynologyPackageTest(unittest.TestCase):
         self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
         env = services["web-ng"]["environment"]
         self.assertIn("PHX_HOST=monitor.example.com", env)
+        self.assertEqual([v for v in env if v.startswith("PHX_CHECK_ORIGIN=")], [
+            "PHX_CHECK_ORIGIN=https://monitor.example.com,http://localhost:18080,http://127.0.0.1:18080"
+        ])
         self.assertIn("SERVICERADAR_GATEWAY_ADDR=monitor.example.com:50052", env)
         self.assertIn("SERVICERADAR_GATEWAY_SERVER_NAME=agent-gateway.serviceradar", env)
         for name, address in [(host, None), (None, "192.0.2.10"), (host, "0.0.0.0"),
@@ -138,6 +142,28 @@ class SynologyPackageTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 spk.project_files(self.release(volumes=[bad]), "1.15.1")
 
+    def test_writer_bind_is_specific_to_read_only_writer_credentials(self):
+        mount = {
+            "type": "volume", "source": "cnpg-credentials",
+            "target": "/etc/serviceradar/cnpg", "read_only": True,
+            "volume": {"subpath": "writer"},
+        }
+        invalid = [
+            ("web-ng", mount),
+            ("telemetry-writer", {**mount, "read_only": False}),
+            ("telemetry-writer", {**mount, "source": "admin-creds"}),
+            ("telemetry-writer", {**mount, "volume": {}}),
+            ("telemetry-writer", {**mount, "volume": {"subpath": "writer/other"}}),
+            ("telemetry-writer", {**mount, "target": "/other"}),
+        ]
+        for service, item in invalid:
+            project = {
+                "volumes": {"cnpg-credentials": {}, "admin-creds": {}},
+                "services": {service: {"volumes": [item]}},
+            }
+            with self.subTest(service=service, mount=item), self.assertRaises(ValueError):
+                spk.bind_storage(project)
+
     def test_packages_verified_compose_release_archive(self):
         locator = runfiles.Create()
         archive_bytes = Path(locator.Rlocation(os.environ["COMPOSE_ARCHIVE"])).read_bytes()
@@ -183,11 +209,12 @@ class SynologyPackageTest(unittest.TestCase):
                     expected_ports["agent-gateway"] = ["192.0.2.10:50052:50052"]
                 self.assertEqual(published, expected_ports)
                 with tempfile.TemporaryDirectory() as tmp:
+                    password = secrets.token_hex(12)
                     env = {
                         "SYNOPKG_PKG_STATUS": "INSTALL",
                         "SYNOPKG_PKGVAR": tmp,
-                        "wizard_sr_password": "Synthetic-Pass-1234",
-                        "wizard_sr_confirm": "Synthetic-Pass-1234",
+                        "wizard_sr_password": password,
+                        "wizard_sr_confirm": password,
                     }
                     subprocess.run(["sh"], input=postinst, env=env, check=True, capture_output=True)
                     for path in (

@@ -4,6 +4,12 @@ import json
 import re
 
 
+DATA_ROOT = "/var/packages/ServiceRadar/var/data"
+DATA_KEY_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+WRITER_VOLUME = "cnpg-credentials"
+WRITER_DIR = f"{WRITER_VOLUME}/writer"
+
+
 def install_ui():
     def field(key, label):
         return {
@@ -67,7 +73,7 @@ esac
 
 
 def postinst(services):
-    prefix = "/var/packages/ServiceRadar/var/data/"
+    prefix = DATA_ROOT + "/"
     keys = set()
     for service in services.values():
         for mount in service.get("volumes", []):
@@ -76,12 +82,12 @@ def postinst(services):
             if not mount.startswith(prefix):
                 continue
             rel = mount[len(prefix):].split(":", 1)[0]
-            parts = rel.split("/")
-            if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", part) for part in parts):
+            if rel == WRITER_DIR:
+                keys.add(WRITER_VOLUME)
+            elif not DATA_KEY_RE.fullmatch(rel):
                 raise ValueError("invalid DSM data directory")
-            for depth in range(1, len(parts) + 1):
-                keys.add("/".join(parts[:depth]))
-    ordered = sorted(keys, key=lambda key: (key.count("/"), key))
+            keys.add(rel)
+    ordered = sorted(keys)
     return VALIDATE + b"""
 umask 077
 root="${SYNOPKG_PKGVAR:?}/data"
@@ -131,7 +137,7 @@ def configure_worker(files, worker):
     files["serviceradar/dsm-bootstrap.sh"] = BOOTSTRAP
     worker["volumes"].extend([
         "./dsm-bootstrap.sh:/dsm-bootstrap.sh:ro",
-        "/var/packages/ServiceRadar/var/data/bootstrap:/bootstrap",
+        f"{DATA_ROOT}/bootstrap:/bootstrap",
     ])
     worker["working_dir"] = "/"
     worker["command"] = ["sh", "/dsm-bootstrap.sh"]

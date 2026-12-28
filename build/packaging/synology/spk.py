@@ -58,8 +58,6 @@ def install_mdex(files, web):
     )
 
 
-DATA_ROOT = "/var/packages/ServiceRadar/var/data"
-DATA_KEY_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 PERSISTENT_PATHS = {
     "logs": "logs",
     "docker/compose/rules/device-enrichment": "device-enrichment-rules",
@@ -67,7 +65,7 @@ PERSISTENT_PATHS = {
 
 
 def _validate_volume(key, volumes):
-    if not isinstance(key, str) or not DATA_KEY_RE.fullmatch(key) or key not in volumes:
+    if not isinstance(key, str) or not wizard.DATA_KEY_RE.fullmatch(key) or key not in volumes:
         raise ValueError(f"unknown data mount: {key}")
     if (volumes[key] or {}).keys() - {"name"}:
         raise ValueError(f"unsupported volume options: {key}")
@@ -77,39 +75,23 @@ def bind_storage(project):
     """Resolve the release's volume sources under DSM's persistent package path."""
     volumes = project.pop("volumes")
     services = project["services"]
-    for service in services.values():
+    for name, service in services.items():
         mounts = service.get("volumes", [])
         for index, mount in enumerate(mounts):
             if isinstance(mount, dict):
-                if mount.keys() - {"type", "source", "target", "read_only", "volume"}:
-                    raise ValueError(f"unsupported mount options: {mount}")
-                if mount.get("type") != "volume":
-                    raise ValueError(f"unsupported mount type: {mount.get('type')}")
-                key = mount.get("source")
-                _validate_volume(key, volumes)
-                target = mount.get("target")
-                if not isinstance(target, str) or not target.startswith("/") or ":" in target:
-                    raise ValueError(f"invalid mount target: {target}")
-                read_only = mount.get("read_only", False)
-                if not isinstance(read_only, bool):
-                    raise ValueError(f"invalid read_only flag: {read_only}")
-                options = mount.get("volume")
-                if options is None:
-                    options = {}
-                if not isinstance(options, dict) or options.keys() - {"subpath"}:
-                    raise ValueError(f"unsupported volume mount options: {options}")
-                subpath = options.get("subpath")
-                if subpath is not None:
-                    if (
-                        not isinstance(subpath, str)
-                        or not subpath
-                        or not all(DATA_KEY_RE.fullmatch(part) for part in subpath.split("/"))
-                    ):
-                        raise ValueError(f"invalid volume subpath: {subpath}")
-                    source = f"{DATA_ROOT}/{key}/{subpath}"
-                else:
-                    source = f"{DATA_ROOT}/{key}"
-                mounts[index] = f"{source}:{target}" + (":ro" if read_only else "")
+                # Only the telemetry writer uses a subdirectory of the shared volume.
+                target = "/etc/serviceradar/cnpg"
+                expected = {
+                    "type": "volume",
+                    "source": wizard.WRITER_VOLUME,
+                    "target": target,
+                    "read_only": True,
+                    "volume": {"subpath": "writer"},
+                }
+                if name != "telemetry-writer" or mount != expected or mount["read_only"] is not True:
+                    raise ValueError("unsupported Compose volume mount")
+                _validate_volume(wizard.WRITER_VOLUME, volumes)
+                mounts[index] = f"{wizard.DATA_ROOT}/{wizard.WRITER_DIR}:{target}:ro"
                 continue
             if not isinstance(mount, str):
                 raise ValueError("expected Compose mount syntax")
@@ -123,10 +105,10 @@ def bind_storage(project):
                 if not rel.parts or ".." in rel.parts:
                     raise ValueError(f"invalid relative mount: {key}")
                 mapped = PERSISTENT_PATHS.get(rel.as_posix())
-                mounts[index] = f"{DATA_ROOT}/{mapped}:{target}" if mapped else mount
+                mounts[index] = f"{wizard.DATA_ROOT}/{mapped}:{target}" if mapped else mount
                 continue
             _validate_volume(key, volumes)
-            mounts[index] = f"{DATA_ROOT}/{key}:{target}"
+            mounts[index] = f"{wizard.DATA_ROOT}/{key}:{target}"
 
     # Bind mounts lack Docker's image-directory ownership initialization.
     owned = {"datasvc-data", "device-enrichment-rules", "log-collector-data", "logs"}
@@ -135,23 +117,23 @@ def bind_storage(project):
         for service in services.values()
         if service.get("user") == "10001:10001"
         for mount in service.get("volumes", [])
-        if mount.startswith(DATA_ROOT + "/")
-        for parts in [mount[len(DATA_ROOT) + 1:].split(":")]
+        if mount.startswith(wizard.DATA_ROOT + "/")
+        for parts in [mount[len(wizard.DATA_ROOT) + 1:].split(":")]
         if parts[0] in owned and (len(parts) < 3 or "ro" not in parts[2].split(","))
     }
     if paths:
         services["storage-init"] = {
             "image": services["config-updater"]["image"],
             "user": "0:0",
-            "volumes": [f"{DATA_ROOT}/{key}:/storage/{key}" for key in sorted(paths)],
+            "volumes": [f"{wizard.DATA_ROOT}/{key}:/storage/{key}" for key in sorted(paths)],
             "command": ["sh", "-ec", "chown 10001:10001 /storage/* && chmod 750 /storage/*"],
         }
         for name, service in services.items():
             if name == "storage-init" or service.get("user") != "10001:10001":
                 continue
             if any(
-                mount.startswith(DATA_ROOT + "/")
-                and mount[len(DATA_ROOT) + 1:].split(":", 1)[0] in paths
+                mount.startswith(wizard.DATA_ROOT + "/")
+                and mount[len(wizard.DATA_ROOT) + 1:].split(":", 1)[0] in paths
                 for mount in service.get("volumes", [])
             ):
                 service.setdefault("depends_on", {})["storage-init"] = {
@@ -173,7 +155,7 @@ def agent_access(services, host, lan_ip):
     web = services["web-ng"]
     settings = {
         "PHX_HOST": host,
-        "PHX_CHECK_ORIGIN": "https://" + host,
+        "PHX_CHECK_ORIGIN": f"https://{host},http://localhost:18080,http://127.0.0.1:18080",
         "SERVICERADAR_GATEWAY_ADDR": host + ":50052",
         "SERVICERADAR_GATEWAY_SERVER_NAME": "agent-gateway.serviceradar",
     }
