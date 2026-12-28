@@ -24,7 +24,7 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentE2ETest do
   alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
-  alias ServiceRadar.NetworkDiscovery.TopologyGraph
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild.DgraphRebuild
   alias ServiceRadar.NetworkDiscovery.TopologyProjectionWorker
   alias ServiceRadar.Repo
@@ -151,7 +151,16 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentE2ETest do
 
     assert :ok = TopologyProjectionWorker.perform(job)
     assert_attachment(endpoint_uid)
-    assert :ok = TopologyGraph.run_global_passes()
+
+    assert {:ok,
+            %{
+              lock_skipped: false,
+              mapper_evidence_edges: 1,
+              after_prune_edges: 0,
+              input_fingerprint: "dgraph:" <> _,
+              same_port_demotions: {:ok, _}
+            }} = CanonicalRebuild.rebuild_canonical_links_from_current_with_stats()
+
     assert_attachment(endpoint_uid)
   end
 
