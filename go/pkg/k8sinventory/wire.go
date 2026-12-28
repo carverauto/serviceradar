@@ -16,12 +16,14 @@ const (
 	nodeSchema     = "serviceradar.k8s_nodes.v1"
 )
 
-var snapshotCodec = proto.MarshalOptions{Deterministic: true}
+func marshalSnapshot(buf []byte, msg proto.Message) ([]byte, error) {
+	return proto.MarshalOptions{Deterministic: true}.MarshalAppend(buf, msg)
+}
 
 // Clocks are only filled after comparing this content with the last publish.
 // Stable ordering includes maps, so annotation ordering cannot cause a resend.
 func snapshotDigest(msg proto.Message) (string, []byte, error) {
-	raw, err := snapshotCodec.Marshal(msg)
+	raw, err := marshalSnapshot(nil, msg)
 	if err != nil {
 		return "", nil, err
 	}
@@ -72,7 +74,7 @@ func encodeEndpoints(mode string, s Snapshot, msg *edgev1.K8SPublicEndpointsSnap
 	for i, ep := range msg.Endpoints {
 		ep.ObservedAt = clock.stamp(s.Endpoints[i].ObservedAt)
 	}
-	return snapshotCodec.MarshalAppend(buf, msg)
+	return marshalSnapshot(buf, msg)
 }
 
 func encodeNodes(mode string, s NodeSnapshot, msg *collectorv1.NodeSnapshot, buf []byte) ([]byte, error) {
@@ -84,7 +86,7 @@ func encodeNodes(mode string, s NodeSnapshot, msg *collectorv1.NodeSnapshot, buf
 	for i, node := range msg.Nodes {
 		node.ObservedAt = clock.stamp(s.Nodes[i].ObservedAt)
 	}
-	return snapshotCodec.MarshalAppend(buf, msg)
+	return marshalSnapshot(buf, msg)
 }
 
 // Allocate one backing array for the protobuf messages in each repeated field.
