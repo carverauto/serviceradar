@@ -8,8 +8,10 @@ a trusted private network.
 
 ## Choose a host
 
-These are candidate targets pending live installation, restart, upgrade and
-restore tests. No minimum OS or Compose version has been certified. Start with
+Live installation, restart, upgrade and restore checks for the targets in
+[proposal #8066](https://github.com/carverauto/serviceradar/pull/8066)
+remain open in [issue #590](https://github.com/carverauto/serviceradar/issues/590).
+No minimum OS or Compose version has been certified. Start with
 Linux AMD64, Docker Engine and Compose v2 or newer. Budget 4 CPUs and 8 GiB
 RAM as a starting estimate. Reserve at least 36 GiB for the small NATS profile
 alone, plus space for images, databases, logs and backups. Check the Docker

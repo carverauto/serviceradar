@@ -50,7 +50,10 @@ docker compose up -d
 docker compose logs config-updater | grep "Password:"
 ```
 
-Access ServiceRadar at http://localhost (Caddy). Log in with `root@localhost` and the password from the logs. The API is available at http://localhost/api (via proxy) or http://localhost:8090.
+With the default ports, open http://localhost and log in with `root@localhost`
+and the password from the logs. Caddy serves the API at `/api` on the same
+host and port. If you changed the HTTP port, use the host port shown by
+`docker compose port caddy 80`.
 
 MCP at `/mcp` is off by default. Enable it with
 `SERVICERADAR_MCP_ENABLED=true` and see [MCP Integration](./mcp-integration.md)
