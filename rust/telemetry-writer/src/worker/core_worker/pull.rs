@@ -92,6 +92,7 @@ impl CoreWorker {
                 Ok(Some(msg)) => {
                     self.bindings[idx].pending = (Instant::now(), msg.pending);
                     self.ingest(io, idx, msg).await;
+                    self.bindings[idx].sync_recovery_state();
                 }
                 Err(err) => {
                     warn!(error = %err, "pull stream failed; rebinding");
@@ -317,10 +318,7 @@ impl CoreWorker {
                         return false;
                     }
                     let lease = &self.leases.held[&id];
-                    if state.bound_fence != Some(lease.fencing_token) {
-                        session.resume_handoff(&lease.returned);
-                    }
-                    state.bound_fence = Some(lease.fencing_token);
+                    state.apply_lease_recovery(&mut session, lease);
                 }
                 info!(
                     stream = binding.stream,
@@ -397,6 +395,7 @@ impl CoreWorker {
                 }
                 let result = self.issue_pull(bi, grant_msgs, grant_bytes).await;
                 let state = &mut self.bindings[bi];
+                state.sync_recovery_state();
                 let Some(result) = result else { return processed > 0 };
                 match result {
                     Ok(None) => return processed > 0,
@@ -425,6 +424,7 @@ impl CoreWorker {
                     let held_before = self.held.len();
                     let length = pulled.byte_len;
                     self.ingest(io, bi, pulled).await;
+                    self.bindings[bi].sync_recovery_state();
                     if self.held.len() > held_before {
                         let held = &mut self.bindings[bi].held_usage;
                         held.0 += 1;

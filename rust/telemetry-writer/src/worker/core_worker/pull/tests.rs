@@ -383,3 +383,125 @@ async fn ordered_handoff_redelivers_despite_consumer_info_slower_than_a_poll_tur
     assert_eq!(msg.handle.delivered, 2);
     proxy.abort();
 }
+
+#[tokio::test]
+async fn same_fence_rebind_reuses_recovery_state_while_new_fence_waits() {
+    use async_nats::jetstream;
+    use jetstream_pull::BlockLease;
+
+    let nats = crate::test_nats::start_nats().await;
+    let stream = nats
+        .js
+        .create_stream(jetstream::stream::Config {
+            name: "REBIND_RECOVERY".into(),
+            subjects: vec!["example.rebind".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    stream
+        .create_consumer(jetstream::consumer::pull::Config {
+            durable_name: Some("ordered".into()),
+            ack_wait: Duration::from_secs(300),
+            max_deliver: -1,
+            backoff: [300].map(Duration::from_secs).to_vec(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let bind = || {
+        jetstream_pull::BindOnlyConsumer::new(
+            nats.js.clone(),
+            "REBIND_RECOVERY",
+            "ordered",
+            Default::default(),
+        )
+        .unwrap()
+        .into_session_with_retry(true)
+    };
+    let binding = *crate::worker::routing::BINDINGS
+        .iter()
+        .find(|b| b.dataset == DatasetId::Logs)
+        .unwrap();
+    let mut state = super::budget::BindingState::new(
+        binding,
+        "ordered".into(),
+        Some(0),
+    );
+    let lease = |fencing_token| BlockLease {
+        block_id: 0,
+        owner_id: "writer-0:core-0".into(),
+        fencing_token,
+        revision: fencing_token,
+        returned: Default::default(),
+        expires_at_unix_ms: u64::MAX,
+    };
+
+    // 1. Fence 1 finishes initial recovery (no ack_pending).
+    let mut s1 = bind().await.unwrap();
+    state.apply_lease_recovery(&mut s1, &lease(1));
+    assert!(!s1.is_recovering());
+    assert_eq!(state.recovered_fence, Some(1));
+    assert_eq!(state.recovery_deadline, None);
+
+    // Leave a message ack_pending so any fresh PullSession sets a 300s wait.
+    nats.js
+        .publish("example.rebind", "held".into())
+        .await
+        .unwrap()
+        .await
+        .unwrap();
+    s1.pull(1, 1 << 20).await.unwrap().unwrap();
+    let held = s1
+        .next_message_timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut batcher = s1.create_ack_batcher();
+    batcher.queue_backoff_nak(held.handle, Duration::from_secs(300));
+    batcher.flush().await.unwrap();
+    drop(s1);
+    nats.js
+        .publish("example.rebind", "fresh".into())
+        .await
+        .unwrap()
+        .await
+        .unwrap();
+
+    // Same-fence rebind after completed recovery clears the 300s wait and pulls immediately.
+    let mut s1_rebind = bind().await.unwrap();
+    assert!(s1_rebind.is_recovering());
+    state.apply_lease_recovery(&mut s1_rebind, &lease(1));
+    assert!(!s1_rebind.is_recovering());
+    let start = Instant::now();
+    assert!(s1_rebind.pull(1, 1 << 20).await.unwrap().is_some());
+    let fresh = s1_rebind
+        .next_message_timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.message.payload.as_ref(), b"fresh");
+    assert!(start.elapsed() < Duration::from_secs(2));
+    drop(s1_rebind);
+
+    // 2. New fence takeover still enforces the full predecessor recovery wait.
+    let mut s2 = bind().await.unwrap();
+    state.apply_lease_recovery(&mut s2, &lease(2));
+    assert!(s2.is_recovering());
+    assert_eq!(state.bound_fence, Some(2));
+    assert_eq!(state.recovered_fence, None);
+    let initial_deadline = state.recovery_deadline.expect("recovery deadline recorded");
+    assert!(initial_deadline > Instant::now() + Duration::from_secs(250));
+    assert!(s2.pull(1, 1 << 20).await.unwrap().is_none());
+    drop(s2);
+
+    // 3. Same-fence rebind during in-progress recovery preserves the original deadline.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut s2_rebind = bind().await.unwrap();
+    let fresh_deadline = s2_rebind.recovery_deadline().unwrap();
+    assert!(fresh_deadline > initial_deadline);
+    state.apply_lease_recovery(&mut s2_rebind, &lease(2));
+    assert_eq!(s2_rebind.recovery_deadline(), Some(initial_deadline));
+    assert_eq!(state.recovery_deadline, Some(initial_deadline));
+    assert_eq!(state.recovered_fence, None);
+}

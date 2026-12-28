@@ -35,6 +35,8 @@ pub(in crate::worker::core_worker) struct BindingState {
     pub(in crate::worker::core_worker) session: Option<PullSession>,
     pub(in crate::worker::core_worker) pending_acks: Vec<AckHandle>,
     pub(super) bound_fence: Option<u64>,
+    pub(super) recovered_fence: Option<u64>,
+    pub(super) recovery_deadline: Option<Instant>,
     pub(super) next_bind_at: Instant,
     pub(super) bind_backoff: Duration,
     pub(super) held_usage: (usize, usize),
@@ -55,6 +57,8 @@ impl BindingState {
             session: None,
             pending_acks: Vec::new(),
             bound_fence: None,
+            recovered_fence: None,
+            recovery_deadline: None,
             next_bind_at: Instant::now(),
             bind_backoff: REBIND_INITIAL,
             held_usage: (0, 0),
@@ -91,6 +95,41 @@ impl BindingState {
             && session.last_settlement().is_some_and(|s| matches!(s.reason, Expired | ServerNoMessages | ServerTimeout))
         {
             self.pending = (Instant::now(), 0);
+        }
+    }
+
+    pub(super) fn apply_lease_recovery(
+        &mut self,
+        session: &mut PullSession,
+        lease: &jetstream_pull::BlockLease,
+    ) {
+        if self.bound_fence == Some(lease.fencing_token) {
+            if self.recovered_fence == Some(lease.fencing_token) {
+                session.clear_recovery();
+            } else if let Some(deadline) = self.recovery_deadline {
+                session.clamp_recovery_deadline(deadline);
+            }
+        } else {
+            session.resume_handoff(&lease.returned);
+            self.recovered_fence = None;
+        }
+        self.bound_fence = Some(lease.fencing_token);
+        self.recovery_deadline = session.recovery_deadline();
+        if self.recovery_deadline.is_none() {
+            self.recovered_fence = Some(lease.fencing_token);
+        }
+    }
+
+    pub(super) fn sync_recovery_state(&mut self) {
+        let (Some(session), Some(fence)) = (&self.session, self.bound_fence) else {
+            return;
+        };
+        if session.is_recovering() {
+            self.recovered_fence = None;
+            self.recovery_deadline = session.recovery_deadline();
+        } else {
+            self.recovered_fence = Some(fence);
+            self.recovery_deadline = None;
         }
     }
 

@@ -176,6 +176,25 @@ impl PullSession {
         }
     }
 
+    /// Clears predecessor recovery state when the same lease fence already
+    /// completed recovery (no crashed predecessor exists).
+    pub fn clear_recovery(&mut self) {
+        self.recover_after = None;
+    }
+
+    /// Clamps an in-progress recovery deadline so a same-fence rebind never
+    /// restarts or extends the predecessor wait.
+    pub fn clamp_recovery_deadline(&mut self, deadline: Instant) {
+        if let Some(current) = self.recover_after.as_mut() {
+            *current = (*current).min(deadline);
+        }
+    }
+
+    /// Current recovery wait deadline, if recovery is still active.
+    pub fn recovery_deadline(&self) -> Option<Instant> {
+        self.recover_after
+    }
+
     pub fn requeue_ordered(&mut self, mut delivery: PulledMessage) {
         let attempt = delivery.retry_attempt();
         let delay = self.config.retry_delay(attempt);
@@ -334,6 +353,17 @@ impl PullSession {
                     let (pulled, settlement) = self.accept_message(raw, received_at)?;
                     if let Some(settlement) = settlement {
                         self.finish_pull_transport(settlement);
+                    }
+                    // JetStream delivers ready redeliveries before fresh messages.
+                    // Once recover_after has elapsed, a fresh delivery proves all
+                    // ready predecessor redeliveries have drained even if unrelated
+                    // messages remain in ack_pending (e.g. long backoff).
+                    if pulled.handle.delivered == 1
+                        && self
+                            .recover_after
+                            .is_some_and(|after| received_at >= after)
+                    {
+                        self.recover_after = None;
                     }
                     return Ok(Some(pulled));
                 }

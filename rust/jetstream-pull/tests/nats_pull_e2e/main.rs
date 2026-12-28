@@ -485,3 +485,101 @@ async fn expired_membership_is_removed_and_fences_survive_expiration() {
     assert_eq!(client.active_replicas("new", 2).await.unwrap(), vec![("new".to_owned(), 2)]);
     assert!(client.acquire(1).await.unwrap().fencing_token > first.fencing_token);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_delivery_after_recovery_wait_clears_recovery_with_ack_pending() {
+    let Some(nats) = start_nats().await else {
+        return;
+    };
+
+    let stream = nats
+        .js
+        .create_stream(stream::Config {
+            name: "FRESH_RECOVERY".to_string(),
+            subjects: vec!["fresh_recovery.>".to_string()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    stream
+        .create_consumer(consumer::pull::Config {
+            durable_name: Some("ordered-fresh".to_string()),
+            ack_policy: AckPolicy::Explicit,
+            ack_wait: Duration::from_secs(30),
+            max_deliver: -1,
+            backoff: vec![Duration::from_millis(100), Duration::from_secs(30)],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    for payload in ["backoff-item", "fresh-1", "fresh-2"] {
+        nats.js
+            .publish("fresh_recovery.a", payload.into())
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+    }
+
+    let cfg = PullConfig {
+        max_messages: 8,
+        expires: Duration::from_secs(3),
+        idle_heartbeat: Duration::from_secs(1),
+        ..Default::default()
+    };
+    let bind = || {
+        BindOnlyConsumer::new(nats.js.clone(), "FRESH_RECOVERY", "ordered-fresh", cfg.clone())
+            .unwrap()
+            .into_session_with_retry(true)
+    };
+
+    // Put one message into a long NAK backoff while num_redelivered is still 0,
+    // so a new ordered session waits only backoff.first() (100ms) even though
+    // num_ack_pending remains 1.
+    let mut s1 = bind().await.unwrap();
+    s1.pull(1, 1024 * 1024).await.unwrap().unwrap();
+    let held = s1
+        .next_message_timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.message.payload.as_ref(), b"backoff-item");
+    let mut batcher = s1.create_ack_batcher();
+    batcher.queue_backoff_nak(held.handle, Duration::from_secs(30));
+    batcher.flush().await.unwrap();
+    drop(s1);
+
+    let mut s2 = bind().await.unwrap();
+    assert!(s2.is_recovering());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // First pull after recover_after elapses sees num_ack_pending == 1 and
+    // receives fresh-1 (delivered == 1), clearing recovery mode.
+    s2.pull(4, 1024 * 1024).await.unwrap().unwrap();
+    let fresh_1 = s2
+        .next_message_timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .expect("fresh-1 must arrive after recovery wait");
+    assert_eq!(fresh_1.handle.delivered, 1);
+    assert_eq!(fresh_1.message.payload.as_ref(), b"fresh-1");
+    assert!(
+        !s2.is_recovering(),
+        "fresh delivery after recover_after must clear recovery mode even when another message stays ack_pending"
+    );
+
+    // Without acking fresh-1, pipelining must now proceed immediately.
+    let next_pull = s2
+        .pull(4, 1024 * 1024)
+        .await
+        .unwrap()
+        .expect("recovery must no longer block pipelined pull while fresh-1 is in flight");
+    assert_eq!(next_pull.batch, 4);
+    let fresh_2 = s2
+        .next_message_timeout(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .expect("fresh-2 must arrive via pipelined pull");
+    assert_eq!(fresh_2.message.payload.as_ref(), b"fresh-2");
+}
