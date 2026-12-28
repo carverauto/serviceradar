@@ -305,6 +305,62 @@ fn concurrent_busy_bindings_share_worker_budget_without_starvation() {
     );
 }
 
+#[test]
+fn zero_pending_deliveries_stay_busy_until_idle_and_terminated_pulls_back_off() {
+    use jetstream_pull::PullSettlementReason::{ServerNoMessages, ServerTerminated};
+
+    let binding = *crate::worker::routing::BINDINGS
+        .iter()
+        .find(|b| b.dataset == DatasetId::EdgeRecord)
+        .unwrap();
+    let mut state = super::budget::BindingState::new(
+        binding,
+        "serviceradar-event-writer-edge-record".into(),
+        Some(0),
+    );
+    let t0 = Instant::now();
+    assert!(!state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+
+    // Redelivery with pending=0 marks the binding active so the next pull upgrades
+    // out of single-message idle probe caps.
+    state.observe_delivery(0, t0);
+    assert!(state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+
+    // A true idle settlement drops it back to idle probe caps.
+    state.apply_settlement(&ServerNoMessages, 0, t0 + Duration::from_secs(1));
+    assert!(!state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+
+    // Immediate 409 ServerTerminated applies capped exponential backoff instead of spinning.
+    state.apply_settlement(
+        &ServerTerminated("Consumer is Waiting".into()),
+        0,
+        t0 + Duration::from_secs(2),
+    );
+    let first_wake = state.next_pull_at.expect("backoff scheduled");
+    assert_eq!(first_wake - (t0 + Duration::from_secs(2)), Duration::from_millis(250));
+
+    state.apply_settlement(
+        &ServerTerminated("Consumer is Waiting".into()),
+        0,
+        first_wake,
+    );
+    let second_wake = state.next_pull_at.expect("second backoff scheduled");
+    assert_eq!(second_wake - first_wake, Duration::from_millis(500));
+
+    // A subsequent delivery clears backoff and restores busy batching.
+    state.observe_delivery(0, second_wake);
+    assert!(state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+    state.apply_settlement(&ServerTerminated("transient".into()), 0, second_wake);
+    assert_eq!(
+        state.next_pull_at.unwrap() - second_wake,
+        Duration::from_millis(250)
+    );
+}
+
 #[tokio::test]
 async fn ready_subscription_behind_idle_bindings_has_one_wait_budget() {
     use crate::worker::{WorkerPool, WriterConfig};
