@@ -5,10 +5,9 @@
 # target that ran no benchmark, which is the exact defect this driver exists to catch, one level
 # up. The driver therefore starts ExUnit itself, with no exclusions.
 #
-# Nothing here starts the application or a Repo. Both benches this drives are pure: the metric
-# profile decodes protobufs off disk, and the pull/buffering bench exercises EventWriter's
-# buffering logic in-process. `metric_fixture_cnpg_insert.exs` is the one that needs a database,
-# and it is deliberately not driven here.
+# Nothing here starts the application or a Repo. The bench this drives is pure: the metric
+# profile decodes protobufs off disk. `metric_fixture_cnpg_insert.exs` is the one that needs a
+# database, and it is deliberately not driven here.
 Application.ensure_all_started(:telemetry)
 
 # An interrupted ExUnit run must fail, not pass: SIGTERM otherwise shuts the

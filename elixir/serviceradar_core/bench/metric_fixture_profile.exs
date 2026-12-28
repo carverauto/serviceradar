@@ -212,12 +212,16 @@ defmodule ServiceRadar.Bench.MetricFixtureProfile do
     end)
   end
 
-  defp strip_raw_cli_newline(payload) do
+  defp strip_raw_cli_newline(payload) when byte_size(payload) > 0 do
+    size = byte_size(payload) - 1
+
     case payload do
-      <<body::binary-size(byte_size(payload) - 1), ?\n>> -> body
+      <<body::binary-size(^size), ?\n>> -> body
       _ -> payload
     end
   end
+
+  defp strip_raw_cli_newline(payload), do: payload
 
   defp env(name, default), do: System.get_env(name) || default
 
