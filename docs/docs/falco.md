@@ -26,10 +26,9 @@ Falcosidekick should use the dedicated shared cert files:
 
 - **Falco** detects suspicious syscalls and k8s audit events on each node.
 - **Falcosidekick** forwards events to NATS (mTLS) and exports OTLP metrics.
-- **ServiceRadar** EventWriter uses dual-path ingestion:
-  - Writes all Falco payloads to `platform.logs` as raw records.
-  - Auto-promotes `Warning` and higher priorities to `platform.ocsf_events`.
-  - Evaluates `Critical` and higher promoted events with a seeded stateful alert rule.
+- The **ServiceRadar telemetry writer** stores raw Falco payloads in
+  `platform.logs` and promotes `Warning` and higher priorities to `platform.ocsf_events`.
+- **Core** evaluates `Critical` and higher promoted events with a seeded stateful alert rule.
 
 ## Incident-Based Alerting
 
@@ -100,7 +99,7 @@ curl -X POST https://your-instance.serviceradar.cloud/api/admin/collectors \
 ### Step 2: Verify The Shared Event Stream
 
 Falcosidekick publishes to `falco.logs`. ServiceRadar stores that subject in
-the shared `events` JetStream stream and the EventWriter consumes it from
+the shared `events` JetStream stream and the Rust telemetry writer consumes it from
 there. Confirm the stream includes `falco.logs` before sending test events:
 
 ```bash
@@ -362,10 +361,10 @@ Use this path when the ServiceRadar control plane runs with `docker compose`.
 Falco still needs to run on the host or in a Kubernetes cluster that has
 kernel/runtime visibility; the Compose stack acts as the NATS/CNPG/UI sink.
 
-### Step 1: Start ServiceRadar With EventWriter Enabled
+### Step 1: Start ServiceRadar
 
-Follow the [Docker Compose quick start](./docker-setup.md#quick-start) with
-EventWriter enabled.
+Follow the [Docker Compose quick start](./docker-setup.md#quick-start) and
+keep the default telemetry writer settings.
 
 Regenerate certs if your `cert-data` volume was created before Falcosidekick
 certs were available:

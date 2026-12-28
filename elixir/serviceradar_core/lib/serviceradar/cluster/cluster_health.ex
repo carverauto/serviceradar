@@ -275,8 +275,6 @@ defmodule ServiceRadar.ClusterHealth do
 
     try do
       status = EventWriterHealth.status()
-      # Every core replica runs EventWriter workers, so the deployment is only
-      # healthy when each replica's workers are.
       cluster = EventWriterHealth.cluster_status(@event_writer_rpc_timeout)
 
       %{
