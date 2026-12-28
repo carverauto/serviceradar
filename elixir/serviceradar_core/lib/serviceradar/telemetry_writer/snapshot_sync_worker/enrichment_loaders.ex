@@ -392,10 +392,16 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     |> Ash.read(actor: actor)
   end
 
-  @doc "Loads active provider CIDRs (cached by snapshot metadata), active prefix tags, and unexpired IP geo cache entries."
-  @spec load_network_tries(function(), function(), map()) ::
+  @default_geo_cache_ttl_ms to_timeout(minute: 15)
+
+  @doc """
+  Loads active provider CIDRs (cached by snapshot metadata), active prefix tags,
+  and unexpired IP geo cache entries (cached for `geo_cache_ttl_ms`, default 15
+  minutes, so individual IP expirations do not churn the `network_tries` object).
+  """
+  @spec load_network_tries(function(), function(), map(), keyword()) ::
           {{:ok, binary()} | {:error, term()}, map()}
-  def load_network_tries(query_maps, q, cache \\ %{}) do
+  def load_network_tries(query_maps, q, cache \\ %{}, opts \\ []) do
     {providers_result, cache} =
       load_cached_snapshot(
         query_maps,
@@ -409,20 +415,24 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
         :providers
       )
 
+    {geo_result, cache} = load_cached_geo(query_maps, q, cache, opts)
+
     result =
       with {:ok, providers_json} <- providers_result,
            {:ok, tag_rows} <- query_maps.(q, @active_prefix_tags_sql, []),
-           {:ok, geo_rows} <- query_maps.(q, @geo_cache_sql, []) do
+           {:ok, geo} <- geo_result do
         prefix_tags =
           tag_rows
           |> Enum.reject(
             &(&1["source"] == "provider" and not FlowEnrichment.provider_trie_enabled?())
           )
           |> Enum.map(fn row ->
-            %{"cidr" => to_string(row["cidr"]), "tags" => string_list(row["tags"])}
+            %{
+              "cidr" => to_string(row["cidr"]),
+              "tags" => row["tags"] |> string_list() |> Enum.sort()
+            }
           end)
-
-        geo = Enum.flat_map(geo_rows, &encode_geo_entry/1)
+          |> Enum.sort_by(&{&1["cidr"], &1["tags"]})
 
         {:ok,
          Jason.encode!(%{
@@ -435,6 +445,41 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
       end
 
     {result, cache}
+  end
+
+  defp load_cached_geo(query_maps, q, cache, opts) do
+    now_ms = Keyword.get(opts, :now_ms, System.monotonic_time(:millisecond))
+
+    ttl_ms =
+      Keyword.get(
+        opts,
+        :geo_cache_ttl_ms,
+        Application.get_env(
+          :serviceradar_core,
+          :network_tries_geo_cache_ttl_ms,
+          @default_geo_cache_ttl_ms
+        )
+      )
+
+    case Map.get(cache, :geo) do
+      {fetched_at_ms, cached_geo}
+      when is_integer(fetched_at_ms) and is_list(cached_geo) and now_ms - fetched_at_ms < ttl_ms ->
+        {{:ok, cached_geo}, cache}
+
+      _ ->
+        case query_maps.(q, @geo_cache_sql, []) do
+          {:ok, geo_rows} ->
+            geo =
+              geo_rows
+              |> Enum.flat_map(&encode_geo_entry/1)
+              |> Enum.sort_by(& &1["cidr"])
+
+            {{:ok, geo}, Map.put(cache, :geo, {now_ms, geo})}
+
+          {:error, reason} ->
+            {{:error, reason}, cache}
+        end
+    end
   end
 
   defp load_cached_snapshot(
@@ -522,6 +567,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     |> Enum.map(fn row ->
       %{"cidr" => to_string(row["cidr"]), "provider" => to_string(row["provider"])}
     end)
+    |> Enum.sort_by(&{&1["cidr"], &1["provider"]})
     |> Jason.encode!()
   end
 
