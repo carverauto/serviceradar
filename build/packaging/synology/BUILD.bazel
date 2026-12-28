@@ -32,9 +32,15 @@ py_test(
         "MDEx-LICENSE.txt",
         "PACKAGE_ICON.PNG",
         "PACKAGE_ICON_256.PNG",
+        "//docker/compose:release_archive",
+        "//:VERSION",
         "@mdex_native_nif_legacy_cpu//file",
     ],
-    env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},
+    env = {
+        "COMPOSE_ARCHIVE": "$(rlocationpath //docker/compose:release_archive)",
+        "MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)",
+        "RELEASE_VERSION": "$(rlocationpath //:VERSION)",
+    },
     deps = [
         "@pyyaml//:yaml",
         "@rules_python//python/runfiles",

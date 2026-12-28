@@ -67,18 +67,27 @@ esac
 
 def postinst(services):
     prefix = "/var/packages/ServiceRadar/var/data/"
-    keys = {mount[len(prefix):].split(":")[0]
-            for service in services.values() for mount in service.get("volumes", [])
-            if mount.startswith(prefix)}
-    if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key) for key in keys):
-        raise ValueError("invalid DSM data directory")
+    keys = set()
+    for service in services.values():
+        for mount in service.get("volumes", []):
+            if not isinstance(mount, str):
+                raise ValueError("invalid DSM data directory")
+            if not mount.startswith(prefix):
+                continue
+            rel = mount[len(prefix):].split(":", 1)[0]
+            parts = rel.split("/")
+            if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", part) for part in parts):
+                raise ValueError("invalid DSM data directory")
+            for depth in range(1, len(parts) + 1):
+                keys.add("/".join(parts[:depth]))
+    ordered = sorted(keys, key=lambda key: (key.count("/"), key))
     return VALIDATE + b"""
 umask 077
 root="${SYNOPKG_PKGVAR:?}/data"
 [ ! -L "$root" ] || exit 1
 mkdir -p "$root"
 chmod 700 "$root"
-for key in """ + " ".join(sorted(keys)).encode() + b"""; do
+for key in """ + " ".join(ordered).encode() + b"""; do
     [ ! -L "$root/$key" ] || exit 1
     [ -d "$root/$key" ] || mkdir -m 755 "$root/$key"
 done
@@ -150,7 +159,7 @@ PREUNINST = b"""#!/bin/sh
 set -eu
 [ "${SYNOPKG_PKG_STATUS:-}" = UNINSTALL ] || exit 0
 [ "${wizard_sr_delete:-}" = true ] || exit 0
-[ "${wizard_sr_keep:-false}" = false ] || exit 0
+[ "${wizard_sr_keep:-}" = false ] || exit 0
 data="${SYNOPKG_PKGVAR:?}/data"
 tmp="${SYNOPKG_PKGTMP:?}"
 dest="$tmp/serviceradar-delete"

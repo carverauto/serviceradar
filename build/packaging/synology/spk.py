@@ -58,6 +58,21 @@ def install_mdex(files, web):
     )
 
 
+DATA_ROOT = "/var/packages/ServiceRadar/var/data"
+DATA_KEY_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+PERSISTENT_PATHS = {
+    "logs": "logs",
+    "docker/compose/rules/device-enrichment": "device-enrichment-rules",
+}
+
+
+def _validate_volume(key, volumes):
+    if not isinstance(key, str) or not DATA_KEY_RE.fullmatch(key) or key not in volumes:
+        raise ValueError(f"unknown data mount: {key}")
+    if (volumes[key] or {}).keys() - {"name"}:
+        raise ValueError(f"unsupported volume options: {key}")
+
+
 def bind_storage(project):
     """Resolve the release's volume sources under DSM's persistent package path."""
     volumes = project.pop("volumes")
@@ -65,36 +80,81 @@ def bind_storage(project):
     for service in services.values():
         mounts = service.get("volumes", [])
         for index, mount in enumerate(mounts):
-            if not isinstance(mount, str):
-                raise ValueError("expected short Compose mount syntax")
-            if mount.startswith(("./", "/")):
+            if isinstance(mount, dict):
+                if mount.keys() - {"type", "source", "target", "read_only", "volume"}:
+                    raise ValueError(f"unsupported mount options: {mount}")
+                if mount.get("type") != "volume":
+                    raise ValueError(f"unsupported mount type: {mount.get('type')}")
+                key = mount.get("source")
+                _validate_volume(key, volumes)
+                target = mount.get("target")
+                if not isinstance(target, str) or not target.startswith("/") or ":" in target:
+                    raise ValueError(f"invalid mount target: {target}")
+                read_only = mount.get("read_only", False)
+                if not isinstance(read_only, bool):
+                    raise ValueError(f"invalid read_only flag: {read_only}")
+                options = mount.get("volume")
+                if options is None:
+                    options = {}
+                if not isinstance(options, dict) or options.keys() - {"subpath"}:
+                    raise ValueError(f"unsupported volume mount options: {options}")
+                subpath = options.get("subpath")
+                if subpath is not None:
+                    if (
+                        not isinstance(subpath, str)
+                        or not subpath
+                        or not all(DATA_KEY_RE.fullmatch(part) for part in subpath.split("/"))
+                    ):
+                        raise ValueError(f"invalid volume subpath: {subpath}")
+                    source = f"{DATA_ROOT}/{key}/{subpath}"
+                else:
+                    source = f"{DATA_ROOT}/{key}"
+                mounts[index] = f"{source}:{target}" + (":ro" if read_only else "")
                 continue
+            if not isinstance(mount, str):
+                raise ValueError("expected Compose mount syntax")
             # Resolve the release defaults, keeping seed files in the package.
             mount = re.sub(r"^\$\{[A-Z_]+:-([^}]+)\}:", r"\1:", mount)
-            if mount.startswith("./"):
-                mounts[index] = mount
-                continue
             key, sep, target = mount.partition(":")
-            if not sep or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key) or key not in volumes:
-                raise ValueError(f"unknown data mount: {key}")
-            if (volumes[key] or {}).keys() - {"name"}:
-                raise ValueError(f"unsupported volume options: {key}")
-            mounts[index] = f"/var/packages/ServiceRadar/var/data/{key}:{target}"
+            if not sep or not target.startswith("/"):
+                raise ValueError(f"invalid mount syntax: {mount}")
+            if key.startswith("./"):
+                rel = PurePosixPath(key)
+                if not rel.parts or ".." in rel.parts:
+                    raise ValueError(f"invalid relative mount: {key}")
+                mapped = PERSISTENT_PATHS.get(rel.as_posix())
+                mounts[index] = f"{DATA_ROOT}/{mapped}:{target}" if mapped else mount
+                continue
+            _validate_volume(key, volumes)
+            mounts[index] = f"{DATA_ROOT}/{key}:{target}"
 
     # Bind mounts lack Docker's image-directory ownership initialization.
-    writable = {"datasvc": "datasvc-data", "log-collector": "log-collector-data"}
-    paths = {key for name, key in writable.items() if name in services}
+    owned = {"datasvc-data", "device-enrichment-rules", "log-collector-data", "logs"}
+    paths = {
+        parts[0]
+        for service in services.values()
+        if service.get("user") == "10001:10001"
+        for mount in service.get("volumes", [])
+        if mount.startswith(DATA_ROOT + "/")
+        for parts in [mount[len(DATA_ROOT) + 1:].split(":")]
+        if parts[0] in owned and (len(parts) < 3 or "ro" not in parts[2].split(","))
+    }
     if paths:
-        paths.add("logs")
         services["storage-init"] = {
             "image": services["config-updater"]["image"],
             "user": "0:0",
-            "volumes": [f"/var/packages/ServiceRadar/var/data/{key}:/storage/{key}" for key in sorted(paths)],
+            "volumes": [f"{DATA_ROOT}/{key}:/storage/{key}" for key in sorted(paths)],
             "command": ["sh", "-ec", "chown 10001:10001 /storage/* && chmod 750 /storage/*"],
         }
-        for name in writable:
-            if name in services:
-                services[name].setdefault("depends_on", {})["storage-init"] = {
+        for name, service in services.items():
+            if name == "storage-init" or service.get("user") != "10001:10001":
+                continue
+            if any(
+                mount.startswith(DATA_ROOT + "/")
+                and mount[len(DATA_ROOT) + 1:].split(":", 1)[0] in paths
+                for mount in service.get("volumes", [])
+            ):
+                service.setdefault("depends_on", {})["storage-init"] = {
                     "condition": "service_completed_successfully",
                 }
 
@@ -168,12 +228,10 @@ def project_files(data, version, *, agent_host=None, lan_ip=None):
         service.pop("ports", None)
         if "build" in service or ":latest" in service["image"]:
             raise ValueError(f"{name}: expected a release image")
-        for index, mount in enumerate(service.get("volumes", [])):
-            source = mount if isinstance(mount, str) else mount.get("source", "")
-            if "docker.sock" in source:
+        for mount in service.get("volumes", []):
+            source = mount if isinstance(mount, str) else mount.get("source", "") if isinstance(mount, dict) else ""
+            if isinstance(source, str) and "docker.sock" in source:
                 raise ValueError(f"{name}: Docker socket mount")
-            if isinstance(mount, str) and mount.startswith("./logs:"):
-                service["volumes"][index] = "logs:" + mount.split(":", 1)[1]
     agent_access(services, agent_host, lan_ip)
     bind_storage(project)
     if version == "1.15.1":
