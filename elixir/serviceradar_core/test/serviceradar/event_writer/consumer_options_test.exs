@@ -5,9 +5,30 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
   alias ServiceRadar.NATS.CertificateAuthorizationToken
 
   describe "load/0" do
-    test "worker flow control can be overridden for EVENTS independently of other events stream consumers" do
+    test "Core only exposes settings that affect stream provisioning and monitoring" do
+      retired = [
+        :batch_size,
+        :batch_timeout,
+        :consumer_max_deliver,
+        :consumer_pull_batch_size,
+        :max_deliver,
+        :processor_concurrency,
+        :producer_name,
+        :pull_expires_ns,
+        :startup_wait_bound_ms
+      ]
+
+      for config <- [Config.load(), Config.load_flow()] do
+        assert Map.take(config, retired) == %{}
+
+        for stream <- config.streams do
+          assert Map.take(stream, retired) == %{}, stream.name
+        end
+      end
+    end
+
+    test "the EVENTS ack window can be set without affecting other consumers" do
       vars = %{
-        "EVENT_WRITER_EVENTS_PULL_BATCH_SIZE" => "24",
         "EVENT_WRITER_EVENTS_MAX_ACK_PENDING" => "192"
       }
 
@@ -25,7 +46,6 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       streams = Config.load().streams
       events = Enum.find(streams, &(&1.name == "EVENTS"))
 
-      assert events.consumer_pull_batch_size == 24
       assert events.consumer_max_ack_pending == 192
 
       assert Enum.reject(streams, &(&1.name == "EVENTS")) ==
@@ -38,8 +58,6 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       assert %Config{} = config
       assert is_boolean(config.enabled)
       assert is_map(config.nats)
-      assert is_integer(config.batch_size)
-      assert is_integer(config.batch_timeout)
       assert is_binary(config.consumer_name)
       assert is_list(config.streams)
     end
@@ -111,13 +129,6 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
 
       assert MapSet.member?(custom_retired, {"events", "custom-consumer-bmp-causal"})
       assert MapSet.member?(custom_retired, {"events", "serviceradar-event-writer-bmp-causal"})
-    end
-
-    test "uses default batch settings" do
-      config = Config.load()
-
-      assert config.batch_size == 100
-      assert config.batch_timeout == 1000
     end
 
     test "uses default consumer name" do
@@ -197,21 +208,6 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       end
     end
 
-    test "parses batch settings from environment" do
-      System.put_env("EVENT_WRITER_BATCH_SIZE", "200")
-      System.put_env("EVENT_WRITER_BATCH_TIMEOUT", "2000")
-
-      on_exit(fn ->
-        System.delete_env("EVENT_WRITER_BATCH_SIZE")
-        System.delete_env("EVENT_WRITER_BATCH_TIMEOUT")
-      end)
-
-      config = Config.load()
-
-      assert config.batch_size == 200
-      assert config.batch_timeout == 2000
-    end
-
     test "parses consumer name from environment" do
       System.put_env("EVENT_WRITER_CONSUMER_NAME", "custom-consumer")
       on_exit(fn -> System.delete_env("EVENT_WRITER_CONSUMER_NAME") end)
@@ -223,23 +219,17 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
   end
 
   describe "flow-control configuration" do
-    test "defaults bound in-flight tightly, not at the old 5000" do
+    test "defaults bound outstanding deliveries" do
       config = Config.load()
 
       assert config.max_ack_pending == 256
-      assert config.consumer_pull_batch_size == 16
       assert config.max_ack_pending < 5_000
-      assert config.processor_concurrency == 10
       assert config.ack_wait_ns == 120_000_000_000
-      assert config.max_deliver == 5
     end
 
     test "exposes the documented defaults" do
       assert Config.default_max_ack_pending() == 256
-      assert Config.default_consumer_pull_batch_size() == 16
-      assert Config.default_processor_concurrency() == 10
       assert Config.default_ack_wait_ns() == 120_000_000_000
-      assert Config.default_max_deliver() == 5
     end
 
     test "max_ack_pending is tunable from the environment without a rebuild" do
@@ -249,20 +239,6 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       assert Config.load().max_ack_pending == 512
     end
 
-    test "pull batch size is tunable from the environment without a rebuild" do
-      System.put_env("EVENT_WRITER_CONSUMER_PULL_BATCH_SIZE", "32")
-      on_exit(fn -> System.delete_env("EVENT_WRITER_CONSUMER_PULL_BATCH_SIZE") end)
-
-      assert Config.load().consumer_pull_batch_size == 32
-    end
-
-    test "processor concurrency is tunable from the environment" do
-      System.put_env("EVENT_WRITER_PROCESSOR_CONCURRENCY", "20")
-      on_exit(fn -> System.delete_env("EVENT_WRITER_PROCESSOR_CONCURRENCY") end)
-
-      assert Config.load().processor_concurrency == 20
-    end
-
     test "ack_wait is configured in seconds and stored as nanoseconds" do
       System.put_env("EVENT_WRITER_ACK_WAIT_SECONDS", "90")
       on_exit(fn -> System.delete_env("EVENT_WRITER_ACK_WAIT_SECONDS") end)
@@ -270,25 +246,15 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       assert Config.load().ack_wait_ns == 90_000_000_000
     end
 
-    test "max_deliver is tunable from the environment" do
-      System.put_env("EVENT_WRITER_MAX_DELIVER", "3")
-      on_exit(fn -> System.delete_env("EVENT_WRITER_MAX_DELIVER") end)
-
-      assert Config.load().max_deliver == 3
-    end
-
     test "invalid or non-positive env values fall back to safe defaults" do
       System.put_env("EVENT_WRITER_MAX_ACK_PENDING", "0")
-      System.put_env("EVENT_WRITER_PROCESSOR_CONCURRENCY", "not-a-number")
 
       on_exit(fn ->
         System.delete_env("EVENT_WRITER_MAX_ACK_PENDING")
-        System.delete_env("EVENT_WRITER_PROCESSOR_CONCURRENCY")
       end)
 
       config = Config.load()
       assert config.max_ack_pending == 256
-      assert config.processor_concurrency == 10
     end
   end
 

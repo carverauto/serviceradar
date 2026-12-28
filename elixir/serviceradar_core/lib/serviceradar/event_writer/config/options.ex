@@ -3,27 +3,13 @@ defmodule ServiceRadar.EventWriter.Config.Options do
 
   alias ServiceRadar.EventWriter.StreamOwnership
 
-  @default_batch_size 100
-  @default_batch_timeout 1_000
   @default_consumer_name "serviceradar-event-writer"
-
-  # JetStream pull limits count messages before expansion into metric rows.
-  # Keep batches small for streams with large payloads.
-  @default_consumer_pull_batch_size 16
   @default_consumer_lag_poll_interval_ms 30_000
-
   @default_ownership_reconcile_interval_ms 300_000
-  @default_startup_wait_bound_ms 60_000
-
-  # `max_ack_pending` is still the server-side delivered-but-unacked ceiling for
-  # each durable, but pull mode means it is a safety bound rather than a push
-  # prefetch target.
   @default_max_ack_pending 256
-  @default_processor_concurrency 10
   # 120s (in ns) gives a slow batch room before the server redelivers, avoiding
   # the redelivery storm a 30s ack_wait caused once a backlog formed.
   @default_ack_wait_ns 120_000_000_000
-  @default_max_deliver 5
 
   @doc """
   Returns the default per-consumer `max_ack_pending` flow-control bound.
@@ -31,19 +17,9 @@ defmodule ServiceRadar.EventWriter.Config.Options do
   def default_max_ack_pending, do: @default_max_ack_pending
 
   @doc """
-  Returns the default JetStream pull batch size in messages.
-  """
-  def default_consumer_pull_batch_size, do: @default_consumer_pull_batch_size
-
-  @doc """
   Returns the default JetStream consumer lag poll interval in milliseconds.
   """
   def default_consumer_lag_poll_interval_ms, do: @default_consumer_lag_poll_interval_ms
-
-  @doc """
-  Returns the compatibility default for the legacy `:processor_concurrency` setting.
-  """
-  def default_processor_concurrency, do: @default_processor_concurrency
 
   @doc """
   Returns the default consumer `ack_wait` in nanoseconds.
@@ -57,14 +33,6 @@ defmodule ServiceRadar.EventWriter.Config.Options do
     config = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter, [])
     div(load_ack_wait_ns(config), 1_000_000)
   end
-
-  @doc """
-  Returns the default `max_deliver`: how many times a message may fail for a
-  reason of its own before EventWriter gives up on it. Failures of the store
-  (`ServiceRadar.EventWriter.TransientFailure`) do not count, and the broker's
-  consumers have no delivery limit.
-  """
-  def default_max_deliver, do: @default_max_deliver
 
   @doc """
   Default interval of the consumer reconciler's ownership reconcile tick (5 minutes).
@@ -92,15 +60,6 @@ defmodule ServiceRadar.EventWriter.Config.Options do
       default
     )
   end
-
-  def load_startup_wait_bound_ms(config) when is_list(config) do
-    case Keyword.get(config, :startup_wait_bound_ms) do
-      bound when is_integer(bound) and bound >= 0 -> bound
-      _ -> @default_startup_wait_bound_ms
-    end
-  end
-
-  def load_startup_wait_bound_ms(_config), do: @default_startup_wait_bound_ms
 
   @doc false
   def build_nats_config(nats_config, opts \\ [])
@@ -148,20 +107,6 @@ defmodule ServiceRadar.EventWriter.Config.Options do
     end
   end
 
-  def load_batch_size(config) do
-    case System.get_env("EVENT_WRITER_BATCH_SIZE") do
-      nil -> Keyword.get(config, :batch_size, @default_batch_size)
-      value -> String.to_integer(value)
-    end
-  end
-
-  def load_batch_timeout(config) do
-    case System.get_env("EVENT_WRITER_BATCH_TIMEOUT") do
-      nil -> Keyword.get(config, :batch_timeout, @default_batch_timeout)
-      value -> String.to_integer(value)
-    end
-  end
-
   def load_consumer_name(config) do
     case System.get_env("EVENT_WRITER_CONSUMER_NAME") do
       nil -> Keyword.get(config, :consumer_name, @default_consumer_name)
@@ -177,14 +122,6 @@ defmodule ServiceRadar.EventWriter.Config.Options do
     )
   end
 
-  def load_consumer_pull_batch_size(config) do
-    load_positive_int(
-      "EVENT_WRITER_CONSUMER_PULL_BATCH_SIZE",
-      Keyword.get(config, :consumer_pull_batch_size, @default_consumer_pull_batch_size),
-      @default_consumer_pull_batch_size
-    )
-  end
-
   def load_consumer_lag_poll_interval_ms(config) do
     load_positive_int(
       "EVENT_WRITER_CONSUMER_LAG_POLL_INTERVAL_MS",
@@ -194,14 +131,6 @@ defmodule ServiceRadar.EventWriter.Config.Options do
         @default_consumer_lag_poll_interval_ms
       ),
       @default_consumer_lag_poll_interval_ms
-    )
-  end
-
-  def load_processor_concurrency(config) do
-    load_positive_int(
-      "EVENT_WRITER_PROCESSOR_CONCURRENCY",
-      Keyword.get(config, :processor_concurrency, @default_processor_concurrency),
-      @default_processor_concurrency
     )
   end
 
@@ -222,14 +151,6 @@ defmodule ServiceRadar.EventWriter.Config.Options do
     end
   end
 
-  def load_max_deliver(config) do
-    load_positive_int(
-      "EVENT_WRITER_MAX_DELIVER",
-      Keyword.get(config, :max_deliver, @default_max_deliver),
-      @default_max_deliver
-    )
-  end
-
   def load_positive_int(env_name, configured, default) do
     case System.get_env(env_name) do
       nil ->
@@ -245,12 +166,6 @@ defmodule ServiceRadar.EventWriter.Config.Options do
 
   defp sanitize_positive_int(value, _default) when is_integer(value) and value > 0, do: value
   defp sanitize_positive_int(_value, default), do: default
-
-  def sanitize_non_neg_int(value, _default) when is_integer(value) and value >= 0, do: value
-
-  def sanitize_non_neg_int(_value, default) when is_integer(default) and default >= 0, do: default
-
-  def sanitize_non_neg_int(_value, _default), do: 0
 
   defp config_get(config, key, default \\ nil)
 
@@ -272,7 +187,7 @@ defmodule ServiceRadar.EventWriter.Config.Options do
 
       {:error, reason} ->
         raise ArgumentError,
-              "EventWriter NATS creds file #{creds_file} is unusable: #{inspect(reason)}"
+              "JetStream NATS creds file #{creds_file} is unusable: #{inspect(reason)}"
     end
   end
 

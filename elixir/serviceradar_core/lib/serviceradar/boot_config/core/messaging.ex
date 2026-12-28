@@ -127,22 +127,13 @@ defmodule ServiceRadar.BootConfig.Core.Messaging do
           creds_file: event_writer_creds,
           tls: nats_tls_config
         ],
-        batch_size: String.to_integer(System.get_env("EVENT_WRITER_BATCH_SIZE") || "100"),
-        batch_timeout: String.to_integer(System.get_env("EVENT_WRITER_BATCH_TIMEOUT") || "1000"),
         consumer_name: System.get_env("EVENT_WRITER_CONSUMER_NAME", "serviceradar-event-writer"),
-        # Flow control: pull consumers request bounded work only when Broadway has
-        # demand. All tunable without a rebuild via env.
-        consumer_pull_batch_size:
-          String.to_integer(System.get_env("EVENT_WRITER_CONSUMER_PULL_BATCH_SIZE") || "16"),
         max_ack_pending:
           String.to_integer(System.get_env("EVENT_WRITER_MAX_ACK_PENDING") || "256"),
-        processor_concurrency:
-          String.to_integer(System.get_env("EVENT_WRITER_PROCESSOR_CONCURRENCY") || "10"),
         ack_wait_ns:
           String.to_integer(System.get_env("EVENT_WRITER_ACK_WAIT_SECONDS") || "120") *
             1_000_000_000,
-        max_deliver: String.to_integer(System.get_env("EVENT_WRITER_MAX_DELIVER") || "5"),
-        # JetStream sizes of every stream EventWriter creates, from
+        # JetStream sizes of every stream Core creates, from
         # SERVICERADAR_JS_<STREAM>_MAX_BYTES and the SERVICERADAR_JS_{EVENTS,FLOWS,
         # ARANCINI_CAUSAL}_FALLBACK_{MAX_BYTES,REPLICAS} fallbacks. Unset or blank
         # means the compiled default; any other non-positive or non-integer value
@@ -150,26 +141,7 @@ defmodule ServiceRadar.BootConfig.Core.Messaging do
         # `events` fallback shape replaces the old hardcoded 8 GiB.
         jetstream_sizes: Config.jetstream_sizes_from_env!(),
         streams: ServiceRadar.EventWriter.Config.Subscriptions.runtime_streams(:core),
-        # Dedicated demand domain for raw flows on JetStream stream `flows`.
-        # Optional EVENT_WRITER_FLOW_* tuning is applied below only when set so
-        # per-stream custom values are not clobbered by release defaults.
         flow_streams: Config.default_flow_streams()
-
-      # Optional flow pipeline overrides (env only — never inject hard-coded defaults).
-      if v = System.get_env("EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE") do
-        config :serviceradar_core, ServiceRadar.EventWriter,
-          flow_consumer_pull_batch_size: String.to_integer(v)
-      end
-
-      if v = System.get_env("EVENT_WRITER_FLOW_MAX_ACK_PENDING") do
-        config :serviceradar_core, ServiceRadar.EventWriter,
-          flow_max_ack_pending: String.to_integer(v)
-      end
-
-      if v = System.get_env("EVENT_WRITER_FLOW_PULL_EXPIRES_NS") do
-        config :serviceradar_core, ServiceRadar.EventWriter,
-          flow_pull_expires_ns: String.to_integer(v)
-      end
 
       config :serviceradar_core, :event_writer_enabled, event_writer_enabled
     end

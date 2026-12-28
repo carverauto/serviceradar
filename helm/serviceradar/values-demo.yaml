@@ -982,8 +982,7 @@ core:
     SERVICERADAR_EGRESS_PROXY: "http://smokescreen.egress.svc.cluster.local:4750"
     # Separate exposure recovery queues. See docs/exposure-recovery-queues.md.
     EXPOSURE_RECOVERY_MODE: "isolated"
-    # Set bounds per EVENTS worker. Each warehouse batch can use half the acknowledgement window.
-    EVENT_WRITER_EVENTS_PULL_BATCH_SIZE: "64"
+    # Bound outstanding deliveries on the EVENTS durable.
     EVENT_WRITER_EVENTS_MAX_ACK_PENDING: "1024"
     EVENT_WRITER_NATS_CREDS_FILE: "/etc/serviceradar/creds/core.creds"
     EVENT_WRITER_NATS_URL: "tls://serviceradar-nats.demo.svc.cluster.local:4222"

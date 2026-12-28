@@ -45,10 +45,7 @@ defmodule ServiceRadarCoreElx.EdgeRecordLagScrapeTest do
     config = %Config{
       enabled: true,
       nats: %{host: "127.0.0.1", port: 4222, tls: false},
-      batch_size: 1,
-      batch_timeout: 1_000,
       consumer_name: "serviceradar-event-writer",
-      producer_name: nil,
       streams: [
         Config.edge_record_stream(),
         %{
@@ -58,11 +55,8 @@ defmodule ServiceRadarCoreElx.EdgeRecordLagScrapeTest do
           processor: ServiceRadar.EventWriter.Processors.Sweep
         }
       ],
-      consumer_pull_batch_size: 1,
       max_ack_pending: 1,
-      processor_concurrency: 1,
       ack_wait_ns: 1,
-      max_deliver: 1,
       consumer_lag_poll_interval_ms: 30_000
     }
 

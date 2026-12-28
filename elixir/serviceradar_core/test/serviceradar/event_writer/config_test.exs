@@ -63,7 +63,8 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
     assert recovery.subject == "telemetry.edge-record-recovery.v1"
     assert recovery.stream_retention == "workqueue"
     assert recovery.stream_discard == "new"
-    assert recovery.consumer_max_deliver == -1
+    options = ServiceRadar.EventWriter.ConsumerReconciler.ensure_opts(Config.load(), recovery)
+    assert options[:max_deliver] == -1
     assert recovery.stream_max_age == 0
     assert recovery.stream_max_bytes == 4_194_304
 
@@ -195,8 +196,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       for stream <- streams do
         assert stream.stream_name == "flows"
         assert String.starts_with?(stream.subject, "flows.raw.")
-        # Pull/ack knobs are injected by load_flow/0 from env, not hard-coded here.
-        refute Map.has_key?(stream, :consumer_pull_batch_size)
         refute Map.has_key?(stream, :consumer_max_ack_pending)
         assert stream.stream_retention == "limits"
         assert stream.stream_discard == "old"
@@ -235,21 +234,18 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       refute Map.has_key?(nodes, :processor)
     end
 
-    test "load_flow uses long-poll and independent demand knobs" do
+    test "load_flow applies the dedicated acknowledgement window" do
       flow = Config.load_flow()
 
       assert Enum.all?(flow.streams, &Config.flows_stream_consumer?/1)
-      assert flow.pull_expires_ns == Config.default_flow_pull_expires_ns()
-      assert flow.consumer_pull_batch_size == Config.default_flow_pull_batch_size()
       assert flow.max_ack_pending == Config.default_flow_max_ack_pending()
 
       for stream <- flow.streams do
-        assert stream.consumer_pull_batch_size == flow.consumer_pull_batch_size
         assert stream.consumer_max_ack_pending == flow.max_ack_pending
       end
     end
 
-    test "load_flow consumes attribution observations from the flows stream with their own processor" do
+    test "load_flow consumes attribution observations from the flows stream on a separate subject" do
       flow = Config.load_flow()
 
       assert [observations] =
@@ -261,21 +257,17 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       refute Enum.any?(flow.streams, &(&1.name == "FLOW_ATTRIBUTION_OBSERVATIONS_EVENTS_DRAIN"))
     end
 
-    test "load_flow injects EVENT_WRITER_FLOW_* overrides into each stream" do
-      System.put_env("EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE", "99")
+    test "load_flow applies the configured acknowledgement window to each stream" do
       System.put_env("EVENT_WRITER_FLOW_MAX_ACK_PENDING", "777")
 
       on_exit(fn ->
-        System.delete_env("EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE")
         System.delete_env("EVENT_WRITER_FLOW_MAX_ACK_PENDING")
       end)
 
       flow = Config.load_flow()
-      assert flow.consumer_pull_batch_size == 99
       assert flow.max_ack_pending == 777
 
       for stream <- flow.streams do
-        assert stream.consumer_pull_batch_size == 99
         assert stream.consumer_max_ack_pending == 777
       end
     end

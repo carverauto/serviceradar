@@ -6,8 +6,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "K8S_NODES",
       stream_name: "k8s_inventory",
       subject: "inventory.k8s.nodes",
-      batch_size: 1,
-      batch_timeout: 2_000,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "old",
@@ -33,8 +31,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "ANALYTICS_PREDICTIONS",
       stream_name: "analytics_predictions",
       subject: "signals.analytics.predictions.>",
-      batch_size: 100,
-      batch_timeout: 1_000,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "old",
@@ -72,14 +68,13 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   `TELEMETRY_EDGE_RECORD_V1_BULK`), not an independently invented convention.
   Only the BULK traffic class is wired: 0.12's own acceptance scope is "ONE
   committed BULK `SweepObservationBatchV1` fixture"; INTERACTIVE is a separate,
-  not-yet-provisioned stream this task does not touch. `batch_size: 1` keeps
-  a redelivery independent of another record's batch outcome. The gateway has already
-  acknowledged a stored record to its agent, so the stream uses `DiscardNew`:
+  not-yet-provisioned stream. The gateway has already acknowledged a stored
+  record to its agent, so the stream uses `DiscardNew`:
   when `MaxBytes` is reached, NATS refuses new publishes (`err_code` 10077)
   rather than evicting records the gateway already acknowledged, and the gateway
   withholds `EdgeDeliveryAckV1` so the agent spool keeps the record and retries.
   A failed projection is retried
-  without a delivery limit (`consumer_max_deliver: -1`), with backoff, until its
+  with backoff and no broker delivery limit until its
   `dead_letter_after_deliveries`-th delivery fails too. That delivery copies the
   record to the dead-letter stream (`edge_record_dead_letter_stream/0`) and is
   acknowledged only once the copy is stored; see
@@ -99,15 +94,12 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       stream_name: "TELEMETRY_EDGE_RECORD_V1_BULK",
       subject: "telemetry.edge-record.v1.bulk.>",
       allow_stream_fallback: false,
-      batch_size: 1,
-      batch_timeout: 1_000,
       stream_retention: "workqueue",
       stream_storage: "file",
       stream_discard: "new",
       stream_replicas: 3,
       stream_max_bytes: 1_073_741_824,
       stream_max_age: 0,
-      consumer_max_deliver: -1,
       dead_letter_after_deliveries: 20
     }
   end
@@ -130,15 +122,12 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       stream_name: "TELEMETRY_EDGE_RECORD_RECOVERY_V1",
       subject: "telemetry.edge-record-recovery.v1",
       allow_stream_fallback: false,
-      batch_size: 1,
-      batch_timeout: 1_000,
       stream_retention: "workqueue",
       stream_storage: "file",
       stream_discard: "new",
       stream_replicas: 3,
       stream_max_bytes: 67_108_864,
-      stream_max_age: 0,
-      consumer_max_deliver: -1
+      stream_max_age: 0
     }
   end
 
@@ -178,15 +167,12 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       stream_name: "TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK",
       subject: "telemetry.edge-record-security-quarantine.v1.bulk.>",
       allow_stream_fallback: false,
-      batch_size: 1,
-      batch_timeout: 1_000,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "new",
       stream_replicas: 3,
       stream_max_bytes: 67_108_864,
-      stream_max_age: 0,
-      consumer_max_deliver: -1
+      stream_max_age: 0
     }
   end
 
@@ -241,8 +227,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "SCAN_RESULTS",
       stream_name: "scan_results",
       subject: "scans.results.>",
-      batch_size: 200,
-      batch_timeout: 500,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "old",
@@ -266,15 +250,12 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "MTR_RESULTS",
       stream_name: "mtr_results",
       subject: "mtr.results.>",
-      batch_size: 100,
-      batch_timeout: 500,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "old",
       stream_max_bytes: 1_073_741_824,
       stream_max_age: 86_400_000_000_000,
-      stream_duplicate_window: 120_000_000_000,
-      consumer_max_deliver: 5
+      stream_duplicate_window: 120_000_000_000
     }
   end
 
@@ -287,10 +268,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "AVAILABILITY_TRANSITIONS",
       stream_name: "events",
-      subject: "availability.transitions.>",
-      batch_size: 100,
-      batch_timeout: 1_000,
-      consumer_max_deliver: 5
+      subject: "availability.transitions.>"
     }
   end
 
@@ -302,10 +280,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "RUM_BEACONS",
       stream_name: "events",
-      subject: "rum.beacons.>",
-      batch_size: 200,
-      batch_timeout: 1_000,
-      consumer_max_deliver: 5
+      subject: "rum.beacons.>"
     }
   end
 
@@ -314,10 +289,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "EXPOSURE_TRANSITIONS",
       subject: "vulnerability.assessment.transitions.>",
-      ensure_stream: false,
-      consumer_max_deliver: -1,
-      batch_size: 100,
-      batch_timeout: 1_000
+      ensure_stream: false
     }
   end
 
@@ -326,9 +298,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "EXPOSURE_DIMENSIONS",
       subject: "exposure.dimensions.*",
-      ensure_stream: false,
-      batch_size: 100,
-      batch_timeout: 1_000
+      ensure_stream: false
     }
   end
 
@@ -337,10 +307,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "EXPOSURE_RECOVERY",
       subject: "exposure.>",
-      ensure_stream: false,
-      consumer_max_deliver: -1,
-      batch_size: 1,
-      batch_timeout: 100
+      ensure_stream: false
     }
   end
 
@@ -359,15 +326,12 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "MQTT_EVENTS",
       stream_name: "MQTT_EVENTS",
       subject: "mqtt.events.>",
-      batch_size: 100,
-      batch_timeout: 1_000,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "old",
       stream_replicas: 1,
       stream_max_bytes: 268_435_456,
-      stream_max_age: 86_400_000_000_000,
-      consumer_max_deliver: 5
+      stream_max_age: 86_400_000_000_000
     }
   end
 

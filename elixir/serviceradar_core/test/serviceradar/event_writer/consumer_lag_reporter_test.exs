@@ -10,10 +10,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
     config = %Config{
       enabled: true,
       nats: %{host: "localhost", port: 4222, tls: false},
-      batch_size: 100,
-      batch_timeout: 1_000,
       consumer_name: "serviceradar-event-writer",
-      producer_name: nil,
       streams: [
         %{
           name: "METRICS",
@@ -26,11 +23,8 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
           subject: "otel.metrics.>"
         }
       ],
-      consumer_pull_batch_size: 16,
       max_ack_pending: 256,
-      processor_concurrency: 10,
       ack_wait_ns: 120_000_000_000,
-      max_deliver: 5,
       consumer_lag_poll_interval_ms: 30_000
     }
 
@@ -52,10 +46,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
     config = %Config{
       enabled: true,
       nats: %{host: "localhost", port: 4222, tls: false},
-      batch_size: 100,
-      batch_timeout: 1_000,
       consumer_name: "serviceradar-event-writer",
-      producer_name: nil,
       streams: [
         %{
           name: "NETFLOW_RAW_EVENTS_DRAIN",
@@ -64,11 +55,8 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
           durable_source_name: "NETFLOW_RAW"
         }
       ],
-      consumer_pull_batch_size: 16,
       max_ack_pending: 256,
-      processor_concurrency: 10,
       ack_wait_ns: 120_000_000_000,
-      max_deliver: 5,
       consumer_lag_poll_interval_ms: 30_000
     }
 
@@ -101,10 +89,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
     config = %Config{
       enabled: true,
       nats: %{host: "localhost", port: 4222, tls: false},
-      batch_size: 100,
-      batch_timeout: 1_000,
       consumer_name: "serviceradar-event-writer",
-      producer_name: nil,
       streams: [
         Config.edge_record_stream(),
         Config.edge_record_audit_stream(),

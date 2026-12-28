@@ -83,6 +83,38 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     assert config[:nats][:creds_file] == @base_env["NATS_CREDS_FILE"]
   end
 
+  test "both boot paths ignore retired Elixir ingestion settings" do
+    for path <- ["config/runtime.exs", @runtime_config] do
+      config =
+        event_writer_config(
+          %{
+            "EVENT_WRITER_BATCH_SIZE" => "removed",
+            "EVENT_WRITER_BATCH_TIMEOUT" => "removed",
+            "EVENT_WRITER_MAX_DELIVER" => "removed",
+            "EVENT_WRITER_PROCESSOR_CONCURRENCY" => "removed",
+            "EVENT_WRITER_CONSUMER_PULL_BATCH_SIZE" => "removed",
+            "EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE" => "removed",
+            "EVENT_WRITER_FLOW_PULL_EXPIRES_NS" => "removed",
+            "EVENT_WRITER_EVENTS_PULL_BATCH_SIZE" => "removed"
+          },
+          path
+        )
+
+      assert Keyword.fetch!(config, :streams) != []
+      assert Keyword.fetch!(config, :flow_streams) != []
+
+      assert Keyword.take(config, [
+               :batch_size,
+               :batch_timeout,
+               :max_deliver,
+               :processor_concurrency,
+               :consumer_pull_batch_size,
+               :flow_consumer_pull_batch_size,
+               :flow_pull_expires_ns
+             ]) == []
+    end
+  end
+
   @shared_subscription_prefix [
     {"EVENTS", "events", "events.>"},
     {"PDNS_OCSF", "events", "pdns.ocsf"},
@@ -127,18 +159,23 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
              @shared_subscription_prefix ++ [@edge_record_dlq, @edge_record_recovery]
 
     assert %{
-             consumer_pull_batch_size: 64,
-             consumer_max_deliver: 5,
              stream_duplicate_window: 120_000_000_000
            } =
              Enum.find(defaults, &(&1.name == "METRICS"))
 
     expected_runtime = @shared_subscription_prefix ++ [@edge_record_recovery, @edge_record_dlq]
 
-    for {path, limit} <- [{"config/runtime.exs", 5}, {@runtime_config, -1}] do
+    for path <- ["config/runtime.exs", @runtime_config] do
       config = event_writer_config(%{}, path)
 
       for entry <- provisioned_entries(config) do
+        assert Map.take(entry, [
+                 :batch_size,
+                 :batch_timeout,
+                 :consumer_pull_batch_size,
+                 :consumer_max_deliver
+               ]) == %{}
+
         refute Map.has_key?(entry, :processor), "#{path} binds an Elixir handler to #{entry.name}"
         refute entry.subject == "bmp.events.>"
       end
@@ -147,7 +184,7 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
 
       assert subscription_identities(streams) == expected_runtime
 
-      assert [%{consumer_pull_batch_size: 4, consumer_max_deliver: ^limit} = metrics] =
+      assert [metrics] =
                Enum.filter(streams, &(&1.name == "METRICS"))
 
       refute Map.has_key?(metrics, :stream_duplicate_window)

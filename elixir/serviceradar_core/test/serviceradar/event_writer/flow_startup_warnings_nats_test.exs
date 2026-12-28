@@ -301,8 +301,6 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
           name: "#{name}_EVENTS_DRAIN",
           stream_name: "events",
           subject: subject,
-          batch_size: 100,
-          batch_timeout: 500,
           allow_stream_fallback: false,
           reconcile_stream_shape: false,
           ensure_stream: false,
@@ -315,9 +313,7 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
     attributed = %{
       name: "ATTRIBUTED_FLOW",
       stream_name: "events",
-      subject: "flow.attributed.>",
-      batch_size: 50,
-      batch_timeout: 500
+      subject: "flow.attributed.>"
     }
 
     assert length(drains) == 2

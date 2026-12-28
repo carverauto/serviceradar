@@ -1,8 +1,6 @@
 defmodule ServiceRadar.EventWriter.Config.Flows do
   @moduledoc false
 
-  alias ServiceRadar.EventWriter.Config.Options
-
   # Create-if-missing age for the dedicated `flows` stream (6h). Its size is the
   # EventWriter fallback below; flow-collector owns the shape once it claims it.
   @default_flows_stream_max_age_ns 21_600_000_000_000
@@ -40,7 +38,6 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
   Publishes land on the dedicated JetStream stream `flows` (not shared `events`).
   """
   def default_flow_streams do
-    # No per-stream pull/ack literals — load_flow/0 fills defaults via put_new.
     # The fallback size and the `event-writer` claim come from
     # apply_jetstream_sizes/2; once flow-collector claims `flows`, EventWriter
     # only merges subjects (design D6).
@@ -55,8 +52,6 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
   defp flows_stream_base do
     %{
       stream_name: "flows",
-      batch_size: 100,
-      batch_timeout: 500,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "old",
@@ -107,7 +102,7 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
 
     subjects
     |> Enum.filter(&exact_raw_flow_subject?/1)
-    # Defaults already have dedicated live/drain entries.
+    # The default raw flow subjects already have dedicated durables.
     |> Enum.reject(&(&1 in ["flows.raw.netflow", "flows.raw.sflow"]))
     |> Enum.uniq()
   end
@@ -184,8 +179,6 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
           name: name,
           stream_name: "flows",
           subject: subject,
-          batch_size: 100,
-          batch_timeout: 500,
           stream_retention: "limits",
           stream_storage: "file",
           stream_discard: "old",
@@ -195,42 +188,6 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
       end)
 
     extras
-  end
-
-  def put_flow_tuning(stream, key, value, true = _override?), do: Map.put(stream, key, value)
-  def put_flow_tuning(stream, key, value, false), do: Map.put_new(stream, key, value)
-
-  # Returns {value, override?} where override? is true when env is set OR the
-  # application config keyword explicitly contains the key. Runtime must not
-  # always inject default 64/1024 or those look like explicit overrides.
-  def load_flow_int(env_name, config, app_key, default)
-      when is_binary(env_name) and is_atom(app_key) do
-    case System.get_env(env_name) do
-      nil ->
-        case Keyword.fetch(config, app_key) do
-          {:ok, app_value} ->
-            # Explicit app key — but treat release defaults as non-override when
-            # they equal the hard-coded default AND no env is set. Operators who
-            # set the same value explicitly still get override behavior only when
-            # the key was intentionally different; for true "always override"
-            # they set the env. Here: only mark override when app value differs
-            # from the module default OR when a dedicated origin marker is set.
-            # Simpler contract: env wins; app key only overrides when present AND
-            # we use put for app-only when env absent — still overwrites custom
-            # streams. Review wants: omit app keys when env absent.
-            # So app key present => override (runtime must omit defaults).
-            {Options.sanitize_non_neg_int(app_value, default), true}
-
-          :error ->
-            {Options.sanitize_non_neg_int(default, default), false}
-        end
-
-      value ->
-        case Integer.parse(value) do
-          {int, _} -> {Options.sanitize_non_neg_int(int, default), true}
-          :error -> {Options.sanitize_non_neg_int(default, default), false}
-        end
-    end
   end
 
   # See openspec move-flow-attribution-to-starrocks, Decision 1 for why

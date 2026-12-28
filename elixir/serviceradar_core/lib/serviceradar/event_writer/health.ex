@@ -124,8 +124,6 @@ defmodule ServiceRadar.EventWriter.Health do
     %{
       nats_host: config.nats.host,
       nats_port: config.nats.port,
-      batch_size: config.batch_size,
-      batch_timeout: config.batch_timeout,
       consumer_name: config.consumer_name,
       streams: Enum.map(config.streams, & &1.name)
     }

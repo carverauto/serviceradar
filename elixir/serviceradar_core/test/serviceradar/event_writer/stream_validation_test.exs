@@ -220,7 +220,7 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
       refute Enum.any?(flow.streams, &String.ends_with?(&1.name, "_EVENTS_DRAIN"))
     end
 
-    test "load_flow preserves explicit per-stream pull/ack tuning without env override" do
+    test "load_flow preserves explicit per-stream acknowledgement limits without env override" do
       previous = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter, [])
 
       Application.put_env(
@@ -231,7 +231,6 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
             name: "NETFLOW_RAW",
             stream_name: "flows",
             subject: "flows.raw.netflow",
-            consumer_pull_batch_size: 256,
             consumer_max_ack_pending: 2048,
             allow_stream_fallback: false,
             reconcile_stream_shape: false
@@ -254,16 +253,13 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
         end
       end)
 
-      System.delete_env("EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE")
       System.delete_env("EVENT_WRITER_FLOW_MAX_ACK_PENDING")
 
       flow = Config.load_flow()
       netflow = Enum.find(flow.streams, &(&1.name == "NETFLOW_RAW"))
       sflow = Enum.find(flow.streams, &(&1.name == "SFLOW_RAW"))
 
-      assert netflow.consumer_pull_batch_size == 256
       assert netflow.consumer_max_ack_pending == 2048
-      assert sflow.consumer_pull_batch_size == flow.consumer_pull_batch_size
       assert sflow.consumer_max_ack_pending == flow.max_ack_pending
     end
 
@@ -278,7 +274,6 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
             name: "NETFLOW_RAW",
             stream_name: "flows",
             subject: "flows.raw.netflow",
-            consumer_pull_batch_size: 256,
             consumer_max_ack_pending: 2048,
             allow_stream_fallback: false,
             reconcile_stream_shape: false
@@ -286,11 +281,9 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
         ])
       )
 
-      System.put_env("EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE", "99")
       System.put_env("EVENT_WRITER_FLOW_MAX_ACK_PENDING", "777")
 
       on_exit(fn ->
-        System.delete_env("EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE")
         System.delete_env("EVENT_WRITER_FLOW_MAX_ACK_PENDING")
 
         if previous == [] do
@@ -302,9 +295,7 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
 
       flow = Config.load_flow()
       netflow = Enum.find(flow.streams, &(&1.name == "NETFLOW_RAW"))
-      assert flow.consumer_pull_batch_size == 99
       assert flow.max_ack_pending == 777
-      assert netflow.consumer_pull_batch_size == 99
       assert netflow.consumer_max_ack_pending == 777
     end
 
@@ -445,16 +436,12 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
 
       assert metrics.stream_name == "metrics"
       assert metrics.subject == "metrics.>"
-      assert metrics.batch_size == 500
-      assert metrics.batch_timeout == 500
       assert metrics.stream_retention == "limits"
       assert metrics.stream_storage == "file"
       assert metrics.stream_discard == "old"
       assert metrics.stream_replicas == 3
       assert metrics.stream_max_bytes == 1_073_741_824
       assert metrics.stream_max_age == 1_800_000_000_000
-      assert metrics.consumer_pull_batch_size == 64
-      assert metrics.consumer_max_deliver == 5
       refute metrics.stream_retention == "workqueue"
     end
 
@@ -462,8 +449,6 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
       for stream <- Config.default_streams() do
         assert Map.has_key?(stream, :name)
         assert Map.has_key?(stream, :subject)
-        assert Map.has_key?(stream, :batch_size)
-        assert Map.has_key?(stream, :batch_timeout)
       end
     end
 

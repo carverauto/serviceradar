@@ -2,7 +2,6 @@ defmodule ServiceRadar.EventWriter.Config do
   @moduledoc """
   Core's JetStream declarations and consumer sizing for the Rust telemetry writer.
 
-  The application key and durable names are shared with existing deployments.
   Core provisions streams, reconciles ownership and reports lag. These settings
   do not start an Elixir ingestion pipeline.
 
@@ -21,9 +20,7 @@ defmodule ServiceRadar.EventWriter.Config do
           user: "serviceradar",
           password: {:system, "NATS_PASSWORD"},
           creds_file: "/etc/serviceradar/creds/platform.creds"
-        ],
-        batch_size: 100,
-        batch_timeout: 1000
+        ]
 
   Omit `:streams` to use `default_streams/0`. The runtime entry points select
   their profiles through `ServiceRadar.EventWriter.Config.Subscriptions.runtime_streams/1`.
@@ -33,9 +30,6 @@ defmodule ServiceRadar.EventWriter.Config do
   - `EVENT_WRITER_ENABLED` - Enable Core stream management (default: false)
   - `EVENT_WRITER_NATS_URL` - NATS connection URL (e.g., nats://localhost:4222)
   - `EVENT_WRITER_NATS_CREDS_FILE` - Path to NATS .creds file (JWT auth)
-  - `EVENT_WRITER_BATCH_SIZE` - Batch size for inserts (default: 100)
-  - `EVENT_WRITER_BATCH_TIMEOUT` - Batch timeout in ms (default: 1000)
-  - `EVENT_WRITER_CONSUMER_PULL_BATCH_SIZE` - Max JetStream messages requested per pull (default: 16)
   - `EVENT_WRITER_CONSUMER_LAG_POLL_INTERVAL_MS` - JetStream consumer lag poll interval (default: 30000)
   - `EVENT_WRITER_OWNERSHIP_RECONCILE_INTERVAL_MS` - stream ownership reconcile tick (default: 300000)
   - `EVENT_WRITER_OWNERSHIP_GRACE_PERIOD_MS` - how long a stream with no `serviceradar.owner`
@@ -52,9 +46,6 @@ defmodule ServiceRadar.EventWriter.Config do
   alias ServiceRadar.EventWriter.Config.Subscriptions
   alias ServiceRadar.EventWriter.Config.Validation
 
-  # Flow pipeline long-poll window (2s). Zero disables expires (legacy no_wait).
-  @default_flow_pull_expires_ns 2_000_000_000
-  @default_flow_pull_batch_size 64
   @default_flow_max_ack_pending 1024
 
   @coordinator_streams ~w(ANALYTICS_PREDICTIONS ARANCINI_CAUSAL ARANCINI_PEERS ARANCINI_ROUTERS SIEM_CAUSAL K8S_INVENTORY TRIVY)
@@ -62,21 +53,13 @@ defmodule ServiceRadar.EventWriter.Config do
   defstruct [
     :enabled,
     :nats,
-    :batch_size,
-    :batch_timeout,
     :consumer_name,
-    :producer_name,
     :streams,
-    :consumer_pull_batch_size,
     :max_ack_pending,
-    :processor_concurrency,
     :ack_wait_ns,
-    :max_deliver,
     :consumer_lag_poll_interval_ms,
-    :pull_expires_ns,
     :ownership_reconcile_interval_ms,
     :ownership_grace_period_ms,
-    :startup_wait_bound_ms,
     workers: 1,
     retired_consumers: []
   ]
@@ -84,21 +67,13 @@ defmodule ServiceRadar.EventWriter.Config do
   @type t :: %__MODULE__{
           enabled: boolean(),
           nats: nats_config(),
-          batch_size: pos_integer(),
-          batch_timeout: pos_integer(),
           consumer_name: String.t(),
-          producer_name: atom() | nil,
           streams: [stream_config()],
-          consumer_pull_batch_size: pos_integer(),
           max_ack_pending: pos_integer(),
-          processor_concurrency: pos_integer(),
           ack_wait_ns: pos_integer(),
-          max_deliver: pos_integer(),
           consumer_lag_poll_interval_ms: pos_integer(),
-          pull_expires_ns: non_neg_integer() | nil,
           ownership_reconcile_interval_ms: pos_integer() | nil,
           ownership_grace_period_ms: non_neg_integer() | nil,
-          startup_wait_bound_ms: non_neg_integer() | nil,
           workers: pos_integer(),
           retired_consumers: [%{stream_name: String.t(), consumer_name: String.t()}]
         }
@@ -118,8 +93,6 @@ defmodule ServiceRadar.EventWriter.Config do
           required(:name) => String.t(),
           required(:subject) => String.t(),
           optional(:stream_name) => String.t() | nil,
-          optional(:batch_size) => pos_integer() | nil,
-          optional(:batch_timeout) => pos_integer() | nil,
           optional(:stream_retention) => String.t() | nil,
           optional(:stream_storage) => String.t() | nil,
           optional(:stream_discard) => String.t() | nil,
@@ -127,11 +100,9 @@ defmodule ServiceRadar.EventWriter.Config do
           optional(:stream_max_bytes) => pos_integer() | nil,
           optional(:stream_max_age) => non_neg_integer() | nil,
           optional(:stream_duplicate_window) => pos_integer() | nil,
-          optional(:consumer_max_deliver) => integer() | nil,
           optional(:dead_letter_after_deliveries) => pos_integer() | nil,
           optional(:consumer_max_ack_pending) => pos_integer() | nil,
           optional(:consumer_ack_wait_ns) => pos_integer() | nil,
-          optional(:consumer_pull_batch_size) => pos_integer() | nil,
           optional(:consumer_deliver_policy) => atom() | nil,
           optional(:consumer_inactive_threshold) => non_neg_integer() | nil,
           optional(:allow_stream_fallback) => boolean() | nil,
@@ -175,22 +146,13 @@ defmodule ServiceRadar.EventWriter.Config do
     %__MODULE__{
       enabled: enabled?(),
       nats: Options.load_nats_config(config),
-      batch_size: Options.load_batch_size(config),
-      batch_timeout: Options.load_batch_timeout(config),
       consumer_name: consumer_name,
-      producer_name: Keyword.get(config, :producer_name),
       streams: streams,
-      consumer_pull_batch_size: Options.load_consumer_pull_batch_size(config),
       max_ack_pending: Options.load_max_ack_pending(config),
-      processor_concurrency: Options.load_processor_concurrency(config),
       ack_wait_ns: Options.load_ack_wait_ns(config),
-      max_deliver: Options.load_max_deliver(config),
       consumer_lag_poll_interval_ms: Options.load_consumer_lag_poll_interval_ms(config),
-      # Only flow consumers set an explicit long-poll expiry here.
-      pull_expires_ns: 0,
       ownership_reconcile_interval_ms: Options.load_ownership_reconcile_interval_ms(config),
       ownership_grace_period_ms: Options.load_ownership_grace_period_ms(config),
-      startup_wait_bound_ms: Options.load_startup_wait_bound_ms(config),
       workers: worker_count(),
       retired_consumers: Validation.retired_consumers_for(consumer_name)
     }
@@ -216,16 +178,6 @@ defmodule ServiceRadar.EventWriter.Config do
   def coordinator_stream?(stream) when is_map(stream),
     do: Map.get(stream, :name) in @coordinator_streams
 
-  @doc "Selects streams sized for shared workers."
-  @spec for_workers(t()) :: t()
-  def for_workers(%__MODULE__{streams: streams} = config),
-    do: %{config | streams: Enum.reject(streams, &coordinator_stream?/1)}
-
-  @doc "Selects streams sized for a single coordinator."
-  @spec for_coordinator(t()) :: t()
-  def for_coordinator(%__MODULE__{streams: streams} = config),
-    do: %{config | streams: Enum.filter(streams, &coordinator_stream?/1)}
-
   @doc """
   Number of consumers to budget for a stream when sizing its durable.
   """
@@ -235,60 +187,33 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
-  Loads the raw flow stream declarations and JetStream pull settings.
+  Loads the raw flow declarations and JetStream acknowledgement limits.
   """
   @spec load_flow() :: t()
   def load_flow do
     config = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter, [])
     base = load()
 
-    {pull_batch, pull_batch_override?} =
-      Flows.load_flow_int(
-        "EVENT_WRITER_FLOW_CONSUMER_PULL_BATCH_SIZE",
-        config,
-        :flow_consumer_pull_batch_size,
-        @default_flow_pull_batch_size
-      )
-
-    {max_ack, max_ack_override?} =
-      Flows.load_flow_int(
+    # A configured limit applies to every flow durable. Without an override,
+    # preserve a stream-specific limit before falling back to the flow default.
+    override =
+      Options.load_positive_int(
         "EVENT_WRITER_FLOW_MAX_ACK_PENDING",
-        config,
-        :flow_max_ack_pending,
-        @default_flow_max_ack_pending
+        Keyword.get(config, :flow_max_ack_pending),
+        nil
       )
 
-    {pull_expires, _pull_expires_override?} =
-      Flows.load_flow_int(
-        "EVENT_WRITER_FLOW_PULL_EXPIRES_NS",
-        config,
-        :flow_pull_expires_ns,
-        @default_flow_pull_expires_ns
-      )
-
-    # Precedence: env/top-level override > explicit per-stream > default.
-    # put_new only when no explicit env/top-level override is present.
     streams =
       config
       |> Subscriptions.load_flow_streams()
       |> Enum.map(fn stream ->
-        stream
-        |> Flows.put_flow_tuning(:consumer_pull_batch_size, pull_batch, pull_batch_override?)
-        |> Flows.put_flow_tuning(:consumer_max_ack_pending, max_ack, max_ack_override?)
+        limit = override || stream[:consumer_max_ack_pending] || @default_flow_max_ack_pending
+        Map.put(stream, :consumer_max_ack_pending, limit)
       end)
       |> Sizing.apply_jetstream_sizes(Sizing.load_jetstream_sizes(config))
 
-    # Fail closed if two stream configs collapse to one durable/inbox after
-    # durable_name/2 / pull-subject canonicalization.
     Validation.assert_no_canonical_consumer_collisions!(streams, base.consumer_name)
-
-    %{
-      base
-      | streams: streams,
-        consumer_pull_batch_size: pull_batch,
-        max_ack_pending: max_ack,
-        pull_expires_ns: pull_expires
-    }
+    %{base | streams: streams, max_ack_pending: override || @default_flow_max_ack_pending}
   end
 
   @spec flow_stream?(stream_config() | map()) :: boolean()
@@ -301,45 +226,24 @@ defmodule ServiceRadar.EventWriter.Config do
   defdelegate jetstream_stream_name(stream), to: Sizing
 
   @doc """
-  Default pull batch size for raw flow consumers.
-  """
-  @spec default_flow_pull_batch_size() :: pos_integer()
-  def default_flow_pull_batch_size, do: @default_flow_pull_batch_size
-
-  @doc """
   Default max_ack_pending for raw flow consumers.
   """
   @spec default_flow_max_ack_pending() :: pos_integer()
   def default_flow_max_ack_pending, do: @default_flow_max_ack_pending
 
-  @doc """
-  Default long-poll expires (ns) for raw flow consumers.
-  """
-  @spec default_flow_pull_expires_ns() :: pos_integer()
-  def default_flow_pull_expires_ns, do: @default_flow_pull_expires_ns
-
   @spec default_max_ack_pending() :: pos_integer()
   defdelegate default_max_ack_pending(), to: Options
-
-  @spec default_consumer_pull_batch_size() :: pos_integer()
-  defdelegate default_consumer_pull_batch_size(), to: Options
 
   @spec default_consumer_lag_poll_interval_ms() :: pos_integer()
   defdelegate default_consumer_lag_poll_interval_ms(), to: Options
 
   defdelegate durable_name(base, stream_name), to: Sizing
 
-  @spec default_processor_concurrency() :: pos_integer()
-  defdelegate default_processor_concurrency(), to: Options
-
   @spec default_ack_wait_ns() :: pos_integer()
   defdelegate default_ack_wait_ns(), to: Options
 
   @spec ack_wait_ms() :: pos_integer()
   defdelegate ack_wait_ms(), to: Options
-
-  @spec default_max_deliver() :: pos_integer()
-  defdelegate default_max_deliver(), to: Options
 
   @spec default_ownership_reconcile_interval_ms() :: pos_integer()
   defdelegate default_ownership_reconcile_interval_ms(), to: Options
@@ -355,17 +259,6 @@ defmodule ServiceRadar.EventWriter.Config do
 
   @spec apply_jetstream_sizes([stream_config()], jetstream_sizes()) :: [stream_config()]
   defdelegate apply_jetstream_sizes(streams, sizes), to: Sizing
-
-  @doc "How long startup waits for a stream and durable to appear before logging an error."
-  @spec startup_wait_bound_ms(t() | nil) :: non_neg_integer()
-  def startup_wait_bound_ms(%__MODULE__{startup_wait_bound_ms: bound})
-      when is_integer(bound) and bound >= 0, do: bound
-
-  def startup_wait_bound_ms(_config) do
-    :serviceradar_core
-    |> Application.get_env(ServiceRadar.EventWriter, [])
-    |> Options.load_startup_wait_bound_ms()
-  end
 
   @doc """
   Checks the Core stream management flag.
