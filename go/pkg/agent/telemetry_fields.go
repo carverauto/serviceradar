@@ -20,14 +20,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"maps"
-	"slices"
-	"strings"
 
-	otlp "go.opentelemetry.io/proto/otlp/common/v1"
 	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/proto"
 
+	"github.com/carverauto/serviceradar/go/pkg/telemetryfields"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 )
 
@@ -58,7 +54,7 @@ func encodeTelemetryFields(r *addonpb.TelemetryRecord) bool {
 	if err := decoder.Decode(&fields); err != nil || len(fields) == 0 || decoder.Decode(new(any)) != io.EOF {
 		return false
 	}
-	data, ok := marshalFieldList(fields)
+	data, ok := telemetryfields.Marshal(fields)
 	if !ok {
 		return false
 	}
@@ -88,76 +84,4 @@ func isFieldList(input []byte) bool {
 		input = input[n+m:]
 	}
 	return true
-}
-
-func marshalFieldList(fields map[string]any) ([]byte, bool) {
-	list, ok := fieldList(fields, 0)
-	if !ok {
-		return nil, false
-	}
-	data, err := proto.Marshal(list)
-	return data, err == nil
-}
-
-func fieldList(fields map[string]any, depth int) (*otlp.KeyValueList, bool) {
-	out := &otlp.KeyValueList{Values: make([]*otlp.KeyValue, 0, len(fields))}
-	// A record rebuilt after a retry must have the same bytes.
-	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		v, ok := fieldValue(fields[name], depth+1)
-		if name == "" || !ok {
-			return nil, false
-		}
-		out.Values = append(out.Values, &otlp.KeyValue{Key: name, Value: v})
-	}
-	return out, true
-}
-
-func fieldValue(v any, depth int) (*otlp.AnyValue, bool) {
-	if depth > 32 {
-		return nil, false
-	}
-	field := &otlp.AnyValue{}
-	switch x := v.(type) {
-	case nil:
-	case bool:
-		field.Value = &otlp.AnyValue_BoolValue{BoolValue: x}
-	case string:
-		field.Value = &otlp.AnyValue_StringValue{StringValue: x}
-	case int:
-		field.Value = &otlp.AnyValue_IntValue{IntValue: int64(x)}
-	case int64:
-		field.Value = &otlp.AnyValue_IntValue{IntValue: x}
-	case json.Number:
-		if i, err := x.Int64(); err == nil {
-			field.Value = &otlp.AnyValue_IntValue{IntValue: i}
-		} else if !strings.ContainsAny(x.String(), ".eE") {
-			field.Value = &otlp.AnyValue_StringValue{StringValue: x.String()}
-		} else if f, err := x.Float64(); err == nil {
-			field.Value = &otlp.AnyValue_DoubleValue{DoubleValue: f}
-		} else {
-			return nil, false
-		}
-	case []any:
-		a := &otlp.ArrayValue{Values: make([]*otlp.AnyValue, len(x))}
-		for i, item := range x {
-			part, ok := fieldValue(item, depth+1)
-			if !ok {
-				return nil, false
-			}
-			a.Values[i] = part
-		}
-		field.Value = &otlp.AnyValue_ArrayValue{ArrayValue: a}
-	case map[string]any:
-		if x == nil {
-			return field, true
-		}
-		fields, ok := fieldList(x, depth)
-		if !ok {
-			return nil, false
-		}
-		field.Value = &otlp.AnyValue_KvlistValue{KvlistValue: fields}
-	default:
-		return nil, false
-	}
-	return field, true
 }

@@ -26,6 +26,7 @@ import (
 
 	sraddon "github.com/carverauto/serviceradar/go/pkg/addon"
 	"github.com/carverauto/serviceradar/go/pkg/bumblebee"
+	"github.com/carverauto/serviceradar/go/pkg/telemetryfields"
 	"github.com/carverauto/serviceradar/proto"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 )
@@ -135,7 +136,7 @@ func (s *BumblebeeSpoolService) bumblebeeScanTelemetryRecord(payload bumblebee.S
 		"unmapped":          bumblebeeEventUnmapped(payload),
 	}
 
-	data, ok := marshalFieldList(event)
+	data, ok := telemetryfields.Marshal(event)
 	if !ok {
 		return nil
 	}
@@ -205,7 +206,7 @@ func (s *BumblebeeSpoolService) bumblebeeFindingTelemetryRecord(payload bumblebe
 		"unmapped":     bumblebeeFindingUnmapped(payload, finding),
 	}
 
-	data, ok := marshalFieldList(event)
+	data, ok := telemetryfields.Marshal(event)
 	if !ok {
 		return nil
 	}

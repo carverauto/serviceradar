@@ -1393,13 +1393,16 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 name = "correlation-engine"
 version = "0.1.0"
 dependencies = [
+ "addon-sdk",
  "anyhow",
  "async-nats",
  "async-trait",
  "chrono",
+ "criterion",
  "deep_causality",
  "envy",
  "futures",
+ "hegeltest",
  "serde",
  "serde_json",
  "serviceradar-metric-proto",

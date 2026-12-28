@@ -16,15 +16,16 @@
 //! state, and analytics/causal signals (`bmp.events.>`, `arancini.*`,
 //! `siem.events.>`, `signals.analytics.*`).
 
+mod edge_prediction;
+pub(super) use edge_prediction::reusable_prediction;
+pub use edge_prediction::transform_analytics_signals;
+
 mod bmp_analytics;
 mod bmp_router;
 mod trivy_k8s;
 mod trivy_severity;
 
-mod edge_prediction;
 pub use bmp_router::transform_bmp_router_state;
-pub(super) use edge_prediction::reusable_prediction;
-pub use edge_prediction::transform_analytics_signals;
 pub use trivy_k8s::{transform_k8s_nodes, transform_k8s_public_endpoints, transform_trivy};
 
 #[cfg(test)]

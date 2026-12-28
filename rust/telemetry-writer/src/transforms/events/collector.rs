@@ -29,7 +29,7 @@ pub(crate) fn project<'a>(payload: &[u8], dst: &'a mut String) -> Option<&'a str
         return None;
     }
     dst.clear();
-    let count = wire::write_kv_fields_json(payload, 1, None, None, dst).ok()?;
+    let count = wire::write_collector_fields_json(payload, dst).ok()?;
     (count != 0).then_some(dst.as_str())
 }
 

@@ -17,7 +17,11 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 
 Edge add-on verdicts on `signals.analytics.predictions.edge.>` carry OTLP
 KeyValueList protobuf. The prediction owner receives the same series key
-and event identity as the producer's attested record.
+and event identity as the producer's attested record. The correlation
+subscriber reads those fields directly on both the ordinary and block-routed
+edge subjects. An update refreshes the same finding and a clear removes it.
+Only collector payloads allow 32 levels of nesting. Ordinary OTLP metric
+attribute identities keep their existing 16-level canonical cutoff.
 
 | Stream or subject | Today's processor | Writer | Core owner |
 |---|---|---|---|
