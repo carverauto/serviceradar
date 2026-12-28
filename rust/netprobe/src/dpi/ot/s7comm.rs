@@ -155,7 +155,8 @@ fn parse_userdata_szl(params: &[u8], data: &[u8], obs: &mut S7CommObservation) {
     let Some(szl_id) = read_u16_be(data, 4) else {
         return;
     };
-    if !matches!(szl_id, 0x0011 | 0x001c) {
+    let szl_base = szl_id & 0x00ff;
+    if !matches!(szl_base, 0x11 | 0x1c) {
         return;
     }
     obs.szl_id = Some(szl_id);
@@ -180,11 +181,13 @@ fn parse_userdata_szl(params: &[u8], data: &[u8], obs: &mut S7CommObservation) {
         let Some(index) = read_u16_be(rec, 0) else {
             continue;
         };
-        if szl_id == 0x0011 {
-            // Order code (up to 20 bytes starting at offset 2), then version at tail
+        if szl_base == 0x11 {
+            // Order code (up to 20 bytes starting at offset 2), then version at tail.
+            // Preserve a family already identified by an earlier record (e.g. 0x0001)
+            // so later auxiliary records (e.g. 0x0081) do not overwrite it with None.
             let code_end = rec.len().min(22);
             if let Some(code) = sanitize_ascii_field(&rec[2..code_end]) {
-                obs.family = infer_s7_family(&code);
+                obs.family = obs.family.or_else(|| infer_s7_family(&code));
                 if index == 0x0001 {
                     obs.model_hint.add(&code);
                 }
@@ -192,7 +195,7 @@ fn parse_userdata_szl(params: &[u8], data: &[u8], obs: &mut S7CommObservation) {
             if index == 0x0007 && rec.len() >= 28 {
                 obs.firmware_version = Some(format!("V{}.{}.{}", rec[25], rec[26], rec[27]));
             }
-        } else if szl_id == 0x001c
+        } else if szl_base == 0x1c
             && index == 0x0002
             && let Some(text) = sanitize_ascii_field(&rec[2..])
         {
@@ -266,6 +269,71 @@ mod tests {
         for prefix_len in 0..pkt.len() {
             let _ = parse_s7comm(&pkt[..prefix_len]);
         }
+    }
+
+    #[test]
+    fn parses_multi_record_szl_0011_without_clobbering_family_and_accepts_partial_lists() {
+        let build_szl = |szl_id: u16, records: &[Vec<u8>]| -> Vec<u8> {
+            let params = [
+                0x00, 0x01, 0x12, 0x08, 0x12, 0x84, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ];
+            let rec_len = records[0].len();
+            let mut data = vec![0xff, 0x09];
+            data.extend_from_slice(&((8 + rec_len * records.len()) as u16).to_be_bytes());
+            data.extend_from_slice(&szl_id.to_be_bytes());
+            data.extend_from_slice(&0x0000u16.to_be_bytes());
+            data.extend_from_slice(&(rec_len as u16).to_be_bytes());
+            data.extend_from_slice(&(records.len() as u16).to_be_bytes());
+            for rec in records {
+                data.extend_from_slice(rec);
+            }
+            let mut s7 = vec![0x32, 0x07, 0x00, 0x00, 0x00, 0x01];
+            s7.extend_from_slice(&(params.len() as u16).to_be_bytes());
+            s7.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            s7.extend_from_slice(&params);
+            s7.extend_from_slice(&data);
+            wrap_tpkt_cotp(&s7)
+        };
+
+        let make_rec = |index: u16, text: &[u8], tail: [u8; 6]| -> Vec<u8> {
+            let mut rec = index.to_be_bytes().to_vec();
+            let mut code = text.to_vec();
+            code.resize(20, 0);
+            rec.extend_from_slice(&code);
+            rec.extend_from_slice(&tail);
+            rec
+        };
+
+        // Multi-record 0x0011: rec[0] identifies family, rec[1] carries firmware,
+        // rec[2] (0x0081) carries an auxiliary string that must NOT erase family.
+        let recs = vec![
+            make_rec(
+                0x0001,
+                b"EX-300-CPU-0001",
+                [0x00, 0x00, 0x00, 0x01, 0x00, 0x00],
+            ),
+            make_rec(0x0007, b"", [0x00, 0x00, b'V', 0x03, 0x02, 0x06]),
+            make_rec(0x0081, b"BOOTLOADER", [0x00; 6]),
+        ];
+        let obs = parse_s7comm(&build_szl(0x0011, &recs)).expect("multi-record 0x0011 parses");
+        assert_eq!(obs.szl_id, Some(0x0011));
+        assert_eq!(obs.family, Some("S7-300"));
+        assert_eq!(
+            obs.model_hint,
+            ModelState::Unique("EX-300-CPU-0001".to_owned())
+        );
+        assert_eq!(obs.firmware_version.as_deref(), Some("V3.2.6"));
+
+        // Single-record partial list 0x0111 and 0x011C must be decoded just like 0x0011/0x001C.
+        let partial_11 = build_szl(0x0111, &[make_rec(0x0001, b"EX-1200-CPU-0002", [0x00; 6])]);
+        let obs11 = parse_s7comm(&partial_11).expect("partial 0x0111 parses");
+        assert_eq!(obs11.szl_id, Some(0x0111));
+        assert_eq!(obs11.family, Some("S7-1200"));
+
+        let partial_1c = build_szl(0x011c, &[make_rec(0x0002, b"EX-400-STATION", [0x00; 6])]);
+        let obs1c = parse_s7comm(&partial_1c).expect("partial 0x011c parses");
+        assert_eq!(obs1c.szl_id, Some(0x011c));
+        assert_eq!(obs1c.family, Some("S7-400"));
     }
 
     #[test]

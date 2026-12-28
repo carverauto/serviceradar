@@ -836,6 +836,9 @@ fn classify_dns(flow: &Flow, payload: &[u8]) -> Option<f32> {
 }
 
 fn classify_dns_message(flow: &Flow, payload: &[u8]) -> Option<f32> {
+    if flow.source_port != 53 && flow.destination_port != 53 {
+        return None;
+    }
     if payload.len() < 12 {
         return None;
     }
@@ -851,11 +854,7 @@ fn classify_dns_message(flow: &Flow, payload: &[u8]) -> Option<f32> {
         return None;
     }
 
-    Some(if flow.source_port == 53 || flow.destination_port == 53 {
-        0.95
-    } else {
-        0.70
-    })
+    Some(0.95)
 }
 
 fn classify_dhcp(flow: &Flow, payload: &[u8]) -> Option<f32> {
@@ -1295,6 +1294,27 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].protocol, "dns");
         assert_eq!(events[0].dissector_id, "dns_header");
+    }
+
+    #[test]
+    fn non_port_53_binary_udp_does_not_false_positive_as_dns() {
+        let pipeline = DpiPipeline::phase2();
+        // Synthetic BACnet/IP I-Am frame on UDP/47808 whose header bytes satisfy
+        // the bare 12-byte DNS count/opcode check.
+        let bacnet_i_am = [
+            0x81, 0x0a, 0x00, 0x15, 0x01, 0x00, 0x10, 0x00, 0xc4, 0x02, 0x00, 0x00, 0x64, 0x22,
+            0x05, 0xc4, 0x91, 0x03, 0x22, 0x03, 0xe7,
+        ];
+        let events = pipeline.analyze_packet(
+            "eth0",
+            123,
+            LinkType::RawIp,
+            &udp_packet(47808, 47808, &bacnet_i_am),
+        );
+        assert!(
+            events.iter().all(|event| event.protocol != "dns"),
+            "unexpected DNS classification on UDP/47808: {events:?}"
+        );
     }
 
     #[test]

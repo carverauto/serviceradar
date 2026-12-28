@@ -30,7 +30,7 @@ pub const DISAGREEMENT_CONFIDENCE_CAP: u8 = 65;
 
 const BUNDLED_RULE_PACK_JSON: &str = include_str!("../data/asset_classification_rules.json");
 const BUNDLED_RULE_PACK_SHA256: &str =
-    "9e45832082c6c2e1e120c19ba40a25b1185125ea440444fa12672e1585cf528f";
+    "eeeef6b025f62b3cc08268f9c01acda8b2135b2a7b07ee2520fe9fd9070eae2b";
 const MAX_RULE_COUNT: usize = 4096;
 
 /// Orthogonal evidence families. Keeping one slot per family prevents repeated
@@ -1374,7 +1374,7 @@ mod tests {
         );
         assert_eq!(
             round_trip.rule_pack_sha256,
-            "9e45832082c6c2e1e120c19ba40a25b1185125ea440444fa12672e1585cf528f"
+            "eeeef6b025f62b3cc08268f9c01acda8b2135b2a7b07ee2520fe9fd9070eae2b"
         );
     }
 
@@ -2396,7 +2396,7 @@ mod tests {
         let pack = RulePack::bundled().expect("bundled pack matches pinned digest");
         assert_eq!(
             pack.sha256,
-            "9e45832082c6c2e1e120c19ba40a25b1185125ea440444fa12672e1585cf528f"
+            "eeeef6b025f62b3cc08268f9c01acda8b2135b2a7b07ee2520fe9fd9070eae2b"
         );
         let tampered =
             BUNDLED_RULE_PACK_JSON.replacen("\"confidence\": 85", "\"confidence\": 99", 1);

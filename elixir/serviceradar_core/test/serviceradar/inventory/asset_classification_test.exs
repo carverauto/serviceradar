@@ -11,7 +11,7 @@ defmodule ServiceRadar.Inventory.AssetClassificationTest do
   alias ServiceRadar.Inventory.Sync.SourcePolicy
   alias ServiceRadar.Inventory.VisibilityProfile
 
-  @synthetic_sha256 "9e45832082c6c2e1e120c19ba40a25b1185125ea440444fa12672e1585cf528f"
+  @synthetic_sha256 "eeeef6b025f62b3cc08268f9c01acda8b2135b2a7b07ee2520fe9fd9070eae2b"
 
   describe "ClassificationRulePack" do
     test "loads bundled rule pack and verifies detached SHA-256 digest" do

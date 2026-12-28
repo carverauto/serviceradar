@@ -383,6 +383,38 @@
       }
     },
     {
+      "id": "ot-enip-server-plc",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 800,
+      "confidence": 84,
+      "match": {
+        "protocols_contains": ["ethernet_ip_cip"],
+        "ot_roles_contains": ["server"]
+      },
+      "set": {
+        "asset_class": "plc",
+        "purdue_level": 1,
+        "role": "cip_server"
+      }
+    },
+    {
+      "id": "ot-enip-client-scada",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 760,
+      "confidence": 72,
+      "match": {
+        "protocols_contains": ["ethernet_ip_cip"],
+        "ot_roles_contains": ["client"]
+      },
+      "set": {
+        "asset_class": "scada_server",
+        "purdue_level": 2,
+        "role": "cip_client"
+      }
+    },
+    {
       "id": "ot-bacnet-bms-controller",
       "enabled": true,
       "family": "ot_identity",
@@ -411,6 +443,39 @@
         "vendor_name": "Siemens",
         "purdue_level": 1,
         "role": "s7_plc"
+      }
+    },
+    {
+      "id": "ot-s7-server-plc",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 810,
+      "confidence": 86,
+      "match": {
+        "protocols_contains": ["s7comm"],
+        "ot_roles_contains": ["server"]
+      },
+      "set": {
+        "asset_class": "plc",
+        "vendor_name": "Siemens",
+        "purdue_level": 1,
+        "role": "s7_plc"
+      }
+    },
+    {
+      "id": "ot-s7-client-scada",
+      "enabled": true,
+      "family": "ot_identity",
+      "priority": 770,
+      "confidence": 74,
+      "match": {
+        "protocols_contains": ["s7comm"],
+        "ot_roles_contains": ["client"]
+      },
+      "set": {
+        "asset_class": "scada_server",
+        "purdue_level": 2,
+        "role": "s7_client"
       }
     },
     {
