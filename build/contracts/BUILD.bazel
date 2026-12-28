@@ -108,7 +108,6 @@ py_test(
         "//elixir/serviceradar_core:test/serviceradar/composite_checks/composite_check_test.exs",
         "//elixir/serviceradar_core:test/serviceradar/composite_checks/device_composite_check_result_test.exs",
         "//elixir/serviceradar_core:test/serviceradar/event_writer/processors/edge_record_discovery_db_test.exs",
-        "//elixir/serviceradar_core:test/serviceradar/scans/adhoc_scan_nats_e2e_test.exs",
         "//elixir/serviceradar_core:test/support/data_case.ex",
         "//elixir/serviceradar_core:test/support/test_support.ex",
         "//elixir/serviceradar_core:test/test_helper.exs",

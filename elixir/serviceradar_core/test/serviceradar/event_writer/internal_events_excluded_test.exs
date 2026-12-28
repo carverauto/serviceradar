@@ -12,12 +12,8 @@ defmodule ServiceRadar.EventWriter.InternalEventsExcludedTest do
 
   use ExUnit.Case, async: true
 
-  alias Broadway.Message
   alias ServiceRadar.EventWriter.Config
-  alias ServiceRadar.EventWriter.Pipeline
-  alias ServiceRadar.EventWriter.Processors.ExposureDimensions
   alias ServiceRadar.EventWriter.Processors.ExposureSnapshots
-  alias ServiceRadar.EventWriter.Processors.ExposureTransitions
 
   describe "EventWriter stream configuration" do
     test "default streams include only external ingestion subjects" do
@@ -92,12 +88,7 @@ defmodule ServiceRadar.EventWriter.InternalEventsExcludedTest do
       for subject <- [snapshot, recovery] do
         assert nats_filter_admits?(stream.subject, subject),
                "#{stream.subject} does not admit #{subject}"
-
-        assert routed_processor(subject) == ExposureSnapshots
       end
-
-      assert routed_processor("exposure.dimensions.cve") == ExposureDimensions
-      assert routed_processor("vulnerability.assessment.transitions.0") == ExposureTransitions
     end
   end
 
@@ -147,17 +138,6 @@ defmodule ServiceRadar.EventWriter.InternalEventsExcludedTest do
       refute pubsub_source =~ ~r/NATS/,
              "HealthPubSub should not reference NATS"
     end
-  end
-
-  defp routed_processor(subject) do
-    message = %Message{
-      data: "",
-      metadata: %{subject: subject},
-      acknowledger: {Pipeline, :ack_ref, %{ack_fun: fn _ -> :ok end}}
-    }
-
-    %Message{batcher: batcher} = Pipeline.handle_message(:default, message, %{})
-    Pipeline.processor_for_batcher(batcher)
   end
 
   # JetStream filter contract: `*` is one token and `>` is one or more trailing tokens.

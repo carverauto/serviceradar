@@ -54,12 +54,7 @@ defmodule ServiceRadar.EventWriter.Config do
   """
 
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
-  alias ServiceRadar.EventWriter.Processors.AxisMqttEvents
-  alias ServiceRadar.EventWriter.Processors.BmpRouterState
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
-  alias ServiceRadar.EventWriter.Processors.Events
-  alias ServiceRadar.EventWriter.Processors.Flows
-  alias ServiceRadar.EventWriter.Processors.PowerDNS
   alias ServiceRadar.EventWriter.StreamOwnership
   alias ServiceRadar.NATS.StateBucketSizing
 
@@ -230,7 +225,7 @@ defmodule ServiceRadar.EventWriter.Config do
   @type stream_config :: %{
           required(:name) => String.t(),
           required(:subject) => String.t(),
-          required(:processor) => module(),
+          optional(:processor) => module() | nil,
           optional(:stream_name) => String.t() | nil,
           optional(:batch_size) => pos_integer() | nil,
           optional(:batch_timeout) => pos_integer() | nil,
@@ -1159,7 +1154,6 @@ defmodule ServiceRadar.EventWriter.Config do
       stream_name: "TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK",
       subject: "telemetry.edge-record-security-quarantine.v1.bulk.>",
       allow_stream_fallback: false,
-      processor: ServiceRadar.EventWriter.Processors.EdgeRecordQuarantine,
       batch_size: 1,
       batch_timeout: 1_000,
       stream_retention: "limits",
@@ -1208,7 +1202,6 @@ defmodule ServiceRadar.EventWriter.Config do
       name: "EDGE_RECORD_DLQ",
       stream_name: "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK",
       subject: "telemetry.edge-record-dlq.v1.bulk.>",
-      processor: ServiceRadar.EventWriter.Processors.EdgeRecordDeadLetter,
       stream_duplicate_window: @edge_record_dlq_duplicate_window_ns
     })
   end
@@ -1229,7 +1222,6 @@ defmodule ServiceRadar.EventWriter.Config do
       name: "SCAN_RESULTS",
       stream_name: "scan_results",
       subject: "scans.results.>",
-      processor: ServiceRadar.EventWriter.Processors.AdhocScan,
       batch_size: 200,
       batch_timeout: 500,
       stream_retention: "limits",
@@ -1282,7 +1274,6 @@ defmodule ServiceRadar.EventWriter.Config do
       name: "AVAILABILITY_TRANSITIONS",
       stream_name: "events",
       subject: "availability.transitions.>",
-      processor: ServiceRadar.EventWriter.Processors.AvailabilityTransitions,
       batch_size: 100,
       batch_timeout: 1_000,
       consumer_max_deliver: 5
@@ -1299,7 +1290,6 @@ defmodule ServiceRadar.EventWriter.Config do
       name: "RUM_BEACONS",
       stream_name: "events",
       subject: "rum.beacons.>",
-      processor: ServiceRadar.EventWriter.Processors.RumBeacons,
       batch_size: 200,
       batch_timeout: 1_000,
       consumer_max_deliver: 5
@@ -1377,7 +1367,6 @@ defmodule ServiceRadar.EventWriter.Config do
       name: "MQTT_EVENTS",
       stream_name: "MQTT_EVENTS",
       subject: "mqtt.events.>",
-      processor: AxisMqttEvents,
       batch_size: 100,
       batch_timeout: 1_000,
       stream_retention: "limits",
@@ -1412,7 +1401,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "EVENTS",
         stream_name: "events",
         subject: "events.>",
-        processor: Events,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -1421,7 +1409,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "PDNS_OCSF",
         stream_name: "events",
         subject: "pdns.ocsf",
-        processor: PowerDNS,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -1429,7 +1416,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "FALCO",
         stream_name: "events",
         subject: "falco.logs",
-        processor: ServiceRadar.EventWriter.Processors.FalcoEvents,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -1462,7 +1448,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "OTEL_METRICS",
         stream_name: "events",
         subject: "otel.metrics.>",
-        processor: ServiceRadar.EventWriter.Processors.OtelMetrics,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -1470,7 +1455,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "OTEL_TRACES",
         stream_name: "events",
         subject: "otel.traces.>",
-        processor: ServiceRadar.EventWriter.Processors.OtelTraces,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -1486,7 +1470,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "METRICS",
         stream_name: "metrics",
         subject: "metrics.>",
-        processor: ServiceRadar.EventWriter.Processors.Metrics,
         batch_size: 500,
         batch_timeout: 500,
         stream_retention: "limits",
@@ -1543,7 +1526,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "ARANCINI_ROUTERS",
         stream_name: "ARANCINI_CAUSAL",
         subject: "arancini.routers.>",
-        processor: BmpRouterState,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -1588,7 +1570,6 @@ defmodule ServiceRadar.EventWriter.Config do
   defp flows_stream_base do
     %{
       stream_name: "flows",
-      processor: Flows,
       batch_size: 100,
       batch_timeout: 500,
       stream_retention: "limits",
@@ -1719,7 +1700,6 @@ defmodule ServiceRadar.EventWriter.Config do
           name: name,
           stream_name: "flows",
           subject: subject,
-          processor: Flows,
           batch_size: 100,
           batch_timeout: 500,
           stream_retention: "limits",
@@ -2021,8 +2001,7 @@ defmodule ServiceRadar.EventWriter.Config do
   defp attribution_observations_stream do
     Map.merge(flows_stream_base(), %{
       name: "FLOW_ATTRIBUTION_OBSERVATIONS",
-      subject: @attribution_observations_subject,
-      processor: ServiceRadar.EventWriter.Processors.FlowAttributionObservations
+      subject: @attribution_observations_subject
     })
   end
 

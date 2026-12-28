@@ -17,8 +17,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   - `signals.analytics.>`
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   alias ServiceRadar.Analytics.StarRocks.Destination
   alias ServiceRadar.Analytics.StarRocks.StreamLoad
   alias ServiceRadar.Ash.NotificationQueue
@@ -119,11 +117,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     :unmapped,
     :raw_data
   ]
-
-  @impl true
   def table_name, do: "ocsf_events"
 
-  @impl true
   def process_batch(messages) do
     with_statement_error_tracking(fn ->
       do_process_batch(messages)
@@ -508,7 +503,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   def handle_repo_query_telemetry(_event, _measurements, _metadata, _owner), do: :ok
 
-  @impl true
   def parse_message(%{data: data, metadata: metadata}) do
     case parse_components(%{data: data, metadata: metadata}) do
       %{normalized: normalized, payload: payload, raw_data: raw_data, metadata: row_metadata} ->

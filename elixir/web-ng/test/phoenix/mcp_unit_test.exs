@@ -1,7 +1,6 @@
 defmodule ServiceRadarWebNG.McpUnitTest do
   use ExUnit.Case, async: true
 
-  alias ServiceRadar.EventWriter.Processors.HorizonProjection
   alias ServiceRadarSRQL.Native
   alias ServiceRadarWebNG.Api.Access
   alias ServiceRadarWebNG.Api.OauthScopes
@@ -197,8 +196,6 @@ defmodule ServiceRadarWebNG.McpUnitTest do
 
       assert_horizon_catalog_translates!(id, sliced["entities"][id])
     end
-
-    assert_horizon_enums_cover_projector_defaults!(catalog["entities"])
   end
 
   test "entity index is generated from the live catalog" do
@@ -390,58 +387,6 @@ defmodule ServiceRadarWebNG.McpUnitTest do
 
     %{"sql" => sql} = Jason.decode!(json)
     sql
-  end
-
-  defp assert_horizon_enums_cover_projector_defaults!(entities) do
-    now = ~U[2026-11-23 16:00:00Z]
-
-    projections =
-      HorizonProjection.build_projections([
-        %{log_name: "horizon.outage", time: now, unmapped: %{"outage_id" => "out-1"}},
-        %{
-          log_name: "horizon.bgp_anomaly",
-          time: now,
-          unmapped: %{"event_id" => "bgp-1", "covering_prefix" => "198.51.100.0/24"}
-        },
-        %{
-          log_name: "horizon.bgp_watchlist",
-          time: now,
-          unmapped: %{"event_id" => "wl-1", "observed_prefix" => "198.51.100.0/24"}
-        },
-        %{
-          log_name: "horizon.bgp_zombie",
-          time: now,
-          unmapped: %{"episode_id" => "ep-1", "covering_prefix" => "198.51.100.0/24"}
-        },
-        %{
-          log_name: "horizon.path_hop",
-          time: now,
-          unmapped: %{"round_id" => "r-1", "target_id" => "t-1", "pop_id" => "pop-1", "hop_ttl" => 1}
-        }
-      ])
-
-    projected_by_entity = [
-      {"horizon_outages", projections.outages},
-      {"horizon_bgp", projections.bgp_events},
-      {"horizon_zombies", projections.bgp_zombies},
-      {"horizon_paths", projections.path_hops}
-    ]
-
-    for {entity_id, rows} <- projected_by_entity do
-      assert rows != []
-      assert_projected_defaults_in_enums!(entity_id, rows, entities[entity_id]["enums"])
-    end
-  end
-
-  defp assert_projected_defaults_in_enums!(entity_id, rows, enums) do
-    for row <- rows,
-        string_row = Map.new(row, fn {k, v} -> {Atom.to_string(k), v} end),
-        {field, allowed_values} <- enums do
-      projected_value = string_row |> Map.fetch!(field) |> to_string()
-
-      assert projected_value in allowed_values,
-             "expected #{entity_id}.#{field} enum #{inspect(allowed_values)} to include projected default #{inspect(projected_value)}"
-    end
   end
 
   defp extract_horizon_cookbook_recipes(cookbook) do

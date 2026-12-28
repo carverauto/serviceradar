@@ -55,17 +55,32 @@ defmodule ServiceRadar.TestSupport.InlineEventWriterPublisher do
     end
   end
 
+  @doc "The name of the configured EventWriter stream that captures `subject`."
+  @spec stream_name_for(String.t()) :: {:ok, String.t()} | {:error, :no_responders}
+  def stream_name_for(subject) do
+    case stream_for(subject) do
+      nil -> {:error, :no_responders}
+      stream -> {:ok, stream.name}
+    end
+  end
+
   @doc "The processor of the configured EventWriter stream that captures `subject`."
   @spec processor_for(String.t()) :: {:ok, module()} | {:error, :no_responders}
   def processor_for(subject) do
+    case stream_for(subject) do
+      nil -> {:error, :no_responders}
+      %{processor: processor} when not is_nil(processor) -> {:ok, processor}
+      _ -> {:error, :no_responders}
+    end
+  end
+
+  defp stream_for(subject) do
     tokens = String.split(subject, ".")
 
-    (Config.load().streams ++ Config.load_flow().streams)
-    |> Enum.find(&captures?(String.split(&1.subject, "."), tokens))
-    |> case do
-      nil -> {:error, :no_responders}
-      stream -> {:ok, stream.processor}
-    end
+    Enum.find(
+      Config.load().streams ++ Config.load_flow().streams,
+      &captures?(String.split(&1.subject, "."), tokens)
+    )
   end
 
   defp captures?([">"], [_ | _]), do: true

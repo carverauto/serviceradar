@@ -9,18 +9,7 @@ defmodule ServiceRadar.EventWriter.ServiceCatalogDbTest do
 
   use ServiceRadar.DataCase, async: true
 
-  alias Opentelemetry.Proto.Collector.Metrics.V1.ExportMetricsServiceRequest
-  alias Opentelemetry.Proto.Common.V1.AnyValue
-  alias Opentelemetry.Proto.Common.V1.KeyValue
-  alias Opentelemetry.Proto.Metrics.V1.Gauge
-  alias Opentelemetry.Proto.Metrics.V1.Metric
-  alias Opentelemetry.Proto.Metrics.V1.NumberDataPoint
-  alias Opentelemetry.Proto.Metrics.V1.ResourceMetrics
-  alias Opentelemetry.Proto.Metrics.V1.ScopeMetrics
-  alias Opentelemetry.Proto.Resource.V1.Resource
   alias ServiceRadar.EventWriter.Processors.Logs
-  alias ServiceRadar.EventWriter.Processors.OtelMetrics
-  alias ServiceRadar.EventWriter.Processors.OtelTraces
   alias ServiceRadar.EventWriter.ServiceCatalog
   alias ServiceRadar.Repo
 
@@ -97,69 +86,6 @@ defmodule ServiceRadar.EventWriter.ServiceCatalogDbTest do
 
       assert {:ok, 1} = Logs.process_batch([message])
       assert %{logs: %DateTime{}, traces: nil, metrics: nil} = catalog_row(name)
-    end
-
-    test "otel_traces" do
-      name = unique_service("checkout")
-      now_ns = System.os_time(:nanosecond)
-
-      message = %{
-        data:
-          Jason.encode!(%{
-            "timestamp" => DateTime.to_iso8601(DateTime.utc_now()),
-            "trace_id" => "0af7651916cd43dd8448eb211c80319c",
-            "span_id" => "b7ad6b7169203331",
-            "name" => "GET /cart",
-            "kind" => 2,
-            "start_time_unix_nano" => now_ns,
-            "end_time_unix_nano" => now_ns + 1_000_000,
-            "service_name" => name
-          }),
-        metadata: %{subject: "otel.traces.service-catalog-test"}
-      }
-
-      assert {:ok, 1} = OtelTraces.process_batch([message])
-      assert %{logs: nil, traces: %DateTime{}, metrics: nil} = catalog_row(name)
-    end
-
-    test "otel_metrics, for OTLP metric points" do
-      name = unique_service("billing")
-
-      request = %ExportMetricsServiceRequest{
-        resource_metrics: [
-          %ResourceMetrics{
-            resource: %Resource{
-              attributes: [
-                %KeyValue{key: "service.name", value: %AnyValue{value: {:string_value, name}}}
-              ]
-            },
-            scope_metrics: [
-              %ScopeMetrics{
-                metrics: [
-                  %Metric{
-                    name: "queue_depth",
-                    data:
-                      {:gauge,
-                       %Gauge{
-                         data_points: [
-                           %NumberDataPoint{
-                             time_unix_nano: System.os_time(:nanosecond),
-                             value: {:as_double, 3.0}
-                           }
-                         ]
-                       }}
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
-
-      message = %{data: ExportMetricsServiceRequest.encode(request), metadata: %{}}
-
-      assert {:ok, 1} = OtelMetrics.process_batch([message])
-      assert %{logs: nil, traces: nil, metrics: %DateTime{}} = catalog_row(name)
     end
   end
 end

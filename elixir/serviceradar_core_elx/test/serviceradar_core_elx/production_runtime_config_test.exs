@@ -1138,7 +1138,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
       with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
       assert Keyword.has_key?(read_prod_config()[:serviceradar_core], ServiceRadar.EventWriter) == enabled?
-      assert ServiceRadar.EventWriter.Supervisor.enabled?() == enabled?
+      assert EventWriterConfig.enabled?() == enabled?
 
       with_env("NATS_CREDS_FILE", nil)
 

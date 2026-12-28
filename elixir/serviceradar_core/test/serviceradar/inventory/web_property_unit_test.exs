@@ -8,7 +8,6 @@ defmodule ServiceRadar.Inventory.WebPropertyUnitTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Edge.AgentConfigGenerator
-  alias ServiceRadar.EventWriter.Processors.Metrics
   alias ServiceRadar.Inventory.WebProperty
   alias ServiceRadar.Inventory.WebPropertyBinding
   alias ServiceRadar.Inventory.WebPropertyDiscoveryWorker
@@ -350,22 +349,6 @@ defmodule ServiceRadar.Inventory.WebPropertyUnitTest do
       assert config.check_type == "http"
       assert config.settings["web_property_id"] == wp_id
       refute Map.has_key?(config.settings, "device_uid")
-    end
-
-    test "Metrics.attribute_device_ids skips IP backfill for rows with web_property_id tag" do
-      wp_id = Ash.UUID.generate()
-
-      rows = [
-        %{
-          metric_name: "synthetic.journey.duration_ms",
-          device_id: nil,
-          target_device_ip: "203.0.113.25",
-          tags: %{"web_property_id" => wp_id}
-        }
-      ]
-
-      [attributed] = Metrics.attribute_device_ids(rows)
-      assert is_nil(attributed.device_id)
     end
   end
 

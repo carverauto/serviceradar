@@ -40,20 +40,20 @@ defmodule ServiceRadar.EventWriter.PublishedSubjectsTest do
 
     assert_received {:published, scan_subject}
 
-    for {subject, processor} <- [
-          {OcsfEventPublisher.subject(:jobs), Processors.Events},
-          {log_subject, Processors.Logs},
-          {scan_subject, Processors.AdhocScan},
+    for {subject, stream_name} <- [
+          {OcsfEventPublisher.subject(:jobs), "EVENTS"},
+          {log_subject, "LOGS"},
+          {scan_subject, "SCAN_RESULTS"},
           # The one tree SignalPublisher accepts, whatever the last token is.
-          {"signals.analytics.inventory.synthetic", Processors.AnalyticsSignals},
-          {History.subject(), Processors.AvailabilityTransitions},
-          {MtrResultPublisher.subject(), Processors.Mtr},
-          {PassMetrics.subject(), Processors.Metrics},
-          {RelayMonitor.subject(), Processors.Metrics},
-          {Observations.subject(), Processors.FlowAttributionObservations}
+          {"signals.analytics.inventory.synthetic", "ANALYTICS_INVENTORY"},
+          {History.subject(), "AVAILABILITY_TRANSITIONS"},
+          {MtrResultPublisher.subject(), "MTR_RESULTS"},
+          {PassMetrics.subject(), "METRICS"},
+          {RelayMonitor.subject(), "METRICS"},
+          {Observations.subject(), "FLOW_ATTRIBUTION_OBSERVATIONS"}
         ] do
-      assert {subject, InlineEventWriterPublisher.processor_for(subject)} ==
-               {subject, {:ok, processor}}
+      assert {subject, InlineEventWriterPublisher.stream_name_for(subject)} ==
+               {subject, {:ok, stream_name}}
     end
   end
 

@@ -2,7 +2,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.EventWriter.Config
-  alias ServiceRadar.EventWriter.Processors.Flows
   alias ServiceRadar.NATS.CertificateAuthorizationToken
   alias ServiceRadar.Observability.MtrResultPublisher
 
@@ -261,10 +260,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
                Enum.filter(flow.streams, &(&1.subject == "flows.attribution.observations"))
 
       assert Config.jetstream_stream_name(observations) == "flows"
-
-      assert observations.processor ==
-               ServiceRadar.EventWriter.Processors.FlowAttributionObservations
-
       assert observations.allow_stream_fallback == false
       refute Config.flow_stream?(observations)
       refute Enum.any?(flow.streams, &(&1.name == "FLOW_ATTRIBUTION_OBSERVATIONS_EVENTS_DRAIN"))
@@ -411,8 +406,7 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
           %{
             name: "NETFLOW_RAW",
             stream_name: "flows",
-            subject: "flows.raw.>",
-            processor: Flows
+            subject: "flows.raw.>"
           }
         ])
       )
@@ -446,7 +440,7 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
           :serviceradar_core,
           ServiceRadar.EventWriter,
           Keyword.put(previous, :streams, [
-            %{name: "FLOWS_RAW", subject: subject, processor: Flows}
+            %{name: "FLOWS_RAW", subject: subject}
           ])
         )
 
@@ -497,7 +491,7 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
         :serviceradar_core,
         ServiceRadar.EventWriter,
         Keyword.put(previous, :streams, [
-          %{name: "FLOWS_RAW", subject: "flows.*.vendor", processor: Flows}
+          %{name: "FLOWS_RAW", subject: "flows.*.vendor"}
         ])
       )
 
@@ -521,8 +515,7 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
         Keyword.put(previous, :streams, [
           %{
             name: "HOST_SLICE",
-            subject: "flow.host-slice.agent-1",
-            processor: Flows
+            subject: "flow.host-slice.agent-1"
           }
         ])
       )
@@ -563,13 +556,11 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
           streams: [
             %{
               name: "OTEL_METRICS",
-              subject: "otel.metrics.>",
-              processor: ServiceRadar.EventWriter.Processors.OtelMetrics
+              subject: "otel.metrics.>"
             },
             %{
               name: "OTEL_TRACES",
-              subject: "otel.traces.>",
-              processor: ServiceRadar.EventWriter.Processors.OtelTraces
+              subject: "otel.traces.>"
             }
           ]
         )
@@ -631,7 +622,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
             name: "NETFLOW_RAW",
             stream_name: "flows",
             subject: "flows.raw.netflow",
-            processor: Flows,
             consumer_pull_batch_size: 256,
             consumer_max_ack_pending: 2048,
             allow_stream_fallback: false,
@@ -641,7 +631,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
             name: "SFLOW_RAW",
             stream_name: "flows",
             subject: "flows.raw.sflow",
-            processor: Flows,
             allow_stream_fallback: false,
             reconcile_stream_shape: false
           }
@@ -680,7 +669,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
             name: "NETFLOW_RAW",
             stream_name: "flows",
             subject: "flows.raw.netflow",
-            processor: Flows,
             consumer_pull_batch_size: 256,
             consumer_max_ack_pending: 2048,
             allow_stream_fallback: false,
@@ -716,7 +704,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
 
       assert falco.stream_name == "events"
       assert falco.subject == "falco.logs"
-      assert falco.processor == ServiceRadar.EventWriter.Processors.FalcoEvents
     end
 
     test "does not declare the retired attributed-flow read-back stream" do
@@ -758,7 +745,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
 
       assert scan.stream_name == "scan_results"
       assert scan.subject == "scans.results.>"
-      assert scan.processor == ServiceRadar.EventWriter.Processors.AdhocScan
       assert scan.stream_replicas == 3
       # Must NOT overlap the metrics stream, or the Metrics processor would
       # try to decode scan rows as protobuf metric envelopes.
@@ -852,7 +838,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
 
       assert metrics.stream_name == "metrics"
       assert metrics.subject == "metrics.>"
-      assert metrics.processor == ServiceRadar.EventWriter.Processors.Metrics
       assert metrics.batch_size == 500
       assert metrics.batch_timeout == 500
       assert metrics.stream_retention == "limits"

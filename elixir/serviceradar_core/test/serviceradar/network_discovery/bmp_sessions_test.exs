@@ -1,7 +1,6 @@
 defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
   use ExUnit.Case, async: true
 
-  alias ServiceRadar.EventWriter.Processors.BmpRouterState
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Joiner
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Projector
   alias ServiceRadar.NetworkDiscovery.BmpSessions.RouterConnection
@@ -190,50 +189,6 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessionsTest do
 
       assert Projector.decide_peer_event(current, peer_event("conn-2", 21)) ==
                :accept_and_advance_connection
-    end
-  end
-
-  describe "BmpRouterState.parse_message/1" do
-    test "parses connected, heartbeat, and disconnected payloads and canonicalizes mapped IPv4" do
-      now = "2026-12-08T12:00:00Z"
-      received_at = ~U[2026-12-08 12:05:00.000000Z]
-
-      for {event_kind, state} <- [
-            {"connected", "connected"},
-            {"heartbeat", "connected"},
-            {"disconnected", "disconnected"}
-          ] do
-        msg = %{
-          data:
-            Jason.encode!(%{
-              "router_addr" => "::ffff:192.0.2.10",
-              "connection_id" => "conn-abc",
-              "event" => event_kind,
-              "state" => state,
-              "timestamp" => now
-            }),
-          metadata: %{
-            subject: "arancini.routers.192_0_2_10",
-            received_at: received_at,
-            jetstream_ack: %{stream_sequence: 42}
-          }
-        }
-
-        assert {:ok, parsed} = BmpRouterState.parse_message(msg)
-        assert parsed.router_ip == "192.0.2.10"
-        assert parsed.connection_id == "conn-abc"
-        assert parsed.event == event_kind
-        assert parsed.stream_seq == 42
-        assert parsed.received_at == received_at
-      end
-    end
-
-    test "rejects malformed payloads missing connection_id or router_addr" do
-      assert {:error, :invalid_event} =
-               BmpRouterState.parse_message(%{
-                 data: Jason.encode!(%{"router_addr" => "192.0.2.10", "state" => "connected"}),
-                 metadata: %{subject: "arancini.routers.192_0_2_10"}
-               })
     end
   end
 

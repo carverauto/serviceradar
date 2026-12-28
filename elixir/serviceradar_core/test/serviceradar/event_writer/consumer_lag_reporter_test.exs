@@ -18,14 +18,12 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
         %{
           name: "METRICS",
           stream_name: "metrics",
-          subject: "metrics.>",
-          processor: ServiceRadar.EventWriter.Processors.Metrics
+          subject: "metrics.>"
         },
         %{
           name: "OTEL_METRICS",
           stream_name: "events",
-          subject: "otel.metrics.>",
-          processor: ServiceRadar.EventWriter.Processors.OtelMetrics
+          subject: "otel.metrics.>"
         }
       ],
       consumer_pull_batch_size: 16,
@@ -63,8 +61,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
           name: "NETFLOW_RAW_EVENTS_DRAIN",
           stream_name: "events",
           subject: "flows.raw.netflow",
-          durable_source_name: "NETFLOW_RAW",
-          processor: ServiceRadar.EventWriter.Processors.Flows
+          durable_source_name: "NETFLOW_RAW"
         }
       ],
       consumer_pull_batch_size: 16,

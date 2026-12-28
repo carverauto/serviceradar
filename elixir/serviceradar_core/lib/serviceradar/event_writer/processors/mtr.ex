@@ -41,8 +41,6 @@ defmodule ServiceRadar.EventWriter.Processors.Mtr do
   is still stored. Any other failure is returned, so JetStream redelivers.
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   alias ServiceRadar.Analytics.StarRocks.Destination
   alias ServiceRadar.Observability.MtrGraph
   alias ServiceRadar.Observability.MtrMetricsIngestor
@@ -50,12 +48,9 @@ defmodule ServiceRadar.EventWriter.Processors.Mtr do
 
   require Logger
 
-  @impl true
   def table_name, do: "mtr_traces"
 
   @permanent_errors [:missing_target_ip, :invalid_payload]
-
-  @impl true
   def process_batch(messages), do: process_batch(messages, [])
 
   @doc false
@@ -163,7 +158,6 @@ defmodule ServiceRadar.EventWriter.Processors.Mtr do
 
   defp classify({:error, _reason} = error), do: error
 
-  @impl true
   def parse_message(%{data: data}) when is_binary(data) do
     case Jason.decode(data) do
       {:ok, %{"payload" => %{} = payload} = envelope} ->

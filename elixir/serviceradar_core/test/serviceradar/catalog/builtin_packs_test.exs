@@ -8,7 +8,6 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
   alias ServiceRadar.Catalog.SecretFreeValidator
   alias ServiceRadar.Catalog.SvgSanitizer
   alias ServiceRadar.DeclarativeChecks.SchemaValidator
-  alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.Observability.StatefulAlertEngine.Record
   alias ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
   alias ServiceRadar.Webhooks.GitHub
@@ -105,10 +104,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
                    DateTime.utc_now()
                  )
 
-        Events.parse_message(%{
-          data: Jason.encode!(event),
-          metadata: %{subject: "events.internal.webhooks.github"}
-        })
+        event
       end
 
       failure = row.(failing)

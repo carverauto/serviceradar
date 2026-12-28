@@ -3,7 +3,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
 
   alias ServiceRadar.EventWriter.DeviceCorrelation
   alias ServiceRadar.EventWriter.DeviceCorrelationCache
-  alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
   alias ServiceRadar.Observability.AnomalyDetection.SeriesKey
   alias ServiceRadar.Observability.CapacityForecasting.VerdictEmitter
@@ -1259,22 +1258,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
              end)
     end
 
-    test "arancini subject routes to arancini_causal batcher" do
-      event = %{
-        data: Jason.encode!(%{"announced" => true}),
-        metadata: %{
-          subject: "arancini.updates.v4_10_0_0_1.64513.1_1",
-          received_at: DateTime.utc_now()
-        },
-        ack_data: %{}
-      }
-
-      message = Pipeline.transform(event, [])
-      routed = Pipeline.handle_message(:default, message, %{})
-      assert routed.batcher == :arancini_causal
-    end
-
-    test "arancini peer and router subjects route to dedicated batchers and normalize peer_up/peer_down" do
+    test "arancini peer subjects normalize peer_up/peer_down" do
       peer_payload = %{
         "router_addr" => "::ffff:192.0.2.10",
         "peer_type" => "global",
@@ -1299,9 +1283,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
         ack_data: %{}
       }
 
-      routed_peer = Pipeline.handle_message(:default, Pipeline.transform(peer_event, []), %{})
-      assert routed_peer.batcher == :arancini_peers
-
       row =
         AnalyticsSignals.parse_message(%{data: peer_event.data, metadata: peer_event.metadata})
 
@@ -1313,40 +1294,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       assert row.metadata["routing_correlation"]["peer_ip"] == "198.51.100.2"
       assert row.metadata["routing_correlation"]["peer_asn"] == 64_500
       assert row.metadata["routing_correlation"]["local_asn"] == 64_510
-
-      router_event = %{
-        data:
-          Jason.encode!(%{
-            "router_addr" => "192.0.2.10",
-            "state" => "connected",
-            "event" => "connected",
-            "connection_id" => "conn-peer-1",
-            "timestamp" => "2026-12-08T12:00:00Z"
-          }),
-        metadata: %{
-          subject: "arancini.routers.192_0_2_10",
-          received_at: DateTime.utc_now()
-        },
-        ack_data: %{}
-      }
-
-      routed_router = Pipeline.handle_message(:default, Pipeline.transform(router_event, []), %{})
-      assert routed_router.batcher == :arancini_routers
-    end
-
-    test "analytics prediction subjects route to the declared analytics_predictions batcher" do
-      event = %{
-        data: Jason.encode!(%{"signal_type" => "prediction", "event_type" => "anomaly"}),
-        metadata: %{
-          subject: "signals.analytics.predictions.sysmon:memory:host-a",
-          received_at: DateTime.utc_now()
-        },
-        ack_data: %{}
-      }
-
-      message = Pipeline.transform(event, [])
-      routed = Pipeline.handle_message(:default, message, %{})
-      assert routed.batcher == :analytics_predictions
     end
   end
 
@@ -2237,17 +2184,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
 
   defp route_broadway_messages(events) do
     Enum.map(events, fn event ->
-      message = Pipeline.transform(event, [])
-      routed = Pipeline.handle_message(:default, message, %{})
-
-      assert routed.batcher in [
-               :bmp_causal,
-               :arancini_causal,
-               :siem_causal,
-               :analytics_predictions
-             ]
-
-      routed
+      %Broadway.Message{
+        data: event.data,
+        metadata: event.metadata,
+        acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+      }
     end)
   end
 

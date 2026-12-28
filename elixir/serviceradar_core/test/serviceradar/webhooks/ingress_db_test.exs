@@ -6,7 +6,6 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
   alias ServiceRadar.Catalog.PackManifest
   alias ServiceRadar.Catalog.Reconciler
   alias ServiceRadar.Edge.AgentGatewaySync
-  alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.WebhookRecords
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.AddonAssignment
@@ -103,12 +102,23 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
 
     {:ok, event} = GitHub.normalize(ep, Ecto.UUID.generate(), "deployment_status", payload, now)
 
-    message = %{
-      data: Jason.encode!(event),
-      metadata: %{subject: "events.internal.webhooks.github"}
-    }
-
-    assert {:ok, 1} = Events.store_event_rows(Events.build_rows([message]))
+    Repo.query!(
+      """
+      INSERT INTO platform.ocsf_events (id, time, class_uid, category_uid, type_uid, activity_id, severity_id, message, log_name)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      """,
+      [
+        Ecto.UUID.dump!(event.id),
+        event.time,
+        event.class_uid,
+        event.category_uid,
+        event.type_uid,
+        event.activity_id,
+        event.severity_id,
+        event.message,
+        event.log_name
+      ]
+    )
 
     opts = [actor: system]
     assert {:ok, pack} = BuiltinPacks.get_pack("github-alerts")

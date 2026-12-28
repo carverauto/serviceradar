@@ -5,7 +5,6 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.Projectors.DiscoveryCommon
-  alias ServiceRadar.EventWriter.Processors.Metrics
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Ingestion.RuntimeMetrics
   alias ServiceRadar.Ingestion.WorkerBudget
@@ -13,6 +12,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
   alias ServiceRadar.Inventory.SyncIngestorQueue
   alias ServiceRadar.Inventory.SyncRunLedger
   alias Serviceradar.Metric.V1.MetricBatch
+  alias ServiceRadar.Observability.MetricEnvelope
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
 
@@ -758,7 +758,8 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueueDbTest do
   end
 
   defp decode_ingestion_rows!(body) do
-    Metrics.parse_message(%{data: body, metadata: %{subject: "metrics.ingestion_lanes"}})
+    {:ok, rows, _count} = MetricEnvelope.decode_rows_count(body, allow_unattested: true)
+    rows
   end
 
   defp control(meta),

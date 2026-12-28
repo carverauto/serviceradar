@@ -27,7 +27,7 @@ defmodule ServiceRadar.EventWriter.WasmSyntheticJourneyProjectionTest do
   alias Serviceradar.Edge.V1.WasmPluginResultBatchV1
   alias Serviceradar.Edge.V1.WasmPluginResultItemV1
   alias ServiceRadar.Edge.WireDecode
-  alias ServiceRadar.EventWriter.Processors.Metrics
+  alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Partition
   alias Serviceradar.Metric.V1.IngestIdentity
@@ -295,13 +295,7 @@ defmodule ServiceRadar.EventWriter.WasmSyntheticJourneyProjectionTest do
                agent_host_producer: true
              )
 
-    parsed_rows =
-      Metrics.parse_message(%{
-        data: attested_bytes,
-        metadata: %{subject: "metrics.timeseries.synthetic.synthetic_journey_available"}
-      })
-
-    assert length(parsed_rows) == 10
+    assert length(envelope_rows) == 10
     assert Enum.all?(envelope_rows, &(&1.metric_type == "synthetic"))
     assert Enum.all?(envelope_rows, &(&1.tags["web_property_id"] == @web_property_id))
     assert Enum.all?(envelope_rows, &(&1.tags["journey"] == "tls-sso-journey"))

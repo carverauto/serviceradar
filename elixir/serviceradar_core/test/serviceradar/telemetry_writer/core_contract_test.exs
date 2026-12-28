@@ -1,7 +1,6 @@
 defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   use ExUnit.Case, async: false
 
-  alias ServiceRadar.EventWriter.CoordinatorSupervisor
   alias ServiceRadar.TelemetryWriter.HealthRegistry
   alias ServiceRadar.TelemetryWriter.NotifyRelay
   alias ServiceRadar.TelemetryWriter.Settings
@@ -37,39 +36,6 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
                    in_flight_budget_messages in_flight_budget_bytes
                    ack_wait_ms progress_interval_ms pull_batch_size pull_max_bytes
                    pull_expires_ms publish_retry_backoff_max_ms)
-
-  test "the shared PowerDNS oracle preserves the OCSF projection" do
-    root =
-      case System.get_env("TEST_SRCDIR") do
-        nil -> Path.expand("../../../../..", __DIR__)
-        dir -> Path.join(dir, System.fetch_env!("TEST_WORKSPACE"))
-      end
-
-    manifest =
-      root
-      |> Path.join("rust/telemetry-writer/fixtures/oracle/manifest.json")
-      |> File.read!()
-      |> Jason.decode!()
-
-    sample = Enum.find(manifest["cases"], &(&1["id"] == "events_powerdns_class_4003"))
-    [%{"table" => "events", "rows" => [expected]}] = sample["expected"]["tables"]
-    wire = %{data: Jason.encode!(sample["payload"]), metadata: %{subject: sample["subject"]}}
-
-    for processor <- [
-          ServiceRadar.EventWriter.Processors.PowerDNS,
-          ServiceRadar.EventWriter.Processors.Events
-        ] do
-      event = processor.parse_message(wire)
-      assert event.id == Ecto.UUID.dump!(sample["payload"]["id"])
-      assert event.time == ~U[2026-01-15 12:00:04.000000Z]
-      assert Jason.decode!(event.raw_data) == Jason.decode!(expected["raw_data"])
-
-      for key <-
-            ~w(class_uid category_uid type_uid activity_id severity_id severity message log_name)a do
-        assert to_string(Map.fetch!(event, key)) == Map.fetch!(expected, Atom.to_string(key))
-      end
-    end
-  end
 
   test "promotion preview applies attribute equality through the published snapshot" do
     nif = ServiceRadar.Observability.RuleIndexNif
@@ -349,7 +315,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
     System.put_env("EVENT_WRITER_ENABLED", "false")
     Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
-    refute ServiceRadar.EventWriter.Supervisor.enabled?()
+    refute ServiceRadar.EventWriter.Config.enabled?()
     start_supervised!(ServiceRadar.EventWriter.AnomalyEpisodeGuardTables.child())
 
     opts = [
@@ -418,17 +384,24 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       System.put_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED", "true")
       children = ServiceRadar.Cluster.CoordinatorChildren.children()
       assert ServiceRadar.EventWriter.HorizonTopologyConsumer in children
-      assert Enum.any?(children, &match?(%{id: CoordinatorSupervisor}, &1))
-      assert {:ok, {_, specs}} = CoordinatorSupervisor.init([])
 
-      assert Enum.map(specs, & &1.id) == [
-               ServiceRadar.EventWriter.ConsumerReconciler,
-               ServiceRadar.Edge.PipelineStats,
-               ServiceRadar.EventWriter.ConsumerLagReporter,
-               ServiceRadar.FlowAttribution.Correlator,
-               ServiceRadar.Edge.AddonRecordsStream,
-               ServiceRadar.Edge.AddonReturns
-             ]
+      child_ids =
+        Enum.map(children, fn
+          %{id: id} -> id
+          {mod, _arg} -> mod
+          mod when is_atom(mod) -> mod
+        end)
+
+      for id <- [
+            ServiceRadar.EventWriter.ConsumerReconciler,
+            ServiceRadar.Edge.PipelineStats,
+            ServiceRadar.EventWriter.ConsumerLagReporter,
+            ServiceRadar.FlowAttribution.Correlator,
+            ServiceRadar.Edge.AddonRecordsStream,
+            ServiceRadar.Edge.AddonReturns
+          ] do
+        assert id in child_ids
+      end
     end
 
     test "is disabled unless configured and starts its children when it is" do

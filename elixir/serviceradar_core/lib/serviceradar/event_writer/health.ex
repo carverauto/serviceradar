@@ -1,71 +1,32 @@
 defmodule ServiceRadar.EventWriter.Health do
   @moduledoc """
-  Health check module for the EventWriter subsystem.
+  Health check module for the EventWriter coordinator subsystem.
 
-  Provides health status information for monitoring and alerting.
-
-  ## Usage
-
-      # Get full health status
-      status = ServiceRadar.EventWriter.Health.status()
-
-      # Quick health check
-      :ok = ServiceRadar.EventWriter.Health.check()
-
-  `status/0` describes this node: its worker pipelines and, on the coordinator,
-  the coordinator pipelines and the consumer reconciler. There is one pipeline
-  per consumer group (`ServiceRadar.EventWriter.Pipeline.consumer_pipelines/2`). `cluster_status/0`
-  collects it from every core node, since every replica runs workers.
+  The legacy Broadway pipelines have been retired in favor of the Rust
+  `serviceradar-telemetry-writer`. This module reports the coordinator-owned
+  `ConsumerReconciler` state for callers such as `ServiceRadar.ClusterHealth`.
   """
 
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.ConsumerReconciler
-  alias ServiceRadar.EventWriter.CoordinatorSupervisor
-  alias ServiceRadar.EventWriter.Pipeline
-  alias ServiceRadar.EventWriter.Producer
-  alias ServiceRadar.EventWriter.Supervisor
   alias ServiceRadar.FlowAttribution
 
   @doc """
-  Returns the full health status of the EventWriter subsystem.
-
-  Returns a map with:
-  - `enabled` - Whether EventWriter is enabled in configuration
-  - `running` - Whether the supervisor is running
-  - `healthy` - Whether every configured pipeline is running with a ready producer
-  - `reason` - `:ok` or `{:error, reason}` (see `check/0`)
-  - `pipelines` - Per-pipeline `%{pipeline: ..., producer: ...}` map, keyed by
-    pipeline name; includes the `ServiceRadar.EventWriter.CoordinatorPipeline.*`
-    pipelines on the coordinator
-  - `reconciler` - `ConsumerReconciler.status/0` on the coordinator, else nil
-  - `config` - Current configuration summary
-  - `flow_attribution` - `ServiceRadar.FlowAttribution.health/0`; reports
-    `attribution_disabled: :starrocks_required` without the warehouse
+  Returns the full health status of the EventWriter coordinator subsystem.
   """
   @spec status() :: map()
   def status do
     config = Config.load()
-    reconciler = if coordinator?(), do: ConsumerReconciler.status()
-
-    pipelines =
-      config
-      |> expected_pipelines(reconciler != nil)
-      |> Map.new(fn {name, _cfg} ->
-        {name, %{pipeline: pipeline_status(name), producer: producer_status(name)}}
-      end)
-
-    running = supervisor_running?()
-
-    result =
-      with :ok <- health_result(config.enabled, running, pipelines),
-           do: reconciler_result(reconciler)
+    running = reconciler_running?()
+    reconciler = if running, do: ConsumerReconciler.status()
+    result = health_result(config.enabled, running, reconciler)
 
     %{
       enabled: config.enabled,
       running: running,
       healthy: result == :ok,
       reason: result,
-      pipelines: pipelines,
+      pipelines: %{},
       reconciler: reconciler,
       config: config_summary(config),
       flow_attribution: FlowAttribution.health(),
@@ -86,7 +47,7 @@ defmodule ServiceRadar.EventWriter.Health do
   end
 
   @doc """
-  Returns true if the EventWriter is healthy and ready to process messages.
+  Returns true if the EventWriter coordinator is healthy (or disabled).
   """
   @spec healthy?() :: boolean()
   def healthy? do
@@ -94,11 +55,8 @@ defmodule ServiceRadar.EventWriter.Health do
   end
 
   @doc """
-  `status/0` of every core node that hosts EventWriter workers, keyed by node,
-  with `healthy` true only when every one of them is healthy. A node that does
-  not answer, or whose call exits, throws, or errors, is reported unhealthy. A
-  node that does not host workers (web-ng, or an older release during a rollout)
-  is left out: it returns nil, or `node_status/0` itself is undefined.
+  `status/0` of every core node that hosts `ConsumerReconciler`, keyed by node,
+  with `healthy` true only when every one of them is healthy.
   """
   @spec cluster_status(timeout()) :: %{healthy: boolean(), nodes: %{node() => map()}}
   def cluster_status(timeout \\ 5_000) do
@@ -122,17 +80,11 @@ defmodule ServiceRadar.EventWriter.Health do
   end
 
   @doc false
-  # Called over RPC by cluster_status/1. nil on a node that never hosts workers.
+  # Called over RPC by cluster_status/1. nil on a node that does not host the reconciler.
   def node_status do
-    if worker_host?() do
+    if reconciler_running?() do
       Map.take(status(), [:enabled, :running, :healthy, :reason, :pipelines, :reconciler])
     end
-  end
-
-  defp worker_host? do
-    Process.whereis(Supervisor) != nil or
-      (Application.get_env(:serviceradar_core, :cluster_coordinator, false) and
-         Supervisor.enabled?())
   end
 
   defp unreachable(reason) do
@@ -152,82 +104,21 @@ defmodule ServiceRadar.EventWriter.Health do
   defp node_call({{:error, reason}, node}), do: [{node, unreachable(reason)}]
   defp node_call({result, node}), do: [{node, unreachable(result)}]
 
-  # Private functions
-
-  defp coordinator?, do: Process.whereis(CoordinatorSupervisor) != nil
-
-  # The same groups the supervisors start, from the same config.
-  defp expected_pipelines(config, coordinator?) do
-    workers =
-      Pipeline.consumer_pipelines(Config.for_workers(config), Pipeline) ++
-        Pipeline.consumer_pipelines(Config.load_flow(), ServiceRadar.EventWriter.FlowPipeline)
-
-    if coordinator?,
-      do:
-        workers ++
-          Pipeline.consumer_pipelines(
-            Config.for_coordinator(config),
-            ServiceRadar.EventWriter.CoordinatorPipeline
-          ),
-      else: workers
-  end
-
-  defp reconciler_result(nil), do: :ok
-  defp reconciler_result(%{ready: true}), do: :ok
-
-  defp reconciler_result(%{failed_streams: failed}),
-    do: {:error, {:consumer_reconciler_not_ready, failed}}
-
-  defp supervisor_running? do
-    case Process.whereis(Supervisor) do
+  defp reconciler_running? do
+    case Process.whereis(ConsumerReconciler) do
       nil -> false
       pid -> Process.alive?(pid)
     end
   end
 
-  defp health_result(false, _running, _pipelines), do: :ok
-  defp health_result(true, false, _pipelines), do: {:error, :supervisor_not_running}
+  defp health_result(false, _running, _reconciler), do: :ok
+  defp health_result(true, false, _reconciler), do: {:error, :consumer_reconciler_not_running}
+  defp health_result(true, true, %{ready: true}), do: :ok
 
-  defp health_result(true, true, pipelines) when map_size(pipelines) == 0,
-    do: {:error, :no_streams_configured}
+  defp health_result(true, true, %{failed_streams: failed}),
+    do: {:error, {:consumer_reconciler_not_ready, failed}}
 
-  defp health_result(true, true, pipelines) do
-    Enum.reduce_while(pipelines, :ok, fn {name, status}, :ok ->
-      cond do
-        not status.pipeline.running ->
-          {:halt, {:error, {:pipeline_not_running, name}}}
-
-        not status.producer.ready ->
-          {:halt, {:error, {:producer_not_ready, name}}}
-
-        true ->
-          {:cont, :ok}
-      end
-    end)
-  end
-
-  defp pipeline_status(name) do
-    case Process.whereis(name) do
-      nil ->
-        %{running: false}
-
-      pid ->
-        %{running: Process.alive?(pid), pid: inspect(pid)}
-    end
-  end
-
-  defp producer_status(pipeline) do
-    # Broadway wraps the producer module in its own named GenStage process;
-    # Producer.start_link/1 and config.producer_name are not used by Broadway.
-    case Broadway.producer_names(pipeline) do
-      [name] -> Producer.status(name)
-      _ -> %{running: false, connected: false, ready: false}
-    end
-  rescue
-    _ -> %{running: false, connected: false, ready: false}
-  catch
-    :exit, _ -> %{running: false, connected: false, ready: false}
-  end
+  defp health_result(true, true, _reconciler), do: :ok
 
   defp config_summary(config) do
     %{

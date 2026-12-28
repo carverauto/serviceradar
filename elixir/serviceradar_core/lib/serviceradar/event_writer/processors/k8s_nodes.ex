@@ -8,8 +8,6 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
   seeded StatefulAlertRule. This processor never delivers notifications.
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Events.InternalLogPublisher
   alias ServiceRadar.EventWriter.BulkInsert
@@ -39,11 +37,8 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
     :deleted_at,
     :updated_at
   ]
-
-  @impl true
   def table_name, do: @table
 
-  @impl true
   def process_batch(messages) when is_list(messages) do
     snapshots =
       messages
@@ -66,7 +61,6 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
       {:error, e}
   end
 
-  @impl true
   def parse_message(message), do: parse_snapshot(message)
 
   @doc """

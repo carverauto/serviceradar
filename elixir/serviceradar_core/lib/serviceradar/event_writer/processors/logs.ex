@@ -21,8 +21,6 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
     attributes, which become the columns and are not stored as attributes
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   alias Opentelemetry.Proto.Collector.Logs.V1.ExportLogsServiceRequest
   alias Opentelemetry.Proto.Common.V1.AnyValue
   alias Opentelemetry.Proto.Common.V1.ArrayValue
@@ -70,11 +68,7 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
     ingest_agent_id: :logs_ingest_agent_id,
     ingest_partition: :logs_ingest_partition
   }
-
-  @impl true
   def table_name, do: "logs"
-
-  @impl true
   def process_batch(messages), do: process_batch(messages, [])
 
   def process_batch(messages, opts) do
@@ -95,7 +89,6 @@ defmodule ServiceRadar.EventWriter.Processors.Logs do
       {:error, e}
   end
 
-  @impl true
   def parse_message(%{data: data, metadata: metadata}) do
     attribution = IngestAttribution.from_metadata(metadata)
 

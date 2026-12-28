@@ -3,11 +3,11 @@ defmodule ServiceRadar.AdmissionLaneTest do
 
   alias ServiceRadar.Admission.Lane
   alias ServiceRadar.Cluster.CoordinatorChildren
-  alias ServiceRadar.EventWriter.Processors.Metrics
   alias ServiceRadar.Ingestion.LeaseSupervisor
   alias ServiceRadar.Ingestion.RuntimeMetrics
   alias ServiceRadar.Ingestion.WorkerBudget
   alias Serviceradar.Metric.V1.MetricBatch
+  alias ServiceRadar.Observability.MetricEnvelope
 
   # A crashed worker's DOWN reaches the lane only after Task and its supervisor
   # have logged the crash, so on a loaded executor the crash can outlast the
@@ -200,11 +200,8 @@ defmodule ServiceRadar.AdmissionLaneTest do
 
         assert counter_value(frame6, "result_ingestion_events_admitted", "other_results") == 0.0
 
-        rows =
-          Metrics.parse_message(%{
-            data: frame6,
-            metadata: %{subject: "metrics.ingestion_lanes"}
-          })
+        {:ok, rows, _count} =
+          MetricEnvelope.decode_rows_count(frame6, allow_unattested: true)
 
         depth = Enum.find(rows, &(&1.metric_name == "result_ingestion_pending_count"))
         bytes = Enum.find(rows, &(&1.metric_name == "result_ingestion_pending_bytes"))
@@ -1153,7 +1150,8 @@ defmodule ServiceRadar.AdmissionLaneTest do
   defp point!(metric), do: hd(metric.points)
 
   defp decode_rows!(body) do
-    Metrics.parse_message(%{data: body, metadata: %{subject: "metrics.ingestion_lanes"}})
+    {:ok, rows, _count} = MetricEnvelope.decode_rows_count(body, allow_unattested: true)
+    rows
   end
 
   defp count_occurrences(log, phrase) do
