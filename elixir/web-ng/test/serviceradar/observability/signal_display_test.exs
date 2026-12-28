@@ -137,8 +137,13 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplayTest do
       "log_name" => "falco.warning.contact_k8s",
       "time" => "2026-03-03T05:56:44.079252Z",
       "metadata" => %{
-        "service_radar" => %{
-          "observed_time_unix_nano" => 1_772_517_404_079_252_771
+        "security_signal" => %{
+          "source" => "falco",
+          "diagnostics" => %{
+            "event" => %{
+              "time" => "2026-03-03T05:56:44.079252771Z"
+            }
+          }
         }
       }
     }
