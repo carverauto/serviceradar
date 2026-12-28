@@ -188,7 +188,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Synology do
       name: "Drive SMART Attributes",
       category: "Storage",
       description:
-        "Optional high-cardinality drive attributes. Poll less frequently on systems that expose SMART over SNMP.",
+        "Optional high-cardinality drive attributes. Poll interval is profile-wide, so raising it slows all templates in the same profile.",
       oids: [
         column(".1.3.6.1.4.1.6574.5.1.1.2", "synoDiskSMARTInfoDevName", "string", 1024),
         column(".1.3.6.1.4.1.6574.5.1.1.4", "synoDiskSMARTAttrId", "gauge", 1024),

@@ -188,9 +188,11 @@ Add optional groups only when the device supports them.
 - **Physical Ports**, **Service Usage**, **SMB Performance** and **NFS
   Performance** cover port speed, client counts and protocol activity.
   Zero clients can mean an idle service. The NFS template includes share names.
-- **Drive SMART Attributes** can produce many rows. Use a longer poll interval
-  for this template. **SSD Cache** and **iSCSI LUN Performance** cover cache
-  efficiency and storage workload. The iSCSI template includes LUN names.
+- **Drive SMART Attributes** can produce many rows. Increasing a profile's poll
+  interval applies to every template in that profile, so weigh that tradeoff
+  against faster health and capacity polling before attaching it. **SSD Cache**
+  and **iSCSI LUN Performance** cover cache efficiency and storage workload.
+  The iSCSI template includes LUN names.
 - **Expansion Units**, **UPS** and **High Availability** cover additional
   hardware and cluster state.
 
