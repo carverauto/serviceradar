@@ -11,7 +11,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.ThreatPanelTest do
   test "sits on the three-card row instead of a leftover full-width strip" do
     html =
       render_component(&ThreatPanel.render/1,
-        dashboard: %{threat_intel_summary: summary(%{})}
+        threat_intel_summary: summary(%{})
       )
 
     refute html =~ "lg:col-span-4"
@@ -22,18 +22,16 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.ThreatPanelTest do
   test "keeps feed status, one-line stats, and matches in a compact strip" do
     html =
       render_component(&ThreatPanel.render/1,
-        dashboard: %{
-          threat_intel_summary:
-            summary(%{
-              imported_indicators: 0,
-              latest_provider: nil,
-              latest_source: nil,
-              latest_status: "idle",
-              latest_message: "",
-              latest_success_label: "",
-              latest_success_at: nil
-            })
-        }
+        threat_intel_summary:
+          summary(%{
+            imported_indicators: 0,
+            latest_provider: nil,
+            latest_source: nil,
+            latest_status: "idle",
+            latest_message: "",
+            latest_success_label: "",
+            latest_success_at: nil
+          })
       )
 
     assert html =~ "sr-ops-threat-toolbar"
@@ -48,22 +46,20 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.ThreatPanelTest do
   test "lists at most three recent matches and reports the overflow" do
     html =
       render_component(&ThreatPanel.render/1,
-        dashboard: %{
-          threat_intel_summary:
-            summary(%{
-              matched_ips: 4,
-              recent_matches:
-                Enum.map(1..4, fn n ->
-                  %{
-                    ip: "198.51.100.#{n}",
-                    match_count: n,
-                    looked_up_at: ~U[2026-08-16 07:53:00Z],
-                    device_uid: nil,
-                    hostname: nil
-                  }
-                end)
-            })
-        }
+        threat_intel_summary:
+          summary(%{
+            matched_ips: 4,
+            recent_matches:
+              Enum.map(1..4, fn n ->
+                %{
+                  ip: "198.51.100.#{n}",
+                  match_count: n,
+                  looked_up_at: ~U[2026-08-16 07:53:00Z],
+                  device_uid: nil,
+                  hostname: nil
+                }
+              end)
+          })
       )
 
     assert html =~ "198.51.100.1"
@@ -75,24 +71,22 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.ThreatPanelTest do
   test "lists matched IPs with inventory and NetFlow links" do
     html =
       render_component(&ThreatPanel.render/1,
-        dashboard: %{
-          threat_intel_summary:
-            summary(%{
-              matched_ips: 1,
-              indicator_matches: 3,
-              recent_matches: [
-                %{
-                  ip: "198.51.100.23",
-                  match_count: 3,
-                  max_severity: 5,
-                  sources: ["alienvault_otx"],
-                  looked_up_at: ~U[2026-08-16 07:53:00Z],
-                  device_uid: "alma-test01",
-                  hostname: "alma-test01"
-                }
-              ]
-            })
-        }
+        threat_intel_summary:
+          summary(%{
+            matched_ips: 1,
+            indicator_matches: 3,
+            recent_matches: [
+              %{
+                ip: "198.51.100.23",
+                match_count: 3,
+                max_severity: 5,
+                sources: ["alienvault_otx"],
+                looked_up_at: ~U[2026-08-16 07:53:00Z],
+                device_uid: "alma-test01",
+                hostname: "alma-test01"
+              }
+            ]
+          })
       )
 
     assert html =~ "198.51.100.23"
@@ -109,21 +103,19 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.ThreatPanelTest do
   test "unknown matched IPs still have an inventory search and flow drill-down" do
     html =
       render_component(&ThreatPanel.render/1,
-        dashboard: %{
-          threat_intel_summary:
-            summary(%{
-              matched_ips: 1,
-              recent_matches: [
-                %{
-                  ip: "203.0.113.77",
-                  match_count: 1,
-                  looked_up_at: ~U[2026-08-15 21:10:00Z],
-                  device_uid: nil,
-                  hostname: nil
-                }
-              ]
-            })
-        }
+        threat_intel_summary:
+          summary(%{
+            matched_ips: 1,
+            recent_matches: [
+              %{
+                ip: "203.0.113.77",
+                match_count: 1,
+                looked_up_at: ~U[2026-08-15 21:10:00Z],
+                device_uid: nil,
+                hostname: nil
+              }
+            ]
+          })
       )
 
     assert html =~ "203.0.113.77"
@@ -135,16 +127,14 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.ThreatPanelTest do
   test "every summary metric and listed match opens a filtered investigation view" do
     html =
       render_component(&ThreatPanel.render/1,
-        dashboard: %{
-          threat_intel_summary:
-            summary(%{
-              matched_ips: 4,
-              recent_matches:
-                Enum.map(1..4, fn n ->
-                  %{ip: "198.51.100.#{n}", match_count: 1, looked_up_at: nil, device_uid: nil, hostname: nil}
-                end)
-            })
-        }
+        threat_intel_summary:
+          summary(%{
+            matched_ips: 4,
+            recent_matches:
+              Enum.map(1..4, fn n ->
+                %{ip: "198.51.100.#{n}", match_count: 1, looked_up_at: nil, device_uid: nil, hostname: nil}
+              end)
+          })
       )
 
     document = LazyHTML.from_fragment(html)
@@ -172,13 +162,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.ThreatPanelTest do
     html =
       render_component(&ThreatPanel.render/1,
         timezone: "America/Chicago",
-        dashboard: %{
-          threat_intel_summary:
-            summary(%{
-              latest_success_label: "16 Aug 2026 07:53",
-              latest_success_at: ~U[2026-08-16 07:53:00Z]
-            })
-        }
+        threat_intel_summary:
+          summary(%{
+            latest_success_label: "16 Aug 2026 07:53",
+            latest_success_at: ~U[2026-08-16 07:53:00Z]
+          })
       )
 
     assert html =~ "Last success"

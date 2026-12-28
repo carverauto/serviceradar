@@ -9,18 +9,16 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.ThreatPanel do
 
   @visible_match_limit 3
 
-  attr(:dashboard, :map, required: true)
+  attr(:threat_intel_summary, :map, required: true)
   attr(:timezone, :string, default: "Etc/UTC")
 
-  def render(%{dashboard: dashboard} = assigns) do
-    summary = dashboard[:threat_intel_summary] || dashboard["threat_intel_summary"]
-    {visible_matches, hidden_match_count} = visible_matches(summary)
+  def render(assigns) do
+    {visible_matches, hidden_match_count} = visible_matches(assigns.threat_intel_summary)
 
     assigns =
       assigns
-      |> Map.merge(dashboard)
-      |> Map.put(:recent_matches, visible_matches)
-      |> Map.put(:hidden_match_count, hidden_match_count)
+      |> assign(:recent_matches, visible_matches)
+      |> assign(:hidden_match_count, hidden_match_count)
 
     ~H"""
     <Common.panel title="Threat Intel">

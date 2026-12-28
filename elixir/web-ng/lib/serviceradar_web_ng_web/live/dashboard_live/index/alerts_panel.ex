@@ -4,14 +4,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.AlertsPanel do
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
 
-  attr(:dashboard, :map, required: true)
+  attr(:alert_feed, :list, default: [])
+  attr(:alert_evaluation_mode, :atom, default: :active)
   attr(:timezone, :string, default: "Etc/UTC")
 
-  def render(%{dashboard: dashboard} = assigns) do
-    assigns =
-      assigns
-      |> Map.merge(dashboard)
-      |> assign(:alert_evaluation_active?, dashboard.alert_evaluation_mode == :active)
+  def render(assigns) do
+    assigns = assign(assigns, :alert_evaluation_active?, assigns.alert_evaluation_mode == :active)
 
     ~H"""
     <Common.panel title="Alerts Feed">

@@ -3,12 +3,16 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
 
   import Phoenix.LiveViewTest
 
+  alias Phoenix.LiveView.Diff
   alias Phoenix.LiveView.Lifecycle
+  alias Phoenix.LiveView.Rendered
   alias Phoenix.LiveView.Socket
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.DashboardLive.Data
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
   alias ServiceRadarWebNGWeb.DashboardLive.Index.MapPanel
   alias ServiceRadarWebNGWeb.DashboardLive.Index.ObservabilityPanel
+  alias ServiceRadarWebNGWeb.DashboardLive.Index.Page
   alias ServiceRadarWebNGWeb.DashboardLive.Index.VirtualizationPanel
   alias ServiceRadarWebNGWeb.LogLive.Index, as: LogLiveIndex
   alias ServiceRadarWebNGWeb.Router
@@ -18,12 +22,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
   test "combines events over time above observability metrics in one side card" do
     html =
       render_component(&ObservabilityPanel.render/1,
-        dashboard: %{
-          observability_metrics: [],
-          security_trend: [],
-          security_trend_max: 0,
-          events_window: "last_24h"
-        }
+        observability_metrics: [],
+        security_trend: [],
+        security_trend_max: 0,
+        events_window: "last_24h"
       )
 
     events_at = :binary.match(html, "Events Over Time")
@@ -45,11 +47,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
   test "NetFlow map exposes the dashboard window select and Full Screen window param" do
     html =
       render_component(&MapPanel.render/1,
-        dashboard:
-          Data.empty()
-          |> Map.put(:dashboard_package_instances, [])
-          |> Map.put(:map_view, "netflow")
-          |> Map.put(:netflow_window, "last_6h")
+        map_view: "netflow",
+        dashboard_package_instances: [],
+        netflow_window: "last_6h"
       )
 
     assert html =~ "dashboard-netflow-window"
@@ -67,7 +67,18 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
     dashboard = Map.merge(sources, Data.derive(sources))
     assert dashboard.module_states.netflow == :error
     assert dashboard.map_empty_title == "Unable to load NetFlow map"
-    html = render_component(&MapPanel.render/1, dashboard: dashboard)
+
+    html =
+      render_component(&MapPanel.render/1,
+        map_view: dashboard.map_view,
+        dashboard_package_instances: dashboard.dashboard_package_instances,
+        window_errors: dashboard.window_errors,
+        netflow_state: dashboard.module_states.netflow,
+        traffic_links: dashboard.traffic_links,
+        topology_links: dashboard.topology_links,
+        map_stats: dashboard.map_stats
+      )
+
     assert html =~ "Unable to load NetFlow map"
     assert html =~ "Select a time window to retry"
     refute html =~ "collector not configured"
@@ -135,7 +146,15 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
     assert Enum.empty?(LazyHTML.query(kpi_doc, "a.sr-ops-kpi-card[href='/services']"))
     assert Enum.empty?(LazyHTML.query(kpi_doc, "a.sr-ops-kpi-card[aria-label='Open service health']"))
 
-    obs_html = render_component(&ObservabilityPanel.render/1, dashboard: dashboard)
+    obs_html =
+      render_component(&ObservabilityPanel.render/1,
+        events_window: dashboard.events_window,
+        window_errors: dashboard.window_errors,
+        security_trend: dashboard.security_trend,
+        security_trend_max: dashboard.security_trend_max,
+        observability_metrics: dashboard.observability_metrics
+      )
+
     obs_doc = LazyHTML.from_fragment(obs_html)
 
     service_health_links =
@@ -170,12 +189,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
   test "keeps virtualization on the three-card row when inventory is empty" do
     html =
       render_component(&VirtualizationPanel.render/1,
-        dashboard: %{
-          virtualization_summary: %{
-            available: false,
-            status_label: "No inventory",
-            status_tone: "idle"
-          }
+        virtualization_summary: %{
+          available: false,
+          status_label: "No inventory",
+          status_tone: "idle"
         }
       )
 
@@ -285,6 +302,229 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.DashboardLayoutTest do
              "#{Path.basename(path)} pins a column span that leaves empty tracks"
     end
   end
+
+  describe "LiveView change tracking" do
+    test "unrelated camera and rum updates omit observability, events, and sibling panel diffs" do
+      base = page_assigns()
+      {socket, fingerprints, components} = initial_page_diff(base)
+
+      # Camera preview tick: only CameraPanel changes; every other panel stays out of the diff.
+      updated_camera_tile = %{
+        camera_source_id: "cam-front",
+        stream_profile_id: "profile-1",
+        label: "Updated Front Door",
+        detail: "Primary stream",
+        source_status: "available",
+        session: nil,
+        error: "Relay offline"
+      }
+
+      {camera_diff, camera_rendered, _fp, _c} =
+        base
+        |> Map.put(:camera_preview_tiles, [updated_camera_tile])
+        |> Map.put(:__changed__, %{camera_preview_tiles: true})
+        |> page_diff(socket, fingerprints, components)
+
+      camera_payload = diff_text(camera_diff)
+      camera_tree = changed_rendered_text(camera_rendered)
+      assert camera_payload =~ "Updated Front Door"
+
+      for marker <- [
+            "dashboard-events-range-selector",
+            "sr-ops-events-area-chart",
+            "dashboard-events-window",
+            "ops-traffic-map",
+            "fieldsurvey-heatmap",
+            "threat-intel-summary",
+            "virtualization-efficiency",
+            "alerts-feed",
+            "dashboard-rum-panel",
+            "vulnerable-assets"
+          ] do
+        refute camera_payload =~ marker, "camera preview tick unexpectedly emitted #{marker}"
+        refute camera_tree =~ marker, "camera preview tick unexpectedly re-rendered #{marker}"
+      end
+
+      # Recording IDs and RUM summary updates also leave ObservabilityPanel and EventsPanel untouched.
+      rum_update = %{
+        enabled_properties: 1,
+        beacons: 42,
+        p75_lcp_ms: 1200,
+        p75_inp_ms: 80,
+        p75_cls: 0.05,
+        p75_ttfb_ms: 200,
+        properties: []
+      }
+
+      for {key, value, expected} <- [
+            {:camera_recording_ids, MapSet.new(["cam-front"]), "/cameras/cam-front/recordings"},
+            {:rum_summary, rum_update, "dashboard-rum-panel"}
+          ] do
+        {diff, rendered, _fp, _c} =
+          base
+          |> Map.put(key, value)
+          |> Map.put(:__changed__, %{key => true})
+          |> page_diff(socket, fingerprints, components)
+
+        payload = diff_text(diff)
+        tree = changed_rendered_text(rendered)
+        assert payload =~ expected
+        refute tree =~ "dashboard-events-range-selector"
+        refute tree =~ "sr-ops-events-area-chart"
+        refute tree =~ "dashboard-events-window"
+        refute tree =~ "ops-traffic-map"
+      end
+
+      # Updating observability_metrics updates MetricsPanel without re-rendering EventsPanel.
+      new_metric = %{
+        label: "Trace Latency",
+        value: "99ms",
+        scale: "",
+        tone: "info",
+        available: true,
+        href: "/observability/traces",
+        aria_label: "Open traces",
+        axis_max: "100",
+        axis_mid: "50",
+        axis_min: "0",
+        sparkline: [50, 99]
+      }
+
+      {metrics_diff, metrics_rendered, _fp, _c} =
+        base
+        |> Map.put(:observability_metrics, [new_metric])
+        |> Map.put(:__changed__, %{observability_metrics: true})
+        |> page_diff(socket, fingerprints, components)
+
+      metrics_payload = diff_text(metrics_diff)
+      metrics_tree = changed_rendered_text(metrics_rendered)
+      assert metrics_payload =~ "99ms"
+      refute metrics_tree =~ "dashboard-events-range-selector"
+      refute metrics_tree =~ "sr-ops-events-area-chart"
+
+      # Positive control: updating security_trend re-renders EventsPanel with the new bucket.
+      new_point = %{bucket: ~U[2026-08-27 14:00:00Z], label: "14:00", total: 9, low: 9, medium: 0, high: 0, critical: 0}
+
+      {events_diff, events_rendered, _fp, _c} =
+        base
+        |> Map.put(:security_trend, base.security_trend ++ [new_point])
+        |> Map.put(:security_trend_max, 9)
+        |> Map.put(:__changed__, %{security_trend: true, security_trend_max: true})
+        |> page_diff(socket, fingerprints, components)
+
+      assert diff_text(events_diff) =~ "2026-08-27T14:00:00Z"
+      assert changed_rendered_text(events_rendered) =~ "dashboard-events-range-selector"
+    end
+  end
+
+  defp page_assigns do
+    scope =
+      Scope.for_user(%{
+        id: "00000000-0000-0000-0000-000000000001",
+        email: "operator@example.com",
+        role: :admin,
+        timezone: "Etc/UTC"
+      })
+
+    Map.merge(Data.empty(), %{
+      page_title: "Unified Operations Dashboard",
+      flash: %{},
+      current_scope: scope,
+      current_path: "/dashboard",
+      srql: %{enabled: false},
+      query_results: nil,
+      limit: 100,
+      pagination_page: 1,
+      dashboard_package_instances: [],
+      window_requests: %{},
+      window_errors: %{},
+      rum_summary: %{enabled_properties: 0},
+      camera_summary: %{
+        total: 1,
+        online: 1,
+        offline: 0,
+        recording: 0,
+        tiles: [%{id: "cam-front", label: "Front Door", status: "available"}]
+      },
+      camera_preview_tiles: [],
+      camera_recording_ids: MapSet.new(),
+      security_trend: [
+        %{bucket: ~U[2026-08-27 10:00:00Z], label: "10:00", total: 4, low: 4, medium: 0, high: 0, critical: 0},
+        %{bucket: ~U[2026-08-27 12:00:00Z], label: "12:00", total: 7, low: 7, medium: 0, high: 0, critical: 0}
+      ],
+      security_trend_max: 7
+    })
+  end
+
+  defp initial_page_diff(assigns) do
+    if is_nil(Process.whereis(ServiceRadarWebNGWeb.Endpoint)) do
+      start_supervised!(ServiceRadarWebNGWeb.Endpoint)
+    end
+
+    socket = %Socket{
+      endpoint: ServiceRadarWebNGWeb.Endpoint,
+      router: Router,
+      view: ServiceRadarWebNGWeb.DashboardLive.Index,
+      assigns: Map.put(assigns, :__changed__, nil),
+      private: %{lifecycle: %Lifecycle{}, live_temp: %{}}
+    }
+
+    rendered = Page.render(socket.assigns)
+
+    {_diff, fingerprints, components} =
+      Diff.render(
+        socket,
+        rendered,
+        Diff.new_fingerprints(),
+        Diff.new_components()
+      )
+
+    {socket, fingerprints, components}
+  end
+
+  defp page_diff(assigns, socket, fingerprints, components) do
+    socket = %{socket | assigns: assigns}
+    rendered = Page.render(assigns)
+    {diff, fingerprints, components} = Diff.render(socket, rendered, fingerprints, components)
+    {diff, rendered, fingerprints, components}
+  end
+
+  defp changed_rendered_text(term) do
+    term
+    |> collect_changed_rendered()
+    |> IO.iodata_to_binary()
+  end
+
+  defp collect_changed_rendered(%Rendered{static: static, dynamic: dynamic}) do
+    values = dynamic.(true)
+
+    if Enum.any?(values, &(not is_nil(&1))) do
+      [static | Enum.map(values, &collect_changed_rendered/1)]
+    else
+      []
+    end
+  end
+
+  defp collect_changed_rendered(nil), do: []
+  defp collect_changed_rendered(value) when is_binary(value), do: [value]
+  defp collect_changed_rendered([head | tail]), do: [collect_changed_rendered(head) | collect_changed_rendered(tail)]
+
+  defp collect_changed_rendered(%{entries: entries}) when is_list(entries) do
+    Enum.map(entries, &collect_changed_rendered/1)
+  end
+
+  defp collect_changed_rendered(_value), do: []
+
+  defp diff_text(term) do
+    term
+    |> collect_strings()
+    |> IO.iodata_to_binary()
+  end
+
+  defp collect_strings(value) when is_binary(value), do: [value]
+  defp collect_strings([head | tail]), do: [collect_strings(head) | collect_strings(tail)]
+  defp collect_strings(value) when is_map(value), do: value |> Map.values() |> Enum.map(&collect_strings/1)
+  defp collect_strings(_value), do: []
 
   defp css_path do
     # mix test compiles in-tree, so __DIR__ reaches assets/. Bazel copies this

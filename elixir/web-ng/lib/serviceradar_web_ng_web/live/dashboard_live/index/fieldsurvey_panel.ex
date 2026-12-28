@@ -6,11 +6,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.FieldSurveyPanel do
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
 
-  attr(:dashboard, :map, required: true)
+  attr(:survey_summary, :map, required: true)
+  attr(:fieldsurvey_state, :atom, default: :loading)
 
-  def render(%{dashboard: dashboard} = assigns) do
-    assigns = Map.merge(assigns, dashboard)
-
+  def render(assigns) do
     ~H"""
     <Common.panel :if={survey_panel_visible?(@survey_summary)} title="FieldSurvey Heatmap">
       <:actions>
@@ -108,7 +107,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.FieldSurveyPanel do
         </div>
         <div
           :if={
-            @module_states.fieldsurvey == :loading and @survey_summary.sample_count == 0 and
+            @fieldsurvey_state == :loading and @survey_summary.sample_count == 0 and
               @survey_summary.raster_cell_count == 0
           }
           class="sr-ops-heatmap-empty sr-ops-heatmap-summary"
@@ -119,7 +118,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.FieldSurveyPanel do
         </div>
         <div
           :if={
-            @module_states.fieldsurvey != :loading and @survey_summary.sample_count == 0 and
+            @fieldsurvey_state != :loading and @survey_summary.sample_count == 0 and
               @survey_summary.raster_cell_count == 0
           }
           class="sr-ops-heatmap-empty"

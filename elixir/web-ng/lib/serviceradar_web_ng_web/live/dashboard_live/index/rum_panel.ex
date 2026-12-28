@@ -4,11 +4,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.RumPanel do
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
 
-  attr(:dashboard, :map, required: true)
+  attr(:rum_summary, :map, default: %{enabled_properties: 0})
 
-  def render(%{dashboard: dashboard} = assigns) do
-    rum_summary = Map.get(dashboard, :rum_summary) || %{enabled_properties: 0}
-    assigns = assign(assigns, :rum_summary, rum_summary)
+  def render(assigns) do
+    assigns = assign(assigns, :rum_summary, assigns.rum_summary || %{enabled_properties: 0})
 
     ~H"""
     <section

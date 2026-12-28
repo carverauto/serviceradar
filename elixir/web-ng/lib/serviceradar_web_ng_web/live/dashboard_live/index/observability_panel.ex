@@ -8,18 +8,15 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.ObservabilityPanel do
   alias ServiceRadarWebNGWeb.DashboardLive.Window
   alias ServiceRadarWebNGWeb.DashboardLive.WindowRefresh
 
-  attr(:dashboard, :map, required: true)
+  attr(:events_window, :string, default: "last_24h")
+  attr(:window_errors, :map, default: %{})
+  attr(:window_requests, :map, default: %{})
+  attr(:security_trend, :list, default: [])
+  attr(:security_trend_max, :any, default: 0)
+  attr(:observability_metrics, :list, default: [])
   attr(:timezone, :string, default: "Etc/UTC")
 
   def render(assigns) do
-    dashboard = assigns.dashboard
-
-    assigns =
-      assigns
-      |> assign(:events_window, Map.get(dashboard, :events_window, "last_24h"))
-      |> assign(:window_errors, Map.get(dashboard, :window_errors, %{}))
-      |> assign(:window_requests, Map.get(dashboard, :window_requests, %{}))
-
     ~H"""
     <Common.panel title="Events Over Time" class="sr-ops-observability-panel">
       <:actions>
@@ -46,11 +43,16 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.ObservabilityPanel do
       </p>
       <div class="sr-ops-observability-split" data-testid="observability-split">
         <section class="sr-ops-observability-pane" aria-label="Events over time">
-          <EventsPanel.render dashboard={@dashboard} timezone={@timezone} embedded />
+          <EventsPanel.render
+            security_trend={@security_trend}
+            security_trend_max={@security_trend_max}
+            timezone={@timezone}
+            embedded
+          />
         </section>
         <section class="sr-ops-observability-pane" aria-label="Observability metrics">
           <h3>Metrics</h3>
-          <MetricsPanel.render dashboard={@dashboard} embedded />
+          <MetricsPanel.render observability_metrics={@observability_metrics} embedded />
         </section>
       </div>
     </Common.panel>

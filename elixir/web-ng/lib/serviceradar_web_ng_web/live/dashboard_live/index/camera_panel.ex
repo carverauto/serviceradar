@@ -11,18 +11,18 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
   @inventory_available_statuses ["available", "online", "active", "healthy"]
   @inventory_offline_statuses ["offline", "unavailable", "failed", "error"]
 
-  attr(:dashboard, :map, required: true)
+  attr(:camera_summary, :map, required: true)
+  attr(:camera_preview_tiles, :list, default: [])
+  attr(:camera_recording_ids, :any, default: nil)
 
-  def render(%{dashboard: dashboard} = assigns) do
-    assigns = Map.merge(assigns, dashboard)
-
+  def render(assigns) do
     assigns =
       assigns
-      |> Map.put(
+      |> assign(
         :camera_stream_health,
-        camera_stream_health(assigns.camera_summary, assigns[:camera_preview_tiles])
+        camera_stream_health(assigns.camera_summary, assigns.camera_preview_tiles)
       )
-      |> Map.put(:camera_recording_ids, assigns[:camera_recording_ids] || MapSet.new())
+      |> assign(:camera_recording_ids, assigns.camera_recording_ids || MapSet.new())
 
     ~H"""
     <Common.panel

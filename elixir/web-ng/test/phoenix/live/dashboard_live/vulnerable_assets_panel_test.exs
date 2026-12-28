@@ -22,28 +22,26 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.VulnerableAssetsPanelTest do
   test "lists scored assets with inventory links" do
     html =
       render_component(&VulnerableAssetsPanel.render/1,
-        dashboard: %{
-          vulnerable_assets: [
-            %{
-              uid: "sr:udm",
-              name: "edge-gw-01",
-              type: "Network Device",
-              risk_score: 92,
-              risk_level: "Critical",
-              available?: true,
-              href: "/devices/sr:udm?tab=software"
-            },
-            %{
-              uid: "alma-test01",
-              name: "alma-test01",
-              type: "Server",
-              risk_score: 71,
-              risk_level: "High",
-              available?: true,
-              href: "/devices/alma-test01?tab=software"
-            }
-          ]
-        }
+        vulnerable_assets: [
+          %{
+            uid: "sr:udm",
+            name: "edge-gw-01",
+            type: "Network Device",
+            risk_score: 92,
+            risk_level: "Critical",
+            available?: true,
+            href: "/devices/sr:udm?tab=software"
+          },
+          %{
+            uid: "alma-test01",
+            name: "alma-test01",
+            type: "Server",
+            risk_score: 71,
+            risk_level: "High",
+            available?: true,
+            href: "/devices/alma-test01?tab=software"
+          }
+        ]
       )
 
     assert html =~ "Top Vulnerable Assets"
@@ -62,7 +60,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.VulnerableAssetsPanelTest do
   test "empty state explains that scores come from risk assessment" do
     html =
       render_component(&VulnerableAssetsPanel.render/1,
-        dashboard: %{vulnerable_assets: []}
+        vulnerable_assets: []
       )
 
     assert html =~ "No scored assets yet"

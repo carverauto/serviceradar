@@ -6,11 +6,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.VirtualizationPanel do
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
 
-  attr(:dashboard, :map, required: true)
+  attr(:virtualization_summary, :map, required: true)
 
-  def render(%{dashboard: dashboard} = assigns) do
-    assigns = Map.merge(assigns, dashboard)
-
+  def render(assigns) do
     ~H"""
     <Common.panel title="Virtualization Efficiency">
       <:actions>
