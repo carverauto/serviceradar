@@ -246,9 +246,10 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 	t.Run("rejects partial bundled certs even when host certs exist", func(t *testing.T) {
 		partialBundle := buildCollectorTarball(t, map[string]string{
-			"config/otel.toml":    otelSettings,
-			"certs/collector.pem": "only-cert\n",
-			"creds/nats.creds":    "otel-creds",
+			"config/otel.toml":          otelSettings,
+			"config/log-collector.toml": launcherSettings,
+			"certs/collector.pem":       "only-cert\n",
+			"creds/nats.creds":          "otel-creds",
 		})
 		partialServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(partialBundle)
@@ -273,7 +274,12 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 			HTTPClient: partialServer.Client(),
 		})
 		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+		require.ErrorContains(t, err, "partial bundled certificates")
 		assert.False(t, fileExists(filepath.Join(configDir, "otel.toml")))
+		assert.False(t, fileExists(filepath.Join(configDir, "log-collector.toml")))
+		certData, err := os.ReadFile(filepath.Join(certsDir, "collector.pem"))
+		require.NoError(t, err)
+		assert.Equal(t, "host-cert\n", string(certData))
 	})
 }
 

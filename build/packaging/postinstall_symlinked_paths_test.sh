@@ -240,12 +240,6 @@ check_final_owners "$flow_postinstall" service:/var/log/serviceradar \
     service:/var/lib/serviceradar service:/usr/local/bin/serviceradar-flow-collector \
     service:/etc/serviceradar/flow-collector.json
 
-eval "$(declare -f prepare_root | sed '1s/^prepare_root/harness_prepare_root/')"
-prepare_root() {
-    harness_prepare_root
-    touch "$test_root/etc/serviceradar/flowgger.toml" "$test_root/etc/serviceradar/otel.toml"
-}
-
 check_installer "$log_postinstall" \
     service:/etc/serviceradar/log-collector.toml:644 \
     service:/etc/serviceradar/flowgger.toml:644 \

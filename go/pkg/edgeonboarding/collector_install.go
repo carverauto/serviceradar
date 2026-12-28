@@ -150,7 +150,7 @@ func validateCollectorCertificates(certsSrc, certsDir string) (bool, error) {
 		return true, nil
 	}
 	if bundledCount != 0 {
-		return false, ErrCollectorBundleIncomplete
+		return false, fmt.Errorf("%w: partial bundled certificates", ErrCollectorBundleIncomplete)
 	}
 
 	for _, name := range names {

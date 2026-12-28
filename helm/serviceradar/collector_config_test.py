@@ -290,8 +290,9 @@ class NatsCredsDistributionTest(unittest.TestCase):
                 )
 
     def check_incomplete_secret(self, script, installed, phase):
+        blank_value = base64.b64encode(b" \n\t ").decode()
         for key in installed:
-            for bad_value in (None, "", 7):
+            for bad_value in (None, "", 7, blank_value):
                 with self.subTest(phase=phase, key=key, value=bad_value):
                     data = installed.copy()
                     if bad_value is None:
@@ -301,6 +302,25 @@ class NatsCredsDistributionTest(unittest.TestCase):
                     run_nats_creds_generator(
                         script, existing_secret={"data": data}, rejection=f"missing {key}"
                     )
+        padded_platform = base64.b64encode(
+            b" " + base64.b64decode(installed["platform.creds"]) + b"\n"
+        ).decode()
+        padded_core = base64.b64encode(
+            b" " + base64.b64decode(installed["core.creds"]) + b"\n"
+        ).decode()
+        for label, overrides in (
+            ("core-copied-from-platform", {"core.creds": installed["platform.creds"]}),
+            ("platform-copied-from-core", {"platform.creds": installed["core.creds"]}),
+            ("core-copied-from-platform-whitespace", {"core.creds": padded_platform}),
+            ("platform-copied-from-core-whitespace", {"platform.creds": padded_core}),
+        ):
+            with self.subTest(phase=phase, case=label):
+                data = {**installed, **overrides}
+                run_nats_creds_generator(
+                    script,
+                    existing_secret={"data": data},
+                    rejection="distinct core.creds and platform.creds",
+                )
 
     def test_manual_credentials_are_separate_for_core_and_platform(self):
         manual = render_document(

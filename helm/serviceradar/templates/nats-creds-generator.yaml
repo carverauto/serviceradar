@@ -113,11 +113,15 @@ spec:
               # The Secret contains user credentials, not the account signing key.
               # Bootstrapping again would replace every existing identity.
               for key in $REQUIRED_KEYS; do
-                if ! jq -e --arg k "$key" '.data[$k] | type == "string" and length > 0' "$existing_secret" >/dev/null; then
+                if ! jq -e --arg k "$key" '.data[$k] | type == "string" and length > 0 and ((try @base64d catch "") | gsub("\\A\\s+|\\s+\\z"; "") | length > 0)' "$existing_secret" >/dev/null; then
                   echo "Secret $SECRET_NAME is missing $key. Provision $key under the existing NATS identities before upgrading. No credentials were changed." >&2
                   exit 1
                 fi
               done
+              if ! jq -e '(.data["core.creds"] | @base64d | gsub("\\A\\s+|\\s+\\z"; "")) != (.data["platform.creds"] | @base64d | gsub("\\A\\s+|\\s+\\z"; ""))' "$existing_secret" >/dev/null; then
+                echo "Secret $SECRET_NAME must contain distinct core.creds and platform.creds values. Provision distinct NATS identities before upgrading. No credentials were changed." >&2
+                exit 1
+              fi
               echo "Reusing existing NATS identities"
               exit 0
               ;;
