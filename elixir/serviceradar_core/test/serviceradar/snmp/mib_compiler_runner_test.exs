@@ -134,4 +134,46 @@ defmodule ServiceRadar.SNMP.MibCompilerRunnerTest do
                )
     end
   end
+
+  describe "fetch_operator_layer/1" do
+    test "returns :none when pointer is missing or NATS is unavailable" do
+      assert :none = MibCompilerRunner.fetch_operator_layer(get_pointer: fn -> {:ok, nil} end)
+
+      assert :none =
+               MibCompilerRunner.fetch_operator_layer(
+                 get_pointer: fn -> {:error, :not_connected} end
+               )
+
+      assert :none =
+               MibCompilerRunner.fetch_operator_layer(
+                 get_pointer: fn -> {:error, %{"err_code" => 10_059}} end
+               )
+    end
+
+    test "returns bytes on SHA-256 match and rejects digest mismatch or oversized payloads" do
+      bytes = "synth-operator-catalog"
+      sha = ServiceRadar.SNMP.MibCatalogLoader.sha256_hex(bytes)
+
+      pointer_ok = fn -> {:ok, %{"sha256" => sha, "object" => sha}} end
+
+      assert {:ok, ^bytes} =
+               MibCompilerRunner.fetch_operator_layer(
+                 get_pointer: pointer_ok,
+                 get_object: fn "serviceradar-snmp-mibs-operator", ^sha -> {:ok, bytes} end
+               )
+
+      assert {:error, {:operator_catalog_digest_mismatch, ^sha, _}} =
+               MibCompilerRunner.fetch_operator_layer(
+                 get_pointer: pointer_ok,
+                 get_object: fn _bucket, _name -> {:ok, "tampered-catalog"} end
+               )
+
+      assert {:error, {:operator_catalog_too_large, _, 8}} =
+               MibCompilerRunner.fetch_operator_layer(
+                 get_pointer: pointer_ok,
+                 get_object: fn _bucket, _name -> {:ok, bytes} end,
+                 max_operator_bytes: 8
+               )
+    end
+  end
 end

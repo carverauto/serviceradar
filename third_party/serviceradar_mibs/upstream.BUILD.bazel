@@ -1,0 +1,16 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "MANIFEST.csv",
+    "enterprises.json",
+    "packs.json",
+    "severities.json",
+    "tools/__init__.py",
+    "tools/compiler_manifest.py",
+    "tools/library.py",
+])
+
+filegroup(
+    name = "mibs",
+    srcs = glob(["mibs/**"]),
+)

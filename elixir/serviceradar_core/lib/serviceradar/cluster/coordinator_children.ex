@@ -43,6 +43,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         device_hostname_rdns_settings_seeder_child(),
         role_profile_seeder_child(),
         snmp_template_seeder_child(),
+        snmp_mib_shipped_catalog_seeder_child(),
         mtr_settings_seeder_child(),
         anomaly_config_seeder_child(),
         anomaly_config_runtime_child(),
@@ -236,6 +237,12 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
   defp snmp_template_seeder_child do
     if enabled?(:seeders_enabled, true) do
       ServiceRadar.SNMPProfiles.BuiltinTemplateSeeder
+    end
+  end
+
+  defp snmp_mib_shipped_catalog_seeder_child do
+    if enabled?(:seeders_enabled, true) do
+      ServiceRadar.SNMP.ShippedCatalogSeeder
     end
   end
 

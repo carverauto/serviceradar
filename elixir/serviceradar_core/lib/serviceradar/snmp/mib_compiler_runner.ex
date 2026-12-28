@@ -219,6 +219,86 @@ defmodule ServiceRadar.SNMP.MibCompilerRunner do
     end
   end
 
+  @doc """
+  Fetches and SHA-256 verifies the active operator catalog binary from NATS
+  Object Store (`serviceradar-snmp-mibs-operator`) via the KV pointer
+  (`serviceradar-snmp-mibs` / `current`).
+
+  Returns `:none` when NATS is unavailable or no operator layer is published.
+  Returns `{:error, reason}` when a pointer exists but the object cannot be
+  validated (oversized, digest mismatch, or read failure).
+
+  Accepts injectable storage callbacks in `opts`:
+  - `:get_pointer` - `fn -> {:ok, map() | nil} | {:error, term}`
+  - `:get_object` - `fn bucket, name -> {:ok, binary()} | {:error, term}`
+  - `:max_operator_bytes` - max allowed byte size
+  """
+  @spec fetch_operator_layer(keyword()) :: {:ok, binary()} | :none | {:error, term()}
+  def fetch_operator_layer(opts \\ []) do
+    max_bytes = Keyword.get(opts, :max_operator_bytes, max_operator_bytes())
+    get_pointer = Keyword.get(opts, :get_pointer, &default_get_pointer/0)
+    get_object = Keyword.get(opts, :get_object, &default_get_object/2)
+
+    case get_pointer.() do
+      {:ok, %{} = pointer} ->
+        fetch_pointer_object(pointer, get_object, max_bytes)
+
+      {:ok, _} ->
+        :none
+
+      {:error, reason} ->
+        if unavailable_pointer_reason?(reason), do: :none, else: {:error, reason}
+    end
+  rescue
+    _ -> :none
+  catch
+    :exit, _ -> :none
+  end
+
+  defp fetch_pointer_object(pointer, get_object, max_bytes) do
+    expected_sha =
+      (Map.get(pointer, "sha256") || Map.get(pointer, "digest") || "")
+      |> to_string()
+      |> String.trim()
+      |> String.downcase()
+
+    object_name =
+      (Map.get(pointer, "object") || expected_sha)
+      |> to_string()
+      |> String.trim()
+
+    if expected_sha == "" or object_name == "" do
+      :none
+    else
+      with {:ok, bytes} when is_binary(bytes) <- get_object.(@operator_object_bucket, object_name),
+           :ok <- check_catalog_size(bytes, max_bytes),
+           :ok <- verify_digest(bytes, expected_sha) do
+        {:ok, bytes}
+      else
+        {:error, reason} -> {:error, reason}
+        _ -> :none
+      end
+    end
+  end
+
+  defp verify_digest(bytes, expected_sha) do
+    actual = MibCatalogLoader.sha256_hex(bytes)
+
+    if actual == expected_sha do
+      :ok
+    else
+      {:error, {:operator_catalog_digest_mismatch, expected_sha, actual}}
+    end
+  end
+
+  defp unavailable_pointer_reason?(reason)
+       when reason in [:not_connected, :connection_dead, :not_found, :timeout],
+       do: true
+
+  defp unavailable_pointer_reason?(%{"code" => 404}), do: true
+  defp unavailable_pointer_reason?(%{"err_code" => code}) when code in [10_037, 10_059], do: true
+  defp unavailable_pointer_reason?(_), do: false
+
   defp do_publish(catalog_bytes, version, size, opts) do
     get_pointer = Keyword.get(opts, :get_pointer, &default_get_pointer/0)
     put_object = Keyword.get(opts, :put_object, &default_put_object/3)
@@ -449,6 +529,31 @@ defmodule ServiceRadar.SNMP.MibCompilerRunner do
         {:ok, raw} when is_binary(raw) -> Jason.decode(raw)
         {:error, :not_found} -> {:ok, nil}
         {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp default_get_object(bucket, name) do
+    with {:ok, conn} <- Connection.get(),
+         {:ok, collector} <- Agent.start_link(fn -> [] end) do
+      try do
+        case Object.get(conn, bucket, name, fn chunk ->
+               Agent.update(collector, &[chunk | &1])
+             end) do
+          :ok ->
+            bytes =
+              collector
+              |> Agent.get(& &1)
+              |> Enum.reverse()
+              |> IO.iodata_to_binary()
+
+            {:ok, bytes}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      after
+        Agent.stop(collector)
       end
     end
   end

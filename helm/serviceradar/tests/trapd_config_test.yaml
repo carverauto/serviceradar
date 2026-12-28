@@ -13,6 +13,25 @@ tests:
           path: metadata.name
           value: serviceradar-trapd-external
 
+  - it: defaults to legacy-json output and shipped MIB catalog path
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_OUTPUT_FORMAT
+            value: legacy-json
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_SHIPPED_CATALOG_PATH
+            value: /usr/share/serviceradar/mibs/catalog.bin
+        documentSelector:
+          path: kind
+          value: Deployment
+
   - it: mounts writable trapd state directory and wires engine env vars
     set:
       partitionId: site01

@@ -19,6 +19,7 @@ defmodule ServiceRadar.SNMP.MibCatalogLoader do
 
   @pubsub_topic "snmp:mibs:catalog"
   @snapshot_key {__MODULE__, :snapshot}
+  @default_shipped_catalog_path "/usr/share/serviceradar/mibs/catalog.bin"
 
   @type layer_handle :: %{
           ref: reference(),
@@ -334,18 +335,21 @@ defmodule ServiceRadar.SNMP.MibCatalogLoader do
     oid |> String.trim() |> String.trim_leading(".")
   end
 
-  defp default_shipped_loader do
-    case Application.get_env(:serviceradar_core, :snmp_mib_shipped_catalog_path) ||
-           System.get_env("SERVICERADAR_SNMP_MIB_CATALOG") do
-      path when is_binary(path) and path != "" ->
-        if File.regular?(path) do
-          File.read(path)
-        else
-          :none
-        end
+  @doc "Returns the configured or default shipped catalog path."
+  @spec shipped_catalog_path() :: String.t()
+  def shipped_catalog_path do
+    Application.get_env(:serviceradar_core, :snmp_mib_shipped_catalog_path) ||
+      System.get_env("SERVICERADAR_SNMP_MIB_CATALOG") ||
+      @default_shipped_catalog_path
+  end
 
-      _ ->
-        :none
+  defp default_shipped_loader do
+    path = shipped_catalog_path()
+
+    if is_binary(path) and path != "" and File.regular?(path) do
+      File.read(path)
+    else
+      :none
     end
   end
 
@@ -359,7 +363,7 @@ defmodule ServiceRadar.SNMP.MibCatalogLoader do
         end
 
       _ ->
-        :none
+        ServiceRadar.SNMP.MibCompilerRunner.fetch_operator_layer()
     end
   end
 

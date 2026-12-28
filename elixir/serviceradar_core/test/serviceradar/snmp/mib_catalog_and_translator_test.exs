@@ -219,6 +219,36 @@ defmodule ServiceRadar.SNMP.MibCatalogAndTranslatorTest do
       assert status.severity_overrides == %{"1.3.6.1.6.3.1.1.5.3" => "fatal"}
       assert is_nil(status.shipped) or is_map(status.shipped)
     end
+
+    test "resolves shipped_catalog_path from app config, env var, and default image path" do
+      orig_app = Application.get_env(:serviceradar_core, :snmp_mib_shipped_catalog_path)
+      orig_env = System.get_env("SERVICERADAR_SNMP_MIB_CATALOG")
+
+      on_exit(fn ->
+        if is_nil(orig_app),
+          do: Application.delete_env(:serviceradar_core, :snmp_mib_shipped_catalog_path),
+          else: Application.put_env(:serviceradar_core, :snmp_mib_shipped_catalog_path, orig_app)
+
+        if is_nil(orig_env),
+          do: System.delete_env("SERVICERADAR_SNMP_MIB_CATALOG"),
+          else: System.put_env("SERVICERADAR_SNMP_MIB_CATALOG", orig_env)
+      end)
+
+      Application.delete_env(:serviceradar_core, :snmp_mib_shipped_catalog_path)
+      System.delete_env("SERVICERADAR_SNMP_MIB_CATALOG")
+      assert MibCatalogLoader.shipped_catalog_path() == "/usr/share/serviceradar/mibs/catalog.bin"
+
+      System.put_env("SERVICERADAR_SNMP_MIB_CATALOG", "/synth/env/catalog.bin")
+      assert MibCatalogLoader.shipped_catalog_path() == "/synth/env/catalog.bin"
+
+      Application.put_env(
+        :serviceradar_core,
+        :snmp_mib_shipped_catalog_path,
+        "/synth/app/catalog.bin"
+      )
+
+      assert MibCatalogLoader.shipped_catalog_path() == "/synth/app/catalog.bin"
+    end
   end
 
   describe "MibTranslator" do

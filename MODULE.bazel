@@ -2643,3 +2643,13 @@ http_file(
     sha256 = "0abae8e56d69b1208e6a44912d4080f2dbeb5447de7f2b55f2f8b6e1d01dc312",
     urls = ["https://codeload.github.com/apple/swift-atomics/tar.gz/b601256eab081c0f92f059e12818ac1d4f178ff7"],
 )
+
+# Public SNMP MIB catalog sources compiled by //rust/snmp-mib-compiler:snmp-mib-compile
+# into catalog.bin, detail.jsonl, and report.json for core-elx, web-ng, and trapd.
+http_archive(
+    name = "serviceradar_mibs",
+    build_file = "//third_party/serviceradar_mibs:upstream.BUILD.bazel",
+    sha256 = "405022816d1dcb3ea74d49691f82c3894d9c05a8d860baffe8c85290feb1cec7",
+    strip_prefix = "serviceradar-mibs-dc1039aed2fea055db01064113d1b1d42485d09d",
+    urls = ["https://github.com/carverauto/serviceradar-mibs/archive/dc1039aed2fea055db01064113d1b1d42485d09d.tar.gz"],
+)

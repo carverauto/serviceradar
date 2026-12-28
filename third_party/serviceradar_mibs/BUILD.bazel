@@ -1,0 +1,63 @@
+package(default_visibility = ["//visibility:public"])
+
+# Deterministically compiles the pinned carverauto/serviceradar-mibs archive
+# using //rust/snmp-mib-compiler:snmp-mib-compile with the same process limits
+# as the upstream release workflow.
+genrule(
+    name = "compile_shipped_catalog",
+    srcs = [
+        "@serviceradar_mibs//:MANIFEST.csv",
+        "@serviceradar_mibs//:enterprises.json",
+        "@serviceradar_mibs//:mibs",
+        "@serviceradar_mibs//:packs.json",
+        "@serviceradar_mibs//:severities.json",
+        "@serviceradar_mibs//:tools/__init__.py",
+        "@serviceradar_mibs//:tools/compiler_manifest.py",
+        "@serviceradar_mibs//:tools/library.py",
+    ],
+    outs = [
+        "catalog.bin",
+        "detail.jsonl",
+        "report.json",
+    ],
+    cmd = """set -euo pipefail
+src_root="$$(dirname "$(execpath @serviceradar_mibs//:MANIFEST.csv)")"
+work_dir="$$(mktemp -d)"
+trap 'rm -rf "$${work_dir}"' EXIT
+
+mkdir -p "$${work_dir}/tools" "$${work_dir}/out"
+cp "$(execpath @serviceradar_mibs//:MANIFEST.csv)" "$${work_dir}/MANIFEST.csv"
+cp "$(execpath @serviceradar_mibs//:enterprises.json)" "$${work_dir}/enterprises.json"
+cp "$(execpath @serviceradar_mibs//:packs.json)" "$${work_dir}/packs.json"
+cp "$(execpath @serviceradar_mibs//:severities.json)" "$${work_dir}/severities.json"
+cp "$(execpath @serviceradar_mibs//:tools/__init__.py)" "$${work_dir}/tools/__init__.py"
+cp "$(execpath @serviceradar_mibs//:tools/compiler_manifest.py)" "$${work_dir}/tools/compiler_manifest.py"
+cp "$(execpath @serviceradar_mibs//:tools/library.py)" "$${work_dir}/tools/library.py"
+ln -s "$$(cd "$${src_root}" && pwd)/mibs" "$${work_dir}/mibs"
+
+(
+  cd "$${work_dir}"
+  python3 -m tools.compiler_manifest compiler-manifest.json
+)
+
+"$(execpath //rust/snmp-mib-compiler:snmp-mib-compile)" \\
+  --manifest "$${work_dir}/compiler-manifest.json" \\
+  --output "$${work_dir}/out" \\
+  --memory-mib 8192 \\
+  --cpu-seconds 900 \\
+  --output-mib 2048
+
+cp "$${work_dir}/out/catalog.bin" "$(location catalog.bin)"
+cp "$${work_dir}/out/detail.jsonl" "$(location detail.jsonl)"
+cp "$${work_dir}/out/report.json" "$(location report.json)"
+""",
+    tools = ["//rust/snmp-mib-compiler:snmp-mib-compile"],
+)
+
+filegroup(
+    name = "shipped_catalog",
+    srcs = [
+        ":catalog.bin",
+        ":detail.jsonl",
+    ],
+)
