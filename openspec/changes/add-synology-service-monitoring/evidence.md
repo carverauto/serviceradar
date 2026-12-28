@@ -54,6 +54,22 @@ can still be filtered by role, and an empty list is inconclusive. Verify the
 operator's selected packages are visible. Treat observations as upserts only
 until completeness and visibility for that scope are established.
 
+### Application visibility
+
+The [package comparison](https://github.com/carverauto/serviceradar/issues/8111#issuecomment-8163983929)
+isolated the effect of desktop registration for a restricted user. A
+package without a desktop entry and one with an administrator-only entry
+were both omitted. The same package with a user-visible entry reported
+its version and tracked stop and restart. Removing the entry hid it again.
+Changing the list's hidden-package filter did not expand that user's view.
+This does not establish that every DSM release or package behaves identically.
+
+Synology documents [desktop application visibility](https://help.synology.com/developer-guide/integrate_dsm/config.html)
+separately from [package registration](https://help.synology.com/developer-guide/synology_package/INFO_optional_fields.html).
+Keep the product distinction explicit. A desktop shortcut is a user-facing
+feature. Do not broaden application visibility just for discovery, fabricate a
+missing package, or create a fallback check when an app is absent.
+
 ## Acceptance decision
 
 1. Check a trusted HTTPS connection and a non-administrator DSM account.

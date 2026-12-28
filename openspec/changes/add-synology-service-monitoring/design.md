@@ -8,7 +8,9 @@
 2. Offer a disabled SNMP profile and explicit service checks. The operator
    chooses an agent, credentials and scope before activation. For optional
    discovery, select a unified DSM credential rule and a trusted HTTPS
-   endpoint. Test read access and show supported fields.
+   endpoint. Test read access and show supported fields. Describe the package
+   list as the account's visible subset, even when its reported total matches
+   the response length. Missing visibility never creates a new check.
 3. Preview available packages, their reported state and freshness. For each
    eligible service, show a proposed check, approved endpoint, agent,
    interval and alert policy. Missing endpoints require operator review.
