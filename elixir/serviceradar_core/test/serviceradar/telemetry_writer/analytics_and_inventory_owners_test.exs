@@ -446,6 +446,152 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
       assert {:ok, %{status: :applied, published?: true}} =
                AnalyticsOwner.apply_inventory(vuln, failing_opts)
     end
+
+    test "build_prediction_event and InventoryDefaults populate top-level OCSF fields and metadata" do
+      ctx = %{
+        series_key: "v1:cpu:sr:dev-ocsf",
+        source_subject: "signals.analytics.predictions.cpu",
+        transition: "open",
+        flap_window_seconds: 300,
+        idempotency_key: "pred-1"
+      }
+
+      decision = %{episode_uid: "ep-ocsf-1", device_uid: "sr:dev-ocsf", detector: "edge_anomaly"}
+      observed = ~U[2026-01-15 12:00:00.000000Z]
+
+      record_no_reason = %{
+        episode_uid: "ep-ocsf-1",
+        device_uid: "sr:dev-ocsf",
+        detector: "edge_anomaly",
+        observed_at: observed,
+        transition: "open",
+        reason: nil,
+        evidence: %{},
+        producer_uid: "edge:ep-ocsf-1"
+      }
+
+      # Fallback message, status, provider, version, and metadata when omitted from payload.
+      fallback_payload = %{
+        series_key: ctx.series_key,
+        severity: "high",
+        payload_json: Jason.encode!(%{"anomaly" => %{"state" => "anomaly_open"}})
+      }
+
+      fallback_event =
+        AnalyticsOwner.Defaults.build_prediction_event(
+          record_no_reason,
+          fallback_payload,
+          ctx,
+          decision
+        )
+
+      assert fallback_event.message ==
+               "anomaly detection finding: v1:cpu:sr:dev-ocsf: anomaly_open"
+
+      assert fallback_event.severity == "High"
+      assert fallback_event.status == "open"
+      assert fallback_event.log_provider == "anomaly_detection"
+      assert fallback_event.source == "anomaly_detection"
+      assert fallback_event.source_type == "anomaly_detection"
+      assert fallback_event.event_type == "anomaly"
+      assert fallback_event.log_version == "1.7.0"
+      assert fallback_event.metadata["primary_domain"] == "health"
+      assert fallback_event.metadata["signal_type"] == "prediction"
+      assert fallback_event.metadata["event_type"] == "anomaly"
+      assert fallback_event.metadata["finding_info"]["uid"] == "ep-ocsf-1"
+      assert fallback_event.metadata["finding_info"]["title"] == fallback_event.message
+      assert fallback_event.metadata["finding_info"]["types"] == ["anomaly"]
+      assert fallback_event.metadata["service_radar"]["source_type"] == "anomaly_detection"
+      assert fallback_event.metadata["service_radar"]["device_uid"] == "sr:dev-ocsf"
+      assert fallback_event.metadata["service_radar"]["series_key"] == ctx.series_key
+      assert fallback_event.metadata["service_radar"]["detector"] == "edge_anomaly"
+
+      # Clear transition uses clear_reason fallback and "resolved" status.
+      clear_event =
+        AnalyticsOwner.Defaults.build_prediction_event(
+          %{record_no_reason | transition: "clear"},
+          %{
+            fallback_payload
+            | payload_json: Jason.encode!(%{"anomaly" => %{"clear_reason" => "back_to_baseline"}})
+          },
+          %{ctx | transition: "clear"},
+          decision
+        )
+
+      assert clear_event.message == "anomaly cleared: back_to_baseline"
+      assert clear_event.status == "resolved"
+
+      # Explicit payload message, provider, status, status_detail, level, version, and finding_info are preserved.
+      explicit_payload = %{
+        series_key: ctx.series_key,
+        severity: "critical",
+        payload_json:
+          Jason.encode!(%{
+            "message" => "breach confirmed after 5/5 consecutive anomalous slots",
+            "status" => "open",
+            "status_detail" => "confirmed",
+            "provider" => "custom_detector",
+            "level" => "error",
+            "version" => "2.0.0",
+            "event_type" => "capacity_forecast",
+            "finding_info" => %{"uid" => "fi-custom", "title" => "Custom title"}
+          })
+      }
+
+      explicit_event =
+        AnalyticsOwner.Defaults.build_prediction_event(
+          record_no_reason,
+          explicit_payload,
+          ctx,
+          decision
+        )
+
+      assert explicit_event.message == "breach confirmed after 5/5 consecutive anomalous slots"
+      assert explicit_event.severity == "Critical"
+      assert explicit_event.status_detail == "confirmed"
+      assert explicit_event.log_provider == "custom_detector"
+      assert explicit_event.source_type == "capacity_forecasting"
+      assert explicit_event.event_type == "capacity_forecast"
+      assert explicit_event.log_level == "error"
+      assert explicit_event.log_version == "2.0.0"
+      assert explicit_event.metadata["finding_info"]["uid"] == "fi-custom"
+      assert explicit_event.metadata["finding_info"]["title"] == "Custom title"
+      assert explicit_event.metadata["finding_info"]["types"] == ["capacity_forecast"]
+
+      # InventoryDefaults populates severity label, status_detail, log_provider, log_version, and metadata.
+      inv_payload = %{
+        entity_key: "sr:dev-inv-ocsf",
+        finding_id: "CVE-2026-0098",
+        observed_at_ns: 1_700_000_000_000_000_000,
+        version_fence: 2,
+        payload_json:
+          Jason.encode!(%{
+            "event_type" => "vulnerability_assessment",
+            "severity" => "high",
+            "transition_reason" => "package_upgraded",
+            "level" => "warning"
+          })
+      }
+
+      assert {:ok, finding} =
+               AnalyticsOwner.InventoryDefaults.upsert_finding(inv_payload, __MODULE__)
+
+      assert finding.severity_id == 4
+      assert finding.severity == "High"
+      assert finding.status_detail == "package_upgraded"
+      assert finding.log_provider == "endpoint_inventory"
+      assert finding.source == "endpoint_inventory"
+      assert finding.source_type == "endpoint_inventory"
+      assert finding.event_type == "vulnerability_assessment"
+      assert finding.log_level == "warning"
+      assert finding.log_version == "1.7.0"
+      assert finding.metadata["primary_domain"] == "security"
+      assert finding.metadata["service_radar"]["addon_id"] == "endpoint-inventory"
+      assert finding.metadata["service_radar"]["ocsf_class"] == "vulnerability_finding"
+      assert finding.metadata["service_radar"]["device_uid"] == "sr:dev-inv-ocsf"
+      assert finding.metadata["finding_info"]["uid"] == "CVE-2026-0098"
+      assert finding.metadata["finding_info"]["title"] == finding.message
+    end
   end
 
   defp assert_seeded_match(event, name, recovery, group) do

@@ -105,6 +105,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
 
       severity_id = parse_severity_id(meta["severity"], meta["severity_id"])
 
+      log_provider =
+        non_empty(meta["provider"]) || non_empty(meta["source"]) || "endpoint_inventory"
+
+      event_type = non_empty(meta["event_type"]) || kind
+      metadata = inventory_metadata(kind, device_uid, finding_id, message, log_provider, meta)
+
       unmapped =
         meta
         |> unmapped()
@@ -137,8 +143,18 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
              activity_id: activity_id,
              activity_name: activity_name,
              severity_id: severity_id,
+             severity: severity_name(severity_id),
+             source: log_provider,
+             source_type: log_provider,
+             event_type: event_type,
              status: status,
+             status_detail:
+               non_empty(meta["status_detail"]) || non_empty(meta["transition_reason"]),
              message: message,
+             log_provider: log_provider,
+             log_level: non_empty(meta["level"]),
+             log_version: non_empty(meta["version"]) || "1.7.0",
+             metadata: metadata,
              device: %{uid: device_uid},
              unmapped: unmapped,
              version_fence: version_fence,
@@ -222,6 +238,45 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
   end
 
   defp parse_version(_), do: nil
+
+  @doc "Maps an OCSF `severity_id` integer to its human-readable label."
+  @spec severity_name(integer() | term()) :: String.t()
+  def severity_name(0), do: "Unknown"
+  def severity_name(1), do: "Informational"
+  def severity_name(2), do: "Low"
+  def severity_name(3), do: "Medium"
+  def severity_name(4), do: "High"
+  def severity_name(5), do: "Critical"
+  def severity_name(6), do: "Fatal"
+  def severity_name(_), do: "Unknown"
+
+  defp inventory_metadata(kind, device_uid, finding_id, message, source_type, meta) do
+    ocsf_class =
+      if kind == "package_change", do: "event_log_activity", else: "vulnerability_finding"
+
+    existing_finding_info =
+      case meta["finding_info"] do
+        %{} = info when not is_struct(info) -> info
+        _ -> %{}
+      end
+
+    finding_info =
+      existing_finding_info
+      |> Map.put_new("uid", finding_id)
+      |> Map.put_new("title", message)
+
+    %{
+      "primary_domain" => "security",
+      "event_type" => non_empty(meta["event_type"]) || kind,
+      "service_radar" => %{
+        "source_type" => source_type,
+        "addon_id" => "endpoint-inventory",
+        "device_uid" => device_uid,
+        "ocsf_class" => ocsf_class
+      },
+      "finding_info" => finding_info
+    }
+  end
 
   defp parse_severity_id(_label, id) when is_integer(id) and id >= 0, do: id
   defp parse_severity_id(label, _) when label in ["critical", "Critical"], do: 5
