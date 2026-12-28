@@ -14,13 +14,13 @@ helm:
     value: "20261228070000"
     forcestring: true
   - name: image.digests.telemetryWriter
-    value: sha256:e1f532b0e1fd19db06a0cb47750b1fe18186e27dfad41b8f1789c7f7a9eb3efe
+    value: sha256:d30f29afbaa3fe971642a71d6114cc765e58b70a3b4cbdb8e62abe6414818f11
     forcestring: true
   - name: image.digests.core
-    value: sha256:186db1b7aeea52b6aa249bd50f99d2114a63c1de6395b590f78a5e39211b1d58
+    value: sha256:e3f2c39c6b9df6691554146ba8f1f685f036080e9c3e5891391b15af2e3ffd0c
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:8dd3c924bce87d54978a9b63183e07bccd5bb37154214572eb793c9d0d404bf8
+    value: sha256:e379eff056bb8bd5a42d78f60cc956068787b9984d76f0ac9e5a53cf93937b46
     forcestring: true
   - name: image.digests.tools
     value: sha256:3955c2c4f91bb8457c3aa72b150f20faa63c4cdd35341ed27894365febb787ad
@@ -35,7 +35,7 @@ helm:
     value: sha256:0804f8b299ecb88a419ec7edc71f2b81a4573008490258be26ef8884920ae42c
     forcestring: true
   - name: image.digests.flowCollector
-    value: sha256:c689a1332862fd1cd32b3dc59e663515be70ba091e0ae2e10993106bcedf0801
+    value: sha256:c982e43d8233a7efbc23a63c0f69935ac685a09caa31ddce2e37fd95fae6c4ea
     forcestring: true
   - name: image.digests.trapd
     value: sha256:e6b4e9cad19f0be0b13fdb10183cff88fea4722fbfcbdbb5f6e1fffab4f33b1f
