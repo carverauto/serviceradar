@@ -107,7 +107,8 @@ Profiles define the monitoring parameters and can be targeted to specific device
 
 #### SNMP Targets
 
-Each profile contains one or more SNMP targets:
+For a new profile, use **Target Query** and [OID Templates](#oid-templates).
+Existing manual targets continue to work. Their fields are listed below.
 
 | Field | Description |
 |-------|-------------|
