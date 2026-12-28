@@ -125,7 +125,7 @@ generate_cert "falcosidekick" "serviceradar-falcosidekick" "DNS:serviceradar-fal
 generate_cert "trivy-sidecar" "serviceradar-trivy-sidecar" "DNS:serviceradar-trivy-sidecar,DNS:trivy-sidecar,DNS:trivy-sidecar.serviceradar,DNS:serviceradar-trivy-sidecar.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 generate_cert "k8s-inventory" "serviceradar-k8s-inventory" "DNS:serviceradar-k8s-inventory,DNS:k8s-inventory,DNS:k8s-inventory.serviceradar,DNS:serviceradar-k8s-inventory.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 generate_cert "trapd" "serviceradar-trapd" "DNS:serviceradar-trapd,DNS:trapd,DNS:trapd.serviceradar,DNS:serviceradar-trapd.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
-{{- if default false (default (dict) .Values.telemetryWriter).enabled }}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 generate_cert "telemetry-writer" "serviceradar-telemetry-writer" "DNS:serviceradar-telemetry-writer,DNS:telemetry-writer,DNS:telemetry-writer.serviceradar,DNS:serviceradar-telemetry-writer.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 {{- end }}
 {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}

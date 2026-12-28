@@ -170,7 +170,7 @@ class ChartIdentityInventoryTest(unittest.TestCase):
         clients = (
             "tools", "web-ng", "core", "agent-gateway", "datasvc", "agent",
             "log-collector", "trapd", "flow-collector", "bmp-collector",
-            "falcosidekick", "trivy-sidecar", "k8s-inventory",
+            "falcosidekick", "trivy-sidecar", "k8s-inventory", "telemetry-writer",
         )
         self.assertCountEqual(subjects, [
             f"CN=serviceradar-{client},OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"

@@ -29,15 +29,15 @@
 # enabled; flows and ARANCINI_CAUSAL are always counted at the collector size.
 #
 #   profile   servers  need (GiB)                          limit (GiB)
-#   small     3        19.71875 + 6/3 + 2 = 23.72          28.50
-#   small     1        25.46875                            28.50
-#   medium    3        57.8125 + 28/3 + 12 = 79.15         79.16
-#   medium    1        77.8125                             79.16
-#   large     3        280.3125 + 128/3 + 64 = 386.98      395.81
-#   large     1        376.3125                            395.81
-#   tenant-2g 3        1.14453125 + 0.1875 + 0.25 = 1.58   1.58
-#   compact   3        3.59375 + 1.5/3 + 0.5 = 4.59375     7.12
-#   compact   1        5.09375                              7.12
+#   small     3        22.49 + 6.56/3 + 2 = 26.68          28.50
+#   small     1        27.81                               28.50
+#   medium    3        56.59 + 28.56/3 + 12 = 78.11        79.16
+#   medium    1        77.15                               79.16
+#   large     3        286.34 + 128.56/3 + 64 = 393.19     395.81
+#   large     1        394.90                              395.81
+#   tenant-2g 3        1.14453125 + 0.1875 + 0.25 = 1.58   1.58  (telemetryWriter.enabled=false)
+#   compact   3        3.59 + 2.77/3 + 0.5 = 5.02          7.12
+#   compact   1        6.37                                7.12
 #
 # The edge-record audit and security-quarantine streams are reserved at R3 in
 # every profile (64 MiB each; 8 MiB in tenant-2g), like the primary
@@ -93,7 +93,7 @@ profiles:
       datasvcKV: 1Gi
       datasvcObjects: 4Gi
       events: 2Gi
-      flows: 3Gi
+      flows: 2Gi
       plugins: 2Gi
       arancini: 2Gi
       metrics: 1Gi
@@ -123,7 +123,7 @@ profiles:
       datasvcKV: 1Gi
       datasvcObjects: 8Gi
       events: 8Gi
-      flows: 32Gi
+      flows: 28Gi
       plugins: 4Gi
       arancini: 12Gi
       metrics: 2Gi
@@ -150,7 +150,7 @@ profiles:
       datasvcKV: 1Gi
       datasvcObjects: 8Gi
       events: 8Gi
-      flows: 24Gi
+      flows: 20Gi
       plugins: 4Gi
       arancini: 12Gi
       metrics: 2Gi
@@ -180,7 +180,7 @@ profiles:
       datasvcKV: 2Gi
       datasvcObjects: 32Gi
       events: 32Gi
-      flows: 192Gi
+      flows: 176Gi
       plugins: 8Gi
       arancini: 64Gi
       metrics: 8Gi
@@ -207,7 +207,7 @@ profiles:
       datasvcKV: 2Gi
       datasvcObjects: 32Gi
       events: 32Gi
-      flows: 160Gi
+      flows: 156Gi
       plugins: 8Gi
       arancini: 64Gi
       metrics: 8Gi

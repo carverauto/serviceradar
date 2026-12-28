@@ -379,7 +379,7 @@ telemetry writer identity is listed only while telemetryWriter.enabled is true.
 - {file: "falcosidekick.pem", cn: "serviceradar-falcosidekick"}
 - {file: "trivy-sidecar.pem", cn: "serviceradar-trivy-sidecar"}
 - {file: "k8s-inventory.pem", cn: "serviceradar-k8s-inventory"}
-{{- if default false (default (dict) .Values.telemetryWriter).enabled }}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 - {file: "telemetry-writer.pem", cn: "serviceradar-telemetry-writer"}
 {{- end }}
 {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
@@ -1998,7 +1998,7 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
   (dict "id" "aranciniFallback" "stream" "ARANCINI_CAUSAL" "source" "core.eventWriter.streams.ARANCINI_CAUSAL.maxBytes" "value" $ewArancini.maxBytes "replicaSource" "core.eventWriter.streams.ARANCINI_CAUSAL.replicas" "replicaValue" $ewArancini.replicas "counted" false)
 ) -}}
 
-{{- if $v.telemetryWriter.enabled -}}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) $v.telemetryWriter) "enabled")) "true" -}}
 {{- $compact := has $profileName (list "compact" "tenant-2g") -}}
 {{- $state := ternary "256Mi" (ternary "8Gi" "1Gi" (eq $profileName "large")) $compact -}}
 {{- $dlq := ternary "128Mi" (ternary "4Gi" "512Mi" (eq $profileName "large")) $compact -}}

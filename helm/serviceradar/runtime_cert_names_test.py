@@ -44,7 +44,7 @@ def render(leaf_host="", gateway_host="", media_worker=False):
         flags=re.DOTALL,
     )
     text = re.sub(
-        r"\{\{- if default false \(default \(dict\) \.Values\.telemetryWriter\)\.enabled \}\}(.*?)\{\{- end \}\}",
+        r'\{\{- if eq \(include "serviceradar\.boolDefaultTrue" \(list \(default \(dict\) \.Values\.telemetryWriter\) "enabled"\)\) "true" \}\}(.*?)\{\{- end \}\}',
         r"\1",
         text,
         flags=re.DOTALL,

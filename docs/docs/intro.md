@@ -20,7 +20,7 @@ ServiceRadar is an open-source (Apache-2.0) network management, IT observability
 
 1. **Agent (Go):** Runs on monitored hosts or edge sites, collects checks and embedded SNMP polls, runs sandboxed Wasm plugins, and spools signed edge records to disk.
 2. **Agent-Gateway (Elixir):** Edge ingress for agents; validates grants and signatures and acknowledges records only after NATS JetStream stores them.
-3. **Core (`core-elx`, Elixir/Phoenix/Ash):** Control plane for orchestration, Oban scheduling, alerting, and EventWriter projection. An optional Rust `telemetry-writer` service offloads high-throughput ingestion.
+3. **Core (`core-elx`, Elixir/Phoenix/Ash):** Control plane for orchestration, Oban scheduling, alerting, and writer coordination, paired by default with the Rust `telemetry-writer` service for telemetry ingestion.
 4. **Web UI (`web-ng`, Phoenix LiveView):** Real-time console, ServiceRadar Atlas, camera playback, SRQL explorer (embedded Rust NIF), REST APIs, and optional `/mcp` endpoint.
 5. **NATS JetStream:** Durable messaging backbone for edge-record and bulk telemetry streams so real-time consumers see data as it arrives.
 6. **Collectors (Rust/Go):** Dedicated ingestion for syslog/OTLP (`log-collector`), SNMP traps (`trapd`), NetFlow/sFlow/IPFIX (`flow-collector`), and BGP/BMP (`arancini`).

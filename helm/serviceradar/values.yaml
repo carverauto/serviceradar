@@ -2509,9 +2509,10 @@ bmpCollector:
 
 telemetryWriter:
   # Standalone Rust telemetry writer (openspec add-rust-telemetry-writer).
+  # Enabled by default since the legacy Broadway EventWriter was retired.
   # Runtime flush, batch, concurrency, and bucket settings live in CNPG
   # (TelemetryWriterSettings), not in Helm values.
-  enabled: false
+  enabled: true
   replicaCount: 1
   terminationGracePeriodSeconds: 30
   logLevel: "info"

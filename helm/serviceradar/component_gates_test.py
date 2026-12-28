@@ -47,6 +47,10 @@ VALUES_GATE = re.compile(r"\{\{-?\s*if\s+\.Values\.(\w+)\.enabled")
 HELPER_GATE = re.compile(
     r'\{\{-?\s*if\s+eq\s+\(include\s+"serviceradar\.(\w+)Enabled"\s+\.\)\s+"true"'
 )
+# `{{- if eq (include "serviceradar.boolDefaultTrue" (list $x "enabled")) "true" -}}` -- absent means enabled.
+BOOL_DEFAULT_TRUE_GATE = re.compile(
+    r'\{\{-?\s*if\s+eq\s+\(include\s+"serviceradar\.boolDefaultTrue"\s+\(list\s+\$(\w+)\s+"enabled"\)\)\s+"true"'
+)
 
 # `{{- $gateway := default (dict) .Values.agentGateway -}}` -- resolve a gate var to its key.
 VAR_BINDING = r"\$%s\s*:=[^\n]*\.Values\.(\w+)"
@@ -97,7 +101,7 @@ class ComponentGatesTest(unittest.TestCase):
         offenders = []
 
         for name, text in self.workloads.items():
-            if HASKEY_GATE.search(text):
+            if HASKEY_GATE.search(text) or BOOL_DEFAULT_TRUE_GATE.search(text):
                 continue
 
             key = self._gate_key(text)
@@ -136,8 +140,10 @@ class ComponentGatesTest(unittest.TestCase):
 
     def _gate_index(self, text):
         for i, line in enumerate(text.splitlines()):
-            if (re.search(r"\{\{-?\s*if\b", line) and ".enabled" in line) or (
-                HELPER_GATE.search(line)
+            if (
+                (re.search(r"\{\{-?\s*if\b", line) and ".enabled" in line)
+                or HELPER_GATE.search(line)
+                or BOOL_DEFAULT_TRUE_GATE.search(line)
             ):
                 return i
         return None

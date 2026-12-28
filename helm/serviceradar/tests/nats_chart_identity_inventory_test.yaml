@@ -34,6 +34,7 @@ tests:
                 - {key: falcosidekick.pem, path: falcosidekick.pem}
                 - {key: trivy-sidecar.pem, path: trivy-sidecar.pem}
                 - {key: k8s-inventory.pem, path: k8s-inventory.pem}
+                - {key: telemetry-writer.pem, path: telemetry-writer.pem}
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
@@ -234,11 +235,14 @@ tests:
             - falcosidekick.pem
             - trivy-sidecar.pem
             - k8s-inventory.pem
+            - telemetry-writer.pem
+            - telemetry-writer-key.pem
 
   - it: keeps the previous generator requirements with external NATS
     template: templates/cert-generator-job.yaml
     set:
       nats.enabled: false
+      telemetryWriter.enabled: false
     documentSelector:
       path: kind
       value: Job
@@ -264,6 +268,7 @@ tests:
     template: templates/cert-generator-job.yaml
     set:
       core.enabled: false
+      telemetryWriter.enabled: false
     documentSelector:
       path: kind
       value: Job
