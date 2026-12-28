@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.Stats, only: [device_stats_cards: 1]
   import ServiceRadarWebNGWeb.NorthboundActionComponents, only: [northbound_action_modal: 1]
 
+  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
   alias ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkActions
   alias ServiceRadarWebNGWeb.DeviceLive.IndexView.Filters
@@ -61,6 +63,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
           "Run action for selected devices"
       end
 
+    ansible_ineligible_count =
+      Selection.visible_ansible_ineligible_count(assigns.devices, assigns.selected_devices)
+
     assigns =
       assigns
       |> assign(:pagination, pagination)
@@ -68,8 +73,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
       |> assign(:selected_count, selected_count)
       |> assign(:effective_count, effective_count)
       |> assign(:all_selected, all_selected)
+      |> assign(:ansible_ineligible_count, ansible_ineligible_count)
       |> assign(:run_action_disabled?, run_action_disabled?)
       |> assign(:run_action_title, run_action_title)
+      |> assign(:can_create_device, RBAC.can?(assigns.current_scope, "devices.create"))
+      |> assign(:can_import_devices, RBAC.can?(assigns.current_scope, "devices.import"))
 
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
@@ -94,6 +102,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
         :if={@show_add_device_modal}
         form={@add_device_form}
         partition_options={@import_partition_options}
+        can_create_device={@can_create_device}
+        can_import_devices={@can_import_devices}
       />
 
       <!-- Import CSV Modal -->
@@ -112,6 +122,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView do
         import_partition={@import_partition}
         import_partition_error={@import_partition_error}
         partition_options={@import_partition_options}
+        can_create_device={@can_create_device}
+        can_import_devices={@can_import_devices}
       />
 
       <!-- Bulk Edit Modal -->

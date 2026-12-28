@@ -5,11 +5,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.DeviceModal do
   # Add Device Modal Component
   attr(:form, :any, required: true)
   attr(:partition_options, :list, default: [{"Default", "default"}])
+  attr(:can_create_device, :boolean, default: true)
+  attr(:can_import_devices, :boolean, default: true)
 
   def add_device_modal(assigns) do
     ~H"""
     <.ui_modal id="add_device_modal" size="form" on_cancel="close_add_device_modal">
       <:title>Add Device</:title>
+
+      <.modal_mode_tabs
+        active_mode={:single}
+        can_create_device={@can_create_device}
+        can_import_devices={@can_import_devices}
+      />
 
       <p class="text-sm text-sr-muted">
         Add a new device to your inventory. For automatic discovery, use Network Sweeps.
@@ -108,5 +116,66 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.DeviceModal do
       </.form>
     </.ui_modal>
     """
+  end
+
+  attr(:active_mode, :atom, required: true)
+  attr(:can_create_device, :boolean, default: true)
+  attr(:can_import_devices, :boolean, default: true)
+
+  def modal_mode_tabs(assigns) do
+    ~H"""
+    <div
+      :if={@can_import_devices}
+      id="device-modal-mode-tabs"
+      role="group"
+      aria-label="Add device mode"
+      class="my-3 inline-flex flex-wrap gap-0.5 rounded-sr-control border border-sr-line bg-sr-subtle p-0.5"
+    >
+      <button
+        :if={@can_create_device}
+        id="device-modal-mode-single"
+        type="button"
+        phx-click="open_add_device_modal"
+        aria-pressed={to_string(@active_mode == :single)}
+        class={mode_tab_class(@active_mode == :single)}
+      >
+        Single Device
+      </button>
+      <button
+        id="device-modal-mode-csv"
+        type="button"
+        phx-click="open_import_modal"
+        phx-value-preset="devices"
+        aria-pressed={to_string(@active_mode == :devices)}
+        class={mode_tab_class(@active_mode == :devices)}
+      >
+        Import CSV
+      </button>
+      <button
+        id="device-modal-mode-cameras"
+        type="button"
+        phx-click="open_import_modal"
+        phx-value-preset="cameras"
+        aria-pressed={to_string(@active_mode == :cameras)}
+        class={mode_tab_class(@active_mode == :cameras)}
+      >
+        Bulk Import Cameras
+      </button>
+    </div>
+    """
+  end
+
+  defp mode_tab_class(true) do
+    [
+      "rounded-sr-control bg-sr-surface px-3 py-1.5 text-xs font-medium text-sr-ink",
+      "shadow-sr-button transition-colors"
+    ]
+  end
+
+  defp mode_tab_class(false) do
+    [
+      "rounded-sr-control px-3 py-1.5 text-xs font-medium text-sr-muted",
+      "hover:text-sr-ink transition-colors"
+    ]
   end
 end

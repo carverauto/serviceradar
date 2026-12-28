@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
 
   alias ServiceRadarWebNG.Devices.BulkDeviceImporter
   alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexView.DeviceModal
 
   # Import CSV Modal Component
   attr(:uploads, :any, required: true)
@@ -19,6 +20,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
   attr(:import_partition, :string, default: "default")
   attr(:import_partition_error, :string, default: nil)
   attr(:partition_options, :list, default: [{"Default", "default"}])
+  attr(:can_create_device, :boolean, default: true)
+  attr(:can_import_devices, :boolean, default: true)
 
   def import_csv_modal(assigns) do
     ~H"""
@@ -31,6 +34,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal do
       <:title>
         {if @import_preset == :cameras, do: "Bulk Import Cameras", else: "Import Devices from CSV"}
       </:title>
+
+      <DeviceModal.modal_mode_tabs
+        :if={is_nil(@import_result) and not @importing}
+        active_mode={if(@import_preset == :cameras, do: :cameras, else: :devices)}
+        can_create_device={@can_create_device}
+        can_import_devices={@can_import_devices}
+      />
+
       <p class="text-sm text-sr-muted">
         Upload a CSV file to bulk import cameras or network devices (supports 8,000+ rows in
         bounded background chunks). Rows matching an existing inventory device by UID,

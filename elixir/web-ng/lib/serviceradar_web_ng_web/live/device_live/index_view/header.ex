@@ -12,7 +12,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
     assigns =
       assign(assigns,
         deleted_still_seen: Map.get(stats, :deleted_still_seen, 0),
-        deleted_kept: Map.get(stats, :deleted_kept, 0)
+        deleted_kept: Map.get(stats, :deleted_kept, 0),
+        can_create_device: RBAC.can?(assigns.current_scope, "devices.create"),
+        can_import_devices: RBAC.can?(assigns.current_scope, "devices.import")
       )
 
     ~H"""
@@ -30,30 +32,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <.ui_button
-          :if={RBAC.can?(@current_scope, "devices.create")}
-          phx-click="open_add_device_modal"
+          :if={@can_create_device or @can_import_devices}
+          id="open-add-device-modal"
+          phx-click={if(@can_create_device, do: "open_add_device_modal", else: "open_import_modal")}
           variant="primary"
           size="sm"
         >
           <.icon name="hero-plus" class="size-4" /> Add Device
-        </.ui_button>
-        <.ui_button
-          :if={RBAC.can?(@current_scope, "devices.import")}
-          id="open-camera-import-modal"
-          phx-click="open_import_modal"
-          phx-value-preset="cameras"
-          variant="outline"
-          size="sm"
-        >
-          <.icon name="hero-video-camera" class="size-4" /> Bulk Import Cameras
-        </.ui_button>
-        <.ui_button
-          :if={RBAC.can?(@current_scope, "devices.import")}
-          phx-click="open_import_modal"
-          variant="outline"
-          size="sm"
-        >
-          <.icon name="hero-arrow-up-tray" class="size-4" /> Import CSV
         </.ui_button>
         <.ui_button
           :if={RBAC.can?(@current_scope, "devices.view")}

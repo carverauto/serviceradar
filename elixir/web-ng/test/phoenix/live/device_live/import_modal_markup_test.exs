@@ -11,6 +11,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ImportModalMarkupTest do
 
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexView.DeviceModal
+  alias ServiceRadarWebNGWeb.DeviceLive.IndexView.Header
   alias ServiceRadarWebNGWeb.DeviceLive.IndexView.ImportModal
 
   @moduletag :db_free
@@ -302,5 +305,72 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ImportModalMarkupTest do
       assert html =~ "/settings/networks/credentials/new?provider=axis"
       assert html =~ "Credential rule reconcile enqueued"
     end
+  end
+
+  describe "consolidated Add Device header and modal mode switcher" do
+    test "header omits Import CSV and Bulk Import Cameras and routes Add Device by RBAC" do
+      both_doc = render_header(["devices.create", "devices.import"])
+      assert both_doc |> LazyHTML.query("#open-camera-import-modal") |> Enum.empty?()
+      refute LazyHTML.text(both_doc) =~ "Bulk Import Cameras"
+      refute LazyHTML.text(both_doc) =~ "Import CSV"
+
+      add_btn = LazyHTML.query(both_doc, "#open-add-device-modal")
+      assert LazyHTML.attribute(add_btn, "phx-click") == ["open_add_device_modal"]
+
+      import_only_doc = render_header(["devices.import"])
+      import_btn = LazyHTML.query(import_only_doc, "#open-add-device-modal")
+      assert LazyHTML.attribute(import_btn, "phx-click") == ["open_import_modal"]
+    end
+
+    test "unified mode switcher renders inside Add Device and Import CSV modals and hides during import" do
+      add_doc =
+        (&DeviceModal.add_device_modal/1)
+        |> render_component(
+          form: Phoenix.Component.to_form(%{}, as: :device),
+          can_create_device: true,
+          can_import_devices: true
+        )
+        |> LazyHTML.from_fragment()
+
+      assert add_doc |> LazyHTML.query("#device-modal-mode-single") |> LazyHTML.attribute("aria-pressed") == ["true"]
+      assert add_doc |> LazyHTML.query("#device-modal-mode-csv") |> LazyHTML.attribute("aria-pressed") == ["false"]
+      assert add_doc |> LazyHTML.query("#device-modal-mode-cameras") |> LazyHTML.attribute("aria-pressed") == ["false"]
+
+      cam_doc =
+        (&ImportModal.import_csv_modal/1)
+        |> render_component(base_assigns(import_preset: :cameras, can_create_device: false, can_import_devices: true))
+        |> LazyHTML.from_fragment()
+
+      assert cam_doc |> LazyHTML.query("#device-modal-mode-single") |> Enum.empty?()
+      assert cam_doc |> LazyHTML.query("#device-modal-mode-cameras") |> LazyHTML.attribute("aria-pressed") == ["true"]
+
+      importing_doc =
+        (&ImportModal.import_csv_modal/1)
+        |> render_component(base_assigns(csv_preview: [a_preview_row()], importing: true))
+        |> LazyHTML.from_fragment()
+
+      assert importing_doc |> LazyHTML.query("#device-modal-mode-tabs") |> Enum.empty?()
+
+      result_doc =
+        (&ImportModal.import_csv_modal/1)
+        |> render_component(base_assigns(import_result: finished_result()))
+        |> LazyHTML.from_fragment()
+
+      assert result_doc |> LazyHTML.query("#device-modal-mode-tabs") |> Enum.empty?()
+    end
+  end
+
+  defp render_header(permissions) do
+    (&Header.render/1)
+    |> render_component(
+      page_title: "Devices",
+      live_action: :index,
+      current_scope: %Scope{user: %{id: "user-1"}, permissions: MapSet.new(permissions)},
+      device_stats: %{},
+      managed_device_limit_exceeded: false,
+      managed_device_count: 0,
+      managed_device_limit: nil
+    )
+    |> LazyHTML.from_fragment()
   end
 end
