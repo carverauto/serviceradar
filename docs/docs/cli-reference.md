@@ -142,8 +142,18 @@ Generates an RS256 keypair for signing API JWTs and updates `core.json`.
 Enrolls an edge agent or collector against core using an onboarding token
 (`edgepkg-v3` or `collectorpkg-v2`).
 
+Obtain the deployment's base64 Ed25519 onboarding public key from its
+operator or the authenticated package creation response when provided.
+Pass it explicitly through sudo so srctl can verify the signed token.
+Use the HTTPS Core API URL for the deployment that issued the token.
+
 ```bash
-srctl enroll -token "<onboarding-token>"
+read -r -p "Core API URL (https) " core_url
+read -r -p "Trusted onboarding public key (base64) " onboarding_key
+read -r -s -p "Single-use enrollment token " token
+echo
+sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY="$onboarding_key" /usr/local/bin/srctl enroll --core-url "$core_url" --token "$token"
+unset token onboarding_key core_url
 ```
 
 | Flag | Description |
@@ -163,7 +173,9 @@ so the `serviceradar` account owns the installed files. The log collector
 package enables both inputs by default. Enrollment replaces `log-collector.toml`
 with a launcher that enables only the selected input and installs its matching
 `flowgger.toml` or `otel.toml`. Review and back up existing files before using
-`--force` to replace package defaults.
+`--force` to replace package defaults. Add `--force` to the enrollment command
+only after that review. If you downloaded a collector bundle, its token has
+already been redeemed. Use `sudo ./update.sh` from the extracted bundle.
 
 If you specify `--config-file`, use the filename in the signed token or its
 `log-collector.toml` launcher. For example, an OTEL package accepts `otel.toml`

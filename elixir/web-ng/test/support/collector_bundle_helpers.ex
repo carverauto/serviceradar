@@ -310,6 +310,46 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     end)
   end
 
+  def assert_enrollment_examples(tarball) do
+    readme = tarball |> extract_files() |> find_file("/README.md")
+    [_, quick_start] = String.split(readme, "## Quick Start", parts: 2)
+    [section | _] = String.split(quick_start, "## ", parts: 2)
+    [[update], [enroll]] = Regex.scan(~r/```bash\n(.*?)```/s, section, capture: :all_but_first)
+
+    assert sudo_arguments(update) == ["./update.sh"]
+
+    assert sudo_arguments(enroll) == [
+             "env",
+             "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=synthetic-public-key",
+             "/usr/local/bin/srctl",
+             "enroll",
+             "--force",
+             "--core-url",
+             "https://core.example.com",
+             "--token",
+             "synthetic-token"
+           ]
+  end
+
+  # Exercise Bash quoting and input order without running an installer.
+  defp sudo_arguments(snippet) do
+    script = """
+    set -eu
+    PATH=/nonexistent
+    sudo() { printf '%s\\n' "$@"; }
+    {
+    #{snippet}
+    } <<'INPUT'
+    https://core.example.com
+    synthetic-public-key
+    synthetic-token
+    INPUT
+    """
+
+    assert {output, 0} = System.cmd("bash", ["--noprofile", "--norc", "-c", script], env: [{"BASH_ENV", nil}])
+    String.split(output, "\n", trim: true)
+  end
+
   def find_file(files, suffix) do
     Enum.find_value(files, fn {name, content} ->
       if String.ends_with?(name, suffix), do: content

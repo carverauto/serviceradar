@@ -335,18 +335,24 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     #{readme_cert_prerequisite(cert_contents)}
     ## Quick Start
 
-    For token enrollment, review and back up the installed configuration,
-    private keys and NATS credentials first. The package installs default
-    settings. Use `--force` only when you intend to replace those files.
-
-    ```bash
-    sudo /usr/local/bin/srctl enroll --force --core-url <your-serviceradar-url> --token <token>
-    ```
-
-    If you already downloaded this bundle, run the update script:
+    Downloading this bundle redeems its single-use token. Review and back up the
+    installed configuration, private keys and NATS credentials, then run:
 
     ```bash
     sudo ./update.sh
+    ```
+
+    For a separate installation with a fresh token, obtain the deployment's
+    trusted onboarding public key from its operator. Use the HTTPS Core API
+    URL for that deployment. Only use `--force` to replace files you have backed up.
+
+    ```bash
+    read -r -p "Core API URL (https) " core_url
+    read -r -p "Trusted onboarding public key (base64) " onboarding_key
+    read -r -s -p "Single-use enrollment token " token
+    echo
+    sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY="$onboarding_key" /usr/local/bin/srctl enroll --force --core-url "$core_url" --token "$token"
+    unset token onboarding_key core_url
     ```
 
     ## Contents

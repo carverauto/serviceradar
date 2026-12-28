@@ -221,6 +221,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
           nats_url: "tls://serviceradar-nats:4222"
         )
 
+      assert_enrollment_examples(tarball)
       assert {:ok, installed} = install_bundle(tarball, host_certs: true)
 
       assert File.read!(Path.join(installed, "creds/nats.creds")) == sample_nats_creds()
