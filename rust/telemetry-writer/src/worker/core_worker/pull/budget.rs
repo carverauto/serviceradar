@@ -160,8 +160,10 @@ impl BindingState {
 /// Builds per-worker durable bindings for `active` datasets.
 ///
 /// - Unordered streams produce one shared binding (`lease_block_id = None`).
-/// - Ordered (`block_leased`) streams produce one binding per assigned block
-///   ID with that block's own durable name (`<base>-<consumer>-b<block:03>`).
+/// - Sharded ordered streams (`EVENTS`, `LOGS`, `METRICS`) produce one binding
+///   per assigned shard ID (`<base>-<consumer>-b<shard:03>`).
+/// - Single-leased ordered streams produce one durable (`<base>-<consumer>`)
+///   owned by block `0`.
 ///   If `assigned_blocks` is empty, no ordered bindings are created so an
 ///   unleased ordered durable is never bound.
 pub(in crate::worker::core_worker) fn build_bindings(
@@ -171,15 +173,24 @@ pub(in crate::worker::core_worker) fn build_bindings(
 ) -> Vec<BindingState> {
     let mut out = Vec::new();
     for binding in active_bindings(active) {
-        if matches!(binding.dataset, DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery) {
-            if assigned_blocks.contains(&0) {
-                let durable = durable_name(base, binding.consumer);
-                out.push(BindingState::new(binding, durable, Some(0)));
+        if binding.sharded_blocks {
+            for &block_id in assigned_blocks {
+                let durable =
+                    block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
+                out.push(BindingState::new(binding, durable, Some(block_id)));
             }
         } else if binding.block_leased {
-            for &block_id in assigned_blocks {
-                let durable = block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
-                out.push(BindingState::new(binding, durable, Some(block_id)));
+            if assigned_blocks.contains(&0) {
+                let durable_base = if matches!(
+                    binding.dataset,
+                    DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery
+                ) {
+                    base
+                } else {
+                    DEFAULT_CONSUMER_BASE
+                };
+                let durable = durable_name(durable_base, binding.consumer);
+                out.push(BindingState::new(binding, durable, Some(0)));
             }
         } else {
             let durable = durable_name(base, binding.consumer);

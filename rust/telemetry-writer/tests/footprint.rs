@@ -231,7 +231,8 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
         cert_file: None,
         key_file: None,
     });
-    let durable = block_durable_name(DEFAULT_CONSUMER_BASE, "LOGS", 127);
+    let shard_count = serviceradar_telemetry_writer::worker::routing::ORDERED_SHARD_COUNT;
+    let durable = block_durable_name(DEFAULT_CONSUMER_BASE, "LOGS", shard_count - 1);
     let soak = Duration::from_secs(std::env::var("FOOTPRINT_SOAK_SECS")
         .map_or(5, |value| value.parse().expect("invalid soak duration")));
     assert!(soak >= Duration::from_secs(5));
@@ -283,9 +284,12 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
                 storage: stream::StorageType::Memory,
                 ..Default::default()
             }).await.unwrap();
-            let ordered = binding.block_leased
-                && !matches!(binding.dataset, DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery);
-            for block in 0..if ordered { 128 } else { 1 } {
+            let ordered = binding.sharded_blocks;
+            for block in 0..if ordered {
+                serviceradar_telemetry_writer::worker::routing::ORDERED_SHARD_COUNT
+            } else {
+                1
+            } {
                 let name = if ordered {
                     block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block)
                 } else {
@@ -304,7 +308,7 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
         }
         (client, js.get_stream("events").await.unwrap(), leases, count)
     });
-    assert!(count >= 13 * 128);
+    assert!(count >= 3 * usize::from(serviceradar_telemetry_writer::worker::routing::ORDERED_SHARD_COUNT));
     let workers = cfg.worker_count;
     let usage_before = sample_rusage();
     let pool = Arc::new(WorkerPool::new(cfg));
@@ -329,7 +333,7 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
             assert!(!pool_thread.is_finished(), "worker pool exited before readiness");
             let ready = pool.health_state().is_ready();
             let waiting = consumer.info().await.expect("consumer info").num_waiting;
-            if ready && waiting > 0 && pool.health_state().totals().active_leases == 128 {
+            if ready && waiting > 0 && pool.health_state().totals().active_leases == u64::from(shard_count) {
                 break waiting;
             }
             assert!(
@@ -346,7 +350,8 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
 
     let health = pool.health_state();
     assert_eq!(health.report().consumer_lag.len(), count);
-    let revision = || rt.block_on(leases.entry("block.127")).unwrap().unwrap().revision;
+    let last_lease_key = format!("block.{:03}", shard_count - 1);
+    let revision = || rt.block_on(leases.entry(&last_lease_key)).unwrap().unwrap().revision;
     let initial_revision = revision();
     let resources = || (fs::read_dir("/proc/self/fd").unwrap().count(),
                         fs::read_dir("/proc/self/task").unwrap().count());
@@ -357,14 +362,14 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
     while wall_start.elapsed() < soak {
         std::thread::sleep(Duration::from_secs(1));
         assert!(health.is_ready());
-        assert_eq!(health.totals().active_leases, 128);
+        assert_eq!(health.totals().active_leases, u64::from(shard_count));
         let (open, running) = resources();
         assert!(open <= fds + workers + 4 && running <= threads + 2);
     }
     eprintln!("idle workers={workers} fds={fds} threads={threads}");
     let deadline = Instant::now() + Duration::from_secs(2);
     while revision() <= initial_revision {
-        assert!(Instant::now() < deadline, "block 127 was not renewed");
+        assert!(Instant::now() < deadline, "last ordered shard lease was not renewed");
         std::thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(health.totals().messages_acked, 0);
