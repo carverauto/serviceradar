@@ -75,11 +75,16 @@ and previews. Signing in or opening a direct detail URL does not grant access
 to a domain omitted from the user's effective permissions. Related data can
 require a different permission from the main record.
 
-On a device's **Interfaces** tab, viewers can see which interfaces have
-metric collection enabled and view available charts for favorites. If
-settings fail to load, the table marks collection status as unavailable.
-The row toggles, **Enable collection** for favorites, and bulk interface
-edits require fleet-wide `devices.update`.
+On a device's **Interfaces** tab, viewers can see favorite stars, metric
+collection status, and available charts for favorites. If settings fail to
+load, the table marks collection status as unavailable.
+
+Changing favorites or metric settings on the tab or the interface detail
+page requires fleet-wide `devices.update`. This also applies to bulk edits
+and **Enable collection** for favorites. ServiceRadar checks your current
+permissions on each edit and again before saving queued metric toggles.
+If you lose access or ServiceRadar cannot verify your account, it rejects
+the edit, discards pending toggles, and restores the previous row states.
 
 Gateway details require `devices.view` for both live registry information and
 stored records. Users without it are redirected to the dashboard with a

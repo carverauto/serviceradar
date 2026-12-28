@@ -364,7 +364,9 @@ The interfaces table SHALL provide bulk edit functionality for selected interfac
 
 ### Requirement: Interface Favorite Icon
 
-The interfaces table SHALL display a favorite/star icon column that users can click to toggle favorite status.
+The interfaces table SHALL show a star for favorites. Only users with
+[interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+SHALL see clickable stars to toggle favorite status.
 
 #### Scenario: Favorite an interface
 - **GIVEN** an interface row with an unfilled star icon
