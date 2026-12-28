@@ -39,7 +39,12 @@ fn typed_columns_and_nested_projections_match_internal_events(tc: TestCase) {
     value["metadata"]["event_type"] = json!("dns\"\\query");
     value["observables"] = json!([{"name":"query","type_id":2}]);
     value["device"] = json!("{\"name\":\"host\"}");
-    value["actor"] = json!({});
+    // Field names below the directly projected paths must not replace root values.
+    value["actor"] = json!({
+        "metadata": {"event_type": "nested"},
+        "src_endpoint": {"ip": "203.0.113.12"},
+        "extensions": [{"status_id": 41, "message": "nested"}]
+    });
     value["traceId"] = Value::Null;
     assert_projection(&value, true);
 }

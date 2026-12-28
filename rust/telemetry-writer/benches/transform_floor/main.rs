@@ -225,29 +225,38 @@ fn bmp_case(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
     );
 }
 
-fn benchmark() -> Criterion {
-    use std::time::Duration;
-    let mut criterion = Criterion::default()
-        .warm_up_time(Duration::from_millis(500))
-        .measurement_time(Duration::from_secs(2))
-        .sample_size(30);
-    if let Ok(tmp) = std::env::var("TEST_TMPDIR") {
-        criterion = criterion.output_directory(&std::path::Path::new(&tmp).join("criterion"));
-    }
-    criterion
+// Bazel selects one ignored test per benchmark. Keep the shorter sampling
+// window and sandbox output directory local to those tests, leaving Cargo's
+// full Criterion group at its defaults.
+macro_rules! bazel_transform_bench {
+    ($name:ident, $cases:ident, $target:literal) => {
+        #[test]
+        #[ignore = $target]
+        fn $name() {
+            use std::time::Duration;
+            let mut criterion = Criterion::default()
+                .warm_up_time(Duration::from_millis(500))
+                .measurement_time(Duration::from_secs(2))
+                .sample_size(30);
+            if let Ok(tmp) = std::env::var("TEST_TMPDIR") {
+                criterion =
+                    criterion.output_directory(&std::path::Path::new(&tmp).join("criterion"));
+            }
+            $cases(&mut Some(&mut criterion), &build_snapshots());
+        }
+    };
 }
 
-#[test]
-#[ignore = "run with //rust/telemetry-writer:bmp_transform_bench"]
-fn bench_bmp_transform() {
-    bmp_case(&mut Some(&mut benchmark()), &build_snapshots());
-}
-
-#[test]
-#[ignore = "run with //rust/telemetry-writer:pdns_transform_bench"]
-fn bench_pdns_transform() {
-    pdns_cases(&mut Some(&mut benchmark()), &build_snapshots());
-}
+bazel_transform_bench!(
+    bench_bmp_transform,
+    bmp_case,
+    "run with //rust/telemetry-writer:bmp_transform_bench"
+);
+bazel_transform_bench!(
+    bench_pdns_transform,
+    pdns_cases,
+    "run with //rust/telemetry-writer:pdns_transform_bench"
+);
 
 fn run_cases(c: &mut Option<&mut Criterion>) {
     let snapshots = build_snapshots();

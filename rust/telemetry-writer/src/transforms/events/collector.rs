@@ -21,14 +21,28 @@ pub(crate) fn binary_log(subject: &str) -> bool {
         )
 }
 
-/// For callers that need only the JSON projection. OCSF events use
-/// [`wire::project_collector_fields`] to borrow fields during serialization.
+/// Produce the storage projection without inspecting individual fields.
 pub(crate) fn project<'a>(payload: &[u8], dst: &'a mut String) -> Option<&'a str> {
+    project_with(payload, dst, |_, _, _, _| {})
+}
+
+/// Visit typed fields during the same pass that validates and projects the envelope.
+/// Ranges refer to the projection. Scalar slices borrow the original wire buffer.
+pub(crate) fn project_with<'wire, 'dst>(
+    payload: &'wire [u8],
+    dst: &'dst mut String,
+    visit: impl FnMut(
+        Option<&'wire str>,
+        &'wire str,
+        Option<wire::AnyValueField<'wire>>,
+        std::ops::Range<usize>,
+    ),
+) -> Option<&'dst str> {
     if payload.first() != Some(&0x0a) {
         return None;
     }
     dst.clear();
-    let count = wire::write_collector_fields_json(payload, dst).ok()?;
+    let count = wire::project_collector_fields(payload, dst, visit).ok()?;
     (count != 0).then_some(dst.as_str())
 }
 

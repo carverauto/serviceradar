@@ -11,7 +11,7 @@ use crate::transforms::events::{
     axis_rule, collector, epoch_i64_to_micros, non_empty_trimmed, parse_timestamp_micros,
     parse_value_timestamp_micros,
 };
-use crate::transforms::logs::wire::{self, AnyValueField as Kv};
+use crate::transforms::logs::wire::AnyValueField as Kv;
 
 #[derive(Clone, Copy)]
 pub(super) enum Field<'a> {
@@ -147,11 +147,7 @@ impl<'a> OcsfEventPayload<'a> {
         };
         let mut event = initial();
         let json = if binary {
-            if bytes.first() != Some(&0x0a) {
-                return Err(collector::invalid());
-            }
-            dst.clear();
-            let count = wire::project_collector_fields(bytes, dst, |parent, key, value, span| {
+            collector::project_with(bytes, dst, |parent, key, value, span| {
                 if event.needs_index {
                     return;
                 }
@@ -183,11 +179,7 @@ impl<'a> OcsfEventPayload<'a> {
                 };
                 event.set(key, field);
             })
-            .map_err(|_| collector::invalid())?;
-            if count == 0 {
-                return Err(collector::invalid());
-            }
-            dst.as_str()
+            .ok_or_else(collector::invalid)?
         } else {
             if !super::super::lazy_json::is_json_object(bytes) {
                 return Err(invalid("OCSF event payload must be a JSON object"));
