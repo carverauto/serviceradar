@@ -81,7 +81,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Synology do
       description:
         "Drive identity, health, temperature, bad sectors, retries and remaining life where reported.",
       oids: [
-        column(".1.3.6.1.4.1.6574.2.1.1.2", "synoDiskID", "string", 128),
+        column(".1.3.6.1.4.1.6574.2.1.1.12", "synoDiskName", "string", 128),
         column(".1.3.6.1.4.1.6574.2.1.1.3", "synoDiskModel", "string", 128),
         column(".1.3.6.1.4.1.6574.2.1.1.4", "synoDiskType", "string", 128),
         column(".1.3.6.1.4.1.6574.2.1.1.5", "synoDiskStatus", "gauge", 128),

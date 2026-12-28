@@ -143,6 +143,11 @@ defmodule ServiceRadar.AgentConfig.CompilerTest do
              by_oid[".1.3.6.1.4.1.6574.3.1.1.4"]
 
     assert %{"data_type" => "counter", "mode" => "walk"} = by_oid[".1.3.6.1.4.1.6574.101.1.1.12"]
+
+    assert %{"name" => "synoDiskName", "data_type" => "string", "mode" => "walk"} =
+             by_oid[".1.3.6.1.4.1.6574.2.1.1.12"]
+
+    refute Map.has_key?(by_oid, ".1.3.6.1.4.1.6574.2.1.1.2")
     assert %{"mode" => "walk", "data_type" => "gauge"} = by_oid[".1.3.6.1.4.1.6574.2.1.1.6"]
     assert %{"data_type" => "gauge"} = cpu = by_oid[".1.3.6.1.4.1.6574.1.7.1.0"]
     refute Map.has_key?(cpu, "mode")
