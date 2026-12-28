@@ -265,7 +265,7 @@ func (h *harness) testLiveAuthorityRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.sendUntilAccepted(t, tlsCfg, firstSpool, fx, pollTimeout); err != nil {
+	if err := h.sendUntilAccepted(t, tlsCfg, firstSpool, fx); err != nil {
 		t.Fatalf("current producer must be accepted before revocation: %v", err)
 	}
 	if h.awaitSingleLedgerRow(t, fx) != 1 {

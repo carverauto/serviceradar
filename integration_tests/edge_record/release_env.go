@@ -138,7 +138,7 @@ func (c GatewayEnvConfig) Secrets() []string {
 // CNPGHost/Port/Database/Username/Password below come from ShardCNPGConfig:
 // this test's own sr_core_test_<run>_edge_record clone of the schema
 // generation, created and described by //rust/integration-db binaries the
-// harness executes (vertical_slice_test.go's provisionAndDescribeShard).
+// harness executes (vertical_shard_test.go's provisionAndDescribeShard).
 type CoreEnvConfig struct {
 	ContractRegistryJSON string
 	MetricsPort          int
@@ -156,7 +156,7 @@ type CoreEnvConfig struct {
 	CloakKey string
 	// CNPGSSLMode is CNPG_SSL_MODE (elixir/serviceradar_core_elx/config/runtime.exs:651,
 	// default "disable"). The shard database is password+TLS-verified (see
-	// ShardCNPGConfig and vertical_slice_test.go's provisionAndDescribeShard), so the
+	// ShardCNPGConfig and vertical_shard_test.go's provisionAndDescribeShard), so the
 	// harness sets this to the value describe_shard reported ("require"/"verify-ca"/"verify-full").
 	CNPGSSLMode string
 	// CNPGCAFile is CNPG_CA_FILE (runtime.exs:656-660) -- the CA the connection verifies
