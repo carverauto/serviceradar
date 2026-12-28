@@ -1,3 +1,55 @@
+# ServiceRadar v1.16.1
+
+This patch release stabilizes NATS JetStream under high cardinality and
+recovery load (~94% fewer Raft assets, bounded writer payload storage with
+orphan GC and `GOMEMLIMIT`, fair-share worker pull scheduling, and
+zero-pending/409 pull-spin fixes), completes the native binary/protobuf
+telemetry cutover across add-ons, plugins, Kubernetes/Trivy, BMP/Arancini,
+syslog, and SNMP traps with bounded `events` storage, repairs `STATE_V1`
+edge-ledger DLQ unwrapping and SNMP/ifhost deduplication, restores schema
+baseline replay parity for fresh installs and upgrades, projects Sysmon
+host interfaces into Dgraph, enforces interface collection RBAC, and ships
+self-hosted Compose and Synology DSM packaging.
+
+## Highlights since v1.16.0
+
+- **NATS JetStream stability & Raft reduction:** Collapse 128-block
+  consumers across 20 datasets into 16 multi-filter shards (for `EVENTS`,
+  `LOGS`, and `METRICS`) and single-consumer durables for low-volume
+  streams (~94% fewer Raft groups and subscriptions), prune legacy `-bNNN`
+  durables safely, cap `OBJ_SERVICERADAR_WRITER_PAYLOADS` at 512 MiB with
+  manifest-aware orphan GC, guard `SnapshotSyncWorker` ticks by
+  coordinator leadership, cache geo/network tries for 15 minutes, set
+  automatic `GOMEMLIMIT` in the Helm chart, and bound `events` stream
+  storage (#8067, #8101, #8102).
+- **Telemetry writer scheduling & `STATE_V1` fixes:** Divide the worker
+  in-flight pull budget fairly across concurrent backlogged bindings so
+  one stream cannot starve others, keep active zero-pending redelivery
+  pulls batched, add bounded exponential backoff on broker `409` pull
+  terminations, deduplicate unchanged `DeviceSnmpFact` and
+  `InterfaceHostObservation` state inputs in the zero-alloc path, and
+  unwrap `%ResolvedRoute{}` in `EdgeLedgerOwner` DLQ publishing (#8100,
+  #8107, #8108).
+- **Native binary & protobuf collector cutovers:** Deliver add-on/plugin
+  telemetry, Kubernetes/Trivy reports, BMP/Arancini route & peer updates,
+  syslog, and SNMP traps as native binary/protobuf over JetStream into
+  `serviceradar-telemetry-writer`, retiring legacy JSON collector paths
+  and splitting Core runtime/EventWriter configuration into focused
+  modules (#8067, #8092, #8096, #8098).
+- **Schema baseline replay parity:** Record exact migration versions in
+  the checked-in schema baseline, add a non-destructive repair migration
+  for the seven late-merged migrations omitted from the December snapshot,
+  and add standalone December upgrade repair and idempotency regression
+  coverage (#8106, #8110).
+- **Dgraph Sysmon interfaces, RBAC & self-hosted packaging:** Project
+  Sysmon host interfaces into Dgraph with full topology rebuild
+  regression coverage, enforce update permissions for interface metric
+  collection in `web-ng`, package the full Docker Compose stack and
+  Synology DSM Package Center trial, split release workflow tests, and
+  align OCSF event IDs and `vertical_slice_test` with
+  `serviceradar-telemetry-writer` (#8070, #8072, #8081, #8082, #8088,
+  #8093, #8094, #8103, #8109).
+
 # ServiceRadar v1.16.0
 
 This release makes the standalone Rust `telemetry-writer` the default
