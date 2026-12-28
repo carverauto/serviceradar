@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundHistoryData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.SNMPPollingSource
+  alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SourceObservationData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonProfileData
@@ -159,6 +160,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
         Map.get(batch_results, :has_logs, false)
       )
 
+    has_snmp_traps = Map.get(batch_results, :has_snmp_traps, false)
+
     # Detection ran inside the concurrent task batch above (key :has_mtr); if the
     # task timed out we conservatively report no MTR availability.
     has_mtr = Map.get(batch_results, :has_mtr, false)
@@ -211,6 +214,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       has_ifaces: interface_availability == :available,
       has_flows: flow_availability == :available,
       has_logs: has_logs,
+      has_snmp_traps: has_snmp_traps,
       has_mtr: has_mtr,
       snmp_polling_source: Map.get(batch_results, :snmp_polling, SNMPPollingSource.empty())
     }
@@ -290,6 +294,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       end)
     ]
 
+    identities = SnmpTrapData.device_identities(device_ip, device_row)
+
     base_specs
     |> maybe_add_profile_spec(requested_tab, uid, scope, slow_device_task_ms)
     |> maybe_add_interface_specs(
@@ -308,14 +314,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       slow_device_task_ms,
       flows_limit
     )
-    |> maybe_add_log_specs(
-      load_logs_data?,
+    |> maybe_add_log_specs(%{
+      load_logs_data?: load_logs_data?,
+      srql_module: srql_module,
+      uid: uid,
+      scope: scope,
+      params: params,
+      slow_device_task_ms: slow_device_task_ms,
+      logs_limit: logs_limit,
+      identities: identities
+    })
+    |> maybe_add_snmp_trap_probe_spec(
       srql_module,
       uid,
       scope,
-      params,
       slow_device_task_ms,
-      logs_limit
+      identities
     )
   end
 
@@ -375,7 +389,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       ]
   end
 
-  defp maybe_add_log_specs(specs, true, srql_module, uid, scope, params, slow_device_task_ms, logs_limit) do
+  defp maybe_add_log_specs(specs, %{
+         load_logs_data?: true,
+         srql_module: srql_module,
+         uid: uid,
+         scope: scope,
+         params: params,
+         slow_device_task_ms: slow_device_task_ms,
+         logs_limit: logs_limit,
+         identities: identities
+       }) do
     specs ++
       [
         DeviceTaskData.spec(slow_device_task_ms, :logs, fn ->
@@ -384,14 +407,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
             uid,
             scope,
             QueryData.normalize_cursor(Map.get(params, "cursor")),
-            logs_limit
+            logs_limit,
+            identities
           )
         end)
       ]
   end
 
-  defp maybe_add_log_specs(specs, false, _srql_module, _uid, _scope, _params, _slow_device_task_ms, _logs_limit),
-    do: specs
+  defp maybe_add_log_specs(specs, %{load_logs_data?: false}), do: specs
+
+  defp maybe_add_snmp_trap_probe_spec(specs, srql_module, uid, scope, slow_device_task_ms, identities) do
+    specs ++
+      [
+        DeviceTaskData.spec(slow_device_task_ms, :has_snmp_traps, fn ->
+          SnmpTrapData.has_snmp_traps?(srql_module, uid, scope, identities)
+        end)
+      ]
+  end
 
   defp load_logs_synchronously?(requested_tab) do
     requested_tab == "logs" and

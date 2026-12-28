@@ -413,7 +413,10 @@ fn snmp_trap_engine_otlp_zstd_batch_round_trips_through_telemetry_writer() {
     wrap_scope_logs_request(&entries, &collector, &mut req);
     let compressed = compress_otlp_batch(&req, 1).unwrap();
 
-    let subject = trap_subject("site01", Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))));
+    let subject = trap_subject(
+        "site01",
+        Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))),
+    );
     let mut m = msg(&subject, &compressed);
     m.log_schema = Some(OTLP_NORMALIZED_SCHEMA);
     m.ingest_agent_id = "agent-must-be-ignored";
@@ -451,10 +454,118 @@ fn snmp_trap_engine_otlp_zstd_batch_round_trips_through_telemetry_writer() {
     assert_eq!(snmp["catalog"]["shipped_digest"], shipped_digest);
     assert!(snmp["catalog"].get("operator_digest").is_none());
     let vbs = snmp["varbinds"].as_array().unwrap();
-    assert!(
-        vbs.iter().any(|vb| {
-            vb["name"] == "ifName" && vb["instance"] == "7" && vb["display_value"] == "eth7"
-        })
-    );
+    assert!(vbs.iter().any(|vb| {
+        vb["name"] == "ifName" && vb["instance"] == "7" && vb["display_value"] == "eth7"
+    }));
     assert!(vbs.iter().all(|vb| vb["oid"] != "1.3.6.1.6.3.18.1.4.0"));
+}
+
+#[test]
+fn json_snmp_trap_attributes_confirmed_ip_only() {
+    use snapshot_client::{ConfirmedAddressEntry, RawDeviceAttributionSnapshot};
+
+    let reg = SnapshotRegistry::new();
+    let attr_bytes = serde_json::to_vec(&RawDeviceAttributionSnapshot {
+        addresses: vec![
+            ConfirmedAddressEntry {
+                partition: "site01".to_owned(),
+                ip: "192.0.2.10".to_owned(),
+                device_uid: "sr:11111111-2222-3333-4444-555555555555".to_owned(),
+                confirmed: true,
+            },
+            ConfirmedAddressEntry {
+                partition: "site01".to_owned(),
+                ip: "192.0.2.11".to_owned(),
+                device_uid: "sr:22222222-3333-4444-5555-666666666666".to_owned(),
+                confirmed: false,
+            },
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+    apply_test_snapshot(&reg, "device_attribution", &attr_bytes);
+
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+
+    // Confirmed IP on logs.snmp gets attributes.device_uid.
+    let confirmed_payload = serde_json::to_vec(&json!({
+        "source": "192.0.2.10:50162",
+        "source_ip": "192.0.2.10",
+        "body": "linkDown from 192.0.2.10",
+        "attributes": {"snmp": {"pdu_type": "trap-v2", "partition": "site01"}}
+    }))
+    .unwrap();
+    let mut sinks = ndjson_sinks();
+    assert_eq!(
+        transform(
+            &msg("logs.snmp", &confirmed_payload),
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    assert_eq!(
+        rows(&sinks, TableId::Logs)[0]["attributes"]["device_uid"],
+        "sr:11111111-2222-3333-4444-555555555555"
+    );
+
+    // Unconfirmed IP on logs.snmp does NOT get attributes.device_uid.
+    let unconfirmed_payload = serde_json::to_vec(&json!({
+        "source": "192.0.2.11:50162",
+        "source_ip": "192.0.2.11",
+        "body": "linkDown from 192.0.2.11",
+        "attributes": {"snmp": {"pdu_type": "trap-v2", "partition": "site01"}}
+    }))
+    .unwrap();
+    let mut sinks = ndjson_sinks();
+    assert_eq!(
+        transform(
+            &msg("logs.snmp", &unconfirmed_payload),
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    assert!(
+        rows(&sinks, TableId::Logs)[0]["attributes"]
+            .get("device_uid")
+            .is_none()
+    );
+
+    // Non-SNMP JSON log with the same confirmed IP is unchanged.
+    let syslog_payload = serde_json::to_vec(&json!({
+        "source": "syslog",
+        "source_ip": "192.0.2.10",
+        "body": "sshd login ok"
+    }))
+    .unwrap();
+    let mut m = msg("logs.auth.sshd", &syslog_payload);
+    m.ingest_partition = "site01";
+    let mut sinks = ndjson_sinks();
+    assert_eq!(
+        transform(
+            &m,
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    assert!(
+        rows(&sinks, TableId::Logs)[0]["attributes"]
+            .get("device_uid")
+            .is_none()
+    );
 }

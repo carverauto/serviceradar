@@ -502,6 +502,40 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
+  def handle_async({:device_snmp_traps, device_uid, request_ref}, {:ok, {traps, pagination, error}}, socket) do
+    if device_uid == socket.assigns.device_uid and
+         request_ref == socket.assigns.snmp_traps_request_ref do
+      {:noreply,
+       socket
+       |> assign(:device_snmp_traps, traps)
+       |> assign(:snmp_traps_pagination, pagination)
+       |> assign(:snmp_traps_error, error)
+       |> assign(:snmp_traps_loading, false)
+       |> assign(:snmp_traps_request_ref, nil)
+       |> assign(:has_snmp_traps, true)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async({:device_snmp_traps, device_uid, request_ref}, {:exit, reason}, socket) do
+    Logger.warning("Device SNMP traps task failed for #{device_uid}: #{inspect(reason)}")
+
+    if device_uid == socket.assigns.device_uid and
+         request_ref == socket.assigns.snmp_traps_request_ref do
+      {:noreply,
+       socket
+       |> assign(:device_snmp_traps, [])
+       |> assign(:snmp_traps_pagination, %{})
+       |> assign(:snmp_traps_error, "Failed to load SNMP traps")
+       |> assign(:snmp_traps_loading, false)
+       |> assign(:snmp_traps_request_ref, nil)
+       |> assign(:has_snmp_traps, true)}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_async({:device_events, device_uid, request_ref}, {:ok, {query, result}}, socket) do
     if device_uid == socket.assigns.device_uid and
          request_ref == socket.assigns.events_request_ref do
@@ -742,7 +776,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
         Map.get(supp, :has_flows, false),
         Map.get(supp, :has_logs, false),
         Map.get(supp, :has_mtr, false),
-        Map.get(supp, :has_virtualization_guests, false)
+        Map.get(supp, :has_virtualization_guests, false),
+        Map.get(supp, :has_snmp_traps, false)
       )
       |> DeviceTabRuntime.authorize_active_tab(device_row, scope)
 
@@ -765,6 +800,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> maybe_begin_interface_metrics_refresh(active_tab, socket.assigns.device_uid, srql_module)
     |> DeviceTabRuntime.maybe_load_mtr_for_active_tab(active_tab)
     |> DeviceTabRuntime.maybe_reload_logs_for_active_tab(
+      active_tab,
+      socket.assigns.device_uid,
+      QueryData.normalize_cursor(Map.get(params, "cursor")),
+      srql_module,
+      tab_runtime_opts() ++ [preserve_rendered: refresh?]
+    )
+    |> DeviceTabRuntime.maybe_reload_snmp_traps_for_active_tab(
       active_tab,
       socket.assigns.device_uid,
       QueryData.normalize_cursor(Map.get(params, "cursor")),
@@ -1212,6 +1254,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:logs_request_ref, nil)
     |> assign(:logs_cursor, nil)
     |> assign(:has_logs, false)
+    |> assign(:device_snmp_traps, [])
+    |> assign(:snmp_traps_error, nil)
+    |> assign(:snmp_traps_pagination, %{})
+    |> assign(:snmp_traps_loading, false)
+    |> assign(:snmp_traps_request_ref, nil)
+    |> assign(:snmp_traps_cursor, nil)
+    |> assign(:has_snmp_traps, false)
     |> assign(:has_mtr, false)
     |> assign(:discovery_job, nil)
     |> assign(:favorited_interfaces, MapSet.new())

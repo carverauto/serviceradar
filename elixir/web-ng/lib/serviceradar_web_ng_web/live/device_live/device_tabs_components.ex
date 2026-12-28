@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:interface_availability, :atom, default: :unavailable)
   attr(:flow_availability, :atom, default: :unavailable)
   attr(:has_logs, :boolean, default: false)
+  attr(:has_snmp_traps, :boolean, default: false)
   attr(:sysmon_presence, :boolean, default: false)
   attr(:active_fingerprint_tab_visible, :boolean, default: false)
   attr(:process_listeners_tab_visible, :boolean, default: false)
@@ -90,6 +91,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
         class={["sr-ui-tab", @active_tab == "logs" && "sr-ui-tab-active"]}
       >
         <.icon name="hero-clipboard-document-list" class="size-4 mr-1.5" /> Logs
+      </button>
+      <button
+        :if={@has_snmp_traps}
+        type="button"
+        phx-click="switch_tab"
+        phx-value-tab="snmp_traps"
+        class={["sr-ui-tab", @active_tab == "snmp_traps" && "sr-ui-tab-active"]}
+      >
+        <.icon name="hero-radio" class="size-4 mr-1.5" /> SNMP Traps
       </button>
       <button
         :if={@sysmon_presence}

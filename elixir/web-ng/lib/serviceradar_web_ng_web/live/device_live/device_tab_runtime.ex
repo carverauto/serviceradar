@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   alias ServiceRadarWebNGWeb.DeviceLive.MtrRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundInterfaceRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
+  alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonProfileData
 
   require Logger
@@ -24,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     interfaces
     flows
     logs
+    snmp_traps
     profiles
     active-fingerprint
     process-listeners
@@ -49,16 +51,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
       socket.assigns.has_flows,
       socket.assigns.has_logs,
       socket.assigns.has_mtr,
-      socket.assigns.has_virtualization_guests
+      socket.assigns.has_virtualization_guests,
+      Map.get(socket.assigns, :has_snmp_traps, false)
     )
     |> authorize_active_tab(Map.get(socket.assigns, :device_row), socket.assigns.current_scope)
   end
 
-  def resolve_active_tab(requested_tab, has_ifaces, has_flows, has_logs, has_mtr, has_virtualization_guests) do
+  def resolve_active_tab(
+        requested_tab,
+        has_ifaces,
+        has_flows,
+        has_logs,
+        has_mtr,
+        has_virtualization_guests,
+        has_snmp_traps \\ false
+      ) do
     case requested_tab do
       "interfaces" when not has_ifaces -> "details"
       "flows" when not has_flows -> "details"
       "logs" when not has_logs -> "details"
+      "snmp_traps" when not has_snmp_traps -> "details"
       "mtr" when not has_mtr -> "details"
       "guests" when not has_virtualization_guests -> "details"
       tab -> tab
@@ -108,6 +120,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     |> maybe_reload_availability_for_active_tab(active_tab, uid, srql_module)
     |> maybe_reload_flows_for_active_tab(active_tab, uid, cursor, srql_module, opts)
     |> maybe_reload_logs_for_active_tab(active_tab, uid, cursor, srql_module, opts)
+    |> maybe_reload_snmp_traps_for_active_tab(active_tab, uid, cursor, srql_module, opts)
     |> maybe_reload_interfaces_for_active_tab(active_tab, uid, srql_module)
     |> maybe_reload_profiles_for_active_tab(active_tab, uid)
   end
@@ -256,6 +269,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
 
   def maybe_reload_logs_for_active_tab(socket, _active_tab, _uid, _cursor, _srql_module, _opts), do: socket
 
+  def maybe_reload_snmp_traps_for_active_tab(socket, "snmp_traps", uid, cursor, srql_module, opts) do
+    if socket.assigns.snmp_traps_loading and socket.assigns.snmp_traps_cursor == cursor do
+      socket
+    else
+      begin_snmp_traps_load(socket, uid, cursor, srql_module, opts)
+    end
+  end
+
+  def maybe_reload_snmp_traps_for_active_tab(socket, _active_tab, _uid, _cursor, _srql_module, _opts), do: socket
+
   def maybe_load_mtr_for_active_tab(socket, "mtr") do
     MtrRuntime.load_traces(socket, get_device_ip(socket.assigns.results))
   end
@@ -305,6 +328,41 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
 
       start_async(socket, {:device_logs, uid, request_ref}, fn ->
         QueryData.load_logs(srql_module, uid, scope, cursor, logs_limit, identities)
+      end)
+    else
+      socket
+    end
+  end
+
+  defp begin_snmp_traps_load(socket, uid, cursor, srql_module, opts) do
+    scope = socket.assigns.current_scope
+    request_ref = make_ref()
+
+    socket
+    |> maybe_reset_snmp_traps(Keyword.get(opts, :preserve_rendered, false))
+    |> assign(:snmp_traps_loading, connected?(socket))
+    |> assign(:snmp_traps_request_ref, request_ref)
+    |> assign(:snmp_traps_cursor, cursor)
+    |> assign(:has_snmp_traps, true)
+    |> maybe_start_snmp_traps_async(uid, request_ref, srql_module, scope, cursor, opts)
+  end
+
+  defp maybe_reset_snmp_traps(socket, true), do: socket
+
+  defp maybe_reset_snmp_traps(socket, false) do
+    socket
+    |> assign(:device_snmp_traps, [])
+    |> assign(:snmp_traps_pagination, %{})
+    |> assign(:snmp_traps_error, nil)
+  end
+
+  defp maybe_start_snmp_traps_async(socket, uid, request_ref, srql_module, scope, cursor, opts) do
+    if connected?(socket) do
+      logs_limit = Keyword.fetch!(opts, :logs_limit)
+      identities = device_log_identities(socket)
+
+      start_async(socket, {:device_snmp_traps, uid, request_ref}, fn ->
+        SnmpTrapData.load_snmp_traps(srql_module, uid, scope, cursor, logs_limit, identities)
       end)
     else
       socket
@@ -461,26 +519,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   end
 
   defp device_log_identities(socket) do
-    row = Map.get(socket.assigns, :device_row) || List.first(socket.assigns[:results] || [])
-
-    [
-      get_device_ip(socket.assigns[:results] || []),
-      row_value(row, "ip"),
-      row_value(row, "hostname"),
-      row_value(row, "name")
-    ]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
+    results = socket.assigns[:results] || []
+    row = Map.get(socket.assigns, :device_row) || List.first(results)
+    SnmpTrapData.device_identities(get_device_ip(results), row)
   end
-
-  defp row_value(row, key) when is_map(row) and is_binary(key) do
-    Map.get(row, key) || Map.get(row, known_row_atom(key))
-  end
-
-  defp row_value(_row, _key), do: nil
-
-  defp known_row_atom("ip"), do: :ip
-  defp known_row_atom("hostname"), do: :hostname
-  defp known_row_atom("name"), do: :name
-  defp known_row_atom(_), do: nil
 end

@@ -53,4 +53,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EventsDataTest do
       refute EventsData.device_scope_token("") =~ "device_uid:["
     end
   end
+
+  describe "event_title/1" do
+    test "falls back to unmapped/metadata finding_info.title when message is nil" do
+      from_map = %{
+        "message" => nil,
+        "unmapped" => %{"finding_info" => %{"title" => "High CPU anomaly on host01"}}
+      }
+
+      assert EventsData.event_title(from_map) == "High CPU anomaly on host01"
+
+      from_json = %{
+        "message" => nil,
+        "unmapped" => Jason.encode!(%{"finding_info" => %{"title" => "Disk saturation anomaly"}})
+      }
+
+      assert EventsData.event_title(from_json) == "Disk saturation anomaly"
+
+      from_metadata = %{
+        "title" => "",
+        "message" => nil,
+        "metadata" => Jason.encode!(%{"finding_info" => %{"title" => "Memory pressure"}})
+      }
+
+      assert EventsData.event_title(from_metadata) == "Memory pressure"
+      assert EventsData.event_title(%{"message" => nil}) == "—"
+    end
+  end
 end

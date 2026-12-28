@@ -97,4 +97,51 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EventsData do
   end
 
   defp device_uid_token(device_uid), do: ~s|device_uid:"#{QueryData.escape_value(device_uid)}"|
+
+  @doc """
+  Resolves a display title for a device event row, including historical anomaly
+  events where top-level `message` is nil and the title lives under `unmapped`
+  or `metadata` (as either a map or a JSON string).
+  """
+  @spec event_title(map() | term()) :: String.t()
+  def event_title(event) when is_map(event) do
+    unmapped = decode_json_map(Map.get(event, "unmapped"))
+    metadata = decode_json_map(Map.get(event, "metadata"))
+
+    Enum.find_value(
+      [
+        Map.get(event, "title"),
+        Map.get(event, "message"),
+        get_in(unmapped, ["finding_info", "title"]),
+        get_in(metadata, ["finding_info", "title"]),
+        Map.get(unmapped, "message"),
+        Map.get(event, "activity_name"),
+        Map.get(event, "log_name")
+      ],
+      "—",
+      &non_empty_string/1
+    )
+  end
+
+  def event_title(_), do: "—"
+
+  defp decode_json_map(%{} = map), do: map
+
+  defp decode_json_map(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = map} -> map
+      _ -> %{}
+    end
+  end
+
+  defp decode_json_map(_), do: %{}
+
+  defp non_empty_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_empty_string(_), do: nil
 end

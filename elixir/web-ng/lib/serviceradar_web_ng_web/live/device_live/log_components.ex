@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.LogComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
 
   # ---------------------------------------------------------------------------
   # Logs Tab Content
@@ -20,13 +21,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.LogComponents do
   attr(:timezone, :string, default: "Etc/UTC")
 
   def device_logs_tab_content(assigns) do
+    visible_logs = SnmpTrapData.reject_snmp_traps(assigns.logs)
+    assigns = assign(assigns, :visible_logs, visible_logs)
+
     ~H"""
     <div class="rounded-xl border border-sr-line bg-sr-surface">
       <div class="px-4 py-3 border-b border-sr-line flex items-center justify-between gap-3">
         <div class="flex items-center gap-2">
           <.icon name="hero-clipboard-document-list" class="size-4 text-sr-brand" />
           <span class="text-sm font-semibold">Device Logs</span>
-          <span class="text-xs text-sr-muted">({length(@logs)} rows)</span>
+          <span class="text-xs text-sr-muted">({length(@visible_logs)} rows)</span>
         </div>
         <.link
           navigate={~p"/observability/logs?#{%{"q" => @query}}"}
@@ -44,7 +48,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.LogComponents do
             <.ui_spinner size="sm" /> Loading device logs...
           </div>
         <% else %>
-          <%= if @logs == [] and is_nil(@error) do %>
+          <%= if @visible_logs == [] and is_nil(@error) do %>
             <div class="text-sm text-sr-muted">No logs found for this device.</div>
           <% else %>
             <div class="sr-ui-table-shell">
@@ -59,7 +63,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.LogComponents do
                   </tr>
                 </thead>
                 <tbody>
-                  <tr :for={{log, index} <- Enum.with_index(@logs)}>
+                  <tr :for={{log, index} <- Enum.with_index(@visible_logs)}>
                     <td class="whitespace-nowrap text-xs font-mono">
                       <.user_time
                         id={"device-log-#{log_time_key(log, index)}-timestamp"}
@@ -103,7 +107,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.LogComponents do
                 next_cursor={Map.get(@pagination, "next_cursor")}
                 limit={@limit}
                 current_page={@pagination_page}
-                result_count={length(@logs)}
+                result_count={length(@visible_logs)}
               />
             </div>
           <% end %>
