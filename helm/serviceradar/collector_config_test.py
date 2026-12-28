@@ -359,23 +359,37 @@ class NatsCredsDistributionTest(unittest.TestCase):
                 )
 
     def test_manual_credentials_are_separate_for_core_and_platform(self):
-        manual = render_document(
-            "templates/nats-creds.yaml",
-            {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"},
-            namespace="serviceradar-test",
-            kind="Secret",
-            name="serviceradar-nats-creds",
-        )
-        self.assertEqual(manual["stringData"]["platform.creds"], "plat-manual")
-        self.assertEqual(manual["stringData"]["core.creds"], "core-manual")
+        platform = fake_credentials("platform")
+        core = fake_credentials("core")
+        crlf_platform = platform.replace("Synthetic warning text", "Other banner").replace("\n", "\r\n")
 
-        for values in (
-            {"natsCreds.platform": "platform-only"},
-            {"natsCreds.core": "core-only"},
-            {"natsCreds.platform": "same", "natsCreds.core": "same"},
-            {"natsCreds.platform": "same", "natsCreds.core": " same "},
+        for label, plat_val in (("lf", platform), ("crlf-banner", crlf_platform)):
+            with self.subTest(valid=label):
+                manual = render_document(
+                    "templates/nats-creds.yaml",
+                    {"natsCreds.platform": plat_val, "natsCreds.core": core},
+                    namespace="serviceradar-test",
+                    kind="Secret",
+                    name="serviceradar-nats-creds",
+                )
+                self.assertEqual(manual["stringData"]["platform.creds"], plat_val.replace("\r\n", "\n"))
+                self.assertEqual(manual["stringData"]["core.creds"], core)
+
+        for label, values in (
+            ("platform-only", {"natsCreds.platform": platform}),
+            ("core-only", {"natsCreds.core": core}),
+            ("identical", {"natsCreds.platform": platform, "natsCreds.core": platform}),
+            ("padded", {"natsCreds.platform": platform, "natsCreds.core": f" {platform}\n"}),
+            ("different-format", {"natsCreds.platform": platform, "natsCreds.core": crlf_platform}),
+            ("same-seed", {"natsCreds.platform": platform, "natsCreds.core": fake_credentials("core", seed="platform")}),
+            ("same-token", {"natsCreds.platform": platform, "natsCreds.core": fake_credentials("platform", seed="core")}),
+            ("missing-block", {"natsCreds.platform": platform, "natsCreds.core": core.split("-----BEGIN USER")[0]}),
+            ("empty-seed", {"natsCreds.platform": platform, "natsCreds.core": core.replace("synthetic-core-seed", " \t")}),
+            ("bad-jwt", {"natsCreds.platform": platform, "natsCreds.core": core.replace("synthetic-core-jwt", "two words")}),
+            ("missing-end", {"natsCreds.platform": platform, "natsCreds.core": core.split("------END USER")[0]}),
+            ("plain-strings", {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"}),
         ):
-            with self.subTest(values=values), self.assertRaisesRegex(AssertionError, "distinct"):
+            with self.subTest(case=label), self.assertRaisesRegex(AssertionError, "distinct"):
                 render_document(
                     "templates/nats-creds.yaml",
                     values,

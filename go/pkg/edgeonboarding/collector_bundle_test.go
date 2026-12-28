@@ -111,3 +111,45 @@ func TestBundleArchiveReadsOnlyRequestedPaths(t *testing.T) {
 	_, err = readBundleArchive(bytes.NewReader(archive), wanted)
 	require.ErrorIs(t, err, errInvalidBundle)
 }
+
+func TestInstallCollectorBundleRewritesLegacyCredsPathAcrossCollectors(t *testing.T) {
+	for _, tc := range []struct {
+		file    string
+		content string
+	}{
+		{"trapd.json", `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`},
+		{"flow-collector.json", `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`},
+		{"otel.toml", "[nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			source, dir := t.TempDir(), t.TempDir()
+			entries := map[string]string{
+				"config/" + tc.file:       tc.content,
+				"creds/nats.creds":        "synthetic-creds",
+				"certs/collector.pem":     "synthetic-cert",
+				"certs/collector-key.pem": "synthetic-key",
+				"certs/ca-chain.pem":      "synthetic-ca",
+			}
+			if tc.file == "otel.toml" {
+				entries["config/log-collector.toml"] = legacyLauncherSettings
+			}
+			for name, data := range entries {
+				target := filepath.Join(source, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+				require.NoError(t, os.WriteFile(target, []byte(data), 0o600))
+			}
+
+			credsDir := filepath.Join(dir, "creds")
+			err := InstallCollectorBundle(source, CollectorEnrollOptions{
+				ConfigDir: dir, CredsDir: credsDir, CertsDir: filepath.Join(dir, "certs"), ConfigFile: tc.file,
+			})
+			require.NoError(t, err)
+
+			wantCreds := filepath.Join(credsDir, defaultCollectorNATSCredsName)
+			written, err := os.ReadFile(filepath.Join(dir, tc.file))
+			require.NoError(t, err)
+			require.Contains(t, string(written), wantCreds)
+			require.NotContains(t, string(written), legacySharedNATSCredsPath)
+		})
+	}
+}

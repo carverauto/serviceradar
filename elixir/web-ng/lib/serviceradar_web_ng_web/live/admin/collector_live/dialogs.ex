@@ -32,82 +32,88 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
             </div>
           </div>
 
-          <%= if @created_install_command do %>
-            <div class="space-y-3">
-              <div class="text-sm font-medium">Enrollment Instructions</div>
+          <%= cond do %>
+            <% @created_install_command -> %>
+              <div class="space-y-3">
+                <div class="text-sm font-medium">Enrollment Instructions</div>
 
-              <div class="bg-sr-subtle rounded-lg p-3">
-                <div class="text-xs uppercase tracking-wide text-sr-muted mb-2">
-                  <%= if @created_package.collector_type == :falcosidekick do %>
-                    Step 1: Download and deploy the bundle
-                  <% else %>
-                    Step 1: Install the collector
-                  <% end %>
-                </div>
-                <%= if @created_package.collector_type == :falcosidekick do %>
-                  <div class="text-xs text-sr-muted">
-                    This collector deploys through Helm and reuses the namespace's
-                    `serviceradar-runtime-certs` secret.
-                  </div>
-                <% else %>
-                  <p class="text-xs text-sr-muted mb-2">
-                    Use the current srctl from your ServiceRadar agent or the standalone
-                    serviceradar-cli package. If you have an agent, update it to get the latest srctl.
-                  </p>
-                  <code class="text-xs">
-                    # Debian/Ubuntu<br />
-                    sudo apt install {Configuration.service_name(@created_package.collector_type)}<br /><br />
-                    # RHEL/CentOS<br />
-                    sudo dnf install {Configuration.service_name(@created_package.collector_type)}
-                  </code>
-                <% end %>
-              </div>
-
-              <div class="bg-sr-subtle rounded-lg p-3">
-                <div class="flex items-center justify-between mb-2">
-                  <div class="text-xs uppercase tracking-wide text-sr-muted">
+                <div class="bg-sr-subtle rounded-lg p-3">
+                  <div class="text-xs uppercase tracking-wide text-sr-muted mb-2">
                     <%= if @created_package.collector_type == :falcosidekick do %>
-                      Step 2: Run the bundle command
+                      Step 1: Download and deploy the bundle
                     <% else %>
-                      Step 2: Run the enrollment command
+                      Step 1: Install the collector
                     <% end %>
                   </div>
-                  <.ui_button
-                    type="button"
-                    phx-click="copy_command"
-                    size="xs"
-                    variant="ghost"
-                  >
-                    <.icon name="hero-clipboard-document" class="size-3" /> Copy command
-                  </.ui_button>
+                  <%= if @created_package.collector_type == :falcosidekick do %>
+                    <div class="text-xs text-sr-muted">
+                      This collector deploys through Helm and reuses the namespace's
+                      `serviceradar-runtime-certs` secret.
+                    </div>
+                  <% else %>
+                    <p class="text-xs text-sr-muted mb-2">
+                      Use the current srctl from your ServiceRadar agent or the standalone
+                      serviceradar-cli package. If you have an agent, update it to get the latest srctl.
+                    </p>
+                    <code class="text-xs">
+                      # Debian/Ubuntu<br />
+                      sudo apt install {Configuration.service_name(@created_package.collector_type)}<br /><br />
+                      # RHEL/CentOS<br />
+                      sudo dnf install {Configuration.service_name(@created_package.collector_type)}
+                    </code>
+                  <% end %>
                 </div>
-                <p :if={@created_package.collector_type != :falcosidekick} class="text-xs mb-2">
-                  Back up the current configuration, credentials and keys. This command replaces
-                  existing files and restarts the collector.
-                </p>
-                <code class="font-mono text-xs break-all bg-sr-control p-2 rounded block">
-                  {@created_install_command}
-                </code>
-              </div>
-            </div>
 
-            <div class={ui_alert_class(variant: "warning", class: "text-xs")}>
-              <.icon name="hero-exclamation-triangle" class="size-4" />
-              <span>
-                Paste the token when prompted. It expires in 24 hours and can be used once.
-                You can only copy it while this dialog is open.
-                <.ui_button type="button" phx-click="copy_token" size="xs" variant="ghost">
-                  <.icon name="hero-clipboard-document" class="size-3" /> Copy token
-                </.ui_button>
-              </span>
-            </div>
-          <% else %>
-            <div class={ui_alert_class(variant: "info", class: "text-xs")}>
-              <.icon name="hero-information-circle" class="size-4" />
-              <span>
-                Credentials are being generated. Check back in a moment to download.
-              </span>
-            </div>
+                <div class="bg-sr-subtle rounded-lg p-3">
+                  <div class="flex items-center justify-between mb-2">
+                    <div class="text-xs uppercase tracking-wide text-sr-muted">
+                      <%= if @created_package.collector_type == :falcosidekick do %>
+                        Step 2: Run the bundle command
+                      <% else %>
+                        Step 2: Run the enrollment command
+                      <% end %>
+                    </div>
+                    <.ui_button
+                      type="button"
+                      phx-click="copy_command"
+                      size="xs"
+                      variant="ghost"
+                    >
+                      <.icon name="hero-clipboard-document" class="size-3" /> Copy command
+                    </.ui_button>
+                  </div>
+                  <p :if={@created_package.collector_type != :falcosidekick} class="text-xs mb-2">
+                    Back up the current configuration, credentials and keys. This command replaces
+                    existing files and restarts the collector.
+                  </p>
+                  <code class="font-mono text-xs break-all bg-sr-control p-2 rounded block">
+                    {@created_install_command}
+                  </code>
+                </div>
+              </div>
+
+              <div class={ui_alert_class(variant: "warning", class: "text-xs")}>
+                <.icon name="hero-exclamation-triangle" class="size-4" />
+                <span>
+                  Paste the token when prompted. It expires in 24 hours and can be used once.
+                  You can only copy it while this dialog is open.
+                  <.ui_button type="button" phx-click="copy_token" size="xs" variant="ghost">
+                    <.icon name="hero-clipboard-document" class="size-3" /> Copy token
+                  </.ui_button>
+                </span>
+              </div>
+            <% @created_install_command_error -> %>
+              <div class={ui_alert_class(variant: "error", class: "text-xs")}>
+                <.icon name="hero-exclamation-triangle" class="size-4" />
+                <span>{@created_install_command_error}</span>
+              </div>
+            <% true -> %>
+              <div class={ui_alert_class(variant: "info", class: "text-xs")}>
+                <.icon name="hero-information-circle" class="size-4" />
+                <span>
+                  Credentials are being generated. Check back in a moment to download.
+                </span>
+              </div>
           <% end %>
         </div>
 

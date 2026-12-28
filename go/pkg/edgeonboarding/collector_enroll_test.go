@@ -76,6 +76,17 @@ func TestEnrollCollectorSendsSignedTokenAndInstallsAllConfigs(t *testing.T) {
 		ConfigDir:  configDir,
 		CertsDir:   certsDir,
 		CredsDir:   credsDir,
+		ConfigFile: "otel.toml",
+		HTTPClient: server.Client(),
+	})
+	require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+	assert.Empty(t, receivedHeader)
+
+	err = EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
+		Token:      token,
+		ConfigDir:  configDir,
+		CertsDir:   certsDir,
+		CredsDir:   credsDir,
 		ConfigFile: "flowgger.toml",
 		HTTPClient: server.Client(),
 	})
@@ -284,10 +295,14 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 }
 
 const (
+	legacyFlowggerSettings = `[output]
+nats_creds_file = "/etc/serviceradar/creds/nats.creds"`
 	flowggerSettings = `[output]
 nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 	otelSettings = `[nats]
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
+	legacyLauncherSettings = `[rules.nats]
+creds_file = "/etc/serviceradar/creds/nats.creds"`
 	launcherSettings = `[rules.nats]
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 )
@@ -316,11 +331,12 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	credsDir := filepath.Join(dir, "creds")
 
 	bundle := buildCollectorTarball(t, map[string]string{
-		"config/collector.toml":   flowggerSettings,
-		"certs/collector.pem":     "cert",
-		"certs/collector-key.pem": "key",
-		"certs/ca-chain.pem":      "ca",
-		"creds/nats.creds":        "collector-creds",
+		"config/flowgger.toml":      legacyFlowggerSettings,
+		"config/log-collector.toml": legacyLauncherSettings,
+		"certs/collector.pem":       "cert",
+		"certs/collector-key.pem":   "key",
+		"certs/ca-chain.pem":        "ca",
+		"creds/nats.creds":          "collector-creds",
 	})
 	var expectedToken string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +347,7 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	}))
 	defer server.Close()
 
-	token := signedCollectorToken(t, server.URL, "collector-pkg", "collector-secret", "collector.toml")
+	token := signedCollectorToken(t, server.URL, "collector-pkg", "collector-secret", "flowgger.toml")
 	expectedToken = token
 	err := EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
 		Token:      token,
@@ -348,7 +364,18 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	assert.Equal(t, "collector-creds", string(creds))
 	assert.False(t, fileExists(filepath.Join(credsDir, "nats.creds")))
 
-	assertInstalledCredentials(t, configDir, "collector.toml", scopedCredsPath, "output", "nats_creds_file")
+	assertInstalledCredentials(t, configDir, "flowgger.toml", scopedCredsPath, "output", "nats_creds_file")
+	assertInstalledCredentials(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+
+	for _, sample := range []string{
+		legacyFlowggerSettings,
+		legacyLauncherSettings,
+		`{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`,
+	} {
+		rewritten := string(normalizeCollectorCredsPath([]byte(sample), collectorCredsPath))
+		assert.Contains(t, rewritten, collectorCredsPath)
+		assert.NotContains(t, rewritten, legacySharedNATSCredsPath)
+	}
 }
 
 func TestParseCollectorTokenRequiresHTTPS(t *testing.T) {

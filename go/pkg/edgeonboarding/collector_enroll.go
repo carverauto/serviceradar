@@ -20,6 +20,7 @@ const (
 	collectorTokenV2Prefix = "collectorpkg-v2:"
 
 	defaultCollectorNATSCredsName = "nats-collector.creds"
+	legacySharedNATSCredsPath     = "/etc/serviceradar/creds/nats.creds"
 	collectorCredsPath            = "/etc/serviceradar/creds/" + defaultCollectorNATSCredsName
 )
 
@@ -189,10 +190,7 @@ func (dest *collectorInstall) install(files bundleFiles) error {
 		return err
 	}
 	for _, name := range dest.configs {
-		data := files["config/"+name]
-		if dest.credsPath != collectorCredsPath {
-			data = bytes.ReplaceAll(data, []byte(collectorCredsPath), []byte(dest.credsPath))
-		}
+		data := normalizeCollectorCredsPath(files["config/"+name], dest.credsPath)
 		if err := dest.owner.writeFile(filepath.Join(dest.configDir, name), data, 0o644); err != nil {
 			return fmt.Errorf("write collector config: %w", err)
 		}
@@ -201,6 +199,14 @@ func (dest *collectorInstall) install(files bundleFiles) error {
 		dest.logf("Collector enrollment complete. Wrote %s in %s, certs in %s, creds to %s", strings.Join(dest.configs, ", "), dest.configDir, dest.certsDir, dest.credsPath)
 	}
 	return nil
+}
+
+func normalizeCollectorCredsPath(data []byte, credsPath string) []byte {
+	data = bytes.ReplaceAll(data, []byte(legacySharedNATSCredsPath), []byte(credsPath))
+	if credsPath != collectorCredsPath {
+		data = bytes.ReplaceAll(data, []byte(collectorCredsPath), []byte(credsPath))
+	}
+	return data
 }
 
 func parseCollectorToken(raw, overrideBaseURL string) (*collectorTokenPayload, error) {

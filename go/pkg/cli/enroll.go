@@ -39,6 +39,10 @@ func RunEnroll(cfg *CmdConfig) error {
 		return errEnrollSource
 	}
 
+	if edgeonboarding.IsStructuredToken(token) && strings.TrimSpace(cfg.EnrollConfigFile) != "" {
+		return errEnrollCollectorToken
+	}
+
 	client, err := edgeonboarding.BuildHTTPClient(cfg.EnrollCAFile)
 	if err != nil {
 		return err

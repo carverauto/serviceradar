@@ -1,9 +1,19 @@
 {{- if or .Values.natsCreds.platform .Values.natsCreds.core .Values.natsCreds.system .Values.natsCreds.operator }}
 {{- $core := default (dict) .Values.core -}}
 {{- if or (not (hasKey $core "enabled")) $core.enabled -}}
-{{- $platformCreds := default "" .Values.natsCreds.platform | trim -}}
-{{- $coreCreds := default "" .Values.natsCreds.core | trim -}}
-{{- if or (empty $coreCreds) (empty $platformCreds) (eq $coreCreds $platformCreds) -}}
+{{- $platformCreds := default "" .Values.natsCreds.platform -}}
+{{- $coreCreds := default "" .Values.natsCreds.core -}}
+{{- $jwtPattern := "(?s)-+BEGIN NATS USER JWT-+\\s+(\\S+)\\s+-+END NATS USER JWT-+" -}}
+{{- $seedPattern := "(?s)-+BEGIN USER NKEY SEED-+\\s+(\\S+)\\s+-+END USER NKEY SEED-+" -}}
+{{- $coreJwtMatch := regexFind $jwtPattern $coreCreds -}}
+{{- $coreJwt := ternary (regexReplaceAll $jwtPattern $coreJwtMatch "$1") "" (ne $coreJwtMatch "") -}}
+{{- $coreSeedMatch := regexFind $seedPattern $coreCreds -}}
+{{- $coreSeed := ternary (regexReplaceAll $seedPattern $coreSeedMatch "$1") "" (ne $coreSeedMatch "") -}}
+{{- $platformJwtMatch := regexFind $jwtPattern $platformCreds -}}
+{{- $platformJwt := ternary (regexReplaceAll $jwtPattern $platformJwtMatch "$1") "" (ne $platformJwtMatch "") -}}
+{{- $platformSeedMatch := regexFind $seedPattern $platformCreds -}}
+{{- $platformSeed := ternary (regexReplaceAll $seedPattern $platformSeedMatch "$1") "" (ne $platformSeedMatch "") -}}
+{{- if or (empty $coreJwt) (empty $coreSeed) (empty $platformJwt) (empty $platformSeed) (eq $coreJwt $platformJwt) (eq $coreSeed $platformSeed) -}}
 {{- fail "Manual NATS credentials require distinct natsCreds.core and natsCreds.platform values" -}}
 {{- end -}}
 {{- end }}

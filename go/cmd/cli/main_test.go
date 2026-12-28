@@ -135,4 +135,24 @@ func TestEnrollCollectorBundle(t *testing.T) {
 	if read(installedCreds) != "synthetic-collector-credentials" {
 		t.Fatal("--force did not replace the installed credentials")
 	}
+
+	agentDir := t.TempDir()
+	agentConfig := filepath.Join(agentDir, "agent.json")
+	if err := os.WriteFile(agentConfig, []byte(`{"agent_id":"existing"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, "enroll", "--force",
+		"--token", "edgepkg-v3:synthetic",
+		"--config-file", "otel.toml",
+		"--config", agentConfig,
+		"--cert-dir", filepath.Join(agentDir, "certs"),
+		"--ca-file", filepath.Join(agentDir, "missing.pem"),
+	)
+	output, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(string(output), "collector enrollment token") {
+		t.Fatalf("expected agent token rejection with --config-file, got %v with %q", err, output)
+	}
+	if read(agentConfig) != `{"agent_id":"existing"}` {
+		t.Fatal("rejected agent token modified existing agent config")
+	}
 }

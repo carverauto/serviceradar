@@ -111,25 +111,20 @@ defmodule ServiceRadarWebNG.Edge.EnrollmentToken do
   Generates a native enrollment command. The caller reads SR_TOKEN at runtime.
   The downloaded README prompts for its own trusted Core URL and key.
   """
-  @spec cli_command(String.t() | :prompt) :: String.t()
-  def cli_command(:prompt), do: enrollment_command(~S("$core_url"), ~S("$onboarding_key"))
-
-  def cli_command(core_url) when is_binary(core_url) do
-    key =
-      case fetch_key([], :public_key, :onboarding_token_public_key) do
-        {:ok, value} ->
-          Shell.literal(value)
-
-        {:error, :missing_signing_key} ->
-          ~S("${SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY:?Set the trusted onboarding public key}")
-      end
-
-    enrollment_command(Shell.literal(core_url), key)
+  @spec cli_command(String.t() | :prompt, String.t()) :: {:ok, String.t()} | {:error, :missing_signing_key}
+  def cli_command(:prompt, config_file) when is_binary(config_file) do
+    {:ok, enrollment_command(~S("$core_url"), ~S("$onboarding_key"), config_file)}
   end
 
-  defp enrollment_command(url, key) do
+  def cli_command(core_url, config_file) when is_binary(core_url) and is_binary(config_file) do
+    with {:ok, value} <- fetch_key([], :public_key, :onboarding_token_public_key) do
+      {:ok, enrollment_command(Shell.literal(core_url), Shell.literal(value), config_file)}
+    end
+  end
+
+  defp enrollment_command(url, key, config_file) do
     "sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=#{key} " <>
-      ~s(/usr/local/bin/srctl enroll --force --core-url #{url} --token "$SR_TOKEN")
+      ~s(/usr/local/bin/srctl enroll --force --core-url #{url} --config-file #{Shell.literal(config_file)} --token "$SR_TOKEN")
   end
 
   @doc """

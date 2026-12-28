@@ -58,7 +58,6 @@ sh_test(
     ],
     data = [
         "addon-template/scripts/postinstall.sh",
-        "postinstall_installer_checks.sh",
         "postinstall_installer_harness.sh",
         "postinstall_test_helpers.sh",
         "profiler/scripts/postinstall.sh",
@@ -83,7 +82,6 @@ sh_test(
         "$(rootpath :postinstall_installer_harness.sh)",
     ],
     data = [
-        "postinstall_installer_checks.sh",
         "postinstall_installer_harness.sh",
         "postinstall_test_helpers.sh",
         "specs/serviceradar-nats.spec",
@@ -101,7 +99,6 @@ sh_test(
         "$(rootpath :postinstall_installer_harness.sh)",
     ],
     data = [
-        "postinstall_installer_checks.sh",
         "postinstall_installer_harness.sh",
         "postinstall_test_helpers.sh",
         "//build/packaging/agent:scripts/postinstall.sh",

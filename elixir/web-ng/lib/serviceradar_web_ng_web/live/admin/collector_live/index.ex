@@ -58,6 +58,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
         |> assign(:created_package, nil)
         |> assign(:created_download_token, nil)
         |> assign(:created_install_command, nil)
+        |> assign(:created_install_command_error, nil)
         |> assign(:filter_status, nil)
         |> assign(:filter_type, nil)
         |> load_account_status(actor)
@@ -121,7 +122,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
      |> assign(:show_create_modal, false)
      |> assign(:created_package, nil)
      |> assign(:created_download_token, nil)
-     |> assign(:created_install_command, nil)}
+     |> assign(:created_install_command, nil)
+     |> assign(:created_install_command_error, nil)}
   end
 
   def handle_event("close_details_modal", _params, socket) do
@@ -145,13 +147,24 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
 
       case create_package(actor, collector_type, site, hostname, edge_site_id, base_url) do
         {:ok, package, download_token} ->
+          {command, command_error, flash_kind, flash_message} =
+            case CollectorBundleGenerator.update_command(package, base_url: base_url) do
+              {:ok, cmd} ->
+                {cmd, nil, :info, "Collector package created"}
+
+              {:error, :missing_signing_key} ->
+                {nil, "Deployment onboarding public key is not configured.", :error,
+                 "Collector package created, but deployment onboarding public key is not configured"}
+            end
+
           {:noreply,
            socket
            |> assign(:created_package, package)
            |> assign(:created_download_token, download_token)
-           |> assign(:created_install_command, CollectorBundleGenerator.update_command(package, base_url: base_url))
+           |> assign(:created_install_command, command)
+           |> assign(:created_install_command_error, command_error)
            |> load_packages(actor)
-           |> put_flash(:info, "Collector package created")}
+           |> put_flash(flash_kind, flash_message)}
 
         {:error, _reason} ->
           {:noreply, put_flash(socket, :error, "Failed to create package")}

@@ -146,28 +146,31 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
   end
 
   @doc "Generates an update command that reads the single-use token on the host."
-  @spec update_command(CollectorPackage.t(), keyword()) :: String.t()
+  @spec update_command(CollectorPackage.t(), keyword()) :: {:ok, String.t()} | {:error, :missing_signing_key}
   def update_command(package, opts \\ []) do
     base_url = Keyword.get_lazy(opts, :base_url, &default_base_url/0)
 
-    String.trim("""
-    ( SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
-    #{install_command(package, base_url)} )
-    """)
+    with {:ok, install} <- install_command(package, base_url) do
+      {:ok,
+       String.trim("""
+       ( SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
+       #{install} )
+       """)}
+    end
   end
 
   defp install_command(%{collector_type: :falcosidekick} = package, base_url) do
     bundle_url = "#{base_url}/api/collectors/#{package.id}/bundle"
 
-    String.trim("""
-    curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" #{Shell.literal(bundle_url)} | tar xzf - && \\
-    cd collector-package-#{short_id(package.id)} && ./deploy.sh
-    """)
+    {:ok,
+     String.trim("""
+     curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" #{Shell.literal(bundle_url)} | tar xzf - && \\
+     cd collector-package-#{short_id(package.id)} && ./deploy.sh
+     """)}
   end
 
   defp install_command(package, base_url) do
-    service = Configuration.service_name(package.collector_type)
-    BundleFiles.enrollment_command(service, base_url)
+    BundleFiles.enrollment_command(package, base_url)
   end
 
   defp short_id(id) when is_binary(id), do: String.slice(id, 0, 8)

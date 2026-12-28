@@ -187,7 +187,8 @@ Use the HTTPS Core API URL for the deployment that issued the token.
 | `-force` | Allow replacement of configuration, bundled certificates and keys, and collector NATS credentials. |
 | `-ca-file` | CA bundle for verifying the core API TLS certificate. |
 
-With `--token`, the optional `--config-file` must name the signed input or its
+With `--token`, the optional `--config-file` binds enrollment to collector
+tokens (rejecting agent tokens) and must name the signed input or its
 `log-collector.toml` launcher. For example, an OTEL package accepts `otel.toml`
 and `log-collector.toml`. Selecting `flowgger.toml` fails before sending the
 token, even with `--force`.

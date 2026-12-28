@@ -75,8 +75,19 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     """
   end
 
-  def enrollment_command(service, core_url) do
-    "#{EnrollmentToken.cli_command(core_url)} && sudo systemctl restart #{Shell.literal(service)}"
+  def enrollment_command(package, core_url) do
+    service = Configuration.service_name(package.collector_type)
+    config_file = Configuration.filename(package)
+
+    with {:ok, enroll} <- EnrollmentToken.cli_command(core_url, config_file) do
+      {:ok, "#{unit_check_command(service)} && #{enroll} && sudo systemctl restart #{Shell.literal(service)}"}
+    end
+  end
+
+  defp unit_check_command(service) do
+    pattern = Shell.literal("^#{service}\\.service ")
+    message = Shell.literal("Install the #{service} package first.")
+    "(systemctl list-unit-files | grep #{pattern} >/dev/null || { echo #{message} >&2; exit 1; })"
   end
 
   def generate_update_script(package) do
@@ -206,6 +217,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
   def generate_readme(package, tls_key_pem) do
     collector_type = to_string(package.collector_type)
     service = Configuration.service_name(package.collector_type)
+    {:ok, enroll_cmd} = enrollment_command(package, :prompt)
     config_files = Enum.map_join(Configuration.filenames(package), "\n", &"- `config/#{&1}` - Collector configuration")
     cert_contents = readme_cert_contents(package, tls_key_pem)
 
@@ -263,7 +275,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
       read -r -p "Trusted onboarding public key (base64) " onboarding_key || exit 1
       read -r -s -p "Single-use enrollment token " SR_TOKEN || exit 1
       echo
-      #{enrollment_command(service, :prompt)}
+      #{enroll_cmd}
     )
     ```
 

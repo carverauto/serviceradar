@@ -116,6 +116,9 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     lv |> element("button", "Copy command") |> render_click()
     assert_push_event(lv, "clipboard", %{text: command})
     assert command =~ "/usr/local/bin/srctl enroll --force"
+    assert command =~ "--config-file 'flowgger.toml'"
+    assert command =~ "systemctl list-unit-files"
+    assert command =~ "serviceradar-log-collector"
     assert command =~ @public_key
     refute command =~ "collectorpkg-v2:"
 

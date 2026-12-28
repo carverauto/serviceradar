@@ -391,58 +391,56 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       end)
     end
 
-    test "takes a prompted token and the operator's key when no public key was configured" do
-      command = CollectorBundleGenerator.update_command(sample_flowgger_package(), base_url: "https://core.example.org")
-
-      {status, output} = run_enrollment_command(command)
-      assert status != 0
-      assert Enum.join(output) =~ "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY"
-      refute "restart" in output
-
-      assert {0, args} = run_enrollment_command(command, public_key: "runtime-key")
-
-      assert args == [
-               "env",
-               "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=runtime-key",
-               "/usr/local/bin/srctl",
-               "enroll",
-               "--force",
-               "--core-url",
-               "https://core.example.org",
-               "--token",
-               "prompted-token",
-               "systemctl",
-               "restart",
-               "serviceradar-log-collector"
-             ]
+    test "reports missing deployment public key instead of accepting an environment key" do
+      assert {:error, :missing_signing_key} =
+               CollectorBundleGenerator.update_command(sample_flowgger_package(),
+                 base_url: "https://core.example.org"
+               )
     end
 
-    test "uses the deployment key and runtime token, restarting the correct service only on success" do
+    test "uses the deployment key, binds config-file, checks unit readiness, and restarts only on success" do
       Application.put_env(:serviceradar_web_ng, :onboarding_token_public_key, "deployment-key")
       url = "https://example.org/core' literal $(echo expanded)"
       token = "runtime-token"
 
-      for {type, service} <- [
-            otel: "serviceradar-log-collector",
-            trapd: "serviceradar-trapd",
-            netflow: "serviceradar-flow-collector",
-            sflow: "serviceradar-flow-collector"
+      for {type, service, config_file} <- [
+            {:flowgger, "serviceradar-log-collector", "flowgger.toml"},
+            {:otel, "serviceradar-log-collector", "otel.toml"},
+            {:trapd, "serviceradar-trapd", "trapd.json"},
+            {:netflow, "serviceradar-flow-collector", "flow-collector.json"},
+            {:sflow, "serviceradar-flow-collector", "flow-collector.json"}
           ] do
         package = %{sample_flowgger_package() | collector_type: type}
-        command = CollectorBundleGenerator.update_command(package, base_url: url)
+        assert {:ok, command} = CollectorBundleGenerator.update_command(package, base_url: url)
 
-        assert {7, args} = run_enrollment_command(command, token: token, public_key: "other-key", exit_status: 7)
+        assert {1, ["Install the " <> _ = message]} =
+                 run_enrollment_command(command,
+                   token: token,
+                   public_key: "other-key",
+                   units: ["serviceradar-agent.service"]
+                 )
+
+        assert message == "Install the #{service} package first."
+
+        assert {7, args} =
+                 run_enrollment_command(command,
+                   token: token,
+                   public_key: "other-key",
+                   units: ["#{service}.service"],
+                   exit_status: 7
+                 )
+
         assert "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=deployment-key" in args
-        assert Enum.take(args, -4) == ["--core-url", url, "--token", token]
+        assert Enum.take(args, -6) == ["--core-url", url, "--config-file", config_file, "--token", token]
 
-        assert {0, success} = run_enrollment_command(command, token: token)
+        assert {0, success} = run_enrollment_command(command, token: token, units: ["#{service}.service"])
         assert success == args ++ ["systemctl", "restart", service]
       end
     end
 
     test "uses deploy.sh for falcosidekick bundles" do
       package = sample_falcosidekick_package()
-      command = CollectorBundleGenerator.update_command(package, base_url: "https://core.example.org")
+      assert {:ok, command} = CollectorBundleGenerator.update_command(package, base_url: "https://core.example.org")
 
       {:ok, tarball} =
         CollectorBundleGenerator.create_tarball(package, sample_nats_creds(), nil,

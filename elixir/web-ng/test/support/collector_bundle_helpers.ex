@@ -256,8 +256,25 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
   # Capture sudo's argv with expansion and shell quoting handled by Bash.
   # No privileged commands or real network requests can run here.
   def run_enrollment_command(command, opts \\ []) do
+    grep_bin = System.find_executable("grep") || raise "grep executable not found"
+
+    units =
+      Keyword.get(opts, :units, [
+        "serviceradar-log-collector.service",
+        "serviceradar-trapd.service",
+        "serviceradar-flow-collector.service"
+      ])
+
+    unit_lines = Enum.map_join(units, "\n", &"#{&1} enabled")
+
     script = """
     PATH=/nonexistent
+    grep() { #{inspect(grep_bin)} "$@"; }
+    systemctl() {
+      if [ "$1" = "list-unit-files" ]; then
+        printf '%s\\n' "$SR_TEST_UNITS"
+      fi
+    }
     sudo() {
       printf '%s\\n' "$@"
       if [ "$1" = env ]; then return #{Keyword.get(opts, :exit_status, 0)}; fi
@@ -269,6 +286,7 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     env = [
       {"BASH_ENV", nil},
       {"SR_TEST_INPUT", Keyword.get(opts, :input, "prompted-token")},
+      {"SR_TEST_UNITS", unit_lines},
       {"SERVICERADAR_DOWNLOAD_TOKEN", opts[:token]},
       {"SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY", opts[:public_key]}
     ]
@@ -364,12 +382,25 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
       "--force",
       "--core-url",
       "https://core.example.com",
+      "--config-file",
+      "flowgger.toml",
       "--token",
       "synthetic-token"
     ]
 
-    assert {7, ^enrollment} = run_enrollment_command(enroll, input: input, exit_status: 7)
-    assert {0, args} = run_enrollment_command(enroll, input: input)
+    assert {1, ["Install the serviceradar-log-collector package first."]} =
+             run_enrollment_command(enroll, input: input, units: ["serviceradar-agent.service"])
+
+    assert {7, ^enrollment} =
+             run_enrollment_command(enroll,
+               input: input,
+               units: ["serviceradar-log-collector.service"],
+               exit_status: 7
+             )
+
+    assert {0, args} =
+             run_enrollment_command(enroll, input: input, units: ["serviceradar-log-collector.service"])
+
     assert args == enrollment ++ ["systemctl", "restart", "serviceradar-log-collector"]
   end
 

@@ -59,6 +59,7 @@ var (
 	errDownloadToken            = errors.New("edge package download token is required")
 	errEnrollSource             = errors.New("enroll requires exactly one of --token or --collector-bundle")
 	errEnrollBundleConfig       = errors.New("--collector-bundle requires --config-file naming the primary collector configuration")
+	errEnrollCollectorToken     = errors.New("--config-file requires a collector enrollment token, not an agent token")
 	errEdgeCommandRequired      = errors.New("edge command requires a resource (e.g. package)")
 	errEdgePackageAction        = errors.New("edge package command requires an action (create, list, show, download, revoke, token)")
 	errEdgePackageLabel         = errors.New("edge package label is required")
