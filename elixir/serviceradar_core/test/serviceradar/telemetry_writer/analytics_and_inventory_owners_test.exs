@@ -217,6 +217,235 @@ defmodule ServiceRadar.TelemetryWriter.AnalyticsAndInventoryOwnersTest do
                :published
              ]
     end
+
+    test "prediction side-effects fire after commit and publish, shape anomaly dispositions, and fail open" do
+      parent = self()
+      peak_at = 1_781_600_400_000_000_000
+
+      anomaly_json =
+        Jason.encode!(%{
+          device_uid: "sr:dev-anomaly-1",
+          signal_type: "prediction",
+          event_type: "anomaly",
+          metric_name: "cpu.usage_percent",
+          anomaly: %{
+            state: "anomaly_open",
+            series_key: "s-peak",
+            metric_class: "sysmon.cpu",
+            if_index: 7,
+            target_device_ip: "192.0.2.42",
+            episode_peak_value: 94.5,
+            episode_peak_at_unix_nano: peak_at
+          }
+        })
+
+      base = [
+        envelope: %{source_subject: "signals.analytics.predictions.cpu"},
+        tx_fn: fn fun ->
+          r = fun.()
+          send(parent, :tx_committed)
+          {:ok, r}
+        end,
+        upsert_episode_fn: fn _p, _c -> {:ok, %{episode_uid: "ep-1", emit_transition?: true}} end,
+        insert_transition_fn: fn _r, _d -> {:ok, :inserted} end,
+        publish_transition_fn: fn _s, _e ->
+          send(parent, :published)
+          :ok
+        end,
+        rate_count_fn: fn _ -> 0 end,
+        commit_rate_guard_fn: fn _ -> :ok end,
+        causal_broadcast_fn: fn payload ->
+          send(parent, {:causal_broadcast, payload})
+          :ok
+        end,
+        disposition_report_fn: fn finding ->
+          send(parent, {:disposition, finding})
+          :ok
+        end
+      ]
+
+      assert {:ok, %{published?: true}} =
+               AnalyticsOwner.apply_prediction(
+                 %{
+                   series_key: "s-peak",
+                   transition_kind: "anomaly_open",
+                   payload_json: anomaly_json
+                 },
+                 base
+               )
+
+      assert mailbox() == [
+               :tx_committed,
+               :published,
+               {:causal_broadcast, %{count: 1}},
+               {:disposition,
+                %{
+                  source_identity: %{
+                    "device_id" => "sr:dev-anomaly-1",
+                    "metric_class" => "sysmon.cpu",
+                    "metric_name" => "cpu.usage_percent",
+                    "if_index" => 7,
+                    "target_device_ip" => "192.0.2.42"
+                  },
+                  episode_peak_value: 94.5,
+                  episode_peak_at_unix_nano: peak_at
+                }}
+             ]
+
+      # Non-anomaly prediction (capacity_forecast) still broadcasts ingest but skips disposition.
+      forecast_json =
+        Jason.encode!(%{
+          device_uid: "sr:dev-anomaly-1",
+          signal_type: "prediction",
+          event_type: "capacity_forecast",
+          anomaly: %{episode_peak_value: 94.5, episode_peak_at_unix_nano: peak_at}
+        })
+
+      assert {:ok, %{published?: true}} =
+               AnalyticsOwner.apply_prediction(
+                 %{
+                   series_key: "s-forecast",
+                   transition_kind: "anomaly_open",
+                   payload_json: forecast_json
+                 },
+                 base
+               )
+
+      assert_received {:causal_broadcast, %{count: 1}}
+      refute_received {:disposition, _}
+      flush_mailbox()
+
+      # Publish failure suppresses both side-effects.
+      assert {:error, {:prediction_publish_failed, :nats_down}} =
+               AnalyticsOwner.apply_prediction(
+                 %{
+                   series_key: "s-peak",
+                   transition_kind: "anomaly_open",
+                   payload_json: anomaly_json
+                 },
+                 Keyword.put(base, :publish_transition_fn, fn _s, _e -> {:error, :nats_down} end)
+               )
+
+      refute_received {:causal_broadcast, _}
+      refute_received {:disposition, _}
+      flush_mailbox()
+
+      # Side-effect errors/raises never fail an already-committed, published prediction.
+      failing_side_effects =
+        base
+        |> Keyword.put(:causal_broadcast_fn, fn _ -> raise "pubsub down" end)
+        |> Keyword.put(:disposition_report_fn, fn _ -> {:error, :reporter_down} end)
+
+      assert {:ok, %{published?: true}} =
+               AnalyticsOwner.apply_prediction(
+                 %{
+                   series_key: "s-peak",
+                   transition_kind: "anomaly_open",
+                   payload_json: anomaly_json
+                 },
+                 failing_side_effects
+               )
+    end
+
+    test "inventory side-effects fire after lock commit and publish, gate handler runner, and fail open" do
+      parent = self()
+
+      lock = fn _key, fun ->
+        result = fun.()
+        send(parent, :committed)
+        result
+      end
+
+      vuln = %{
+        payload_json:
+          Jason.encode!(%{
+            signal_type: "inventory",
+            event_type: "vulnerability_assessment",
+            cve_id: "CVE-2026-0002",
+            finding_status: "open"
+          }),
+        entity_key: "sr:dev-inv-1",
+        finding_id: "CVE-2026-0002",
+        observed_at_ns: 1_700_000_000_000_000_000,
+        version_fence: 1
+      }
+
+      opts = [
+        acquire_lock_fn: lock,
+        current_fence_fn: fn _ -> {:ok, nil} end,
+        upsert_finding_fn: &AnalyticsOwner.InventoryDefaults.upsert_finding(&1, __MODULE__),
+        publish_event_fn: fn _s, _e ->
+          send(parent, :published)
+          :ok
+        end,
+        causal_broadcast_fn: fn payload ->
+          send(parent, {:causal_broadcast, payload})
+          :ok
+        end,
+        event_handler_runner: fn event ->
+          send(parent, {:handler_event, event})
+          {:ok, []}
+        end
+      ]
+
+      assert {:ok, %{status: :applied, published?: true}} =
+               AnalyticsOwner.apply_inventory(vuln, opts)
+
+      assert [
+               :committed,
+               :published,
+               {:causal_broadcast, %{count: 1}},
+               {:handler_event, event}
+             ] = mailbox()
+
+      assert event.class_uid == 2002
+      assert event.unmapped["signal_type"] == "inventory"
+      assert event.unmapped["event_type"] == "vulnerability_assessment"
+
+      # Package change broadcasts ingest but does not invoke northbound vulnerability handlers.
+      pkg_change =
+        Map.put(
+          vuln,
+          :payload_json,
+          Jason.encode!(%{signal_type: "inventory", event_type: "added", finding_id: "pkg-1"})
+        )
+
+      assert {:ok, %{status: :applied, published?: true}} =
+               AnalyticsOwner.apply_inventory(pkg_change, opts)
+
+      assert_received {:causal_broadcast, %{count: 1}}
+      refute_received {:handler_event, _}
+      flush_mailbox()
+
+      # Stale fence and publish failure suppress both side-effects.
+      assert {:ok, %{status: :stale_fence}} =
+               AnalyticsOwner.apply_inventory(
+                 vuln,
+                 Keyword.put(opts, :current_fence_fn, fn _ -> {:ok, 5} end)
+               )
+
+      refute_received {:causal_broadcast, _}
+      refute_received {:handler_event, _}
+
+      assert {:error, {:lifecycle_publish_failed, :timeout}} =
+               AnalyticsOwner.apply_inventory(
+                 vuln,
+                 Keyword.put(opts, :publish_event_fn, fn _s, _e -> {:error, :timeout} end)
+               )
+
+      refute_received {:causal_broadcast, _}
+      refute_received {:handler_event, _}
+      flush_mailbox()
+
+      # Side-effect crashes/returns never fail an already-committed, published inventory event.
+      failing_opts =
+        opts
+        |> Keyword.put(:causal_broadcast_fn, fn _ -> throw(:pubsub_boom) end)
+        |> Keyword.put(:event_handler_runner, fn _ -> raise "handler boom" end)
+
+      assert {:ok, %{status: :applied, published?: true}} =
+               AnalyticsOwner.apply_inventory(vuln, failing_opts)
+    end
   end
 
   defp assert_seeded_match(event, name, recovery, group) do

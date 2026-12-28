@@ -473,4 +473,56 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
     assert results(ep, revoked) == []
     assert Ash.get!(Endpoint, ep.id, actor: system).applied_revision == config["revision"]
   end
+
+  test "demote_superseded advances webhook_group_times and demotes out-of-order terminal events directly",
+       %{system: system} do
+    ep = endpoint(system, secret("synthetic-supersede-key"))
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    build = fn endpoint_record, state, seconds_ago ->
+      payload = %{
+        "repository" => %{"id" => 4242, "full_name" => "example/widget"},
+        "deployment" => %{"environment" => "blue", "sha" => "abc123"},
+        "deployment_status" => %{
+          "state" => state,
+          "created_at" => now |> DateTime.shift(second: -seconds_ago) |> DateTime.to_iso8601()
+        }
+      }
+
+      {:ok, event} =
+        GitHub.normalize(endpoint_record, Ecto.UUID.generate(), "deployment_status", payload, now)
+
+      event
+    end
+
+    failure = build.(ep, "failure", 120)
+    success = build.(ep, "success", 60)
+
+    [checked_success, checked_failure] = Ingress.demote_superseded([success, failure])
+    assert checked_success.unmapped["log_attributes"]["current"] == "true"
+    assert checked_failure.unmapped["log_attributes"]["current"] == "false"
+
+    %{rows: [[stored]]} =
+      Repo.query!(
+        "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2",
+        Ingress.group_key(success.unmapped["log_attributes"])
+      )
+
+    assert NaiveDateTime.compare(stored, DateTime.to_naive(success.time)) == :eq
+
+    # Re-evaluating the winning event is idempotent.
+    [rechecked] = Ingress.demote_superseded([checked_success])
+    assert rechecked.unmapped["log_attributes"]["current"] == "true"
+
+    # Unknown endpoints are left untouched without inserting watermark state.
+    unknown_ep = %{ep | id: Ecto.UUID.generate()}
+    unknown_event = build.(unknown_ep, "failure", 30)
+    assert [^unknown_event] = Ingress.demote_superseded([unknown_event])
+
+    assert %{rows: []} =
+             Repo.query!(
+               "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2",
+               Ingress.group_key(unknown_event.unmapped["log_attributes"])
+             )
+  end
 end
