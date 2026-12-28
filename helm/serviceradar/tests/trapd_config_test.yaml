@@ -62,6 +62,14 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
+            name: TRAPD_SPOOL_PERSISTENT
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
             name: TRAPD_STATE_DIR
             value: /var/lib/serviceradar/trapd
         documentSelector:
@@ -88,6 +96,14 @@ tests:
       trapd.existingClaim: example-trap-spool
       trapd.replicaCount: 1
     asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_SPOOL_PERSISTENT
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
       - contains:
           path: spec.template.spec.volumes
           content:

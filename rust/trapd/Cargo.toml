@@ -30,6 +30,7 @@ tonic-prost = { workspace = true }
 tonic-reflection = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 criterion = { workspace = true }
 hegeltest = { workspace = true }
 loom = { workspace = true }

@@ -34,19 +34,22 @@ Traps complement polling by pushing urgent events:
 2. Make the trap listener reachable only from trusted device networks, for example through a private `LoadBalancer`, private `NodePort`, VPN-routed service, or Docker Compose port mapping. Keep the actual collector address in private operations material; see [Kubernetes External Ingestion](./kubernetes-ingestion.md).
 3. Confirm delivery with `tcpdump` or `kubectl logs` on the trap receiver pod.
 
-By default, Helm uses `emptyDir` for the local spool. It survives a container
-restart in the same pod. Deleting or replacing the pod discards queued batches,
-including any informs already acknowledged on local sync. To keep the backlog
-across pod replacements, set `trapd.existingClaim` to a dedicated writable PVC
-and `trapd.replicaCount` to `1`. The chart then uses `Recreate` to avoid two
-writers. Plan for a gap in UDP reception while Kubernetes replaces the pod.
+Trapd allows 500 ms from the first inform in a batch for a JetStream
+acknowledgement. If the deadline expires, it spools the same compressed OTLP
+bytes and message ID for replay. A full or failed spool leaves the inform
+unanswered so the device can retry.
 
-Before upgrading an existing `trapd` instance with persistent spool storage from
-a pre-OTLP (JSON) release, drain its local spool while connected to the broker.
-The OTLP-only binary never replays legacy JSON spool batches: if any remain on
-disk at startup, `trapd` moves them into `<state_dir>/spool/quarantine/` and
-logs a warning so previously acknowledged files stay inspectable without
-blocking new OTLP trap deliveries.
+Helm uses `emptyDir` by default. That queue survives container restarts in
+the same pod. Trapd waits for JetStream to confirm delivery before answering
+an inform. Pod replacement can discard queued traps.
+
+For a durable queue, set `trapd.existingClaim` to a dedicated writable PVC
+and `trapd.replicaCount` to `1`. The chart uses `Recreate` to keep a single
+writer. Allow for a gap in UDP reception during pod replacement. Compose
+mounts the named `trapd-data` volume. With persistent storage, trapd can
+answer an inform after syncing both the file and its directory. Set
+`TRAPD_SPOOL_PERSISTENT=true` on standalone installations only when the
+state directory survives replacement of the receiver.
 
 **trapd security:** trapd's gRPC interface supports a `SecurityMode` of `mtls` (the default) or `none`. When `grpc_listen_addr` is set, `none` is rejected — the gRPC endpoint must use `mtls`. The default gRPC health/listener address is `0.0.0.0:50043`. Keep the trap UDP port (162) and the gRPC port restricted to trusted networks.
 

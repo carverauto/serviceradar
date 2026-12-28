@@ -90,13 +90,6 @@ async fn main() -> Result<()> {
         "Starting trap receiver on {} (partition={}, workers={}, state_dir={})",
         cfg.listen_addr, cfg.partition, cfg.workers, cfg.state_dir
     );
-    if cfg.workers > 1 {
-        warn!(
-            "workers={} requested; SO_REUSEPORT hashes 4-tuple without a source-address BPF filter and may reorder traps from multi-port senders",
-            cfg.workers
-        );
-    }
-
     if cfg.grpc_listen_addr.is_some() {
         let grpc_cfg = cfg.clone();
         tokio::spawn(async move {
@@ -119,16 +112,7 @@ async fn main() -> Result<()> {
         .listen_addr
         .parse()
         .with_context(|| format!("invalid listen_addr {}", cfg.listen_addr))?;
-    let reuse_port = cfg.workers > 1;
-    let mut receivers = Vec::with_capacity(cfg.workers);
-    for _ in 0..cfg.workers {
-        receivers.push(udp::UdpBatchReceiver::bind(
-            listen_addr,
-            cfg.rcvbuf_bytes,
-            reuse_port,
-            &metrics,
-        )?);
-    }
+    let receiver = udp::UdpBatchReceiver::bind(listen_addr, cfg.rcvbuf_bytes, &metrics)?;
 
     let creds_path = cfg.nats_creds_path();
     let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
@@ -208,10 +192,7 @@ async fn main() -> Result<()> {
     let transport: Arc<dyn publisher::BatchTransport> = Arc::new(
         publisher::JetStreamTransport::new(js, cert_policy.map(Arc::new)),
     );
-    let mut outcome_rxs = Vec::with_capacity(receivers.len());
     let (outcome_tx, outcome_rx) = tokio::sync::mpsc::unbounded_channel();
-    outcome_rxs.push(outcome_rx);
-    let extra_workers = receivers.len().saturating_sub(1);
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_sig = Arc::clone(&shutdown);
@@ -228,47 +209,23 @@ async fn main() -> Result<()> {
         pub_metrics,
         pub_rx,
         outcome_tx,
+        cfg.spool_persistent,
     ));
 
-    let mut worker_handles = Vec::with_capacity(receivers.len());
-    let mut first_outcome = outcome_rxs.pop();
-    for (idx, rx_sock) in receivers.into_iter().enumerate() {
-        let w_cfg = cfg.clone();
-        let w_metrics = Arc::clone(&metrics);
-        let w_catalog = catalog_manager.subscribe();
-        let w_pub_tx = pub_tx.clone();
-        let w_shutdown = Arc::clone(&shutdown);
-        let w_outcome_rx = if idx == 0 {
-            first_outcome.take().unwrap()
-        } else {
-            let (_unused_tx, unused_rx) = tokio::sync::mpsc::unbounded_channel();
-            unused_rx
-        };
-        let handle = std::thread::Builder::new()
-            .name(format!("trapd-worker-{idx}"))
-            .spawn(move || {
-                engine::run_worker(
-                    rx_sock,
-                    w_cfg,
-                    w_metrics,
-                    w_catalog,
-                    w_pub_tx,
-                    w_outcome_rx,
-                    w_shutdown,
-                );
-            })
-            .context("failed to spawn trapd worker thread")?;
-        worker_handles.push(handle);
-    }
-    if extra_workers > 0 {
-        warn!("inform outcome forwarding currently binds to worker 0 when workers > 1");
-    }
-    drop(pub_tx);
+    let catalog = catalog_manager.subscribe();
+    let worker = std::thread::Builder::new()
+        .name("trapd-worker".to_owned())
+        .spawn(move || {
+            engine::run_worker(
+                receiver, cfg, metrics, catalog, pub_tx, outcome_rx, shutdown,
+            );
+        })
+        .context("failed to spawn trapd worker thread")?;
 
-    for handle in worker_handles {
-        let _ = handle.join();
-    }
-    let _ = publisher_handle.await;
+    tokio::task::spawn_blocking(|| worker.join())
+        .await?
+        .map_err(|_| anyhow::anyhow!("trapd worker panicked"))?;
+    publisher_handle.await?;
     Ok(())
 }
 

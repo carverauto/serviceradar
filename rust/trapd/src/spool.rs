@@ -63,6 +63,7 @@ impl DiskSpool {
         fs::create_dir_all(&root)
             .with_context(|| format!("failed to create spool directory {}", root.display()))?;
 
+        sync_dir(state_dir)?;
         let mut spool = Self {
             root,
             max_bytes,
@@ -177,18 +178,14 @@ impl DiskSpool {
             .collect()
     }
 
-    /// Persists a batch durably at the tail of its block queue.
-    pub fn enqueue(&mut self, block_idx: u8, batch: &SpooledBatch) -> Result<()> {
+    #[cfg(test)]
+    pub fn enqueue(&mut self, block_idx: u8, batch: &SpooledBatch) -> Result<u64> {
         self.enqueue_at(block_idx, batch, false)
     }
 
-    /// Persists a failed live batch at the head of its block queue so it replays
-    /// ahead of newer batches that spooled while it was in flight.
-    pub fn enqueue_front(&mut self, block_idx: u8, batch: &SpooledBatch) -> Result<()> {
-        self.enqueue_at(block_idx, batch, true)
-    }
-
-    fn enqueue_at(&mut self, block_idx: u8, batch: &SpooledBatch, front: bool) -> Result<()> {
+    /// Return the sequence after the file and its directory entry are synced.
+    /// A failed live publish goes before any batches that arrived during it.
+    pub fn enqueue_at(&mut self, block_idx: u8, batch: &SpooledBatch, front: bool) -> Result<u64> {
         let encoded = encode_batch(batch)?;
         let size = encoded.len() as u64;
         if self.total_bytes.saturating_add(size) > self.max_bytes {
@@ -206,7 +203,10 @@ impl DiskSpool {
             files: BTreeMap::new(),
             next_seq: INITIAL_TAIL_SEQ,
         });
-        fs::create_dir_all(&queue.dir)?;
+        if queue.files.is_empty() {
+            fs::create_dir_all(&queue.dir)?;
+            sync_dir(&self.root)?;
+        }
 
         let seq = if front {
             queue
@@ -236,7 +236,7 @@ impl DiskSpool {
             file.sync_all()?;
         }
         fs::rename(&tmp_path, &final_path)?;
-        sync_dir(&queue.dir);
+        sync_dir(&queue.dir)?;
 
         if !front {
             queue.next_seq = seq + 1;
@@ -244,7 +244,7 @@ impl DiskSpool {
         queue.files.insert(seq, (final_path, size));
         self.total_bytes = self.total_bytes.saturating_add(size);
         self.total_batches = self.total_batches.saturating_add(1);
-        Ok(())
+        Ok(seq)
     }
 
     /// Reads the oldest batch for `block_idx` without removing it.
@@ -264,7 +264,11 @@ impl DiskSpool {
 
     /// Reads the oldest valid batch for `block_idx`, moving any incompatible or
     /// corrupt head batch into `<spool>/quarantine/` so it cannot block replay.
-    pub fn peek_replayable(&mut self, block_idx: u8) -> Result<Option<(u64, SpooledBatch)>> {
+    pub fn peek_replayable(
+        &mut self,
+        block_idx: u8,
+        mut on_quarantine: impl FnMut(u64),
+    ) -> Result<Option<(u64, SpooledBatch)>> {
         loop {
             let Some((seq, path)) = self
                 .blocks
@@ -278,6 +282,7 @@ impl DiskSpool {
                 Ok(batch) => return Ok(Some((seq, batch))),
                 Err(ReadBatchError::Invalid(err)) => {
                     let dest = quarantine_file(&self.root, block_idx, &path)?;
+                    on_quarantine(seq);
                     if let Some(queue) = self.blocks.get_mut(&block_idx) {
                         if let Some((_, size)) = queue.files.remove(&seq) {
                             self.total_bytes = self.total_bytes.saturating_sub(size);
@@ -309,7 +314,7 @@ impl DiskSpool {
         if path.exists() {
             fs::remove_file(&path)
                 .with_context(|| format!("failed to remove spooled batch {}", path.display()))?;
-            sync_dir(&queue.dir);
+            sync_dir(&queue.dir)?;
         }
         self.total_bytes = self.total_bytes.saturating_sub(size);
         self.total_batches = self.total_batches.saturating_sub(1);
@@ -377,7 +382,10 @@ fn decode_batch(block_idx: u8, data: Bytes) -> Result<SpooledBatch> {
     })
 }
 
-fn read_batch_file(block_idx: u8, path: &Path) -> std::result::Result<SpooledBatch, ReadBatchError> {
+fn read_batch_file(
+    block_idx: u8,
+    path: &Path,
+) -> std::result::Result<SpooledBatch, ReadBatchError> {
     let mut buf = Vec::new();
     let mut file = File::open(path)
         .with_context(|| format!("failed to open spooled batch {}", path.display()))
@@ -416,136 +424,20 @@ fn quarantine_file(root: &Path, block_idx: u8, src: &Path) -> Result<PathBuf> {
         )
     })?;
     if let Some(src_dir) = src.parent() {
-        sync_dir(src_dir);
+        sync_dir(src_dir)?;
     }
-    sync_dir(&dest_dir);
+    sync_dir(&dest_dir)?;
     Ok(dest)
 }
 
-fn sync_dir(dir: &Path) {
-    if let Ok(file) = File::open(dir) {
-        let _ = file.sync_all();
-    }
+fn sync_dir(dir: &Path) -> Result<()> {
+    File::open(dir)
+        .and_then(|file| file.sync_all())
+        .with_context(|| format!("failed to sync trap spool directory {}", dir.display()))
 }
 
 #[cfg(test)]
 mod properties;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
-
-    fn sample_batch(block: Block, msg_id: &str, payload: &[u8]) -> SpooledBatch {
-        SpooledBatch {
-            block,
-            subject: snmp_trap::trap_subject("site01", block),
-            msg_id: msg_id.to_string(),
-            records: 3,
-            payload: Bytes::copy_from_slice(payload),
-        }
-    }
-
-    #[test]
-    fn replay_rejects_an_unknown_codec_and_shares_the_read_buffer() {
-        let original = sample_batch(Block::from_index(3).unwrap(), "batch-1", b"compressed");
-        let mut raw = encode_batch(&original).unwrap();
-        raw[5] = 0;
-        assert!(decode_batch(3, Bytes::copy_from_slice(&raw)).is_err());
-        raw[5] = OTLP_ZSTD;
-        let bytes = Bytes::from(raw);
-        let batch = decode_batch(3, bytes.clone()).unwrap();
-        assert_eq!(batch, original);
-        assert_eq!(
-            batch.payload.as_ptr(),
-            bytes[bytes.len() - batch.payload.len()..].as_ptr()
-        );
-    }
-
-    #[test]
-    fn spool_persists_fifo_and_recovers_after_reopen() {
-        let dir = tempfile::tempdir().unwrap();
-        let block = Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)));
-        let idx = block.as_u8();
-
-        {
-            let mut spool = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
-            spool
-                .enqueue(idx, &sample_batch(block, "m1", b"first"))
-                .unwrap();
-            spool
-                .enqueue(idx, &sample_batch(block, "m2", b"second"))
-                .unwrap();
-            assert_eq!(spool.total_batches(), 2);
-            assert!(spool.has_block(idx));
-        }
-
-        let mut reopened = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
-        assert_eq!(reopened.total_batches(), 2);
-
-        let (seq1, b1) = reopened.peek_oldest(idx).unwrap().unwrap();
-        assert_eq!(b1.msg_id, "m1");
-        assert_eq!(b1.payload.as_ref(), b"first");
-        reopened.remove(idx, seq1).unwrap();
-
-        let (seq2, b2) = reopened.peek_oldest(idx).unwrap().unwrap();
-        assert_eq!(b2.msg_id, "m2");
-        assert_eq!(b2.payload.as_ref(), b"second");
-        reopened.remove(idx, seq2).unwrap();
-
-        assert_eq!(reopened.total_batches(), 0);
-        assert_eq!(reopened.total_bytes(), 0);
-        assert!(!reopened.has_block(idx));
-    }
-
-    #[test]
-    fn recover_quarantines_legacy_codec_and_keeps_valid_otlp_batches() {
-        let dir = tempfile::tempdir().unwrap();
-        let block = Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 30)));
-        let idx = block.as_u8();
-        let block_dir = dir.path().join("spool").join(format!("b{idx:03}"));
-        fs::create_dir_all(&block_dir).unwrap();
-
-        let legacy = sample_batch(block, "legacy-json", b"{\"trap\":1}");
-        let mut legacy_raw = encode_batch(&legacy).unwrap();
-        legacy_raw[5] = 0;
-        let legacy_path = block_dir.join(format!("{:020}.batch", INITIAL_TAIL_SEQ));
-        fs::write(&legacy_path, &legacy_raw).unwrap();
-
-        let valid = sample_batch(block, "otlp-1", b"zstd-payload");
-        let valid_raw = encode_batch(&valid).unwrap();
-        let valid_path = block_dir.join(format!("{:020}.batch", INITIAL_TAIL_SEQ + 1));
-        fs::write(&valid_path, &valid_raw).unwrap();
-
-        let mut reopened = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
-        assert_eq!(reopened.total_batches(), 1);
-        assert_eq!(reopened.total_bytes(), valid_raw.len() as u64);
-        assert!(!legacy_path.exists());
-        let quarantined = dir
-            .path()
-            .join("spool")
-            .join("quarantine")
-            .join(format!("b{idx:03}"))
-            .join(format!("{:020}.batch", INITIAL_TAIL_SEQ));
-        assert_eq!(fs::read(&quarantined).unwrap(), legacy_raw);
-
-        let (seq, batch) = reopened.peek_replayable(idx).unwrap().unwrap();
-        assert_eq!(batch, valid);
-        reopened.remove(idx, seq).unwrap();
-        assert_eq!(reopened.total_batches(), 0);
-        assert!(!reopened.has_block(idx));
-    }
-
-    #[test]
-    fn spool_rejects_when_max_bytes_exceeded() {
-        let dir = tempfile::tempdir().unwrap();
-        let block = Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20)));
-        let idx = block.as_u8();
-        let mut spool = DiskSpool::open(dir.path(), 64).unwrap();
-        let err = spool
-            .enqueue(idx, &sample_batch(block, "big", &[0u8; 128]))
-            .expect_err("expected spool full error");
-        assert!(err.to_string().contains("spool full"));
-        assert_eq!(spool.total_batches(), 0);
-    }
-}
+mod tests;

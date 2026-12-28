@@ -7,7 +7,7 @@
 //!   batches for that block append to the spool until the block drains.
 //! - Retries reuse exact payload bytes and `Nats-Msg-Id`.
 //! - Workers receive [`BatchOutcome::Stored`] ONLY after durable JetStream ack
-//!   or fsynced spool persistence, ensuring inform responses follow durability.
+//!   or a synced persistent volume, ensuring inform responses follow durability.
 
 use crate::metrics::Metrics;
 use crate::msg_id::build_trap_headers;
@@ -17,7 +17,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use prost::bytes::Bytes;
 use serviceradar_cert_policy::nats::Guard as CertPolicyGuard;
 use snmp_trap::{BatchId, Block};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -32,6 +32,7 @@ const INITIAL_BACKOFF: Duration = Duration::from_millis(50);
 /// A sealed batch handed from a receive worker to the publisher task.
 pub struct PendingBatch {
     pub batch_id: BatchId,
+    pub inform_deadline: Option<tokio::time::Instant>,
     pub block: Block,
     pub subject: String,
     pub msg_id: String,
@@ -42,7 +43,7 @@ pub struct PendingBatch {
 /// Durability outcome reported back to the receive worker for inform tracking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchOutcome {
-    /// Durably acknowledged by JetStream OR synced to the disk spool.
+    /// Durably acknowledged by JetStream or synced to persistent storage.
     Stored(BatchId),
     /// Neither acknowledged nor spooled; informs in this batch must stay unanswered.
     Lost(BatchId),
@@ -98,8 +99,15 @@ impl BatchTransport for JetStreamTransport {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LiveBatch {
+    id: BatchId,
+    inform_deadline: Option<tokio::time::Instant>,
+}
+
+#[derive(Clone, Copy)]
 enum BatchOrigin {
-    Live(BatchId),
+    Live(LiveBatch),
     Spooled(u64),
 }
 
@@ -118,7 +126,14 @@ pub async fn run_publisher(
     metrics: Arc<Metrics>,
     mut rx: mpsc::Receiver<PendingBatch>,
     outcome_tx: mpsc::UnboundedSender<BatchOutcome>,
+    spool_persistent: bool,
 ) {
+    let mut receipts = Receipts {
+        outcome_tx,
+        spool_persistent,
+        waiting: HashMap::new(),
+    };
+    let mut paused = HashSet::new();
     metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
 
     let mut in_flight: HashSet<u8> = HashSet::new();
@@ -130,10 +145,12 @@ pub async fn run_publisher(
     loop {
         // Schedule replay for any idle block that has spooled batches.
         for idx in spool.blocks_with_spooled() {
-            if in_flight.contains(&idx) {
+            if in_flight.contains(&idx) || paused.contains(&idx) {
                 continue;
             }
-            match spool.peek_replayable(idx) {
+            match spool.peek_replayable(idx, |seq| {
+                receipts.finish_replay(idx, seq, BatchOutcome::Lost)
+            }) {
                 Ok(Some((seq, batch))) => {
                     metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
                     in_flight.insert(idx);
@@ -162,6 +179,7 @@ pub async fn run_publisher(
                 match maybe_batch {
                     Some(pending) => {
                         let idx = pending.block.as_u8();
+                        let live = LiveBatch {id: pending.batch_id, inform_deadline: pending.inform_deadline};
                         let spooled_form = SpooledBatch {
                             block: pending.block,
                             subject: pending.subject,
@@ -170,22 +188,14 @@ pub async fn run_publisher(
                             payload: pending.payload,
                         };
                         if in_flight.contains(&idx) || spool.has_block(idx) {
-                            persist_and_notify(
-                                &mut spool,
-                                idx,
-                                &spooled_form,
-                                pending.batch_id,
-                                false,
-                                &metrics,
-                                &outcome_tx,
-                            );
+                            receipts.persist(&mut spool, &spooled_form, live, false, &metrics);
                         } else {
                             in_flight.insert(idx);
                             tasks.push(spawn_publish(
                                 Arc::clone(&transport),
                                 idx,
                                 spooled_form,
-                                BatchOrigin::Live(pending.batch_id),
+                                BatchOrigin::Live(live),
                             ));
                         }
                     }
@@ -196,6 +206,7 @@ pub async fn run_publisher(
                 in_flight.remove(&done.block_idx);
                 match (done.origin, done.result) {
                     (BatchOrigin::Spooled(seq), Ok(())) => {
+                        receipts.finish_replay(done.block_idx, seq, BatchOutcome::Stored);
                         if let Err(err) = spool.remove(done.block_idx, seq) {
                             log::error!("failed to remove replayed batch: {err:#}");
                         }
@@ -207,69 +218,84 @@ pub async fn run_publisher(
                             .fetch_add(done.batch.records as u64, Ordering::Relaxed);
                         metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
                     }
-                    (BatchOrigin::Live(bid), Ok(())) => {
+                    (BatchOrigin::Live(live), Ok(())) => {
                         metrics
                             .published
                             .fetch_add(done.batch.records as u64, Ordering::Relaxed);
-                        let _ = outcome_tx.send(BatchOutcome::Stored(bid));
+                        let _ = receipts.outcome_tx.send(BatchOutcome::Stored(live.id));
                     }
                     (BatchOrigin::Spooled(_), Err(err)) => {
+                        // Back off until the next tick. On shutdown leave a
+                        // failed replay on disk instead of retrying forever.
+                        paused.insert(done.block_idx);
                         log::warn!(
                             "spool replay failed for block b{:03}: {err:#}",
                             done.block_idx
                         );
                     }
-                    (BatchOrigin::Live(bid), Err(err)) => {
+                    (BatchOrigin::Live(live), Err(err)) => {
                         log::warn!(
                             "publish failed for block b{:03}; spooling: {err:#}",
                             done.block_idx
                         );
-                        persist_and_notify(
-                            &mut spool,
-                            done.block_idx,
-                            &done.batch,
-                            bid,
-                            true,
-                            &metrics,
-                            &outcome_tx,
-                        );
+                        receipts.persist(&mut spool, &done.batch, live, true, &metrics);
                     }
                 }
             }
-            _ = replay_ticker.tick(), if !spool.blocks_with_spooled().is_empty() => {}
+            _ = replay_ticker.tick(), if !rx_closed && spool.total_batches() > 0 => { paused.clear(); }
         }
     }
 }
 
-fn persist_and_notify(
-    spool: &mut DiskSpool,
-    block_idx: u8,
-    batch: &SpooledBatch,
-    batch_id: BatchId,
-    front: bool,
-    metrics: &Metrics,
-    outcome_tx: &mpsc::UnboundedSender<BatchOutcome>,
-) {
-    let result = if front {
-        spool.enqueue_front(block_idx, batch)
-    } else {
-        spool.enqueue(block_idx, batch)
-    };
-    match result {
-        Ok(()) => {
-            metrics
-                .spooled
-                .fetch_add(batch.records as u64, Ordering::Relaxed);
-            metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
-            let _ = outcome_tx.send(BatchOutcome::Stored(batch_id));
+/// Only the publisher owns the map. A process restart discards both these
+/// entries and the matching receive worker's in-memory inform tracker.
+struct Receipts {
+    outcome_tx: mpsc::UnboundedSender<BatchOutcome>,
+    spool_persistent: bool,
+    waiting: HashMap<(u8, u64), BatchId>,
+}
+
+impl Receipts {
+    fn finish_replay(&mut self, block: u8, seq: u64, outcome: fn(BatchId) -> BatchOutcome) {
+        if let Some(id) = self.waiting.remove(&(block, seq)) {
+            let _ = self.outcome_tx.send(outcome(id));
         }
-        Err(err) => {
-            metrics
-                .failed
-                .fetch_add(batch.records as u64, Ordering::Relaxed);
-            log::error!("failed to spool batch for block b{block_idx:03}: {err:#}");
-            let _ = outcome_tx.send(BatchOutcome::Lost(batch_id));
-        }
+    }
+
+    fn persist(
+        &mut self,
+        spool: &mut DiskSpool,
+        batch: &SpooledBatch,
+        live: LiveBatch,
+        front: bool,
+        metrics: &Metrics,
+    ) {
+        let block = batch.block.as_u8();
+        let outcome = match spool.enqueue_at(block, batch, front) {
+            Ok(seq) => {
+                metrics
+                    .spooled
+                    .fetch_add(batch.records as u64, Ordering::Relaxed);
+                metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
+                if !self.spool_persistent {
+                    // An emptyDir survives a container restart but not pod
+                    // replacement. Only a broker ack can release these replies.
+                    if live.inform_deadline.is_some() {
+                        self.waiting.insert((block, seq), live.id);
+                    }
+                    return;
+                }
+                BatchOutcome::Stored(live.id)
+            }
+            Err(err) => {
+                metrics
+                    .failed
+                    .fetch_add(batch.records as u64, Ordering::Relaxed);
+                log::error!("failed to spool batch for block b{block:03}: {err:#}");
+                BatchOutcome::Lost(live.id)
+            }
+        };
+        let _ = self.outcome_tx.send(outcome);
     }
 }
 
@@ -280,7 +306,23 @@ fn spawn_publish(
     origin: BatchOrigin,
 ) -> Pin<Box<dyn Future<Output = PublishResult> + Send>> {
     Box::pin(async move {
-        let result = publish_with_retry(&*transport, &batch).await;
+        let result = match origin {
+            BatchOrigin::Live(LiveBatch {
+                inform_deadline: Some(deadline),
+                ..
+            }) => {
+                // Charge batching, publisher queueing, retries and PubAck
+                // against the same budget measured at datagram receipt.
+                if deadline <= tokio::time::Instant::now() {
+                    Err(anyhow::anyhow!("inform deadline elapsed in queue"))
+                } else {
+                    tokio::time::timeout_at(deadline, publish_with_retry(&*transport, &batch))
+                        .await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("inform PubAck timeout")))
+                }
+            }
+            _ => publish_with_retry(&*transport, &batch).await,
+        };
         PublishResult {
             block_idx,
             batch,
@@ -314,231 +356,4 @@ async fn publish_with_retry(transport: &dyn BatchTransport, batch: &SpooledBatch
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use snmp_trap::Batcher;
-    use std::net::{IpAddr, Ipv4Addr};
-    use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
-
-    struct RecordedPublish {
-        msg_id: String,
-    }
-
-    struct FakeTransport {
-        fail: AtomicBool,
-        published: Mutex<Vec<RecordedPublish>>,
-    }
-
-    impl FakeTransport {
-        fn new(fail: bool) -> Self {
-            Self {
-                fail: AtomicBool::new(fail),
-                published: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl BatchTransport for FakeTransport {
-        fn publish(
-            &self,
-            _subject: String,
-            msg_id: String,
-            _payload: Bytes,
-        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
-            let should_fail = self.fail.load(Ordering::Relaxed);
-            Box::pin(async move {
-                if should_fail {
-                    anyhow::bail!("broker unreachable");
-                }
-                self.published
-                    .lock()
-                    .unwrap()
-                    .push(RecordedPublish { msg_id });
-                Ok(())
-            })
-        }
-    }
-
-    fn make_batch_id(ip: Ipv4Addr, payload: &[u8]) -> (BatchId, Block) {
-        let mut batcher = Batcher::new();
-        let addr = IpAddr::V4(ip);
-        let id = batcher.push(addr, payload, Duration::ZERO);
-        (id, Block::of(addr))
-    }
-
-    #[tokio::test]
-    async fn spools_on_broker_outage_and_replays_oldest_first_before_newer() {
-        let dir = tempfile::tempdir().unwrap();
-        let spool = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
-        let transport = Arc::new(FakeTransport::new(true));
-        let metrics = Arc::new(Metrics::default());
-        let (tx, rx) = mpsc::channel(16);
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
-
-        let handle = tokio::spawn(run_publisher(
-            transport.clone(),
-            spool,
-            metrics.clone(),
-            rx,
-            out_tx,
-        ));
-
-        let ip = Ipv4Addr::new(192, 0, 2, 10);
-        let (id1, block) = make_batch_id(ip, b"one");
-        let (id2, _) = make_batch_id(ip, b"two");
-        let subject = snmp_trap::trap_subject("site01", block);
-
-        tx.send(PendingBatch {
-            batch_id: id1,
-            block,
-            subject: subject.clone(),
-            msg_id: "msg-1".into(),
-            records: 1,
-            payload: Bytes::from_static(b"first"),
-        })
-        .await
-        .unwrap();
-        tx.send(PendingBatch {
-            batch_id: id2,
-            block,
-            subject: subject.clone(),
-            msg_id: "msg-2".into(),
-            records: 1,
-            payload: Bytes::from_static(b"second"),
-        })
-        .await
-        .unwrap();
-
-        // Both must be marked Stored only after spooling succeeds.
-        let o1 = out_rx.recv().await.unwrap();
-        let o2 = out_rx.recv().await.unwrap();
-        assert!(matches!(o1, BatchOutcome::Stored(_)));
-        assert!(matches!(o2, BatchOutcome::Stored(_)));
-        assert_eq!(metrics.spool_batches.load(Ordering::Relaxed), 2);
-
-        // Broker comes back: spooled batches replay FIFO before newer batches.
-        transport.fail.store(false, Ordering::Relaxed);
-        let (id3, _) = make_batch_id(ip, b"three");
-        tx.send(PendingBatch {
-            batch_id: id3,
-            block,
-            subject,
-            msg_id: "msg-3".into(),
-            records: 1,
-            payload: Bytes::from_static(b"third"),
-        })
-        .await
-        .unwrap();
-        drop(tx);
-        handle.await.unwrap();
-
-        let published = transport.published.lock().unwrap();
-        let ids: Vec<&str> = published.iter().map(|p| p.msg_id.as_str()).collect();
-        assert_eq!(ids, vec!["msg-1", "msg-2", "msg-3"]);
-        assert_eq!(metrics.spool_batches.load(Ordering::Relaxed), 0);
-        assert_eq!(metrics.replayed.load(Ordering::Relaxed), 3);
-    }
-
-    #[tokio::test]
-    async fn corrupt_spooled_head_is_quarantined_and_live_delivery_continues() {
-        let dir = tempfile::tempdir().unwrap();
-        let ip = Ipv4Addr::new(192, 0, 2, 12);
-        let (id1, block) = make_batch_id(ip, b"live-after-corrupt");
-        let idx = block.as_u8();
-        let subject = snmp_trap::trap_subject("site01", block);
-
-        let mut spool = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
-        spool
-            .enqueue(
-                idx,
-                &SpooledBatch {
-                    block,
-                    subject: subject.clone(),
-                    msg_id: "corrupt-head".into(),
-                    records: 1,
-                    payload: Bytes::from_static(b"payload"),
-                },
-            )
-            .unwrap();
-        let block_dir = dir.path().join("spool").join(format!("b{idx:03}"));
-        let head = std::fs::read_dir(&block_dir)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let mut raw = std::fs::read(&head).unwrap();
-        raw[5] = 0;
-        std::fs::write(&head, &raw).unwrap();
-
-        let transport = Arc::new(FakeTransport::new(false));
-        let metrics = Arc::new(Metrics::default());
-        let (tx, rx) = mpsc::channel(4);
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
-
-        let handle = tokio::spawn(run_publisher(
-            transport.clone(),
-            spool,
-            metrics.clone(),
-            rx,
-            out_tx,
-        ));
-
-        tx.send(PendingBatch {
-            batch_id: id1,
-            block,
-            subject,
-            msg_id: "live-msg".into(),
-            records: 1,
-            payload: Bytes::from_static(b"valid-otlp"),
-        })
-        .await
-        .unwrap();
-        drop(tx);
-        handle.await.unwrap();
-
-        assert_eq!(out_rx.recv().await, Some(BatchOutcome::Stored(id1)));
-        let published = transport.published.lock().unwrap();
-        let ids: Vec<&str> = published.iter().map(|p| p.msg_id.as_str()).collect();
-        assert_eq!(ids, vec!["live-msg"]);
-        assert_eq!(metrics.spool_batches.load(Ordering::Relaxed), 0);
-        let quarantined = dir
-            .path()
-            .join("spool")
-            .join("quarantine")
-            .join(format!("b{idx:03}"))
-            .join(head.file_name().unwrap());
-        assert!(quarantined.exists());
-    }
-
-    #[tokio::test]
-    async fn full_spool_during_outage_reports_lost_for_inform() {
-        let dir = tempfile::tempdir().unwrap();
-        // Tiny spool so fallback write fails.
-        let spool = DiskSpool::open(dir.path(), 8).unwrap();
-        let transport = Arc::new(FakeTransport::new(true));
-        let metrics = Arc::new(Metrics::default());
-        let (tx, rx) = mpsc::channel(4);
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
-
-        let handle = tokio::spawn(run_publisher(transport, spool, metrics.clone(), rx, out_tx));
-
-        let (id, block) = make_batch_id(Ipv4Addr::new(192, 0, 2, 11), b"x");
-        tx.send(PendingBatch {
-            batch_id: id,
-            block,
-            subject: snmp_trap::trap_subject("default", block),
-            msg_id: "msg-lost".into(),
-            records: 1,
-            payload: Bytes::from_static(b"too-big-for-spool"),
-        })
-        .await
-        .unwrap();
-        drop(tx);
-        handle.await.unwrap();
-
-        assert_eq!(out_rx.recv().await, Some(BatchOutcome::Lost(id)));
-        assert_eq!(metrics.failed.load(Ordering::Relaxed), 1);
-    }
-}
+mod tests;

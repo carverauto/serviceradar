@@ -34,7 +34,7 @@ fn store(
     now: Duration,
 ) -> bool {
     assert!(is_new(tracker, from, datagram, now));
-    tracker.wait_for(batch, from, &decode_inform(datagram))
+    tracker.wait_for(batch, from, &decode_inform(datagram), now)
 }
 
 fn sent(answers: Vec<Answer>) -> Vec<(SocketAddr, Vec<u8>)> {
@@ -222,4 +222,21 @@ fn a_response_repeats_the_request_without_its_error_and_padding() {
     assert_eq!(answer.community, COMMUNITY);
     assert_eq!(answer.req_id, 5);
     assert_eq!(answer.varbinds.count(), 1);
+}
+
+#[test]
+fn more_arrivals_do_not_extend_a_batch_deadline() {
+    let [first, second] = batches();
+    let mut tracker = InformTracker::new();
+    assert_eq!(tracker.first_waiting_at(first), None);
+    assert!(store(&mut tracker, first, sender(1), &inform(1), START));
+    let later = START + Duration::from_millis(75);
+    assert!(store(&mut tracker, first, sender(1), &inform(2), later));
+    assert!(store(&mut tracker, second, sender(1), &inform(3), later));
+    assert_eq!(tracker.first_waiting_at(first), Some(START));
+    assert_eq!(tracker.first_waiting_at(second), Some(later));
+    tracker.batch_lost(first);
+    assert_eq!(tracker.first_waiting_at(first), None);
+    tracker.batch_stored(second, later);
+    assert_eq!(tracker.first_waiting_at(second), None);
 }

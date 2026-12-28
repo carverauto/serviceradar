@@ -68,6 +68,8 @@ spec:
           value: "4222"
         - name: TRAPD_STATE_DIR
           value: {{ .Values.trapd.stateDir | default "/var/lib/serviceradar/trapd" | quote }}
+        - name: TRAPD_SPOOL_PERSISTENT
+          value: {{ ternary "true" "false" (not (empty $gate8.existingClaim)) | quote }}
         - name: TRAPD_PARTITION
           value: {{ coalesce .Values.partitionId (default (dict) .Values.agent).partitionId "default" | quote }}
         {{- if .Values.trapd.shippedCatalogPath }}

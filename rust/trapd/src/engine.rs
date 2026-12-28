@@ -78,7 +78,8 @@ pub fn run_worker(
         let after_now = start.elapsed();
         while let Some(batch) = batcher.next_sealed(after_now) {
             forward_otlp_batch(
-                batch,
+                &batch,
+                start,
                 &cfg,
                 &collector,
                 &mut request_buf,
@@ -86,6 +87,7 @@ pub fn run_worker(
                 &mut informs,
                 &metrics,
             );
+            batcher.recycle(batch);
         }
     }
 
@@ -93,7 +95,8 @@ pub fn run_worker(
     batcher.seal_all();
     while let Some(batch) = batcher.next_sealed(start.elapsed()) {
         forward_otlp_batch(
-            batch,
+            &batch,
+            start,
             &cfg,
             &collector,
             &mut request_buf,
@@ -101,6 +104,7 @@ pub fn run_worker(
             &mut informs,
             &metrics,
         );
+        batcher.recycle(batch);
     }
     receiver.record_final_drops(&metrics);
 }
@@ -155,7 +159,7 @@ fn process_datagram(
     encode_log_record_entry(&translated, observed_ns, observed_ns, collector, record_buf);
     let batch_id = batcher.push(source.ip(), record_buf, now);
     if let Pdu::Inform(ref inform) = trap.pdu
-        && !informs.wait_for(batch_id, source, inform)
+        && !informs.wait_for(batch_id, source, inform, now)
     {
         metrics
             .inform_dropped_unanswered
@@ -163,8 +167,10 @@ fn process_datagram(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn forward_otlp_batch(
-    batch: Batch,
+    batch: &Batch,
+    start: Instant,
     cfg: &Config,
     collector: &CollectorInfo<'_>,
     request_buf: &mut Vec<u8>,
@@ -184,7 +190,11 @@ fn forward_otlp_batch(
             return;
         }
     };
+    let inform_deadline = informs
+        .first_waiting_at(batch.id)
+        .map(|arrival| (start + arrival + Duration::from_millis(500)).into());
     let pending = PendingBatch {
+        inform_deadline,
         batch_id: batch.id,
         block: batch.block,
         subject: trap_subject(&cfg.partition, batch.block),
@@ -275,7 +285,8 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let mut request = Vec::new();
         forward_otlp_batch(
-            batch,
+            &batch,
+            Instant::now(),
             &cfg,
             &collector,
             &mut request,

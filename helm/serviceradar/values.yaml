@@ -2468,7 +2468,6 @@ bmpCollector:
     streamDiscardPolicy: "new"
     natsUrl: ""
     natsDomain: ""
-    natsCredsFile: ""
     natsTlsRequired: true
     natsTlsFirst: false
     natsTlsCaCertPath: "/etc/serviceradar/certs/root.pem"

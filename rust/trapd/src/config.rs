@@ -149,6 +149,9 @@ pub struct Config {
     pub rcvbuf_bytes: usize,
     #[serde(default = "default_spool_max_bytes")]
     pub spool_max_bytes: u64,
+    /// Only a spool that survives receiver replacement can authorize an inform reply.
+    #[serde(default)]
+    pub spool_persistent: bool,
     #[serde(default = "default_zstd_level")]
     pub zstd_level: i32,
     #[serde(default = "default_oversized_limit")]
@@ -205,6 +208,9 @@ impl Config {
         {
             self.rcvbuf_bytes = v.trim().parse()?;
         }
+        if let Ok(v) = std::env::var("TRAPD_SPOOL_PERSISTENT") {
+            self.spool_persistent = v.trim().parse()?;
+        }
         if let Ok(v) = std::env::var("TRAPD_SPOOL_MAX_BYTES")
             && !v.trim().is_empty()
         {
@@ -226,8 +232,8 @@ impl Config {
         if self.partition.is_empty() {
             anyhow::bail!("partition cannot be empty");
         }
-        if self.workers == 0 {
-            anyhow::bail!("workers must be > 0");
+        if self.workers != 1 {
+            anyhow::bail!("workers must be 1 until receive sockets enforce source affinity");
         }
         if let Some(creds_file) = &self.nats_creds_file
             && creds_file.trim().is_empty()
@@ -342,6 +348,7 @@ pub(crate) fn test_base_config() -> Config {
         workers: default_workers(),
         rcvbuf_bytes: default_rcvbuf_bytes(),
         spool_max_bytes: default_spool_max_bytes(),
+        spool_persistent: false,
         zstd_level: default_zstd_level(),
         oversized_limit: default_oversized_limit(),
         metrics_interval_secs: default_metrics_interval_secs(),
@@ -351,6 +358,17 @@ pub(crate) fn test_base_config() -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_worker_counts_that_cannot_preserve_inform_ownership() {
+        let mut cfg = test_base_config();
+        assert!(!cfg.spool_persistent);
+        for workers in [0, 2, 128] {
+            cfg.workers = workers;
+            let error = cfg.validate().unwrap_err();
+            assert!(error.to_string().contains("workers must be 1"));
+        }
+    }
 
     #[test]
     fn mtls_grpc_configuration_validates() {
