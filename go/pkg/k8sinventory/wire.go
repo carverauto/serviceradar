@@ -35,13 +35,15 @@ func endpointMessage(s Snapshot) *edgev1.K8SPublicEndpointsSnapshotV1 {
 		ClusterId:        s.ClusterID,
 		Endpoints:        mapRecords(s.Endpoints, fillEndpoint),
 		CorrelationHints: mapRecords(s.Hints, fillCorrelationHint),
+		EndpointCount:    proto.Uint32(uint32(len(s.Endpoints))),
 	}
 }
 
 func nodeMessage(s NodeSnapshot) *collectorv1.NodeSnapshot {
 	return &collectorv1.NodeSnapshot{
 		SchemaVersion: nodeSchema, ClusterId: s.ClusterID,
-		Nodes: mapRecords(s.Nodes, fillNodeInventory),
+		Nodes:     mapRecords(s.Nodes, fillNodeInventory),
+		NodeCount: proto.Uint32(uint32(len(s.Nodes))),
 	}
 }
 

@@ -40,6 +40,9 @@ defmodule ServiceRadar.TelemetryWriter.InventoryFramesTest do
           %{input | snapshot_proto: "{}"},
           nodes([%{node | cluster_id: "different-example"}]),
           nodes([%InventoryNode{}]),
+          nodes([], node_count: nil),
+          nodes([], node_count: 1),
+          nodes([node], node_count: nil),
           nodes([], schema_version: "unsupported"),
           nodes([], generated_at: "invalid")
         ] do
@@ -75,6 +78,11 @@ defmodule ServiceRadar.TelemetryWriter.InventoryFramesTest do
              K8sPublicEndpoints.parse_message(msg)
 
     assert {:ok, %{data: %{"endpoints" => []}}} = InventoryFrames.endpoints(endpoints([]))
+
+    hostname_only = %K8sPublicEndpointV1{hostname: "ingress.example", port: 443, protocol: "TCP"}
+
+    assert {:ok, %{data: %{"endpoints" => [%{"hostname" => "ingress.example", "port" => 443}]}}} =
+             InventoryFrames.endpoints(endpoints([hostname_only]))
   end
 
   test "reject incomplete attribution, inconsistent headers and invalid endpoint rows" do
@@ -88,9 +96,16 @@ defmodule ServiceRadar.TelemetryWriter.InventoryFramesTest do
           %{input | endpoint_count: 1},
           %{input | snapshot_proto: nodes([]).snapshot_proto},
           %{input | snapshot_proto: <<10, 4>>},
+          endpoints([], endpoint_count: nil),
+          endpoints([], endpoint_count: 1),
+          endpoints([%K8sPublicEndpointV1{ip: "192.0.2.21", port: 443}], endpoint_count: nil),
           endpoints([], agent_id: "unexpected"),
-          endpoints([%K8sPublicEndpointV1{port: 0}]),
-          endpoints([%K8sPublicEndpointV1{port: 443, cluster_id: "other-example"}])
+          endpoints([%K8sPublicEndpointV1{ip: "192.0.2.21", port: 0}]),
+          endpoints([%K8sPublicEndpointV1{port: 443}]),
+          endpoints([%K8sPublicEndpointV1{ip: " ", hostname: "\t", port: 443}]),
+          endpoints([
+            %K8sPublicEndpointV1{ip: "192.0.2.21", port: 443, cluster_id: "other-example"}
+          ])
         ] do
       assert {:error, :invalid_k8s_public_endpoints_snapshot} = InventoryFrames.endpoints(invalid)
     end
@@ -112,7 +127,8 @@ defmodule ServiceRadar.TelemetryWriter.InventoryFramesTest do
           schema_version: "serviceradar.k8s_nodes.v1",
           cluster_id: @cluster,
           generated_at: @time,
-          nodes: rows
+          nodes: rows,
+          node_count: length(rows)
         },
         overrides
       )
@@ -134,7 +150,8 @@ defmodule ServiceRadar.TelemetryWriter.InventoryFramesTest do
           schema_version: "serviceradar.k8s_public_endpoints.v1",
           cluster_id: @cluster,
           generated_at: @time,
-          endpoints: rows
+          endpoints: rows,
+          endpoint_count: length(rows)
         },
         overrides
       )

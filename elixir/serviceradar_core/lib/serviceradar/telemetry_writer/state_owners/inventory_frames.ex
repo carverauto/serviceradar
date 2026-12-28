@@ -14,7 +14,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryFrames do
   def nodes(input) do
     with {:ok, %NodeSnapshot{schema_version: @nodes} = snap} <- decode(input, NodeSnapshot),
          true <- valid?(input, snap),
-         true <- length(snap.nodes) == field(input, :node_count),
+         count when is_integer(count) <- snap.node_count,
+         true <- count == length(snap.nodes) and count == field(input, :node_count),
          true <- Enum.all?(snap.nodes, &valid_node?(&1, snap.cluster_id)) do
       {:ok,
        %{
@@ -31,7 +32,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryFrames do
     with {:ok, %K8sPublicEndpointsSnapshotV1{schema_version: @endpoints, agent_id: ""} = snap} <-
            decode(input, K8sPublicEndpointsSnapshotV1),
          true <- valid?(input, snap),
-         true <- length(snap.endpoints) == field(input, :endpoint_count),
+         count when is_integer(count) <- snap.endpoint_count,
+         true <- count == length(snap.endpoints) and count == field(input, :endpoint_count),
          true <- Enum.all?(snap.endpoints, &valid_endpoint?(&1, snap.cluster_id)),
          {:ok, headers} <- source_headers(input) do
       {:ok,
@@ -46,7 +48,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryFrames do
   end
 
   defp valid_endpoint?(ep, cluster) do
-    ep.port in 1..65_535 and ep.cluster_id in ["", cluster]
+    ep.port in 1..65_535 and ep.cluster_id in ["", cluster] and
+      (String.trim(ep.ip) != "" or String.trim(ep.hostname) != "")
   end
 
   defp valid?(input, snap) do

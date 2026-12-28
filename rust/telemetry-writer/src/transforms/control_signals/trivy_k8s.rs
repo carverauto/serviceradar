@@ -182,9 +182,9 @@ pub fn transform_trivy(
     attrs.push_str(r#","k8s.resource.name":"#);
     wire::push_json_str(attrs, resource_name.as_ref());
     attrs.push('}');
-    let report_json = &attrs[..report_end];
-    let scope_attrs = &attrs[report_end..scope_end];
-    let res_attrs = &attrs[scope_end..];
+    let report_json = nul::replace_json_nul_cow(&attrs[..report_end]);
+    let scope_attrs = nul::replace_json_nul_cow(&attrs[report_end..scope_end]);
+    let res_attrs = nul::replace_json_nul_cow(&attrs[scope_end..]);
 
     if let Some(sink) = sink_for(sinks, TableId::Logs)
         && let Err(err) = write_log_row(
@@ -211,9 +211,9 @@ pub fn transform_trivy(
                 service_instance: (!cluster_id.is_empty()).then_some(cluster_id.as_ref()),
                 scope_name: Some("trivy-sidecar"),
                 scope_version: None,
-                scope_attributes_json: scope_attrs,
-                attributes_json: report_json,
-                resource_attributes_json: res_attrs,
+                scope_attributes_json: scope_attrs.as_ref(),
+                attributes_json: report_json.as_ref(),
+                resource_attributes_json: res_attrs.as_ref(),
                 created_at_us: msg.received_at_us,
             },
         )

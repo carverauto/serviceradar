@@ -53,6 +53,7 @@ type K8SPublicEndpointsSnapshotV1 struct {
 	ContentHash      string                  `protobuf:"bytes,5,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
 	Endpoints        []*K8SPublicEndpointV1  `protobuf:"bytes,6,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
 	CorrelationHints []*K8SCorrelationHintV1 `protobuf:"bytes,7,rep,name=correlation_hints,json=correlationHints,proto3" json:"correlation_hints,omitempty"`
+	EndpointCount    *uint32                 `protobuf:"varint,8,opt,name=endpoint_count,json=endpointCount,proto3,oneof" json:"endpoint_count,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -134,6 +135,13 @@ func (x *K8SPublicEndpointsSnapshotV1) GetCorrelationHints() []*K8SCorrelationHi
 		return x.CorrelationHints
 	}
 	return nil
+}
+
+func (x *K8SPublicEndpointsSnapshotV1) GetEndpointCount() uint32 {
+	if x != nil && x.EndpointCount != nil {
+		return *x.EndpointCount
+	}
+	return 0
 }
 
 // K8sPublicEndpointV1 mirrors k8sinventory.Endpoint in
@@ -701,7 +709,7 @@ var File_edge_v1_k8s_endpoints_proto protoreflect.FileDescriptor
 
 const file_edge_v1_k8s_endpoints_proto_rawDesc = "" +
 	"\n" +
-	"\x1bedge/v1/k8s_endpoints.proto\x12\x14serviceradar.edge.v1\"\xe7\x02\n" +
+	"\x1bedge/v1/k8s_endpoints.proto\x12\x14serviceradar.edge.v1\"\xa6\x03\n" +
 	"\x1cK8sPublicEndpointsSnapshotV1\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\tR\rschemaVersion\x12\x19\n" +
 	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x1d\n" +
@@ -710,7 +718,9 @@ const file_edge_v1_k8s_endpoints_proto_rawDesc = "" +
 	"\fgenerated_at\x18\x04 \x01(\tR\vgeneratedAt\x12!\n" +
 	"\fcontent_hash\x18\x05 \x01(\tR\vcontentHash\x12G\n" +
 	"\tendpoints\x18\x06 \x03(\v2).serviceradar.edge.v1.K8sPublicEndpointV1R\tendpoints\x12W\n" +
-	"\x11correlation_hints\x18\a \x03(\v2*.serviceradar.edge.v1.K8sCorrelationHintV1R\x10correlationHints\"\x91\b\n" +
+	"\x11correlation_hints\x18\a \x03(\v2*.serviceradar.edge.v1.K8sCorrelationHintV1R\x10correlationHints\x12*\n" +
+	"\x0eendpoint_count\x18\b \x01(\rH\x00R\rendpointCount\x88\x01\x01B\x11\n" +
+	"\x0f_endpoint_count\"\x91\b\n" +
 	"\x13K8sPublicEndpointV1\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x0e\n" +
@@ -820,6 +830,7 @@ func file_edge_v1_k8s_endpoints_proto_init() {
 	if File_edge_v1_k8s_endpoints_proto != nil {
 		return
 	}
+	file_edge_v1_k8s_endpoints_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

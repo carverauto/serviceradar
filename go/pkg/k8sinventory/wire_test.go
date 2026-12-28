@@ -49,6 +49,7 @@ func TestEndpointFrameRetainsTopologyAndHasAStableContentDigest(t *testing.T) {
 	}
 	if got.SchemaVersion != "serviceradar.k8s_public_endpoints.v1" || got.ClusterId != "example" ||
 		got.GeneratedAt != "2030-01-01T00:00:00.123456789Z" || got.AgentId != "" || len(got.Endpoints) != 1 ||
+		got.EndpointCount == nil || *got.EndpointCount != 1 ||
 		len(got.CorrelationHints) != 1 || got.CorrelationHints[0].BackendPort != 9443 {
 		t.Fatalf("unexpected snapshot: %v", &got)
 	}
@@ -105,7 +106,8 @@ func TestNodeFrameRetainsReadinessAndObservationTime(t *testing.T) {
 	if err := proto.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.SchemaVersion != "serviceradar.k8s_nodes.v1" || got.GeneratedAt != "2030-01-01T00:00:00.123456789Z" || len(got.Nodes) != 1 {
+	if got.SchemaVersion != "serviceradar.k8s_nodes.v1" || got.GeneratedAt != "2030-01-01T00:00:00.123456789Z" ||
+		len(got.Nodes) != 1 || got.NodeCount == nil || *got.NodeCount != 1 {
 		t.Fatalf("unexpected nodes: %v", &got)
 	}
 	node := got.Nodes[0]
@@ -146,6 +148,36 @@ func TestDistinctNodeTimestampsAreNotCollapsed(t *testing.T) {
 		if n.ObservedAt != expected {
 			t.Fatalf("node %d: got %q, want %q", i, n.ObservedAt, expected)
 		}
+	}
+}
+
+func TestEmptySnapshotsCarryExplicitZeroCounts(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	epState := Snapshot{ClusterID: "example", GeneratedAt: now}
+	epData, err := encodeEndpoints(publishModeNATS, epState, endpointMessage(epState), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var epGot edgev1.K8SPublicEndpointsSnapshotV1
+	if err := proto.Unmarshal(epData, &epGot); err != nil {
+		t.Fatal(err)
+	}
+	if epGot.EndpointCount == nil || *epGot.EndpointCount != 0 || len(epGot.Endpoints) != 0 {
+		t.Fatalf("expected explicit zero endpoint_count, got %v", &epGot)
+	}
+
+	nodeState := NodeSnapshot{ClusterID: "example", GeneratedAt: now}
+	nodeData, err := encodeNodes(publishModeNATS, nodeState, nodeMessage(nodeState), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nodeGot collectorv1.NodeSnapshot
+	if err := proto.Unmarshal(nodeData, &nodeGot); err != nil {
+		t.Fatal(err)
+	}
+	if nodeGot.NodeCount == nil || *nodeGot.NodeCount != 0 || len(nodeGot.Nodes) != 0 {
+		t.Fatalf("expected explicit zero node_count, got %v", &nodeGot)
 	}
 }
 

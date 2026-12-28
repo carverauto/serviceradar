@@ -23,7 +23,7 @@ pub fn bytes(out: &mut Vec<u8>, field: u64, value: &[u8]) {
     out.extend_from_slice(value);
 }
 
-fn number(out: &mut Vec<u8>, field: u64, value: u64) {
+pub fn number(out: &mut Vec<u8>, field: u64, value: u64) {
     encode_varint(field * 8, out);
     encode_varint(value, out);
 }
@@ -75,7 +75,8 @@ pub fn nodes(value: &Value) -> Vec<u8> {
     bytes(&mut out, 1, b"serviceradar.k8s_nodes.v1");
     string(&mut out, 2, &value["cluster_id"]);
     string(&mut out, 3, &value["generated_at"]);
-    for node in value["nodes"].as_array().unwrap() {
+    let rows = value["nodes"].as_array().unwrap();
+    for node in rows {
         let mut row = Vec::new();
         string(&mut row, 1, &node["cluster_id"]);
         string(&mut row, 2, &node["name"]);
@@ -83,6 +84,7 @@ pub fn nodes(value: &Value) -> Vec<u8> {
         string(&mut row, 9, &node["internal_ip"]);
         bytes(&mut out, 4, &row);
     }
+    number(&mut out, 5, rows.len() as u64);
     out
 }
 
@@ -91,14 +93,17 @@ pub fn endpoints(value: &Value) -> Vec<u8> {
     bytes(&mut out, 1, b"serviceradar.k8s_public_endpoints.v1");
     string(&mut out, 3, &value["cluster_id"]);
     string(&mut out, 4, &value["generated_at"]);
-    for ep in value["endpoints"].as_array().unwrap() {
+    let rows = value["endpoints"].as_array().unwrap();
+    for ep in rows {
         let mut row = Vec::new();
         string(&mut row, 1, &ep["cluster_id"]);
         string(&mut row, 2, &ep["ip"]);
+        string(&mut row, 3, &ep["hostname"]);
         number(&mut row, 4, ep["port"].as_u64().unwrap());
         string(&mut row, 5, &ep["protocol"]);
         string(&mut row, 11, &ep["service_name"]);
         bytes(&mut out, 6, &row);
     }
+    number(&mut out, 8, rows.len() as u64);
     out
 }

@@ -46,25 +46,28 @@ pub(super) fn scan(input: &[u8], kind: Kind) -> Result<Snapshot<'_>, WireError> 
     let mut schema = None;
     let mut cluster = None;
     let mut time = None;
+    let mut declared_count = None;
     let mut count = 0u32;
     while let Some((tag, ty)) = r.next_tag()? {
-        if ty != LEN {
-            return Err(INVALID);
-        }
-        match (kind, tag) {
-            (_, 1) if schema.is_none() => schema = Some(r.read_str()?),
-            (Kind::Nodes, 2) | (Kind::Endpoints, 3) if cluster.is_none() => {
+        match (kind, tag, ty) {
+            (_, 1, LEN) if schema.is_none() => schema = Some(r.read_str()?),
+            (Kind::Nodes, 2, LEN) | (Kind::Endpoints, 3, LEN) if cluster.is_none() => {
                 cluster = Some(r.read_str()?)
             }
-            (Kind::Nodes, 3) | (Kind::Endpoints, 4) if time.is_none() => time = Some(r.read_str()?),
-            (Kind::Nodes, 4) | (Kind::Endpoints, 6) => {
+            (Kind::Nodes, 3, LEN) | (Kind::Endpoints, 4, LEN) if time.is_none() => {
+                time = Some(r.read_str()?)
+            }
+            (Kind::Nodes, 4, LEN) | (Kind::Endpoints, 6, LEN) => {
                 r.read_len_delimited()?;
                 count = count.checked_add(1).ok_or(INVALID)?;
             }
-            (Kind::Endpoints, 7) => flat(r.read_len_delimited()?, Child::Hint)?,
+            (Kind::Nodes, 5, INT) | (Kind::Endpoints, 8, INT) if declared_count.is_none() => {
+                declared_count = Some(u32::try_from(r.read_varint()?).map_err(|_| INVALID)?);
+            }
+            (Kind::Endpoints, 7, LEN) => flat(r.read_len_delimited()?, Child::Hint)?,
             // Direct snapshots carry no agent identity. An agent uses the
             // grant-bound edge record path instead.
-            (Kind::Endpoints, 5) => {
+            (Kind::Endpoints, 5, LEN) => {
                 r.read_str()?;
             }
             _ => return Err(INVALID),
@@ -74,7 +77,7 @@ pub(super) fn scan(input: &[u8], kind: Kind) -> Result<Snapshot<'_>, WireError> 
         Kind::Nodes => NODES,
         Kind::Endpoints => ENDPOINTS,
     };
-    if schema != Some(expected) {
+    if schema != Some(expected) || declared_count != Some(count) {
         return Err(INVALID);
     }
     let cluster = cluster.filter(|s| !s.trim().is_empty()).ok_or(INVALID)?;
@@ -86,10 +89,11 @@ pub(super) fn scan(input: &[u8], kind: Kind) -> Result<Snapshot<'_>, WireError> 
     // Visit the rows after resolving the header, without buffering references.
     let mut r = WireReader::new(input);
     let row = if kind == Kind::Nodes { 4 } else { 6 };
-    while let Some((tag, _)) = r.next_tag()? {
-        let bytes = r.read_len_delimited()?;
+    while let Some((tag, ty)) = r.next_tag()? {
         if tag == row {
-            validate_row(bytes, kind, cluster)?;
+            validate_row(r.read_len_delimited()?, kind, cluster)?;
+        } else {
+            r.skip(ty)?;
         }
     }
     Ok(Snapshot {
@@ -103,6 +107,8 @@ fn validate_row(bytes: &[u8], kind: Kind, cluster: &str) -> Result<(), WireError
     let mut r = WireReader::new(bytes);
     let mut name = false;
     let mut port = false;
+    let mut ip = false;
+    let mut hostname = false;
     while let Some((tag, ty)) = r.next_tag()? {
         match (kind, tag, ty) {
             (_, 1, LEN) => {
@@ -119,6 +125,8 @@ fn validate_row(bytes: &[u8], kind: Kind, cluster: &str) -> Result<(), WireError
             (Kind::Nodes, 3 | 4 | 6 | 7 | 9..=13, LEN) => {
                 r.read_str()?;
             }
+            (Kind::Endpoints, 2, LEN) => ip = !r.read_str()?.trim().is_empty(),
+            (Kind::Endpoints, 3, LEN) => hostname = !r.read_str()?.trim().is_empty(),
             (Kind::Endpoints, 4, INT) => port = (1..=65535).contains(&r.read_varint()?),
             (Kind::Endpoints, 18, LEN) => flat(r.read_len_delimited()?, Child::Backend)?,
             (Kind::Endpoints, 19, LEN) => flat(r.read_len_delimited()?, Child::Target)?,
@@ -126,7 +134,7 @@ fn validate_row(bytes: &[u8], kind: Kind, cluster: &str) -> Result<(), WireError
             (Kind::Endpoints, 20, INT) => {
                 r.read_varint()?;
             }
-            (Kind::Endpoints, 2 | 3 | 5..=17 | 21 | 23, LEN) => {
+            (Kind::Endpoints, 5..=17 | 21 | 23, LEN) => {
                 r.read_str()?;
             }
             _ => return Err(INVALID),
@@ -134,7 +142,7 @@ fn validate_row(bytes: &[u8], kind: Kind, cluster: &str) -> Result<(), WireError
     }
     match kind {
         Kind::Nodes if name => Ok(()),
-        Kind::Endpoints if port => Ok(()),
+        Kind::Endpoints if port && (ip || hostname) => Ok(()),
         _ => Err(INVALID),
     }
 }

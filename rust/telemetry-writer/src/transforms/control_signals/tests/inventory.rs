@@ -13,30 +13,63 @@
 // limitations under the License.
 
 use super::super::kubernetes::{Kind, dispatch};
-use super::{base_msg, frames, run_raw_trivy, trivy_report_input};
-use crate::transforms::{TransformOutcome, TransformOutputs};
+use super::{base_msg, frames, make_sinks, run_raw_trivy, transform_trivy, trivy_report_input};
+use crate::arena::{ScratchArena, SinkFormat, TableRowSink};
+use crate::tables::TableId;
+use crate::transforms::events::sink_for;
+use crate::transforms::{MessageView, TransformContext, TransformOutcome, TransformOutputs};
 use serde_json::json;
 use serviceradar_telemetry_proto::state_input::Payload;
+use snapshot_client::SnapshotRegistry;
 
-fn check_frame(bytes: &[u8], kind: Kind) -> TransformOutputs {
+fn direct_msg<'a>(kind: Kind, bytes: &'a [u8]) -> MessageView<'a> {
     let subject = match kind {
         Kind::Nodes => "inventory.k8s.nodes",
         Kind::Endpoints => "inventory.k8s.public_endpoints",
     };
+    MessageView {
+        ingest_identity: "",
+        ingest_agent_id: "",
+        ingest_partition: "",
+        ..base_msg(subject, bytes)
+    }
+}
+
+fn check_frame(bytes: &[u8], kind: Kind) -> TransformOutputs {
     let mut out = TransformOutputs::default();
     assert_eq!(
-        dispatch(
-            &crate::transforms::MessageView {
-                ingest_identity: "",
-                ingest_partition: "",
-                ..base_msg(subject, bytes)
-            },
-            kind,
-            &mut out
-        ),
+        dispatch(&direct_msg(kind, bytes), kind, &mut out),
         TransformOutcome::Stored
     );
     assert_eq!(out.state_inputs.len(), 1);
+    out
+}
+
+fn assert_dead_letter(outcome: &TransformOutcome, expected: &str) {
+    assert!(
+        matches!(outcome, TransformOutcome::DeadLetter { reason, .. } if reason == expected),
+        "expected DeadLetter({expected}), got {outcome:?}"
+    );
+}
+
+fn kv_entry(key: &str, value_bytes: &[u8]) -> Vec<u8> {
+    let mut pair = Vec::new();
+    frames::bytes(&mut pair, 1, key.as_bytes());
+    frames::bytes(&mut pair, 2, value_bytes);
+    let mut out = Vec::new();
+    frames::bytes(&mut out, 1, &pair);
+    out
+}
+
+fn kvlist_any(kvlist_bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    frames::bytes(&mut out, 6, kvlist_bytes);
+    out
+}
+
+fn str_any(s: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    frames::bytes(&mut out, 1, s.as_bytes());
     out
 }
 
@@ -45,7 +78,10 @@ fn state_handoff_preserves_the_frame_and_row_count() {
     let snapshot = json!({
       "cluster_id":"invented-test","generated_at":"2030-01-01T00:00:00.123456Z",
       "nodes":[{"name":"one.example","ready":true},{"name":"two.example"}],
-      "endpoints":[{"port":443,"ip":"192.0.2.50"}]
+      "endpoints":[
+        {"port":443,"ip":"192.0.2.50"},
+        {"port":8443,"hostname":"ingress.example"}
+      ]
     });
     let nodes = frames::nodes(&snapshot);
     let out = check_frame(&nodes, Kind::Nodes);
@@ -61,40 +97,65 @@ fn state_handoff_preserves_the_frame_and_row_count() {
     let Some(Payload::K8sPublicEndpointsInput(input)) = &out.state_inputs[0].payload else {
         panic!("expected endpoints")
     };
-    assert_eq!(input.endpoint_count, 1);
+    assert_eq!(input.endpoint_count, 2);
     assert_eq!(input.source, "direct");
     assert_eq!(input.snapshot_proto, endpoints);
 }
 
 #[test]
 fn full_snapshots_may_be_empty_but_malformed_frames_never_replace_inventory() {
-    let value = json!({"cluster_id":"synthetic","generated_at":"2030-01-01T00:00:00Z","nodes":[],"endpoints":[]});
-    let nodes = frames::nodes(&value);
-    let endpoints = frames::endpoints(&value);
-    for (kind, bytes, other, row) in [
-        (Kind::Nodes, &nodes, &endpoints, 4),
-        (Kind::Endpoints, &endpoints, &nodes, 6),
+    let empty = json!({"cluster_id":"synthetic","generated_at":"2030-01-01T00:00:00Z","nodes":[],"endpoints":[]});
+    let one = json!({
+      "cluster_id":"synthetic","generated_at":"2030-01-01T00:00:00Z",
+      "nodes":[{"name":"one.example","ready":true}],
+      "endpoints":[{"port":443,"ip":"192.0.2.50"}]
+    });
+    let nodes = frames::nodes(&empty);
+    let endpoints = frames::endpoints(&empty);
+    let one_node = frames::nodes(&one);
+    let one_endpoint = frames::endpoints(&one);
+    for (kind, bytes, populated, other, row, count_field) in [
+        (Kind::Nodes, &nodes, &one_node, &endpoints, 4, 5),
+        (Kind::Endpoints, &endpoints, &one_endpoint, &nodes, 6, 8),
     ] {
         check_frame(bytes, kind);
+        check_frame(populated, kind);
         let mut invalid = bytes.clone();
         frames::bytes(&mut invalid, row, &[10, 20, 65]);
         let mut bad_header = bytes.clone();
         frames::bytes(&mut bad_header, 1, b"invalid");
+        let mut dup_count = bytes.clone();
+        frames::number(&mut dup_count, count_field, 0);
+        let header_only = &bytes[..bytes.len() - 2];
+        let mut wrong_count = header_only.to_vec();
+        frames::number(&mut wrong_count, count_field, 1);
         for raw in [
             other.as_slice(),
             &invalid,
             &bad_header,
+            &dup_count,
+            header_only,
+            &wrong_count,
             &bytes[..bytes.len() - 1],
             b"{}",
             b"",
         ] {
             let mut out = TransformOutputs::default();
-            assert!(matches!(
-                dispatch(&base_msg("inventory.k8s.nodes", raw), kind, &mut out),
-                TransformOutcome::DeadLetter { .. }
-            ));
+            let outcome = dispatch(&direct_msg(kind, raw), kind, &mut out);
+            assert_dead_letter(&outcome, "invalid_k8s_snapshot");
             assert!(out.state_inputs.is_empty());
         }
+    }
+
+    for addressless in [
+        json!({"cluster_id":"synthetic","generated_at":"2030-01-01T00:00:00Z","endpoints":[{"port":443}]}),
+        json!({"cluster_id":"synthetic","generated_at":"2030-01-01T00:00:00Z","endpoints":[{"ip":"   ","hostname":"\t","port":443}]}),
+    ] {
+        let raw = frames::endpoints(&addressless);
+        let mut out = TransformOutputs::default();
+        let outcome = dispatch(&direct_msg(Kind::Endpoints, &raw), Kind::Endpoints, &mut out);
+        assert_dead_letter(&outcome, "invalid_k8s_snapshot");
+        assert!(out.state_inputs.is_empty());
     }
 }
 
@@ -110,7 +171,7 @@ fn nested_reports_remain_binary_through_the_state_queue() {
     let raw = serde_json::to_vec(&value).unwrap();
     for wrong in [&raw[..], &bytes[..bytes.len() - 1], &[], b"\x0a\x00"] {
         let (result, out) = run_raw_trivy(wrong);
-        assert!(matches!(result, TransformOutcome::DeadLetter { .. }));
+        assert_dead_letter(&result, "invalid_report_fields");
         assert!(out.state_inputs.is_empty());
     }
 }
@@ -144,11 +205,120 @@ fn malformed_endpoint_headers_never_become_a_direct_replacement() {
         msg.ingest_agent_id = id;
         msg.ingest_partition = partition;
         let mut out = TransformOutputs::default();
-        assert!(matches!(
-            dispatch(&msg, Kind::Endpoints, &mut out),
-            TransformOutcome::DeadLetter { .. }
-        ));
+        let outcome = dispatch(&msg, Kind::Endpoints, &mut out);
+        assert_dead_letter(&outcome, "invalid_k8s_provenance");
         assert!(out.state_inputs.is_empty());
+    }
+}
+
+#[test]
+fn collector_reports_reject_duplicate_empty_and_unsorted_keys_recursively() {
+    let valid_base = frames::fields(&json!({
+        "report": {"report": {}},
+        "report_kind": "VulnerabilityReport",
+        "summary": {"highCount": 1}
+    }));
+    let mut dup_top = valid_base.clone();
+    let dup_summary = kvlist_any(&frames::fields(&json!({"criticalCount": 2})));
+    dup_top.extend_from_slice(&kv_entry("summary", &dup_summary));
+
+    let mut empty_top = kv_entry("", &str_any("bad"));
+    empty_top.extend_from_slice(&valid_base);
+
+    let mut nested_dup_inner = frames::fields(&json!({"a": "first"}));
+    nested_dup_inner.extend_from_slice(&kv_entry("a", &str_any("second")));
+    let mut nested_dup = kv_entry("report", &kvlist_any(&nested_dup_inner));
+    nested_dup.extend_from_slice(&kv_entry("report_kind", &str_any("VulnerabilityReport")));
+
+    let mut array_item_kvl = kv_entry("", &str_any("empty"));
+    array_item_kvl.extend_from_slice(&kv_entry("severity", &str_any("HIGH")));
+    let mut arr = Vec::new();
+    frames::bytes(&mut arr, 1, &kvlist_any(&array_item_kvl));
+    let mut arr_any = Vec::new();
+    frames::bytes(&mut arr_any, 5, &arr);
+    let inner_report = kv_entry("vulnerabilities", &arr_any);
+    let outer_report = kv_entry("report", &kvlist_any(&inner_report));
+    let mut nested_empty = kv_entry("report", &kvlist_any(&outer_report));
+    nested_empty.extend_from_slice(&kv_entry("report_kind", &str_any("VulnerabilityReport")));
+
+    let mut unsorted = kv_entry("report_kind", &str_any("VulnerabilityReport"));
+    unsorted.extend_from_slice(&kv_entry("report", &kvlist_any(&[])));
+
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    for bad in [&dup_top, &empty_top, &nested_dup, &nested_empty, &unsorted] {
+        let mut arena = ScratchArena::with_defaults();
+        let mut sinks = make_sinks();
+        let mut out = TransformOutputs::default();
+        let outcome = transform_trivy(
+            &base_msg("trivy.report.vuln", bad),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
+        assert_dead_letter(&outcome, "invalid_report_fields");
+        assert_eq!(sink_for(&mut sinks, TableId::Logs).unwrap().row_count(), 0);
+        assert!(out.state_inputs.is_empty());
+    }
+}
+
+#[test]
+fn trivy_log_projection_replaces_embedded_nul_in_nested_keys_and_values() {
+    let payload = frames::fields(&json!({
+        "report_kind": "VulnerabilityReport",
+        "cluster_id": "cluster-example",
+        "namespace": "ns\0example",
+        "report": {
+            "report": {
+                "vulnerabilities": [{
+                    "k\0ey": "bad\0description",
+                    "literal": "\\u0000",
+                    "severity": "HIGH"
+                }]
+            }
+        }
+    }));
+    let reg = SnapshotRegistry::new();
+    for format in [SinkFormat::StarRocksNdJson, SinkFormat::CnpgBinaryCopy] {
+        let ctx = TransformContext {
+            snapshots: &reg,
+            starrocks_enabled: format == SinkFormat::StarRocksNdJson,
+            msg_idx: 0,
+        };
+        let mut arena = ScratchArena::with_defaults();
+        let mut sinks: Vec<TableRowSink> = TableId::ALL
+            .iter()
+            .map(|&t| TableRowSink::new(t, format, 4096, 16))
+            .collect();
+        let mut out = TransformOutputs::default();
+        let res = transform_trivy(
+            &base_msg("trivy.report.vuln", &payload),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(res, TransformOutcome::Stored);
+        let log_bytes = sink_for(&mut sinks, TableId::Logs).unwrap().bytes();
+        let has_bytes = |needle: &[u8]| log_bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(!has_bytes(b"bad\\u0000description"));
+        assert!(!has_bytes(b"k\\u0000ey"));
+        assert!(has_bytes(b"bad\xef\xbf\xbddescription"));
+        assert!(has_bytes(b"k\xef\xbf\xbdey"));
+        assert!(has_bytes(b"\\\\u0000"));
+        if format == SinkFormat::StarRocksNdJson {
+            let row: serde_json::Value = serde_json::from_slice(log_bytes).unwrap();
+            let vuln = &row["attributes"]["report"]["report"]["vulnerabilities"][0];
+            assert_eq!(vuln["k\u{FFFD}ey"], "bad\u{FFFD}description");
+            assert_eq!(vuln["literal"], "\\u0000");
+        }
     }
 }
 
@@ -193,7 +363,7 @@ fn deep_collector_reports_do_not_change_ordinary_otel_attribute_ids() {
         json!({"report_kind":"", "report":{}}),
     ] {
         let (result, out) = run_raw_trivy(&frames::fields(&wrong));
-        assert!(matches!(result, TransformOutcome::DeadLetter { .. }));
+        assert_dead_letter(&result, "invalid_report_fields");
         assert!(out.state_inputs.is_empty());
     }
 }

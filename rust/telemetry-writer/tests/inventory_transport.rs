@@ -53,12 +53,32 @@ fn collector_frames_retain_membership_and_values(tc: TestCase) {
         };
         assert_eq!(count as usize, n);
         assert_eq!(frame, &bytes);
-        // Cut inside a length-delimited field. Removing a whole repeated field
-        // at the boundary could be a well-formed snapshot with one fewer row.
+        let expected_reason = if dataset == DatasetId::Trivy {
+            "invalid_report_fields"
+        } else {
+            "invalid_k8s_snapshot"
+        };
+        if dataset != DatasetId::Trivy {
+            let empty = input(dataset, 0, port);
+            let header_only = &empty[..empty.len() - 2];
+            assert!(matches!(
+                writer.run(dataset, header_only),
+                TransformOutcome::DeadLetter { ref reason, .. } if reason == expected_reason
+            ));
+            assert!(writer.outputs.state_inputs.is_empty());
+            if n > 0 {
+                let without_count = &bytes[..bytes.len() - 2];
+                assert!(matches!(
+                    writer.run(dataset, without_count),
+                    TransformOutcome::DeadLetter { ref reason, .. } if reason == expected_reason
+                ));
+                assert!(writer.outputs.state_inputs.is_empty());
+            }
+        }
         bytes.pop();
         assert!(matches!(
             writer.run(dataset, &bytes),
-            TransformOutcome::DeadLetter { .. }
+            TransformOutcome::DeadLetter { ref reason, .. } if reason == expected_reason
         ));
         assert!(writer.outputs.state_inputs.is_empty());
     }

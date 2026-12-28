@@ -10,6 +10,7 @@ defmodule Serviceradar.Collector.V1.NodeSnapshot do
   field :cluster_id, 2, type: :string, json_name: "clusterId"
   field :generated_at, 3, type: :string, json_name: "generatedAt"
   field :nodes, 4, repeated: true, type: Serviceradar.Collector.V1.Node
+  field :node_count, 5, proto3_optional: true, type: :uint32, json_name: "nodeCount"
 end
 
 defmodule Serviceradar.Collector.V1.Node do

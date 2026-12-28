@@ -26,6 +26,7 @@ message NodeSnapshot {
   string cluster_id = 2;
   string generated_at = 3;
   repeated Node nodes = 4;
+  optional uint32 node_count = 5;
 }
 
 message Node {

@@ -1,11 +1,14 @@
 defmodule ServiceRadar.TelemetryWriter.InventoryStateDbTest do
   use ServiceRadar.DataCase, async: false
 
+  alias Opentelemetry.Proto.Common.V1.AnyValue
+  alias Opentelemetry.Proto.Common.V1.ArrayValue
+  alias Opentelemetry.Proto.Common.V1.KeyValue
+  alias Opentelemetry.Proto.Common.V1.KeyValueList
   alias Serviceradar.Collector.V1.Node, as: InventoryNode
   alias Serviceradar.Collector.V1.NodeSnapshot
   alias Serviceradar.Edge.V1.K8sPublicEndpointsSnapshotV1
   alias Serviceradar.Edge.V1.K8sPublicEndpointV1
-  alias ServiceRadar.Ingestion.TelemetryFields
   alias ServiceRadar.Repo
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.Persist
   alias ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner
@@ -30,7 +33,8 @@ defmodule ServiceRadar.TelemetryWriter.InventoryStateDbTest do
       schema_version: "serviceradar.k8s_nodes.v1",
       cluster_id: cluster,
       generated_at: DateTime.to_iso8601(@time),
-      nodes: [%InventoryNode{name: "worker.example", internal_ip: "192.0.2.15", ready: true}]
+      nodes: [%InventoryNode{name: "worker.example", internal_ip: "192.0.2.15", ready: true}],
+      node_count: 1
     }
 
     state = %Wire.K8sNodeSnapshotInput{
@@ -45,6 +49,7 @@ defmodule ServiceRadar.TelemetryWriter.InventoryStateDbTest do
     next = %{
       frame
       | nodes: [],
+        node_count: 0,
         generated_at: DateTime.to_iso8601(DateTime.shift(@time, second: 1))
     }
 
@@ -76,7 +81,8 @@ defmodule ServiceRadar.TelemetryWriter.InventoryStateDbTest do
       schema_version: "serviceradar.k8s_public_endpoints.v1",
       cluster_id: cluster,
       generated_at: DateTime.to_iso8601(@time),
-      endpoints: [endpoint]
+      endpoints: [endpoint],
+      endpoint_count: 1
     }
 
     state = %Wire.K8sPublicEndpointsInput{
@@ -92,6 +98,7 @@ defmodule ServiceRadar.TelemetryWriter.InventoryStateDbTest do
     next = %{
       frame
       | endpoints: [],
+        endpoint_count: 0,
         generated_at: DateTime.to_iso8601(DateTime.shift(@time, second: 1))
     }
 
@@ -140,7 +147,7 @@ defmodule ServiceRadar.TelemetryWriter.InventoryStateDbTest do
       namespace: "namespace-example",
       finding_count: 1,
       severity_id: 4,
-      report_fields: TelemetryFields.encode!(report)
+      report_fields: encode_report_fields(report)
     }
 
     caller = self()
@@ -174,4 +181,24 @@ defmodule ServiceRadar.TelemetryWriter.InventoryStateDbTest do
       [cluster]
     )
   end
+
+  defp encode_report_fields(map) do
+    KeyValueList.encode(%KeyValueList{values: encode_kvs(map)})
+  end
+
+  defp encode_kvs(map) do
+    map
+    |> Enum.sort_by(fn {key, _} -> key end)
+    |> Enum.map(fn {key, value} -> %KeyValue{key: key, value: encode_any(value)} end)
+  end
+
+  defp encode_any(s) when is_binary(s), do: %AnyValue{value: {:string_value, s}}
+  defp encode_any(i) when is_integer(i), do: %AnyValue{value: {:int_value, i}}
+  defp encode_any(b) when is_boolean(b), do: %AnyValue{value: {:bool_value, b}}
+
+  defp encode_any(map) when is_map(map),
+    do: %AnyValue{value: {:kvlist_value, %KeyValueList{values: encode_kvs(map)}}}
+
+  defp encode_any(items) when is_list(items),
+    do: %AnyValue{value: {:array_value, %ArrayValue{values: Enum.map(items, &encode_any/1)}}}
 end
