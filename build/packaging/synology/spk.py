@@ -140,6 +140,8 @@ startable="yes"
 '''
     members = {
         "INFO": info.encode(),
+        "PACKAGE_ICON.PNG": Path(__file__).with_name("PACKAGE_ICON.PNG").read_bytes(),
+        "PACKAGE_ICON_256.PNG": Path(__file__).with_name("PACKAGE_ICON_256.PNG").read_bytes(),
         "WIZARD_UIFILES/install_uifile": wizard.install_ui(),
         "scripts/preinst": wizard.VALIDATE,
         "scripts/postinst": wizard.POSTINST,

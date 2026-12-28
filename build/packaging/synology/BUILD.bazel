@@ -9,6 +9,8 @@ py_binary(
     ],
     data = [
         "MDEx-LICENSE.txt",
+        "PACKAGE_ICON.PNG",
+        "PACKAGE_ICON_256.PNG",
         "@mdex_native_nif_legacy_cpu//file",
     ],
     env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},
@@ -28,6 +30,8 @@ py_test(
     ],
     data = [
         "MDEx-LICENSE.txt",
+        "PACKAGE_ICON.PNG",
+        "PACKAGE_ICON_256.PNG",
         "@mdex_native_nif_legacy_cpu//file",
     ],
     env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},

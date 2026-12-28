@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -56,6 +57,15 @@ class SynologyPackageTest(unittest.TestCase):
             self.assertNotIn(key, info, f"duplicate INFO key: {key}")
             info[key] = value
         return info
+
+    def test_dsm_package_center_icons(self):
+        data = spk.package(self.source, "1.15.1", 1)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            for name, size in (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256)):
+                with self.subTest(name=name):
+                    header = archive.extractfile(name).read(24)
+                    self.assertEqual(header[:16], b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+                    self.assertEqual(struct.unpack(">II", header[16:]), (size, size))
 
     def test_container_manager_owns_one_socket_free_project(self):
         data = spk.package(self.source, "1.15.1", 1)
