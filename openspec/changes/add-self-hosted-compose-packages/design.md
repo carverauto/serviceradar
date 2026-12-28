@@ -22,9 +22,11 @@ track each bootstrap, image and volume change independently.
    alternate web ports without changing container ports. Verify the public
    URL, certificate hostname and login through Caddy on a nonstandard port.
 4. Keep project identity and mutable paths stable across archive versions.
-   Preserve named volumes, generated keys, admin credentials and operator
-   rules. Back up state before upgrades. Restore matching data and package
-   together if migrations prevent a simple rollback.
+   Preserve named volumes for standalone Compose. For DSM storage, see
+   [Synology Package Center](#synology-package-center). Preserve generated keys,
+   admin credentials and operator rules. Back up state before upgrades.
+   Restore matching data and package together if migrations prevent a
+   simple rollback.
 
 ## Risks and verification
 
@@ -41,7 +43,8 @@ Container Manager dependency and an unprivileged package account. Use the
 worker for project creation, start and stop. The initial trial targets fresh
 installs only. Exclude the legacy database migration helper that needs the
 Docker socket. Keep internal services on the project network and publish web
-access only on loopback for the default trial. Retain data under SYNOPKG_PKGVAR/data using service-specific bind mounts.
+access only on loopback for the default trial. Retain data under
+`SYNOPKG_PKGVAR/data` using service-specific bind mounts.
 Verify DSM package state, project state and web reachability independently.
 
 The install wizard supplies the initial administrator password through DSM's

@@ -23,7 +23,8 @@ a higher revision when rebuilding for the same application version.
 
 ## Install and test
 
-The installer hooks have been exercised in an isolated DSM package. A fresh install
+An isolated DSM package exercised the install hooks and both uninstall
+choices with synthetic data and scripted wizard values. A fresh install
 through the graphical wizard and sign-in with the chosen password still
 need verification.
 
@@ -65,17 +66,21 @@ access. A login redirect alone does not confirm database readiness.
 
 This trial requires a fresh install. It does not migrate Docker volumes
 from earlier trials. Do not install it over a named-volume deployment.
-The package keeps private state under /var/packages/ServiceRadar/var/data
+The package keeps private state under `/var/packages/ServiceRadar/var/data`
 on its installation volume. Individual containers receive only the bind
 mounts they need. Stop the package before taking a consistent backup and
 preserve file ownership and permissions.
 
 Uninstall keeps data by default. Reinstall on the same volume and use the
 previous login even though the install wizard asks for a password.
-Selecting permanent deletion moves only the private data directory into
-DSM temporary storage during preuninst. DSM removes it during uninstall.
-This includes database records, history, credentials and keys. It cannot
-be undone. Backups and older named volumes are outside this directory.
+Missing or conflicting wizard selections also keep data.
+
+If you confirm permanent deletion, the uninstall hook moves only the private
+data directory into DSM temporary storage on the same filesystem. The hook
+fails if it cannot verify the paths or move the directory. DSM then removes
+the staged data during uninstall. This permanently deletes database records,
+history, configuration, credentials and keys. Older named volumes and backups
+stored outside the data directory are unaffected.
 
 ## Optional remote agents
 

@@ -1,4 +1,4 @@
-"""DSM Package Center first-install password handoff to config-updater."""
+"""DSM Package Center wizards and hooks for password handoff and data retention."""
 
 import json
 import re
@@ -64,6 +64,7 @@ esac
 [ "${#password}" -ge 12 ] && [ "${#password}" -le 72 ] || fail "Use 12-72 characters."
 [ "$password" = "$confirm" ] || fail "The administrator passwords do not match."
 """
+
 
 def postinst(services):
     prefix = "/var/packages/ServiceRadar/var/data/"
