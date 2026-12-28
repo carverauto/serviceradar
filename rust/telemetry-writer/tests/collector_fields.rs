@@ -13,6 +13,8 @@ use serviceradar_telemetry_writer::transforms::{
 };
 use snapshot_client::SnapshotRegistry;
 
+#[path = "collector_fields/event.rs"]
+mod event;
 #[path = "collector_fields/otlp.rs"]
 mod otlp;
 use otlp::{nested_leaf, nested_object, otlp_log_with_fields, otlp_log_with_nested_attr};

@@ -225,18 +225,28 @@ fn bmp_case(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
     );
 }
 
+fn benchmark() -> Criterion {
+    use std::time::Duration;
+    let Ok(tmp) = std::env::var("TEST_TMPDIR") else {
+        return Criterion::default();
+    };
+    Criterion::default()
+        .warm_up_time(Duration::from_millis(500))
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(30)
+        .output_directory(&std::path::Path::new(&tmp).join("criterion"))
+}
+
 #[test]
 #[ignore = "run with //rust/telemetry-writer:bmp_transform_bench"]
 fn bench_bmp_transform() {
-    use std::time::Duration;
-    let mut criterion = Criterion::default()
-        .warm_up_time(Duration::from_millis(500))
-        .measurement_time(Duration::from_secs(2))
-        .sample_size(30);
-    if let Ok(tmp) = std::env::var("TEST_TMPDIR") {
-        criterion = criterion.output_directory(&std::path::Path::new(&tmp).join("criterion"));
-    }
-    bmp_case(&mut Some(&mut criterion), &build_snapshots());
+    bmp_case(&mut Some(&mut benchmark()), &build_snapshots());
+}
+
+#[test]
+#[ignore = "run with //rust/telemetry-writer:pdns_transform_bench"]
+fn bench_pdns_transform() {
+    pdns_cases(&mut Some(&mut benchmark()), &build_snapshots());
 }
 
 fn run_cases(c: &mut Option<&mut Criterion>) {
@@ -259,7 +269,6 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
     let metrics_payload = build_metric_batch_payload(100);
     let traces_payload = build_otel_trace_payload();
     let flows_payload = build_flow_message_payload();
-    let events_payload = build_pdns_ocsf_protobuf();
 
     if c.is_some() {
         bmp_case(c, &snapshots);
@@ -320,6 +329,10 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
         &flows_payload,
         &snapshots,
     );
+    pdns_cases(c, &snapshots);
+}
+
+fn pdns_cases(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
     bench_case(
         c,
         "pdns_ocsf_protobuf",
@@ -328,10 +341,27 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
         "pdns.ocsf",
         "EVENTS",
         None,
-        &events_payload,
-        &snapshots,
+        &build_pdns_ocsf_protobuf(),
+        snapshots,
     );
+    if c.is_some() {
+        bench_case(
+            c,
+            "pdns_ocsf_nested",
+            1,
+            DatasetId::PowerDns,
+            "pdns.ocsf",
+            "EVENTS",
+            None,
+            &payloads::build_pdns_nested(),
+            snapshots,
+        );
+    }
 }
 
-criterion_group!(benches, transform_floor_benches);
+criterion_group! {
+    name = benches;
+    config = benchmark();
+    targets = transform_floor_benches
+}
 criterion_main!(benches);

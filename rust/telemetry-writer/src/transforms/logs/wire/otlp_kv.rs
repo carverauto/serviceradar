@@ -155,15 +155,26 @@ pub(super) fn write_any_value_json(
     depth: u8,
     mode: DisplayMode,
 ) -> Result<(), WireError> {
+    write_field_json(bytes, dst, depth, mode).map(drop)
+}
+
+/// Return the same borrowed oneof that supplied the storage projection.
+pub(super) fn write_field_json<'a>(
+    bytes: &'a [u8],
+    dst: &mut String,
+    depth: u8,
+    mode: DisplayMode,
+) -> Result<Option<AnyValueField<'a>>, WireError> {
     if mode == DisplayMode::Collector {
         if depth >= 32 {
             return Err(WireError::new("collector nesting limit exceeded"));
         }
     } else if depth >= 16 {
         dst.push_str("null");
-        return Ok(());
+        return Ok(None);
     }
-    match last_any_value(bytes)? {
+    let field = last_any_value(bytes)?;
+    match field {
         None => dst.push_str("null"),
         Some(AnyValueField::Str(s)) => push_json_str(dst, s),
         Some(AnyValueField::Bool(b)) => dst.push_str(if b { "true" } else { "false" }),
@@ -181,7 +192,7 @@ pub(super) fn write_any_value_json(
             dst.push('"');
         }
     }
-    Ok(())
+    Ok(field)
 }
 
 /// Writes an OTLP `AnyValue` in `OtlpAttributes.canonical_bytes/1` v2 format.

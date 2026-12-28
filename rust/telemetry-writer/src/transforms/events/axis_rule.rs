@@ -19,7 +19,7 @@ use serviceradar_rule_index::Node;
 
 use super::helpers::severity_name;
 
-const LOG_PROVIDER: &str = "axis-camera";
+pub(super) const LOG_PROVIDER: &str = "axis-camera";
 const MESSAGE_PREFIX: &str = "AXIS event: ";
 
 const STATE_KEYS: &[&str] = &[

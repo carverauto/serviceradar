@@ -92,7 +92,9 @@ pub(crate) fn replace_nul_in_value(value: &mut Value) {
 #[inline]
 pub(crate) fn json_may_contain_nul(raw: &str) -> bool {
     let bytes = raw.as_bytes();
-    bytes.contains(&0) || bytes.windows(6).any(|w| w == b"\\u0000")
+    // Most telemetry contains neither a raw NUL nor an escape. Scan for
+    // these two bytes before comparing multi-byte escapes.
+    bytes.contains(&0) || (bytes.contains(&b'\\') && raw.contains("\\u0000"))
 }
 
 /// Replaces raw `0x00` bytes and JSON-escaped `\u0000` sequences with U+FFFD,
@@ -104,27 +106,27 @@ pub(crate) fn replace_json_nul_cow(raw: &str) -> Cow<'_, str> {
         return Cow::Borrowed(raw);
     }
     let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(bytes.len());
+    let mut out = String::new();
     let mut start = 0usize;
     let mut i = 0usize;
+    let mut replace = |offset: usize, len: usize| {
+        if start == 0 {
+            out.reserve(bytes.len());
+        }
+        out.push_str(&raw[start..offset]);
+        out.push_str(UTF8_REPLACEMENT);
+        start = offset + len;
+    };
     while i < bytes.len() {
         match bytes[i] {
             0 => {
-                if i > start {
-                    out.push_str(&raw[start..i]);
-                }
-                out.push_str(UTF8_REPLACEMENT);
+                replace(i, 1);
                 i += 1;
-                start = i;
             }
             b'\\' => {
                 if bytes[i..].starts_with(b"\\u0000") {
-                    if i > start {
-                        out.push_str(&raw[start..i]);
-                    }
-                    out.push_str(UTF8_REPLACEMENT);
+                    replace(i, 6);
                     i += 6;
-                    start = i;
                 } else if i + 1 < bytes.len() {
                     i += 2;
                 } else {
@@ -133,6 +135,10 @@ pub(crate) fn replace_json_nul_cow(raw: &str) -> Cow<'_, str> {
             }
             _ => i += 1,
         }
+    }
+    if start == 0 {
+        // A literal escaped backslash followed by "u0000" was a false positive.
+        return Cow::Borrowed(raw);
     }
     if start < bytes.len() {
         out.push_str(&raw[start..]);

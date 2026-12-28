@@ -190,6 +190,23 @@ pub fn build_pdns_ocsf_protobuf() -> Vec<u8> {
     addon_sdk::ocsf::encode(std::mem::take(event.as_object_mut().unwrap()))
 }
 
+pub fn build_pdns_nested() -> Vec<u8> {
+    let mut event = serde_json::json!({
+        "id": "019bc18c-0a00-7000-8000-000000000021",
+        "time": SYNTHETIC_TS_NANOS, "class_uid": 4003, "category_uid": 4,
+        "type_uid": 400302, "activity_id": 2, "severity_id": 1, "status_id": 1,
+        "log_name": "pdns.ocsf", "log_provider": "dns.example.org",
+        "message": "query api.example.org A NOERROR",
+        "device": {"name":"dns.example.org"}, "actor": {}, "observables": [],
+        "src_endpoint":{"ip":"192.0.2.11","port":50011},
+        "dst_endpoint":{"ip":"198.51.100.53","port":53},
+        "query":{"hostname":"api.example.org","type":"A"},
+        "metadata":{"product":{"name":"DNS"},"event_type":"response"},
+        "unmapped":{"answers":[{"address":"203.0.113.8","ttl":120}],"cached":true}
+    });
+    addon_sdk::ocsf::encode(std::mem::take(event.as_object_mut().unwrap()))
+}
+
 fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
     SnapshotManifest {
         name: name.as_str().to_owned(),

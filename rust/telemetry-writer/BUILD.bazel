@@ -132,6 +132,23 @@ rust_test(
 )
 
 rust_test(
+    name = "pdns_transform_bench",
+    srcs = glob(["benches/transform_floor/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/wire.rs",
+    ],
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_pdns_transform",
+    ],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
+    crate_root = "benches/transform_floor/main.rs",
+    tags = ["benchmark"],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
     name = "hotpath_zero_alloc_test",
     srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + [
         "fixtures/bmp.rs",
@@ -179,6 +196,7 @@ rust_test(
     name = "collector_fields_test",
     srcs = [
         "tests/collector_fields.rs",
+        "tests/collector_fields/event.rs",
         "tests/collector_fields/otlp.rs",
     ],
     crate_root = "tests/collector_fields.rs",

@@ -20,6 +20,9 @@ fn nul_helpers_borrow_clean_inputs_and_replace_nul_otherwise() {
     assert!(matches!(clean_json_cow, Cow::Borrowed(_)));
     assert!(std::ptr::eq(clean_json_cow.as_ref(), clean_json));
 
+    let literal = r#"{"query":"literal\\u0000"}"#;
+    assert!(matches!(nul::replace_json_nul_cow(literal), Cow::Borrowed(s) if s == literal));
+
     assert_eq!(nul::replace_nul_cow("a\0b\0"), "a\u{FFFD}b\u{FFFD}");
     assert_eq!(
         nul::replace_json_nul_cow(r#"{"a":"x\u0000y","lit":"\\u0000","odd":"\\\u0000"}"#),
