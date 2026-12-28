@@ -218,14 +218,29 @@ adopt the certificate, like any other client, and removing an entry does not
 revoke a certificate core has already adopted with that entry's permissions:
 revoke the certificate as well.
 
-Plugin and native add-on telemetry use the `serviceradar.telemetry.batch`
-contract. The agent host stamps the producing assignment or add-on into each
-batch; plugins and add-ons never hold a contract of their own. Core attests and
-republishes `serviceradar_metrics` records onto `metrics.timeseries.>`, and
-routes OCSF event, OTel log and discovery records to their existing
-destinations. A discovery record on this contract is admitted only from a
-native add-on. The routing rules are
-`ServiceRadar.Edge.Projectors.TelemetryBatch`.
+### Plugin and native add-on telemetry
+
+The agent host stamps the producing assignment or add-on into each
+`serviceradar.telemetry.batch` batch. Plugins and add-ons never hold a contract
+of their own. Core republishes attested `serviceradar_metrics` records onto
+`metrics.timeseries.>` and accepts discovery records only from native add-ons.
+
+For OCSF events and single OTel logs, the agent converts local plugin SDK
+objects to OTLP `KeyValueList` protobuf before sizing or spooling the batch.
+Native producers can supply the encoded fields directly. Core adds the
+authenticated agent and partition and publishes each record separately.
+The Rust writer rejects JSON on the following subjects.
+
+| Record | Subject | Protobuf message |
+| --- | --- | --- |
+| Edge anomaly verdict | `signals.analytics.predictions.edge.>` | OTLP `KeyValueList` |
+| Native add-on DNS Activity (class 4003) | `pdns.ocsf` | OTLP `KeyValueList` |
+| Other OCSF events, including plugin DNS events | `events.ocsf.collector.v1` | OTLP `KeyValueList` |
+| Single add-on log | `logs.otel.addon` | OTLP `ExportLogsServiceRequest` |
+| Single plugin log | `logs.otel.plugin` | OTLP `ExportLogsServiceRequest` |
+
+See [EventWriter projection](./durable-edge-records.md#4-eventwriter-projects-the-record)
+for acknowledgment and retry behavior.
 
 Wasm plugin results use the `serviceradar.plugin_results.batch` contract.
 The agent groups check results by host-stamped provenance. Core rebuilds

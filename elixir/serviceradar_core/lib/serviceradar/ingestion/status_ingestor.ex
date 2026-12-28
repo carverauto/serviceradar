@@ -262,11 +262,8 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   end
 
   defp publish_edge_anomaly_verdict(event, metadata, opts) do
-    # The edge add-on routes on a provisional producer hint; re-key the verdict to
-    # the canonical series_key central derives from the attested source_identity so
-    # it lands on the same subject/series central would (the basis for the
-    # edge<->central + seasonal joins). Fall back to the hint only when no
-    # source_identity is present (move-anomaly-detection-to-edge §3.4b).
+    # Use the central series key for seasonal joins even though edge verdicts
+    # have a separate subject. Keep the producer hint as a fallback.
     hint = get_in(event, ["anomaly", "series_key"])
     series_key = canonical_series_key(Map.get(event, "source_identity"), metadata) || hint
 

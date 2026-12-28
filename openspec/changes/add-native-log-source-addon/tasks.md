@@ -26,7 +26,7 @@
 - [x] 4.2 Decode the subject in the Rust writer and reject any class other than DNS Activity.
 - [x] 4.3 Ensure emitted events carry the required/recommended OCSF fields (`id`, `time`, `class_uid`, `category_uid`, `type_uid`, `activity_id`, `severity_id`) and preserve PowerDNS source extras in `unmapped`/`enrichments` for re-projection — without storing unbounded raw payloads by default.
 - [x] 4.4 Expose DNS events to SRQL (v1: `events` filtered by `class_uid=4003`; confirm whether a dedicated `dns_events` catalog entity is added now or at the D7 escalation).
-- [x] 4.5 Document the D7 escalation trigger and target (generated/indexed columns + DNS CAGG on `ocsf_events`, or a dedicated `ocsf_dns_activity` hypertable per the `ocsf_network_activity` pattern) so the upgrade path is unambiguous if profiling demands it.
+- [x] 4.5 Document the [D7 escalation trigger and storage options](design.md#d7-store-dns-activity-in-the-events-table).
 
 ## 5. Packaging and Configuration
 - [x] 5.1 Add the PowerDNS add-on `addon.yaml` (`pushed-artifact` + `agent-sidecar`) and config schema for listener address, source name, RPZ-only vs full-logging mode, queue/batch limits, and event mapping mode.
