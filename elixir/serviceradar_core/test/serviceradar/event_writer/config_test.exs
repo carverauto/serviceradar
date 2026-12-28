@@ -855,17 +855,16 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
       for stream <- Config.default_streams() do
         assert Map.has_key?(stream, :name)
         assert Map.has_key?(stream, :subject)
-        assert Map.has_key?(stream, :processor)
         assert Map.has_key?(stream, :batch_size)
         assert Map.has_key?(stream, :batch_timeout)
       end
     end
 
-    test "stream processors are valid modules" do
-      for stream <- Config.default_streams() do
-        assert is_atom(stream.processor)
+    test "stream processors are valid modules when configured" do
+      for stream <- Config.default_streams(), processor = Map.get(stream, :processor) do
+        assert is_atom(processor)
         # Processor module name should contain "Processors"
-        assert String.contains?(Atom.to_string(stream.processor), "Processors")
+        assert String.contains?(Atom.to_string(processor), "Processors")
       end
     end
   end

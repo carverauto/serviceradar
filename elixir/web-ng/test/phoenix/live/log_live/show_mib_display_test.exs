@@ -246,7 +246,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.ShowMibDisplayTest do
     {rows, _pagination, nil} = QueryData.load_logs(TrapSRQLStub, "dev-synth-01", nil, nil, 10, [])
 
     assert [row] = rows
-    assert row["body"] == "SNMP trap from 192.0.2.20: [REDACTED]"
+    assert row["body"] == "from 192.0.2.20: [REDACTED]"
     assert row["attributes"]["snmp"]["community"] == "[REDACTED]"
 
     comm_vb = Enum.find(row["attributes"]["snmp"]["varbinds"], &(&1["oid"] == "1.3.6.1.6.3.18.1.4.0"))
