@@ -1,0 +1,34 @@
+## Context
+
+The three targets can share a Compose project. Separate copies would need to
+track each bootstrap, image and volume change independently.
+
+## Decisions
+
+1. Generate a single archive from tracked release inputs using an explicit
+   allowlist. Preserve relative paths and executable modes. Include the small
+   NATS profile, referenced config, rules and empty writable directories.
+   Exclude local overrides, populated seed directories, logs and credentials.
+   Remove build contexts from the packaged model. Supply explicit release
+   image tags, retaining independent pins such as CNPG. Verify image availability
+   for each supported architecture before advertising it.
+2. Use Compose on the NAS or in the guest. On Proxmox, allocate persistent
+   guest storage and a reachable guest address. Install Docker only inside
+   that guest. Document a CLI path for each target and only advertise GUI
+   import where it preserves relative paths and project identity.
+3. Keep operator settings separate from shipped files. Check effective
+   published ports, including TCP and UDP syslog, before startup. Offer
+   alternate web ports without changing container ports. Verify the public
+   URL, certificate hostname and login through Caddy on a nonstandard port.
+4. Keep project identity and mutable paths stable across archive versions.
+   Preserve named volumes, generated keys, admin credentials and operator
+   rules. Back up state before upgrades. Restore matching data and package
+   together if migrations prevent a simple rollback.
+
+## Risks and verification
+
+Compose implementations vary. Test the extracted artifact outside the checkout
+with a clean environment, then exercise each advertised platform. Record
+minimum tested resources and versions. A rendered model alone cannot prove
+storage permissions, image compatibility or successful login. Never include
+live configuration or credentials in test artifacts.
