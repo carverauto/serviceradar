@@ -10,8 +10,16 @@ defmodule ServiceRadar.TestSupport.EdgeRecord.Sweep do
 
   require Ecto.Query
 
-  def fidelity_fixture(name),
-    do: Path.expand("../../../../../proto/edge/v1/testdata/#{name}", __DIR__)
+  # Bazel compiles test support in a different tree from the test runfiles.
+  def fidelity_fixture(name) do
+    root =
+      case System.get_env("TEST_SRCDIR") do
+        nil -> Path.expand("../../../../..", __DIR__)
+        dir -> Path.join(dir, System.get_env("TEST_WORKSPACE", "_main"))
+      end
+
+    Path.join([root, "proto/edge/v1/testdata", name])
+  end
 
   # Runs one path in a transaction it rolls back, returning the rows it wrote, so both paths
   # start from the same database.
