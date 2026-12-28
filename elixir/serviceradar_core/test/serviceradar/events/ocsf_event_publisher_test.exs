@@ -80,6 +80,32 @@ defmodule ServiceRadar.Events.OcsfEventPublisherTest do
     assert_received {:published, "events.internal.alert", %{"id" => ^id}, _opts}
   end
 
+  test "generate_id handles ISO-8601 timestamps and clamps pre-epoch times" do
+    iso_time = "2026-03-23T15:59:45.123456Z"
+    expected_ms = DateTime.to_unix(~U[2026-03-23 15:59:45.123456Z], :millisecond)
+
+    assert <<^expected_ms::48, 7::4, _::12, 2::2, _::62>> =
+             iso_time |> OcsfEventPublisher.generate_id() |> Ecto.UUID.dump!()
+
+    assert <<0::48, 7::4, _::12, 2::2, _::62>> =
+             ~U[1969-12-31 23:59:59Z] |> OcsfEventPublisher.generate_id() |> Ecto.UUID.dump!()
+  end
+
+  test "deterministic_id mints a replay-stable RFC 9562 UUIDv7" do
+    time = ~U[2026-01-15 10:00:00.123456Z]
+    expected_ms = DateTime.to_unix(time, :millisecond)
+    id = OcsfEventPublisher.deterministic_id(time, "endpoint_inventory:agent-1:scan-1")
+
+    assert <<^expected_ms::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(id)
+    assert OcsfEventPublisher.deterministic_id(time, "endpoint_inventory:agent-1:scan-1") == id
+    refute OcsfEventPublisher.deterministic_id(time, "endpoint_inventory:agent-1:scan-2") == id
+
+    refute OcsfEventPublisher.deterministic_id(
+             DateTime.add(time, 1, :millisecond),
+             "endpoint_inventory:agent-1:scan-1"
+           ) == id
+  end
+
   test "an out-of-service device produces no event" do
     assert {:error, :suppressed} =
              OcsfEventPublisher.publish(@attrs,

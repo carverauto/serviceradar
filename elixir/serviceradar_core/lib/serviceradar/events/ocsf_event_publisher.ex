@@ -28,6 +28,7 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   alias ServiceRadar.Monitoring.OcsfEvent
   alias ServiceRadar.NATS.Channels
   alias ServiceRadar.NATS.DurablePublish
+  alias ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID
 
   require Logger
 
@@ -149,6 +150,31 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   # a producer names its family at compile time.
   def subject(family), do: Channels.build("events.internal." <> Map.fetch!(@families, family))
 
+  @doc """
+  Generates a writer-compatible RFC 9562 UUIDv7 event ID for `time`.
+  """
+  @spec generate_id(DateTime.t() | String.t() | nil) :: String.t()
+  def generate_id(time \\ DateTime.utc_now())
+  def generate_id(%DateTime{} = time), do: generate_v7_for_datetime(time)
+
+  def generate_id(time) when is_binary(time) do
+    case DateTime.from_iso8601(time) do
+      {:ok, dt, _offset} -> generate_v7_for_datetime(dt)
+      _ -> Ash.UUIDv7.generate()
+    end
+  end
+
+  def generate_id(_time), do: Ash.UUIDv7.generate()
+
+  @doc """
+  Derives a deterministic RFC 9562 UUIDv7 event ID from `time` and `seed`.
+  """
+  @spec deterministic_id(DateTime.t() | integer(), iodata()) :: String.t()
+  def deterministic_id(%DateTime{} = time, seed),
+    do: DeterministicUUID.v7(DateTime.to_unix(time, :millisecond), seed)
+
+  def deterministic_id(ts_ms, seed) when is_integer(ts_ms), do: DeterministicUUID.v7(ts_ms, seed)
+
   defp durable_publish(event, subject, opts) do
     publish = Keyword.get(opts, :publish, &DurablePublish.publish/3)
 
@@ -170,7 +196,7 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
 
     # The Rust writer maps non-v7 IDs to deterministic v7 IDs. Mint a v7
     # here so a generated ID identifies the same row after storage.
-    id = fields[:id] || generated_id(time)
+    id = fields[:id] || generate_id(time)
 
     defaults =
       @map_fields
@@ -187,8 +213,13 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
     struct(OcsfEvent, fields)
   end
 
-  defp generated_id(%DateTime{} = time), do: Ash.UUIDv7.generate(time)
-  defp generated_id(_time), do: Ash.UUIDv7.generate()
+  defp generate_v7_for_datetime(%DateTime{} = time) do
+    if DateTime.to_unix(time, :millisecond) >= 0 do
+      Ash.UUIDv7.generate(time)
+    else
+      Ash.UUIDv7.generate(~U[1970-01-01 00:00:00Z])
+    end
+  end
 
   # Producers building rows for a raw insert carry the id as 16 raw bytes; the
   # event travels as JSON, so it is published in its canonical text form.

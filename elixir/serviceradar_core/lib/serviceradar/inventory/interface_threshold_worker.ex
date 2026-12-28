@@ -692,7 +692,6 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
     status_id = override_int(config_value(event_config, :status_id)) || OCSF.status_success()
 
     %{
-      id: Ecto.UUID.bingenerate(),
       time: DateTime.utc_now(),
       class_uid: class_uid,
       category_uid: category_uid,

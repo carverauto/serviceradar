@@ -1,9 +1,14 @@
 defmodule ServiceRadar.Events.OcsfEventPublisherDbTest do
   use ServiceRadar.DataCase, async: false
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.AnalysisWorkerAlertRouter
   alias ServiceRadar.Events.OcsfEventPublisher
+  alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+
+  require Ash.Query
 
   @moduletag :integration
 
@@ -43,6 +48,79 @@ defmodule ServiceRadar.Events.OcsfEventPublisherDbTest do
                WHERE id = $1 AND time = $2
                """,
                [Ecto.UUID.dump!(event.id), event.time]
+             )
+  end
+
+  test "a routed worker alert's event_id resolves to the stored Rust writer row" do
+    actor = SystemActor.system(:ocsf_event_publisher_db_test)
+    worker_id = "worker-db-#{System.unique_integer([:positive])}"
+    routing_key = AnalysisWorkerAlertRouter.routed_alert_key(worker_id, "unhealthy")
+
+    previous_worker = %{
+      worker_id: worker_id,
+      display_name: "Synthetic Detector",
+      adapter: "http",
+      capabilities: ["object_detection"],
+      health_status: "healthy",
+      alert_active: false,
+      alert_state: nil
+    }
+
+    updated_worker = %{
+      previous_worker
+      | health_status: "unhealthy",
+        health_reason: "http_status_503",
+        consecutive_failures: 3,
+        alert_active: true,
+        alert_state: "unhealthy",
+        alert_reason: "http_status_503"
+    }
+
+    assert :ok =
+             AnalysisWorkerAlertRouter.route_transition(
+               previous_worker,
+               updated_worker,
+               actor: actor
+             )
+
+    [alert] =
+      Alert
+      |> Ash.Query.for_read(:active, %{}, actor: actor)
+      |> Ash.Query.filter(source_type == :event and source_id == ^routing_key)
+      |> Ash.read!(actor: actor)
+      |> then(fn
+        %{results: alerts} -> alerts
+        alerts -> alerts
+      end)
+
+    assert %{rows: [["camera.analysis.worker.alert", ^routing_key]]} =
+             Repo.query!(
+               """
+               SELECT log_name, metadata->>'routed_alert_key'
+               FROM platform.ocsf_events
+               WHERE id = $1 AND time = $2
+               """,
+               [Ecto.UUID.dump!(alert.event_id), alert.event_time]
+             )
+  end
+
+  test "deterministic_id preserves identity across Rust storage and replays" do
+    uid = insert_device!(true)
+    time = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    id = OcsfEventPublisher.deterministic_id(time, "replay:#{uid}")
+    attrs = uid |> event_attrs() |> Map.put(:id, id) |> Map.put(:time, time)
+
+    assert {:ok, %{id: ^id}} = OcsfEventPublisher.publish(attrs, family: :inventory)
+    assert {:ok, %{id: ^id}} = OcsfEventPublisher.publish(attrs, family: :inventory)
+
+    assert %{rows: [[^uid]]} =
+             Repo.query!(
+               """
+               SELECT device->>'uid'
+               FROM platform.ocsf_events
+               WHERE id = $1 AND time = $2
+               """,
+               [Ecto.UUID.dump!(id), time]
              )
   end
 

@@ -285,7 +285,9 @@ defmodule ServiceRadar.Camera.EventIngestor do
 
   defp parse_int(_value), do: nil
 
-  defp event_id(event), do: parse_string(event["id"] || event[:id]) || Ash.UUID.generate()
+  defp event_id(event, time),
+    do: parse_string(event["id"] || event[:id]) || OcsfEventPublisher.generate_id(time)
+
   defp event_severity_id(event), do: parse_int(event["severity_id"] || event[:severity_id]) || 1
 
   defp event_class_uid(event), do: parse_int(event["class_uid"] || event[:class_uid]) || 1008
@@ -327,9 +329,11 @@ defmodule ServiceRadar.Camera.EventIngestor do
   end
 
   defp event_identity_attrs(event, observed_at) do
+    time = event_time(event, observed_at)
+
     %{
-      id: event_id(event),
-      time: event_time(event, observed_at),
+      id: event_id(event, time),
+      time: time,
       class_uid: event_class_uid(event),
       category_uid: event_category_uid(event),
       type_uid: event_type_uid(event),
