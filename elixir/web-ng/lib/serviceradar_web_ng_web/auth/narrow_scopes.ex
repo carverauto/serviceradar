@@ -60,6 +60,10 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/v1/dashboard-packages/[^/]+/enable$}},
       {"POST", ~r{^/api/v1/dashboard-packages/[^/]+/disable$}}
     ],
+    "snmp.walk" => [
+      {"POST", ~r{\A/api/v1/snmp/walk\z}},
+      {"GET", ~r{\A/api/v1/snmp/walk/#{@uuid_segment}\z}}
+    ],
     # The bundle upload itself (`PUT /api/plugin-packages/:id/blob`) is absent on
     # purpose: it runs on the `:api` pipeline and is gated by the short-TTL
     # storage token minted by `upload-url`, never by a user bearer token, so it

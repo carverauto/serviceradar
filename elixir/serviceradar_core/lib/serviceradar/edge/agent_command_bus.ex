@@ -35,6 +35,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   @active_command_statuses [:queued, :sent, :acknowledged, :running]
   @max_concurrent_on_demand_mtr 2
   @max_concurrent_bulk_mtr_jobs 1
+  @max_concurrent_snmp_walks 2
   @max_concurrent_netperf_runs 1
   @netperf_command_type "netperf.run"
   @netperf_capability "netperf"
@@ -212,7 +213,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     with {:ok, command_id} <-
            normalize_preallocated_command_id(command_type, requested_command_id),
          command_attrs = maybe_put(command_attrs, :command_id, command_id),
-         :ok <- reject_sensitive_transmit_payload(transmit_payload),
+         :ok <- reject_sensitive_transmit_payload(command_type, transmit_payload),
          :ok <- reject_endpoint_inventory_blob_payload(command_type, transmit_payload),
          :ok <- ensure_dispatch_capacity(agent_id, command_type, dispatch.source, ash_opts),
          {:ok, lease} <- launch_lease(command_type, opts),
@@ -241,14 +242,44 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
     end
   end
 
-  defp reject_sensitive_transmit_payload(payload) do
-    checked = without_northbound_callback_credentials(payload)
+  defp reject_sensitive_transmit_payload(command_type, payload) do
+    checked =
+      payload
+      |> without_northbound_callback_credentials()
+      |> without_snmp_walk_credentials(command_type)
 
     if CredentialRedactor.redact(checked) == checked do
       :ok
     else
       {:error, :sensitive_transmit_payload_denied}
     end
+  end
+
+  # On-demand snmp.walk transmits resolved CNPG credentials in memory over mTLS
+  # to the agent. AgentCommandRecordPolicy strips `community` and `v3_auth` from
+  # the persisted command row; only those exact fields are exempted here.
+  defp without_snmp_walk_credentials(%{} = payload, "snmp.walk") do
+    payload
+    |> Map.drop(["community", :community])
+    |> drop_snmp_v3_auth_passwords()
+  end
+
+  defp without_snmp_walk_credentials(payload, _command_type), do: payload
+
+  defp drop_snmp_v3_auth_passwords(%{} = payload) do
+    Enum.reduce(["v3_auth", :v3_auth], payload, fn key, acc ->
+      case Map.get(acc, key) do
+        %{} = auth ->
+          Map.put(
+            acc,
+            key,
+            Map.drop(auth, ["auth_password", :auth_password, "priv_password", :priv_password])
+          )
+
+        _ ->
+          acc
+      end
+    end)
   end
 
   # A northbound launch hands each target its own callback token and HMAC
@@ -1658,6 +1689,26 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
       {:error, reason} ->
         Logger.warning("Failed to evaluate MTR dispatch capacity",
+          agent_id: agent_id,
+          reason: inspect(reason)
+        )
+
+        {:error, reason}
+    end
+  end
+
+  defp ensure_dispatch_capacity(agent_id, "snmp.walk", _source, _ash_opts) do
+    now = DateTime.utc_now()
+
+    case count_active_commands(agent_id, "snmp.walk", @max_concurrent_snmp_walks, now) do
+      {:ok, count} when count >= @max_concurrent_snmp_walks ->
+        {:error, {:agent_busy, :too_many_concurrent_snmp_walks}}
+
+      {:ok, _count} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Failed to evaluate SNMP walk dispatch capacity",
           agent_id: agent_id,
           reason: inspect(reason)
         )

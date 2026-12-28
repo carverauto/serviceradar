@@ -14,18 +14,23 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
   alias ServiceRadar.SNMP.MibLibrary
   alias ServiceRadar.SNMP.Mibs.MibSeverityOverride
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkEvents
+  alias ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel
 
   @impl true
   def mount(_params, _session, socket) do
     scope = socket.assigns.current_scope
     can_view? = RBAC.can?(scope, "snmp.mibs.view")
     can_manage? = RBAC.can?(scope, "settings.snmp_mibs.manage")
+    can_walk? = RBAC.can?(scope, "snmp.walk.run")
 
     {:ok,
      socket
      |> assign(:page_title, "MIB Browser")
      |> assign(:can_view?, can_view?)
      |> assign(:can_manage?, can_manage?)
+     |> assign(:can_walk?, can_walk?)
+     |> assign(:walk, MibWalkEvents.initial_state())
      |> assign(:search_query, "")
      |> assign(:tree_nodes, [])
      |> assign(:expanded_oids, MapSet.new())
@@ -150,8 +155,40 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
     end
   end
 
+  @walk_events ~w(toggle_walk_panel walk_search_devices walk_select_device walk_clear_device walk_update_form walk_set_oid walk_run walk_filter_results walk_toggle_raw_oids)
+
+  def handle_event(event, params, socket) when event in @walk_events do
+    if socket.assigns.can_walk? do
+      {:noreply, MibWalkEvents.dispatch_event(event, params, socket)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_info({:poll_snmp_walk, command_id}, socket) do
+    if socket.assigns.can_walk? do
+      {:noreply, MibWalkEvents.poll_command(socket, command_id)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:command_result, %{command_type: "snmp.walk"} = msg}, socket) do
+    if socket.assigns.can_walk?,
+      do: {:noreply, MibWalkEvents.handle_command_result(socket, msg)},
+      else: {:noreply, socket}
+  end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
+
   @impl true
   def render(assigns) do
+    assigns =
+      assigns
+      |> assign_new(:can_walk?, fn -> false end)
+      |> assign_new(:walk, fn -> MibWalkPanel.initial_state() end)
+
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope}>
       <div
@@ -172,6 +209,16 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
             <.ui_badge :if={is_map(@catalog_status) && @catalog_status.operator} variant="info">
               Operator: {@catalog_status.operator.entry_count} OIDs
             </.ui_badge>
+            <.ui_button
+              :if={@can_walk?}
+              id="mib-walk-toggle-btn"
+              type="button"
+              variant={if(@walk.open?, do: "soft", else: "primary")}
+              size="sm"
+              phx-click="toggle_walk_panel"
+            >
+              {if(@walk.open?, do: "Hide Walk", else: "Walk Device")}
+            </.ui_button>
             <.link
               :if={@can_manage?}
               id="mib-uploads-link"
@@ -191,6 +238,13 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
           <div :if={@error} id="mib-browser-error" class={ui_alert_class(variant: "error")}>
             <p>{@error}</p>
           </div>
+
+          <MibWalkPanel.panel
+            :if={@can_walk? and @walk.open?}
+            walk={@walk}
+            selected_oid={@selected_oid}
+            selected_object={@selected_object}
+          />
 
           <div class="grid grid-cols-1 gap-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
             <aside class="flex flex-col gap-3 rounded-sr-surface border border-sr-line bg-sr-surface p-3 shadow-sr-surface">
@@ -459,6 +513,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
         |> assign(:selected_object, obj)
         |> assign(:severity_form, form)
         |> assign(:error, nil)
+        |> MibWalkEvents.sync_selected_oid(obj.oid)
 
       {:error, :not_found} ->
         socket
