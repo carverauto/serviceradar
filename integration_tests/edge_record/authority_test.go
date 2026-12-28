@@ -272,7 +272,7 @@ func (h *harness) testLiveAuthorityRevocation(t *testing.T) {
 		t.Fatal("current producer did not commit before revocation")
 	}
 	h.assertSweepDomain(t, fx)
-	// The WorkQueue source stream removes a record once EventWriter
+	// The WorkQueue source stream removes a record once the writer
 	// acknowledges it, so publications are counted by stream sequence.
 	beforeSeq := h.edgeRecordLastSeq(t)
 	expr := fmt.Sprintf(`{:ok, 1} = ServiceRadar.SweepJobs.ProducerAssignments.revoke_agents(%q, [%q])`,

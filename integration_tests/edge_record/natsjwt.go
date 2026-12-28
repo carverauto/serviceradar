@@ -50,9 +50,9 @@ import (
 // a flat, unmapped, full-access single tenant.
 
 // jetStreamMaxStore is the server's file-storage ceiling. JetStream counts
-// every stream's max_bytes against it at creation, without allocating disk,
-// and the core EventWriter creates its production streams (flows alone
-// reserves 10 GiB) and refuses to consume any of them if one is rejected.
+// every stream's max_bytes against it at creation, without allocating disk.
+// Allow room for aggregate reservations even on small executors. See
+// TestStartEmbeddedNATSAcceptsEventWriterReservations for the stream sizes.
 // Left unset, the ceiling is 75% of the executor's free disk.
 const jetStreamMaxStore int64 = 1024 * 1024 * 1024 * 1024
 
