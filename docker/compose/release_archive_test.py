@@ -1,7 +1,11 @@
 """Verify the downloadable bytes without requiring a Docker daemon in RBE."""
 
+import base64
+import os
+import subprocess
 import sys
 import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,6 +13,61 @@ import yaml
 
 
 class ReleaseArchiveTest(unittest.TestCase):
+    def test_enrollment_signing_key_survives_bootstrap_and_only_web_reads_it(self):
+        with tarfile.open(archive_path, "r:gz") as archive:
+            project = yaml.safe_load(archive.extractfile("serviceradar/docker-compose.yml"))
+            bootstrap = archive.extractfile("serviceradar/docker/compose/bootstrap-admin.sh").read()
+
+        services = project["services"]
+        web = services["web-ng"]
+        env = dict(entry.split("=", 1) for entry in web["environment"])
+        setting = "SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY_FILE"
+        self.assertIn(setting, env.keys())
+        key_path = Path(env[setting])
+        self.assertEqual(web["depends_on"]["config-updater"]["condition"], "service_completed_successfully")
+        mounts = {
+            name: mount
+            for name, service in services.items()
+            for mount in service.get("volumes", [])
+            if isinstance(mount, str) and mount.startswith("onboarding-signing:")
+        }
+        self.assertEqual(
+            mounts,
+            {
+                "config-updater": f"onboarding-signing:{key_path.parent}",
+                "web-ng": f"onboarding-signing:{key_path.parent}:ro",
+            },
+        )
+
+        # Run the packaged bootstrap twice with its container paths relocated
+        # to an empty sandbox and ownership set to the current test user.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / key_path.relative_to("/etc/serviceradar")
+            script = bootstrap.replace(b"/etc/serviceradar/", b"./")
+            first = None
+            for _ in range(2):
+                result = subprocess.run(
+                    ["sh"],
+                    cwd=root,
+                    input=script,
+                    capture_output=True,
+                    check=True,
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "SERVICERADAR_UID": str(os.getuid()),
+                        "SERVICERADAR_GID": str(os.getgid()),
+                    },
+                )
+                seed = key.read_bytes()
+                self.assertEqual(len(base64.b64decode(seed, validate=True)), 32)
+                self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+                self.assertFalse(seed in result.stdout or seed in result.stderr)
+                if first is None:
+                    first = seed
+                else:
+                    self.assertTrue(seed == first, "bootstrap rotated the signing key")
+
     def test_standalone_project(self):
         with tarfile.open(archive_path, "r:gz") as archive:
             members = {entry.name: entry for entry in archive}

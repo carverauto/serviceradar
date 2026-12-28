@@ -87,6 +87,12 @@ services stay up. For a private first login with the sample HTTP port, run
 config-updater. Verify agent connectivity in the UI and record a test inventory
 item. Restart the host and confirm login, the item and agent connectivity.
 
+The bootstrap job creates the agent enrollment signing key once. Include
+the `onboarding-signing` volume in protected backups. Restoring a different
+key invalidates outstanding enrollment tokens. Keep the private key on the
+server. Signing a package does not publish the internal gateway. Remote
+agents also need trusted HTTPS for enrollment and a reachable mTLS gateway.
+
 ## Upgrade and recovery
 
 1. Download and verify the new archive in a different parent directory.

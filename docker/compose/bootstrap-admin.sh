@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 ADMIN_DIR="/etc/serviceradar/admin"
 ADMIN_PASSWORD_FILE="${ADMIN_DIR}/admin-password"
@@ -9,13 +10,14 @@ PLUGIN_STORAGE_SIGNING_SECRET_FILE="${ADMIN_DIR}/plugin-storage-signing-secret"
 WEB_NG_METRICS_TOKEN_FILE="${ADMIN_DIR}/web-ng-metrics-token"
 # A volume of its own: the TURN relay faces the internet and must not see ADMIN_DIR.
 WEBRTC_TURN_DIR="/etc/serviceradar/webrtc-turn"
+SIGNING_DIR="/etc/serviceradar/onboarding-signing"
 ADMIN_EMAIL="${SERVICERADAR_ADMIN_EMAIL:-root@localhost}"
 APP_UID="${SERVICERADAR_UID:-10001}"
 APP_GID="${SERVICERADAR_GID:-10001}"
 
-mkdir -p "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}"
-chown "${APP_UID}:${APP_GID}" "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}"
-chmod 0750 "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}"
+mkdir -p "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}" "${SIGNING_DIR}"
+chown "${APP_UID}:${APP_GID}" "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}" "${SIGNING_DIR}"
+chmod 0750 "${ADMIN_DIR}" "${WEBRTC_TURN_DIR}" "${SIGNING_DIR}"
 
 ensure_secret_file() {
   path="$1"
@@ -53,6 +55,11 @@ ensure_secret_file "${PLUGIN_STORAGE_SIGNING_SECRET_FILE}" \
 ensure_secret_file "${WEB_NG_METRICS_TOKEN_FILE}" \
   "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'" \
   "web-ng metrics bearer token"
+
+# web-ng derives the verification key from this persistent Ed25519 seed.
+ensure_secret_file "${SIGNING_DIR}/seed" \
+  "head -c 32 /dev/urandom | base64 | tr -d '\n'" \
+  "agent onboarding signing key"
 
 ensure_secret_file "${WEBRTC_TURN_DIR}/shared-secret" \
   "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'" \
