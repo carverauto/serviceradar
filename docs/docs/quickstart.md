@@ -1,79 +1,135 @@
 ---
 title: ServiceRadar Quickstart
+description: Install ServiceRadar with Docker Compose or Helm, retrieve your admin password, ingest your first telemetry, and verify data with SRQL in minutes.
 ---
 
 # ServiceRadar Quickstart
 
-Follow these condensed steps to get ServiceRadar collecting data within an hour. Each phase links to longer-form docs so you can dive deeper when needed.
+Go from zero to a running ServiceRadar stack with ingested data in minutes. Each step links to deeper operational guides when you need them.
 
 :::tip ServiceRadar Cloud (hosted SaaS)
-If you are onboarding a **hosted** environment rather than installing the stack
-yourself, use the [Cloud Quickstart](./cloud-quickstart.md) runbook instead.
-It covers control-plane network access, SSO, agent packages (RPM/DEB), collectors,
-RBAC, integrations, and day-2 operations for Cloud tenants.
-
-On Cloud, platform TLS and agent mTLS are **provisioned for you**. You install the
-agent package, create an onboarding package in the UI, and follow
-[host enrollment](./edge-agent-onboarding.md#3-enroll-the-host);
-you do **not** generate CA material or hand-configure mTLS.
+If you are onboarding a **hosted** environment rather than running the stack yourself, follow the [Cloud Quickstart](./cloud-quickstart.md) instead. Platform TLS and agent mTLS are provisioned for you on Cloud; you enroll hosts with a [UI onboarding package](./edge-agent-onboarding.md#3-enroll-the-host).
 :::
 
-## 1. Pick a Deployment Path
+## 1. Install ServiceRadar
 
-- **ServiceRadar Cloud** – hosted control plane and product UI. Follow the
-  [Cloud Quickstart](./cloud-quickstart.md).
-- **Docker Compose** – fastest path for local trials. Follow the [Docker setup guide](./docker-setup.md) to launch web-ng, core-elx, agent-gateway, and supporting services with pre-baked defaults.
-- **Kubernetes** – production-style clusters or cloud POCs. Use the [Helm configuration](./helm-configuration.md) to install charts and align values with your environment.
-- **Edge Agents** – onboard edge agents with the [Edge Agent Onboarding](./edge-agent-onboarding.md) flow.
+### Option A: Docker Compose (fastest local install)
 
-## 2. Sign in and (optionally) connect SSO
+Prerequisites: Docker Engine 20.10+ with Docker Compose v2, 8 GB+ RAM, and 50 GB+ free disk (default `small` JetStream profile reserves 30 GB).
 
-1. Open the web UI. Docker Compose and Helm bootstrap an admin account for you — use those generated credentials for the first login.
-2. Optionally configure **Settings → Authentication** for Direct SSO or Gateway Proxy when you are ready. See [Authentication](./auth-configuration.md). Map IdP groups under **Settings → Authorization**; see [Group Permission Mapping](./group-permission-mapping.md).
-3. If this instance should send email (alert channels, dashboard reports,
-   password reset), configure SMTP under **Settings -> Mail**. See
-   [Outbound Mail](./outbound-mail.md). Do not put the mailbox password in
-   Helm values.
+```bash
+git clone https://github.com/carverauto/serviceradar.git
+cd serviceradar
 
-:::note Certificates and agent identity
-ServiceRadar automates service TLS and agent enrollment credentials in current
-install paths. Cloud and standard Helm/Compose charts do **not** require you to
-mint self-signed CAs or wire mTLS by hand for day-1 agent onboarding. Enroll
-agents with a [UI onboarding package](./edge-agent-onboarding.md#3-enroll-the-host); the package
-installs gateway identity and bootstrap config.
+docker compose pull
+docker compose up nats-creds-init
+docker compose up -d
+```
 
-The [TLS & mTLS](./tls-security.md) guide remains available for advanced
-self-hosted / custom CA scenarios only.
+Optional environment variables in `.env` before starting:
+- `APP_TAG=v1.15.1` to pin a specific release instead of `latest`.
+- `SERVICERADAR_HOST=<host-ip-or-fqdn>` and `GATEWAY_PUBLIC_BIND=0.0.0.0` if remote agents will connect to this host.
+- `ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"` on Apple Silicon Macs running `linux/amd64` images under Rosetta 2 (see [Docker Setup](./docker-setup.md#apple-silicon-with-rosetta-2)).
+
+Verify that core services are running and healthy:
+
+```bash
+docker compose ps
+```
+
+Wait until `cnpg`, `dgraph`, `core-elx`, `agent-gateway`, `agent`, `web-ng`, and `caddy` report `Up` (and `healthy` where healthchecks are configured). One-shot bootstrap containers (`nats-creds-init`, `nats-account-limits`, `nats-config-init`, `cert-generator`, `cert-permissions-fixer`, `config-updater`, `core-elx-migrations`, `dgraph-migrate`) exit `0` when finished.
+
+### Option B: Kubernetes (Helm OCI)
+
+```bash
+helm show chart oci://ghcr.io/carverauto/charts/serviceradar | grep '^version'
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
+  --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml
+```
+
+Leave `global.imageTag` unset so every first-party image (except digest-pinned `serviceradar-cnpg`) matches `--version`. See [Helm Configuration](./helm-configuration.md) for production values and [StarRocks](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md) if you plan to collect NetFlow/sFlow/IPFIX.
+
+### Option C: ServiceRadar Cloud
+
+Use the [Cloud Quickstart](./cloud-quickstart.md) for control-plane network access, SSO, RPM/DEB agent packages, and hosted collectors.
+
+## 2. Retrieve the Admin Password and Sign In
+
+Docker Compose:
+
+```bash
+docker compose logs config-updater | grep "Password:"
+```
+
+Open `http://localhost` (or `https://localhost` using the generated self-signed cert) and sign in with:
+- **Email:** `root@localhost`
+- **Password:** the value printed by `config-updater`
+
+Kubernetes (Helm):
+
+```bash
+kubectl get secret serviceradar-secrets -n serviceradar \
+  -o jsonpath='{.data.admin-password}' | base64 -d
+```
+
+Optional day-1 settings:
+- **Authentication / SSO:** Configure Direct SSO (OIDC) or Gateway Proxy under **Settings -> Authentication** ([Authentication](./auth-configuration.md)) and map groups under **Settings -> Authorization** ([Group Permission Mapping](./group-permission-mapping.md)).
+- **Outbound Mail:** Configure SMTP under **Settings -> Mail** ([Outbound Mail](./outbound-mail.md)) for alert email, reports, and password resets. Do not put mailbox passwords in Helm values.
+
+:::note Automated TLS and agent enrollment
+Standard Docker Compose, Helm, and Cloud installs auto-generate service TLS and agent credentials. Enroll additional edge agents using a [UI onboarding package](./edge-agent-onboarding.md#3-enroll-the-host) rather than creating CAs by hand. Custom CA deployments are documented in [TLS & mTLS](./tls-security.md).
 :::
 
-## 3. Ingest Device Data
+## 3. Get Your First Data in 5 Minutes
 
-Pick one telemetry channel to validate the pipeline end to end:
+The Docker Compose stack ships with a local `agent` (`docker-agent`) already enrolled against `agent-gateway`. Confirm it is reporting, then add one active or passive source:
 
-- **SNMP** – configure collectors by following the [SNMP ingest playbook](./snmp.md).
-- **Syslog** – forward device logs to the ServiceRadar stack via the [Syslog ingest guide](./syslog.md).
-- **OTEL** – export traces and metrics toward the OTLP endpoint documented in the [OTEL integration page](./otel.md).
+### A. Confirm the built-in local agent
 
-Once the first data source is healthy, layer on additional protocols — see
-[Device Configuration](./device-configuration.md), [NetFlow](./netflow.md), and
-[BGP Routing](./bgp-routing.md).
+Check the agent logs and wait ~60 seconds for the first status and metric cycle:
 
-## 4. Explore and Query
+```bash
+docker compose logs --tail=50 agent
+```
 
-- Sign in to the dashboard at `https://<web-host>` and open the SRQL explorer.
-- Learn the query language with the [SRQL Tutorial](./srql-tutorial.md), then keep the
-  [SRQL Cookbook](./srql-cookbook.md) handy for common queries.
-- Use [Tools Pod](./tools.md) to sanity check JetStream consumers and CNPG connectivity
-  during debugging (self-hosted).
+### B. Add a network sweep or SNMP profile
 
-## 5. Automate Integrations
+1. **Network sweep (fastest device discovery):** Open **Settings -> Sweep Profiles** (`/settings/networks`), create a profile targeting a reachable lab or management subnet (for example `192.0.2.0/24`), and assign it to `docker-agent` (or your enrolled edge agent).
+2. **SNMP polling (interface and device metrics):** Store your SNMPv2c community string or SNMPv3 credentials under **Settings -> System -> Security -> Credentials and Rules** (`/settings/networks/credentials`), then create an SNMP profile under **Settings -> SNMP Profiles** (`/settings/snmp`) referencing that credential. See [SNMP Ingest Guide](./snmp.md) for polling intervals, MIB uploads, and trap collection (`--profile snmp-traps` in Compose).
 
-When the core deployment is stable, connect inventory and security feeds:
+### C. Or send logs and OTLP telemetry
 
-- Sync Armis devices with the [Armis integration doc](./armis.md).
-- Pull topology from NetBox using the [NetBox integration guide](./netbox.md).
+- **Syslog:** Point a device or test sender at UDP or TCP port `514` on your `log-collector` host. See [Syslog Ingest Guide](./syslog.md).
+- **OpenTelemetry (OTLP):** Export traces, logs, or metrics to `log-collector` port `4317` (gRPC). Note that Docker Compose enforces client-certificate auth on `4317` by default; see [OTEL Ingest Guide](./otel.md) for extracting the local CA/client certs or relaxing `client_auth` in local dev.
 
-## 6. Validate Health
+## 4. Verify Data with SRQL
 
-- Run smoketests (or your own synthetic checks) to confirm alerting.
-- Review the [Troubleshooting Guide](./troubleshooting-guide.md) for quick fixes to common onboarding blockers.
+Open the web UI and run these queries in the SRQL query bar (or check **Devices** at `/devices` and **Observability** at `/observability/logs`):
+
+```srql
+in:devices limit:20
+```
+
+Confirm discovered or enrolled devices appear (at minimum your local agent or swept subnet targets).
+
+```srql
+in:logs time:last_1h limit:20
+```
+
+Confirm syslog, OTLP, or internal platform logs are arriving.
+
+```srql
+in:timeseries_metrics time:last_1h limit:20
+```
+
+Confirm numeric metrics from agents, SNMP, or OTLP are stored.
+
+For deeper query examples, read the [SRQL Tutorial](./srql-tutorial.md) and [SRQL Cookbook](./srql-cookbook.md). For JetStream and database diagnostics, see [Tools Pod](./tools.md) (Kubernetes) or `docker compose ps` / `docker compose logs` (Compose).
+
+## 5. Next Steps
+
+- **Additional edge agents:** Enroll remote Linux/edge hosts with [Edge Agent Onboarding](./edge-agent-onboarding.md).
+- **Flows and BGP:** Enable the optional StarRocks warehouse plus `flow-collector` ([NetFlow](./netflow.md)) and `bmp-collector` ([BGP Routing](./bgp-routing.md)).
+- **Inventory integrations:** Connect [NetBox](./netbox.md), [Armis](./armis.md), [Proxmox](./proxmox.md), or [Ansible](./ansible.md).
+- **Alerting:** Build rules with the [Rule Builder](./rule-builder.md) and page Slack, Discord, email, or webhooks via [Notifications Quickstart](./notification-quickstart.md).
+- **Troubleshooting:** Check the [Troubleshooting Guide](./troubleshooting-guide.md) if containers fail healthchecks or queries return empty results.

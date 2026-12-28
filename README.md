@@ -1,51 +1,115 @@
+<div align="center">
 
-<div align=center>
-  
 [![Website](https://img.shields.io/website?up_message=SERVICERADAR&down_message=DOWN&url=https%3A%2F%2Fserviceradar.cloud&style=for-the-badge)](https://serviceradar.cloud)
 [![Developer Portal](https://img.shields.io/badge/developer%20portal-SDKs%20%26%20guides-4f46e5?style=for-the-badge)](https://developer.serviceradar.cloud)
-[![Apache 2.0 License](https://img.shields.io/badge/license-Apache%202.0-blueviolet?style=for-the-badge)](https://www.apache.org/licenses/LICENSE-2.0)
+[![Apache 2.0 License](https://img.shields.io/badge/license-Apache%202.0-blueviolet?style=for-the-badge)](./LICENSE)
 
 </div>
 
 # ServiceRadar
 
-<img width="1470" height="834" alt="Screenshot 2026-09-22 at 3 48 47 AM" src="https://github.com/user-attachments/assets/46259e7a-afe2-4091-b817-2d2e3efc71bb" />
-<img width="1470" height="836" alt="Screenshot 2026-09-26 at 9 28 26 PM" src="https://github.com/user-attachments/assets/bd7f0605-3b2a-474d-b0e2-4214d55bab91" />
-<img width="1468" height="834" alt="Screenshot 2026-10-20 at 9 58 21 PM" src="https://github.com/user-attachments/assets/89766a6c-bf57-4f53-9eca-1fc1a35aaeff" />
-
-
+ServiceRadar is a self-hosted, Apache-2.0 open-source network management, IT observability, security analytics, and camera VMS/NVR platform built in Elixir, Rust, and Go. It is designed for infrastructure and distributed edge teams that need SNMP monitoring, packet-level visibility, telemetry ingestion, topology mapping, and durable edge collection in one stack without per-sensor or per-camera licensing fees.
 
 [![CNCF Landscape](https://img.shields.io/badge/CNCF%20Landscape-5699C6)](https://landscape.cncf.io/?item=observability-and-analysis--observability--serviceradar)
 [![FOSSA Status](https://app.fossa.com/api/projects/custom%2B57999%2Fgit%40github.com%3Acarverauto%2Fserviceradar.git.svg?type=shield&issueType=security)](https://app.fossa.com/projects/custom%2B57999%2Fgit%40github.com%3Acarverauto%2Fserviceradar.git?ref=badge_shield&issueType=security)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11310/badge)](https://www.bestpractices.dev/projects/11310)
 <a href="https://cla-assistant.io/carverauto/serviceradar"><img src="https://cla-assistant.io/readme/badge/carverauto/serviceradar" alt="CLA assistant" /></a>
 
-ServiceRadar is a distributed network monitoring system designed for infrastructure and services in hard-to-reach places or constrained environments. It provides real-time monitoring of internal services with cloud-based alerting to ensure you stay informed even during network or power outages.
+[Documentation](https://docs.serviceradar.cloud) |
+[Self-Hosted Quickstart](https://docs.serviceradar.cloud/docs/quickstart) |
+[Cloud Quickstart](https://docs.serviceradar.cloud/docs/cloud-quickstart) |
+[Developer Portal](https://developer.serviceradar.cloud) |
+[Hosted Cloud](https://serviceradar.cloud/solutions/hosted-serviceradar-cloud) |
+[Request a Demo](https://serviceradar.cloud/request-demo)
 
-[Request a guided demo](https://serviceradar.cloud/request-demo) with the ServiceRadar team.
+## Quick Install
 
-## Features
+### Docker Compose (Single Node)
 
-- **Distributed Architecture**: Multi-component design (Agent, Gateway, Core) for flexible edge deployments.
-- **Durable Edge Data Pipeline**: Agents spool the metrics, results and inventory they collect to disk and deliver them as signed edge records; only ephemeral status summaries stay on the status RPC. The gateway acknowledges an accepted record only after NATS JetStream stores it, and core projects each authoritative (primary-stream) record exactly once, across restarts of the agent, gateway, core or NATS. Agent data no longer travels on the lossy legacy status path. See [Durable Edge Records](./docs/docs/durable-edge-records.md).
-- **WASM Plugin System**: Securely extend monitoring with custom checks in Go or Rust. Runs in a hardware-level sandbox with zero local dependencies and proxied networking.
-- **ServiceRadar Atlas**: GPU-native topology map of the whole estate. World tiles render with [deck.gl](https://deck.gl/) and [Apache Arrow](https://arrow.apache.org/), bounded scenes use a WASM logic layer, and a server-side [roaring bitmap](https://github.com/RoaringBitmap/roaring) index filters the map by inventory attributes. See [Network Topology](./docs/docs/network-topology.md).
-- **Custom React Dashboards**: Build powerful, data-driven dashboards with the [Dashboard SDK](https://developer.serviceradar.cloud/docs/v2/dashboard-sdk). Dashboards run inside ServiceRadar, receive SRQL-backed data frames, and can be developed locally with hot module reloading before publishing.
-- **Causal Engine**: Real-time triage and isolation via [DeepCausality](https://github.com/deepcausality-rs) (Rust). Employs hybrid filtering and [roaring bitmaps](https://github.com/RoaringBitmap/roaring) to identify root causes and visually isolate an event's "blast radius" in microseconds.
-- **Anomaly Engine**: Anomaly Engine scores numeric time series at the edge (robust median/MAD spikes plus CUSUM drift) and in core (seasonal hour-of-week baselines, episode lifecycle, severity, and capacity runway). Findings are episode-bounded—open/update/clear with cooldowns and storm shedding—so operators get durable alerts instead of noisy per-sample alarms.
-- **SRQL**: intuitive key:value syntax for querying time-series and relational data.
-- **Unified Data Layer**: CloudNativePG (PostgreSQL with TimescaleDB and pgvector) holds inventory, configuration and current state, and [Dgraph](https://dgraph.io/) is the topology graph store behind ServiceRadar Atlas. See [docs/network-topology.md](./docs/docs/network-topology.md).
-- **StarRocks Telemetry Warehouse**: an optional [StarRocks](https://www.starrocks.io/) warehouse becomes the system of record for flows, metrics, logs, events, OTel metrics and traces, MTR and BMP. Retention is set per dataset in the UI and defaults to one year. Run it shared-nothing on local disks, or shared-data, where tables live in S3-compatible object storage as a data lake and compute nodes cache hot data, so storage grows without adding compute. NetFlow and process-to-flow attribution require it; without it, telemetry is stored in CloudNativePG.
-- **Monitoring**: Monitor endpoints with ICMP/TCP checks, create composite service checks from multiple vantage points by deploying serviceradar-agent in edge/segmented networks.
-- **Observability**: Native support for OTEL, GELF, Syslog, SNMP (polling/traps), BGP ([BMP](https://github.com/carverauto/arancini)), and NetFlow/IPFIX ([netflow_parser](https://github.com/mikemiles-dev/netflow_parser)). Telemetry goes through NATS JetStream before it is stored, so real-time consumers such as anomaly detection see it as it arrives.
-- **Graph Network Mapper**: Discovery engine that maps interfaces and topology relationships via SNMP/LLDP/CDP.
-- **Notifications**: Notifications turn an alert into a page through routes, escalation policies, and channels (Slack, Discord, email, webhooks, plus declarative and Wasm providers). Every attempt—including silences and withheld sends—is written to the Delivery Log, with retry, failover, and escalation kept as three separate knobs.
-- **Ansible Automation**: Run AWX/AAP playbooks against devices in the inventory with live per-host run telemetry, projected to OCSF for the universal log viewer. Browse AWX and Git catalogs, launch approved AWX templates, or delegate weekly group maintenance through the [CLI](./js/cli/README.md#review-and-run-ansible-maintenance). See [docs/ansible.md](./docs/docs/ansible.md).
-- **Security**: Hardened with mTLS, RBAC, and SSO integration. Build images, WASM plugins, and add-ons are signed. SBOMs ship with every build.
+Start the full stack locally with automatic mTLS certificate generation, NATS JetStream, CloudNativePG (TimescaleDB + pgvector), Dgraph, `core-elx`, `web-ng`, `agent-gateway`, a local `agent`, and Caddy:
+
+```bash
+git clone https://github.com/carverauto/serviceradar.git
+cd serviceradar
+
+docker compose pull
+docker compose up nats-creds-init
+docker compose up -d
+
+# Wait for services to report healthy, then read the generated admin password
+docker compose ps
+docker compose logs config-updater | grep "Password:"
+```
+
+Open `http://localhost` (or `https://localhost` with the generated self-signed cert) and sign in as `root@localhost` with the password printed above.
+
+Notes:
+- To allow remote agents to reach this host, set `SERVICERADAR_HOST=<host-ip-or-fqdn>` and `GATEWAY_PUBLIC_BIND=0.0.0.0` in `.env` before running `docker compose up -d`.
+- Set `APP_TAG` in `.env` to pin a release image tag (example: `APP_TAG=v1.15.1`).
+- On Apple Silicon Macs running `linux/amd64` images under Rosetta 2, set `ELIXIR_ERL_OPTIONS="+fnu +JMsingle true"` in `.env`; see [Docker Setup: Apple Silicon with Rosetta 2](./docs/docs/docker-setup.md#apple-silicon-with-rosetta-2).
+- Set `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` in `.env` to enable the dev overlay without passing `-f`.
+
+### Kubernetes (Helm OCI)
+
+The official Helm chart is published to GHCR at `oci://ghcr.io/carverauto/charts/serviceradar`. No repository checkout is needed:
+
+```bash
+# Check the latest chart version, then install (create an empty my-values.yaml or pass only overrides)
+helm show chart oci://ghcr.io/carverauto/charts/serviceradar | grep '^version'
+helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
+  --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml
+
+# Retrieve the generated password for root@localhost
+kubectl get secret serviceradar-secrets -n serviceradar \
+  -o jsonpath='{.data.admin-password}' | base64 -d
+```
+
+For full first-data verification steps, see the [Self-Hosted Quickstart](https://docs.serviceradar.cloud/docs/quickstart). For managed SaaS, see the [Cloud Quickstart](https://docs.serviceradar.cloud/docs/cloud-quickstart).
+
+## Screenshots
+
+<img width="1470" height="834" alt="Screenshot 2026-09-22 at 3 48 47 AM" src="https://github.com/user-attachments/assets/46259e7a-afe2-4091-b817-2d2e3efc71bb" />
+<img width="1470" height="836" alt="Screenshot 2026-09-26 at 9 28 26 PM" src="https://github.com/user-attachments/assets/bd7f0605-3b2a-474d-b0e2-4214d55bab91" />
+<img width="1468" height="834" alt="Screenshot 2026-10-20 at 9 58 21 PM" src="https://github.com/user-attachments/assets/89766a6c-bf57-4f53-9eca-1fc1a35aaeff" />
+
+## Capabilities
+
+- **Durable Edge Data Pipeline**: Agents spool metrics, check results, and inventory to disk as signed edge records. The gateway acknowledges a record only after NATS JetStream stores it, and `core-elx` projects each primary-stream record exactly once across restarts. Optional Rust `telemetry-writer` profile offloads high-throughput ingestion. See [Durable Edge Records](./docs/docs/durable-edge-records.md).
+- **SNMP Engine**: Embedded agent SNMPv1/v2c/v3 polling, high-rate MIB-translated trap ingestion via `serviceradar-trapd`, an interactive MIB Browser with custom MIB uploads, and live SNMP Walk diagnostics backed by the REST API. See [SNMP Ingest Guide](./docs/docs/snmp.md).
+- **Network Discovery and Passive DPI (`netprobe`)**: Automated ICMP/TCP/SNMP/LLDP/CDP sweeps and banner grabbing, plus the privileged Rust `serviceradar-netprobe` add-on using eBPF kprobes, TC taps, and AF_XDP for process-to-flow attribution and passive IT/IoT/OT DPI and fingerprinting. See [Host Network Visibility](./docs/docs/netprobe.md).
+- **ServiceRadar Atlas**: GPU-accelerated topology map backed by [Dgraph](https://dgraph.io/). World tiles render with [deck.gl](https://deck.gl/) and [Apache Arrow](https://arrow.apache.org/), bounded scenes run through a WASM logic layer, and a server-side [roaring bitmap](https://github.com/RoaringBitmap/roaring) index filters inventory attributes. See [Network Topology](./docs/docs/network-topology.md).
+- **Flows, Routing, and Optional StarRocks Warehouse**: Native NetFlow, sFlow, and IPFIX ingestion (`flow-collector`), BGP/BMP monitoring (`arancini`), OpenTelemetry (gRPC/HTTP), syslog (RFC 3164/5424/ClearPass), and GELF. All telemetry flows through NATS JetStream before storage. Enable [StarRocks](https://www.starrocks.io/) (shared-nothing or S3 shared-data) for high-volume retention and flow analytics; NetFlow and attributed flows require StarRocks, while other telemetry defaults to CloudNativePG (TimescaleDB).
+- **Anomaly and Causal Engines**: Edge and core anomaly detection (robust median/MAD z-scores, CUSUM drift, seasonal hour-of-week baselines, capacity runway forecasting) producing episode-bounded findings, plus real-time root-cause triage and blast-radius isolation using [DeepCausality](https://github.com/deepcausality-rs) (Rust) and roaring bitmaps. See [Anomaly Engine](./docs/docs/anomaly-engine.md).
+- **Camera VMS/NVR and FieldSurvey**: Open-source edge IP camera onboarding, continuous local recording via `serviceradar-nvr`, S3-compatible archiving, live WebRTC/WebSocket playback, timeline scrubbing, and legal holds. Optional commercial Vantage add-on provides private on-premises visual indexing and search. Pair with the iOS FieldSurvey app and Raspberry Pi [FieldSurvey Sidekick](./docs/docs/fieldsurvey-sidekick.md) daemon for Wi-Fi and SDR RF surveys. See [Camera Recording & NVR](./docs/docs/camera-recording.md) and [ServiceRadar Vantage](./docs/docs/vantage.md).
+- **WASM Plugins and Custom React Dashboard SDK**: Run custom checks in a sandboxed [wazero](https://github.com/wazero/wazero) WebAssembly runtime (Go/Rust SDKs) with proxied, allowlisted networking. Build embedded React dashboards with Arrow-backed SRQL data frames using the [Dashboard SDK](https://developer.serviceradar.cloud/docs/v2/dashboard-sdk).
+- **SRQL and MCP**: Query devices, metrics, logs, traces, events, and flows with SRQL (`key:value` syntax), and optionally expose read-only tools and docs search over the Model Context Protocol at `/mcp`. See [SRQL Tutorial](./docs/docs/srql-tutorial.md) and [MCP Integration](./docs/docs/mcp-integration.md).
+- **Notifications, Automation, and Security**: Alert routing, escalation policies, delivery logs (Slack, Discord, email, webhooks, Wasm providers), AWX/AAP Ansible playbook execution with OCSF telemetry, mTLS between services, RBAC, OIDC SSO, encrypted credentials in CNPG, Cosign-signed images, and SBOMs. See [Ansible Integration](./docs/docs/ansible.md) and [Credentials](./docs/docs/credentials.md).
+
+## Architecture
+
+1. **Agent (Go)**: Runs on monitored hosts or edge sites; executes checks, embedded SNMP polling, and WASM plugins; spools signed edge records to disk.
+2. **Agent-Gateway (Elixir)**: Edge ingress for agents; verifies grants and signatures, publishes accepted records to NATS JetStream, and acknowledges only after JetStream persists them.
+3. **Core (`core-elx`, Elixir/Phoenix/Ash)**: Control plane for orchestration, Oban job scheduling, alerting, and EventWriter projection (optionally paired with Rust `telemetry-writer` for high-throughput ingest).
+4. **Web UI (`web-ng`, Phoenix LiveView)**: Operator console, ServiceRadar Atlas, camera playback, SRQL explorer, REST APIs, and optional `/mcp` endpoint.
+5. **NATS JetStream**: Message backbone for durable edge-record streams and bulk telemetry ingestion so real-time consumers (anomaly detection, causal triage) inspect events as they arrive.
+6. **Collectors (Rust/Go)**: Bulk ingestion for syslog/OTLP (`log-collector`), SNMP traps (`trapd`), NetFlow/sFlow/IPFIX (`flow-collector`), and BGP/BMP (`arancini`).
+7. **Storage**: CloudNativePG (PostgreSQL with TimescaleDB and pgvector) for inventory, config, current state, and default telemetry; Dgraph for topology; optional StarRocks warehouse for high-volume telemetry and flows.
+
+### Durable Data Pipeline
+
+```text
+agent producers -> on-disk spool -> agent-gateway (verify grant + signature)
+  -> JetStream TELEMETRY_EDGE_RECORD_V1_BULK (replicated, PubAck)
+  -> EventWriter projector + event ledger -> CloudNativePG or StarRocks
+                 |
+                 +-> dead-letter stream after repeated failures -> replay
+```
+
+The agent reclaims a spooled record only after the gateway reports it stored or permanently rejected (rejected records move to local quarantine). The EventWriter ledger turns redeliveries into no-ops; records without a committed ledger row are re-projected on redelivery (OTel log and OCSF republishes can occur twice in that case). Details and troubleshooting: [Durable Edge Records](https://docs.serviceradar.cloud/docs/durable-edge-records).
 
 ## WASM-Based Extensibility
 
-ServiceRadar replaces traditional "script-and-shell" plugins with a [modern WebAssembly runtime](https://github.com/wazero/wazero). This provides a generation leap in security and portability:
+ServiceRadar replaces script-and-shell plugins with a sandboxed [WebAssembly runtime](https://github.com/wazero/wazero):
 
 | Feature | ServiceRadar (WASM) | Traditional NMS (Nagios/Zabbix) | Enterprise (SolarWinds) |
 | :--- | :--- | :--- | :--- |
@@ -55,23 +119,14 @@ ServiceRadar replaces traditional "script-and-shell" plugins with a [modern WebA
 | **Portability** | Cross-platform WASM | Script-specific | Windows-centric |
 | **Auditability** | Every network call logged | Invisible to Agent | Opaque |
 
-**Why WASM?** Plugins are "FS-less" by default. They cannot access the host filesystem or raw sockets. Instead, they use a **Network Bridge** where the Agent proxies specific HTTP/TCP calls based on admin-approved allowlists.
+Plugins are filesystem-less by default and reach external targets only through the agent's allowlisted network proxy.
 
-### Plug-in SDK
-
-**Go**: https://github.com/carverauto/serviceradar-sdk-go
-
-**Rust**: https://github.com/carverauto/serviceradar-sdk-rust
+- **Go SDK**: https://github.com/carverauto/serviceradar-sdk-go
+- **Rust SDK**: https://github.com/carverauto/serviceradar-sdk-rust
 
 ## Dashboard SDK
 
-ServiceRadar supports customer-owned dashboard packages that are authored in
-React and rendered directly inside the web UI. The Dashboard SDK gives dashboard
-authors a stable browser-module API for SRQL queries, Arrow-backed data frames,
-query state, Mapbox/deck.gl maps, popups, filters, and local development.
-
-The published npm packages make it straightforward to create and validate a
-dashboard from a normal JavaScript workspace:
+Author custom React dashboards that run inside ServiceRadar with SRQL-backed Apache Arrow data frames, maps, popups, and local hot module reloading:
 
 ```bash
 npm create @carverauto/dashboard@latest my-dashboard -- --template react-map
@@ -80,65 +135,32 @@ npm ci
 npm run dev
 ```
 
-Use `npm run dev` for the local HMR harness, `npm run validate` before handing a
-package to ServiceRadar, and `npx serviceradar-cli dashboard publish` when you
-are ready to upload a signed dashboard package to a ServiceRadar instance.
+Run `npm run validate` before uploading and `npx serviceradar-cli dashboard publish` to publish a signed package. Docs: [developer.serviceradar.cloud/docs/v2/dashboard-sdk](https://developer.serviceradar.cloud/docs/v2/dashboard-sdk).
 
-Dashboard SDK documentation:
-**[developer.serviceradar.cloud/docs/v2/dashboard-sdk](https://developer.serviceradar.cloud/docs/v2/dashboard-sdk)**
+## Helm & ArgoCD Reference
 
-Developer portal:
-**[developer.serviceradar.cloud](https://developer.serviceradar.cloud)**
+**Chart URL:** `oci://ghcr.io/carverauto/charts/serviceradar`
 
-## Quick Installation (Docker Compose)
+- Chart versions look like `1.15.1`; image tags look like `v1.15.1`.
+- Published images pull anonymously (`image.registryPullSecret` defaults to `""`).
+- Leaving `global.imageTag` empty (the default) pairs every first-party image (except digest-pinned `serviceradar-cnpg`) with `--version`. If you set `global.imageTag`, it must be `v<chart-version>`.
 
-Get ServiceRadar running in under 5 minutes:
+To inspect default values or run staging/mutable images:
 
 ```bash
-# Optional - set these in your .env 
-export SERVICERADAR_HOST=<my-vm-ip>
-export GATEWAY_PUBLIC_BIND=0.0.0.0
-
-git clone https://github.com/carverauto/serviceradar.git
-cd serviceradar
-
-docker compose pull
-docker compose up nats-creds-init
-docker compose up -d
-
-# Get your admin password
-docker compose logs config-updater
-```
-
-**Access:** http://localhost (login: `root@localhost`)
-
-## Kubernetes / Helm Deployment
-
-ServiceRadar provides an official Helm chart for Kubernetes deployments, published to GitHub Container Registry (`ghcr.io/carverauto`) as an OCI artifact.
-
-```bash
-# Find the latest published chart version, then inspect its defaults
-helm show chart oci://ghcr.io/carverauto/charts/serviceradar | grep '^version'
 helm show values oci://ghcr.io/carverauto/charts/serviceradar \
   --version <chart-version> > default-values.yaml
 
-# Install or upgrade (no repository checkout needed). Put only the keys you
-# change in my-values.yaml (it can start empty), not a copy of the defaults.
-helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
-  --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml
-
-# Track mutable images (staging/dev only): pulls :latest and forces re-pull
+# Mutable staging/dev images only
 helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
   -n serviceradar --create-namespace \
   --set global.imageTag="latest" \
   --set global.imagePullPolicy="Always"
-
-# Get password for 'root@localhost' user created by helm install
-kubectl get secret serviceradar-secrets -n serviceradar \
-    -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
-To store telemetry in StarRocks, deploy a StarRocks cluster with the [StarRocks Kubernetes operator](https://github.com/StarRocks/starrocks-kubernetes-operator) (the profiles ServiceRadar is tested with are in [k8s/starrocks/](k8s/starrocks/)), then point the chart at its frontend in `my-values.yaml`. The shared-data profile keeps the tables in an S3-compatible bucket, and the chart creates the StarRocks storage volume for it; the Secret holds `access_key_id` and `secret_access_key`. Either profile also needs `catalog.fePasswordSecretName`: a Secret in the ServiceRadar release namespace whose `password` key holds the StarRocks Frontend root password, the same value as the StarRocks operator's `initPassword` Secret (see [Frontend root password](k8s/starrocks/README.md#frontend-root-password)):
+### Enabling StarRocks on Kubernetes
+
+Deploy a StarRocks cluster with the [StarRocks Kubernetes operator](https://github.com/StarRocks/starrocks-kubernetes-operator) (tested profiles live in [k8s/starrocks/](k8s/starrocks/)), then point the chart at its frontend in `my-values.yaml`. Set `catalog.fePasswordSecretName` to a Secret in the ServiceRadar namespace containing the Frontend root password under key `password` (see [Frontend root password](k8s/starrocks/README.md#frontend-root-password)). For `sharedData`, `secretName` holds `access_key_id` and `secret_access_key`.
 
 ```yaml
 analytics:
@@ -156,28 +178,9 @@ analytics:
       secretName: starrocks-object-store
 ```
 
-Note: the chart and its images are published together and pull anonymously. If you leave `global.imageTag` empty (the default), every first-party image except `serviceradar-cnpg` (pinned by digest) uses the chart's own version, so `--version` alone selects matching images; if you set it, it must be `v<chart-version>`. Only the staging/dev example uses `latest`, with `global.imagePullPolicy=Always` to pick up new pushes on restart.
+### ArgoCD
 
-## Verifying Published Images
-
-ServiceRadar publishes Cosign-signed images to `ghcr.io/carverauto`. The public verification key is committed in [docs/cosign.pub](docs/cosign.pub).
-
-Publisher operations and artifact promotion are documented in the [release publishing guide](docs/RELEASE_PUBLISHING.md).
-
-Verification commands, including the keyless path, are in
-[Verifying published images](docs/sigstore/README.md#verifying-published-images).
-
-Docker Compose notes:
-- Set `APP_TAG` in `.env` to pin release images (example: `APP_TAG=v1.4.49`).
-- Set `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` in `.env` to default to the dev overlay without `-f`.
-
-**Chart URL:** `oci://ghcr.io/carverauto/charts/serviceradar`
-
-Notes:
-- [Chart](helm/serviceradar/Chart.yaml) versions are like `1.4.49`; ServiceRadar image tags are like `v1.4.49`.
-- Published images pull anonymously, so no registry credentials are needed. `image.registryPullSecret` defaults to `""`; set it to a Secret name only when you pull through an authenticated mirror.
-
-For ArgoCD deployments, use `ghcr.io/carverauto/charts` as the repository URL (without the `oci://` prefix):
+Use `ghcr.io/carverauto/charts` as `repoURL` (without the `oci://` prefix):
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -195,56 +198,24 @@ spec:
     targetRevision: "<chart-version>"
 ```
 
-The chart version selects matching images, so the Application needs no `global.imageTag`. Remove any `global.imageTag` an existing Application still sets before changing `targetRevision`.
+## Verifying Published Images
 
-Operational enrollment and rotation: [Managed component certificates](docs/managed-component-certificates.md).
+ServiceRadar publishes Cosign-signed images to `ghcr.io/carverauto`. The public verification key is in [docs/cosign.pub](docs/cosign.pub). See [Verifying published images](docs/sigstore/README.md#verifying-published-images) for verification commands (including keyless), [release publishing](docs/RELEASE_PUBLISHING.md) for promotion details, and [managed component certificates](docs/managed-component-certificates.md) for enrollment and rotation.
 
-## Architecture
+## Resources, Hosted Cloud, and Migration
 
-1. **Agent**: Lightweight Go service on monitored hosts; manages WASM execution and local collection, and spools collected metrics, results and inventory to disk as signed edge records.
-2. **Agent-Gateway**: Ingestion point for edge agents. It verifies each edge record and publishes it to JetStream, and acknowledges an accepted record only after JetStream stores it.
-3. **Core (core-elx)**: Control plane (Elixir/Phoenix/Ash) for orchestration, ERTS, and job scheduling (Oban). Its EventWriter consumes the JetStream telemetry streams and writes them to StarRocks, or to CloudNativePG when the warehouse is off.
-4. **Web UI (web-ng)**: Real-time LiveView dashboard, ServiceRadar Atlas, and APIs for configuration and visualization.
-5. **NATS**: [NATS JetStream](https://docs.nats.io/nats-concepts/jetstream) message broker for the replicated edge-record streams and bulk ingestion streams.
-6. **Collectors**: Collect bulk data (netflow, logs, SNMP, etc.).
-7. **Storage**: CloudNativePG for inventory and current state, Dgraph for the topology graph, and the optional StarRocks warehouse (local disks or S3-backed) for telemetry.
-
-### Durable data pipeline
-
-Every metric, result and inventory snapshot an agent produces follows one path,
-and the gateway acknowledges an accepted record only after JetStream has
-stored it:
-
-```text
-agent producers -> on-disk spool -> agent-gateway (verify grant + signature)
-  -> JetStream TELEMETRY_EDGE_RECORD_V1_BULK (replicated, PubAck)
-  -> EventWriter projector + event ledger -> CloudNativePG or StarRocks
-                 |
-                 +-> dead-letter stream after repeated failures -> replay
-```
-
-The agent reclaims a record only after the gateway reports it stored or
-permanently rejected (a rejected record moves to a local quarantine), so a
-restart of any component leads to a redelivery. The EventWriter ledger turns a
-redelivery of a record it already holds into a no-op, and a record whose
-ledger commit never happened is projected on redelivery (telemetry-batch OTel
-log and OCSF payloads can then be republished twice). Core signs a grant per agent and output contract;
-a producer without one holds its data instead of falling back. The pipeline is
-always on, and agents must be upgraded with the platform. Details, metrics and
-troubleshooting: [Durable Edge Records](https://docs.serviceradar.cloud/docs/durable-edge-records).
-
-## Documentation
-
-For detailed guides on setup and security, visit:
-**[https://docs.serviceradar.cloud](https://docs.serviceradar.cloud)**
-
-For SDKs, dashboard authoring, and extension guides, visit:
-**[https://developer.serviceradar.cloud](https://developer.serviceradar.cloud/)**
+- **Documentation**: [docs.serviceradar.cloud](https://docs.serviceradar.cloud)
+- **Introduction & Architecture**: [docs.serviceradar.cloud/docs/intro](https://docs.serviceradar.cloud/docs/intro)
+- **Self-Hosted Quickstart**: [docs.serviceradar.cloud/docs/quickstart](https://docs.serviceradar.cloud/docs/quickstart)
+- **Cloud Quickstart**: [docs.serviceradar.cloud/docs/cloud-quickstart](https://docs.serviceradar.cloud/docs/cloud-quickstart)
+- **Developer Portal & SDKs**: [developer.serviceradar.cloud](https://developer.serviceradar.cloud)
+- **Hosted Cloud & Commercial Support**: [serviceradar.cloud/solutions/hosted-serviceradar-cloud](https://serviceradar.cloud/solutions/hosted-serviceradar-cloud) or [request a demo](https://serviceradar.cloud/request-demo)
+- **Migrating from another NMS**: Start with the [Quickstart](https://docs.serviceradar.cloud/docs/quickstart) and [Introduction](https://docs.serviceradar.cloud/docs/intro). Dedicated migration and comparison guides will be linked here as they are published on the docs site.
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request. Join our [Discord](https://discord.gg/dhaNgF9d3g)! 
+Contributions are welcome. Open a Pull Request or join [Discord](https://discord.gg/dhaNgF9d3g).
 
 ## License
 
-Apache 2.0 License - see the [LICENSE](LICENSE) file for details.
+Self-hosted ServiceRadar core is free and open source under the Apache License 2.0 (no per-sensor or per-camera licensing fees). See [LICENSE](LICENSE) for details.

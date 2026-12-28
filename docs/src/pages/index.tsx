@@ -61,9 +61,9 @@ function HomepageHeader() {
           <p className="sr-docs-hero__eyebrow">Product documentation</p>
           <h1 className="sr-docs-hero__title">ServiceRadar docs</h1>
           <p className="sr-docs-hero__lede">
-            Install, operate, and extend ServiceRadar — network management, edge
-            agents, observability, and security — with the same platform design
-            language as the product.
+            Install, operate, and extend ServiceRadar: open-source network
+            management, SNMP, durable edge telemetry, observability, security
+            analytics, and camera VMS/NVR.
           </p>
           <div className="sr-docs-hero__actions">
             <Link className="sr-docs-btn sr-docs-btn--primary" to="/docs/cloud-quickstart">
@@ -91,7 +91,7 @@ const features = [
     to: '/docs/discovery',
     linkLabel: 'Discovery guide',
     description:
-      'Discover, map, and monitor your network — SNMP, NetFlow, BGP, sweeps, and topology out to the edge.',
+      'Discover, map, and monitor devices with SNMP polling and traps, MIB browser, sweeps, NetFlow, BGP/BMP, and Atlas topology.',
   },
   {
     title: 'IT operations',
@@ -99,7 +99,7 @@ const features = [
     to: '/docs/agent-configuration',
     linkLabel: 'Agent configuration',
     description:
-      'Track devices, services, and infrastructure health with agents built for hard-to-reach environments.',
+      'Run edge agents with disk-spooled durable delivery, sandboxed Wasm plugins, remote diagnostics, and Ansible automation.',
   },
   {
     title: 'Observability',
@@ -107,15 +107,15 @@ const features = [
     to: '/docs/otel',
     linkLabel: 'OpenTelemetry ingest guide',
     description:
-      'Collect metrics, traces, and logs with OpenTelemetry, and query everything with SRQL.',
+      'Collect OTLP metrics, traces, and logs over NATS JetStream, query with SRQL, and scale with optional StarRocks storage.',
   },
   {
-    title: 'Security analytics',
+    title: 'Security & VMS',
     Icon: SecurityIcon,
     to: '/docs/threat-investigation',
     linkLabel: 'Threat investigation',
     description:
-      'Ingest syslog, runtime security events, and vulnerability scans into one normalized event store.',
+      'Ingest syslog, Falco events, vulnerability scans, passive IT/IoT/OT DPI (netprobe), and IP camera NVR streams in one RBAC-guarded console.',
   },
 ];
 
@@ -167,7 +167,7 @@ export default function Home(): ReactNode {
   return (
     <Layout
       title={`${siteConfig.title} docs`}
-      description="ServiceRadar documentation — network management, security, and observability.">
+      description="ServiceRadar documentation: self-hosted and cloud network management, SNMP, observability, security analytics, and camera VMS/NVR.">
       <HomepageHeader />
       <main>
         <HomepageFeatures />
