@@ -28,6 +28,18 @@ this integration independently of the [SPK](https://github.com/carverauto/servic
   the existing service and alert views.
 - Prove independent results for two services. Document supported roles and
   API versions.
+- Add optional container discovery as an explicit, separately gated
+  milestone that reuses the same service inventory, selection, alert, API
+  and credential boundaries. Require an approved read-only source and an
+  explicit operator opt-in while keeping DSM package monitoring, SNMPv3
+  health and independent endpoint checks usable on their own. Evaluate
+  both restricted DSM container/project APIs (where a restricted user may
+  be denied despite advertised APIs) and the feasibility of a separately
+  assessed, explicitly authorized host-side minimal sanitized one-way
+  status snapshot, without granting the agent or WASM a Docker socket,
+  silently adding privileges, opening a new listener or deploying a second
+  agent. This milestone covers design and feasibility evaluation only, not
+  authorization to deploy a host helper or change package privileges.
 
 ## Impact
 
@@ -36,8 +48,11 @@ check target resolution, API, SRQL, web UI and monitoring content. Reuse the
 existing alert and credential systems. See [the implementation map](implementation-map.md)
 and [design](design.md) before adding any platform components.
 
-The first delivery excludes general-purpose descriptor SDKs, arbitrary
-selector expansion, bulk CSV import, NAS administration, automatic restarts,
-container enumeration, backup jobs, camera configuration and flow storage.
-They are not prerequisites for monitoring DSM packages. No changes to the
-SPK, Docker access, SSH access or new inbound listeners are required.
+The first delivery keeps the DSM package API contract narrow and excludes
+general-purpose descriptor SDKs, arbitrary selector expansion, bulk CSV
+import, NAS administration, automatic restarts, backup jobs, camera
+configuration and flow storage. They are not prerequisites for monitoring
+DSM packages. Optional container discovery is scoped as a separately gated
+milestone that does not block package or SNMP delivery and requires no
+changes to the SPK, Docker socket access, SSH access, package privileges,
+new inbound listeners or a second agent.
