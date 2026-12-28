@@ -72,7 +72,19 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLiveTest do
     {:ok, profiles} = Ash.read(VisibilityProfile, scope: scope)
     profile = Enum.find(profiles, &(&1.name == "Edge HTTP Passive"))
 
-    assert profile.dpi == %{"enabled" => true, "protocols" => ["tls", "dns"]}
+    assert profile.dpi == %{
+             "allow_passive_host_creation" => false,
+             "capture" => %{
+               "dhcp_hostname" => false,
+               "dhcp_vendor_class" => false,
+               "http_uri" => false
+             },
+             "cpu_budget_pct" => 0,
+             "enabled" => true,
+             "max_events_per_sec" => 0,
+             "protocols" => ["tls", "dns"]
+           }
+
     assert profile.flow_attribution == %{"tcp" => true, "udp" => true, "quic" => false}
     assert profile.process_snapshot_interval_s == 90
   end

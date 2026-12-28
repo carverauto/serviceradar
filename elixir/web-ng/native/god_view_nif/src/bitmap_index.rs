@@ -50,6 +50,9 @@ impl From<&str> for Value {
 /// Postfix predicates and boolean operators. Values remain binary at the NIF boundary.
 pub type Instruction = (u8, String, Vec<u8>, u16);
 pub const BATCH_LIMIT: usize = 500;
+/// 8 base facets (vendor, region, vlan, device_class, asset_class, os_name, os_version, availability)
+/// plus up to 25 configured `SERVICERADAR_TOPOLOGY_BITMAP_TAG_KEYS` tag facets.
+pub const MAX_FACETS: usize = 33;
 pub const PIN_TTL: Duration = Duration::from_secs(30);
 pub enum ViewRow<'a> {
     Leaf(u32),
@@ -370,7 +373,9 @@ impl Index {
         kind: Kind,
         supported: Vec<String>,
     ) -> Result<Self, Error> {
-        if supported.is_empty() || supported.len() > 32 || supported.iter().any(|s| !valid_facet(s))
+        if supported.is_empty()
+            || supported.len() > MAX_FACETS
+            || supported.iter().any(|s| !valid_facet(s))
         {
             return Err("unsupported_facet");
         }
@@ -491,7 +496,7 @@ impl Index {
             return Err("revision_conflict");
         }
         // This fixed part covers the bounded supported/unavailable/seen field
-        // directories (at most 32 names). Postings and their container growth
+        // directories (at most MAX_FACETS names). Postings and their container growth
         // are charged separately before insertion, independent of value count.
         let mut scratch = self.budget.reserve(16_384)?;
         let mut changed = RoaringBitmap::new();
@@ -502,7 +507,7 @@ impl Index {
         for (id, live, values) in rows {
             check_time(end)?;
             scratch.extend(512)?;
-            if id == 0 || !changed.insert(id) || values.len() > 32 {
+            if id == 0 || !changed.insert(id) || values.len() > MAX_FACETS {
                 return Err("invalid_row");
             }
             if !live {
@@ -1740,6 +1745,34 @@ mod tests {
         .is_ok());
         assert!(matches!(
             Index::new([1; 16], [2; 16], Kind::Device, vec!["tag:".into()]),
+            Err("unsupported_facet")
+        ));
+        let all_base_and_max_tags: Vec<String> = [
+            "vendor",
+            "region",
+            "vlan",
+            "device_class",
+            "asset_class",
+            "os_name",
+            "os_version",
+            "availability",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=25).map(|n| format!("tag:k{n}")))
+        .collect();
+        assert_eq!(all_base_and_max_tags.len(), MAX_FACETS);
+        assert!(Index::new(
+            [1; 16],
+            [2; 16],
+            Kind::Device,
+            all_base_and_max_tags.clone()
+        )
+        .is_ok());
+        let mut too_many = all_base_and_max_tags;
+        too_many.push("tag:k26".into());
+        assert!(matches!(
+            Index::new([1; 16], [2; 16], Kind::Device, too_many),
             Err("unsupported_facet")
         ));
         assert!(matches!(
