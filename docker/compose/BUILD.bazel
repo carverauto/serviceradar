@@ -36,3 +36,20 @@ py_test(
     data = ["//:docker-compose.yml"],
     deps = ["@pyyaml//:yaml"],
 )
+
+py_test(
+    name = "collector_credentials_test",
+    size = "small",
+    srcs = ["collector_credentials_test.py"],
+    data = [
+        "bmp-collector.docker.json",
+        "flow-collector.docker.json",
+        "flowgger.docker.toml",
+        "log-collector.docker.toml",
+        "nats.docker.conf",
+        "otel.docker.toml",
+        "trapd.docker.json",
+        "//:docker-compose.yml",
+    ],
+    deps = ["@pyyaml//:yaml"],
+)

@@ -40,6 +40,7 @@ type natsBootstrapPaths struct {
 	flowCollectorCredsPath     string
 	logCollectorCredsPath      string
 	trapdCredsPath             string
+	bmpCollectorCredsPath      string
 	platformAccountPublicKey   string
 }
 
@@ -264,6 +265,7 @@ func outputNATSBootstrapJSON(result *natsBootstrapAPIResponse, paths *natsBootst
 		"flow_collector_creds_path":      paths.flowCollectorCredsPath,
 		"log_collector_creds_path":       paths.logCollectorCredsPath,
 		"trapd_creds_path":               paths.trapdCredsPath,
+		"bmp_collector_creds_path":       paths.bmpCollectorCredsPath,
 		"platform_account_public_key":    paths.platformAccountPublicKey,
 	}
 	if result.OperatorSeed != "" {

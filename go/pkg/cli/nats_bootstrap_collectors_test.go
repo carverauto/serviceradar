@@ -39,6 +39,7 @@ func TestBootstrapCollectorCredentials(t *testing.T) {
 		name, path string
 		required   []string
 	}{
+		{"bmp-collector", paths.bmpCollectorCredsPath, []string{"arancini.updates.>", "arancini.peers.>", "arancini.routers.>", "$JS.API.STREAM.INFO.ARANCINI_CAUSAL", "$JS.API.STREAM.CREATE.ARANCINI_CAUSAL", "$JS.API.STREAM.UPDATE.ARANCINI_CAUSAL"}},
 		{"flow-collector", paths.flowCollectorCredsPath, []string{"flows.raw.>"}},
 		{"log-collector", paths.logCollectorCredsPath, []string{"logs.normalized.syslog", "logs.otel", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.STREAM.UPDATE.events", "$JS.API.STREAM.INFO.KV_serviceradar-zen-rules"}},
 		{"trapd", paths.trapdCredsPath, []string{"traps.snmp.v1.default.*", "metrics.trapd.*", "$JS.API.STREAM.INFO.KV_serviceradar-snmp-mibs"}},
@@ -57,7 +58,7 @@ func TestBootstrapCollectorCredentials(t *testing.T) {
 					t.Errorf("missing %s in %v", subj, claims.Pub.Allow)
 				}
 			}
-			for _, subj := range []string{">", "logs.>", "logs.normalized.>", "logs.syslog", "logs.snmp", "$JS.API.>", "$JS.API.STREAM.CREATE.SNMP_TRAPS", "traps.snmp.v1.>"} {
+			for _, subj := range []string{">", "logs.>", "logs.normalized.>", "logs.syslog", "logs.snmp", "$JS.API.>", "$JS.API.STREAM.CREATE.SNMP_TRAPS", "traps.snmp.v1.>", "arancini.>", "bmp.events.>"} {
 				if slices.Contains(claims.Pub.Allow, subj) {
 					t.Errorf("unexpected grant %s", subj)
 				}
@@ -83,8 +84,8 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 	jwtPath, oldClaims := platformAccountJWT(t, credsDir)
 	storeDir := filepath.Join(t.TempDir(), "jetstream")
 
-	// Simulate an existing Compose volume that predates log-collector.creds and trapd.creds.
-	for _, name := range []string{"log-collector.creds", "trapd.creds"} {
+	// Simulate an existing Compose volume that predates the scoped BMP, syslog and trap credentials.
+	for _, name := range []string{"log-collector.creds", "trapd.creds", "bmp-collector.creds"} {
 		if err := os.Remove(filepath.Join(credsDir, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -193,6 +194,32 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 		trapInfo, err := platformJS.StreamInfo("SNMP_TRAPS")
 		if err != nil || trapInfo.State.Msgs != 1 {
 			t.Fatalf("SNMP_TRAPS stream after trapd publish: err=%v msgs=%d", err, trapInfo.State.Msgs)
+		}
+
+		bmpConn, err := nats.Connect(platformNC.ConnectedUrl(), nats.UserCredentials(filepath.Join(credsDir, "bmp-collector.creds")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer bmpConn.Close()
+		bmpJS, err := bmpConn.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := &nats.StreamConfig{
+			Name: "ARANCINI_CAUSAL", Storage: nats.MemoryStorage, MaxBytes: 512 * 1024,
+			Subjects: []string{"arancini.updates.>", "arancini.routers.>", "arancini.peers.>"},
+		}
+		if _, err := bmpJS.AddStream(stream); err != nil {
+			t.Fatal(err)
+		}
+		stream.MaxBytes = 1024 * 1024
+		if _, err := bmpJS.UpdateStream(stream); err != nil {
+			t.Fatal(err)
+		}
+		for _, subject := range []string{"arancini.updates.example", "arancini.peers.example", "arancini.routers.example"} {
+			if _, err := bmpJS.Publish(subject, []byte{0x08, 0x01}); err != nil {
+				t.Fatalf("publish %s: %v", subject, err)
+			}
 		}
 
 		// Verify existing flow-collector.creds still authenticates to the same account.

@@ -496,9 +496,15 @@ _INBOX.media-worker
     {{- end }}
 - user: "CN=serviceradar-bmp-collector,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
-    allow: ["arancini.updates", "arancini.updates.>", "arancini.peers.>", "arancini.routers.>", "$JS.API.STREAM.INFO.ARANCINI_CAUSAL", "$JS.API.STREAM.CREATE.ARANCINI_CAUSAL", "$JS.API.>"]
+    allow:
+      - "arancini.updates.>"
+      - "arancini.peers.>"
+      - "arancini.routers.>"
+      - "$JS.API.STREAM.INFO.ARANCINI_CAUSAL"
+      - "$JS.API.STREAM.CREATE.ARANCINI_CAUSAL"
+      - "$JS.API.STREAM.UPDATE.ARANCINI_CAUSAL"
   subscribe:
-    allow: ["$JS.API.>", "_INBOX.>"]
+    allow: ["_INBOX.>"]
 {{- /* Standalone Rust telemetry writer (openspec add-rust-telemetry-writer):
      bind-only consumption of reconciled durables, acknowledgements, candidates,
      state inputs, dead letters (including edge-record DLQ), add-on records,

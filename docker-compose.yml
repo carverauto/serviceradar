@@ -680,6 +680,10 @@ services:
       - nats-data:/data
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
       - nats-platform-creds:/platform-creds
+      - nats-log-collector-creds:/log-collector-creds
+      - nats-trapd-creds:/trapd-creds
+      - nats-flow-collector-creds:/flow-collector-creds
+      - nats-bmp-collector-creds:/bmp-collector-creds
     depends_on:
       nats-creds-init:
         condition: service_completed_successfully
@@ -704,6 +708,10 @@ services:
           fi
           echo 'Prepared NATS resolver directory'
           install -m 0644 /etc/serviceradar/creds/platform.creds /platform-creds/platform.creds
+          install -m 0444 /etc/serviceradar/creds/log-collector.creds /log-collector-creds/log-collector.creds
+          install -m 0444 /etc/serviceradar/creds/trapd.creds /trapd-creds/trapd.creds
+          install -m 0444 /etc/serviceradar/creds/flow-collector.creds /flow-collector-creds/flow-collector.creds
+          install -m 0444 /etc/serviceradar/creds/bmp-collector.creds /bmp-collector-creds/bmp-collector.creds
     restart: "no"
     networks:
       - serviceradar-net
@@ -898,7 +906,7 @@ services:
       - ./docker/compose/flowgger.docker.toml:/etc/serviceradar/flowgger.toml:ro
       - ./docker/compose/otel.docker.toml:/etc/serviceradar/otel.toml:ro
       - cert-data:/etc/serviceradar/certs:ro
-      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-log-collector-creds:/etc/serviceradar/creds:ro
       - log-collector-data:/var/lib/serviceradar
       - ./logs:/var/log/serviceradar
     environment:
@@ -1083,12 +1091,13 @@ services:
     volumes:
       - ./docker/compose/trapd.docker.json:/etc/serviceradar/trapd.json:ro
       - cert-data:/etc/serviceradar/certs:ro
-      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-trapd-creds:/etc/serviceradar/creds:ro
       - trapd-data:/var/lib/serviceradar
       - ./logs:/var/log/serviceradar
     environment:
       - CONFIG_SOURCE=file
       - CONFIG_PATH=/etc/serviceradar/trapd.json
+      - TRAPD_SPOOL_PERSISTENT=true
       - LOG_LEVEL=${LOG_LEVEL:-info}
     cap_add:
       - NET_BIND_SERVICE
@@ -1117,7 +1126,7 @@ services:
     volumes:
       - ./docker/compose/flow-collector.docker.json:/etc/serviceradar/flow-collector.json:ro
       - cert-data:/etc/serviceradar/certs:ro
-      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-flow-collector-creds:/etc/serviceradar/creds:ro
       - flow-data:/var/lib/serviceradar
       - ./logs:/var/log/serviceradar
     environment:
@@ -1150,7 +1159,7 @@ services:
     volumes:
       - ./docker/compose/bmp-collector.docker.json:/etc/serviceradar/bmp-collector.json:ro
       - cert-data:/etc/serviceradar/certs:ro
-      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-bmp-collector-creds:/etc/serviceradar/creds:ro
       - bmp-data:/var/lib/serviceradar
       - ./logs:/var/log/serviceradar
     command:
@@ -1458,6 +1467,14 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-creds"
   nats-platform-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-platform-creds"
+  nats-log-collector-creds:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-log-collector-creds"
+  nats-trapd-creds:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-trapd-creds"
+  nats-flow-collector-creds:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-flow-collector-creds"
+  nats-bmp-collector-creds:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-bmp-collector-creds"
   cloak-key:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_cloak-key"
   admin-creds:

@@ -54,7 +54,7 @@ func (NatsCollectorCredsHandler) Parse(args []string, cfg *CmdConfig) error {
 }
 
 // RunNatsCollectorCreds issues any missing scoped collector credentials
-// (flow-collector, log-collector, trapd) under the existing platform account
+// (bmp-collector, flow-collector, log-collector, trapd) under the existing platform account
 // by registering an ephemeral signing key on its account JWT. The account
 // public key, existing credentials, and JetStream data stay intact.
 func RunNatsCollectorCreds(cfg *CmdConfig) error {
@@ -89,6 +89,7 @@ func collectorCredSpecs() []collectorCredSpec {
 		{"flow-collector", generateFlowCollectorCredsWithKey},
 		{"log-collector", generateLogCollectorCredsWithKey},
 		{"trapd", generateTrapdCredsWithKey},
+		{"bmp-collector", generateBMPCollectorCredsWithKey},
 	}
 }
 
@@ -99,6 +100,7 @@ func writeCollectorCredentials(account, seed string, paths *natsBootstrapPaths) 
 		"flow-collector": &paths.flowCollectorCredsPath,
 		"log-collector":  &paths.logCollectorCredsPath,
 		"trapd":          &paths.trapdCredsPath,
+		"bmp-collector":  &paths.bmpCollectorCredsPath,
 	}
 
 	for _, service := range collectorCredSpecs() {
@@ -238,4 +240,16 @@ func generateTrapdCredsWithKey(account, accountPublicKey, signingKeySeed string)
 	)
 	permissions := &accounts.UserPermissions{PublishAllow: allow, SubscribeAllow: []string{"_INBOX.>"}}
 	return accounts.GenerateUserCredentialsWithSigningKey(account, accountPublicKey, signingKeySeed, "trapd", accounts.CredentialTypeService, permissions, 0)
+}
+
+func generateBMPCollectorCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
+	permissions := &accounts.UserPermissions{
+		PublishAllow: []string{
+			"arancini.updates.>", "arancini.peers.>", "arancini.routers.>",
+			"$JS.API.STREAM.INFO.ARANCINI_CAUSAL", "$JS.API.STREAM.CREATE.ARANCINI_CAUSAL",
+			"$JS.API.STREAM.UPDATE.ARANCINI_CAUSAL",
+		},
+		SubscribeAllow: []string{"_INBOX.>"},
+	}
+	return accounts.GenerateUserCredentialsWithSigningKey(account, accountPublicKey, signingKeySeed, "bmp-collector", accounts.CredentialTypeService, permissions, 0)
 }

@@ -128,7 +128,14 @@ class BmpSessionPermissionsTest(unittest.TestCase):
             with self.subTest(subject=subject):
                 self.assertTrue(may_publish(bmp, subject))
                 self.assertFalse(may(bmp, "subscribe", subject))
+        for op in ("INFO", "CREATE", "UPDATE"):
+            self.assertTrue(may_publish(bmp, f"$JS.API.STREAM.{op}.ARANCINI_CAUSAL"))
+            self.assertFalse(may_publish(bmp, f"$JS.API.STREAM.{op}.events"))
+        self.assertTrue(may_publish(bmp, "arancini.updates.router.example"))
         self.assertFalse(may_publish(bmp, "arancini.other.router"))
+        self.assertFalse(may_publish(bmp, "$JS.API.STREAM.DELETE.ARANCINI_CAUSAL"))
+        self.assertFalse(may_publish(bmp, "logs.normalized.syslog"))
+        self.assertFalse(may_publish(bmp, "traps.snmp.v1.default.b001"))
 
 
 class NormalizedLogSubjectTest(unittest.TestCase):

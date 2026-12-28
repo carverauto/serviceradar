@@ -216,6 +216,7 @@ spec:
           http: 0.0.0.0:8222
 
           jetstream {
+            domain: hub
             store_dir: /data/jetstream
             max_memory_store: {{ default "1G" $jetstream.maxMemoryStore }}
             max_file_store: {{ $jsBudget.maxFileStore }}

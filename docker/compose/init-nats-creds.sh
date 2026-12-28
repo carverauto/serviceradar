@@ -15,9 +15,10 @@ base_bootstrap_complete() {
 
 bootstrap_complete() {
   base_bootstrap_complete &&
-  [ -f "${creds_dir}/flow-collector.creds" ] &&
-  [ -f "${creds_dir}/log-collector.creds" ] &&
-  [ -f "${creds_dir}/trapd.creds" ]
+  [ -s "${creds_dir}/bmp-collector.creds" ] &&
+  [ -s "${creds_dir}/flow-collector.creds" ] &&
+  [ -s "${creds_dir}/log-collector.creds" ] &&
+  [ -s "${creds_dir}/trapd.creds" ]
 }
 
 persist_operator_metadata() {
@@ -38,9 +39,15 @@ fix_runtime_perms() {
   mkdir -p "${creds_dir}"
   find "${creds_dir}" -type d -exec chmod 0755 {} \;
 
+  # Only nats-config-init reads the original scoped credentials. It copies
+  # each into the dedicated read-only volume for its collector.
   for path in "${creds_dir}"/*.creds "${creds_dir}"/*.jwt "${creds_dir}"/*.pub "${creds_dir}"/*.conf; do
     if [[ -f "${path}" ]]; then
-      chmod 0644 "${path}"
+      case "${path##*/}" in
+        bmp-collector.creds|flow-collector.creds|log-collector.creds|trapd.creds)
+          chmod 0600 "${path}" ;;
+        *) chmod 0644 "${path}" ;;
+      esac
     fi
   done
 
@@ -94,7 +101,7 @@ if [[ -f "${seed_dir}/operator.jwt" ]]; then
   fi
   fix_runtime_perms
   if ! bootstrap_complete; then
-    echo "Seed NATS credentials are incomplete; operator, system, platform, flow-collector, log-collector, trapd, and server config artifacts are all required." >&2
+    echo "Seed NATS credentials are incomplete; operator, system, platform, bmp-collector, flow-collector, log-collector, trapd, and server config artifacts are all required." >&2
     exit 1
   fi
   exit 0

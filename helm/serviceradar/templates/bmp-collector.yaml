@@ -1,6 +1,9 @@
 {{- if .Values.bmpCollector.enabled }}
 {{- $data := default (dict) .Values.bmpCollector.data -}}
 {{- $cfg := default (dict) .Values.bmpCollector.config -}}
+{{- if $cfg.natsCredsFile }}
+{{- fail "bmpCollector.config.natsCredsFile is unsupported; the chart uses the scoped bmp-collector mTLS identity" }}
+{{- end }}
 {{- /* The ARANCINI_CAUSAL reservation the chart budget counted (serviceradar.jetstreamBudget). */ -}}
 {{- $aranciniJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes.arancini -}}
 {{- $dataEnabled := ne false (get $data "enabled") -}}
@@ -17,7 +20,6 @@
     "stream_discard_policy" (default "new" $cfg.streamDiscardPolicy)
     "nats_url" (default (printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace) $cfg.natsUrl)
     "nats_domain" (($cfg.natsDomain | default "") | empty | ternary nil $cfg.natsDomain)
-    "nats_creds_file" (($cfg.natsCredsFile | default "") | empty | ternary nil $cfg.natsCredsFile)
     "nats_tls_required" (include "serviceradar.boolDefaultTrue" (list $cfg "natsTlsRequired") | eq "true")
     "nats_tls_first" (default false $cfg.natsTlsFirst)
     "nats_tls_ca_cert_path" (default "/etc/serviceradar/certs/root.pem" $cfg.natsTlsCaCertPath)
@@ -148,9 +150,6 @@ spec:
         - name: bmp-collector-config
           mountPath: /etc/serviceradar/bmp-collector
           readOnly: true
-        - name: nats-creds
-          mountPath: /etc/serviceradar/creds
-          readOnly: true
         - name: bmp-collector-data
           mountPath: /var/lib/serviceradar
         - name: logs
@@ -164,9 +163,6 @@ spec:
       - name: bmp-collector-config
         configMap:
           name: serviceradar-bmp-collector-config
-      - name: nats-creds
-        secret:
-          secretName: serviceradar-nats-creds
       - name: bmp-collector-data
         {{- if $data.existingClaim }}
         persistentVolumeClaim:
