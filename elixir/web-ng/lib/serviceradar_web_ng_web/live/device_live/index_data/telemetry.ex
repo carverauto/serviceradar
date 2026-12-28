@@ -99,17 +99,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Telemetry do
           " "
         )
 
-      snmp_presence =
-        case srql_module.query(snmp_query, %{scope: scope}) do
-          {:ok, %{"results" => rows}} -> presence_from_downsample(rows)
+      [snmp_presence, sysmon_presence] =
+        [snmp_query, sysmon_query]
+        |> Task.async_stream(
+          fn query ->
+            try do
+              case srql_module.query(query, %{scope: scope}) do
+                {:ok, %{"results" => rows}} -> presence_from_downsample(rows)
+                _ -> %{}
+              end
+            rescue
+              _ -> %{}
+            end
+          end,
+          max_concurrency: 2,
+          ordered: true,
+          timeout: :infinity
+        )
+        |> Enum.map(fn
+          {:ok, presence} -> presence
           _ -> %{}
-        end
-
-      sysmon_presence =
-        case srql_module.query(sysmon_query, %{scope: scope}) do
-          {:ok, %{"results" => rows}} -> presence_from_downsample(rows)
-          _ -> %{}
-        end
+        end)
 
       {snmp_presence, sysmon_presence}
     end
