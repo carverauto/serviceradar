@@ -20,7 +20,7 @@
 // composed path:
 //
 //	record -> agent spool -> mTLS gRPC -> gateway -> JetStream PubAck
-//	       -> EventWriter -> idempotent CNPG transaction -> query
+//	       -> Rust telemetry writer -> Core edge ledger -> idempotent CNPG transaction -> query
 //
 // using a real embedded JetStream-enabled NATS broker (natsjwt.go), a real
 // synthetic mTLS PKI (certs.go), the REAL serviceradar_agent_gateway and
@@ -203,7 +203,7 @@ func provisionShard(shard string) error {
 
 // describeShard executes //rust/integration-db:describe_shard as a real
 // subprocess and parses its one line of stdout JSON into a ShardCNPGConfig
-// (releases.go). It reads SERVICERADAR_TEST_DB_SHARD from this process's
+// (release_env.go). It reads SERVICERADAR_TEST_DB_SHARD from this process's
 // environment and only resolves and reports the identity, per its own
 // moduledoc; provisionShard must already have created the clone.
 func describeShard() (*ShardCNPGConfig, error) {
@@ -285,7 +285,7 @@ type harness struct {
 	groupAFixture *FixtureRecord
 	groupAReceipt spool.Receipt
 	// groupAStoredBytes is the body JetStream stored for Group A's record,
-	// read while EventWriter held that delivery committed but unacknowledged
+	// read while the probe held that delivery committed but unacknowledged
 	// (the WorkQueue source stream removes it once acknowledged).
 	groupAStoredBytes []byte
 	// Set only after the outage proves this exact generation/slot remains readable.
@@ -684,7 +684,7 @@ func deliverySlotSQL(networkScopeID, authenticatedAgentID, spoolID []byte, seque
 // ---------------------------------------------------------------------------
 // Group A: production composition and trust.
 //
-// Proves: the positive fixture reaches the production EventWriter through
+// Proves: the positive fixture reaches the Rust telemetry writer through
 // the real mTLS gRPC service, the real gateway publish pipeline, and the
 // real JetStream route; its ledger/slot and sweep-domain rows are absent before the send and
 // exactly present (matching independently-computed expected values)
@@ -705,7 +705,7 @@ func (h *harness) testGroupA(t *testing.T) {
 		t.Fatalf("event_ledger row already present before send (count=%d) -- fixture ids not fresh", n)
 	}
 
-	// Hold the delivery after its transaction commits and before EventWriter
+	// Hold the delivery after its transaction commits and before the writer
 	// acknowledges it, so Group B can compare the stored body: the WorkQueue
 	// source stream removes the message once acknowledged.
 	h.armIngestProbe(t, fx.EventID, probeTransactionResult, 1, probeHold)
@@ -718,9 +718,7 @@ func (h *harness) testGroupA(t *testing.T) {
 		t.Fatalf("expected first spool append to get sequence 1, got %d", seq)
 	}
 
-	// Poll for the real path (agent sender -> gRPC -> gateway -> JetStream
-	// -> EventWriter -> CNPG) to land the row -- gated on actual DB state,
-	// not a fixed sleep.
+	// A gateway PubAck alone cannot establish that Core committed the row.
 	deadline := time.Now().Add(pollTimeout)
 	var lastCount int
 	for time.Now().Before(deadline) {
@@ -887,7 +885,7 @@ func (h *harness) testMismatchedIdentityControl(t *testing.T, fx *FixtureRecord)
 //
 // Proves: the exact bytes Group A handed to RecordSpool.AppendPrepared equal the exact
 // bytes JetStream stored for the SAME committed record, read independently
-// over a fresh NATS connection while EventWriter held that delivery
+// over a fresh NATS connection while the probe held that delivery
 // committed but unacknowledged (see testGroupA). The agent's sender read the record back through the
 // spool's public read path to send it, and the sender reclaims a record
 // once its acceptance is persisted, so the JetStream copy is what that read
@@ -915,7 +913,7 @@ func (h *harness) testGroupB(t *testing.T) {
 //
 //  1. Redelivery. A fresh fixture is published once over a real gRPC session.
 //     The ingest probe (installIngestProbe) holds its FIRST delivery inside
-//     the EventWriter batch after the CNPG transaction committed and before
+//     the ledger batch after the CNPG transaction committed and before
 //     the pipeline acknowledged the message, and the first-commit snapshot is
 //     taken there. Once released, the probe raises, so the batch fails, the
 //     production pipeline NAKs the message, and JetStream redelivers the SAME
@@ -929,7 +927,7 @@ func (h *harness) testGroupB(t *testing.T) {
 //     delivery slot with different record content is sent over a new real
 //     gRPC session. The gateway accepts it: its PubAck is durable, and
 //     Nats-Msg-Id binds record_sha256, so JetStream does not deduplicate it.
-//     EventWriter then reaches it, and its transaction must end with
+//     The ledger transaction must end with
 //     {:delivery_slot_conflict, existing} naming the first binding's
 //     record_sha256, before any later write. The first binding stays
 //     unchanged and no row appears for the conflicting content.
@@ -1427,7 +1425,7 @@ func (h *harness) storedMessagesCarrying(t *testing.T, recordBytes []byte) []uin
 
 // edgeRecordLastSeq returns the edge-record stream's last assigned sequence.
 // It counts every stored publication, including ones the WorkQueue retention
-// already removed after EventWriter acknowledged them.
+// already removed after the writer acknowledged them.
 func (h *harness) edgeRecordLastSeq(t *testing.T) uint64 {
 	t.Helper()
 	stream, err := h.edgeRecordStream(t)
@@ -1657,7 +1655,7 @@ func (h *harness) ingestObservations(t *testing.T, eventID []byte) []ingestObser
 }
 
 // waitIngestObservation polls until the probe has recorded call n at point
-// for eventID, and fails t if EventWriter never gets there.
+// for eventID, and fails t if the probe never gets there.
 func (h *harness) waitIngestObservation(t *testing.T, eventID []byte, point string, n int) ingestObservation {
 	t.Helper()
 	deadline := time.Now().Add(pollTimeout)
@@ -1695,7 +1693,7 @@ func (h *harness) waitIngestObservation(t *testing.T, eventID []byte, point stri
 //     absent from CNPG until JetStream is re-enabled. Then it lands.
 //  2. RedeliveryAfterEventWriterRollback publishes a fresh fixture. The ingest
 //     probe raises inside its FIRST CNPG transaction, after every write
-//     succeeded, so the transaction really rolls back. EventWriter must not
+//     succeeded, so the transaction really rolls back. The writer must not
 //     ACK it: the probe sees a second delivery of the SAME stored message and
 //     holds it inside its transaction. The hold keeps a pooled connection
 //     checked out, and DBConnection disconnects a checkout older than the
@@ -1735,7 +1733,14 @@ func (h *harness) testGroupD(t *testing.T) {
 	}
 
 	t.Run("NATSCutAfterSpoolCommit", func(t *testing.T) {
-		// Disable JetStream FIRST, then commit a fresh entry, so every sender
+		// Core needs JetStream to sync the writer snapshots during fixture preparation.
+		fx2, err := BuildSweepFixtureInScope(fx.NetworkScopeID, []byte(h.certSet.AgentComponentID))
+		if err != nil {
+			t.Fatalf("build fixture: %v", err)
+		}
+		h.prepareFixture(t, fx2)
+
+		// Disable JetStream, then commit a fresh entry, so every sender
 		// run that can carry the entry runs into the outage.
 		if err := h.nats.DisableJetStream(); err != nil {
 			t.Fatalf("disable jetstream: %v", err)
@@ -1751,11 +1756,6 @@ func (h *harness) testGroupD(t *testing.T) {
 		}()
 		cutAt := h.agent.logOffset(t)
 
-		fx2, err := BuildSweepFixtureInScope(fx.NetworkScopeID, []byte(h.certSet.AgentComponentID))
-		if err != nil {
-			t.Fatalf("build fixture: %v", err)
-		}
-		h.prepareFixture(t, fx2)
 		receipt := h.appendAgentSpool(t, fx2)
 		seq := receipt.Sequence
 
@@ -1897,10 +1897,10 @@ func (h *harness) testGroupD(t *testing.T) {
 		}
 		requireAcceptedAck(t, ack, spoolID, 1)
 
-		// Wait until that publish reaches EventWriter and the probe holds its
+		// Wait until that publish reaches Core and the probe holds its
 		// first delivery before its commit, then SIGKILL core.
 		// This is deliberately NOT ReleaseProcess.Stop: Stop runs the
-		// release's graceful `stop` first, which drains the EventWriter, so
+		// release's graceful `stop` first, which allows a graceful drain, so
 		// the redelivery path would never execute. The SIGKILLed process is
 		// reaped by the Stop cleanup newHarness registered for it.
 		h.waitIngestObservation(t, fx4.EventID, probeBeforeCommit, 1)
@@ -2010,7 +2010,7 @@ func (h *harness) testGroupD(t *testing.T) {
 // agent's own check of the spool-ID/session-nonce binding and the cumulative
 // watermark window. Each ack must resolve exactly through its frame's
 // sequence as ACCEPTED_AUTHORITATIVE, and the record must already be stored
-// in JetStream when the ack arrives. EventWriter's first delivery of each
+// in JetStream when the ack arrives. The first delivery of each
 // record is held before commit, so the WorkQueue stream cannot have removed
 // it yet when the check runs.
 func (h *harness) assertCumulativeDeliveryAck(t *testing.T) {
@@ -2878,7 +2878,7 @@ func (h *harness) testGroupF(t *testing.T) {
 //     only on an opened lane, resolving it REJECTED_PERMANENT bound to its
 //     event id.
 //  2. A correctly attributed publication, sent afterwards on another fresh
-//     spool id, lands in CNPG, so the JetStream route and EventWriter were
+//     spool id, lands in CNPG, so the JetStream route and writer were
 //     live after the refusal.
 //  3. The refused record then has no event_ledger row and no message in the
 //     edge-record stream.

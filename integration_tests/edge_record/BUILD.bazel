@@ -58,7 +58,10 @@ _HARNESS_SRCS = [
     "natsjwt_selfcheck_test.go",
     "natsproxy.go",
     "natsproxy_selfcheck_test.go",
+    "release_env.go",
+    "release_env_selfcheck_test.go",
     "releases.go",
+    "telemetry_writer.go",
     "vertical_slice_test.go",
     "spool_fixture_test.go",
 ]
@@ -82,25 +85,12 @@ _HARNESS_DEPS = [
     "@org_golang_google_protobuf//proto",
 ]
 
-# //integration_tests/edge_record:vertical_slice_test -- unify-sweep-results-proto task 0.12,
-# "FIRST GREEN VERTICAL SLICE". Drives ONE committed bulk SweepObservationBatchV1 fixture through
-# the REAL composed path:
-#
-#   record -> agent spool -> mTLS gRPC -> gateway -> JetStream PubAck
-#          -> EventWriter -> idempotent CNPG transaction -> query
-#
-# using real production binaries as OS subprocesses -- the serviceradar_agent_gateway and
-# serviceradar_core_elx Mix releases (elixir_release outputs, started via their own `bin/<name>
-# start`, mirroring how docker-compose.yml deploys them as separate services) and the real
-# go/cmd/agent binary in its normal push-mode entry point -- plus an embedded, JetStream-enabled
-# NATS broker and a synthetic mTLS PKI generated at test runtime (no committed fixtures needed).
-#
+# See vertical_slice_test.go for the composed path and acceptance groups.
 # `integration_test` makes the guarded wildcard select it, matching integration_tests/srql's
 # pattern; `requires_shared_fixture()` is the independent opt-in gate (without
-# --//build:enable_integration_tests this target is @platforms//:incompatible). This is a Go test
-# rather than the Rust rust_test srql uses because the composed path is cross-language (Go agent +
-# two Elixir releases): describe_shard.rs is what lets a Go process resolve the SAME typed
-# SERVICERADAR_ENV=ci fixture identity every other language's integration lane resolves internally.
+# --//build:enable_integration_tests this target is @platforms//:incompatible). The Go harness uses
+# describe_shard.rs to resolve the same typed SERVICERADAR_ENV=ci fixture identity that other
+# languages resolve inside their integration lanes.
 #
 # Its database is its own `sr_core_test_<run>_edge_record` clone of the ready schema generation,
 # created at test time by executing //rust/integration-db:provision_generation_edge_record (the
