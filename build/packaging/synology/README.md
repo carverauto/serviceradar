@@ -23,7 +23,7 @@ a higher revision when rebuilding for the same application version.
 
 ## Install and test
 
-The install scripts have been checked in isolation on DSM. A fresh install
+The installer hooks have been exercised in an isolated DSM package. A fresh install
 through the graphical wizard and sign-in with the chosen password still
 need verification.
 
@@ -43,16 +43,16 @@ need verification.
    <http://localhost:18080> and sign in as `root@localhost` with the password
    you chose in Package Center. The SSH account needs local forwarding to
    `127.0.0.1:18080`. Confirm the local agent connects. The trial publishes
-   no remote ingestion or gateway ports.
+   no remote ingestion or gateway ports by default.
 4. Stop the package in Package Center. Verify the project stops and the URL
    becomes unreachable. Start it again and verify the same login and data.
-   Back up named volumes before upgrades or removal. Do not use uninstall as
+   Back up the package data before upgrades or removal. Do not use uninstall as
    a restart mechanism. Upgrade and restore support are still under test.
 
 The [install wizard](https://help.synology.com/developer-guide/synology_package/wizard/WIZARD_UIFILES_v2.html)
 runs only on a fresh installation. An unattended fresh install without wizard
 values fails. On first start, config-updater transfers the password from
-private package storage to the existing administrator volume and removes the
+private package storage to the administrator directory and removes the
 staging copy. It suppresses credential output. Restarting or upgrading keeps
 the existing login. To change it, sign in and change your password in the
 application. Upgrading cannot erase old container logs from earlier trials.
@@ -60,6 +60,41 @@ application. Upgrading cannot erase old container logs from earlier trials.
 The package uses the [DSM Docker Project worker](https://help.synology.com/developer-guide/resource_acquisition/docker-project.html).
 The package account checks `/health/ready` over loopback without direct Docker
 access. A login redirect alone does not confirm database readiness.
+
+## Data and uninstall
+
+This trial requires a fresh install. It does not migrate Docker volumes
+from earlier trials. Do not install it over a named-volume deployment.
+The package keeps private state under /var/packages/ServiceRadar/var/data
+on its installation volume. Individual containers receive only the bind
+mounts they need. Stop the package before taking a consistent backup and
+preserve file ownership and permissions.
+
+Uninstall keeps data by default. Reinstall on the same volume and use the
+previous login even though the install wizard asks for a password.
+Selecting permanent deletion moves only the private data directory into
+DSM temporary storage during preuninst. DSM removes it during uninstall.
+This includes database records, history, credentials and keys. It cannot
+be undone. Backups and older named volumes are outside this directory.
+
+## Optional remote agents
+
+For a site-specific SPK, add both `--agent-host monitor.example.com` and
+`--lan-ip 192.0.2.10` to the build command, substituting the DNS name and
+private IPv4 address of the NAS. Use a distinct revision for that build.
+The DNS name must resolve to that address from the agent host. In DSM,
+configure a reverse proxy with a trusted HTTPS certificate on port 443
+to HTTP on 127.0.0.1 port 18080. Preserve the Host header and enable
+WebSockets. Restrict inbound access to intended clients.
+
+Use that HTTPS origin when creating an agent package. The remote agent
+downloads its bundle over HTTPS and connects to the same DNS name on
+TCP 50052 with mTLS, verifying the gateway certificate using the
+agent-gateway.serviceradar identity bundled by the server. Test from a
+second host. Confirm enrollment, configuration delivery and new telemetry
+after startup. External enrollment has not yet been verified on DSM.
+No other backend ports are published. External syslog, OTLP, flow and
+trap ingestion are outside this trial. Flows require StarRocks.
 
 ## DSM compatibility
 

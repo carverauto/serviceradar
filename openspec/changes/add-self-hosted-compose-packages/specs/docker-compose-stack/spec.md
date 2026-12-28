@@ -41,12 +41,29 @@ The package SHALL provide an upgrade and recovery procedure that preserves proje
 The Synology distribution SHALL install through DSM Package Center and delegate the Compose project lifecycle to Container Manager.
 
 #### Scenario: Fresh manual installation and start after stop
-- **WHEN** an operator installs and starts the trial SPK on a DSM host with Container Manager and no existing ServiceRadar installation
+- **WHEN** an operator installs and starts the default trial SPK on a DSM host with Container Manager and no existing ServiceRadar installation
 - **THEN** DSM manages one project and the web login is reachable through the only published port, bound to host loopback
-- **AND** stopping the package stops the project and starting it again reuses its data volumes
+- **AND** stopping the package stops the project and starting it again reuses its private persistent data through service-specific bind mounts
 
 #### Scenario: Set the administrator password during installation
 - **WHEN** the operator starts a fresh manual installation
 - **THEN** Package Center requests a masked password and confirmation for root@localhost and rejects missing, invalid or mismatched values
 - **AND** the first successful bootstrap uses the selected password without printing credentials or embedding them in project configuration
 - **AND** subsequent starts and upgrades preserve the existing administrator login
+
+#### Scenario: Uninstall and preserve data
+- **WHEN** an operator uninstalls ServiceRadar without explicitly choosing permanent data removal
+- **THEN** Package Center removes the project and preserves its data for reinstallation
+- **AND** upgrades, canceled uninstalls and missing or invalid selections never trigger data removal
+
+#### Scenario: Uninstall and remove package data
+- **WHEN** the operator selects the initially unchecked permanent deletion option after seeing what will be lost and confirms uninstall
+- **THEN** the package hands only the private ServiceRadar data directory to DSM for removal and reports any failure to stage it
+- **AND** unrelated files and existing Docker volumes remain intact
+- **AND** a successful removal permits a fresh installation with a new administrator password
+
+#### Scenario: Opt in to remote agent onboarding
+- **WHEN** a DSM operator supplies the NAS LAN address and enrollment DNS name and configures the trusted HTTPS reverse proxy
+- **THEN** onboarding uses the HTTPS origin and advertises the reachable gateway on TCP 50052 with certificate verification
+- **AND** a separate host can enroll, receive configuration and report new telemetry through the gateway
+- **AND** enrollment does not require exposing the internal storage or messaging services

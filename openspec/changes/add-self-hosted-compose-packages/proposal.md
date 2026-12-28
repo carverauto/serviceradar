@@ -19,6 +19,9 @@ management interface.
 - Give standalone Compose users a stable project name, configurable host
   ports, persistent storage instructions and a tested upgrade and recovery
   procedure.
+- Store DSM data in private package directories with service-specific bind mounts.
+- Offer an optional permanent removal of ServiceRadar data during DSM uninstall.
+  Keep data by default.
 
 ## Impact
 

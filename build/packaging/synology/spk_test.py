@@ -28,7 +28,7 @@ class SynologyPackageTest(unittest.TestCase):
             "serviceradar/docker/compose/flowgger.docker.toml": (
                 b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
             ),
-            "serviceradar/docker-compose.yml": yaml.safe_dump({"services": {
+            "serviceradar/docker-compose.yml": yaml.safe_dump({"volumes": {"admin-creds": None, "nats-creds": None}, "services": {
                 "core-elx": {
                     "image": "example.invalid/core:v1.15.1",
                     "environment": ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME}}"],
@@ -39,6 +39,7 @@ class SynologyPackageTest(unittest.TestCase):
                     "command": "sh /bootstrap-admin.sh",
                     "volumes": ["admin-creds:/etc/serviceradar/admin", "./bootstrap-admin.sh:/bootstrap-admin.sh:ro"],
                 },
+                "agent-gateway": {"image": "example.invalid/gateway:1", "ports": ["50052:50052"]},
                 "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
                 "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
                 "db-credentials": {"image": "alpine:3.24",
@@ -57,6 +58,80 @@ class SynologyPackageTest(unittest.TestCase):
             self.assertNotIn(key, info, f"duplicate INFO key: {key}")
             info[key] = value
         return info
+
+    def test_agent_access_is_explicit_and_uses_verified_gateway_identity(self):
+        def render(**settings):
+            files = spk.project_files(self.source, "1.15.1", **settings)
+            return yaml.safe_load(files["serviceradar/compose.yaml"])["services"]
+
+        self.assertNotIn("ports", render()["agent-gateway"])
+        host = "monitor.example.com"
+        services = render(agent_host=host, lan_ip="192.0.2.10")
+        self.assertEqual(services["agent-gateway"]["ports"], ["192.0.2.10:50052:50052"])
+        self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
+        env = services["web-ng"]["environment"]
+        self.assertIn("PHX_HOST=monitor.example.com", env)
+        self.assertIn("SERVICERADAR_GATEWAY_ADDR=monitor.example.com:50052", env)
+        self.assertIn("SERVICERADAR_GATEWAY_SERVER_NAME=agent-gateway.serviceradar", env)
+        for name, address in [(host, None), (None, "192.0.2.10"), (host, "0.0.0.0"),
+                              (host, "127.0.0.1"), ("https://example.com/", "192.0.2.10")]:
+            with self.assertRaises(ValueError):
+                render(agent_host=name, lan_ip=address)
+
+    def test_private_bind_mounts(self):
+        source = self.release(volumes=["admin-creds:/admin:ro", "${NATS_CREDS_DIR:-nats-creds}:/creds:ro"])
+        project = yaml.safe_load(spk.project_files(source, "1.15.1")["serviceradar/compose.yaml"])
+        self.assertNotIn("volumes", project)
+        root = "/var/packages/ServiceRadar/var/data/"
+        mounts = project["services"]["web-ng"]["volumes"]
+        self.assertIn(root + "admin-creds:/admin:ro", mounts)
+        self.assertIn(root + "nats-creds:/creds:ro", mounts)
+        self.assertIn(root + "admin-creds:/etc/serviceradar/admin",
+                      project["services"]["config-updater"]["volumes"])
+        for name in ("../outside", "unknown"):
+            with self.assertRaises(ValueError):
+                spk.project_files(self.release(volumes=[name + ":/admin"]), "1.15.1")
+
+    def test_uninstall_only_stages_private_data_on_confirmed_removal(self):
+        with tarfile.open(fileobj=io.BytesIO(spk.package(self.source, "1.15.1", 1))) as archive:
+            step, = json.load(archive.extractfile("WIZARD_UIFILES/uninstall_uifile"))
+            keep, delete = step["items"][0]["subitems"]
+            self.assertIs(keep["defaultValue"], True)
+            self.assertIs(delete["defaultValue"], False)
+            hook = archive.extractfile("scripts/preuninst").read()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            var, scratch = root / "var", root / "scratch"
+            data = var / "data"
+            data.mkdir(parents=True)
+            scratch.mkdir()
+            (data / "record").write_text("synthetic")
+            (var / "other").touch()
+
+            def run(status, choice, retain="false"):
+                env = {"SYNOPKG_PKG_STATUS": status, "SYNOPKG_PKGVAR": str(var),
+                       "SYNOPKG_PKGTMP": str(scratch), keep["key"]: retain}
+                if choice is not None:
+                    env[delete["key"]] = choice
+                return subprocess.run(["sh"], input=hook, env=env, capture_output=True)
+
+            for status, choice, retain in (("UPGRADE", "true", "false"), ("UNINSTALL", None, "false"),
+                                           ("UNINSTALL", "false", "true"), ("UNINSTALL", "yes", "false"),
+                                           ("UNINSTALL", "true", "true")):
+                self.assertEqual(run(status, choice, retain).returncode, 0)
+                self.assertTrue((data / "record").exists())
+            scratch.rmdir()
+            self.assertNotEqual(run("UNINSTALL", "true").returncode, 0)
+            scratch.mkdir()
+            data.rename(var / "saved")
+            data.symlink_to(var / "saved")
+            self.assertNotEqual(run("UNINSTALL", "true").returncode, 0)
+            data.unlink()
+            (var / "saved").rename(data)
+            self.assertEqual(run("UNINSTALL", "true").returncode, 0)
+            self.assertFalse(data.exists())
+            self.assertTrue((var / "other").exists())
+            self.assertEqual((scratch / "serviceradar-delete/record").read_text(), "synthetic")
 
     def test_dsm_package_center_icons(self):
         data = spk.package(self.source, "1.15.1", 1)
@@ -95,7 +170,7 @@ class SynologyPackageTest(unittest.TestCase):
             for entry in [listeners["input"], *listeners["inputs"]]:
                 self.assertEqual(entry["listen"], "0.0.0.0:1514")
         services = compose["services"]
-        self.assertEqual(set(services), {"caddy", "config-updater", "web-ng", "core-elx", "db-credentials", "dgraph"})
+        self.assertEqual(set(services), {"caddy", "agent-gateway", "config-updater", "web-ng", "core-elx", "db-credentials", "dgraph"})
         self.assertNotIn("depends_on", services["db-credentials"])
         self.assertEqual(services["db-credentials"]["user"], "0:0")
         self.assertEqual(services["core-elx"]["user"], "10001:10001")
@@ -132,18 +207,21 @@ class SynologyPackageTest(unittest.TestCase):
                                         env={**env, password: secret, confirm: secret})
                 self.assertNotIn(secret.encode(), result.stdout + result.stderr)
 
-            staged = root / "bootstrap/admin-password"
+            self.assertTrue((root / "data/admin-creds").is_dir())
+            self.assertEqual((root / "data").stat().st_mode & 0o777, 0o700)
+            staged = root / "data/bootstrap/admin-password"
             self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
             self.assertEqual(staged.read_text(), secret)
             with tarfile.open(fileobj=io.BytesIO(payload)) as inner:
                 project = yaml.safe_load(inner.extractfile("serviceradar/compose.yaml"))
                 worker = project["services"]["config-updater"]
-                self.assertIn("/var/packages/ServiceRadar/var/bootstrap:/bootstrap", worker["volumes"])
+                self.assertIn("/var/packages/ServiceRadar/var/data/bootstrap:/bootstrap", worker["volumes"])
                 source, target, mode = next(v.split(":") for v in worker["volumes"]
                                             if v.endswith(":/dsm-bootstrap.sh:ro"))
                 script = inner.extractfile("serviceradar/" + source.removeprefix("./")).read()
                 self.assertEqual(worker["command"], ["sh", target])
                 self.assertEqual(worker["working_dir"], "/")
+            (root / "bootstrap").symlink_to(root / "data/bootstrap")
             admin = root / "etc/serviceradar/admin"
             admin.mkdir(parents=True)
             destination = admin / "admin-password"

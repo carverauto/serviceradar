@@ -1,6 +1,7 @@
 """DSM Package Center first-install password handoff to config-updater."""
 
 import json
+import re
 
 
 def install_ui():
@@ -23,7 +24,7 @@ def install_ui():
     return json.dumps([{
         "step_title": "ServiceRadar administrator",
         "items": [
-            {"desc": "Choose the first login password for root@localhost."},
+            {"desc": "Choose a password for a new root@localhost account. Retained installations keep their previous login."},
             field("wizard_sr_password", "Password"),
             field("wizard_sr_confirm", "Confirm password"),
         ],
@@ -35,7 +36,12 @@ def install_ui():
 VALIDATE = b"""#!/bin/sh
 set -eu
 case "${SYNOPKG_PKG_STATUS:?}" in
-    UPGRADE) exit 0 ;;
+    UPGRADE)
+        [ -d "${SYNOPKG_PKGVAR:?}/data" ] || {
+            echo "Earlier named-volume trials require a fresh install." >&2
+            exit 1
+        }
+        exit 0 ;;
     INSTALL) ;;
     *) exit 1 ;;
 esac
@@ -59,10 +65,24 @@ esac
 [ "$password" = "$confirm" ] || fail "The administrator passwords do not match."
 """
 
-POSTINST = VALIDATE + b"""
+def postinst(services):
+    prefix = "/var/packages/ServiceRadar/var/data/"
+    keys = {mount[len(prefix):].split(":")[0]
+            for service in services.values() for mount in service.get("volumes", [])
+            if mount.startswith(prefix)}
+    if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key) for key in keys):
+        raise ValueError("invalid DSM data directory")
+    return VALIDATE + b"""
 umask 077
-dir="${SYNOPKG_PKGVAR:-/var/packages/ServiceRadar/var}/bootstrap"
-mkdir -p "$dir"
+root="${SYNOPKG_PKGVAR:?}/data"
+[ ! -L "$root" ] || exit 1
+mkdir -p "$root"
+chmod 700 "$root"
+for key in """ + " ".join(sorted(keys)).encode() + b"""; do
+    [ ! -L "$root/$key" ] || exit 1
+    [ -d "$root/$key" ] || mkdir -m 755 "$root/$key"
+done
+dir="$root/bootstrap"
 chmod 700 "$dir"
 tmp=$(mktemp "$dir/.password.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
@@ -101,7 +121,47 @@ def configure_worker(files, worker):
     files["serviceradar/dsm-bootstrap.sh"] = BOOTSTRAP
     worker["volumes"].extend([
         "./dsm-bootstrap.sh:/dsm-bootstrap.sh:ro",
-        "/var/packages/ServiceRadar/var/bootstrap:/bootstrap",
+        "/var/packages/ServiceRadar/var/data/bootstrap:/bootstrap",
     ])
     worker["working_dir"] = "/"
     worker["command"] = ["sh", "/dsm-bootstrap.sh"]
+
+
+def uninstall_ui():
+    return json.dumps([{
+        "step_title": "Uninstall ServiceRadar",
+        "items": [{
+            "type": "singleselect",
+            "desc": "Choose what happens to your monitoring data.",
+            "subitems": [
+                {"key": "wizard_sr_keep", "defaultValue": True,
+                 "desc": "Keep data and the existing administrator login for reinstallation."},
+                {"key": "wizard_sr_delete", "defaultValue": False,
+                 "desc": "Permanently delete databases, history, configuration, credentials and keys. "
+                         "This cannot be undone."},
+            ],
+        }],
+    }]).encode()
+
+
+# DSM removes PKGTMP before postuninst. Rename the private tree without
+# traversing database directories owned by container users.
+PREUNINST = b"""#!/bin/sh
+set -eu
+[ "${SYNOPKG_PKG_STATUS:-}" = UNINSTALL ] || exit 0
+[ "${wizard_sr_delete:-}" = true ] || exit 0
+[ "${wizard_sr_keep:-false}" = false ] || exit 0
+data="${SYNOPKG_PKGVAR:?}/data"
+tmp="${SYNOPKG_PKGTMP:?}"
+dest="$tmp/serviceradar-delete"
+if [ ! -d "$data" ] || [ -L "$data" ] || [ ! -d "$tmp" ] || [ -L "$tmp" ] ||
+   [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "Cannot verify ServiceRadar storage for removal." >&2
+    exit 1
+fi
+source_dev=$(stat -c %d "$data")
+target_dev=$(stat -c %d "$tmp")
+[ "$source_dev" = "$target_dev" ] || exit 1
+mv -T "$data" "$dest"
+[ -d "$dest" ] && [ ! -e "$data" ] || exit 1
+"""
