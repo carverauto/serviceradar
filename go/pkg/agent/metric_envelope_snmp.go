@@ -1,0 +1,195 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package agent
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	metricpb "github.com/carverauto/serviceradar/proto/metric/v1"
+)
+
+// buildSNMPMetricBatch builds the SNMP metric envelope for results.
+func buildSNMPMetricBatch(results []snmpMetricResult, ctx metricEnvelopeContext) (*metricpb.MetricBatch, error) {
+	batch := &metricpb.MetricBatch{
+		SchemaVersion: metricEnvelopeSchemaVersion,
+		Resource: metricResource(
+			ctx.AgentID, ctx.GatewayID, ctx.Partition, "snmp", "snmp", "", "", ctx.KvStoreID,
+		),
+		IngestIdentity: metricIngest(
+			"snmp-metrics", "agent-snmp", ctx.AgentID, ctx.GatewayID,
+		),
+		EmittedAtUnixNano: uint64(time.Now().UnixNano()),
+		Metrics:           make([]*metricpb.Metric, 0, len(results)),
+	}
+
+	for _, result := range results {
+		value, numeric := numericMetricValue(result.Value)
+		raw := rawMetricValue(result.RawValue, result.Value)
+
+		// A string-typed OID - a software version, a node role, a service name -
+		// is a legal SNMP reading with no float representation, and it used to be
+		// discarded right here. That left it with nowhere to land at all, since
+		// timeseries_metrics.value is NOT NULL double precision. It now rides
+		// through carrying value 0 plus an explicit marker, and the consumer
+		// routes marked points to device_snmp_facts while keeping them OUT of the
+		// time series. A reading with neither a number nor a raw string is still
+		// genuinely nothing to record.
+		if !numeric && raw == "" {
+			continue
+		}
+
+		observedAt := timeToUnixNano(result.Timestamp, time.Now())
+		kind := metricKind(result.Kind, result.DataType, result.Delta)
+
+		point := &metricpb.MetricPoint{
+			Value:              value,
+			RawValue:           metricUTF8(raw),
+			RawValueType:       metricValueType(result.RawValue, result.Value),
+			ObservedAtUnixNano: observedAt,
+			ResetAnchor:        metricUTF8(result.ResetAnchor),
+			IfIndex:            int32Value(result.IfIndex),
+			InterfaceUid:       metricUTF8(result.InterfaceUID),
+			// Attributes feed the consumer's series-key tags, so keep them limited to
+			// real series identity. The OID is metadata-only and must not fork the
+			// series per OID, so it lives in point.Metadata (excluded from the series
+			// key on both the row and sample/anomaly paths) instead.
+			Attributes: entries(map[string]string{
+				"target": result.Target,
+				"host":   result.Host,
+			}),
+			Metadata: entries(snmpPointMetadata(result, numeric)),
+		}
+
+		metric := &metricpb.Metric{
+			Name:         metricUTF8(result.Metric),
+			MetricType:   "snmp",
+			Kind:         kind,
+			Temporality:  metricTemporality(result.Temporality, result.Delta, kind),
+			IsMonotonic:  metricIsMonotonic(result, kind),
+			Scale:        result.Scale,
+			CounterWidth: metricCounterWidth(result.CounterWidth, kind),
+			Points:       []*metricpb.MetricPoint{point},
+			Tags: entries(map[string]string{
+				"target":        result.Target,
+				"host":          result.Host,
+				"interface_uid": result.InterfaceUID,
+			}),
+			Metadata: entries(map[string]string{
+				"data_type": result.DataType,
+				"oid":       result.OID,
+			}),
+		}
+
+		if result.Host != "" {
+			metric.Metadata = append(metric.Metadata, &metricpb.StringMapEntry{Key: "target_device_ip", Value: metricUTF8(result.Host)})
+		}
+
+		batch.Metrics = append(batch.Metrics, metric)
+	}
+
+	if len(batch.Metrics) == 0 {
+		return nil, errSnmpNoMetricPoints
+	}
+
+	return batch, nil
+}
+
+// snmpPointMetadata carries the per-point facts that must NOT fork the metric
+// series. Tags and attributes feed TimeseriesSeriesKey (see
+// observability/timeseries_series_key.ex canonical_components/1, which reads
+// tags but never metadata), so a marker placed there would split every existing
+// SNMP series in two.
+func snmpPointMetadata(result snmpMetricResult, numeric bool) map[string]string {
+	metadata := map[string]string{
+		"oid":       result.OID,
+		"oid_index": result.OIDIndex,
+	}
+
+	if result.ProfileID != "" {
+		metadata["snmp_profile_id"] = result.ProfileID
+	}
+
+	if result.HostName != "" {
+		metadata["host_name"] = result.HostName
+	}
+
+	if result.Error != "" {
+		metadata["error"] = result.Error
+	}
+
+	if result.SysUpTime != nil {
+		metadata["sys_up_time"] = strconv.FormatUint(uint64(*result.SysUpTime), 10)
+	}
+
+	if result.IfCounterDiscontinuityTime != nil {
+		metadata["if_counter_discontinuity_time"] = strconv.FormatUint(uint64(*result.IfCounterDiscontinuityTime), 10)
+	}
+
+	if !numeric {
+		metadata["non_numeric"] = "true"
+	} else if result.MaxCounterRatePerSecond > 0 &&
+		!math.IsNaN(result.MaxCounterRatePerSecond) &&
+		!math.IsInf(result.MaxCounterRatePerSecond, 0) {
+		metadata["max_counter_rate_per_second"] = strconv.FormatFloat(result.MaxCounterRatePerSecond, 'f', -1, 64)
+	}
+
+	return metadata
+}
+
+func metricTemporality(temporality string, delta bool, kind metricpb.MetricKind) metricpb.MetricTemporality {
+	switch strings.ToLower(strings.TrimSpace(temporality)) {
+	case "delta":
+		return metricpb.MetricTemporality_METRIC_TEMPORALITY_DELTA
+	case "cumulative":
+		return metricpb.MetricTemporality_METRIC_TEMPORALITY_CUMULATIVE
+	}
+
+	if delta {
+		return metricpb.MetricTemporality_METRIC_TEMPORALITY_DELTA
+	}
+
+	if kind == metricpb.MetricKind_METRIC_KIND_SUM {
+		return metricpb.MetricTemporality_METRIC_TEMPORALITY_CUMULATIVE
+	}
+
+	return metricpb.MetricTemporality_METRIC_TEMPORALITY_UNSPECIFIED
+}
+
+func metricIsMonotonic(result snmpMetricResult, kind metricpb.MetricKind) bool {
+	if result.IsMonotonic {
+		return true
+	}
+
+	return kind == metricpb.MetricKind_METRIC_KIND_SUM &&
+		!result.Delta &&
+		strings.Contains(strings.ToLower(result.DataType), "counter")
+}
+
+func metricCounterWidth(width int, kind metricpb.MetricKind) uint32 {
+	if width > 0 {
+		return uint32(width)
+	}
+
+	if kind == metricpb.MetricKind_METRIC_KIND_SUM {
+		return 64
+	}
+
+	return 0
+}
