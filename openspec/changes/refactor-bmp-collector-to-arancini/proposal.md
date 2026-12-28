@@ -1,29 +1,25 @@
-# Change: Refactor BMP Collector Integration to Arancini
+# Change: Send native Arancini records to the Rust telemetry writer
 
 ## Why
-ServiceRadar currently has a BMP publication path aligned to a risotto-style pipeline and an in-repo BMP publisher scaffold that ingests pre-decoded NDJSON. We now need a production BMP ingress collector that can ingest raw BMP sessions at high throughput and publish directly to JetStream for the Broadway causal consumer already in this branch.
 
-We also need to keep `arancini` as a standalone upstream project so external adopters can use and contribute to it independently, rather than coupling it to the ServiceRadar monorepo.
+The collector accepts BMP over TCP. Encoding decoded updates as JSON forces
+the writer to rebuild each route and can lose optional attributes or source
+time. The Rust writer can read the same binary update as the standalone
+Arancini project. Peer and router transitions need a typed handoff to Core.
 
 ## What Changes
-- Standardize ServiceRadar BMP ingestion on a dedicated `serviceradar-bmp-collector` runtime built with `arancini-lib` as an external dependency.
-- Keep `arancini` standalone (no monorepo ownership requirement); ServiceRadar consumes released crate versions or pinned git revisions.
-- Preserve the existing JetStream/Broadway integration contract for downstream consumers:
-  - Stream: `BMP_CAUSAL`
-  - Subject namespace: `bmp.events.>`
-  - Event envelope fields required by the causal signals processor.
-- Replace NDJSON-only publication assumptions with live BMP socket ingest semantics and explicit backpressure/ack behavior.
-- Add compose/deployment wiring for the BMP collector consistent with existing external collectors (flowgger, trapd, netflow).
+
+- Keep `arancini-lib` as an external, revision-pinned dependency.
+- Send unpacked Cap'n Proto updates and protobuf peer and router events
+  through the three subject families of `ARANCINI_CAUSAL`.
+- Use the Rust writer for telemetry and forward typed state inputs to Core.
+- Remove the retired JSON consumer and the Elixir BMP storage path. This
+  is a breaking wire change. Upgrade the collector, writer and Core together.
+- Keep the collector's admission limits, backpressure and JetStream acks.
 
 ## Impact
-- Affected specs:
-  - `observability-signals`
-  - `docker-compose-stack`
-- Affected code (expected):
-  - `rust/bmp-collector/*`
-  - `docker-compose.yml`
-  - `docker/compose/*` BMP collector config templates
-  - image build/packaging wiring for BMP collector
-  - Broadway/EventWriter BMP pipeline compatibility tests
-- Breaking changes:
-  - No downstream subject/stream breaking change is planned; migration is collector-runtime internal.
+
+The `observability-signals` and `docker-compose-stack` specifications cover
+the binary formats and the deployment. Cargo, Bazel, the BMP collector,
+the writer, the shared schema, Core's state projectors and the JetStream
+consumer inventory change together. No telemetry table changes are needed.

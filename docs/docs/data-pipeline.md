@@ -367,7 +367,7 @@ CNPG is the system of record for inventory, telemetry, and analytics (Timescale 
 
 An optional StarRocks warehouse (off by default) can hold migrated telemetry
 history -- flows, scalar metrics, logs, event history, and further append-only
-datasets, including BMP routing events -- written by the same EventWriter path.
+datasets, including [BMP routing events](./bgp-routing.md#bmp-ingest).
 The BMP table and retention contract is in `k8s/starrocks/README.md`. CNPG
 remains the system of record for inventory,
 configuration, credentials and current alert state. Each telemetry dataset is

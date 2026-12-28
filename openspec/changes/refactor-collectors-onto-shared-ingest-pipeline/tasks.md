@@ -43,8 +43,9 @@ uses the receive and publish crates described here. No task remains in this sect
 
 ## 7. BMP collector
 
-- [ ] 7.1 Choose the binary message for BMP updates (existing schema or new protobuf) and record the choice in `design.md`.
-- [ ] 7.2 Publish it through the publish crate; update the consumer; measure before and after.
+- [x] 7.1 Use Arancini's existing Cap'n Proto schema for route updates and protobuf for peer and router events.
+- [x] 7.2 Switch the BMP publisher and Rust telemetry writer together, verify the typed Core handoff and benchmark encoding, retry and transformation.
+- [ ] 7.3 Adopt the shared publish crate when available, retaining the BMP publisher's byte and message limits and JetStream acknowledgement behavior.
 
 ## 8. Receive crate
 

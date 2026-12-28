@@ -2,6 +2,8 @@ load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
+exports_files(["schemas/update_capnp.rs"])
+
 filegroup(
     name = "srcs",
     srcs = glob(

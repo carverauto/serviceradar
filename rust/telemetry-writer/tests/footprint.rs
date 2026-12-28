@@ -25,7 +25,10 @@ use std::time::{Duration, Instant};
 
 use async_nats::jetstream::consumer::{self, AckPolicy};
 use async_nats::jetstream::{kv, stream};
-use serviceradar_telemetry_writer::worker::routing::{DEFAULT_CONSUMER_BASE, active_bindings, block_durable_name, durable_name};
+use serviceradar_telemetry_writer::tables::DatasetId;
+use serviceradar_telemetry_writer::worker::routing::{
+    DEFAULT_CONSUMER_BASE, active_bindings, block_durable_name, durable_name,
+};
 use serviceradar_telemetry_writer::worker::{CnpgConfig, WorkerPool, WriterConfig};
 use snapshot_client::{
     DEFAULT_MANIFEST_BUCKET, SnapshotManifest, SnapshotName, SnapshotRegistry, SnapshotStorage,
@@ -65,13 +68,17 @@ impl ProbeServer {
                 while !stop_flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                            stream
+                                .set_read_timeout(Some(Duration::from_secs(2)))
+                                .unwrap();
                             let mut len = [0; 4];
                             stream.read_exact(&mut len).unwrap();
                             let mut startup = vec![0; u32::from_be_bytes(len) as usize - 4];
                             stream.read_exact(&mut startup).unwrap();
                             assert_eq!(&startup[..4], &[0, 3, 0, 0]);
-                            stream.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").unwrap();
+                            stream
+                                .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+                                .unwrap();
                             connections.push(stream);
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -232,8 +239,10 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
     });
     let shard_count = serviceradar_telemetry_writer::worker::routing::ORDERED_SHARD_COUNT;
     let durable = block_durable_name(DEFAULT_CONSUMER_BASE, "LOGS", shard_count - 1);
-    let soak = Duration::from_secs(std::env::var("FOOTPRINT_SOAK_SECS")
-        .map_or(5, |value| value.parse().expect("invalid soak duration")));
+    let soak = Duration::from_secs(
+        std::env::var("FOOTPRINT_SOAK_SECS")
+            .map_or(5, |value| value.parse().expect("invalid soak duration")),
+    );
     assert!(soak >= Duration::from_secs(5));
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -260,54 +269,125 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
         })
         .await
         .expect("create snapshot manifest KV bucket");
-        let leases = js.create_key_value(kv::Config {
-            bucket: cfg.lease_bucket.clone(), ..Default::default()
-        }).await.unwrap();
-        let marker = js.create_key_value(kv::Config {
-            bucket: cfg.cutover_marker_bucket.clone(), ..Default::default()
-        }).await.unwrap();
-        marker.put(&cfg.cutover_marker_key, "open".into()).await.unwrap();
+        let leases = js
+            .create_key_value(kv::Config {
+                bucket: cfg.lease_bucket.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let marker = js
+            .create_key_value(kv::Config {
+                bucket: cfg.cutover_marker_bucket.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        marker
+            .put(&cfg.cutover_marker_key, "open".into())
+            .await
+            .unwrap();
         js.create_stream(stream::Config {
             name: "HEALTH".into(),
-            subjects: vec!["serviceradar.telemetry_writer.health.>".into(),
-                           "metrics.event_writer.>".into(), "metrics.ingestion_lanes".into()],
+            subjects: vec![
+                "serviceradar.telemetry_writer.health.>".into(),
+                "metrics.event_writer.>".into(),
+                "metrics.ingestion_lanes".into(),
+            ],
             storage: stream::StorageType::Memory,
             max_messages: 8,
             ..Default::default()
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
+        let active = cfg.active_datasets();
+        let bindings = active_bindings(&active);
+        let mut expected = vec![
+            "ANALYTICS_INVENTORY",
+            "ANALYTICS_PREDICTIONS",
+            "ARANCINI_CAUSAL",
+            "ARANCINI_PEERS",
+            "EVENTS",
+            "FALCO",
+            "LOGS",
+            "METRICS",
+            "PDNS_OCSF",
+            "SIEM_CAUSAL",
+            "SNMP_TRAPS",
+            "TRIVY",
+        ];
+        if active.contains(&DatasetId::AxisMqtt) {
+            expected.push("MQTT_EVENTS");
+        }
+        expected.sort_unstable();
+        let mut leased = Vec::new();
+        let mut sharded = Vec::new();
         let mut count = 0;
-        for binding in active_bindings(&cfg.active_datasets()) {
-            let stream = js.get_or_create_stream(stream::Config {
-                name: binding.stream.into(),
-                subjects: vec![format!("idle.{}.>", binding.stream)],
-                storage: stream::StorageType::Memory,
-                ..Default::default()
-            }).await.unwrap();
-            let ordered = binding.sharded_blocks;
-            for block in 0..if ordered {
-                serviceradar_telemetry_writer::worker::routing::ORDERED_SHARD_COUNT
+        for binding in &bindings {
+            let stream = js
+                .get_or_create_stream(stream::Config {
+                    name: binding.stream.into(),
+                    subjects: vec![format!("idle.{}.>", binding.stream)],
+                    storage: stream::StorageType::Memory,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            if binding.block_leased
+                && !matches!(
+                    binding.dataset,
+                    DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery
+                )
+            {
+                leased.push(binding.consumer);
+            }
+            if binding.sharded_blocks {
+                sharded.push(binding.consumer);
+            }
+            for block in 0..if binding.sharded_blocks {
+                shard_count
             } else {
                 1
             } {
-                let name = if ordered {
+                let name = if binding.sharded_blocks {
                     block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block)
                 } else {
                     durable_name(&cfg.consumer_base, binding.consumer)
                 };
-                stream.create_consumer(consumer::pull::Config {
-                    durable_name: Some(name),
-                    filter_subject: format!("idle.{}.{}.b{block:03}", binding.stream, binding.consumer),
-                    ack_policy: AckPolicy::Explicit,
-                    ack_wait: Duration::from_secs(30),
-                    max_deliver: -1,
-                    ..Default::default()
-                }).await.unwrap();
+                stream
+                    .create_consumer(consumer::pull::Config {
+                        durable_name: Some(name),
+                        filter_subject: format!(
+                            "idle.{}.{}.b{block:03}",
+                            binding.stream, binding.consumer
+                        ),
+                        ack_policy: AckPolicy::Explicit,
+                        ack_wait: Duration::from_secs(30),
+                        max_deliver: -1,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
                 count += 1;
             }
         }
-        (client, js.get_stream("events").await.unwrap(), leases, count)
+        leased.sort_unstable();
+        assert_eq!(leased, expected, "ordered durable coverage");
+        sharded.sort_unstable();
+        assert_eq!(sharded, ["EVENTS", "LOGS", "METRICS"]);
+        // Only the high-volume bindings fan out over ordered shards.
+        assert_eq!(
+            count,
+            bindings.len() + sharded.len() * usize::from(shard_count - 1)
+        );
+        (
+            client,
+            js.get_stream("events").await.unwrap(),
+            leases,
+            count,
+        )
     });
-    assert!(count >= 3 * usize::from(serviceradar_telemetry_writer::worker::routing::ORDERED_SHARD_COUNT));
+    assert!(count >= 3 * usize::from(shard_count));
     let workers = cfg.worker_count;
     let usage_before = sample_rusage();
     let pool = Arc::new(WorkerPool::new(cfg));
@@ -350,10 +430,19 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
     let health = pool.health_state();
     assert_eq!(health.report().consumer_lag.len(), count);
     let last_lease_key = format!("block.{:03}", shard_count - 1);
-    let revision = || rt.block_on(leases.entry(&last_lease_key)).unwrap().unwrap().revision;
+    let revision = || {
+        rt.block_on(leases.entry(&last_lease_key))
+            .unwrap()
+            .unwrap()
+            .revision
+    };
     let initial_revision = revision();
-    let resources = || (fs::read_dir("/proc/self/fd").unwrap().count(),
-                        fs::read_dir("/proc/self/task").unwrap().count());
+    let resources = || {
+        (
+            fs::read_dir("/proc/self/fd").unwrap().count(),
+            fs::read_dir("/proc/self/task").unwrap().count(),
+        )
+    };
     let (fds, threads) = resources();
     assert!(threads >= workers && fds >= workers);
     let idle_cpu_before = sample_rusage().cpu_time;
@@ -368,7 +457,10 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
     eprintln!("idle workers={workers} fds={fds} threads={threads}");
     let deadline = Instant::now() + Duration::from_secs(2);
     while revision() <= initial_revision {
-        assert!(Instant::now() < deadline, "last ordered shard lease was not renewed");
+        assert!(
+            Instant::now() < deadline,
+            "last ordered shard lease was not renewed"
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(health.totals().messages_acked, 0);

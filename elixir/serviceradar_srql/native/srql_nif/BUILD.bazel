@@ -1,12 +1,9 @@
 load("@crates//:defs.bzl", "all_crate_deps")
-load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_shared_library.bzl", "rust_shared_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
-
-exports_files(["schemas/update_capnp.rs", "src/arancini.rs"])
 
 filegroup(
     name = "srcs",
@@ -16,20 +13,6 @@ filegroup(
             "bazel-*",
             "target/**",
         ],
-    ),
-)
-
-# build.rs generates update_capnp.rs into OUT_DIR. It shells out to `capnp` when present
-# and otherwise copies the checked-in schemas/update_capnp.rs, so it works in a sandbox
-# with no capnp toolchain -- which is why this needs no host dependency.
-cargo_build_script(
-    name = "build_script",
-    srcs = ["build.rs"],
-    data = glob(["schemas/**"]),
-    edition = "2021",
-    deps = all_crate_deps(
-        build = True,
-        cargo_only = True,
     ),
 )
 
@@ -72,7 +55,6 @@ rust_shared_library(
         cargo_only = True,
         normal = True,
     ) + [
-        ":build_script",
         "//rust/srql:srql_lib",
     ],
 )

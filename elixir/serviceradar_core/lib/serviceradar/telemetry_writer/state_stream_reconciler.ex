@@ -167,23 +167,36 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
 
     single_prefixes =
       for name <- StateStreamSpec.single_leased_ordered_names() do
-        "serviceradar-event-writer-#{name |> String.downcase() |> String.replace("_", "-")}-b"
+        "#{ordered_durable_base(name)}-b"
       end
 
-    sharded_bases =
-      for name <- StateStreamSpec.sharded_ordered_names() do
-        "serviceradar-event-writer-#{name |> String.downcase() |> String.replace("_", "-")}"
-      end
-
+    sharded_bases = Enum.map(StateStreamSpec.sharded_ordered_names(), &ordered_durable_base/1)
     sharded_prefixes = Enum.map(sharded_bases, &"#{&1}-b")
-    streams = ordered |> Enum.map(& &1.stream) |> Enum.uniq()
+
+    retired_by_stream =
+      Enum.group_by(
+        StateStreamSpec.retired_ordered_sources(),
+        &elem(&1, 0),
+        fn {_, name} -> ordered_durable_base(name) end
+      )
+
+    streams =
+      ordered
+      |> Enum.map(& &1.stream)
+      |> Kernel.++(Map.keys(retired_by_stream))
+      |> Enum.uniq()
 
     Enum.reduce_while(streams, :ok, fn stream, :ok ->
+      retired_bases = Map.get(retired_by_stream, stream, [])
+      retired_prefixes = Enum.map(retired_bases, &"#{&1}-b")
+
       with {:ok, names} <- list_consumers(request_fun, stream),
            obsolete =
              Enum.filter(names, fn name ->
                name in sharded_bases or
+                 name in retired_bases or
                  Enum.any?(single_prefixes, &match_block_suffix?(name, &1, 0)) or
+                 Enum.any?(retired_prefixes, &match_block_suffix?(name, &1, 0)) or
                  Enum.any?(sharded_prefixes, &match_block_suffix?(name, &1, shard_count))
              end),
            :ok <- delete_consumers(request_fun, stream, obsolete) do
@@ -192,6 +205,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
         {:error, _} = err -> {:halt, err}
       end
     end)
+  end
+
+  defp ordered_durable_base(name) do
+    "serviceradar-event-writer-#{name |> String.downcase() |> String.replace("_", "-")}"
   end
 
   defp match_block_suffix?(name, prefix, min_block) do

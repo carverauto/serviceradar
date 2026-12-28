@@ -33,7 +33,17 @@ The log collector, the SNMP trap daemon and the BMP collector SHALL publish reco
 
 #### Scenario: BGP monitoring updates
 - **WHEN** the BMP collector publishes an update
-- **THEN** it publishes a binary message through the publish crate, not JSON
+- **THEN** the payload on `arancini.updates.>` is an unpacked Arancini `Update` Cap'n Proto message
+- **AND** the Rust telemetry writer emits the corresponding BMP routing row and OCSF event from that frame
+
+#### Scenario: Peer and router state
+- **WHEN** a BMP peer changes state or a router connects, sends a heartbeat or disconnects
+- **THEN** `arancini.peers.>` carries `BmpPeerEvent` and `arancini.routers.>` carries `BmpRouterEvent` as protobuf
+- **AND** the writer passes the typed event and its observation time to the Core projector
+
+#### Scenario: Invalid BMP payload
+- **WHEN** one of the three Arancini subject families carries a malformed frame or JSON
+- **THEN** the writer dead-letters it without emitting a routing row, OCSF event or state update
 
 #### Scenario: Stored rows do not change
 - **WHEN** a collector moves from JSON to a binary format

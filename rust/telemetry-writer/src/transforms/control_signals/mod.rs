@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Transforms for Trivy reports, Kubernetes inventory snapshots, BMP router
-//! state, and analytics/causal signals (`bmp.events.>`, `arancini.*`,
+//! state, and analytics/causal signals (`arancini.*`,
 //! `siem.events.>`, `signals.analytics.*`).
 
 mod edge_prediction;
@@ -32,5 +32,7 @@ pub use trivy_k8s::transform_trivy;
 
 #[cfg(test)]
 mod analytics_tests;
+#[cfg(test)]
+mod bmp_tests;
 #[cfg(test)]
 mod tests;

@@ -3,10 +3,10 @@
 The Docker Compose stack SHALL provide a BMP collector service that publishes to the platform JetStream instance using the same operational patterns as other external collectors.
 
 #### Scenario: Compose stack starts BMP collector with NATS connectivity
-- **GIVEN** the default compose stack is started
+- **GIVEN** the Compose stack is started with the `bmp` profile
 - **WHEN** NATS and BMP collector services initialize
 - **THEN** the BMP collector SHALL start successfully with configured NATS connectivity
-- **AND** it SHALL be able to publish to `BMP_CAUSAL` subjects under `bmp.events.>`
+- **AND** it SHALL be able to publish to the three `ARANCINI_CAUSAL` subject families using its scoped credentials
 
 #### Scenario: BMP collector failure is observable
 - **GIVEN** BMP collector startup fails due to invalid config or NATS connectivity issues

@@ -25,7 +25,12 @@
 //! All fixtures are strictly synthetic (RFC 5737 IPs, RFC 7042 MACs,
 //! `example.com` / `host01.example.com`, synthetic UUIDs).
 
+#[path = "../../fixtures/bmp.rs"]
+mod bmp_fixture;
 mod payloads;
+#[allow(dead_code)]
+#[path = "../../../telemetry-proto/schemas/update_capnp.rs"]
+mod update_capnp;
 
 use std::hint::black_box;
 
@@ -101,10 +106,17 @@ fn bench_case(
         serviceradar_telemetry_writer::transforms::TransformOutcome::Stored,
         "bench '{name}' must store rows"
     );
+    // Each BMP update emits both a routing row and an OCSF event.
+    // Count throughput per source update.
+    let expected_rows = if dataset == DatasetId::AnalyticsSignals {
+        2 * elements
+    } else {
+        elements
+    };
     let produced: usize = sinks.iter().map(TableRowSink::row_count).sum();
     assert_eq!(
-        produced as u64, elements,
-        "bench '{name}' produced {produced} rows instead of {elements}"
+        produced as u64, expected_rows,
+        "bench '{name}' produced {produced} rows instead of {expected_rows}"
     );
     for sink in &mut sinks {
         if !sink.is_empty() {
@@ -199,6 +211,34 @@ fn transform_floor_benches(c: &mut Criterion) {
     run_cases(&mut Some(c));
 }
 
+fn bmp_case(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
+    bench_case(
+        c,
+        "bmp_arancini_update",
+        1,
+        DatasetId::AnalyticsSignals,
+        "arancini.updates.router.64496.ipv4",
+        "EVENTS",
+        None,
+        &bmp_fixture::route(true),
+        snapshots,
+    );
+}
+
+#[test]
+#[ignore = "run with //rust/telemetry-writer:bmp_transform_bench"]
+fn bench_bmp_transform() {
+    use std::time::Duration;
+    let mut criterion = Criterion::default()
+        .warm_up_time(Duration::from_millis(500))
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(30);
+    if let Ok(tmp) = std::env::var("TEST_TMPDIR") {
+        criterion = criterion.output_directory(&std::path::Path::new(&tmp).join("criterion"));
+    }
+    bmp_case(&mut Some(&mut criterion), &build_snapshots());
+}
+
 fn run_cases(c: &mut Option<&mut Criterion>) {
     let snapshots = build_snapshots();
 
@@ -220,6 +260,10 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
     let traces_payload = build_otel_trace_payload();
     let flows_payload = build_flow_message_payload();
     let events_payload = build_pdns_ocsf_protobuf();
+
+    if c.is_some() {
+        bmp_case(c, &snapshots);
+    }
 
     bench_case(
         c,

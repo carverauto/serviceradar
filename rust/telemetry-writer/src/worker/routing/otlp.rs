@@ -101,7 +101,7 @@ mod tests {
             (OtelMetrics, "otel.metrics.raw"), (OtelTraces, "otel.traces.raw"),
             (PowerDns, "pdns.ocsf"), (Falco, "falco.logs"), (RumBeacons, "rum.beacons.example"),
             (AvailabilityTransitions, "availability.transitions.example"),
-            (AnalyticsSignals, "bmp.events.example"), (AnalyticsSignals, "siem.events.example"),
+            (AnalyticsSignals, "arancini.peers.example"), (AnalyticsSignals, "siem.events.example"),
         ] {
             assert!(matches!(delivery_dataset(binding, name, name, proto, Some("logs"), 0, None),
                 Err(TransformOutcome::DeadLetter { .. })));

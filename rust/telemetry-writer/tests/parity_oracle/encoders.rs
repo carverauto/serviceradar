@@ -315,6 +315,8 @@ pub fn encode_payload(case: &OracleCase) -> Vec<u8> {
     match case.encoding.as_str() {
         "otlp_fields" => addon_sdk::ocsf::encode(case.payload.as_object().unwrap().clone()),
         "json" => serde_json::to_vec(&case.payload).unwrap(),
+        // Frozen protoc output from the writer schema, independent of prost.
+        "protobuf_hex" => hex::decode(case.payload_raw.as_ref().unwrap()).unwrap(),
         "trivy_fields" => collectors::fields(&case.payload),
         "node_snapshot" => collectors::nodes(&case.payload),
         "endpoint_snapshot" => collectors::endpoints(&case.payload),

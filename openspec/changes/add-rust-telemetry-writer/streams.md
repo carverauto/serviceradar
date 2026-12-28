@@ -46,10 +46,11 @@ attribute identities keep their existing 16-level canonical cutoff.
 | `trivy.report.>` | `TrivyReports` | OTLP KeyValueList, rows to `logs`; state input | service catalog; `trivy_reports`, `trivy_findings`, `last_promoted_digest`; decides each finding transition and publishes its event on an `events.` subject; creates the priority `Alert` for a Critical transition, as `AlertGenerator` does today; records the new digest only after that publish has a PubAck and, for a Critical transition, the alert exists (protocol task 0.6) |
 | `inventory.k8s.nodes` | `K8sNodes` | node snapshot protobuf | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
 | `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | public endpoint snapshot protobuf | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
-| `bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`, `siem.events.>` | `AnalyticsSignals` | decode (JSON, Cap'n Proto), rows to `bmp_routing_events` and `events`; candidates | `bmp_peer_sessions`, causal transition decisions |
+| `arancini.updates.>`, `arancini.peers.>` | `AnalyticsSignals` | [Cap'n Proto updates and protobuf peer transitions](../../../rust/bmp-collector/README.md), rows to `bmp_routing_events` and `events`, candidates | typed `bmp_peer_sessions` inputs |
+| `siem.events.>` | `AnalyticsSignals` | decode SIEM JSON, rows to `events`, candidates | causal transition decisions |
 | `signals.analytics.predictions.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | `anomaly_episodes`, `anomaly_transitions`, lifecycle `ocsf_events` rows (protocol task 0.6) |
 | `signals.analytics.inventory.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | lifecycle `ocsf_events` rows, finding version fence |
-| `arancini.routers.>` | `BmpRouterState` | decode and validate | `bmp_router_connections`, `bmp_peer_sessions` |
+| `arancini.routers.>` | `BmpRouterState` | decode and validate protobuf | `bmp_router_connections`, `bmp_peer_sessions` |
 | `telemetry.edge-record.v1.bulk.>`, `-audit.`, `-recovery.v1` | `EdgeRecord` | envelope checks, contract decode, bulk contracts stored in the same pass (design D12) | slots, ledger, recovery control, 12 state-bearing projectors |
 | `telemetry.edge-record-security-quarantine.*` | `EdgeRecordQuarantine` | log and count | none |
 | `telemetry.edge-record-dlq.*` | `EdgeRecordDeadLetter` | none (depth reporting only) | none |
@@ -127,7 +128,7 @@ D2 replaces those broadcasts with a notification subject.
 ## Processors that need one writer today
 
 `TrivyReports`, `K8sPublicEndpoints`, `BmpRouterState` and `AnalyticsSignals`
-for the BMP, Arancini, SIEM and prediction subjects run on the coordinator
+for the Arancini, SIEM and prediction subjects run on the coordinator
 only. Their state moves to core owners that take the fenced block leases of
 `scale-alert-evaluation-pipeline` (its task 6.7), fed by state inputs whose
 subjects carry the block.

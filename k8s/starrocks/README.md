@@ -965,8 +965,8 @@ of the same name, partitioned by day from the start. The key is `(id, time)`,
 where `id` is the stable event identity the BMP processor derives from each
 message, so a redelivered message upserts the rows it already loaded. BMP
 routing events are not shadowed: while `analytics.starrocks.enabled` is true,
-EventWriter writes BMP routing events to this table only, and a failed load is
-redelivered from JetStream rather than written to CNPG. Their retention is
+the Rust telemetry writer targets this table only. A failed load triggers
+JetStream redelivery without a CNPG fallback. The retention setting is
 `analytics.starrocks.retentionDays.bmp` (default 365), applied to this table.
 
 `0025` creates the day-partitioned async views `mtr_hops_hourly` and

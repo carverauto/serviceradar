@@ -9,7 +9,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   and the Rust writer agree on every `state.v1.<family>.b<block>` subject.
   """
 
-  alias ServiceRadar.TelemetryWriter.OtlpLogSubjects
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec.Durables
 
   @health_stream "TELEMETRY_WRITER_HEALTH"
   @health_filter "serviceradar.telemetry_writer.health.>"
@@ -24,7 +24,6 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @snmp_traps_durable_prefix "serviceradar-event-writer-snmp-traps"
   @block_count 128
   @ordered_shard_count 16
-  @ordered_blocks_per_shard div(@block_count, @ordered_shard_count)
   @max_filter_subjects 64
 
   @gib 1_073_741_824
@@ -421,9 +420,10 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   end
 
   @sharded_ordered ~w(EVENTS LOGS METRICS)
-  @single_leased_ordered ~w(PDNS_OCSF FALCO BMP_CAUSAL SIEM_CAUSAL TRIVY
+  @single_leased_ordered ~w(PDNS_OCSF FALCO SIEM_CAUSAL TRIVY
                             ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS
                             ANALYTICS_INVENTORY MQTT_EVENTS)
+  @retired_ordered [{"events", "BMP_CAUSAL"}]
   @ordered @sharded_ordered ++ @single_leased_ordered
 
   @doc "All source stream config names owned by `StateStreamReconciler`."
@@ -438,135 +438,13 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @spec single_leased_ordered_names() :: [String.t()]
   def single_leased_ordered_names, do: @single_leased_ordered
 
-  def writer_durables(cutover_open) do
-    config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
+  @doc "Retired ordered source `{stream, config_name}` pairs pruned during reconciliation."
+  @spec retired_ordered_sources() :: [{String.t(), String.t()}]
+  def retired_ordered_sources, do: @retired_ordered
 
-    shared =
-      for stream <- config.streams,
-          stream.name not in @ordered,
-          stream.name != "EDGE_RECORD_DLQ",
-          cutover_open or stream.name not in ~w(EDGE_RECORD EDGE_RECORD_RECOVERY) do
-        ServiceRadar.EventWriter.ConsumerSetup.durable_name(config, stream)
-      end
+  defdelegate writer_durables(cutover_open), to: Durables
 
-    if cutover_open do
-      ordered = ordered_specs(config.streams, []) ++ all_snmp_traps_durable_specs()
-      shared ++ Enum.map(ordered, & &1.durable_name)
-    else
-      shared
-    end
-  end
-
-  def ordered_specs(opts), do: ordered_specs(ServiceRadar.EventWriter.Config.load().streams, opts)
-
-  defp ordered_specs(streams, opts) do
-    subjects =
-      opts
-      |> Keyword.get_lazy(:otlp_subjects, &OtlpLogSubjects.configured/0)
-      |> OtlpLogSubjects.filters()
-
-    {:ok, base_spec} = snmp_traps_durable_spec(opts)
-
-    for source <- streams,
-        source.name in @ordered,
-        spec <- build_ordered_specs(source, base_spec, subjects) do
-      spec
-    end
-  end
-
-  defp build_ordered_specs(source, base_spec, subjects) do
-    family = String.downcase(source.name)
-    suffix = String.replace(family, "_", "-")
-
-    prefix =
-      if family == "logs", do: "logs", else: String.replace_suffix(source.subject, ".>", "")
-
-    if source.name in @sharded_ordered do
-      for shard <- 0..(@ordered_shard_count - 1) do
-        token = block_token(shard)
-        first_block = shard * @ordered_blocks_per_shard
-        last_block = first_block + @ordered_blocks_per_shard - 1
-        partitioned = for b <- first_block..last_block, do: "#{prefix}.v1.#{block_token(b)}.>"
-
-        filters =
-          if shard == 0 do
-            Enum.uniq(partitioned ++ legacy_filters(prefix, subjects))
-          else
-            partitioned
-          end
-
-        %{
-          base_spec
-          | stream: source.stream_name,
-            family: family,
-            block: shard,
-            durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
-            filter_subject: filters
-        }
-      end
-    else
-      filters =
-        if prefix == source.subject do
-          [source.subject, "#{source.subject}.v1.>"]
-        else
-          source.subject
-        end
-
-      [
-        %{
-          base_spec
-          | stream: source.stream_name,
-            family: family,
-            block: 0,
-            durable_name: "serviceradar-event-writer-#{suffix}",
-            filter_subject: filters
-        }
-      ]
-    end
-  end
-
-  defp legacy_filters(prefix, subjects) do
-    roots =
-      case prefix do
-        "logs" ->
-          ~w(auth internal normalized otel snmp syslog)
-
-        "events" ->
-          ~w(analytics edge flow horizon internal ocsf otlp snmp syslog trivy vantage)
-
-        "metrics" ->
-          ~w(edge event_writer icmp mtr rperf rum snmp sweep sysmon telemetry timeseries)
-
-        "mqtt.events" ->
-          ~w(axis)
-
-        _ ->
-          []
-      end
-
-    deep = Enum.map(roots, &"#{prefix}.#{&1}.*.>")
-
-    extra =
-      case prefix do
-        "arancini.updates" ->
-          ["arancini.updates.*.*.*"]
-
-        family when family in ["logs", "events"] ->
-          for name <- Map.get(subjects, family, []),
-              not ServiceRadar.Edge.DirectLeafScope.partitioned?(name),
-              extra_filter?(String.split(name, "."), family, roots),
-              do: name
-
-        _ ->
-          []
-      end
-
-    ["#{prefix}.*", "#{prefix}.*.*"] ++ deep ++ extra
-  end
-
-  defp extra_filter?([head, root, _, _ | _], head, roots), do: root not in roots
-  defp extra_filter?([head, _ | _], head, _), do: false
-  defp extra_filter?(_, _, _), do: true
+  defdelegate ordered_specs(opts), to: Durables
 
   @doc "Returns the complete list of durable specs across every `STATE_V1` family."
   @spec all_durable_specs(keyword()) :: [map()]

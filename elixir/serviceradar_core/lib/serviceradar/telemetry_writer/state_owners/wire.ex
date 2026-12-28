@@ -241,6 +241,35 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.K8sPublicEndpointsInput 
   field :ingest_partition, 8, type: :string
 end
 
+defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpRouterEvent do
+  @moduledoc false
+  use Protobuf, full_name: "serviceradar.writer.v1.BmpRouterEvent", syntax: :proto3
+
+  field :router_addr, 1, type: :string
+  field :state, 2, type: :string
+  field :event, 3, type: :string
+  field :connection_id, 4, type: :string
+  field :timestamp_ns, 5, type: :int64
+end
+
+defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpPeerEvent do
+  @moduledoc false
+  use Protobuf, full_name: "serviceradar.writer.v1.BmpPeerEvent", syntax: :proto3
+
+  field :router_addr, 1, type: :string
+  field :peer_type, 2, type: :string
+  field :peer_distinguisher, 3, type: :string
+  field :peer_addr, 4, type: :string
+  field :peer_bgp_id, 5, type: :string
+  field :peer_asn, 6, type: :uint32
+  field :local_asn, 7, proto3_optional: true, type: :uint32
+  field :state, 8, type: :string
+  field :reason_code, 9, proto3_optional: true, type: :uint32
+  field :reason, 10, proto3_optional: true, type: :string
+  field :timestamp_ns, 11, type: :int64
+  field :connection_id, 12, type: :string
+end
+
 defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpRouterStateInput do
   @moduledoc false
   use Protobuf, full_name: "serviceradar.writer.v1.BmpRouterStateInput", syntax: :proto3
@@ -251,7 +280,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpRouterStateInput do
   field :collector_id, 4, type: :string
   field :observed_at_ns, 5, type: :int64
   field :stream_sequence, 6, type: :uint64
-  field :payload_json, 7, type: :string
+  field :event, 8, type: ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpRouterEvent
 end
 
 defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpPeerSessionInput do
@@ -264,7 +293,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpPeerSessionInput do
   field :session_state, 4, type: :string
   field :confidence, 5, type: :string
   field :observed_at_ns, 6, type: :int64
-  field :payload_json, 7, type: :string
+  field :event, 8, type: ServiceRadar.TelemetryWriter.StateOwners.Wire.BmpPeerEvent
 end
 
 defmodule ServiceRadar.TelemetryWriter.StateOwners.Wire.AnalyticsPredictionInput do
