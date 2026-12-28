@@ -414,7 +414,9 @@ The system SHALL provide a dedicated interface details page showing comprehensiv
 
 ### Requirement: Interface Metrics Collection Indicator
 
-The interfaces table SHALL display an icon indicating whether metrics collection is enabled for each interface, and the icon SHALL be clickable to navigate to interface details.
+The interfaces table SHALL show collection status and allow only users with
+[interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+to toggle collection on eligible interfaces.
 
 #### Scenario: Metrics enabled indicator
 - **GIVEN** an interface with metrics collection enabled
@@ -422,11 +424,16 @@ The interfaces table SHALL display an icon indicating whether metrics collection
 - **THEN** a metrics/chart icon is displayed in that row
 - **AND** the icon is visually distinct (filled or colored)
 
-#### Scenario: Click metrics indicator
-- **GIVEN** an interface row with the metrics indicator icon
-- **WHEN** the user clicks the metrics icon
-- **THEN** they navigate to the interface details page
-- **AND** the metrics/graphs section is visible
+#### Scenario: Toggle collection from the table
+- **GIVEN** an editor viewing a row with an active metrics toggle
+- **WHEN** the editor clicks the metrics icon
+- **THEN** the row reflects the pending selection and the table queues the change
+
+#### Scenario: View collection status without edit access
+- **GIVEN** a viewer without interface editing permission
+- **WHEN** the table shows an enabled metrics indicator
+- **THEN** the indicator is read-only
+- **AND** the interface name links to the details page
 
 #### Scenario: No metrics indicator
 - **GIVEN** an interface without metrics collection enabled

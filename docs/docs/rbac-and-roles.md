@@ -85,6 +85,10 @@ and **Enable collection** for favorites. ServiceRadar checks your current
 permissions on each edit and again before saving queued metric toggles.
 If you lose access or ServiceRadar cannot verify your account, it rejects
 the edit, discards pending toggles, and restores the previous row states.
+On the interface detail page, the editing controls disappear. For Sysmon
+metrics, **Selected** and **Hidden** show the saved chart choices in place
+of the toggles. Viewers who open the page without edit access see disabled
+toggles.
 
 Gateway details require `devices.view` for both live registry information and
 stored records. Users without it are redirected to the dashboard with a
