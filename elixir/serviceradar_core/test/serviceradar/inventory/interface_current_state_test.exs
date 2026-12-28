@@ -6,12 +6,16 @@ defmodule ServiceRadar.Inventory.InterfaceCurrentStateTest do
 
   use ServiceRadar.DataCase, async: true
 
+  import Ecto.Query, only: [from: 2]
+
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Repo
   alias ServiceRadar.Repo.Migrations.RekeyDiscoveredInterfacesCurrentState
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.HostInterfaceObservation
 
   require Ash.Query
 
@@ -176,6 +180,111 @@ defmodule ServiceRadar.Inventory.InterfaceCurrentStateTest do
 
     assert :ok = observe_mapper(device.uid, uid, t3, 1, actor)
     assert_transition(device.uid, actor, status: 1, prev: 2, changed_at: t3, last_up_at: t3)
+  end
+
+  describe "Sysmon interface observations" do
+    setup do
+      HostInterfaceObservation.prepare()
+    end
+
+    test "the first Sysmon observation schedules the reporting device and repeated samples do no work",
+         ctx do
+      assert {:ok, %{result: 1}} = HostInterfaceObservation.observe(ctx, 0)
+
+      assert [%{if_name: "eth0", if_index: 7, interface_kind: "physical"}] =
+               interfaces(ctx.device)
+
+      assert [job] = HostInterfaceObservation.pending(ctx.device)
+      # An executing job is outside the worker's coalescing set. A new enqueue
+      # would now be visible, even if Oban normally combines it with the first.
+      mark_executing(job)
+      assert {:ok, %{result: 0}} = HostInterfaceObservation.observe(ctx, 0)
+      assert {:ok, %{result: 0}} = HostInterfaceObservation.observe(ctx, 1)
+
+      assert {:ok, %{result: 0}} =
+               HostInterfaceObservation.observe(ctx, -1, %{"oper_state" => "down"})
+
+      assert [] = HostInterfaceObservation.pending(ctx.device)
+      assert [%{if_oper_status: 1}] = interfaces(ctx.device)
+
+      assert {:ok, %{result: 1}} =
+               HostInterfaceObservation.observe(ctx, 2, %{"oper_state" => "down"})
+
+      assert [_] = HostInterfaceObservation.pending(ctx.device)
+      assert [%{if_oper_status: 2}] = interfaces(ctx.device)
+    end
+
+    test "an agent that changed devices schedules the live owner only", ctx do
+      live = HostInterfaceObservation.insert_device()
+
+      Repo.query!("UPDATE platform.ocsf_agents SET device_uid = $1 WHERE uid = $2", [
+        live,
+        ctx.agent
+      ])
+
+      assert {:ok, %{result: 1}} = HostInterfaceObservation.observe(ctx, 0)
+      assert [] = HostInterfaceObservation.pending(ctx.device)
+      assert [] = interfaces(ctx.device)
+      assert [_] = HostInterfaceObservation.pending(live)
+      assert [%{if_index: 7}] = interfaces(live)
+    end
+
+    test "a replacement NIC updates the host MAC and schedules the changed interface", ctx do
+      assert {:ok, %{result: 1}} = HostInterfaceObservation.observe(ctx, 0)
+      assert [job] = HostInterfaceObservation.pending(ctx.device)
+      mark_executing(job)
+      mac = "02:00:00:00:00:72"
+
+      assert {:ok, %{result: 1}} =
+               HostInterfaceObservation.observe(ctx, 1, %{"interface_mac" => mac})
+
+      assert [%{if_phys_address: ^mac}] = interfaces(ctx.device)
+      assert [_] = HostInterfaceObservation.pending(ctx.device)
+    end
+
+    test "host observations cannot replace a mapper-owned MAC", ctx do
+      assert {:ok, %{result: 1}} = HostInterfaceObservation.observe(ctx, 0)
+      assert [job] = HostInterfaceObservation.pending(ctx.device)
+      mark_executing(job)
+
+      assert {1, _} =
+               Repo.update_all(from(i in Interface, where: i.device_id == ^ctx.device),
+                 set: [metadata: %{"source" => "mapper"}]
+               )
+
+      assert {:ok, %{result: 0}} =
+               HostInterfaceObservation.observe(ctx, 1, %{"interface_mac" => "02:00:00:00:00:72"})
+
+      assert [%{if_phys_address: "02:00:00:00:00:71"}] = interfaces(ctx.device)
+      assert [] = HostInterfaceObservation.pending(ctx.device)
+    end
+
+    test "the projection waits for the outer transaction and is discarded on rollback", ctx do
+      result =
+        NotificationQueue.with_queue(fn ->
+          Repo.transaction(fn ->
+            assert {:ok, %{result: 1}} = HostInterfaceObservation.observe(ctx, 0)
+            assert [_] = interfaces(ctx.device)
+            assert [] = HostInterfaceObservation.pending(ctx.device)
+            Repo.rollback(:abandon)
+          end)
+        end)
+
+      assert {:error, :abandon} = result
+      assert [] = interfaces(ctx.device)
+      assert [] = HostInterfaceObservation.pending(ctx.device)
+    end
+  end
+
+  defp interfaces(device), do: Repo.all(from(i in Interface, where: i.device_id == ^device))
+
+  defp mark_executing(job) do
+    assert {1, _} =
+             Repo.update_all(
+               from(j in Oban.Job, where: j.id == ^job.id),
+               [set: [state: "executing"]],
+               prefix: "platform"
+             )
   end
 
   defp observe_mapper(device_id, interface_uid, timestamp, status, actor) do
