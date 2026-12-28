@@ -18,6 +18,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDgraphProjectionTest do
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Dgraph
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild.DgraphRebuild
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Links
@@ -273,7 +274,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDgraphProjectionTest do
 
     assert jobs != [], "mapper ingest enqueued no topology projection"
     Enum.each(jobs, &assert(:ok = TopologyProjectionWorker.perform(&1)))
-    rebuild_canonical!()
+    assert :ok = TopologyGraph.run_global_passes()
   end
 
   defp rebuild_canonical! do
