@@ -115,10 +115,7 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 	credsSrc := filepath.Join(rootDir, "creds")
 	configSrc := filepath.Join(rootDir, "config")
 
-	preferredConfig := strings.TrimSpace(opts.ConfigFile)
-	if preferredConfig == "" {
-		preferredConfig = strings.TrimSpace(payload.ConfigFile)
-	}
+	preferredConfig := defaultIfEmpty(opts.ConfigFile, strings.TrimSpace(payload.ConfigFile))
 
 	configNames, err := collectCollectorConfigs(configSrc, preferredConfig)
 	if err != nil {
