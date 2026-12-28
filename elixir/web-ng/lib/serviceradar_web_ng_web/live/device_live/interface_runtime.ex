@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundInterfaceRuntime
 
   @metrics_flush_delay_ms 150
+  @settings_denied "You do not have permission to update interface settings."
   @settings_unread "Interface settings could not be loaded. Reload the page to change metrics."
 
   def toggle_select(socket, uid) do
@@ -69,7 +70,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
       |> assign(:show_interfaces_bulk_edit, true)
       |> assign(:interfaces_bulk_edit_sources, InterfaceData.metric_sources(socket.assigns.network_interfaces))
     else
-      put_flash(socket, :error, "You do not have permission to update interface settings.")
+      put_flash(socket, :error, @settings_denied)
     end
   end
 
@@ -164,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     else
       socket
       |> assign(:show_interfaces_bulk_edit, false)
-      |> put_flash(:error, "You do not have permission to update interface settings.")
+      |> put_flash(:error, @settings_denied)
     end
   end
 
@@ -202,6 +203,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   def toggle_metrics(socket, uid, _srql_module) when is_binary(uid) do
+    if RBAC.can?(socket.assigns.current_scope, "devices.update") do
+      toggle_listed_metrics(socket, uid)
+    else
+      put_flash(socket, :error, @settings_denied)
+    end
+  end
+
+  defp toggle_listed_metrics(socket, uid) do
     interfaces = socket.assigns.network_interfaces
 
     case InterfaceData.metric_sources(interfaces) do
@@ -340,6 +349,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     interfaces = socket.assigns.network_interfaces
 
     cond do
+      not RBAC.can?(socket.assigns.current_scope, "devices.update") ->
+        put_flash(socket, :error, @settings_denied)
+
       InterfaceData.settings_unread?(interfaces) ->
         put_flash(socket, :error, @settings_unread)
 

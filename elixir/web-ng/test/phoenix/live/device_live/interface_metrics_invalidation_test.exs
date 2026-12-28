@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.AgentConfig.ConfigInvalidator
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime
@@ -246,6 +247,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     assert InterfaceData.metrics_editable_uids(rows, false) == MapSet.new(["discovered", "host", "on"])
   end
 
+  test "read-only users see collection status without the row or favorites actions" do
+    enabled = Map.merge(hd(@shown), %{"interface_uid" => "if-2", "metrics_enabled" => true})
+    rows = [hd(@shown), enabled]
+    viewer = false |> render_interfaces(rows, false) |> LazyHTML.from_fragment()
+    editor = false |> render_interfaces(rows, true) |> LazyHTML.from_fragment()
+
+    for id <- ~w(interface-metrics-toggle-if-1 interface-metrics-toggle-if-2 enable-favorited-interface-metrics) do
+      refute Enum.any?(LazyHTML.query_by_id(viewer, id))
+      assert Enum.any?(LazyHTML.query_by_id(editor, id))
+    end
+
+    assert Enum.any?(LazyHTML.query(viewer, ~s([title="Metrics collection enabled"])))
+  end
+
+  test "a viewer cannot queue a metric change or enable collection for favorites" do
+    socket =
+      Phoenix.Component.assign(metrics_socket(),
+        current_scope: %Scope{permissions: MapSet.new(["devices.view"])},
+        favorited_interfaces: MapSet.new(["if-1"])
+      )
+
+    for enabled <- [MapSet.new(), MapSet.new(["if-1"])] do
+      current = Phoenix.Component.assign(socket, :metrics_enabled_interfaces, enabled)
+      rejected = InterfaceRuntime.toggle_metrics(current, "if-1", :unused)
+      assert rejected.assigns.flash["error"] =~ "permission"
+      assert rejected.assigns.metrics_enabled_interfaces == enabled
+      assert rejected.assigns.interface_metrics_pending == %{}
+      refute rejected.assigns.interface_metrics_busy
+      assert is_nil(rejected.assigns.interface_metrics_flush_timer)
+    end
+
+    rejected = InterfaceRuntime.enable_favorited_metrics(socket, :unused)
+    assert rejected.assigns.flash["error"] =~ "permission"
+    refute rejected.assigns.flash["info"]
+  end
+
   test "metric controls stay disabled while a save is in flight" do
     html = render_interfaces(true)
 
@@ -266,8 +303,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     |> LazyHTML.attribute("disabled") != []
   end
 
-  defp render_interfaces(busy?, interfaces \\ @shown) do
+  defp render_interfaces(busy?, interfaces \\ @shown, can_edit \\ true) do
     render_component(&InterfaceComponents.interfaces_tab_content/1,
+      can_edit: can_edit,
       interfaces: interfaces,
       selected_interfaces: MapSet.new(),
       favorited_interfaces: MapSet.new(["if-1"]),
@@ -289,6 +327,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     %Phoenix.LiveView.Socket{
       assigns: %{
         __changed__: %{},
+        current_scope: %Scope{permissions: MapSet.new(["devices.update"])},
         flash: %{},
         metrics_enabled_interfaces: MapSet.new(),
         interface_metrics_pending: %{},
