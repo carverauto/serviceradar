@@ -78,7 +78,11 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 			return err
 		}
 	}
-	owner, err := collectorOwner(certsDir, credsDir)
+	hostCertState, err := collectorHostCertState(certsDir)
+	if err != nil {
+		return err
+	}
+	owner, err := collectorOwner(certsDir, credsDir, configDir)
 	if err != nil {
 		return err
 	}
@@ -86,7 +90,7 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 	baseURL := strings.TrimRight(payload.BaseURL, "/")
 	bundleURL := fmt.Sprintf("%s/api/collectors/%s/bundle", baseURL, payload.PackageID)
 
-	data, err := downloadCollectorBundle(ctx, opts, bundleURL)
+	data, err := downloadCollectorBundle(ctx, opts, bundleURL, hostCertState, certsDir)
 	if err != nil {
 		return err
 	}
@@ -148,17 +152,17 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		keyFile := filepath.Join(certsSrc, "collector-key.pem")
 		caFile := filepath.Join(certsSrc, "ca-chain.pem")
 
-		if err := copyFileAtomic(certFile, filepath.Join(certsDir, "collector.pem"), 0644); err != nil {
+		if err := owner.copyFile(certFile, filepath.Join(certsDir, "collector.pem"), 0o644); err != nil {
 			return err
 		}
-		if err := owner.copyPrivate(keyFile, filepath.Join(certsDir, "collector-key.pem")); err != nil {
+		if err := owner.copyFile(keyFile, filepath.Join(certsDir, "collector-key.pem"), 0o600); err != nil {
 			return err
 		}
-		if err := copyFileAtomic(caFile, filepath.Join(certsDir, "ca-chain.pem"), 0644); err != nil {
+		if err := owner.copyFile(caFile, filepath.Join(certsDir, "ca-chain.pem"), 0o644); err != nil {
 			return err
 		}
 	}
-	if err := owner.copyPrivate(credsFile, collectorCredsPath); err != nil {
+	if err := owner.copyFile(credsFile, collectorCredsPath, 0o600); err != nil {
 		return err
 	}
 
@@ -170,7 +174,7 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 			return err
 		}
 		dest := filepath.Join(configDir, configName)
-		if err := writeFileAtomic(dest, configBytes, 0644); err != nil {
+		if err := owner.writeFile(dest, configBytes, 0o644); err != nil {
 			return fmt.Errorf("write collector config: %w", err)
 		}
 		writtenConfigs = append(writtenConfigs, dest)
@@ -383,54 +387,6 @@ func collectCollectorConfigs(configDir, preferred string) ([]string, error) {
 	return files, nil
 }
 
-func validateCollectorCertificates(certsSrc, certsDir string) (bool, error) {
-	certNames := []string{"collector.pem", "collector-key.pem", "ca-chain.pem"}
-	bundledCount := 0
-	for _, name := range certNames {
-		p := filepath.Join(certsSrc, name)
-		info, err := os.Stat(p)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return false, fmt.Errorf("stat %s: %w", p, err)
-		}
-		if info.IsDir() || info.Size() == 0 {
-			return false, ErrCollectorBundleIncomplete
-		}
-		bundledCount++
-	}
-
-	if bundledCount == len(certNames) {
-		return true, nil
-	}
-	if bundledCount != 0 {
-		return false, ErrCollectorBundleIncomplete
-	}
-
-	for _, name := range certNames {
-		if !nonEmptyFileExists(filepath.Join(certsDir, name)) {
-			return false, ErrCollectorBundleIncomplete
-		}
-	}
-
-	return false, nil
-}
-
-func nonEmptyFileExists(filePath string) bool {
-	info, err := os.Stat(filePath)
-	return err == nil && !info.IsDir() && info.Size() > 0
-}
-
-func anyFileExists(dir string, names ...string) bool {
-	for _, name := range names {
-		if fileExists(filepath.Join(dir, name)) {
-			return true
-		}
-	}
-	return false
-}
-
 func defaultIfEmpty(value, fallback string) string {
 	if strings.TrimSpace(value) == "" {
 		return fallback
@@ -469,10 +425,16 @@ func invalidArchivePath(name string) bool {
 	return false
 }
 
-func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, bundleURL string) ([]byte, error) {
+func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, bundleURL, hostCertState, certsDir string) ([]byte, error) {
 	req, err := newBundleDownloadRequest(ctx, bundleURL, strings.TrimSpace(opts.Token))
 	if err != nil {
 		return nil, err
+	}
+	req.Header.Set(hostCertsHeader, hostCertState)
+	if opts.SkipOverwrite {
+		req.Header.Set(skipOverwriteHeader, "true")
+	} else {
+		req.Header.Set(skipOverwriteHeader, "false")
 	}
 
 	client := opts.HTTPClient
@@ -486,6 +448,9 @@ func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, b
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if preflightErr := collectorPreflightError(resp, certsDir); preflightErr != nil {
+		return nil, preflightErr
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return nil, fmt.Errorf("%w (%s): %s", ErrCollectorBundleDownloadFailed, resp.Status, strings.TrimSpace(string(body)))

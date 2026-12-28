@@ -1,6 +1,7 @@
 {{- $auto := include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.natsCreds) "autoGenerate") | eq "true" -}}
 {{- if and $auto (not (or .Values.natsCreds.platform .Values.natsCreds.core .Values.natsCreds.system .Values.natsCreds.operator)) }}
 {{- $toolsTag := include "serviceradar.imageTag" (dict "Values" .Values "Chart" .Chart "service" "tools") -}}
+{{- $hook := ternary "pre-upgrade" "pre-install" .Release.IsUpgrade -}}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -11,7 +12,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 ---
@@ -24,7 +25,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 rules:
@@ -32,9 +33,11 @@ rules:
   resources: ["secrets"]
   resourceNames: ["serviceradar-nats-creds"]
   verbs: ["get"]
+{{- if not .Release.IsUpgrade }}
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["create"]
+{{- end }}
 ---
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
@@ -45,7 +48,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 roleRef:
@@ -66,7 +69,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: nats-creds-generator
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ $hook }}
     "helm.sh/hook-weight": "-4"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
@@ -118,12 +121,18 @@ spec:
               echo "Reusing existing NATS identities"
               exit 0
               ;;
-            404) ;;
+            404)
+              {{- if .Release.IsUpgrade }}
+              echo "Secret $SECRET_NAME is missing. Refusing to bootstrap fresh NATS identities during upgrade. Restore $SECRET_NAME or supply existing credentials before upgrading." >&2
+              exit 1
+              {{- end }}
+              ;;
             *)
               echo "Cannot check $SECRET_NAME (HTTP $status). No credentials were changed." >&2
               exit 1
               ;;
           esac
+{{- if not .Release.IsUpgrade }}
 
           tmp_dir=$(mktemp -d)
           serviceradar-cli nats-bootstrap --local --output-dir "${tmp_dir}" --output json >/dev/null
@@ -168,6 +177,7 @@ spec:
             -X POST \
             -d "${secret_json}" \
             "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets" >/dev/null
+{{- end }}
         volumeMounts:
         - name: tmp
           mountPath: /tmp

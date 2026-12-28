@@ -414,7 +414,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
 
     This bundle does not include TLS certificates. Provision the host mTLS files at
     `/etc/serviceradar/certs/collector.pem`, `/etc/serviceradar/certs/collector-key.pem`,
-    and `/etc/serviceradar/certs/ca-chain.pem` before running `sudo ./update.sh`.
+    and `/etc/serviceradar/certs/ca-chain.pem` before enrolling or running `sudo ./update.sh`.
     """
   end
 

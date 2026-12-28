@@ -240,14 +240,25 @@ check_final_owners "$flow_postinstall" service:/var/log/serviceradar \
     service:/var/lib/serviceradar service:/usr/local/bin/serviceradar-flow-collector \
     service:/etc/serviceradar/flow-collector.json
 
-check_installer "$log_postinstall" service:/etc/serviceradar/log-collector.toml:644
+eval "$(declare -f prepare_root | sed '1s/^prepare_root/harness_prepare_root/')"
+prepare_root() {
+    harness_prepare_root
+    touch "$test_root/etc/serviceradar/flowgger.toml" "$test_root/etc/serviceradar/otel.toml"
+}
+
+check_installer "$log_postinstall" \
+    service:/etc/serviceradar/log-collector.toml:644 \
+    service:/etc/serviceradar/flowgger.toml:644 \
+    service:/etc/serviceradar/otel.toml:644
 check_shared_dirs_held "$log_postinstall" saved untouched
 check_given_back_before_start "$log_postinstall"
 check_exchanged_while_entered "$log_postinstall" /etc/serviceradar
 check_linked_parent "$log_postinstall" /etc/serviceradar
 check_final_owners "$log_postinstall" service:/var/log/serviceradar \
     service:/usr/local/bin/serviceradar-log-collector \
-    service:/etc/serviceradar/log-collector.toml
+    service:/etc/serviceradar/log-collector.toml \
+    service:/etc/serviceradar/flowgger.toml \
+    service:/etc/serviceradar/otel.toml
 
 check_installer "$profiler_postinstall" service:/etc/serviceradar/profiler.toml:644
 check_shared_dirs_held "$profiler_postinstall" saved untouched

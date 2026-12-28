@@ -207,13 +207,29 @@ class NatsCredsDistributionTest(unittest.TestCase):
             [{"key": "platform.creds", "path": "platform.creds"}],
         )
 
+        install_role = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Role",
+            name="serviceradar-nats-creds-generator",
+            upgrade=False,
+        )
+        self.assertEqual(install_role["metadata"]["annotations"]["helm.sh/hook"], "pre-install")
+        self.assertEqual(
+            [rule["verbs"] for rule in install_role["rules"]],
+            [["get"], ["create"]],
+        )
+
         gen = render_document(
             "templates/nats-creds-generator.yaml",
             {},
             namespace="serviceradar-test",
             kind="Job",
             name="serviceradar-nats-creds-generator",
+            upgrade=False,
         )
+        self.assertEqual(gen["metadata"]["annotations"]["helm.sh/hook"], "pre-install")
         script = gen["spec"]["template"]["spec"]["containers"][0]["args"][0]
         posted = run_nats_creds_generator(script, existing_secret=None)
         self.assertEqual(posted["method"], "POST")
@@ -227,16 +243,60 @@ class NatsCredsDistributionTest(unittest.TestCase):
         installed = posted["body"]["data"]
         self.assertIsNone(run_nats_creds_generator(script, existing_secret={"data": installed}))
         for omitted in installed:
-            with self.subTest(omitted=omitted):
+            with self.subTest(phase="install", omitted=omitted):
                 partial = {k: v for k, v in installed.items() if k != omitted}
                 run_nats_creds_generator(
                     script, existing_secret={"data": partial}, rejection=f"missing {omitted}"
                 )
 
         for status in (403, 503):
-            with self.subTest(status=status):
+            with self.subTest(phase="install", status=status):
                 run_nats_creds_generator(
                     script, existing_secret=None, status=status, rejection=f"HTTP {status}"
+                )
+
+        upgrade_role = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Role",
+            name="serviceradar-nats-creds-generator",
+            upgrade=True,
+        )
+        self.assertEqual(upgrade_role["metadata"]["annotations"]["helm.sh/hook"], "pre-upgrade")
+        self.assertEqual(
+            [rule["verbs"] for rule in upgrade_role["rules"]],
+            [["get"]],
+        )
+
+        upgrade_gen = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Job",
+            name="serviceradar-nats-creds-generator",
+            upgrade=True,
+        )
+        self.assertEqual(upgrade_gen["metadata"]["annotations"]["helm.sh/hook"], "pre-upgrade")
+        upgrade_script = upgrade_gen["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        run_nats_creds_generator(
+            upgrade_script,
+            existing_secret=None,
+            rejection="Refusing to bootstrap fresh NATS identities during upgrade",
+        )
+        self.assertIsNone(
+            run_nats_creds_generator(upgrade_script, existing_secret={"data": installed})
+        )
+        for omitted in installed:
+            with self.subTest(phase="upgrade", omitted=omitted):
+                partial = {k: v for k, v in installed.items() if k != omitted}
+                run_nats_creds_generator(
+                    upgrade_script, existing_secret={"data": partial}, rejection=f"missing {omitted}"
+                )
+        for status in (403, 503):
+            with self.subTest(phase="upgrade", status=status):
+                run_nats_creds_generator(
+                    upgrade_script, existing_secret=None, status=status, rejection=f"HTTP {status}"
                 )
 
     def test_manual_credentials_are_separate_for_core_and_platform(self):

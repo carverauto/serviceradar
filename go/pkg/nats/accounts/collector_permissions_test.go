@@ -223,6 +223,67 @@ func TestGenerateUserCredentials_RejectsUnauthorizedCollectorJetStreamSubjects(t
 		})
 	}
 
+	const (
+		edgeA = "edge_00000000000040008000000000000042"
+		edgeB = "edge_00000000000040008000000000000043"
+	)
+	mixedDomainPublish := []struct {
+		name     string
+		subjects []string
+	}{
+		{
+			name: "two-edge-domains-events",
+			subjects: []string{
+				"$JS." + edgeA + ".API.STREAM.INFO.events",
+				"$JS." + edgeB + ".API.STREAM.UPDATE.events",
+			},
+		},
+		{
+			name: "two-edge-domains-events-and-flows",
+			subjects: []string{
+				"$JS." + edgeA + ".API.STREAM.INFO.events",
+				"$JS." + edgeB + ".API.STREAM.CREATE.flows",
+			},
+		},
+		{
+			name: "edge-and-default-stream",
+			subjects: []string{
+				"$JS." + edgeA + ".API.STREAM.INFO.events",
+				"$JS.API.STREAM.UPDATE.events",
+			},
+		},
+		{
+			name: "edge-stream-and-default-rules",
+			subjects: []string{
+				"$JS." + edgeA + ".API.STREAM.INFO.events",
+				"$JS.API.STREAM.INFO.KV_serviceradar-zen-rules",
+			},
+		},
+		{
+			name: "default-stream-and-hub-rules",
+			subjects: []string{
+				"$JS.API.STREAM.INFO.events",
+				"$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules",
+			},
+		},
+	}
+
+	for _, tc := range mixedDomainPublish {
+		t.Run("mixed/"+tc.name, func(t *testing.T) {
+			_, err := GenerateUserCredentials(
+				"platform",
+				accountSeed,
+				"bad-collector-mixed",
+				CredentialTypeCollector,
+				&UserPermissions{PublishAllow: tc.subjects, SubscribeAllow: []string{"_INBOX.>"}},
+				0,
+			)
+			if !errors.Is(err, ErrSubjectOutOfScope) {
+				t.Fatalf("expected ErrSubjectOutOfScope for mixed publish %v, got %v", tc.subjects, err)
+			}
+		})
+	}
+
 	rejectedSubscribe := []string{
 		"$JS.API.STREAM.INFO.events",
 		"$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules",

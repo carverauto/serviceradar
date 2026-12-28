@@ -53,19 +53,9 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
   describe "POST /api/admin/collectors" do
     setup %{conn: conn} do
-      seed = :crypto.strong_rand_bytes(32)
-      {public_key, _} = :crypto.generate_key(:eddsa, :ed25519, seed)
-      prior_private = Application.get_env(:serviceradar_web_ng, :onboarding_token_private_key)
-      prior_public = Application.get_env(:serviceradar_web_ng, :onboarding_token_public_key)
       prior_caps = Application.get_env(:serviceradar_web_ng, :runtime_capabilities)
 
-      Application.put_env(:serviceradar_web_ng, :onboarding_token_private_key, Base.encode64(seed))
-      Application.put_env(:serviceradar_web_ng, :onboarding_token_public_key, Base.encode64(public_key))
-
       on_exit(fn ->
-        Application.put_env(:serviceradar_web_ng, :onboarding_token_private_key, prior_private)
-        Application.put_env(:serviceradar_web_ng, :onboarding_token_public_key, prior_public)
-
         if prior_caps,
           do: Application.put_env(:serviceradar_web_ng, :runtime_capabilities, prior_caps),
           else: Application.delete_env(:serviceradar_web_ng, :runtime_capabilities)
@@ -134,6 +124,67 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       assert Enum.any?(file_names, &String.ends_with?(&1, "/certs/collector.pem"))
     end
 
+    test "preserves single-use token across certificate preflight failures on bundle and download", %{conn: _conn} do
+      {cert_free, free_token} = create_ready_collector_package(:flowgger, %{tls: false})
+
+      for host_certs <- ["absent", "partial"] do
+        resp =
+          build_conn()
+          |> put_req_header("x-serviceradar-download-token", free_token)
+          |> put_req_header("x-serviceradar-host-certs", host_certs)
+          |> put_req_header("x-serviceradar-skip-overwrite", "false")
+          |> post(~p"/api/collectors/#{cert_free.id}/bundle", %{})
+
+        assert json_response(resp, 412)["error"] =~ "host TLS certificates"
+        assert get_resp_header(resp, "x-serviceradar-preflight-error") == ["host_certs_required"]
+        assert Ash.get!(CollectorPackage, cert_free.id, actor: system_actor()).status == :ready
+      end
+
+      dl_resp =
+        build_conn()
+        |> put_req_header("x-serviceradar-host-certs", "absent")
+        |> post(~p"/api/admin/collectors/#{cert_free.id}/download", %{"download_token" => free_token})
+
+      assert json_response(dl_resp, 412)["error"] =~ "host TLS certificates"
+      assert get_resp_header(dl_resp, "x-serviceradar-preflight-error") == ["host_certs_required"]
+      assert Ash.get!(CollectorPackage, cert_free.id, actor: system_actor()).status == :ready
+
+      ok_free =
+        build_conn()
+        |> put_req_header("x-serviceradar-download-token", free_token)
+        |> put_req_header("x-serviceradar-host-certs", "complete")
+        |> put_req_header("x-serviceradar-skip-overwrite", "false")
+        |> post(~p"/api/collectors/#{cert_free.id}/bundle", %{})
+
+      assert response(ok_free, 200)
+      assert Ash.get!(CollectorPackage, cert_free.id, actor: system_actor()).status == :downloaded
+
+      {bundled, bundled_token} = create_ready_collector_package(:flowgger, %{tls: true})
+
+      for host_certs <- ["complete", "partial"] do
+        resp =
+          build_conn()
+          |> put_req_header("x-serviceradar-download-token", bundled_token)
+          |> put_req_header("x-serviceradar-host-certs", host_certs)
+          |> put_req_header("x-serviceradar-skip-overwrite", "true")
+          |> post(~p"/api/collectors/#{bundled.id}/bundle", %{})
+
+        assert json_response(resp, 412)["error"] =~ "certificates already exist"
+        assert get_resp_header(resp, "x-serviceradar-preflight-error") == ["certs_exist"]
+        assert Ash.get!(CollectorPackage, bundled.id, actor: system_actor()).status == :ready
+      end
+
+      ok_bundled =
+        build_conn()
+        |> put_req_header("x-serviceradar-download-token", bundled_token)
+        |> put_req_header("x-serviceradar-host-certs", "complete")
+        |> put_req_header("x-serviceradar-skip-overwrite", "false")
+        |> post(~p"/api/collectors/#{bundled.id}/bundle", %{})
+
+      assert response(ok_bundled, 200)
+      assert Ash.get!(CollectorPackage, bundled.id, actor: system_actor()).status == :downloaded
+    end
+
     test "downloads a bundle when TLS certificates were not provisioned", %{conn: _conn} do
       {package, token} = create_ready_collector_package(:flowgger, %{tls: false})
 
@@ -168,13 +219,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       assert response_content_type(conn, :gzip) =~ "application/gzip"
 
       body = response(conn, 200)
-      {:ok, files} = :erl_tar.extract({:binary, body}, [:compressed, :memory])
-
-      file_map =
-        Map.new(files, fn {name, content} ->
-          {to_string(name), IO.iodata_to_binary(content)}
-        end)
-
+      file_map = CollectorBundleHelpers.extract_files(body)
       file_names = Map.keys(file_map)
 
       assert Enum.any?(file_names, &String.ends_with?(&1, "/falcosidekick.yaml"))
@@ -182,7 +227,9 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       assert Enum.any?(file_names, &String.ends_with?(&1, "/README.md"))
       refute Enum.any?(file_names, &String.contains?(&1, "/certs/"))
 
-      CollectorBundleHelpers.assert_falcosidekick_runtime_certs_values(find_file(file_map, "falcosidekick.yaml"))
+      CollectorBundleHelpers.assert_falcosidekick_runtime_certs_values(
+        CollectorBundleHelpers.find_file(file_map, "falcosidekick.yaml")
+      )
 
       {missing_status, _out, missing_cmds, _bundle} =
         CollectorBundleHelpers.run_falcosidekick_deploy(file_map, secret_present: false)
@@ -396,10 +443,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       package
       |> Ash.Changeset.for_update(:provision, %{}, actor: system_actor())
       |> Ash.Changeset.force_change_attribute(:download_token_hash, token_hash)
-      |> Ash.Changeset.force_change_attribute(
-        :download_token_expires_at,
-        DateTime.shift(DateTime.utc_now(), day: 1)
-      )
+      |> Ash.Changeset.force_change_attribute(:download_token_expires_at, DateTime.shift(DateTime.utc_now(), day: 1))
       |> Ash.update!(actor: system_actor())
 
     credential =
@@ -420,80 +464,31 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       |> Ash.create!(actor: system_actor())
 
     tls_args =
-      if Map.get(overrides, :tls, true) do
-        %{
-          tls_cert_pem: sample_tls_cert(),
-          tls_key_pem: sample_tls_key(),
-          ca_chain_pem: sample_ca_chain()
-        }
-      else
-        %{}
-      end
-
-    base_changeset =
-      provisioning_package
-      |> Ash.Changeset.new()
-      |> Ash.Changeset.set_argument(:nats_credential_id, credential.id)
-      |> Ash.Changeset.set_argument(:nats_creds_content, sample_nats_creds())
-
-    ready_changeset =
-      Enum.reduce(tls_args, base_changeset, fn {key, value}, acc ->
-        Ash.Changeset.set_argument(acc, key, value)
-      end)
+      if Map.get(overrides, :tls, true),
+        do: %{tls_cert_pem: sample_tls_cert(), tls_key_pem: sample_tls_key(), ca_chain_pem: sample_ca_chain()},
+        else: %{}
 
     ready_package =
-      ready_changeset
+      Enum.reduce(
+        tls_args,
+        provisioning_package
+        |> Ash.Changeset.new()
+        |> Ash.Changeset.set_argument(:nats_credential_id, credential.id)
+        |> Ash.Changeset.set_argument(:nats_creds_content, sample_nats_creds()),
+        fn {key, value}, acc -> Ash.Changeset.set_argument(acc, key, value) end
+      )
       |> Ash.Changeset.for_update(:ready, %{}, actor: system_actor())
       |> Ash.update!(actor: system_actor())
 
     {ready_package, token}
   end
 
-  defp find_file(file_map, suffix) do
-    Enum.find_value(file_map, fn {name, content} ->
-      if String.ends_with?(name, suffix), do: content
-    end)
-  end
-
-  defp sample_nats_creds do
-    String.trim_trailing("""
-    -----BEGIN NATS USER JWT-----
-    dGVzdC11c2VyLWp3dA==
-    ------END NATS USER JWT------
-    """)
-  end
-
-  defp sample_tls_cert do
-    String.trim_trailing("""
-    -----BEGIN CERTIFICATE-----
-    dGVzdC10bHMtY2VydA==
-    -----END CERTIFICATE-----
-    """)
-  end
-
-  defp sample_tls_key do
-    String.trim_trailing("""
-    -----BEGIN PRIVATE KEY-----
-    dGVzdC10bHMta2V5
-    -----END PRIVATE KEY-----
-    """)
-  end
-
-  defp sample_ca_chain do
-    String.trim_trailing("""
-    -----BEGIN CERTIFICATE-----
-    dGVzdC1jYS1jaGFpbg==
-    -----END CERTIFICATE-----
-    """)
-  end
+  defp sample_nats_creds, do: String.trim_trailing(CollectorBundleHelpers.sample_nats_creds())
+  defp sample_tls_key, do: String.trim_trailing(CollectorBundleHelpers.sample_tls_key())
+  defp sample_tls_cert, do: "-----BEGIN CERTIFICATE-----\ndGVzdC10bHMtY2VydA==\n-----END CERTIFICATE-----"
+  defp sample_ca_chain, do: "-----BEGIN CERTIFICATE-----\ndGVzdC1jYS1jaGFpbg==\n-----END CERTIFICATE-----"
 
   defp sample_user_public_key(unique) do
-    suffix =
-      unique
-      |> Integer.to_string()
-      |> String.pad_trailing(55, "A")
-      |> String.slice(0, 55)
-
-    "U" <> suffix
+    "U" <> (unique |> Integer.to_string() |> String.pad_trailing(55, "A") |> String.slice(0, 55))
   end
 end

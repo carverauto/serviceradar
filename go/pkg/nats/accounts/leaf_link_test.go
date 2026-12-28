@@ -85,7 +85,7 @@ func testLeafRuleRead(t *testing.T, ctx context.Context, owner, local *nats.Conn
 	watch, err := view.Watch(ctx, key, jetstream.UpdatesOnly())
 	checkLink(t, err)
 	defer func() { checkLink(t, watch.Stop()) }()
-	_, err = rules.Put(ctx, key, []byte("second"))
+	secondRev, err := rules.Put(ctx, key, []byte("second"))
 	checkLink(t, err)
 	select {
 	case updated := <-watch.Updates():
@@ -95,10 +95,61 @@ func testLeafRuleRead(t *testing.T, ctx context.Context, owner, local *nats.Conn
 	case <-ctx.Done():
 		t.Fatal("rule watch did not deliver the hub update")
 	}
+
+	writeCtx, writeCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer writeCancel()
+	if _, err := view.Put(writeCtx, key, []byte("tampered")); err == nil {
+		t.Fatal("leaf credential unexpectedly mutated hub rule bucket")
+	}
+	deleteCtx, deleteCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer deleteCancel()
+	if err := reader.DeleteStream(deleteCtx, "KV_"+bucket); err == nil {
+		t.Fatal("leaf credential unexpectedly deleted hub rule bucket")
+	}
+	after, err := rules.Get(ctx, key)
+	checkLink(t, err)
+	if after.Revision() != secondRev || string(after.Value()) != "second" {
+		t.Fatalf("hub rule bucket changed after denied leaf writes: rev=%d val=%q", after.Revision(), after.Value())
+	}
 }
 
 func testLeafTrapQueue(t *testing.T, ctx context.Context, owner, local *nats.Conn) {
 	t.Helper()
+	hubRawTraps, err := owner.SubscribeSync("traps.snmp.v1.example.>")
+	checkLink(t, err)
+	t.Cleanup(func() { _ = hubRawTraps.Unsubscribe() })
+	hubControl, err := owner.SubscribeSync("serviceradar.control.ping")
+	checkLink(t, err)
+	t.Cleanup(func() { _ = hubControl.Unsubscribe() })
+	checkLink(t, owner.Flush())
+
+	leafRawTraps, err := local.SubscribeSync("traps.snmp.v1.hub.>")
+	checkLink(t, err)
+	t.Cleanup(func() { _ = leafRawTraps.Unsubscribe() })
+	leafControl, err := local.SubscribeSync("serviceradar.control.pong")
+	checkLink(t, err)
+	t.Cleanup(func() { _ = leafControl.Unsubscribe() })
+	checkLink(t, local.Flush())
+
+	waitForControlBridge(t, ctx, local, hubControl, "serviceradar.control.ping")
+	waitForControlBridge(t, ctx, owner, leafControl, "serviceradar.control.pong")
+
+	checkLink(t, local.Publish("traps.snmp.v1.example.raw", []byte("raw-leaf-to-hub")))
+	checkLink(t, local.Publish("serviceradar.control.ping", []byte("sentinel")))
+	checkLink(t, local.Flush())
+	waitForControlMessage(t, ctx, hubControl, "sentinel")
+	if msg, err := hubRawTraps.NextMsg(150 * time.Millisecond); err == nil {
+		t.Fatalf("raw trap unexpectedly forwarded from leaf to hub on %s", msg.Subject)
+	}
+
+	checkLink(t, owner.Publish("traps.snmp.v1.hub.raw", []byte("raw-hub-to-leaf")))
+	checkLink(t, owner.Publish("serviceradar.control.pong", []byte("sentinel")))
+	checkLink(t, owner.Flush())
+	waitForControlMessage(t, ctx, leafControl, "sentinel")
+	if msg, err := leafRawTraps.NextMsg(150 * time.Millisecond); err == nil {
+		t.Fatalf("raw trap unexpectedly forwarded from hub to leaf on %s", msg.Subject)
+	}
+
 	remote, err := jetstream.NewWithDomain(owner, leafDomain)
 	checkLink(t, err)
 	_, err = remote.CreateStream(ctx, jetstream.StreamConfig{
@@ -112,6 +163,12 @@ func testLeafTrapQueue(t *testing.T, ctx context.Context, owner, local *nats.Con
 	frame := []byte{0x08, 0x01}
 	_, err = js.Publish(ctx, subject, frame)
 	checkLink(t, err)
+	checkLink(t, local.Publish("serviceradar.control.ping", []byte("after-queue")))
+	checkLink(t, local.Flush())
+	waitForControlMessage(t, ctx, hubControl, "after-queue")
+	if msg, err := hubRawTraps.NextMsg(150 * time.Millisecond); err == nil {
+		t.Fatalf("queued trap unexpectedly forwarded raw to hub on %s", msg.Subject)
+	}
 	stream, err := remote.Stream(ctx, "SNMP_TRAPS")
 	checkLink(t, err)
 	if stream.CachedInfo().State.Msgs != 1 {
@@ -145,6 +202,33 @@ func testLeafTrapQueue(t *testing.T, ctx context.Context, owner, local *nats.Con
 		case <-ctx.Done():
 			t.Fatal("queued trap was not sourced by the hub")
 		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func waitForControlBridge(t *testing.T, ctx context.Context, pub *nats.Conn, sub *nats.Subscription, subject string) {
+	t.Helper()
+	for {
+		checkLink(t, pub.Publish(subject, []byte("probe")))
+		checkLink(t, pub.Flush())
+		if msg, err := sub.NextMsg(50 * time.Millisecond); err == nil && string(msg.Data) == "probe" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("control subject %s did not propagate across leaf link", subject)
+		default:
+		}
+	}
+}
+
+func waitForControlMessage(t *testing.T, ctx context.Context, sub *nats.Subscription, want string) {
+	t.Helper()
+	for {
+		msg, err := sub.NextMsgWithContext(ctx)
+		checkLink(t, err)
+		if string(msg.Data) == want {
+			return
 		}
 	}
 }

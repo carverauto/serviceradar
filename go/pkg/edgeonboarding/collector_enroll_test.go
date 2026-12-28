@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -89,6 +90,36 @@ func TestEnrollCollectorSendsSignedTokenAndInstallsAllConfigs(t *testing.T) {
 	assert.FileExists(t, scopedCredsPath)
 }
 
+func newSingleUseCollectorServer(t *testing.T, bundle []byte, hasBundledCerts bool) (*httptest.Server, *atomic.Bool) {
+	t.Helper()
+	var consumed atomic.Bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if consumed.Load() {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"package is not ready for download"}`))
+			return
+		}
+		hostCerts := r.Header.Get(hostCertsHeader)
+		skipOverwrite := r.Header.Get(skipOverwriteHeader) == "true"
+		if !hasBundledCerts && hostCerts != "" && hostCerts != hostCertsComplete {
+			w.Header().Set(preflightErrorHeader, preflightHostCertsRequired)
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"error":"host TLS certificates are required before enrollment"}`))
+			return
+		}
+		if hasBundledCerts && skipOverwrite && hostCerts != "" && hostCerts != hostCertsAbsent {
+			w.Header().Set(preflightErrorHeader, preflightCertsExist)
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"error":"collector certificates already exist"}`))
+			return
+		}
+		consumed.Store(true)
+		_, _ = w.Write(bundle)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &consumed
+}
+
 func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 
@@ -97,34 +128,91 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		"config/log-collector.toml": launcherSettings,
 		"creds/nats.creds":          "otel-creds",
 	})
+	bundledCertsBundle := buildCollectorTarball(t, map[string]string{
+		"config/otel.toml":          otelSettings,
+		"config/log-collector.toml": launcherSettings,
+		"certs/collector.pem":       "bundled-cert\n",
+		"certs/collector-key.pem":   "bundled-key\n",
+		"certs/ca-chain.pem":        "bundled-ca\n",
+		"creds/nats.creds":          "otel-creds",
+	})
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(certFreeBundle)
-	}))
-	defer server.Close()
+	t.Run("preserves single-use token when host certs are missing or partial under force", func(t *testing.T) {
+		server, consumed := newSingleUseCollectorServer(t, certFreeBundle, false)
+		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret")
 
-	token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret")
-
-	t.Run("rejects cert-free bundle when host certs are missing", func(t *testing.T) {
 		dir := t.TempDir()
 		configDir := filepath.Join(dir, "config")
 		certsDir := filepath.Join(dir, "certs")
 		credsDir := filepath.Join(dir, "creds")
+		require.NoError(t, os.MkdirAll(configDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, "otel.toml"), []byte("packaged-default"), 0o644))
 
-		err := EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
+		opts := CollectorEnrollOptions{
 			Token:      token,
 			ConfigDir:  configDir,
 			CertsDir:   certsDir,
 			CredsDir:   credsDir,
 			HTTPClient: server.Client(),
-		})
+		}
+		err := EnrollCollectorFromToken(context.Background(), opts)
 		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
-		assert.False(t, fileExists(filepath.Join(configDir, "otel.toml")))
+		assert.False(t, consumed.Load())
 		assert.False(t, fileExists(filepath.Join(configDir, "log-collector.toml")))
 		assert.False(t, fileExists(filepath.Join(credsDir, defaultCollectorNATSCredsName)))
+
+		require.NoError(t, os.MkdirAll(certsDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "collector.pem"), []byte("host-cert\n"), 0o644))
+		err = EnrollCollectorFromToken(context.Background(), opts)
+		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+		assert.False(t, consumed.Load())
+
+		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "collector-key.pem"), []byte("host-key\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "ca-chain.pem"), []byte("host-ca\n"), 0o644))
+		require.NoError(t, EnrollCollectorFromToken(context.Background(), opts))
+		assert.True(t, consumed.Load())
+
+		scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
+		assertInstalledCredentials(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
+		assertInstalledCredentials(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+	})
+
+	t.Run("preserves single-use token when bundled certs conflict under skip-overwrite", func(t *testing.T) {
+		server, consumed := newSingleUseCollectorServer(t, bundledCertsBundle, true)
+		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret")
+
+		dir := t.TempDir()
+		configDir := filepath.Join(dir, "config")
+		certsDir := filepath.Join(dir, "certs")
+		credsDir := filepath.Join(dir, "creds")
+		require.NoError(t, os.MkdirAll(certsDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "collector.pem"), []byte("existing-cert\n"), 0o644))
+
+		opts := CollectorEnrollOptions{
+			Token:         token,
+			ConfigDir:     configDir,
+			CertsDir:      certsDir,
+			CredsDir:      credsDir,
+			SkipOverwrite: true,
+			HTTPClient:    server.Client(),
+		}
+		err := EnrollCollectorFromToken(context.Background(), opts)
+		require.ErrorIs(t, err, ErrCollectorCertsExist)
+		assert.False(t, consumed.Load())
+		assert.False(t, fileExists(filepath.Join(configDir, "otel.toml")))
+
+		opts.SkipOverwrite = false
+		require.NoError(t, EnrollCollectorFromToken(context.Background(), opts))
+		assert.True(t, consumed.Load())
+		certData, err := os.ReadFile(filepath.Join(certsDir, "collector.pem"))
+		require.NoError(t, err)
+		assert.Equal(t, "bundled-cert\n", string(certData))
 	})
 
 	t.Run("accepts cert-free bundle when host certs are provisioned", func(t *testing.T) {
+		server, consumed := newSingleUseCollectorServer(t, certFreeBundle, false)
+		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret")
+
 		dir := t.TempDir()
 		configDir := filepath.Join(dir, "config")
 		certsDir := filepath.Join(dir, "certs")
@@ -144,6 +232,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 			HTTPClient:    server.Client(),
 		})
 		require.NoError(t, err)
+		assert.True(t, consumed.Load())
 
 		certData, err := os.ReadFile(filepath.Join(certsDir, "collector.pem"))
 		require.NoError(t, err)

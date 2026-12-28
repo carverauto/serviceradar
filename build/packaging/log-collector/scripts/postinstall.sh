@@ -105,12 +105,14 @@ chmod 755 /usr/local/bin/serviceradar-log-collector
 chown serviceradar:serviceradar /usr/local/bin/serviceradar-log-collector
 
 hold_shared_dir /etc/serviceradar
-if [ -L /etc/serviceradar/log-collector.toml ]; then
-    echo "Error: refusing symlinked /etc/serviceradar/log-collector.toml" >&2
-    exit 1
-fi
-chown -h serviceradar:serviceradar /etc/serviceradar/log-collector.toml
-chmod 644 /etc/serviceradar/log-collector.toml
+for cfg in /etc/serviceradar/log-collector.toml /etc/serviceradar/flowgger.toml /etc/serviceradar/otel.toml; do
+    if [ -L "$cfg" ]; then
+        echo "Error: refusing symlinked $cfg" >&2
+        exit 1
+    fi
+    chown -h serviceradar:serviceradar "$cfg"
+    chmod 644 "$cfg"
+done
 release_shared_dir
 
 # Set required capability for binding to privileged ports (514/udp)

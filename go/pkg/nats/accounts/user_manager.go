@@ -162,6 +162,7 @@ func validateUserPermissions(
 	}
 
 	leafDomain := serviceLeafDomain(credType, custom)
+	collectorSite, collectorAllowed := collectorPublishScope(credType, custom)
 	for _, subject := range custom.PublishAllow {
 		if allowedLeafLinkSubject(leafDomain, subject) {
 			continue
@@ -172,7 +173,7 @@ func validateUserPermissions(
 			subject == "$JS.*.API.STREAM.CREATE.SNMP_TRAPS") {
 			continue
 		}
-		if credType == CredentialTypeCollector && allowedCollectorPublishSystemSubject(subject) {
+		if collectorAllowed && allowedCollectorPublishSystemSubject(collectorSite, subject) {
 			continue
 		}
 		if !userSubjectWithinApprovedScope(namespace, credType, subject) {
@@ -201,7 +202,42 @@ func validateUserPermissions(
 	return nil
 }
 
-func allowedCollectorPublishSystemSubject(subject string) bool {
+func collectorPublishScope(credType UserCredentialType, custom *UserPermissions) (string, bool) {
+	if credType != CredentialTypeCollector {
+		return "", false
+	}
+	var site string
+	var defaultDomain, hubRules bool
+	for _, subject := range custom.PublishAllow {
+		domain, op, ok := splitJetStreamAPISubject(subject)
+		if !ok {
+			continue
+		}
+		switch {
+		case isCollectorStreamOp(op):
+			if domain == "" {
+				defaultDomain = true
+			} else if isEdgeJetStreamDomain(domain) {
+				if site != "" && site != domain {
+					return "", false
+				}
+				site = domain
+			}
+		case isRuleBucketRead(op):
+			if domain == "" {
+				defaultDomain = true
+			} else if domain == "hub" {
+				hubRules = true
+			}
+		}
+	}
+	if defaultDomain && (site != "" || hubRules) {
+		return "", false
+	}
+	return site, true
+}
+
+func allowedCollectorPublishSystemSubject(site, subject string) bool {
 	if subject == "$JS.FC.KV_serviceradar-zen-rules.>" {
 		return true
 	}
@@ -211,19 +247,31 @@ func allowedCollectorPublishSystemSubject(subject string) bool {
 		return false
 	}
 
-	if domain == "" || isEdgeJetStreamDomain(domain) {
-		switch op {
-		case "STREAM.INFO.events",
-			"STREAM.CREATE.events",
-			"STREAM.UPDATE.events",
-			"STREAM.INFO.flows",
-			"STREAM.CREATE.flows",
-			"STREAM.UPDATE.flows":
-			return true
-		}
+	if isCollectorStreamOp(op) {
+		return domain == site
 	}
 
-	return (domain == "" || domain == "hub") && isRuleBucketRead(op)
+	if isRuleBucketRead(op) {
+		if site != "" {
+			return domain == "hub"
+		}
+		return domain == "" || domain == "hub"
+	}
+
+	return false
+}
+
+func isCollectorStreamOp(op string) bool {
+	switch op {
+	case "STREAM.INFO.events",
+		"STREAM.CREATE.events",
+		"STREAM.UPDATE.events",
+		"STREAM.INFO.flows",
+		"STREAM.CREATE.flows",
+		"STREAM.UPDATE.flows":
+		return true
+	}
+	return false
 }
 
 func isRuleBucketRead(op string) bool {
