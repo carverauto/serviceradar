@@ -58,17 +58,32 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireMigrations do
   end
 
   defp cached_status(opts) do
-    ttl = Keyword.get(opts, :cache_ttl_ms, @default_cache_ttl_ms)
-    now = System.monotonic_time(:millisecond)
-
     case :persistent_term.get(@cache_key, nil) do
-      {timestamp, status} when now - timestamp < ttl ->
-        status
+      :ok ->
+        :ok
 
-      _ ->
-        status = migrations_ready?(opts)
-        :persistent_term.put(@cache_key, {now, status})
-        status
+      cached ->
+        ttl = Keyword.get(opts, :cache_ttl_ms, @default_cache_ttl_ms)
+        now = System.monotonic_time(:millisecond)
+
+        case cached do
+          {timestamp, status} when now - timestamp < ttl ->
+            status
+
+          _ ->
+            status = migrations_ready?(opts)
+
+            # Latch :ok once per pod boot: migrations never un-apply, and rewriting
+            # :persistent_term every 5s both re-scans all migration files on disk and
+            # triggers a global BEAM GC across every process in the node.
+            if status == :ok do
+              :persistent_term.put(@cache_key, :ok)
+            else
+              :persistent_term.put(@cache_key, {now, status})
+            end
+
+            status
+        end
     end
   end
 
