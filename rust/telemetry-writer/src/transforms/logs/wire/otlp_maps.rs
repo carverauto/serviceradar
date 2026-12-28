@@ -60,6 +60,7 @@ pub(super) fn write_kv_fields_mode(
     depth: u8,
     mode: DisplayMode,
 ) -> Result<usize, WireError> {
+    let mut noop = |_, _, _, _| {};
     visit_map(
         parent_bytes,
         field_num,
@@ -67,7 +68,8 @@ pub(super) fn write_kv_fields_mode(
         dst,
         depth,
         mode,
-        |_, _, _| {},
+        None,
+        &mut noop,
     )
 }
 
@@ -76,7 +78,12 @@ pub(super) fn write_kv_fields_mode(
 pub(crate) fn project_collector_fields<'a>(
     bytes: &'a [u8],
     dst: &mut String,
-    visit: impl FnMut(&'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
+    mut visit: impl FnMut(
+        Option<&'a str>,
+        &'a str,
+        Option<AnyValueField<'a>>,
+        std::ops::Range<usize>,
+    ),
 ) -> Result<usize, WireError> {
     visit_map(
         bytes,
@@ -85,19 +92,24 @@ pub(crate) fn project_collector_fields<'a>(
         dst,
         0,
         DisplayMode::Collector,
-        visit,
+        None,
+        &mut visit,
     )
 }
 
-fn visit_map<'a>(
+pub(super) fn visit_map<'a, F>(
     parent_bytes: &'a [u8],
     field_num: u32,
     (skip_prefix, extra_str): (Option<&str>, Option<(&str, &str)>),
     dst: &mut String,
     depth: u8,
     mode: DisplayMode,
-    mut visit: impl FnMut(&'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
-) -> Result<usize, WireError> {
+    parent: Option<&'a str>,
+    visit: &mut F,
+) -> Result<usize, WireError>
+where
+    F: FnMut(Option<&'a str>, &'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
+{
     let mut r = WireReader::new(parent_bytes);
     let mut count = 0usize;
     let mut prev_key: Option<&str> = None;
@@ -132,14 +144,15 @@ fn visit_map<'a>(
             push_json_str(dst, k);
             dst.push(':');
             let start = dst.len();
+            let child_parent = (depth == 0 && mode == DisplayMode::Collector).then_some(k);
             let field = match v {
-                Some(vb) => write_field_json(vb, dst, depth, mode)?,
+                Some(vb) => write_field_json(vb, dst, depth, mode, child_parent, visit)?,
                 None => {
                     dst.push_str("null");
                     None
                 }
             };
-            visit(k, field, start..dst.len());
+            visit(parent, k, field, start..dst.len());
             count += 1;
         } else {
             r.skip(wt)?;

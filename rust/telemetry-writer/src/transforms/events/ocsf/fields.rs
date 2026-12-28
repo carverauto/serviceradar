@@ -18,9 +18,16 @@ pub(super) enum Field<'a> {
     Indexed(Node<'a>),
     Text(&'a str),
     Int(i64),
+    Float(f64),
     Container(usize, usize),
+    Bytes,
     Null,
     Other,
+}
+
+fn float_to_i32(f: f64) -> Option<i32> {
+    let t = f.trunc();
+    (t >= f64::from(i32::MIN) && t <= f64::from(i32::MAX)).then_some(t as i32)
 }
 
 impl<'a> Field<'a> {
@@ -44,14 +51,17 @@ impl<'a> Field<'a> {
     }
 
     fn integer(self) -> Option<i32> {
-        if let Self::Int(v) = self {
-            return v.try_into().ok();
+        match self {
+            Self::Int(v) => v.try_into().ok(),
+            Self::Float(f) => float_to_i32(f),
+            Self::Indexed(n) => match n.scalar()? {
+                Value::Number(num) => float_to_i32(num.as_f64()?),
+                Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            },
+            Self::Text(s) => s.trim().parse().ok(),
+            _ => None,
         }
-        if let Some(Value::Number(n)) = self.node().and_then(Node::scalar) {
-            let t = n.as_f64()?.trunc();
-            return (t >= f64::from(i32::MIN) && t <= f64::from(i32::MAX)).then_some(t as i32);
-        }
-        self.as_str()?.trim().parse().ok()
     }
 
     fn time(self) -> Option<i64> {
@@ -59,6 +69,7 @@ impl<'a> Field<'a> {
             Self::Indexed(n) => parse_value_timestamp_micros(n.scalar()?),
             Self::Text(s) => parse_timestamp_micros(s),
             Self::Int(i) => epoch_i64_to_micros(i),
+            Self::Float(f) => epoch_i64_to_micros(f as i64),
             _ => None,
         }
     }
@@ -76,31 +87,10 @@ impl<'a> Field<'a> {
     }
 }
 
-// The writer has already validated all nested values and their key order.
-// Only two nested strings can supply columns in the absence of root fields.
-fn nested_text<'a>(bytes: &'a [u8], key: &str) -> Result<Option<&'a str>, wire::WireError> {
-    let mut r = wire::WireReader::new(bytes);
-    while let Some((tag, wt)) = r.next_tag()? {
-        if (tag, wt) != (1, wire::WIRE_LEN_DELIM) {
-            r.skip(wt)?;
-            continue;
-        }
-        let (name, value) = wire::read_otlp_kv(r.read_len_delimited()?)?;
-        if name == key {
-            return match wire::last_any_value(value.unwrap_or_default())? {
-                Some(Kv::Str(text)) => Ok(Some(text)),
-                // The projected string is base64, not the wire bytes.
-                Some(Kv::Bytes(_)) => Err(wire::WireError::new("encoded text")),
-                _ => Ok(None),
-            };
-        }
-    }
-    Ok(None)
-}
-
 #[derive(Default)]
 pub(super) struct OcsfEventPayload<'a> {
     invalid: bool,
+    needs_index: bool,
     trace_seen: bool,
     span_seen: bool,
     pub(super) explicit_raw_data: bool,
@@ -156,39 +146,40 @@ impl<'a> OcsfEventPayload<'a> {
             ..Self::default()
         };
         let mut event = initial();
-        let mut index = !binary;
         let json = if binary {
             if bytes.first() != Some(&0x0a) {
                 return Err(collector::invalid());
             }
             dst.clear();
-            let count = wire::project_collector_fields(bytes, dst, |key, value, span| {
-                if index {
+            let count = wire::project_collector_fields(bytes, dst, |parent, key, value, span| {
+                if event.needs_index {
+                    return;
+                }
+                if let Some(parent) = parent {
+                    match (parent, key) {
+                        ("metadata", "event_type") => match value {
+                            Some(Kv::Str(text)) => event.metadata_type = Some(text),
+                            Some(Kv::Bytes(_)) => event.needs_index = true,
+                            _ => {}
+                        },
+                        ("src_endpoint", "ip") => match value {
+                            Some(Kv::Str(text)) => event.endpoint_ip = Some(text),
+                            Some(Kv::Bytes(_)) => event.needs_index = true,
+                            _ => {}
+                        },
+                        _ => {}
+                    }
                     return;
                 }
                 let field = match value {
                     None => Field::Null,
                     Some(Kv::Int(v)) => Field::Int(v),
+                    Some(Kv::Double(f)) if f.is_finite() => Field::Float(f),
+                    Some(Kv::Double(_)) => Field::Null,
                     Some(Kv::Str(v)) => Field::Text(v),
                     Some(Kv::Bool(_)) => Field::Other,
-                    Some(Kv::KvList(map)) => {
-                        let nested = match key {
-                            "metadata" => {
-                                nested_text(map, "event_type").map(|v| event.metadata_type = v)
-                            }
-                            "src_endpoint" => nested_text(map, "ip").map(|v| event.endpoint_ip = v),
-                            _ => Ok(()),
-                        };
-                        index = nested.is_err();
-                        Field::Container(span.start, span.end)
-                    }
-                    Some(Kv::Array(_)) => Field::Container(span.start, span.end),
-                    // Match the storage representation of base64 and floats,
-                    // including non-finite values mapped to null.
-                    Some(Kv::Bytes(_) | Kv::Double(_)) => {
-                        index = true;
-                        return;
-                    }
+                    Some(Kv::KvList(_) | Kv::Array(_)) => Field::Container(span.start, span.end),
+                    Some(Kv::Bytes(_)) => Field::Bytes,
                 };
                 event.set(key, field);
             })
@@ -196,8 +187,6 @@ impl<'a> OcsfEventPayload<'a> {
             if count == 0 {
                 return Err(collector::invalid());
             }
-            // The Axis classifier walks arbitrary fields inside unmapped.
-            index |= event.log_provider == Some(axis_rule::LOG_PROVIDER);
             dst.as_str()
         } else {
             if !super::super::lazy_json::is_json_object(bytes) {
@@ -205,6 +194,8 @@ impl<'a> OcsfEventPayload<'a> {
             }
             simdutf8::basic::from_utf8(bytes).map_err(|_| invalid("Invalid UTF-8"))?
         };
+        let index =
+            !binary || event.needs_index || event.log_provider == Some(axis_rule::LOG_PROVIDER);
         if index {
             if !record.decode(json) {
                 return Err(invalid("Invalid OCSF JSON"));
@@ -233,14 +224,36 @@ impl<'a> OcsfEventPayload<'a> {
     }
 
     fn set(&mut self, key: &str, value: Field<'a>) {
+        let is_bytes = matches!(value, Field::Bytes);
         match key {
-            "class_uid" => self.class_uid = value.integer(),
-            "category_uid" => self.category_uid = value.integer(),
-            "type_uid" => self.type_uid = value.integer(),
-            "activity_id" => self.activity_id = value.integer(),
-            "severity_id" => self.severity_id = value.integer(),
-            "status_id" => self.status_id = value.integer(),
-            "time" => self.time = value.time(),
+            "class_uid" => {
+                self.needs_index |= is_bytes;
+                self.class_uid = value.integer();
+            }
+            "category_uid" => {
+                self.needs_index |= is_bytes;
+                self.category_uid = value.integer();
+            }
+            "type_uid" => {
+                self.needs_index |= is_bytes;
+                self.type_uid = value.integer();
+            }
+            "activity_id" => {
+                self.needs_index |= is_bytes;
+                self.activity_id = value.integer();
+            }
+            "severity_id" => {
+                self.needs_index |= is_bytes;
+                self.severity_id = value.integer();
+            }
+            "status_id" => {
+                self.needs_index |= is_bytes;
+                self.status_id = value.integer();
+            }
+            "time" => {
+                self.needs_index |= is_bytes;
+                self.time = value.time();
+            }
             "metadata" => self.metadata = Some(value),
             "unmapped" => self.unmapped = Some(value),
             "device" => self.device = Some(value),
@@ -249,6 +262,7 @@ impl<'a> OcsfEventPayload<'a> {
             "src_endpoint" => self.src_endpoint = Some(value),
             "dst_endpoint" => self.dst_endpoint = Some(value),
             "raw_data" => {
+                self.needs_index |= is_bytes;
                 self.explicit_raw_data = true;
                 self.raw_data = value.as_str();
             }
@@ -284,6 +298,7 @@ impl<'a> OcsfEventPayload<'a> {
                     "event_type" => &mut self.event_type,
                     _ => return,
                 };
+                self.needs_index |= is_bytes;
                 *target = value.as_str();
                 self.invalid |= target.is_none() && !value.is_null();
             }

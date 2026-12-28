@@ -227,14 +227,14 @@ fn bmp_case(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
 
 fn benchmark() -> Criterion {
     use std::time::Duration;
-    let Ok(tmp) = std::env::var("TEST_TMPDIR") else {
-        return Criterion::default();
-    };
-    Criterion::default()
+    let mut criterion = Criterion::default()
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_secs(2))
-        .sample_size(30)
-        .output_directory(&std::path::Path::new(&tmp).join("criterion"))
+        .sample_size(30);
+    if let Ok(tmp) = std::env::var("TEST_TMPDIR") {
+        criterion = criterion.output_directory(&std::path::Path::new(&tmp).join("criterion"));
+    }
+    criterion
 }
 
 #[test]
@@ -359,9 +359,5 @@ fn pdns_cases(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
     }
 }
 
-criterion_group! {
-    name = benches;
-    config = benchmark();
-    targets = transform_floor_benches
-}
+criterion_group!(benches, transform_floor_benches);
 criterion_main!(benches);

@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use crate::transforms::ids::encode_hex_lower;
 
 use super::otlp_maps::{
-    write_kv_fields_mode, write_sorted_kv_slices_json, write_sorted_kvs_canonical,
+    visit_map, write_kv_fields_mode, write_sorted_kv_slices_json, write_sorted_kvs_canonical,
 };
 use super::{
     StackStr, WIRE_FIXED64, WIRE_LEN_DELIM, WIRE_VARINT, WireError, WireReader, push_base64_bytes,
@@ -155,16 +155,22 @@ pub(super) fn write_any_value_json(
     depth: u8,
     mode: DisplayMode,
 ) -> Result<(), WireError> {
-    write_field_json(bytes, dst, depth, mode).map(drop)
+    let mut noop = |_, _, _, _| {};
+    write_field_json(bytes, dst, depth, mode, None, &mut noop).map(drop)
 }
 
 /// Return the same borrowed oneof that supplied the storage projection.
-pub(super) fn write_field_json<'a>(
+pub(super) fn write_field_json<'a, F>(
     bytes: &'a [u8],
     dst: &mut String,
     depth: u8,
     mode: DisplayMode,
-) -> Result<Option<AnyValueField<'a>>, WireError> {
+    parent: Option<&'a str>,
+    visit: &mut F,
+) -> Result<Option<AnyValueField<'a>>, WireError>
+where
+    F: FnMut(Option<&'a str>, &'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
+{
     if mode == DisplayMode::Collector {
         if depth >= 32 {
             return Err(WireError::new("collector nesting limit exceeded"));
@@ -184,7 +190,11 @@ pub(super) fn write_field_json<'a>(
         Some(AnyValueField::Double(f)) => push_json_f64(dst, f, mode),
         Some(AnyValueField::Array(arr)) => write_otlp_array_json(arr, dst, depth + 1, mode)?,
         Some(AnyValueField::KvList(kvl)) => {
-            write_otlp_kvlist_json(kvl, dst, mode, depth + 1)?;
+            if parent.is_some() && mode != DisplayMode::Sorted {
+                visit_map(kvl, 1, (None, None), dst, depth + 1, mode, parent, visit)?;
+            } else {
+                write_otlp_kvlist_json(kvl, dst, mode, depth + 1)?;
+            }
         }
         Some(AnyValueField::Bytes(raw)) => {
             dst.push('"');
