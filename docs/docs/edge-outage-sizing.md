@@ -228,15 +228,19 @@ sudo sh -c 'grep -oE "\"(max_bytes|max_age)\":-?[0-9]+" /var/lib/nats/jetstream/
 0 means no limit; four days is 345600000000000.
 
 If the values are not the ones you set, look in the collectors' log files for
-errors. The files also hold older lines, so look at the newest ones:
+errors or warnings. The files also hold older lines, so look at the newest ones:
 
 ```bash
-sudo sh -c 'grep -iE "insufficient|failed to update stream" /var/log/serviceradar/log-collector*.log /var/log/serviceradar/flow-collector*.log /var/log/serviceradar/bmp-collector*.log 2>/dev/null'
+sudo sh -c 'grep -iE "insufficient|failed to update stream|keeps max_bytes=" /var/log/serviceradar/log-collector*.log /var/log/serviceradar/trapd*.log /var/log/serviceradar/flow-collector*.log /var/log/serviceradar/bmp-collector*.log 2>/dev/null'
 ```
 
 - `insufficient storage resources available` means the stream sizes do not fit in
   the leaf store. Raise `max_file_store`, or lower a stream size.
 - `insufficient resources` means the leaf store is full and new messages are being
   refused. Raise `max_file_store`.
+- `keeps max_bytes=` means a syslog or legacy trap collector could not resize an
+  existing unclaimed stream and left its previous limit in place. Check the
+  reason on the same line, then check `SERVICERADAR_JS_EVENTS_MAX_BYTES`,
+  `max_file_store`, or the collector's JetStream permissions.
 
 Check free disk space again after a week of normal use.

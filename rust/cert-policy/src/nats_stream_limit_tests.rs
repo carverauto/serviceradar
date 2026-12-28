@@ -39,10 +39,10 @@ fn the_size_comes_from_the_variable_of_the_stream() {
         })
     };
     assert_eq!(read(" 4096 ").unwrap(), Some(4096));
-    assert_eq!(read(" ").unwrap(), None);
+    assert_eq!(read("").unwrap(), None);
     assert_eq!(configured_max_bytes("my-events", |_| None).unwrap(), None);
 
-    for invalid in ["0", "-1", "2G", "1.5"] {
+    for invalid in [" ", "\t\n", "0", "-1", "2G", "1.5"] {
         let error = read(invalid).unwrap_err().to_string();
         assert!(
             error.contains("SERVICERADAR_JS_MY_EVENTS_MAX_BYTES"),

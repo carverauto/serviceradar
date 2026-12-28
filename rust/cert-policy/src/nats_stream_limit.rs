@@ -42,12 +42,11 @@ pub fn configured_max_bytes(
     let Some(raw) = env(&name) else {
         return Ok(None);
     };
-    let text = raw.to_string_lossy();
-    let text = text.trim();
-    if text.is_empty() {
+    if raw.is_empty() {
         return Ok(None);
     }
-    match text.parse() {
+    let text = raw.to_string_lossy();
+    match text.trim().parse() {
         Ok(size) if size > 0 => Ok(Some(size)),
         _ => Err(format!("{name} must be a positive integer, got {text:?}").into()),
     }
