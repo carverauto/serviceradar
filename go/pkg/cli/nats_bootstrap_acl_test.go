@@ -187,7 +187,7 @@ func TestGeneratePlatformAccount_AllowsPluginObjectStoreSubjects(t *testing.T) {
 	}
 
 	claims := decodeUserClaims(t, credsContent)
-	assertCoreTrapProvisioning(t, claims)
+	assertNoLeafTrapProvisioning(t, claims)
 	for _, required := range []string{
 		"$O.serviceradar_plugins.>",
 		"$JS.FC.OBJ_serviceradar_plugins.>",
@@ -417,6 +417,20 @@ func assertCoreTrapProvisioning(t *testing.T, claims *jwt.UserClaims) {
 	for _, subject := range claims.Pub.Allow {
 		if strings.HasPrefix(subject, "$JS.*.") && !containsString(want, subject) {
 			t.Errorf("unexpected leaf management grant %q", subject)
+		}
+	}
+}
+
+func assertNoLeafTrapProvisioning(t *testing.T, claims *jwt.UserClaims) {
+	t.Helper()
+	for _, subject := range claims.Pub.Allow {
+		if strings.HasPrefix(subject, "$JS.*.") {
+			t.Errorf("non-core identity must not publish leaf domain subject %q", subject)
+		}
+	}
+	for _, subject := range claims.Sub.Allow {
+		if strings.HasPrefix(subject, "$JS.*.") {
+			t.Errorf("non-core identity must not subscribe to leaf domain subject %q", subject)
 		}
 	}
 }

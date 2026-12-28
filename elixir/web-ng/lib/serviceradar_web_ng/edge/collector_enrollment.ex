@@ -127,14 +127,25 @@ defmodule ServiceRadarWebNG.Edge.CollectorEnrollment do
 
   defp verify_enrollment_token(package, token) do
     with {:ok, decoded} <- EnrollmentToken.decode(token),
-         true <- decoded.package_id == package.id,
-         false <- EnrollmentToken.expired?(decoded.expires_at),
-         true <- EnrollmentToken.verify_secret(decoded.secret, package.download_token_hash) do
+         :ok <- verify_package_match(decoded.package_id, package.id),
+         :ok <- verify_token_not_expired(decoded.expires_at),
+         :ok <- verify_token_secret(decoded.secret, package.download_token_hash) do
       :ok
     else
-      false -> {:error, :invalid_token}
+      {:error, :token_expired} -> {:error, :token_expired}
       {:error, _reason} -> {:error, :invalid_token}
     end
+  end
+
+  defp verify_package_match(package_id, package_id), do: :ok
+  defp verify_package_match(_decoded_id, _package_id), do: {:error, :invalid_token}
+
+  defp verify_token_not_expired(expires_at) do
+    if EnrollmentToken.expired?(expires_at), do: {:error, :token_expired}, else: :ok
+  end
+
+  defp verify_token_secret(secret, hash) do
+    if EnrollmentToken.verify_secret(secret, hash), do: :ok, else: {:error, :invalid_token}
   end
 
   defp get_nats_creds(package) do

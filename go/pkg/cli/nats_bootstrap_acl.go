@@ -104,6 +104,28 @@ func generatePlatformAccount(
 	// Per-agent credentials (per-host flow-collector JWTs) should be issued
 	// with GenerateAgentFlowCollectorCreds, which scopes publish to a
 	// single flow.host-slice.<agent_id> subject.
+	permissions := platformUserPermissions()
+
+	if userName == "" {
+		userName = defaultPlatformUser
+	}
+
+	creds, err := accounts.GenerateUserCredentials(
+		accountName,
+		account.AccountSeed,
+		userName,
+		accounts.CredentialTypeService,
+		permissions,
+		0,
+	)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return account, creds.CredsFileContent, nil
+}
+
+func platformUserPermissions(extraPublish ...string) *accounts.UserPermissions {
 	platformSubjects := []string{
 		"flow.attributed.>",
 		"flow.raw.>",
@@ -143,53 +165,44 @@ func generatePlatformAccount(
 		"$KV.>",
 		"$JS.API.>",
 		"$JS.ACK.>",
-		// Object stores for platform buckets (plugins, datasvc objects,
-		// FieldSurvey artifacts, threat-intel raw payloads). PUTs publish
-		// chunks to $O.<bucket>.C.<nuid> and metadata to $O.<bucket>.M.<key>;
-		// GETs subscribe to the same subjects.
 		"$O.serviceradar_plugins.>",
 		"$O.serviceradar-objects.>",
 		"$O.serviceradar_fieldsurvey.>",
 		"$O.serviceradar_threat_intel.>",
 		"_INBOX.>",
 	}
-	permissions := &accounts.UserPermissions{
+
+	return &accounts.UserPermissions{
 		PublishAllow: slices.Concat(platformSubjects, []string{
-			// Core provisions only the trap stream on leaf domains.
-			"$JS.*.API.STREAM.INFO.SNMP_TRAPS",
-			"$JS.*.API.STREAM.CREATE.SNMP_TRAPS",
-			// Large-object PUTs reply to JetStream flow-control.
 			"$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>",
 			"$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.>",
 			"$JS.FC.OBJ_serviceradar_plugins.>",
 			"$JS.FC.OBJ_serviceradar-objects.>",
 			"$JS.FC.OBJ_serviceradar_fieldsurvey.>",
 			"$JS.FC.OBJ_serviceradar_threat_intel.>",
-		}),
+		}, extraPublish),
 		PublishDeny:    []string{"$SYS.>", "logs.normalized.>"},
 		SubscribeAllow: slices.Concat(platformSubjects, []string{"flow.host-slice.>", "traps.snmp.v1.>", "arancini.>"}),
 		SubscribeDeny:  []string{"$SYS.>"},
 		AllowResponses: true,
 		MaxResponses:   1000,
 	}
+}
 
-	if userName == "" {
-		userName = defaultPlatformUser
-	}
-
-	creds, err := accounts.GenerateUserCredentials(
-		accountName,
-		account.AccountSeed,
-		userName,
+func generateCoreCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
+	permissions := platformUserPermissions(
+		"$JS.*.API.STREAM.INFO.SNMP_TRAPS",
+		"$JS.*.API.STREAM.CREATE.SNMP_TRAPS",
+	)
+	return accounts.GenerateUserCredentialsWithSigningKey(
+		account,
+		accountPublicKey,
+		signingKeySeed,
+		"core",
 		accounts.CredentialTypeService,
 		permissions,
 		0,
 	)
-	if err != nil {
-		return nil, "", err
-	}
-
-	return account, creds.CredsFileContent, nil
 }
 
 // GenerateAgentFlowCollectorCreds issues a NATS user JWT scoped to a single

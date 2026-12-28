@@ -103,46 +103,23 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
         )
 
       files = extract_files(tarball)
-      values_yaml = find_file(files, "falcosidekick.yaml")
-      deploy_script = find_file(files, "deploy.sh")
-      readme = find_file(files, "README.md")
-      values = YamlElixir.read_from_string!(values_yaml)
-      cert_volume = Enum.find(values["extraVolumes"], &(&1["name"] == "serviceradar-certs"))
+      assert_falcosidekick_runtime_certs_values(find_file(files, "falcosidekick.yaml"))
 
-      assert values_yaml =~ "secretName: serviceradar-runtime-certs"
+      {missing_status, _output, missing_cmds, _bundle} =
+        run_falcosidekick_deploy(files, secret_present: false)
 
-      assert cert_volume["secret"] == %{
-               "secretName" => "serviceradar-runtime-certs",
-               "items" => [
-                 %{"key" => "root.pem", "path" => "root.pem"},
-                 %{"key" => "falcosidekick.pem", "path" => "falcosidekick.pem"},
-                 %{"key" => "falcosidekick-key.pem", "path" => "falcosidekick-key.pem"}
-               ]
-             }
+      assert missing_status != 0
+      assert "kubectl get secret serviceradar-runtime-certs --namespace demo" in missing_cmds
+      refute Enum.any?(missing_cmds, &String.starts_with?(&1, "helm upgrade"))
+      refute Enum.any?(missing_cmds, &String.starts_with?(&1, "kubectl create secret"))
 
-      assert values_yaml =~ "cacertfile: /etc/serviceradar/certs/root.pem"
-      assert values_yaml =~ "templatedfields:"
+      {ok_status, _output, ok_cmds, bundle} = run_falcosidekick_deploy(files, secret_present: true)
+      assert ok_status == 0
+      assert "kubectl get secret serviceradar-runtime-certs --namespace demo" in ok_cmds
 
-      assert values_yaml =~
-               ~s(serviceradar.agent_id: '{{ with index . "k8s.node.name" }}agent-{{ . }}{{ end }}')
+      assert "helm upgrade --install falcosidekick-nats-auth falcosecurity/falcosidekick --namespace demo -f #{Path.join(bundle, "falcosidekick.yaml")}" in ok_cmds
 
-      assert values_yaml =~
-               "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE: /etc/serviceradar/certs/root.pem"
-
-      refute values_yaml =~ "serviceradar-falcosidekick-certs"
-      refute values_yaml =~ "/etc/serviceradar/certs/ca-chain.pem"
-      refute values_yaml =~ "root-key.pem"
-      refute values_yaml =~ "jwt-secret"
-      refute values_yaml =~ "api-key"
-
-      assert deploy_script =~ ~s(SECRET_NAME="serviceradar-runtime-certs")
-      assert deploy_script =~ ~s(kubectl get secret "$SECRET_NAME" --namespace "$NAMESPACE")
-      refute deploy_script =~ "kubectl create secret generic"
-      refute deploy_script =~ "serviceradar-falcosidekick-certs"
-
-      assert readme =~ "serviceradar-runtime-certs"
-      refute readme =~ "serviceradar-falcosidekick-certs"
-      refute readme =~ "certs/client.pem"
+      refute Enum.any?(ok_cmds, &String.starts_with?(&1, "kubectl create secret"))
     end
   end
 
@@ -411,16 +388,19 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
           base_url: "https://demo.serviceradar.cloud"
         )
 
-      assert command =~
+      refute command =~ "sentinel-token-value"
+
+      {status, output, curl_args, exec_lines} =
+        run_update_command(command, "12345678", token: "runtime-signed-token")
+
+      assert status == 0, output
+      assert "POST" in curl_args
+      assert "x-serviceradar-download-token: runtime-signed-token" in curl_args
+
+      assert List.last(curl_args) ==
                "https://demo.serviceradar.cloud/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle"
 
-      assert command =~ "-X POST"
-      assert command =~ "x-serviceradar-download-token: ${SR_TOKEN}"
-      # The header name contains "download-token"; the SECRET passed to
-      # update_command/3 is the sentinel and must never be embedded verbatim.
-      refute command =~ "sentinel-token-value"
-      assert command =~ "sudo ./update.sh"
-      refute command =~ "/api/edge/collectors/"
+      assert exec_lines == ["sudo ./update.sh", "ran update.sh"]
     end
 
     test "uses deploy.sh for falcosidekick bundles" do
@@ -431,17 +411,25 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
           base_url: "https://demo.serviceradar.cloud"
         )
 
-      assert command =~
+      refute command =~ "sentinel-token-value"
+
+      {status, output, curl_args, exec_lines} =
+        run_update_command(command, "12345678", token: "runtime-signed-token")
+
+      assert status == 0, output
+      assert "POST" in curl_args
+      assert "x-serviceradar-download-token: runtime-signed-token" in curl_args
+
+      assert List.last(curl_args) ==
                "https://demo.serviceradar.cloud/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle"
 
-      assert command =~ "-X POST"
-      assert command =~ "x-serviceradar-download-token: ${SR_TOKEN}"
-      refute command =~ "sentinel-token-value"
-      assert command =~ "./deploy.sh"
-      refute command =~ "sudo ./update.sh"
+      assert exec_lines == ["ran deploy.sh"]
     end
 
     test "quotes bundle URLs as shell literals" do
+      marker = Path.join(System.tmp_dir!(), "update-cmd-injection-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(marker) end)
+
       command =
         CollectorBundleGenerator.update_command(
           %CollectorPackage{
@@ -449,14 +437,19 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
             collector_type: :flowgger
           },
           "download-token",
-          base_url: "https://demo.serviceradar.cloud/$(touch /tmp/pwned)"
+          base_url: "https://demo.serviceradar.cloud/$(touch #{marker})"
         )
 
-      assert command =~
-               "'https://demo.serviceradar.cloud/$(touch /tmp/pwned)/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle'"
+      {status, output, curl_args, exec_lines} =
+        run_update_command(command, "12345678", token: "runtime-signed-token")
 
-      refute command =~
-               "\"https://demo.serviceradar.cloud/$(touch /tmp/pwned)/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle\""
+      assert status == 0, output
+      refute File.exists?(marker)
+
+      assert List.last(curl_args) ==
+               "https://demo.serviceradar.cloud/$(touch #{marker})/api/collectors/12345678-abcd-efgh-ijkl-1234567890ab/bundle"
+
+      assert exec_lines == ["sudo ./update.sh", "ran update.sh"]
     end
   end
 end

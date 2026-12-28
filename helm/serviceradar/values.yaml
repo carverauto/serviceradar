@@ -211,6 +211,7 @@ natsCreds:
   # When set, these are stored in the serviceradar-nats-creds Secret.
   autoGenerate: true
   platform: ""
+  core: ""
   system: ""
   operator: ""
 # Partition identity for this ServiceRadar deployment (B-5 sub-issue 2).

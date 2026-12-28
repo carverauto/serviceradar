@@ -527,7 +527,7 @@ services:
       - NATS_URL=nats://nats:4222
       - NATS_TLS=true
       - NATS_SERVER_NAME=nats.serviceradar
-      - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
+      - NATS_CREDS_FILE=/etc/serviceradar/creds/core.creds
       - EVENT_WRITER_ENABLED=${EVENT_WRITER_ENABLED:-true}
       # core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
       # state consumers alongside the Rust telemetry-writer container (on by default).
@@ -585,7 +585,7 @@ services:
       - ./docker/compose/ssl_dist.core.conf:/etc/serviceradar/ssl_dist.conf:ro
       - cloak-key:/etc/serviceradar/cloak:ro
       - cnpg-credentials:/etc/serviceradar/cnpg:ro
-      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - nats-core-creds:/etc/serviceradar/creds:ro
       - migrations-data:/var/lib/serviceradar/migrations
       - ${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}:/var/lib/serviceradar/rules/device-enrichment:ro
     depends_on:
@@ -680,6 +680,7 @@ services:
       - nats-data:/data
       - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
       - nats-platform-creds:/platform-creds
+      - nats-core-creds:/core-creds
       - nats-log-collector-creds:/log-collector-creds
       - nats-trapd-creds:/trapd-creds
       - nats-flow-collector-creds:/flow-collector-creds
@@ -708,6 +709,7 @@ services:
           fi
           echo 'Prepared NATS resolver directory'
           install -m 0644 /etc/serviceradar/creds/platform.creds /platform-creds/platform.creds
+          install -m 0444 /etc/serviceradar/creds/core.creds /core-creds/core.creds
           install -m 0444 /etc/serviceradar/creds/log-collector.creds /log-collector-creds/log-collector.creds
           install -m 0444 /etc/serviceradar/creds/trapd.creds /trapd-creds/trapd.creds
           install -m 0444 /etc/serviceradar/creds/flow-collector.creds /flow-collector-creds/flow-collector.creds
@@ -1467,6 +1469,8 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-creds"
   nats-platform-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-platform-creds"
+  nats-core-creds:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-core-creds"
   nats-log-collector-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_nats-log-collector-creds"
   nats-trapd-creds:

@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Parsed TOML/JSON contracts for chart-rendered collector configurations."""
 
+import base64
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 
 from chart_render import render_document
 
@@ -153,6 +159,184 @@ class TrapdAndReplicaCapConfigTest(unittest.TestCase):
                 )
                 bmp_cfg = json.loads(bmp_doc["data"]["config.json"])
                 self.assertEqual(bmp_cfg["stream_replicas"], expected)
+
+
+class NatsCredsDistributionTest(unittest.TestCase):
+    def test_core_and_web_ng_receive_distinct_bootstrap_credentials(self):
+        core = render_document(
+            "templates/core.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Deployment",
+            name="serviceradar-core",
+        )
+        core_env = {
+            e["name"]: e.get("value")
+            for e in core["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        self.assertEqual(core_env["NATS_CREDS_FILE"], "/etc/serviceradar/creds/core.creds")
+        core_vol = next(
+            v
+            for v in core["spec"]["template"]["spec"]["volumes"]
+            if v["name"] == "nats-creds"
+        )
+        self.assertEqual(
+            core_vol["secret"]["items"],
+            [{"key": "core.creds", "path": "core.creds"}],
+        )
+
+        web = render_document(
+            "templates/web.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Deployment",
+            name="serviceradar-web-ng",
+        )
+        web_env = {
+            e["name"]: e.get("value")
+            for e in web["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        self.assertEqual(web_env["NATS_CREDS_FILE"], "/etc/serviceradar/creds/platform.creds")
+        web_vol = next(
+            v
+            for v in web["spec"]["template"]["spec"]["volumes"]
+            if v["name"] == "nats-creds"
+        )
+        self.assertEqual(
+            web_vol["secret"]["items"],
+            [{"key": "platform.creds", "path": "platform.creds"}],
+        )
+
+        gen = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Job",
+            name="serviceradar-nats-creds-generator",
+        )
+        script = gen["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        posted = run_nats_creds_generator(script, existing_secret=None)
+        self.assertEqual(posted["method"], "POST")
+        decoded = {
+            k: base64.b64decode(v).decode() for k, v in posted["body"]["data"].items()
+        }
+        self.assertEqual(decoded["core.creds"], "synthetic-core-creds")
+        self.assertEqual(decoded["platform.creds"], "synthetic-platform-creds")
+        self.assertEqual(decoded["system.creds"], "synthetic-system-creds")
+
+        patched = run_nats_creds_generator(
+            script,
+            existing_secret={
+                "data": {
+                    "operator.seed": "b3A=",
+                    "system.creds": "c3lz",
+                    "platform.creds": "cGxhdA==",
+                    "system_account.pub": "cHVi",
+                }
+            },
+        )
+        self.assertEqual(patched["method"], "PATCH")
+        self.assertEqual(
+            base64.b64decode(patched["body"]["data"]["core.creds"]).decode(),
+            "synthetic-core-creds",
+        )
+
+        manual = render_document(
+            "templates/nats-creds.yaml",
+            {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"},
+            namespace="serviceradar-test",
+            kind="Secret",
+            name="serviceradar-nats-creds",
+        )
+        self.assertEqual(manual["stringData"]["platform.creds"], "plat-manual")
+        self.assertEqual(manual["stringData"]["core.creds"], "core-manual")
+
+
+def run_nats_creds_generator(script, *, existing_secret):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        sa = root / "sa"
+        sa.mkdir()
+        (sa / "token").write_text("synthetic-token")
+        (sa / "namespace").write_text("serviceradar-test")
+        (sa / "ca.crt").write_text("synthetic-ca")
+
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        captured = root / "captured.json"
+        existing_file = root / "existing.json"
+        if existing_secret is not None:
+            existing_file.write_text(json.dumps(existing_secret))
+
+        cli_stub = bin_dir / "serviceradar-cli"
+        cli_stub.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "out = pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
+            "for name, val in [('operator.seed', 'synthetic-op-seed'), ('system.creds', 'synthetic-system-creds'), ('platform.creds', 'synthetic-platform-creds'), ('core.creds', 'synthetic-core-creds'), ('system_account.pub', 'synthetic-sys-pub')]:\n"
+            "    (out / name).write_text(val)\n"
+        )
+        cli_stub.chmod(0o755)
+
+        curl_stub = bin_dir / "curl"
+        curl_stub.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"existing = pathlib.Path({str(existing_file)!r})\n"
+            f"captured = pathlib.Path({str(captured)!r})\n"
+            "args = sys.argv[1:]\n"
+            "if '-o' in args:\n"
+            "    if not existing.exists():\n"
+            "        sys.exit(22)\n"
+            "    pathlib.Path(args[args.index('-o') + 1]).write_text(existing.read_text())\n"
+            "    sys.exit(0)\n"
+            "method = args[args.index('-X') + 1]\n"
+            "body = json.loads(args[args.index('-d') + 1])\n"
+            "captured.write_text(json.dumps({'method': method, 'body': body}))\n"
+        )
+        curl_stub.chmod(0o755)
+
+        jq_stub = bin_dir / "jq"
+        jq_stub.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '-e' in args:\n"
+            "    key = args[args.index('--arg') + 2]\n"
+            "    doc = json.loads(open(args[-1]).read())\n"
+            "    sys.exit(0 if key in doc.get('data', {}) else 1)\n"
+            "vals = {}\n"
+            "i = 0\n"
+            "while i < len(args):\n"
+            "    if args[i] == '--arg':\n"
+            "        vals[args[i + 1]] = args[i + 2]; i += 3\n"
+            "    elif args[i] == '--argjson':\n"
+            "        vals[args[i + 1]] = json.loads(args[i + 2]); i += 3\n"
+            "    else:\n"
+            "        i += 1\n"
+            "if 'data' in vals:\n"
+            "    out = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': vals['name'], 'namespace': vals['namespace']}, 'type': 'Opaque', 'data': vals['data']['data']}\n"
+            "else:\n"
+            "    out = {'data': {'operator.seed': vals['operator_seed'], 'system.creds': vals['system_creds'], 'platform.creds': vals['platform_creds'], 'core.creds': vals['core_creds'], 'system_account.pub': vals['system_pub']}}\n"
+            "print(json.dumps(out))\n"
+        )
+        jq_stub.chmod(0o755)
+
+        rewritten = script.replace(
+            'SERVICEACCOUNT="/var/run/secrets/kubernetes.io/serviceaccount"',
+            f'SERVICEACCOUNT="{sa}"',
+        )
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}")
+        proc = subprocess.run(
+            ["bash", "-c", rewritten],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"nats-creds-generator failed ({proc.returncode}): {proc.stdout}\n{proc.stderr}")
+        return json.loads(captured.read_text())
 
 
 if __name__ == "__main__":

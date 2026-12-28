@@ -37,6 +37,7 @@ type natsBootstrapPaths struct {
 	systemAccountPublicKeyPath string
 	systemCredsPath            string
 	platformCredsPath          string
+	coreCredsPath              string
 	flowCollectorCredsPath     string
 	logCollectorCredsPath      string
 	trapdCredsPath             string
@@ -262,6 +263,7 @@ func outputNATSBootstrapJSON(result *natsBootstrapAPIResponse, paths *natsBootst
 		"system_account_public_key_path": paths.systemAccountPublicKeyPath,
 		"system_creds_path":              paths.systemCredsPath,
 		"platform_creds_path":            paths.platformCredsPath,
+		"core_creds_path":                paths.coreCredsPath,
 		"flow_collector_creds_path":      paths.flowCollectorCredsPath,
 		"log_collector_creds_path":       paths.logCollectorCredsPath,
 		"trapd_creds_path":               paths.trapdCredsPath,
@@ -301,6 +303,9 @@ func outputNATSBootstrapText(result *natsBootstrapAPIResponse, paths *natsBootst
 	}
 	if paths.platformCredsPath != "" {
 		fmt.Printf("Platform Creds         : %s\n", paths.platformCredsPath)
+	}
+	if paths.coreCredsPath != "" {
+		fmt.Printf("Core Creds             : %s\n", paths.coreCredsPath)
 	}
 	if paths.platformAccountPublicKey != "" {
 		fmt.Printf("Platform Account Key   : %s\n", paths.platformAccountPublicKey)

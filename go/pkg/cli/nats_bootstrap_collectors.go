@@ -86,6 +86,7 @@ type collectorCredSpec struct {
 
 func collectorCredSpecs() []collectorCredSpec {
 	return []collectorCredSpec{
+		{"core", generateCoreCredsWithKey},
 		{"flow-collector", generateFlowCollectorCredsWithKey},
 		{"log-collector", generateLogCollectorCredsWithKey},
 		{"trapd", generateTrapdCredsWithKey},
@@ -97,6 +98,7 @@ func collectorCredSpecs() []collectorCredSpec {
 // platform user cannot publish collector-normalized syslog or SNMP traps.
 func writeCollectorCredentials(account, seed string, paths *natsBootstrapPaths) error {
 	targets := map[string]*string{
+		"core":           &paths.coreCredsPath,
 		"flow-collector": &paths.flowCollectorCredsPath,
 		"log-collector":  &paths.logCollectorCredsPath,
 		"trapd":          &paths.trapdCredsPath,

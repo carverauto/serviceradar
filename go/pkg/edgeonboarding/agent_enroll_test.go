@@ -295,9 +295,10 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	certsDir := filepath.Join(dir, "certs")
 	credsDir := filepath.Join(dir, "creds")
 
+	var expectedToken string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/collectors/collector-pkg/bundle", r.URL.Path)
-		assert.Equal(t, "collector-secret", r.Header.Get(downloadTokenHeader))
+		assert.Equal(t, expectedToken, r.Header.Get(downloadTokenHeader))
 		_, err := testCollectorBundle(t).WriteTo(w)
 		if !assert.NoError(t, err) {
 			return
@@ -306,6 +307,7 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	defer server.Close()
 
 	token := signedCollectorToken(t, server.URL, "collector-pkg", "collector-secret")
+	expectedToken = token
 	err := EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
 		Token:      token,
 		ConfigDir:  configDir,

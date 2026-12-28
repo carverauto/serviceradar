@@ -1,5 +1,5 @@
 {{- $auto := include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.natsCreds) "autoGenerate") | eq "true" -}}
-{{- if and $auto (not (or .Values.natsCreds.platform .Values.natsCreds.system .Values.natsCreds.operator)) }}
+{{- if and $auto (not (or .Values.natsCreds.platform .Values.natsCreds.core .Values.natsCreds.system .Values.natsCreds.operator)) }}
 {{- $toolsTag := include "serviceradar.imageTag" (dict "Values" .Values "Chart" .Chart "service" "tools") -}}
 ---
 apiVersion: v1
@@ -99,7 +99,7 @@ spec:
           TOKEN=$(cat "${SERVICEACCOUNT}/token")
           NAMESPACE=$(cat "${SERVICEACCOUNT}/namespace")
           CACERT="${SERVICEACCOUNT}/ca.crt"
-          REQUIRED_KEYS="operator.seed system.creds platform.creds system_account.pub"
+          REQUIRED_KEYS="operator.seed system.creds platform.creds core.creds system_account.pub"
 
           existing_secret=$(mktemp)
           has_secret=false
@@ -131,6 +131,7 @@ spec:
           operator_seed=$(cat "${tmp_dir}/operator.seed")
           system_creds=$(cat "${tmp_dir}/system.creds")
           platform_creds=$(cat "${tmp_dir}/platform.creds")
+          core_creds=$(cat "${tmp_dir}/core.creds")
           system_pub=$(cat "${tmp_dir}/system_account.pub")
 
           b64_nows() { printf '%s' "$1" | base64 | tr -d '\n'; }
@@ -138,11 +139,13 @@ spec:
             --arg operator_seed "$(b64_nows "${operator_seed}")" \
             --arg system_creds "$(b64_nows "${system_creds}")" \
             --arg platform_creds "$(b64_nows "${platform_creds}")" \
+            --arg core_creds "$(b64_nows "${core_creds}")" \
             --arg system_pub "$(b64_nows "${system_pub}")" \
             '{data: {
               "operator.seed": $operator_seed,
               "system.creds": $system_creds,
               "platform.creds": $platform_creds,
+              "core.creds": $core_creds,
               "system_account.pub": $system_pub
             }}')
 

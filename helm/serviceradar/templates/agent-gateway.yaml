@@ -258,6 +258,9 @@ spec:
       - name: nats-creds
         secret:
           secretName: serviceradar-nats-creds
+          items:
+          - key: platform.creds
+            path: platform.creds
       {{- end }}
 ---
 apiVersion: v1

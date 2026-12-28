@@ -15,6 +15,7 @@ base_bootstrap_complete() {
 
 bootstrap_complete() {
   base_bootstrap_complete &&
+  [ -s "${creds_dir}/core.creds" ] &&
   [ -s "${creds_dir}/bmp-collector.creds" ] &&
   [ -s "${creds_dir}/flow-collector.creds" ] &&
   [ -s "${creds_dir}/log-collector.creds" ] &&
@@ -44,7 +45,7 @@ fix_runtime_perms() {
   for path in "${creds_dir}"/*.creds "${creds_dir}"/*.jwt "${creds_dir}"/*.pub "${creds_dir}"/*.conf; do
     if [[ -f "${path}" ]]; then
       case "${path##*/}" in
-        bmp-collector.creds|flow-collector.creds|log-collector.creds|trapd.creds)
+        core.creds|bmp-collector.creds|flow-collector.creds|log-collector.creds|trapd.creds)
           chmod 0600 "${path}" ;;
         *) chmod 0644 "${path}" ;;
       esac
@@ -76,7 +77,7 @@ if base_bootstrap_complete; then
 fi
 
 partial_bootstrap=false
-for artifact in operator.jwt system.jwt system_account.pub system.creds platform.creds flow-collector.creds log-collector.creds trapd.creds nats.conf; do
+for artifact in operator.jwt system.jwt system_account.pub system.creds platform.creds core.creds flow-collector.creds log-collector.creds trapd.creds nats.conf; do
   if [[ -e "${creds_dir}/${artifact}" ]]; then
     partial_bootstrap=true
     break
@@ -101,7 +102,7 @@ if [[ -f "${seed_dir}/operator.jwt" ]]; then
   fi
   fix_runtime_perms
   if ! bootstrap_complete; then
-    echo "Seed NATS credentials are incomplete; operator, system, platform, bmp-collector, flow-collector, log-collector, trapd, and server config artifacts are all required." >&2
+    echo "Seed NATS credentials are incomplete; operator, system, platform, core, bmp-collector, flow-collector, log-collector, trapd, and server config artifacts are all required." >&2
     exit 1
   fi
   exit 0

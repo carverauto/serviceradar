@@ -167,6 +167,9 @@ func validateUserPermissions(
 			subject == "$JS.*.API.STREAM.CREATE.SNMP_TRAPS") {
 			continue
 		}
+		if credType == CredentialTypeCollector && allowedCollectorPublishSystemSubject(subject) {
+			continue
+		}
 		if !userSubjectWithinApprovedScope(namespace, credType, subject) {
 			return fmt.Errorf("%w: publish subject %q", ErrSubjectOutOfScope, subject)
 		}
@@ -188,6 +191,77 @@ func validateUserPermissions(
 	}
 
 	return nil
+}
+
+func allowedCollectorPublishSystemSubject(subject string) bool {
+	if subject == "$JS.FC.KV_serviceradar-zen-rules.>" {
+		return true
+	}
+
+	domain, op, ok := splitJetStreamAPISubject(subject)
+	if !ok {
+		return false
+	}
+
+	if domain == "" || isEdgeJetStreamDomain(domain) {
+		switch op {
+		case "STREAM.INFO.events",
+			"STREAM.CREATE.events",
+			"STREAM.UPDATE.events",
+			"STREAM.INFO.flows",
+			"STREAM.CREATE.flows",
+			"STREAM.UPDATE.flows":
+			return true
+		}
+	}
+
+	if domain == "" || domain == "hub" {
+		switch op {
+		case "STREAM.INFO.KV_serviceradar-zen-rules",
+			"DIRECT.GET.KV_serviceradar-zen-rules.>",
+			"CONSUMER.CREATE.KV_serviceradar-zen-rules",
+			"CONSUMER.CREATE.KV_serviceradar-zen-rules.>",
+			"CONSUMER.DELETE.KV_serviceradar-zen-rules.>":
+			return true
+		}
+	}
+
+	return false
+}
+
+func splitJetStreamAPISubject(subject string) (string, string, bool) {
+	if rest, found := strings.CutPrefix(subject, "$JS.API."); found && rest != "" {
+		return "", rest, true
+	}
+	rest, found := strings.CutPrefix(subject, "$JS.")
+	if !found {
+		return "", "", false
+	}
+	domain, op, found := strings.Cut(rest, ".API.")
+	if !found || domain == "" || op == "" {
+		return "", "", false
+	}
+	return domain, op, true
+}
+
+func isEdgeJetStreamDomain(domain string) bool {
+	id, ok := strings.CutPrefix(domain, "edge_")
+	if !ok || id == "" {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '_',
+			r == '-':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // applyUserPermissions sets permissions on user claims based on credential type.

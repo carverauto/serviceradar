@@ -35,6 +35,14 @@ func TestBootstrapCollectorCredentials(t *testing.T) {
 	if err := writeCollectorCredentials("platform", bootstrapTestAccount(t), paths); err != nil {
 		t.Fatal(err)
 	}
+	if paths.coreCredsPath != filepath.Join(paths.outputDir, "core.creds") {
+		t.Fatalf("wrong core creds path %q", paths.coreCredsPath)
+	}
+	coreData, err := os.ReadFile(paths.coreCredsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCoreTrapProvisioning(t, decodeUserClaims(t, string(coreData)))
 	for _, tt := range []struct {
 		name, path string
 		required   []string
@@ -58,7 +66,7 @@ func TestBootstrapCollectorCredentials(t *testing.T) {
 					t.Errorf("missing %s in %v", subj, claims.Pub.Allow)
 				}
 			}
-			for _, subj := range []string{">", "logs.>", "logs.normalized.>", "logs.syslog", "logs.snmp", "$JS.API.>", "$JS.API.STREAM.CREATE.SNMP_TRAPS", "traps.snmp.v1.>", "arancini.>", "bmp.events.>"} {
+			for _, subj := range []string{">", "logs.>", "logs.normalized.>", "logs.syslog", "logs.snmp", "$JS.API.>", "$JS.API.STREAM.CREATE.SNMP_TRAPS", "$JS.*.API.STREAM.INFO.SNMP_TRAPS", "$JS.*.API.STREAM.CREATE.SNMP_TRAPS", "traps.snmp.v1.>", "arancini.>", "bmp.events.>"} {
 				if slices.Contains(claims.Pub.Allow, subj) {
 					t.Errorf("unexpected grant %s", subj)
 				}
@@ -84,8 +92,12 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 	jwtPath, oldClaims := platformAccountJWT(t, credsDir)
 	storeDir := filepath.Join(t.TempDir(), "jetstream")
 
-	// Simulate an existing Compose volume that predates the scoped BMP, syslog and trap credentials.
-	for _, name := range []string{"log-collector.creds", "trapd.creds", "bmp-collector.creds"} {
+	withPlatformJetStreamConn(t, credsDir, storeDir, func(platformNC *nats.Conn, _ nats.JetStreamContext, _ *permErrTracker) {
+		assertCoreAndPlatformLeafTrapACL(t, platformNC.ConnectedUrl(), credsDir)
+	})
+
+	// Simulate an existing Compose volume that predates core.creds and the scoped BMP, syslog and trap credentials.
+	for _, name := range []string{"core.creds", "log-collector.creds", "trapd.creds", "bmp-collector.creds"} {
 		if err := os.Remove(filepath.Join(credsDir, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -198,7 +210,88 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 			t.Fatalf("existing flow-collector.creds failed after migration: %v", err)
 		}
 		flowConn.Close()
+
+		assertCoreAndPlatformLeafTrapACL(t, platformNC.ConnectedUrl(), credsDir)
 	})
+}
+
+func assertCoreAndPlatformLeafTrapACL(t *testing.T, serverURL, credsDir string) {
+	t.Helper()
+	leafSubjects := []string{
+		"$JS.edge_example.API.STREAM.INFO.SNMP_TRAPS",
+		"$JS.edge_example.API.STREAM.CREATE.SNMP_TRAPS",
+	}
+
+	var coreErrs permErrTracker
+	coreErrCh := make(chan error, 8)
+	coreConn, err := nats.Connect(
+		serverURL,
+		nats.UserCredentials(filepath.Join(credsDir, "core.creds")),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, e error) {
+			coreErrs.record(e)
+			select {
+			case coreErrCh <- e:
+			default:
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("connect core.creds: %v", err)
+	}
+	defer coreConn.Close()
+
+	for _, subject := range leafSubjects {
+		if err := coreConn.Publish(subject, []byte("{}")); err != nil {
+			t.Fatalf("core publish %s: %v", subject, err)
+		}
+	}
+	if err := coreConn.Flush(); err != nil {
+		t.Fatalf("core flush: %v", err)
+	}
+	if waitForAsyncErr(coreErrCh, 200*time.Millisecond) {
+		t.Fatalf("core received unexpected permission error: %v", coreErrs.snapshot())
+	}
+
+	if sub, err := coreConn.SubscribeSync(leafSubjects[0]); err == nil {
+		defer func() { _ = sub.Unsubscribe() }()
+		_ = coreConn.Flush()
+		if !waitForAsyncErr(coreErrCh, 2*time.Second) || !isPermErr(coreErrs.last()) {
+			t.Fatalf("core must not subscribe to %s", leafSubjects[0])
+		}
+	}
+
+	var webErrs permErrTracker
+	webErrCh := make(chan error, 8)
+	webConn, err := nats.Connect(
+		serverURL,
+		nats.UserCredentials(filepath.Join(credsDir, "platform.creds")),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, e error) {
+			webErrs.record(e)
+			select {
+			case webErrCh <- e:
+			default:
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("connect platform.creds: %v", err)
+	}
+	defer webConn.Close()
+
+	for _, subject := range leafSubjects {
+		if err := webConn.Publish(subject, []byte("{}")); err != nil {
+			if isPermErr(err) {
+				continue
+			}
+			t.Fatalf("platform publish %s unexpected error: %v", subject, err)
+		}
+		if err := webConn.Flush(); err != nil && isPermErr(err) {
+			continue
+		}
+		if !waitForAsyncErr(webErrCh, 2*time.Second) || !isPermErr(webErrs.last()) {
+			t.Fatalf("platform.creds (used by web-ng) must be denied publishing to %s", subject)
+		}
+	}
 }
 
 func seedPreUpgradeJetStream(t *testing.T, credsDir, storeDir string) {

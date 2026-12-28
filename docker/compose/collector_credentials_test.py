@@ -65,7 +65,7 @@ def run_init_script(init_service, *, omit_creds=()):
     (creds_dir / "system_account.pub").write_text("ASYSTESTACCOUNTKEY\n")
 
     expected_creds = {}
-    for name in ("platform", *COLLECTORS):
+    for name in ("platform", "core", *COLLECTORS):
         filename = f"{name}.creds"
         if filename in omit_creds:
             continue
@@ -107,6 +107,33 @@ class CollectorCredentialsTest(unittest.TestCase):
             (volumes["nats-platform-creds"] / "platform.creds").read_text(),
             expected["platform"],
         )
+        self.assertEqual(sorted(os.listdir(volumes["nats-platform-creds"])), ["platform.creds"])
+        self.assertEqual(sorted(os.listdir(volumes["nats-core-creds"])), ["core.creds"])
+        core_cred = volumes["nats-core-creds"] / "core.creds"
+        self.assertEqual(core_cred.read_text(), expected["core"])
+        self.assertEqual(stat.S_IMODE(core_cred.stat().st_mode), 0o444)
+
+        core_users = {
+            name for name, cfg in self.services.items()
+            if any(source(mount) == "nats-core-creds" for mount in cfg.get("volumes", []))
+        }
+        self.assertEqual(core_users, {"core-elx", "nats-config-init"})
+        self.assertIn(
+            f"NATS_CREDS_FILE={CREDS}/core.creds",
+            self.services["core-elx"]["environment"],
+        )
+        self.assertIn(
+            f"NATS_CREDS_FILE={CREDS}/platform.creds",
+            self.services["web-ng"]["environment"],
+        )
+        self.assertEqual(
+            [
+                m
+                for m in self.services["web-ng"]["volumes"]
+                if "nats-" in str(m) or parse_mount(m)[1] == CREDS
+            ],
+            [f"nats-platform-creds:{CREDS}:ro"],
+        )
 
         for service in COLLECTORS:
             with self.subTest(service=service):
@@ -130,11 +157,12 @@ class CollectorCredentialsTest(unittest.TestCase):
                 )
                 self.assertIn("nats", self.services[service]["depends_on"])
 
-        fail_tmp, fail_proc, _volumes, _expected = run_init_script(
-            init, omit_creds=("trapd.creds",)
-        )
-        self.addCleanup(fail_tmp.cleanup)
-        self.assertNotEqual(fail_proc.returncode, 0)
+        for missing_cred in ("trapd.creds", "core.creds"):
+            fail_tmp, fail_proc, _volumes, _expected = run_init_script(
+                init, omit_creds=(missing_cred,)
+            )
+            self.addCleanup(fail_tmp.cleanup)
+            self.assertNotEqual(fail_proc.returncode, 0)
 
     def test_bundled_configs_resolve_each_service_credential_in_its_mounted_volume(self):
         tmp, proc, volumes, expected = run_init_script(self.services["nats-config-init"])

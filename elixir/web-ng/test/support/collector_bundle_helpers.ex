@@ -1,10 +1,21 @@
 defmodule ServiceRadarWebNG.CollectorBundleHelpers do
   @moduledoc false
+  import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
 
   alias ServiceRadar.Edge.CollectorPackage
 
   def install_bundle(tarball, opts \\ []) do
+    files =
+      Map.new(extract_files(tarball), fn {name, content} ->
+        relative = name |> String.split("/", parts: 2) |> List.last()
+        {relative, content}
+      end)
+
+    install_files(files, opts)
+  end
+
+  def install_files(files, opts \\ []) when is_map(files) do
     service = Keyword.get(opts, :service, "serviceradar-log-collector")
     host_certs? = Keyword.get(opts, :host_certs, false)
     root = Path.join(System.tmp_dir!(), "collector-update-#{System.unique_integer([:positive])}")
@@ -28,8 +39,7 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
       File.write!(Path.join(certs, "ca-chain.pem"), "host-ca-pem\n")
     end
 
-    Enum.each(extract_files(tarball), fn {name, content} ->
-      relative = name |> String.split("/", parts: 2) |> List.last()
+    Enum.each(files, fn {relative, content} ->
       dest = Path.join(bundle, relative)
       File.mkdir_p!(Path.dirname(dest))
       File.write!(dest, content)
@@ -62,6 +72,169 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     else
       {:error, {status, output, config}}
     end
+  end
+
+  def assert_falcosidekick_runtime_certs_values(values_yaml) do
+    values = YamlElixir.read_from_string!(values_yaml)
+    assert length(values["extraVolumes"]) == 1
+    cert_volume = Enum.find(values["extraVolumes"], &(&1["name"] == "serviceradar-certs"))
+    cert_mount = Enum.find(values["extraVolumeMounts"], &(&1["name"] == "serviceradar-certs"))
+
+    assert cert_volume["secret"] == %{
+             "secretName" => "serviceradar-runtime-certs",
+             "items" => [
+               %{"key" => "root.pem", "path" => "root.pem"},
+               %{"key" => "falcosidekick.pem", "path" => "falcosidekick.pem"},
+               %{"key" => "falcosidekick-key.pem", "path" => "falcosidekick-key.pem"}
+             ]
+           }
+
+    assert cert_mount == %{
+             "name" => "serviceradar-certs",
+             "mountPath" => "/etc/serviceradar/certs",
+             "readOnly" => true
+           }
+
+    config = values["config"]
+    assert config["nats"]["mutualtls"] == true
+    assert config["nats"]["checkcert"] == true
+    assert config["tlsclient"] == %{"cacertfile" => "/etc/serviceradar/certs/root.pem"}
+
+    assert config["mutualtlsclient"] == %{
+             "cacertfile" => "/etc/serviceradar/certs/root.pem",
+             "certfile" => "/etc/serviceradar/certs/falcosidekick.pem",
+             "keyfile" => "/etc/serviceradar/certs/falcosidekick-key.pem"
+           }
+
+    assert config["templatedfields"] == %{
+             "serviceradar.agent_id" => ~s({{ with index . "k8s.node.name" }}agent-{{ . }}{{ end }})
+           }
+
+    assert config["otlp"]["metrics"]["extraenvvars"] == %{
+             "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE" => "/etc/serviceradar/certs/root.pem",
+             "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE" => "/etc/serviceradar/certs/falcosidekick.pem",
+             "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY" => "/etc/serviceradar/certs/falcosidekick-key.pem"
+           }
+
+    values
+  end
+
+  def run_falcosidekick_deploy(files, opts \\ []) when is_map(files) do
+    secret_present? = Keyword.get(opts, :secret_present, true)
+    root = Path.join(System.tmp_dir!(), "falco-deploy-#{System.unique_integer([:positive])}")
+    bundle = Path.join(root, "bundle")
+    bin = Path.join(root, "bin")
+    log = Path.join(root, "commands.log")
+
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    File.mkdir_p!(bundle)
+    File.mkdir_p!(bin)
+    File.write!(log, "")
+
+    Enum.each(files, fn {name, content} ->
+      relative =
+        case String.split(name, "/", parts: 2) do
+          ["collector-package-" <> _, rest] -> rest
+          _ -> name
+        end
+
+      dest = Path.join(bundle, relative)
+      File.mkdir_p!(Path.dirname(dest))
+      File.write!(dest, content)
+    end)
+
+    kubectl = """
+    #!/bin/bash
+    printf 'kubectl %s\\n' "$*" >> "#{log}"
+    if [ "$1" = "get" ] && [ "$2" = "secret" ]; then
+      #{if secret_present?, do: "exit 0", else: "exit 1"}
+    fi
+    exit 0
+    """
+
+    helm = """
+    #!/bin/bash
+    printf 'helm %s\\n' "$*" >> "#{log}"
+    if [ "$1" = "repo" ] && [ "$2" = "list" ]; then
+      echo "falcosecurity https://falcosecurity.github.io/charts"
+    fi
+    exit 0
+    """
+
+    File.write!(Path.join(bin, "kubectl"), kubectl)
+    File.write!(Path.join(bin, "helm"), helm)
+    File.chmod!(Path.join(bin, "kubectl"), 0o755)
+    File.chmod!(Path.join(bin, "helm"), 0o755)
+
+    env =
+      System.get_env()
+      |> Map.put("PATH", bin <> ":" <> System.get_env("PATH", ""))
+      |> Map.to_list()
+
+    script_path = Path.join(bundle, "deploy.sh")
+    {output, status} = System.cmd("bash", [script_path], env: env, stderr_to_stdout: true)
+    commands = log |> File.read!() |> String.split("\n", trim: true)
+    {status, output, commands, bundle}
+  end
+
+  def run_update_command(command, short_id, opts \\ []) do
+    token = Keyword.get(opts, :token, "runtime-download-token")
+    root = Path.join(System.tmp_dir!(), "update-cmd-#{System.unique_integer([:positive])}")
+    work = Path.join(root, "work")
+    bin = Path.join(root, "bin")
+    curl_log = Path.join(root, "curl.log")
+    exec_log = Path.join(root, "exec.log")
+    archive = Path.join(root, "bundle.tar.gz")
+
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    File.mkdir_p!(work)
+    File.mkdir_p!(bin)
+    File.write!(curl_log, "")
+    File.write!(exec_log, "")
+
+    stage = Path.join(root, "stage")
+    pkg_dir = Path.join(stage, "collector-package-#{short_id}")
+    File.mkdir_p!(pkg_dir)
+
+    for script <- ["update.sh", "deploy.sh"] do
+      path = Path.join(pkg_dir, script)
+      File.write!(path, "#!/bin/bash\nprintf 'ran %s\\n' #{script} >> \"#{exec_log}\"\n")
+      File.chmod!(path, 0o755)
+    end
+
+    {_, 0} = System.cmd("tar", ["czf", archive, "-C", stage, "collector-package-#{short_id}"])
+
+    curl = """
+    #!/bin/bash
+    for arg in "$@"; do
+      printf '%s\\n' "$arg" >> "#{curl_log}"
+    done
+    cat "#{archive}"
+    """
+
+    sudo = """
+    #!/bin/bash
+    printf 'sudo %s\\n' "$*" >> "#{exec_log}"
+    exec "$@"
+    """
+
+    File.write!(Path.join(bin, "curl"), curl)
+    File.write!(Path.join(bin, "sudo"), sudo)
+    File.chmod!(Path.join(bin, "curl"), 0o755)
+    File.chmod!(Path.join(bin, "sudo"), 0o755)
+
+    env =
+      System.get_env()
+      |> Map.put("PATH", bin <> ":" <> System.get_env("PATH", ""))
+      |> Map.put("SERVICERADAR_DOWNLOAD_TOKEN", token)
+      |> Map.to_list()
+
+    {output, status} = System.cmd("bash", ["-c", command], cd: work, env: env, stderr_to_stdout: true)
+    curl_args = curl_log |> File.read!() |> String.split("\n", trim: true)
+    exec_lines = exec_log |> File.read!() |> String.split("\n", trim: true)
+    {status, output, curl_args, exec_lines}
   end
 
   defp stub_systemctl(log, service) do

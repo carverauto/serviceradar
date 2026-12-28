@@ -147,6 +147,11 @@ spec:
         secret:
           secretName: serviceradar-nats-creds
           optional: true
+          items:
+          - key: system.creds
+            path: system.creds
+          - key: platform.creds
+            path: platform.creds
       {{- end }}
       - name: datasvc-data
         {{- if $datasvcDataEnabled }}

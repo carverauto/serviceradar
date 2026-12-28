@@ -74,7 +74,7 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		payload.PackageID,
 	)
 
-	req, err := newBundleDownloadRequest(ctx, bundleURL, payload.Secret)
+	req, err := newBundleDownloadRequest(ctx, bundleURL, strings.TrimSpace(opts.Token))
 	if err != nil {
 		return err
 	}
@@ -120,18 +120,13 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		preferredConfig = strings.TrimSpace(payload.ConfigFile)
 	}
 
-	configName, err := selectCollectorConfig(configSrc, preferredConfig)
+	configNames, err := collectCollectorConfigs(configSrc, preferredConfig)
 	if err != nil {
 		return err
 	}
 
-	certFile := filepath.Join(certsSrc, "collector.pem")
-	keyFile := filepath.Join(certsSrc, "collector-key.pem")
-	caFile := filepath.Join(certsSrc, "ca-chain.pem")
 	credsFile := filepath.Join(credsSrc, bundleCollectorNATSCredsName)
-	configFile := filepath.Join(configSrc, configName)
-
-	if !fileExists(certFile) || !fileExists(keyFile) || !fileExists(caFile) || !fileExists(credsFile) || !fileExists(configFile) {
+	if !nonEmptyFileExists(credsFile) {
 		return ErrCollectorBundleIncomplete
 	}
 
@@ -140,11 +135,18 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 	configDir := defaultIfEmpty(opts.ConfigDir, "/etc/serviceradar")
 	collectorCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
 
+	hasBundledCerts, err := validateCollectorCertificates(certsSrc, certsDir)
+	if err != nil {
+		return err
+	}
+
 	if opts.SkipOverwrite {
-		if fileExists(filepath.Join(configDir, configName)) {
-			return fmt.Errorf("%w: %s", ErrCollectorConfigExists, filepath.Join(configDir, configName))
+		for _, configName := range configNames {
+			if fileExists(filepath.Join(configDir, configName)) {
+				return fmt.Errorf("%w: %s", ErrCollectorConfigExists, filepath.Join(configDir, configName))
+			}
 		}
-		if anyFileExists(certsDir, "collector.pem", "collector-key.pem", "ca-chain.pem") {
+		if hasBundledCerts && anyFileExists(certsDir, "collector.pem", "collector-key.pem", "ca-chain.pem") {
 			return fmt.Errorf("%w: %s", ErrCollectorCertsExist, certsDir)
 		}
 		if anyFileExists(credsDir, defaultCollectorNATSCredsName) {
@@ -162,28 +164,41 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		return fmt.Errorf("create config dir: %w", err)
 	}
 
-	if err := copyFileAtomic(certFile, filepath.Join(certsDir, "collector.pem"), 0644); err != nil {
-		return err
-	}
-	if err := copyFileAtomic(keyFile, filepath.Join(certsDir, "collector-key.pem"), 0600); err != nil {
-		return err
-	}
-	if err := copyFileAtomic(caFile, filepath.Join(certsDir, "ca-chain.pem"), 0644); err != nil {
-		return err
+	if hasBundledCerts {
+		certFile := filepath.Join(certsSrc, "collector.pem")
+		keyFile := filepath.Join(certsSrc, "collector-key.pem")
+		caFile := filepath.Join(certsSrc, "ca-chain.pem")
+
+		if err := copyFileAtomic(certFile, filepath.Join(certsDir, "collector.pem"), 0644); err != nil {
+			return err
+		}
+		if err := copyFileAtomic(keyFile, filepath.Join(certsDir, "collector-key.pem"), 0600); err != nil {
+			return err
+		}
+		if err := copyFileAtomic(caFile, filepath.Join(certsDir, "ca-chain.pem"), 0644); err != nil {
+			return err
+		}
 	}
 	if err := copyFileAtomic(credsFile, collectorCredsPath, 0600); err != nil {
 		return err
 	}
-	configBytes, err := rewriteCollectorConfigNATSCredsPath(configFile, collectorCredsPath)
-	if err != nil {
-		return err
-	}
-	if err := writeFileAtomic(filepath.Join(configDir, configName), configBytes, 0644); err != nil {
-		return fmt.Errorf("write collector config: %w", err)
+
+	writtenConfigs := make([]string, 0, len(configNames))
+	for _, configName := range configNames {
+		configFile := filepath.Join(configSrc, configName)
+		configBytes, err := rewriteCollectorConfigNATSCredsPath(configFile, collectorCredsPath)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(configDir, configName)
+		if err := writeFileAtomic(dest, configBytes, 0644); err != nil {
+			return fmt.Errorf("write collector config: %w", err)
+		}
+		writtenConfigs = append(writtenConfigs, dest)
 	}
 
 	if opts.Logf != nil {
-		opts.Logf("Collector enrollment complete. Wrote %s, certs to %s, creds to %s", filepath.Join(configDir, configName), certsDir, collectorCredsPath)
+		opts.Logf("Collector enrollment complete. Wrote %s, certs in %s, creds to %s", strings.Join(writtenConfigs, ", "), certsDir, collectorCredsPath)
 	}
 
 	return nil
@@ -354,17 +369,10 @@ func findBundleRoot(dir string) (string, error) {
 	return "", ErrCollectorBundleIncomplete
 }
 
-func selectCollectorConfig(configDir, preferred string) (string, error) {
-	if preferred != "" {
-		if fileExists(filepath.Join(configDir, preferred)) {
-			return preferred, nil
-		}
-		return "", ErrCollectorBundleIncomplete
-	}
-
+func collectCollectorConfigs(configDir, preferred string) ([]string, error) {
 	entries, err := os.ReadDir(configDir)
 	if err != nil {
-		return "", ErrCollectorBundleIncomplete
+		return nil, ErrCollectorBundleIncomplete
 	}
 
 	var files []string
@@ -375,11 +383,64 @@ func selectCollectorConfig(configDir, preferred string) (string, error) {
 	}
 
 	if len(files) == 0 {
-		return "", ErrCollectorBundleIncomplete
+		return nil, ErrCollectorBundleIncomplete
 	}
 
 	sort.Strings(files)
-	return files[0], nil
+
+	if preferred != "" {
+		found := false
+		for _, name := range files {
+			if name == preferred {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, ErrCollectorBundleIncomplete
+		}
+	}
+
+	return files, nil
+}
+
+func validateCollectorCertificates(certsSrc, certsDir string) (bool, error) {
+	certNames := []string{"collector.pem", "collector-key.pem", "ca-chain.pem"}
+	bundledCount := 0
+	for _, name := range certNames {
+		p := filepath.Join(certsSrc, name)
+		info, err := os.Stat(p)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return false, fmt.Errorf("stat %s: %w", p, err)
+		}
+		if info.IsDir() || info.Size() == 0 {
+			return false, ErrCollectorBundleIncomplete
+		}
+		bundledCount++
+	}
+
+	if bundledCount == len(certNames) {
+		return true, nil
+	}
+	if bundledCount != 0 {
+		return false, ErrCollectorBundleIncomplete
+	}
+
+	for _, name := range certNames {
+		if !nonEmptyFileExists(filepath.Join(certsDir, name)) {
+			return false, ErrCollectorBundleIncomplete
+		}
+	}
+
+	return false, nil
+}
+
+func nonEmptyFileExists(filePath string) bool {
+	info, err := os.Stat(filePath)
+	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
 func copyFileAtomic(src, dest string, mode os.FileMode) error {
