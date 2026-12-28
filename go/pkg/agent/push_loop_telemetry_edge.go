@@ -348,7 +348,7 @@ func stampTelemetryBatch(item telemetryEdgeItem) (*addonpb.TelemetryBatch, int) 
 	filtered := 0
 	kept := batch.Records[:0]
 	for _, record := range batch.Records {
-		if edgerecord.TelemetryPayloadKindRouted(record.GetPayloadKind()) {
+		if edgerecord.TelemetryPayloadKindRouted(record.GetPayloadKind()) && encodeTelemetryFields(record) {
 			kept = append(kept, record)
 		} else {
 			filtered++

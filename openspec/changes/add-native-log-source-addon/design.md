@@ -3,11 +3,7 @@ The native add-on contract is intentionally minimal: `AddonService` exposes exac
 
 PowerDNS protobuf logging is a producer-specific wire format. PowerDNS Recursor streams query/response messages, and RPZ policy decisions carry policy name, match dimension, trigger, hit, and action. ServiceRadar should not expose the cluster OTEL collector (`rust/otel`) to every DNS server to decode that local stream; the DNS VMs already run `serviceradar-agent` and should use the normal outbound, partition-attested agent path.
 
-Existing ServiceRadar patterns this change builds on (verified):
-- **Netprobe flow attribution is the forwarding template — but note the distinction.** Netprobe is *not* a go-plugin add-on; it is a capability-granted sidecar (`addons/netprobe/addon.yaml`: `supervision: systemd-service`) speaking a bespoke `NetprobeFrame` Unix-socket IPC, because it needs `CAP_BPF`/`CAP_NET_RAW`. What this change reuses from it is the **agent→gateway leg**: the agent drains a bounded queue, batches, and forwards via `AgentGatewayService.StreamStatus(stream GatewayStatusChunk)` using `GatewayServiceStatus.source="flow-attribution"`, with the batch serialized as opaque `bytes message` and a `dropped_since_last` counter (`go/pkg/agent/push_loop_flow_attribution.go`; limits 4096 events/chunk, 6 MiB/message, 32768/push tick). The PowerDNS add-on differs only in that it is an unprivileged go-plugin add-on emitting to the agent over the add-on gRPC contract rather than bespoke IPC.
-- **`db-event-writer` is the OCSF sink.** The Go consumer `go/pkg/consumers/db-event-writer` reads JSON OCSF events from NATS and inserts into `ocsf_events` via `InsertOCSFEvents` with `ON CONFLICT (id, time) DO NOTHING` (`go/pkg/db/ocsf_events.go:50`). Subjects are registered in core-elx `EventWriter` config, not in db-event-writer. (Note: Broadway in core-elx *consumes from* NATS — it is not the publish hop. The accurate path is: agent → gateway → core-elx publishes to a NATS subject → `db-event-writer` consumes → CNPG.)
-- **Trivy is the closest precedent** for a security finding → NATS (`trivy.report.>`) → core-elx processor → `ocsf_events` flow.
-- **OCSF taxonomy already exists.** `OCSF.class_dns_activity → 4003` is already defined (`elixir/.../event_writer/ocsf.ex:53`), just unused. `ocsf_events` (generic, JSONB-blob, 14-day) and `ocsf_network_activity` (dedicated wide-column hypertable for flows, 90-day, with rollup CAGGs) are both live — ServiceRadar already has both the "generic event store" and "dedicated wide-column table" precedents.
+The native add-on maps PowerDNS messages to the platform's DNS Activity class (4003). The agent and Core provide the existing edge record transport, grant checks, and authenticated source metadata. The Rust telemetry writer owns event persistence.
 
 ## Goals
 - Provide a reusable native add-on telemetry contract for local log sources, with backward compatibility for existing add-ons.
@@ -35,16 +31,16 @@ Extend `AddonService` with a new server-streaming RPC (add-on→agent), e.g. `rp
 - observed time and event time
 - stable event identity / idempotency key
 - payload kind enum (`ocsf_event`, `otel_log`, … extensible; PowerDNS uses `ocsf_event`)
-- payload bytes
+- payload bytes containing OTLP KeyValueList protobuf for OCSF events
 - local source metadata and producer counters (received / filtered / emitted / dropped, plus queue depth)
 
 Backward compatibility: an add-on advertises `native-telemetry:v1` in `InfoResponse.capabilities`; the agent only opens the telemetry RPC for add-ons that advertise it. Add-ons that implement only Info/Configure/Health continue to run unchanged and report no telemetry capability. This is the concrete mechanism behind the "Legacy native add-on remains compatible" scenario.
 
-### D3: Use the agent path for trust and tenancy
-The add-on emits only to the local agent over the go-plugin transport. The agent forwards accepted batches via `StreamStatus`; the gateway attaches partition/agent/gateway identity from the authenticated mTLS envelope. Identity is derived from the certificate CN format `<component_id>.<partition_id>.serviceradar` and the gateway **ignores client-supplied `partition`/`gateway_id`** (`serviceradar_agent_gateway` `resolve_partition/2` uses `identity.partition_id`, not the request field). Add-on-supplied identity is source metadata only.
+### D3. Authenticate the producer through the agent
+The add-on sends its batch to the local agent. The agent replaces any producer stamp with the configured assignment before spooling. Core checks the current grant against the assignment, authenticated agent, network scope, and authority epoch.
 
-### D4: Reuse existing OCSF event ingestion; no direct DB writes
-Target path: add-on → agent → gateway → core-elx → NATS (`pdns.ocsf`) → `db-event-writer` → `ocsf_events` (CNPG). Register `pdns.ocsf` (convention: `{domain}.{type}`, mirroring `trivy.report.>`) in `event_writer/config.ex` with a DNS RPZ processor modeled on `processors/trivy_reports.ex`, and add the subject→table mapping in db-event-writer. Direct DB writes from the add-on or DNS host are rejected. Direct DB writes *from core* are considered only if profiling shows the event-writer path cannot sustain policy-hit volume.
+### D4. Publish OCSF events through JetStream
+Core enriches the decoded fields and publishes a protobuf KeyValueList to `pdns.ocsf` for DNS Activity. Other classes use `events.ocsf.collector.v1`. The Rust writer selects the decoder by subject and rejects non-DNS classes on the DNS subject. The add-on never opens a database connection.
 
 ### D5: PowerDNS maps to OCSF DNS Activity (class_uid 4003), Security Control profile — RPZ is first-class, not `unmapped`
 Target **OCSF v1.8.0**, class **DNS Activity (`class_uid=4003`, `category_uid=4` Network Activity)**. `type_uid = 4003*100 + activity_id` → `400301` Query, `400302` Response. Class 4003 already embeds the **Security Control** profile, so `disposition_id`, `action_id`, and the `firewall_rule` object are native attributes — RPZ data does **not** go in `unmapped`. `severity_id` is the only *required* classification field.
@@ -82,11 +78,11 @@ RPZ action (`appliedPolicyKind`) → OCSF Security Control:
 
 PolicyType (match dimension) enum: `UNKNOWN=1, QNAME=2, CLIENTIP=3, RESPONSEIP=4, NSDNAME=5, NSIP=6`. Store the OCSF schema version on each row for forward-compat.
 
-### D6: Forward via existing `StreamStatus` with a `source` discriminator — no new gateway RPC
-Open question resolved: the agent forwards add-on telemetry on the existing `AgentGatewayService.StreamStatus` using `GatewayServiceStatus.source="addon:<addon_id>"` (e.g. `addon:powerdns`), with the `TelemetryBatch` serialized into `bytes message`. Rationale: the source-discriminator pattern is already proven (`status`, `results`, `sysmon-metrics`, `plugin-telemetry`, `flow-attribution`); `StreamStatus` already handles 16 MiB chunks / 64 MiB windows (flow-attribution pushes up to 15 MiB messages), far above RPZ-only batch sizes; core already routes on `source` and the gateway already attests identity (D3). A dedicated RPC would duplicate framing, windowing, retry, and backpressure for no benefit. Reserve an `addon:` source prefix to avoid collisions with native sources.
+### D6. Replay the same logical records
+Core derives each `Nats-Msg-Id` from the edge record id and the original index in the batch. Only a successful PubAck completes a publish. A partial failure returns the batch for redelivery, and JetStream deduplicates accepted records within the duplicate window.
 
-### D7: Persist in `ocsf_events` keyed on `class_uid=4003` for v1; graduate to a dedicated table only if profiling demands it
-v1 writes DNS events to the generic `ocsf_events` store via db-event-writer's existing OCSF insert (`ON CONFLICT (id, time)`), the minimal-code path consistent with D4 and the project's "simplicity first" rule. Default RPZ-hit-only volume is low by design, so the generic store is appropriate. The known trade-off: `ocsf_events` indexes only `time`/`severity_id` and stores endpoints as JSONB, so CTI predicates on `query.hostname`/`firewall_rule.name`/`client_ip` rely on JSONB extraction.
+### D7. Store DNS Activity in the events table
+The writer projects the event to the selected telemetry backend using CNPG binary COPY or StarRocks stream load. DNS Activity uses `class_uid=4003`. Existing SRQL event queries can filter by this class.
 
 Escalation path (mirrors D4's philosophy, and ServiceRadar already has the precedent in `ocsf_network_activity`): if profiling shows CTI dashboards/rollups on (domain, client_ip, policy, action) cannot be served from the JSONB store at observed volume, graduate to either (a) generated/indexed columns + a DNS-specific TimescaleDB continuous aggregate (blocked-by-policy, top-blocked-domains) on `ocsf_events`, or (b) a dedicated `ocsf_dns_activity` wide-column hypertable following the `ocsf_network_activity` migration/CAGG pattern, with an SRQL catalog entry exposing `queried_domain`/`client_ip`/`dns_server`/`policy_name`/`policy_action` as indexed scalar filter fields. This decision is reversible because the write contract (OCSF 4003 JSON) and idempotency key (`id`,`time`) are stable regardless of physical table.
 

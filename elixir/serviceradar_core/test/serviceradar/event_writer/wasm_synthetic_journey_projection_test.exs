@@ -255,8 +255,7 @@ defmodule ServiceRadar.EventWriter.WasmSyntheticJourneyProjectionTest do
 
     assert {:ok, %EdgeRecordV1{} = decoded_record} = WireDecode.decode_record(edge_bytes)
 
-    assert {:ok,
-            {%TelemetryBatch{} = decoded_batch, _body, %{type: "plugin", id: @assignment_id}}} =
+    assert {:ok, {%TelemetryBatch{} = decoded_batch, %{type: "plugin", id: @assignment_id}}} =
              TelemetryBatchProjector.decode(decoded_record)
 
     [tele_rec] = decoded_batch.records

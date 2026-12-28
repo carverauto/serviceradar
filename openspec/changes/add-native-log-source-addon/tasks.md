@@ -8,9 +8,9 @@
 
 ## 2. Agent and Gateway Routing
 - [x] 2.1 Add agent-side batching, bounded queues, size limits, backpressure handling, and cumulative + delta drop counters for add-on telemetry (template: `go/pkg/agent/push_loop_flow_attribution.go`).
-- [x] 2.2 Forward batches via `AgentGatewayService.StreamStatus` using `GatewayServiceStatus.source="addon:<addon_id>"` with the `TelemetryBatch` serialized into `bytes message`; reserve the `addon:` source prefix. Do NOT add a new gateway RPC.
-- [x] 2.3 Add core routing for the `addon:*` source discriminator, preserving payload kind and event identity/idempotency keys.
-- [x] 2.4 Add tests proving tenant/partition/gateway/agent identity is taken from the gateway-authenticated mTLS envelope (`<component_id>.<partition_id>.serviceradar`), not from add-on- or client-supplied fields.
+- [x] 2.2 Forward bounded telemetry batches as durable edge records with a host-stamped producer.
+- [x] 2.3 Route add-on records through Core and retain deterministic per-record message ids on retries.
+- [x] 2.4 Test that the attested agent, partition and producer take precedence over add-on metadata.
 
 ## 3. PowerDNS Rust Add-On
 - [x] 3.1 Vendor `dnsmessage.proto` from the canonical `PowerDNS/dnsmessage` repo (MIT), pinned to a recorded git tag/commit; generate Rust with prost-build (proto2 → `Option<T>` scalars). NOT from `pdns/pdns`.
@@ -22,8 +22,8 @@
 - [x] 3.7 Expose Health degradation + counters for listener errors, decode failures, queue pressure, and dropped records.
 
 ## 4. OCSF Ingestion (reuse existing path)
-- [x] 4.1 Register the `pdns.ocsf` NATS subject in `elixir/serviceradar_core/.../event_writer/config.ex` (convention `{domain}.{type}`, like `trivy.report.>`) and add a DNS RPZ processor modeled on `processors/trivy_reports.ex`; reuse `OCSF.class_dns_activity` (`ocsf.ex:53`).
-- [x] 4.2 Add the `pdns.ocsf` → `ocsf_events` subject/table mapping in `go/pkg/consumers/db-event-writer`; rely on the existing `InsertOCSFEvents` `ON CONFLICT (id, time) DO NOTHING` for idempotency.
+- [x] 4.1 Publish DNS Activity protobuf on `pdns.ocsf` with a JetStream PubAck.
+- [x] 4.2 Decode the subject in the Rust writer and reject any class other than DNS Activity.
 - [x] 4.3 Ensure emitted events carry the required/recommended OCSF fields (`id`, `time`, `class_uid`, `category_uid`, `type_uid`, `activity_id`, `severity_id`) and preserve PowerDNS source extras in `unmapped`/`enrichments` for re-projection — without storing unbounded raw payloads by default.
 - [x] 4.4 Expose DNS events to SRQL (v1: `events` filtered by `class_uid=4003`; confirm whether a dedicated `dns_events` catalog entity is added now or at the D7 escalation).
 - [x] 4.5 Document the D7 escalation trigger and target (generated/indexed columns + DNS CAGG on `ocsf_events`, or a dedicated `ocsf_dns_activity` hypertable per the `ocsf_network_activity` pattern) so the upgrade path is unambiguous if profiling demands it.
@@ -35,6 +35,6 @@
 
 ## 6. Verification
 - [x] 6.1 Unit tests for PowerDNS protobuf decoding fixtures (incl. all `appliedPolicyKind` values) and RPZ → OCSF 4003 mapping (action_id/disposition_id/firewall_rule).
-- [x] 6.2 Integration tests for add-on → agent → `StreamStatus`/`source=addon:powerdns` routing with bounded batches and drop-counter reporting.
-- [x] 6.3 db-event-writer persistence tests for DNS OCSF events incl. duplicate-batch dedup via `ON CONFLICT (id, time)`.
+- [x] 6.2 Exercise add-on routing, grant refusal and redelivery in Core's edge projector tests.
+- [x] 6.3 Verify SDK protobuf field parity, both storage formats and steady-state allocation bounds in the Rust writer.
 - [x] 6.4 Validate OpenSpec with `openspec validate add-native-log-source-addon --strict`.

@@ -3,23 +3,11 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
   Projects `serviceradar.telemetry.batch` edge records onto the destinations
   plugin and add-on telemetry has today.
 
-  The legacy path sends an SDK `TelemetryBatch` as a gateway status push: the
-  gateway publishes its `serviceradar_metrics` records onto
-  `metrics.timeseries.<type>.<name>` (attested to the authenticated agent),
-  and core's `ServiceRadar.Ingestion.StatusIngestor` routes the OCSF event
-  and OTel log records to their streams and feeds `discovery_v1` records to
-  the discovery ingestor. This projector does exactly that routing for a
-  durable record, so storage and every downstream consumer are unchanged:
-
-    * `serviceradar_metrics` records are attested here (the gateway never
-      decodes a durable payload) and published with a PubAck under a
-      deterministic per-record message id derived from the record's event
-      id, so the redelivery of a record whose ledger commit failed after the
-      publish is stored once within the stream's duplicate window.
-    * Every other admitted kind goes through the status ingestor under the
-      same `plugin:<id>` / `addon:<id>` source the agent's status push
-      carried, which routes OCSF events, OTel logs and discovery to today's
-      destinations and no-ops the metric records this projector handled.
+  Core checks the grant and attests the decoded batch once. Metrics, external
+  topology, OCSF events and logs publish with a JetStream PubAck and a
+  deterministic message id derived from the edge event id and original record
+  index. If a later publish or the ledger commit fails, the stream's duplicate
+  window covers the retry. Discovery records go to the discovery ingestor.
 
   Which instance produced a batch comes from the host stamp the agent writes
   into the batch source metadata (`serviceradar.producer_type` /
@@ -95,7 +83,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
            check(length(batch.records) == record.projected_row_count, :telemetry_batch_row_count),
          {:ok, producer} <- producer(batch),
          :ok <- check_kinds(batch.records, producer) do
-      {:ok, {batch, body, producer}}
+      {:ok, {batch, producer}}
     end
   end
 
@@ -112,7 +100,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
   succeed, so a redelivery does not count the batch twice.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, {%Batch{} = batch, body, producer}, opts) do
+  def publish(%EdgeRecordV1{} = record, {%Batch{} = batch, producer}, opts) do
     context = record.producer_context
     agent_id = context.origin_principal_id
     check_grant_fn = Keyword.get(opts, :check_grant_fn, &OutputGrants.check_current/5)
@@ -128,7 +116,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
          {:ok, partition} <- partition(record.network_scope_id, opts),
          :ok <- publish_metrics(record, batch, producer, agent_id, partition, opts),
          :ok <- publish_external_topology(record, batch, producer, agent_id, opts),
-         :ok <- maybe_route_via_status_ingestor(batch, body, producer, agent_id, partition) do
+         :ok <- route_batch(record, batch, producer, agent_id, partition, opts) do
       emit_spool_counters(batch, producer, agent_id)
     else
       {:error, :output_grant_not_current} -> {:refused, :output_grant_not_current}
@@ -210,7 +198,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
   defp attest(batch, producer, agent_id, partition, ingress_id) do
     resource = batch.resource || %MetricResource{}
     identity = batch.ingest_identity || %IngestIdentity{}
-    {service_name, service_type} = legacy_service(producer)
+    {service_name, service_type} = metric_service(producer)
 
     %{
       batch
@@ -235,15 +223,27 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
     }
   end
 
-  defp maybe_route_via_status_ingestor(
-         %Batch{records: records},
-         body,
-         producer,
-         agent_id,
-         partition
-       ) do
-    if Enum.any?(records, &(&1.payload_kind in @status_ingestor_kinds)) do
-      route_via_status_ingestor(body, producer, agent_id, partition)
+  defp route_batch(record, batch, producer, agent_id, partition, opts) do
+    if Enum.any?(batch.records, &(&1.payload_kind in @status_ingestor_kinds)) do
+      event_id = Ecto.UUID.load!(record.event_id)
+
+      metadata = %{
+        producer_type: if(producer.type == "plugin", do: :plugin, else: :addon),
+        producer_id: producer.id,
+        partition_id: partition,
+        agent_id: agent_id,
+        gateway_id: nil,
+        source_ip: nil
+      }
+
+      route_opts =
+        [return_transport_errors: true, msg_id_for: &derived_msg_id(event_id, &1)] ++
+          Keyword.take(opts, [:request])
+
+      case StatusIngestor.publish_batch(batch, metadata, route_opts) do
+        :ok -> :ok
+        {:error, reason} -> {:error, {:telemetry_route_failed, reason}}
+      end
     else
       :ok
     end
@@ -331,27 +331,8 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
   defp optional_list?(nil), do: true
   defp optional_list?(val), do: is_list(val)
 
-  defp route_via_status_ingestor(body, producer, agent_id, partition) do
-    {service_name, service_type} = legacy_service(producer)
-
-    status = %{
-      agent_id: agent_id,
-      partition: partition,
-      service_name: service_name,
-      service_type: service_type,
-      source: "#{producer.type}:#{producer.id}",
-      message: body,
-      available: true
-    }
-
-    case StatusIngestor.ingest(status, return_transport_errors: true) do
-      :ok -> :ok
-      {:error, reason} -> {:error, {:telemetry_route_failed, reason}}
-    end
-  end
-
-  defp legacy_service(%{type: "plugin"}), do: {"plugin-telemetry", "plugin"}
-  defp legacy_service(%{type: "addon"}), do: {"addon-telemetry", "native-addon"}
+  defp metric_service(%{type: "plugin"}), do: {"plugin-telemetry", "plugin"}
+  defp metric_service(%{type: "addon"}), do: {"addon-telemetry", "native-addon"}
 
   defp attested_source(%{type: "plugin"}), do: "wasm-plugin"
   defp attested_source(%{type: "addon"}), do: "native-addon"
@@ -399,7 +380,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
 
   defp token(_value), do: nil
 
-  # One deterministic message id per metric payload in the batch: the same
+  # One deterministic message id per published payload in the batch: the same
   # redelivered record derives the same ids, so the stream's duplicate
   # window stores each publish once.
   defp derived_msg_id(event_id, index) do

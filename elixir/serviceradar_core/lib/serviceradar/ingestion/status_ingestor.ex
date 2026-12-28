@@ -4,8 +4,11 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   alias Serviceradar.Agent.Addon.V1.TelemetryBatch
   alias Serviceradar.Agent.Addon.V1.TelemetryRecord
   alias ServiceRadar.EventWriter.OCSF
+  alias ServiceRadar.Ingestion.TelemetryFields
+  alias ServiceRadar.Ingestion.TelemetryLog
+  alias ServiceRadar.Ingestion.TelemetryMetadata
   alias ServiceRadar.Inventory.DiscoveryIngestor
-  alias ServiceRadar.NATS.Connection
+  alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
   alias ServiceRadar.Observability.AnomalyDetection.SeriesKey
   alias ServiceRadar.Observability.CausalPredictionSubject
@@ -16,22 +19,8 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   @plugin_source_prefix "plugin:"
   @addon_ocsf_subject "pdns.ocsf"
   @addon_otel_log_subject "logs.otel.addon"
-  @plugin_ocsf_subject "events.ocsf.processed"
+  @collector_ocsf_subject "events.ocsf.collector.v1"
   @plugin_otel_log_subject "logs.otel.plugin"
-  @signal_schema_metadata_keys %{
-    producer_id: "serviceradar.signal_schema.producer_id",
-    producer_version: "serviceradar.signal_schema.producer_version",
-    schema_id: "serviceradar.signal_schema.schema_id",
-    schema_version: "serviceradar.signal_schema.schema_version",
-    display_contract_id: "serviceradar.signal_schema.display_contract_id",
-    display_contract_version: "serviceradar.signal_schema.display_contract_version",
-    display_contract: "serviceradar.signal_schema.display_contract",
-    signal_type: "serviceradar.signal_schema.signal_type",
-    payload_kind: "serviceradar.signal_schema.payload_kind"
-  }
-  @signal_schema_ref_max_length 160
-  @signal_schema_path_max_length 240
-
   @telemetry_batch_received [
     :serviceradar,
     :event_writer,
@@ -92,8 +81,8 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
     }
 
     case decode_addon_telemetry_batch(message) do
-      {:ok, %TelemetryBatch{records: records} = batch} ->
-        publish_package_telemetry_records(records || [], batch, metadata, opts)
+      {:ok, %TelemetryBatch{} = batch} ->
+        publish_batch(batch, metadata, opts)
 
       :error ->
         Logger.warning(
@@ -121,9 +110,12 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
 
   defp decode_addon_telemetry_batch(_), do: :error
 
-  defp publish_package_telemetry_records(records, batch, metadata, opts) do
-    Enum.reduce_while(records, :ok, fn %TelemetryRecord{} = record, :ok ->
-      case publish_package_telemetry_record(record, batch, metadata, opts) do
+  @doc false
+  def publish_batch(%TelemetryBatch{records: records} = batch, metadata, opts) do
+    records
+    |> Stream.with_index()
+    |> Enum.reduce_while(:ok, fn {record, index}, :ok ->
+      case publish_package_telemetry_record(record, batch, metadata, [{:index, index} | opts]) do
         :ok -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
       end
@@ -237,7 +229,7 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
          metadata,
          opts
        ) do
-    with {:ok, event} <- decode_json_payload(payload),
+    with {:ok, event} <- TelemetryFields.decode(payload),
          :ok <- ensure_ocsf_shape(event, metadata) do
       if anomaly_verdict?(event) do
         publish_edge_anomaly_verdict(event, metadata, opts)
@@ -256,24 +248,24 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   end
 
   defp publish_generic_ocsf_event(event, record, batch, metadata, opts) do
-    with {:ok, enriched} <- enrich_ocsf_event(event, record, batch, metadata),
-         {:ok, json} <- Jason.encode(enriched) do
-      publish_or_report("OCSF", ocsf_subject(metadata, enriched), json, metadata, opts)
-    else
+    case TelemetryMetadata.enrich_ocsf_event(event, record, batch, metadata) do
+      {:ok, enriched} ->
+        publish_or_report(
+          "OCSF",
+          ocsf_subject(metadata, enriched),
+          TelemetryFields.encode!(enriched),
+          metadata,
+          opts
+        )
+
       {:error, reason} ->
         log_package_telemetry_publish_failure("OCSF", reason, metadata)
     end
   end
 
-  # An edge anomaly add-on emits an OCSF Detection Finding shaped as a causal
-  # anomaly verdict (signal_type=causal, event_type=anomaly). Route it onto the
-  # prediction spine (signals.analytics.predictions.<series>) so the
-  # EventWriter AnalyticsSignals processor persists + alert-enqueues it through the
-  # same OCSF finding path, instead of the generic OCSF add-on subject. The
-  # verdict_source label (edge-spike) rides through in the body and is surfaced
-  # by AnalyticsSignals.
+  # The prediction owner consumes edge verdicts with the same series key as
+  # centrally generated signals. Keep the two wire formats on distinct subjects.
   defp anomaly_verdict?(event) when is_map(event) do
-    # 1.f3 dual-consume: accept the honest new routing value alongside the legacy "causal".
     Map.get(event, "signal_type") in ["causal", "prediction"] and
       Map.get(event, "event_type") == "anomaly"
   end
@@ -290,15 +282,8 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
     series_key = canonical_series_key(Map.get(event, "source_identity"), metadata) || hint
 
     event = rekey_anomaly_verdict(event, series_key)
-    subject = causal_prediction_subject(series_key)
-
-    case Jason.encode(event) do
-      {:ok, json} ->
-        publish_or_report("anomaly_verdict", subject, json, metadata, opts)
-
-      {:error, reason} ->
-        log_package_telemetry_publish_failure("anomaly_verdict", reason, metadata)
-    end
+    subject = CausalPredictionSubject.edge(series_key)
+    publish_or_report("anomaly_verdict", subject, TelemetryFields.encode!(event), metadata, opts)
   end
 
   defp canonical_series_key(source_identity, metadata) when is_map(source_identity) do
@@ -306,12 +291,6 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   end
 
   defp canonical_series_key(_source_identity, _metadata), do: nil
-
-  defp causal_prediction_subject(series_key) when is_binary(series_key) and series_key != "" do
-    CausalPredictionSubject.build(series_key)
-  end
-
-  defp causal_prediction_subject(_series_key), do: CausalPredictionSubject.build(nil)
 
   # Stamp the canonical key onto the persisted verdict so AnalyticsSignals stores it
   # under the same series_key edge-derived consumers use (and the producer hint becomes dead
@@ -334,7 +313,7 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   # REC10 (fj #3788): the events-vs-metrics plane is selected from the producer's
   # `payload_kind`, which is untrusted. Without this guard, a metric body a plugin
   # mislabels as an OCSF event would be published verbatim onto the events stream
-  # (and only the consumer-side guardrail in Processors.Events would catch it).
+  # (and only the Rust writer would catch it).
   # Reject it at the source: a real OCSF event always carries `class_uid` and never
   # carries metric-only fields (`temporality`/`points`/`serviceradar.metric.*`).
   defp ensure_ocsf_shape(event, metadata) when is_map(event) do
@@ -386,10 +365,10 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
          metadata,
          opts
        ) do
-    with {:ok, log} <- decode_json_payload(payload),
-         {:ok, enriched} <- enrich_otel_log(log, record, batch, metadata),
-         {:ok, json} <- Jason.encode(enriched) do
-      publish_or_report("OTEL log", otel_log_subject(metadata), json, metadata, opts)
+    with {:ok, log} <- TelemetryFields.decode(payload),
+         {:ok, enriched} <- TelemetryMetadata.enrich_otel_log(log, record, batch, metadata),
+         {:ok, request} <- TelemetryLog.encode(enriched, record) do
+      publish_or_report("OTEL log", otel_log_subject(metadata), request, metadata, opts)
     else
       {:error, reason} ->
         log_package_telemetry_publish_failure("OTEL log", reason, metadata)
@@ -397,7 +376,7 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   end
 
   defp publish_or_report(signal_type, subject, payload, metadata, opts) do
-    case publish(addon_telemetry_publisher(), subject, payload) do
+    case publish(subject, payload, opts) do
       :ok ->
         :ok
 
@@ -438,75 +417,12 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
 
   defp otel_log_record?(_), do: false
 
-  defp decode_json_payload(payload) when is_binary(payload) and byte_size(payload) > 0 do
-    Jason.decode(payload)
-  end
-
-  defp decode_json_payload(_), do: {:error, :empty_payload}
-
-  defp enrich_ocsf_event(event, record, batch, metadata) when is_map(event) do
-    existing_metadata = map_value(event["metadata"])
-    signal_schema = signal_schema_ref(record.metadata)
-
-    ocsf_metadata =
-      existing_metadata
-      |> Map.put_new("product", %{"name" => "ServiceRadar"})
-      |> Map.put("service_radar", service_radar_metadata(record, batch, metadata))
-      |> maybe_put_signal_schema(signal_schema)
-
-    {:ok, Map.put(event, "metadata", ocsf_metadata)}
-  end
-
-  defp enrich_ocsf_event(_event, _record, _batch, _metadata), do: {:error, :invalid_ocsf_event}
-
-  defp enrich_otel_log(log, record, batch, metadata) when is_map(log) do
-    signal_schema = signal_schema_ref(record.metadata)
-
-    service_radar =
-      record
-      |> service_radar_metadata(batch, metadata)
-      |> maybe_put_flat_signal_schema(signal_schema)
-
-    attributes =
-      log
-      |> Map.get("attributes", %{})
-      |> map_value()
-      |> Map.put("service_radar", service_radar)
-
-    {:ok, Map.put(log, "attributes", attributes)}
-  end
-
-  defp enrich_otel_log(_log, _record, _batch, _metadata), do: {:error, :invalid_otel_log}
-
-  defp service_radar_metadata(record, batch, metadata) do
-    source = batch.source
-
-    base = %{
-      "agent_id" => metadata.agent_id,
-      "gateway_id" => metadata.gateway_id,
-      "partition_id" => metadata.partition_id,
-      "source_ip" => metadata.source_ip,
-      "source_type" => source && source.source_type,
-      "source_instance" => source && source.source_instance,
-      "event_id" => record.event_id,
-      "observed_time_unix_nano" => record.observed_time_unix_nano,
-      "event_time_unix_nano" => record.event_time_unix_nano
-    }
-
-    case metadata.producer_type do
-      :plugin -> Map.put(base, "plugin_id", metadata.producer_id)
-      _ -> Map.put(base, "addon_id", metadata.producer_id)
-    end
-  end
-
-  # Only DNS Activity belongs on the PowerDNS subject: its EventWriter processor keeps
-  # class 4003 and drops everything else. Any other add-on event (an otel-addon spool
-  # alert, an anomaly-addon shed notice) goes to the generic OCSF event stream, the
-  # same one plugins use; routing it to pdns.ocsf discarded it.
-  defp ocsf_subject(%{producer_type: :plugin}, _event), do: @plugin_ocsf_subject
+  # The Rust PowerDNS transform accepts DNS Activity (class 4003) only.
+  # Plugins and other add-on events share a dedicated binary events subject.
+  defp ocsf_subject(%{producer_type: :plugin}, _event), do: @collector_ocsf_subject
 
   defp ocsf_subject(_metadata, event) do
-    if dns_activity?(event), do: @addon_ocsf_subject, else: @plugin_ocsf_subject
+    if dns_activity?(event), do: @addon_ocsf_subject, else: @collector_ocsf_subject
   end
 
   defp dns_activity?(%{"class_uid" => class_uid}) do
@@ -527,105 +443,26 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   defp otel_log_subject(%{producer_type: :plugin}), do: @plugin_otel_log_subject
   defp otel_log_subject(_metadata), do: @addon_otel_log_subject
 
-  defp signal_schema_ref(metadata) when is_map(metadata) do
-    ref = %{
-      "producer_id" => metadata_value(metadata, :producer_id),
-      "producer_version" => metadata_value(metadata, :producer_version),
-      "schema_id" => metadata_value(metadata, :schema_id),
-      "schema_version" => metadata_value(metadata, :schema_version),
-      "display_contract_id" => metadata_value(metadata, :display_contract_id),
-      "display_contract_version" => metadata_value(metadata, :display_contract_version),
-      "display_contract" => metadata_value(metadata, :display_contract),
-      "signal_type" => metadata_value(metadata, :signal_type),
-      "payload_kind" => metadata_value(metadata, :payload_kind)
-    }
+  defp publish(subject, payload, opts) do
+    config = Application.get_env(:serviceradar_core, ServiceRadar.StatusHandler, [])
 
-    if valid_signal_schema_ref?(ref) do
-      ref
-      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-      |> Map.new()
+    case Keyword.get(config, :addon_telemetry_publisher) do
+      nil ->
+        msg_id = if derive = opts[:msg_id_for], do: derive.(opts[:index])
+
+        JetStreamPublish.publish(
+          subject,
+          payload,
+          [msg_id: msg_id] ++ Keyword.take(opts, [:request])
+        )
+
+      {mod, fun, args} ->
+        apply(mod, fun, [subject, payload | args])
+
+      fun when is_function(fun, 2) ->
+        fun.(subject, payload)
     end
   end
-
-  defp signal_schema_ref(_metadata), do: nil
-
-  defp metadata_value(metadata, key) do
-    metadata_key = Map.fetch!(@signal_schema_metadata_keys, key)
-
-    case Map.get(metadata, metadata_key) do
-      value when is_binary(value) ->
-        value = String.trim(value)
-        if value == "", do: nil, else: value
-
-      _ ->
-        nil
-    end
-  end
-
-  defp valid_signal_schema_ref?(ref) do
-    ref_id?(ref["schema_id"]) and semver?(ref["schema_version"]) and
-      ref_id?(ref["display_contract_id"]) and semver?(ref["display_contract_version"]) and
-      optional_ref_id?(ref["producer_id"]) and optional_semver?(ref["producer_version"]) and
-      optional_bundle_path?(ref["display_contract"]) and ref["signal_type"] in ["event", "log"] and
-      ref["payload_kind"] in ["ocsf_event", "otel_log"]
-  end
-
-  defp ref_id?(value)
-       when is_binary(value) and byte_size(value) <= @signal_schema_ref_max_length do
-    Regex.match?(~r/^[a-z0-9][a-z0-9_.-]*$/, value)
-  end
-
-  defp ref_id?(_value), do: false
-
-  defp optional_ref_id?(nil), do: true
-  defp optional_ref_id?(value), do: ref_id?(value)
-
-  defp semver?(value) when is_binary(value) do
-    case Version.parse(value) do
-      {:ok, _version} -> true
-      :error -> false
-    end
-  end
-
-  defp semver?(_value), do: false
-
-  defp optional_semver?(nil), do: true
-  defp optional_semver?(value), do: semver?(value)
-
-  defp optional_bundle_path?(nil), do: true
-
-  defp optional_bundle_path?(value)
-       when is_binary(value) and byte_size(value) <= @signal_schema_path_max_length do
-    not String.starts_with?(value, "/") and String.ends_with?(value, ".json") and
-      not Enum.any?(String.split(value, "/"), &(&1 == ".."))
-  end
-
-  defp optional_bundle_path?(_value), do: false
-
-  defp maybe_put_signal_schema(metadata, nil), do: metadata
-
-  defp maybe_put_signal_schema(metadata, signal_schema),
-    do: update_in(metadata, ["service_radar"], &Map.put(&1, "signal_schema", signal_schema))
-
-  defp maybe_put_flat_signal_schema(metadata, nil), do: metadata
-
-  defp maybe_put_flat_signal_schema(metadata, signal_schema),
-    do: Map.put(metadata, "signal_schema", signal_schema)
-
-  defp map_value(value) when is_map(value), do: value
-  defp map_value(_), do: %{}
-
-  defp addon_telemetry_publisher do
-    :serviceradar_core
-    |> Application.get_env(ServiceRadar.StatusHandler, [])
-    |> Keyword.get(:addon_telemetry_publisher, {Connection, :publish, []})
-  end
-
-  defp publish({mod, fun, extra_args}, subject, payload) do
-    apply(mod, fun, [subject, payload | extra_args])
-  end
-
-  defp publish(fun, subject, payload) when is_function(fun, 2), do: fun.(subject, payload)
 
   defp byte_size_or_nil(value) when is_binary(value), do: byte_size(value)
   defp byte_size_or_nil(_), do: nil

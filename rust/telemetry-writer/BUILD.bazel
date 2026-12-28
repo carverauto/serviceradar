@@ -67,6 +67,7 @@ rust_test(
         cargo_only = True,
         normal_dev = True,
     ) + [
+        "//rust/addon-sdk:addon_sdk",
         "//rust/snmp-mib:snmp_mib",
         "//rust/snmp-trap:snmp_trap",
     ],
@@ -84,7 +85,7 @@ rust_test(
     name = "transform_floor_gate",
     srcs = glob(["benches/transform_floor/**/*.rs"]) + ["fixtures/wire.rs"],
     crate_root = "benches/transform_floor/main.rs",
-    deps = _INTEGRATION_TEST_DEPS,
+    deps = _INTEGRATION_TEST_DEPS + ["//rust/addon-sdk:addon_sdk"],
 )
 
 rust_test(
@@ -104,7 +105,7 @@ rust_test(
     crate_root = "tests/parity_oracle/main.rs",
     compile_data = ["fixtures/oracle/manifest.json"],
     data = ["fixtures/oracle/manifest.json"],
-    deps = _INTEGRATION_TEST_DEPS,
+    deps = _INTEGRATION_TEST_DEPS + ["//rust/addon-sdk:addon_sdk"],
 )
 
 rust_test(
@@ -121,6 +122,16 @@ rust_test(
         "@platforms//cpu:x86_64",
     ],
     deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "collector_fields_test",
+    srcs = ["tests/collector_fields.rs"],
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
+    },
+    deps = _INTEGRATION_TEST_DEPS + ["//rust/addon-sdk:addon_sdk"],
 )
 
 rust_test(

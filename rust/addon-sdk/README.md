@@ -18,6 +18,17 @@ The helper wraps one encoded `serviceradar.metric.v1.MetricBatch` in a
 in [Data Pipeline](../../docs/docs/data-pipeline.md). Add-ons must not smuggle
 metrics through JSON plugin results or source-specific JSON arrays.
 
+## Native events
+
+Use `addon_sdk::ocsf_event_record` with the owned event fields. It creates a
+protobuf OTLP `KeyValueList` and sets `serviceradar.payload_codec` to
+`otlp.kvlist.v1`. Integer nanosecond timestamps retain their precision. Send
+that record in the telemetry batch. Core attaches the authenticated agent
+and partition, then waits for JetStream to confirm storage. The Rust writer
+reads DNS Activity (class 4003) on `pdns.ocsf` and generic events on
+`events.ocsf.collector.v1`. The agent accepts structured plugin input locally
+and encodes it before spooling.
+
 ## Quick start
 
 ```rust

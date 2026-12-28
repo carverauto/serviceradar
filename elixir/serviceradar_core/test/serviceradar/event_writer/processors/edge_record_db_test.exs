@@ -73,6 +73,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Partition
   alias ServiceRadar.Ingestion.ResultIngestor
+  alias ServiceRadar.Ingestion.TelemetryFields
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceAgentAvailability
   alias ServiceRadar.Inventory.DevicePubSub
@@ -1422,7 +1423,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
           metrics_telemetry_record(),
           %TelemetryRecord{
             payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
-            payload: ~s({"class_uid":4003,"message":"synthetic"})
+            payload: TelemetryFields.encode!(%{"class_uid" => 4003, "message" => "synthetic"})
           }
         ])
 
@@ -1442,8 +1443,8 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
       assert published.ingest_identity.producer_id == "assignment-telemetry-1"
       assert published.ingest_identity.producer_kind == "plugin"
 
-      assert_received {:telemetry_routed, "events.ocsf.processed", routed}
-      assert Jason.decode!(routed)["class_uid"] == 4003
+      assert_received {:telemetry_routed, "events.ocsf.collector.v1", routed}
+      assert {:ok, %{"class_uid" => 4003}} = TelemetryFields.decode(routed)
       assert ledger_count(frame.record) == 1
 
       assert {:ok, :replay} =
@@ -1459,7 +1460,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
           [
             %TelemetryRecord{
               payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
-              payload: ~s({"class_uid":4003,"message":"synthetic"})
+              payload: TelemetryFields.encode!(%{"class_uid" => 4003, "message" => "synthetic"})
             }
           ],
           producer_type: "addon",
@@ -1517,7 +1518,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
           [
             %TelemetryRecord{
               payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
-              payload: ~s({"class_uid":4003,"message":"synthetic"})
+              payload: TelemetryFields.encode!(%{"class_uid" => 4003, "message" => "synthetic"})
             }
           ],
           counters: %TelemetryCounters{received: 1, emitted: 1}
@@ -1561,7 +1562,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
       assert {:ok, :inserted} =
                EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo, request: stored_ack())
 
-      assert_received {:telemetry_routed, "events.ocsf.processed", _routed}
+      assert_received {:telemetry_routed, "events.ocsf.collector.v1", _routed}
       assert_received {:plugin_metrics_spool, %{received: 1, emitted: 1}, _metadata}
       assert ledger_count(frame.record) == 1
     end

@@ -20,6 +20,7 @@
 
 mod axis_mqtt;
 mod axis_rule;
+pub(crate) mod collector;
 mod falco;
 mod finding;
 mod helpers;

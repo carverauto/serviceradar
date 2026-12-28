@@ -34,7 +34,7 @@ fn shed_record_is_operational_ocsf_event_not_an_anomaly() {
         record.payload_kind,
         addon_sdk::pb::TelemetryPayloadKind::OcsfEvent as i32
     );
-    let event: serde_json::Value = serde_json::from_slice(&record.payload).unwrap();
+    let event: serde_json::Value = addon_sdk::ocsf::decode(&record.payload).unwrap();
     assert_eq!(event["class_uid"], OCSF_CLASS_EVENT_LOG_ACTIVITY);
     assert_eq!(event["status_code"], "anomaly_capacity_shed");
     assert_eq!(event["unmapped"]["dropped_series_delta"], 3);
@@ -87,7 +87,7 @@ fn emission_shed_record_accounts_governed_transitions() {
         record.payload_kind,
         addon_sdk::pb::TelemetryPayloadKind::OcsfEvent as i32
     );
-    let event: serde_json::Value = serde_json::from_slice(&record.payload).unwrap();
+    let event: serde_json::Value = addon_sdk::ocsf::decode(&record.payload).unwrap();
     assert_eq!(event["class_uid"], OCSF_CLASS_EVENT_LOG_ACTIVITY);
     assert_eq!(event["status_code"], "anomaly_emission_shed");
     assert_eq!(event["unmapped"]["detected_transitions"], 5);
