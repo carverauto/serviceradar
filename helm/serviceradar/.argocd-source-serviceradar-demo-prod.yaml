@@ -17,10 +17,10 @@ helm:
     value: sha256:007d8031c9243310f9fe53bd2e0294ab8f5c6a4361f7d1eef6f255b986cd62ff
     forcestring: true
   - name: image.digests.core
-    value: sha256:8400cbc8be1f779c1d9de6fe066ee7e2ed1201449d92012aa668cc71dc2dc171
+    value: sha256:6ff41e3f03c424cbb4c73eb38af475077074e0e23e5d15a46a12eddd7550d660
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:2f63400d88cf190c610a8bb914655bdc40d4cc176422e821dc6bb5eeb1c95e0f
+    value: sha256:622b59ce7af2387f734c2def5c138d5b73d73e4135f101eff40d5afa8e8b27a6
     forcestring: true
   - name: image.digests.tools
     value: sha256:3955c2c4f91bb8457c3aa72b150f20faa63c4cdd35341ed27894365febb787ad
