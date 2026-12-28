@@ -373,7 +373,7 @@ fn endpoint_path(value: &str) -> Option<PathBuf> {
         .or_else(|| value.starts_with('/').then(|| PathBuf::from(value)))
 }
 
-fn rooted_path(root: &Path, path: &Path) -> PathBuf {
+pub fn rooted_path(root: &Path, path: &Path) -> PathBuf {
     if root == Path::new("/") {
         return path.to_path_buf();
     }

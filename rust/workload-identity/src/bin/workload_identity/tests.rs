@@ -114,6 +114,11 @@ mod docker_status_tests {
         })
     }
 
+    fn read_snapshot(spool: &Path) -> Value {
+        let raw = fs::read_to_string(spool.join("latest.json")).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
     #[tokio::test]
     async fn failed_status_poll_preserves_the_previous_snapshot() {
         let root = tempfile::tempdir().unwrap();
@@ -149,9 +154,7 @@ mod docker_status_tests {
 
             collect_once(&cfg).await.unwrap();
 
-            let snapshot: Value =
-                serde_json::from_str(&fs::read_to_string(spool.path().join("latest.json")).unwrap())
-                    .unwrap();
+            let snapshot = read_snapshot(spool.path());
             assert_eq!(snapshot["enabled"], true);
             assert!(snapshot["endpoint"].is_null());
             assert_eq!(snapshot["count"], 1);
@@ -209,9 +212,7 @@ mod docker_status_tests {
         cfg.spool_dir = spool.path().to_path_buf();
 
         collect_once(&cfg).await.unwrap();
-        let snapshot: Value =
-            serde_json::from_str(&fs::read_to_string(spool.path().join("latest.json")).unwrap())
-                .unwrap();
+        let snapshot = read_snapshot(spool.path());
         assert_eq!(snapshot["identities"][0]["container_id"], custom_id);
 
         var_run_server.abort();

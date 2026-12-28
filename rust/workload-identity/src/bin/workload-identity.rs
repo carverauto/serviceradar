@@ -10,7 +10,7 @@ use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serviceradar_workload_identity::{
     CriContainerLookup, CriEndpoint, CriRuntimeClient, DockerEndpoint, DockerRuntimeClient,
-    discover_cri_endpoint, discover_docker_endpoint,
+    discover_cri_endpoint, discover_docker_endpoint, rooted_path,
 };
 
 const DEFAULT_CONFIG_PATH: &str =
@@ -290,31 +290,21 @@ fn resolve_docker_status_socket(config: &Config, root: &Path) -> Result<PathBuf>
         .as_ref()
         .and_then(|runtime| nonblank_path(runtime.socket.as_deref()))
         .or_else(|| nonblank_path(config.docker_endpoint.as_deref()));
+    if let Some(path) = explicit {
+        return Ok(rooted_path(root, path));
+    }
 
-    let path = match explicit {
-        Some(path) => path.to_path_buf(),
-        None => discover_docker_endpoint(root, None)
-            .ok_or_else(|| anyhow::anyhow!("no_docker_endpoint_discovered"))?
-            .path,
-    };
-
-    Ok(if root == Path::new("/") {
-        path
-    } else {
-        root.join(path.strip_prefix("/").unwrap_or(&path))
-    })
+    let endpoint = discover_docker_endpoint(root, None)
+        .ok_or_else(|| anyhow::anyhow!("no_docker_endpoint_discovered"))?;
+    Ok(rooted_path(root, &endpoint.path))
 }
 
 #[cfg(unix)]
 fn nonblank_path(path: Option<&Path>) -> Option<&Path> {
-    let path = path?;
-    match path.to_str() {
-        Some(text) => {
-            let trimmed = text.trim();
-            (!trimmed.is_empty()).then(|| Path::new(trimmed))
-        }
-        None => (!path.as_os_str().is_empty()).then_some(path),
-    }
+    path.and_then(Path::to_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(Path::new)
 }
 
 fn runtime_kind(config: &Config) -> Option<String> {
