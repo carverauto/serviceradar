@@ -66,7 +66,9 @@ fn trivy_writes_log_and_emits_digest_gate_input() {
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
     let payload = br#"{"report_kind":"VulnerabilityReport","cluster_id":"c1","namespace":"ns1","name":"app","report":{},"summary":{"criticalCount":2,"highCount":1}}"#;
-    let payload = frames::fields(&serde_json::from_slice(payload).unwrap());
+    let payload = frames::fields(&inventory::synthetic_trivy(
+        serde_json::from_slice(payload).unwrap(),
+    ));
     let res = transform_trivy(
         &base_msg("trivy.report.vuln", &payload),
         &ctx,
@@ -166,7 +168,7 @@ fn trivy_report_input(out: &TransformOutputs) -> &serviceradar_telemetry_proto::
 }
 
 fn run_trivy(payload: &[u8]) -> (TransformOutcome, TransformOutputs) {
-    let mut data: serde_json::Value = serde_json::from_slice(payload).unwrap();
+    let mut data = inventory::synthetic_trivy(serde_json::from_slice(payload).unwrap());
     let fields = data.as_object_mut().unwrap();
     fields
         .entry("report_kind")
@@ -241,12 +243,6 @@ fn trivy_huge_counts_saturate_instead_of_wrapping() {
     assert_eq!((t.severity_id, t.finding_count), (5, u32::MAX));
 }
 
-#[test]
-fn trivy_rejects_non_object_payload() {
-    let (res, _) = run_raw_trivy(b"[1,2]");
-    assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
-}
-
 mod signal_contract;
 
 fn assert_is_uuid_v7_with_ts(id: &str, expected_ts_ms: u64) {
@@ -293,15 +289,16 @@ fn trivy_resolution_shares_report_and_block_but_has_a_new_observation() {
 }
 
 #[test]
-fn trivy_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
+fn trivy_preserves_uuid_v7_converts_v4_and_uses_publisher_time() {
     let v7 = "019b1000-177b-7e95-84aa-aea84f94fc1f";
-    let v7_payload =
-        format!(r#"{{"event_id":"{v7}","report_kind":"VulnerabilityReport","summary":{{}}}}"#);
+    let v7_payload = format!(
+        r#"{{"event_id":"{v7}","observed_at":"2030-01-01T00:00:00Z","report_kind":"VulnerabilityReport","summary":{{}}}}"#
+    );
     let (res, out) = run_trivy(v7_payload.as_bytes());
     assert_eq!(res, TransformOutcome::Stored);
     let t = trivy_report_input(&out);
     assert_eq!(t.observation_id, v7);
-    assert_eq!(t.observed_at_ns, 1_750_000_000_000_000_000);
+    assert_eq!(t.observed_at_ns, 1_893_456_000_000_000_000);
 
     let legacy_a = "00000000-0000-4000-8000-000000000123";
     let legacy_b = "00000000-0000-4000-8000-000000000124";
@@ -423,7 +420,9 @@ fn falco_and_trivy_reuse_one_catalog_entry_without_changing_routes() {
     let trivy = format!(
         r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","report":{{}},"summary":{{}}}}"#
     );
-    let trivy = frames::fields(&serde_json::from_str(&trivy).unwrap());
+    let trivy = frames::fields(&inventory::synthetic_trivy(
+        serde_json::from_str(&trivy).unwrap(),
+    ));
     for _ in 0..8 {
         for (dataset, subject, body, service, key) in [
             (

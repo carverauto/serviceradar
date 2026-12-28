@@ -22,8 +22,7 @@ use serviceradar_telemetry_proto::{StateFamily, state_input};
 use crate::arena::{ScratchArena, TableRowSink};
 use crate::tables::TableId;
 use crate::transforms::events::{
-    LogRowFields, non_empty_trimmed, parse_timestamp_micros, parse_uuid_v7_bytes, severity_name,
-    sha256_hex, sink_for, write_log_row,
+    LogRowFields, non_empty_trimmed, parse_uuid_v7_bytes, severity_name, sink_for, write_log_row,
 };
 use crate::transforms::ids::{
     deterministic_uuid_v7_bytes, format_uuid_bytes_lower, timestamp_ms_from_micros,
@@ -56,39 +55,21 @@ pub fn transform_trivy(
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     let payload = Fields(msg.payload);
-    if msg.payload.first() != Some(&10) || !payload.valid_report() {
-        return Ok(invalid_report());
-    }
-    let observed_at_us = payload
-        .text("observed_at")
-        .and_then(parse_timestamp_micros)
-        .or_else(|| {
-            payload
-                .fields("report")
-                .fields("report")
-                .text("updateTimestamp")
-                .and_then(parse_timestamp_micros)
-        })
-        .unwrap_or(msg.received_at_us);
-    let observed_ts_ms = timestamp_ms_from_micros(observed_at_us);
 
+    let Some(identity) = payload.report_identity() else {
+        return Ok(invalid_report());
+    };
+    let observed_at_us = identity.observed_at_us;
+    let observed_ts_ms = timestamp_ms_from_micros(observed_at_us);
     let subject = non_empty_trimmed(Some(msg.subject)).unwrap_or("trivy.report");
     arena.reset_scratch();
-    let observation_bytes = if let Some(eid) = non_empty_trimmed(payload.text("event_id")) {
-        parse_uuid_v7_bytes(eid).unwrap_or_else(|| {
-            let _ = write!(
-                arena.scratch_str,
-                "{subject}:event_id:{}",
-                eid.to_ascii_lowercase()
-            );
-            deterministic_uuid_v7_bytes(observed_ts_ms, arena.scratch_str.as_bytes())
-        })
-    } else {
-        let hash = sha256_hex(msg.payload);
-        let hash_str = std::str::from_utf8(&hash).unwrap_or("");
-        let _ = write!(arena.scratch_str, "{subject}:sha256:{hash_str}");
+    let observation_bytes = parse_uuid_v7_bytes(identity.event_id).unwrap_or_else(|| {
+        write!(arena.scratch_str, "{subject}:event_id:").unwrap();
+        let start = arena.scratch_str.len();
+        arena.scratch_str.push_str(identity.event_id);
+        arena.scratch_str[start..].make_ascii_lowercase();
         deterministic_uuid_v7_bytes(observed_ts_ms, arena.scratch_str.as_bytes())
-    };
+    });
     let mut observation_buf = [0u8; 36];
     format_uuid_bytes_lower(&observation_bytes, &mut observation_buf);
     let observation_id = std::str::from_utf8(&observation_buf).unwrap_or("");
@@ -99,19 +80,15 @@ pub fn transform_trivy(
 
     use crate::transforms::logs::nul;
 
-    let report_kind = nul::replace_nul_cow(
-        non_empty_trimmed(payload.text("report_kind")).unwrap_or("TrivyReport"),
-    );
-    let cluster_id =
-        nul::replace_nul_cow(non_empty_trimmed(payload.text("cluster_id")).unwrap_or(""));
+    let report_kind = nul::replace_nul_cow(identity.report_kind);
+    let cluster_id = nul::replace_nul_cow(identity.cluster_id);
     let namespace =
         nul::replace_nul_cow(non_empty_trimmed(payload.text("namespace")).unwrap_or(""));
     let correlated = |key: &str| non_empty_trimmed(payload.fields("correlation").text(key));
     let resource_name = nul::replace_nul_cow(
         correlated("resource_name")
             .or_else(|| non_empty_trimmed(payload.text("resource_name")))
-            .or_else(|| non_empty_trimmed(payload.text("name")))
-            .unwrap_or(""),
+            .unwrap_or(identity.name),
     );
     let resource_kind = nul::replace_nul_cow(
         correlated("resource_kind")
@@ -124,14 +101,9 @@ pub fn transform_trivy(
             .unwrap_or(""),
     );
 
-    let object = correlated("container_name")
-        .or_else(|| non_empty_trimmed(payload.text("name")))
-        .or_else(|| payload.text("report_id"))
-        .unwrap_or_default();
+    let object = correlated("container_name").unwrap_or(identity.name);
     let mut key_buf = [0; 36];
-    let report_key = if object.is_empty() && resource_name.is_empty() {
-        observation_id
-    } else {
+    let report_key = {
         arena.reset_scratch();
         for field in [
             cluster_id.as_ref(),
