@@ -4,6 +4,20 @@ defmodule ServiceRadar.TestSupport.BaselineRepairProbe do
   alias ServiceRadar.Repo
   alias ServiceRadar.Repo.SchemaBootstrap
 
+  # This is the affected December installation, independent of the baseline
+  # shipped today. Its ledger incorrectly covered these late arrivals.
+  @december_snapshot "0d5e66e9196dd16897d702f83a95a9bbc3bcbb46e984b4ffe571d1761cca9870"
+  @included_through 20_261_226_200_000
+  @omitted [
+    20_261_225_190_000,
+    20_261_226_000_000,
+    20_261_226_010_000,
+    20_261_226_020_000,
+    20_261_226_030_000,
+    20_261_226_160_000,
+    20_261_226_182_000
+  ]
+
   @relations ~w(deleted_device_sightings bgp_observation_receipts telemetry_writer_settings
                 alerts_fire_key_unique_idx ansible_weekly_delegations webhook_endpoints
                 webhook_group_times webhook_receipts)
@@ -26,42 +40,59 @@ defmodule ServiceRadar.TestSupport.BaselineRepairProbe do
   def upgrade! do
     path = Application.app_dir(:serviceradar_core, "priv/repo/migrations")
     :empty = SchemaBootstrap.classify(Repo)
-    :ok = SchemaBootstrap.apply_baseline!(Repo, path)
-    SchemaBootstrap.sync_migration_ledgers!(Repo)
 
-    # Reproduce the earlier bootstrap: every filename through the high-water
-    # mark was counted even if it had landed after the snapshot was taken.
-    metadata = SchemaBootstrap.baseline_metadata!()
-
-    credited =
+    versions =
       path
       |> Path.join("*.exs")
       |> Path.wildcard()
       |> Enum.map(&SchemaBootstrap.migration_version_from_file/1)
-      |> Enum.filter(&(&1 <= metadata["included_through"]))
-      |> Kernel.--(metadata["migration_versions"])
+      |> Enum.filter(&(&1 <= @included_through and &1 not in @omitted))
       |> Enum.sort()
+
+    replay_versions!(path, versions)
+    record_december_snapshot!()
 
     Repo.query!(
       """
       INSERT INTO platform.schema_migrations (version, inserted_at)
       SELECT version, now() FROM unnest($1::bigint[]) AS missing(version)
       """,
-      [credited]
+      [@omitted]
     )
 
     SchemaBootstrap.sync_migration_ledgers!(Repo)
     before = missing()
     applied = Ecto.Migrator.run(Repo, :up, all: true)
     SchemaBootstrap.sync_migration_ledgers!(Repo)
+    repeated = Ecto.Migrator.run(Repo, :up, all: true)
 
     %{
-      credited: credited,
       missing_before: before,
       missing_after: missing(),
+      bgp_observation_receipts_retention: retention_policies("bgp_observation_receipts"),
+      ledgers: ledger_versions(),
       applied: applied,
-      repeated: Ecto.Migrator.run(Repo, :up, all: true)
+      repeated: repeated
     }
+  end
+
+  defp record_december_snapshot! do
+    Repo.query!("""
+    CREATE TABLE platform.serviceradar_schema_baselines (
+      version integer NOT NULL PRIMARY KEY,
+      included_through bigint NOT NULL,
+      schema_sha256 text NOT NULL,
+      applied_at timestamp(0) without time zone NOT NULL DEFAULT NOW()
+    )
+    """)
+
+    Repo.query!(
+      """
+      INSERT INTO platform.serviceradar_schema_baselines (version, included_through, schema_sha256)
+      VALUES (1, $1, $2)
+      """,
+      [@included_through, @december_snapshot]
+    )
   end
 
   def apply_baseline_snapshot! do
@@ -76,6 +107,11 @@ defmodule ServiceRadar.TestSupport.BaselineRepairProbe do
     path = Application.app_dir(:serviceradar_core, "priv/repo/migrations")
     :empty = SchemaBootstrap.classify(Repo)
     versions = SchemaBootstrap.baseline_versions!(path, SchemaBootstrap.baseline_metadata!())
+    replay_versions!(path, versions)
+    parity_state()
+  end
+
+  defp replay_versions!(path, versions) do
     files = Path.wildcard(Path.join(path, "*.exs"))
     by_version = Enum.group_by(files, &SchemaBootstrap.migration_version_from_file/1)
 
@@ -100,7 +136,6 @@ defmodule ServiceRadar.TestSupport.BaselineRepairProbe do
       )
 
     SchemaBootstrap.sync_migration_ledgers!(Repo)
-    parity_state()
   end
 
   defp parity_state do
@@ -116,6 +151,23 @@ defmodule ServiceRadar.TestSupport.BaselineRepairProbe do
       %{rows: rows} = Repo.query!("SELECT version FROM platform.#{table} ORDER BY version")
       {table, Enum.map(rows, &hd/1)}
     end)
+  end
+
+  defp retention_policies(table) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT config->>'drop_after'
+        FROM timescaledb_information.jobs
+        WHERE proc_name = 'policy_retention'
+          AND hypertable_schema = 'platform'
+          AND hypertable_name = $1
+        ORDER BY job_id
+        """,
+        [table]
+      )
+
+    Enum.map(rows, &hd/1)
   end
 
   defp timescaledb_catalog_state do
