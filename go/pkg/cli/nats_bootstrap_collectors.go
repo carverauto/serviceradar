@@ -53,10 +53,10 @@ func (NatsCollectorCredsHandler) Parse(args []string, cfg *CmdConfig) error {
 	return nil
 }
 
-// RunNatsCollectorCreds issues any missing scoped collector credentials
-// (bmp-collector, flow-collector, log-collector, trapd) under the existing platform account
-// by registering an ephemeral signing key on its account JWT. The account
-// public key, existing credentials, and JetStream data stay intact.
+// RunNatsCollectorCreds issues missing Core and collector credentials
+// by registering an ephemeral signing key on the existing platform account
+// JWT. The account public key, existing credentials, and JetStream data
+// stay intact.
 func RunNatsCollectorCreds(cfg *CmdConfig) error {
 	credsDir := cfg.NATSOutputDir
 	if credsDir == "" {

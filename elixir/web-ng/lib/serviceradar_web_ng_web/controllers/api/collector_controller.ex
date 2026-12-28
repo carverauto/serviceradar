@@ -144,8 +144,14 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   @doc """
   POST /api/admin/collectors/:id/download
 
-  Downloads the collector package with NATS credentials.
-  Requires a valid download token.
+  Send the signed token for this package in the `download_token` body field.
+  The JSON response includes `package` and a `files` map from relative paths
+  to file contents. Preserve those paths when installing the bundle.
+  `collector_config`, `collector_config_filename`, `install_script` and
+  `nats_creds_file` expose the primary configuration, its name, the installer
+  and the credential separately. The primary configuration alone can omit
+  required files. See `ServiceRadarWebNG.Edge.CollectorBundleGenerator` for
+  the layout and TLS prerequisites.
   """
   def download(conn, %{"id" => id}) do
     download_token = conn |> body_param("download_token") |> normalize_download_token()
@@ -171,14 +177,10 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   @doc """
   POST /api/collectors/:id/bundle
 
-  Downloads the collector package as a tarball bundle.
-  Requires a valid download token in the `x-serviceradar-download-token` header or request body.
-
-  Returns a .tar.gz file containing:
-  - nats.creds - NATS credentials file
-  - config/config.yaml - Collector configuration
-  - install.sh - Installation script
-  - README.md - Instructions
+  Send the signed package token in the `x-serviceradar-download-token`
+  header or the `download_token` body field. The gzip-compressed tarball
+  wraps the same files described in `download/2` in a package directory.
+  Redeeming the token through either endpoint consumes it for both.
   """
   def bundle(conn, %{"id" => id}) do
     download_token = extract_download_token(conn)

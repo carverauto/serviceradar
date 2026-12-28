@@ -98,19 +98,24 @@ within 85% of `max_file_store`, the budget
 `//go/pkg/nats/jetstreambudget:jetstreambudget_test` enforces for the shipped
 profiles.
 
-The NATS bootstrap issues `log-collector.creds` and `trapd.creds` in the
-platform account. Use those scoped identities for the respective receivers.
-The log collector reads the Zen rule bucket and publishes OTLP syslog
-batches to `logs.normalized.syslog`. The trap receiver publishes compressed
-OTLP to `traps.snmp.v1.default.*`. On an existing Compose volume that predates
-these files, `nats-creds-init` runs `serviceradar-cli nats-collector-creds`
-using `operator.seed` (or `NATS_OPERATOR_SEED`) to register a signing key on
-the existing platform account JWT and issue only the missing collector
-credentials; the platform account public key, existing credentials, and
-JetStream data remain untouched. If supplying external seed files without
-`operator.seed` or `NATS_OPERATOR_SEED`, include all scoped collector
-credentials for the same account; initialization refuses incomplete volumes to
-protect existing JetStream storage.
+Compose mounts a separate read-only NATS credential volume for Core and
+each collector. Core uses `core.creds` to query and create the
+`SNMP_TRAPS` queue on leaf domains. Web-NG uses `platform.creds`.
+
+When a scoped credential is missing from an otherwise complete volume,
+`nats-creds-init` runs
+`serviceradar-cli nats-collector-creds` with `operator.seed` or
+`NATS_OPERATOR_SEED` to issue missing credentials under the existing
+platform account. This preserves the account public key, existing
+credentials and JetStream data. If you supply external bootstrap files
+without an operator seed, include all five scoped credentials for that
+account. Initialization stops if any are missing.
+
+- `core.creds`
+- `bmp-collector.creds`
+- `flow-collector.creds`
+- `log-collector.creds` for [syslog](docs/docs/syslog.md#event-pipeline) and OpenTelemetry
+- `trapd.creds` for [SNMP notifications](docs/docs/snmp.md#trap-processing-pipeline)
 
 The platform NATS account's JetStream quota follows the same
 `max_file_store`: `nats-creds-init` issues it on a fresh stack, and the

@@ -2,10 +2,10 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
   @moduledoc """
   Generates downloadable installation bundles for collector edge components.
 
-  A collector bundle contains everything needed to configure an already-installed collector:
-  - NATS credentials file (.creds) for account-isolated messaging
+  A bundle for an installed collector can include the following files.
+  - Scoped NATS credentials for the collector
   - mTLS certificates for host-installed collectors, when the package has them
-  - Collector configuration file (TOML for flowgger/otel, JSON for trapd/netflow)
+  - Collector configuration files
   - Update or deploy script for the target runtime
 
   ## Bundle Structure
@@ -18,7 +18,8 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
       │   ├── collector-key.pem    # TLS private key
       │   └── ca-chain.pem         # CA certificate chain
       ├── config/
-      │   └── <collector>.toml     # Collector configuration (or .json)
+      │   ├── <collector>.toml     # Primary configuration (or .json)
+      │   └── log-collector.toml   # Launcher for Flowgger or OTEL only
       ├── update.sh                # Script to copy files and restart service
       └── README.md                # Installation instructions
 
