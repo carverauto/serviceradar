@@ -19,6 +19,7 @@
 //! helpers reused by sibling transform modules.
 
 mod axis_mqtt;
+mod axis_rule;
 mod falco;
 mod finding;
 mod helpers;

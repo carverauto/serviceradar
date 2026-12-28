@@ -34,6 +34,8 @@ pub mod metrics;
 pub mod misc;
 pub mod otel;
 mod rule_record;
+#[cfg(test)]
+mod unhandled_tests;
 
 pub use ids::{
     LeafSourceInfo, deterministic_uuid_v7, deterministic_uuid_v7_bytes, extract_leaf_source_header,
@@ -421,10 +423,58 @@ pub fn dispatch_dataset(
         DatasetId::EdgeRecord | DatasetId::EdgeRecordAudit | DatasetId::EdgeRecordRecovery => {
             edge_record::transform(msg, ctx, arena, sinks, outputs)
         }
-        DatasetId::EdgeRecordQuarantine | DatasetId::EdgeRecordDlq | DatasetId::Default => {
+        DatasetId::EdgeRecordQuarantine => {
+            let summary = edge_record::quarantine_summary(msg.payload);
+            tracing::warn!(
+                stream = msg.stream,
+                subject = msg.subject,
+                sequence = msg.stream_seq,
+                payload_bytes = msg.payload.len(),
+                event_id = summary.event_id.as_deref(),
+                origin_principal_id = summary.origin_principal_id.as_deref(),
+                record_sha256 = summary.record_sha256.as_str(),
+                production_issuer_key_id = summary.production_issuer_key_id.as_deref(),
+                reason = summary.reason.as_deref(),
+                "edge record held in security quarantine"
+            );
+            Ok(TransformOutcome::AckUnstored)
+        }
+        DatasetId::EdgeRecordDlq => Ok(TransformOutcome::AckUnstored),
+        DatasetId::Default => {
+            if is_expected_ignored_subject(msg.subject) {
+                tracing::debug!(
+                    stream = msg.stream,
+                    subject = msg.subject,
+                    sequence = msg.stream_seq,
+                    payload_bytes = msg.payload.len(),
+                    "default transform skipped expected ignored subject"
+                );
+            } else {
+                tracing::warn!(
+                    stream = msg.stream,
+                    subject = msg.subject,
+                    sequence = msg.stream_seq,
+                    payload_bytes = msg.payload.len(),
+                    "default transform received unexpected unhandled message"
+                );
+            }
             Ok(TransformOutcome::AckUnstored)
         }
     }
+}
+
+const EXPECTED_IGNORED_SUBJECTS: &[&str] = &[
+    "logs.syslog",
+    "logs.snmp",
+    "logs.otel",
+    "events.syslog",
+    "events.snmp",
+    "snmp.traps",
+];
+
+#[inline]
+fn is_expected_ignored_subject(subject: &str) -> bool {
+    EXPECTED_IGNORED_SUBJECTS.contains(&subject)
 }
 
 #[test]

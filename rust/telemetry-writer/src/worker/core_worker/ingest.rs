@@ -75,8 +75,6 @@ impl CoreWorker {
 
         if dataset == DatasetId::EdgeRecordQuarantine {
             self.metrics.quarantined.fetch_add(1, Ordering::Relaxed);
-            warn!(subject, sequence = handle.stream_sequence, bytes = message.payload.len(),
-                "edge record retained in security quarantine");
         }
         self.arena.reset_scratch();
         self.outputs.clear();

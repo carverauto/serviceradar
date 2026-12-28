@@ -26,6 +26,7 @@ use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
 
+use super::axis_rule;
 use super::helpers::{
     EventRowFields, non_empty_trimmed, parse_uuid_v7_bytes, parse_value_timestamp_micros,
     severity_name, sink_for, write_event_row,
@@ -246,11 +247,15 @@ pub fn transform_events(
     let mut id_buf = [0u8; 36];
     crate::transforms::ids::format_uuid_bytes_lower(&id_bytes, &mut id_buf);
     let id_str = std::str::from_utf8(&id_buf).unwrap_or("");
-    let severity_id = payload.severity_id.unwrap_or(1);
+    let axis = axis_rule::classify(payload.log_provider, payload.unmapped);
+    let severity_id = axis
+        .as_ref()
+        .map_or_else(|| payload.severity_id.unwrap_or(1), |c| c.severity_id);
     use crate::transforms::logs::nul;
-    let severity = nul::replace_nul_cow(
-        non_empty_trimmed(payload.severity).unwrap_or_else(|| severity_name(severity_id)),
-    );
+    let severity = nul::replace_nul_cow(axis.as_ref().map_or_else(
+        || non_empty_trimmed(payload.severity).unwrap_or_else(|| severity_name(severity_id)),
+        |c| c.severity,
+    ));
     let source = nul::replace_nul_opt(payload.source);
     let src_endpoint_ip = nul::replace_nul_opt(
         payload
@@ -259,14 +264,24 @@ pub fn transform_events(
     );
     let firewall_rule_name = nul::replace_nul_opt(payload.firewall_rule_name);
     let source_type = nul::replace_nul_opt(payload.source_type);
-    let message = nul::replace_nul_opt(payload.message);
+    let message = match axis.as_ref() {
+        Some(c) => Some(nul::replace_nul_cow(axis_rule::format_message(
+            &mut arena.scratch_str,
+            c.topic,
+            c.state,
+        ))),
+        None => nul::replace_nul_opt(payload.message),
+    };
     let activity_name = nul::replace_nul_opt(payload.activity_name);
     let status = nul::replace_nul_opt(payload.status);
     let log_name = nul::replace_nul_opt(payload.log_name);
     let log_provider = nul::replace_nul_opt(payload.log_provider);
     let trace_id = nul::replace_nul_opt(payload.trace_id);
     let span_id = nul::replace_nul_opt(payload.span_id);
-    let log_level = nul::replace_nul_opt(payload.log_level);
+    let log_level = nul::replace_nul_opt(
+        axis.as_ref()
+            .map_or(payload.log_level, |c| Some(c.log_level)),
+    );
     let status_code = nul::replace_nul_opt(payload.status_code);
     let status_detail = nul::replace_nul_opt(payload.status_detail);
     let log_version = nul::replace_nul_opt(payload.log_version);

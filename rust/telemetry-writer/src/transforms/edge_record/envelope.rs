@@ -53,6 +53,7 @@ pub(super) struct EdgeRecordView<'a> {
     pub(super) origin_principal_id: &'a [u8],
     pub(super) authority_epoch: Option<u64>,
     pub(super) network_scope_id: &'a [u8],
+    pub(super) production_issuer_key_id: &'a [u8],
     pub(super) semantic_envelope_sha256: &'a [u8],
     pub(super) payload: &'a [u8],
 }
@@ -97,6 +98,18 @@ pub(super) fn decode_edge_record(bytes: &[u8]) -> DecodeResult<EdgeRecordView<'_
             }
             (11, WIRE_LEN_DELIM) => {
                 rec.network_scope_id = r.read_len_delimited().map_err(wire_err)?
+            }
+            (12, WIRE_LEN_DELIM) => {
+                let mut sub = WireReader::new(r.read_len_delimited().map_err(wire_err)?);
+                while let Some((sf, sw)) = sub.next_tag().map_err(wire_err)? {
+                    match (sf, sw) {
+                        (3, WIRE_LEN_DELIM) => {
+                            rec.production_issuer_key_id =
+                                sub.read_len_delimited().map_err(wire_err)?
+                        }
+                        _ => sub.skip(sw).map_err(wire_err)?,
+                    }
+                }
             }
             (17, WIRE_LEN_DELIM) => {
                 rec.semantic_envelope_sha256 = r.read_len_delimited().map_err(wire_err)?

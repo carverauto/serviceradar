@@ -202,7 +202,7 @@ pub fn transform_axis_mqtt(
     // Resolve AXIS rules and device attribution from snapshot.
     let mut severity_id = 1i32;
     let mut event_type = "ip_camera";
-    let mut resolved_device_uid = format!("axis:{id_key}");
+    let mut resolved_device_uid: Option<String> = None;
     let axis_snap = ctx.snapshots.axis_mqtt.load();
     if let Some(axis_snap) = axis_snap.as_ref() {
         let rules = axis_snap.value.rules_for_topic(topic);
@@ -217,10 +217,23 @@ pub fn transform_axis_mqtt(
         if let Some(dev) = serial
             .and_then(|s| axis_snap.value.device_for_client(s))
             .or_else(|| axis_snap.value.device_for_client(camera_id))
+            .or_else(|| mac.and_then(|m| axis_snap.value.device_for_client(m)))
         {
-            resolved_device_uid = dev.device_uid.clone();
+            resolved_device_uid = Some(dev.device_uid.clone());
         }
     }
+    if resolved_device_uid.is_none()
+        && let Some(attr_snap) = ctx.snapshots.device_attribution.load().as_ref()
+    {
+        if let Some(addr) = ip
+            && let Some(uid) = attr_snap
+                .value
+                .device_by_confirmed_ip_str(msg.ingest_partition, addr)
+        {
+            resolved_device_uid = Some(uid.to_owned());
+        }
+    }
+    let resolved_device_uid = resolved_device_uid.unwrap_or_else(|| format!("axis:{id_key}"));
     let severity = severity_name(severity_id);
     let log_level = severity.to_ascii_lowercase();
 
@@ -241,10 +254,21 @@ pub fn transform_axis_mqtt(
     }
     device_json.push('}');
 
-    let mut metadata_json = String::with_capacity(320);
+    let logged_time = chrono::DateTime::from_timestamp_micros(msg.received_at_us)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+        .unwrap_or_else(|| "1970-01-01T00:00:00.000000Z".to_owned());
+    let mut metadata_json = String::with_capacity(420);
     metadata_json.push('{');
     let mut m_first = true;
+    push_kv_str(&mut metadata_json, &mut m_first, "version", "1.7.0");
     push_kv_str(&mut metadata_json, &mut m_first, "event_type", event_type);
+    metadata_json.push_str(r#","product":{"vendor_name":"AXIS","name":"AXIS OS MQTT"}"#);
+    push_kv_str(
+        &mut metadata_json,
+        &mut m_first,
+        "logged_time",
+        &logged_time,
+    );
     push_kv_str(
         &mut metadata_json,
         &mut m_first,

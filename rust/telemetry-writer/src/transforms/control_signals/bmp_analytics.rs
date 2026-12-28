@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! BMP router state and analytics/causal signal transforms.
+//! Analytics/causal signal transforms (`bmp.events.>`, `arancini.updates.>`,
+//! `arancini.peers.>`, `siem.events.>`, `signals.analytics.predictions.>`,
+//! `signals.analytics.inventory.>`).
 
-use std::borrow::Cow;
-
-use serde::Deserialize;
 use serde_json::Value;
 use serviceradar_telemetry_proto::partition::block_for_key;
 use serviceradar_telemetry_proto::{
-    AnalyticsInventoryInput, AnalyticsPredictionInput, BmpPeerSessionInput, BmpRouterStateInput,
-    StateFamily, state_input,
+    AnalyticsInventoryInput, AnalyticsPredictionInput, BmpPeerSessionInput, StateFamily,
+    state_input,
 };
 
 use crate::arena::{ScratchArena, TableRowSink};
@@ -38,85 +37,7 @@ use crate::transforms::{
 };
 
 // ---------------------------------------------------------------------------
-// 1. BMP router state (`arancini.routers.>`)
-// ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct BmpRouterPayload<'a> {
-    #[serde(borrow, default, alias = "router_addr")]
-    router_ip: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    router_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    connection_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    event: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    state: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    collector_id: Option<Cow<'a, str>>,
-    #[serde(default)]
-    timestamp: Option<Value>,
-}
-
-/// Transforms `arancini.routers.>` into `BmpRouterStateInput` (leased block).
-pub fn transform_bmp_router_state(
-    msg: &MessageView<'_>,
-    _ctx: &TransformContext<'_>,
-    _arena: &mut ScratchArena,
-    _sinks: &mut [TableRowSink],
-    outputs: &mut TransformOutputs,
-) -> Result<TransformOutcome, TransformError> {
-    let payload: BmpRouterPayload<'_> = match serde_json::from_slice(msg.payload) {
-        Ok(p) => p,
-        Err(err) => {
-            return Ok(TransformOutcome::DeadLetter {
-                reason: "invalid_json".to_owned(),
-                detail: err.to_string(),
-            });
-        }
-    };
-    let (Some(router_ip), Some(connection_id), Some(state)) = (
-        non_empty_trimmed(payload.router_ip.as_deref()),
-        non_empty_trimmed(payload.connection_id.as_deref()),
-        non_empty_trimmed(payload.event.as_deref())
-            .or_else(|| non_empty_trimmed(payload.state.as_deref())),
-    ) else {
-        return Ok(TransformOutcome::DeadLetter {
-            reason: "invalid_bmp_router_state".to_owned(),
-            detail: "router_ip/router_addr, connection_id, and event/state required".to_owned(),
-        });
-    };
-    let observed_at_us = payload
-        .timestamp
-        .as_ref()
-        .and_then(parse_value_timestamp_micros)
-        .unwrap_or(msg.received_at_us);
-    let router_id = non_empty_trimmed(payload.router_id.as_deref()).unwrap_or(router_ip);
-    let block = u32::from(block_for_key(router_ip));
-
-    outputs.state_inputs.push(make_state_input(
-        msg,
-        StateFamily::BmpRouterState,
-        format!("bmp:rtr:{router_ip}:{connection_id}:{}", msg.stream_seq),
-        block,
-        state_input::Payload::BmpRouterStateInput(BmpRouterStateInput {
-            router_id: router_id.to_owned(),
-            router_ip: router_ip.to_owned(),
-            state: state.to_owned(),
-            collector_id: non_empty_trimmed(payload.collector_id.as_deref())
-                .unwrap_or("")
-                .to_owned(),
-            observed_at_ns: observed_at_us.saturating_mul(1_000),
-            stream_sequence: msg.stream_seq,
-            payload_json: std::str::from_utf8(msg.payload).unwrap_or("{}").to_owned(),
-        }),
-    ));
-    Ok(TransformOutcome::Stored)
-}
-
-// ---------------------------------------------------------------------------
-// 2. Analytics signals (`bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`,
+// Analytics signals (`bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`,
 //    `siem.events.>`, `signals.analytics.predictions.>`, `signals.analytics.inventory.>`)
 // ---------------------------------------------------------------------------
 
@@ -384,13 +305,19 @@ pub fn transform_analytics_signals(
         .or_else(|| obj.get("peer_ip"))
         .or_else(|| obj.get("peerIp"))
         .and_then(Value::as_str);
-    let asn = |k: &str| {
-        obj.get(k)
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
+    let asn = |k: &str| match obj.get(k) {
+        Some(Value::Number(n)) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+        Some(Value::String(s)) => s.trim().parse::<u32>().ok(),
+        _ => None,
     };
-    let peer_asn = asn("peer_asn");
+    let peer_asn = asn("peer_asn").or_else(|| asn("peerAsn"));
     let local_asn = asn("local_asn");
+    let src_ip = peer_ip
+        .or_else(|| non_empty_trimmed(obj.get("src_ip").and_then(Value::as_str)))
+        .or_else(|| non_empty_trimmed(obj.get("source_ip").and_then(Value::as_str)))
+        .or(router_ip);
+    let src_endpoint_json = build_src_endpoint_json(src_ip, peer_asn);
+    let device_json = build_device_json(ctx, msg.ingest_partition, obj, router_ip, peer_ip, src_ip);
     let cidr = obj
         .get("prefix_addr")
         .and_then(Value::as_str)
@@ -446,7 +373,7 @@ pub fn transform_analytics_signals(
         severity_id,
         severity: Some(severity_name(severity_id)),
         source: Some(if is_bmp { "bmp" } else { "siem" }),
-        src_endpoint_ip: peer_ip.or(router_ip),
+        src_endpoint_ip: src_ip,
         firewall_rule_name: None,
         source_type: Some(if is_bmp { "bmp" } else { "siem" }),
         message: Some(message),
@@ -460,13 +387,13 @@ pub fn transform_analytics_signals(
         log_level: None,
         metadata_json: &compact_json,
         unmapped_json: &compact_json,
-        device_json: "{}",
+        device_json: &device_json,
         observables_json: "[]",
         status_code: None,
         status_detail: None,
         log_version: Some("1.0"),
         actor_json: "{}",
-        src_endpoint_json: "{}",
+        src_endpoint_json: &src_endpoint_json,
         dst_endpoint_json: "{}",
         raw_data: Some(raw_json),
         created_at_us: msg.received_at_us,
@@ -510,4 +437,48 @@ pub fn transform_analytics_signals(
     }
 
     Ok(TransformOutcome::Stored)
+}
+
+fn build_src_endpoint_json(ip: Option<&str>, asn: Option<u32>) -> String {
+    let mut map = serde_json::Map::new();
+    if let Some(ip) = non_empty_trimmed(ip) {
+        map.insert("ip".to_owned(), Value::String(ip.to_owned()));
+    }
+    if let Some(asn) = asn {
+        map.insert("asn".to_owned(), Value::from(asn));
+    }
+    if map.is_empty() {
+        "{}".to_owned()
+    } else {
+        Value::Object(map).to_string()
+    }
+}
+
+fn build_device_json(
+    ctx: &TransformContext<'_>,
+    partition: &str,
+    obj: &serde_json::Map<String, Value>,
+    router_ip: Option<&str>,
+    peer_ip: Option<&str>,
+    src_ip: Option<&str>,
+) -> String {
+    if let Some(uid) = non_empty_trimmed(obj.get("device_id").and_then(Value::as_str))
+        .or_else(|| non_empty_trimmed(obj.get("deviceId").and_then(Value::as_str)))
+    {
+        return serde_json::json!({ "uid": uid }).to_string();
+    }
+    if let Some(snap) = ctx.snapshots.device_attribution.load().as_ref() {
+        for ip in [router_ip, peer_ip, src_ip].into_iter().flatten() {
+            if let Some(uid) = snap.value.device_by_confirmed_ip_str(partition, ip) {
+                return serde_json::json!({ "uid": uid }).to_string();
+            }
+        }
+    }
+    match non_empty_trimmed(obj.get("router_id").and_then(Value::as_str))
+        .or_else(|| non_empty_trimmed(obj.get("routerId").and_then(Value::as_str)))
+        .or_else(|| non_empty_trimmed(obj.get("router_addr").and_then(Value::as_str)))
+    {
+        Some(uid) => serde_json::json!({ "uid": uid }).to_string(),
+        None => "{}".to_owned(),
+    }
 }
