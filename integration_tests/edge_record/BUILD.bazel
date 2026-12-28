@@ -58,7 +58,10 @@ _HARNESS_SRCS = [
     "natsjwt_selfcheck_test.go",
     "natsproxy.go",
     "natsproxy_selfcheck_test.go",
+    "release_env.go",
+    "release_env_selfcheck_test.go",
     "releases.go",
+    "telemetry_writer.go",
     "vertical_slice_test.go",
     "spool_fixture_test.go",
 ]
