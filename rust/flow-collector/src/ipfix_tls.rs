@@ -425,7 +425,7 @@ mod tests {
                 .await
                 .expect("no published flow before deadline")
                 .expect("publisher closed");
-            assert_eq!(subject, "flows.raw.ipfix");
+            assert_eq!(subject.as_ref(), "flows.raw.ipfix");
             FlowMessage::decode(bytes.as_slice()).unwrap()
         }
         async fn stop(&mut self) {

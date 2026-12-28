@@ -8,113 +8,153 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 // 7. NetworkTriesSnapshot
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-struct TrieNode<V> {
-    value: Option<V>,
-    children: [Option<usize>; 2],
+#[derive(Debug, Clone, Default)]
+struct TrieNode {
+    /// `(prefix_len, value_index)` of the longest prefix ending at this node's nibble depth.
+    value: Option<(u8, u32)>,
+    /// Child node indices (`0` = absent, since root is always index `0`).
+    children: [u32; 16],
 }
 
-impl<V> Default for TrieNode<V> {
-    fn default() -> Self {
-        Self {
-            value: None,
-            children: [None, None],
-        }
-    }
-}
-
-/// Compact longest-prefix-match binary radix trie for IPv4 and IPv6 addresses.
+/// Compact longest-prefix-match stride-4 (nibble) radix trie for IPv4 and IPv6 addresses.
+///
+/// Lookup walks at most 8 nodes for IPv4 and 32 nodes for IPv6 with zero heap
+/// allocations. Values live in a flat arena so prefix expansion for
+/// non-multiple-of-4 prefix lengths only stores `(u8, u32)` handles without
+/// requiring `V: Clone`.
 #[derive(Debug, Clone)]
 pub struct PrefixTable<V> {
-    v4_nodes: Vec<TrieNode<V>>,
-    v6_nodes: Vec<TrieNode<V>>,
+    values: Vec<V>,
+    v4_nodes: Vec<TrieNode>,
+    v6_nodes: Vec<TrieNode>,
 }
 
 impl<V> Default for PrefixTable<V> {
     fn default() -> Self {
         Self {
+            values: Vec::new(),
             v4_nodes: vec![TrieNode::default()],
             v6_nodes: vec![TrieNode::default()],
         }
     }
 }
 
+#[inline]
+fn set_node_value(node: &mut TrieNode, prefix_len: u8, val_idx: u32) {
+    if node
+        .value
+        .is_none_or(|(existing_len, _)| prefix_len >= existing_len)
+    {
+        node.value = Some((prefix_len, val_idx));
+    }
+}
+
+#[inline]
+fn ensure_child(nodes: &mut Vec<TrieNode>, parent: usize, nibble: usize) -> usize {
+    let existing = nodes[parent].children[nibble];
+    if existing != 0 {
+        return existing as usize;
+    }
+    let next = u32::try_from(nodes.len()).expect("PrefixTable node index overflow");
+    nodes.push(TrieNode::default());
+    nodes[parent].children[nibble] = next;
+    next as usize
+}
+
+fn insert_bits(
+    nodes: &mut Vec<TrieNode>,
+    network: u128,
+    total_bits: u8,
+    prefix_len: u8,
+    val_idx: u32,
+) {
+    debug_assert!(prefix_len <= total_bits && total_bits.is_multiple_of(4));
+    let full_nibbles = prefix_len / 4;
+    let rem = prefix_len % 4;
+    let mut idx = 0usize;
+    for step in 0..full_nibbles {
+        let shift = total_bits - (step + 1) * 4;
+        let nibble = ((network >> shift) & 0x0f) as usize;
+        idx = ensure_child(nodes, idx, nibble);
+    }
+    if rem == 0 {
+        set_node_value(&mut nodes[idx], prefix_len, val_idx);
+        return;
+    }
+    let shift = total_bits - (full_nibbles + 1) * 4;
+    let span = 1usize << (4 - rem);
+    let start = (((network >> shift) & 0x0f) as usize) & !(span - 1);
+    for nibble in start..start + span {
+        let child = ensure_child(nodes, idx, nibble);
+        set_node_value(&mut nodes[child], prefix_len, val_idx);
+    }
+}
+
 impl<V> PrefixTable<V> {
     pub fn insert(&mut self, prefix: CidrPrefix, value: V) {
+        let val_idx = u32::try_from(self.values.len()).expect("PrefixTable value index overflow");
+        self.values.push(value);
         match prefix {
             CidrPrefix::V4 {
                 network,
                 prefix_len,
                 ..
-            } => {
-                let mut idx = 0usize;
-                for shift in (32 - prefix_len..32).rev() {
-                    let bit = ((network >> shift) & 1) as usize;
-                    if self.v4_nodes[idx].children[bit].is_none() {
-                        let next_idx = self.v4_nodes.len();
-                        self.v4_nodes.push(TrieNode::default());
-                        self.v4_nodes[idx].children[bit] = Some(next_idx);
-                    }
-                    idx = self.v4_nodes[idx].children[bit].unwrap();
-                }
-                self.v4_nodes[idx].value = Some(value);
-            }
+            } => insert_bits(
+                &mut self.v4_nodes,
+                u128::from(network),
+                32,
+                prefix_len,
+                val_idx,
+            ),
             CidrPrefix::V6 {
                 network,
                 prefix_len,
                 ..
-            } => {
-                let mut idx = 0usize;
-                for shift in (128 - prefix_len..128).rev() {
-                    let bit = ((network >> shift) & 1) as usize;
-                    if self.v6_nodes[idx].children[bit].is_none() {
-                        let next_idx = self.v6_nodes.len();
-                        self.v6_nodes.push(TrieNode::default());
-                        self.v6_nodes[idx].children[bit] = Some(next_idx);
-                    }
-                    idx = self.v6_nodes[idx].children[bit].unwrap();
-                }
-                self.v6_nodes[idx].value = Some(value);
-            }
+            } => insert_bits(&mut self.v6_nodes, network, 128, prefix_len, val_idx),
         }
     }
 
     pub fn longest_match(&self, ip: IpAddr) -> Option<&V> {
-        match ip {
+        let val_idx = match ip {
             IpAddr::V4(v4) => self.lookup_v4(v4),
             IpAddr::V6(v6) => self.lookup_v6(v6),
-        }
+        }?;
+        self.values.get(val_idx as usize)
     }
 
-    fn lookup_v4(&self, ip: Ipv4Addr) -> Option<&V> {
+    #[inline]
+    fn lookup_v4(&self, ip: Ipv4Addr) -> Option<u32> {
         let bits = u32::from(ip);
         let mut idx = 0usize;
-        let mut best = self.v4_nodes[0].value.as_ref();
-        for shift in (0..32).rev() {
-            let bit = ((bits >> shift) & 1) as usize;
-            let Some(next) = self.v4_nodes[idx].children[bit] else {
+        let mut best = self.v4_nodes[0].value.map(|(_, v)| v);
+        for shift in (0..=28).rev().step_by(4) {
+            let nibble = ((bits >> shift) & 0x0f) as usize;
+            let next = self.v4_nodes[idx].children[nibble];
+            if next == 0 {
                 break;
-            };
-            idx = next;
-            if let Some(value) = self.v4_nodes[idx].value.as_ref() {
-                best = Some(value);
+            }
+            idx = next as usize;
+            if let Some((_, val_idx)) = self.v4_nodes[idx].value {
+                best = Some(val_idx);
             }
         }
         best
     }
 
-    fn lookup_v6(&self, ip: Ipv6Addr) -> Option<&V> {
+    #[inline]
+    fn lookup_v6(&self, ip: Ipv6Addr) -> Option<u32> {
         let bits = u128::from(ip);
         let mut idx = 0usize;
-        let mut best = self.v6_nodes[0].value.as_ref();
-        for shift in (0..128).rev() {
-            let bit = ((bits >> shift) & 1) as usize;
-            let Some(next) = self.v6_nodes[idx].children[bit] else {
+        let mut best = self.v6_nodes[0].value.map(|(_, v)| v);
+        for shift in (0..=124).rev().step_by(4) {
+            let nibble = ((bits >> shift) & 0x0f) as usize;
+            let next = self.v6_nodes[idx].children[nibble];
+            if next == 0 {
                 break;
-            };
-            idx = next;
-            if let Some(value) = self.v6_nodes[idx].value.as_ref() {
-                best = Some(value);
+            }
+            idx = next as usize;
+            if let Some((_, val_idx)) = self.v6_nodes[idx].value {
+                best = Some(val_idx);
             }
         }
         best
@@ -447,5 +487,168 @@ fn prefix_settings_merge_active_sources_and_geo_once() {
     assert_eq!(
         tries.prefix_tags_for("192.0.2.2".parse().unwrap()).unwrap(),
         ["a", "b"]
+    );
+}
+
+#[test]
+fn stride4_prefix_table_matches_reference_lpm_across_insertion_orders() {
+    fn ref_lpm<'a>(entries: &'a [(CidrPrefix, &'a str)], ip: IpAddr) -> Option<&'a str> {
+        let mut best: Option<(u8, &'a str)> = None;
+        for &(prefix, val) in entries {
+            if !prefix.matches(ip) {
+                continue;
+            }
+            let len = match prefix {
+                CidrPrefix::V4 { prefix_len, .. } | CidrPrefix::V6 { prefix_len, .. } => prefix_len,
+            };
+            if best.is_none_or(|(best_len, _)| len >= best_len) {
+                best = Some((len, val));
+            }
+        }
+        best.map(|(_, v)| v)
+    }
+
+    // Synthetic RFC 5737 / RFC 3849 prefixes covering every non-nibble edge case
+    // including /0, /1, /7, /23, /24, /25, /28, /29, /31, /32, /48, /64, /127, /128.
+    let v4_entries: Vec<(CidrPrefix, &str)> = [
+        ("0.0.0.0/0", "v4-default"),
+        ("128.0.0.0/1", "v4-high"),
+        ("192.0.0.0/7", "v4-slash7"),
+        ("192.0.2.0/23", "v4-slash23"),
+        ("192.0.2.0/24", "v4-slash24"),
+        ("192.0.2.0/25", "v4-slash25-lo"),
+        ("192.0.2.16/28", "v4-slash28"),
+        ("192.0.2.16/29", "v4-slash29"),
+        ("192.0.2.18/31", "v4-slash31"),
+        ("192.0.2.19/32", "v4-slash32"),
+        ("192.0.2.128/25", "v4-slash25-hi"),
+        ("192.0.2.128/25", "v4-slash25-hi-override"),
+        ("198.51.100.0/24", "v4-doc2"),
+        ("203.0.113.42/32", "v4-doc3-host"),
+    ]
+    .into_iter()
+    .map(|(cidr, val)| (CidrPrefix::parse(cidr).unwrap(), val))
+    .collect();
+
+    let v6_entries: Vec<(CidrPrefix, &str)> = [
+        ("::/0", "v6-default"),
+        ("2000::/3", "v6-global"),
+        ("2001:db8::/32", "v6-doc"),
+        ("2001:db8:1::/48", "v6-site"),
+        ("2001:db8:1:2::/64", "v6-sub64"),
+        ("2001:db8:1:2::/65", "v6-sub65"),
+        ("2001:db8:1:2::10/127", "v6-sub127"),
+        ("2001:db8:1:2::11/128", "v6-host128"),
+        ("2001:db8:1:2::/64", "v6-sub64-override"),
+    ]
+    .into_iter()
+    .map(|(cidr, val)| (CidrPrefix::parse(cidr).unwrap(), val))
+    .collect();
+
+    // Non-Clone value type verifies the arena avoids cloning values during expansion.
+    #[derive(Debug, PartialEq, Eq)]
+    struct NonClone(&'static str);
+
+    let v4_probes: Vec<IpAddr> = [
+        "10.0.0.1",
+        "127.0.0.1",
+        "128.0.0.1",
+        "192.0.0.1",
+        "192.0.2.0",
+        "192.0.2.15",
+        "192.0.2.16",
+        "192.0.2.17",
+        "192.0.2.18",
+        "192.0.2.19",
+        "192.0.2.20",
+        "192.0.2.25",
+        "192.0.2.33",
+        "192.0.2.127",
+        "192.0.2.128",
+        "192.0.2.255",
+        "192.0.3.1",
+        "198.51.100.5",
+        "203.0.113.41",
+        "203.0.113.42",
+        "203.0.113.43",
+    ]
+    .into_iter()
+    .map(|s| s.parse().unwrap())
+    .collect();
+
+    let v6_probes: Vec<IpAddr> = [
+        "::1",
+        "2000::1",
+        "2001:db8::1",
+        "2001:db8:1::1",
+        "2001:db8:1:2::1",
+        "2001:db8:1:2::10",
+        "2001:db8:1:2::11",
+        "2001:db8:1:2::12",
+        "2001:db8:1:2:8000::1",
+        "2001:db8:1:3::1",
+        "3fff::1",
+    ]
+    .into_iter()
+    .map(|s| s.parse().unwrap())
+    .collect();
+
+    // Forward (short-then-long) and reverse (long-then-short) insertion orders.
+    // For reverse order, deduplicate keeping the later override value so the
+    // reference matches overwrite-on-equal semantics deterministically.
+    for reverse in [false, true] {
+        let mut v4_table = PrefixTable::default();
+        let mut v4_ref = v4_entries.clone();
+        if reverse {
+            // Apply unique prefixes in reverse order, preserving the final value for duplicate CIDRs.
+            let mut ordered: Vec<(CidrPrefix, &str)> = Vec::new();
+            for &(p, v) in v4_entries.iter().rev() {
+                if !ordered.iter().any(|(ep, _)| *ep == p) {
+                    ordered.push((p, v));
+                }
+            }
+            v4_ref = ordered;
+        }
+        for &(p, v) in &v4_ref {
+            v4_table.insert(p, NonClone(v));
+        }
+        for &ip in &v4_probes {
+            assert_eq!(
+                v4_table.longest_match(ip).map(|v| v.0),
+                ref_lpm(&v4_ref, ip),
+                "v4 mismatch for {ip} (reverse={reverse})"
+            );
+        }
+
+        let mut v6_table = PrefixTable::default();
+        let mut v6_ref = v6_entries.clone();
+        if reverse {
+            let mut ordered: Vec<(CidrPrefix, &str)> = Vec::new();
+            for &(p, v) in v6_entries.iter().rev() {
+                if !ordered.iter().any(|(ep, _)| *ep == p) {
+                    ordered.push((p, v));
+                }
+            }
+            v6_ref = ordered;
+        }
+        for &(p, v) in &v6_ref {
+            v6_table.insert(p, NonClone(v));
+        }
+        for &ip in &v6_probes {
+            assert_eq!(
+                v6_table.longest_match(ip).map(|v| v.0),
+                ref_lpm(&v6_ref, ip),
+                "v6 mismatch for {ip} (reverse={reverse})"
+            );
+        }
+    }
+
+    // Empty table returns None without panicking.
+    let empty = PrefixTable::<u32>::default();
+    assert!(empty.longest_match("192.0.2.1".parse().unwrap()).is_none());
+    assert!(
+        empty
+            .longest_match("2001:db8::1".parse().unwrap())
+            .is_none()
     );
 }

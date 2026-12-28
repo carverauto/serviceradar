@@ -40,10 +40,165 @@ const PUBLISH_CONCURRENCY: usize = 32;
 /// This is stream plumbing, never durable flow ownership.
 const DETACHED_SENTINEL_SUBJECT: &str = "_empty.detached";
 
+/// Protobuf content type for batched `FlowMessage` frames on `flows.raw.*`.
+/// Wire layout: standard protobuf `message FlowBatch { repeated bytes flows = 1; }`
+/// (repeated tag `0x0a`, LEB128 varint length, encoded `FlowMessage` bytes).
+pub const FLOW_BATCH_CONTENT_TYPE: &str = "application/x-serviceradar-flow-batch-v1";
+/// Maximum encoded `FlowBatch` payload size (512 KiB) so batches stay well
+/// under NATS default `max_payload` (1 MiB) and consumer `pull_max_bytes`.
+const MAX_FLOW_BATCH_BYTES: usize = 512 * 1024;
+/// Maximum hold time for a partial `FlowBatch` before flushing to JetStream.
+const FLOW_BATCH_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
+
 /// Flow publish channel item: subject, payload, and **ingress** time (UDP accept).
 /// Ingress Instant is set at the listener so never-attempted TTL bounds total hold
 /// across per-listener + shared queues, not only time spent in the publisher.
-pub type OutboundFlow = (String, Vec<u8>, Instant);
+pub type OutboundFlow = (Arc<str>, Vec<u8>, Instant);
+
+#[inline]
+fn is_batchable_flow_subject(subject: &str) -> bool {
+    subject.starts_with("flows.raw.")
+}
+
+#[inline]
+fn encode_varint_u64(mut value: u64, dst: &mut Vec<u8>) {
+    loop {
+        let byte = (value as u8) & 0x7f;
+        value >>= 7;
+        if value == 0 {
+            dst.push(byte);
+            break;
+        }
+        dst.push(byte | 0x80);
+    }
+}
+
+#[inline]
+fn varint_len_u64(mut value: u64) -> usize {
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
+    }
+    len
+}
+
+#[inline]
+fn append_flow_frame(dst: &mut Vec<u8>, payload: &[u8]) {
+    dst.push(0x0a);
+    encode_varint_u64(payload.len() as u64, dst);
+    dst.extend_from_slice(payload);
+}
+
+struct PendingBatch {
+    buf: Vec<u8>,
+    flow_count: usize,
+    earliest_ingress_at: Instant,
+    deadline: Instant,
+}
+
+impl PendingBatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            buf: Vec::with_capacity(4096),
+            flow_count: 0,
+            earliest_ingress_at: now,
+            deadline: now + FLOW_BATCH_FLUSH_INTERVAL,
+        }
+    }
+
+    fn push_frame(&mut self, payload: &[u8], ingress_at: Instant) {
+        if self.flow_count == 0 {
+            self.earliest_ingress_at = ingress_at;
+            self.deadline = Instant::now() + FLOW_BATCH_FLUSH_INTERVAL;
+        } else if ingress_at < self.earliest_ingress_at {
+            self.earliest_ingress_at = ingress_at;
+        }
+        append_flow_frame(&mut self.buf, payload);
+        self.flow_count += 1;
+    }
+
+    fn into_pending_publish(self, subject: Arc<str>) -> PendingPublish {
+        let msg_id = next_batch_msg_id(&subject, &self.buf);
+        PendingPublish {
+            subject,
+            payload: bytes::Bytes::from(self.buf),
+            msg_id,
+            flow_count: self.flow_count,
+            content_type: Some(FLOW_BATCH_CONTENT_TYPE),
+            ingress_at: self.earliest_ingress_at,
+            first_attempt_at: None,
+            ever_ambiguous: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct FlowBatcher {
+    by_subject: std::collections::HashMap<Arc<str>, PendingBatch>,
+}
+
+impl FlowBatcher {
+    fn push(&mut self, outbound: OutboundFlow, max_flows: usize, out: &mut Vec<PendingPublish>) {
+        let (subject, payload, ingress_at) = outbound;
+        let max_flows = max_flows.max(1);
+        let frame_len = 1 + varint_len_u64(payload.len() as u64) + payload.len();
+        if !is_batchable_flow_subject(&subject)
+            || max_flows <= 1
+            || frame_len > MAX_FLOW_BATCH_BYTES
+        {
+            out.push(PendingPublish::from_outbound((
+                subject, payload, ingress_at,
+            )));
+            return;
+        }
+
+        let needs_flush = self
+            .by_subject
+            .get(&subject)
+            .is_some_and(|b| b.flow_count > 0 && b.buf.len() + frame_len > MAX_FLOW_BATCH_BYTES);
+        if needs_flush && let Some(sealed) = self.by_subject.remove(&subject) {
+            out.push(sealed.into_pending_publish(Arc::clone(&subject)));
+        }
+
+        let entry = self
+            .by_subject
+            .entry(Arc::clone(&subject))
+            .or_insert_with(|| PendingBatch::new(Instant::now()));
+        entry.push_frame(&payload, ingress_at);
+        if entry.flow_count >= max_flows
+            && let Some(sealed) = self.by_subject.remove(&subject)
+        {
+            out.push(sealed.into_pending_publish(subject));
+        }
+    }
+
+    fn flush_due(&mut self, now: Instant, out: &mut Vec<PendingPublish>) {
+        let due_subjects: Vec<Arc<str>> = self
+            .by_subject
+            .iter()
+            .filter(|(_, b)| now >= b.deadline)
+            .map(|(s, _)| Arc::clone(s))
+            .collect();
+        for subject in due_subjects {
+            if let Some(sealed) = self.by_subject.remove(&subject) {
+                out.push(sealed.into_pending_publish(subject));
+            }
+        }
+    }
+
+    fn flush_all(&mut self, out: &mut Vec<PendingPublish>) {
+        for (subject, sealed) in self.by_subject.drain() {
+            if sealed.flow_count > 0 {
+                out.push(sealed.into_pending_publish(subject));
+            }
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.by_subject.values().map(|b| b.deadline).min()
+    }
+}
 
 /// NATS requires 0 < duplicate_window <= max_age when max_age is finite.
 fn clamp_duplicate_window(desired: Duration, max_age: Duration) -> Duration {
@@ -120,6 +275,7 @@ impl Publisher {
             .channel_size
             .max(self.config.batch_size.saturating_mul(4));
         let mut retry_q: VecDeque<PendingPublish> = VecDeque::new();
+        let mut batcher = FlowBatcher::default();
         let mut quarantine: Option<PublishQuarantine> = None;
         let mut input_closed = false;
         // Independent of fresh-traffic success — only no-progress retry passes
@@ -128,11 +284,13 @@ impl Publisher {
         let mut retry_backoff = Duration::from_millis(100);
         let max_backoff = Duration::from_secs(5);
         info!(
-            "Publisher started (dup_window={:?}, max_retry_age={:?}, never_attempted_ttl={:?}, concurrency={})",
+            "Publisher started (dup_window={:?}, max_retry_age={:?}, never_attempted_ttl={:?}, concurrency={}, flow_batch_size={}, flow_batch_flush_ms={})",
             verified_dup_window,
             max_retry_age,
             Duration::from_secs(NEVER_ATTEMPTED_QUEUE_TTL_SECS),
-            PUBLISH_CONCURRENCY
+            PUBLISH_CONCURRENCY,
+            self.config.batch_size.max(1),
+            FLOW_BATCH_FLUSH_INTERVAL.as_millis()
         );
 
         loop {
@@ -141,6 +299,10 @@ impl Publisher {
             }
 
             if let Some(held) = quarantine.as_mut() {
+                let mut sealed = Vec::new();
+                batcher.flush_all(&mut sealed);
+                append_retry_bounded(&mut retry_q, sealed, max_retry_queue);
+
                 if held.observes_new_generation(&client) {
                     self.recover_owned_stream(
                         &client,
@@ -176,11 +338,11 @@ impl Publisher {
                         msg = self.rx.recv() => {
                             match msg {
                                 Some(m) => {
-                                    let mut fresh = VecDeque::from([
-                                        PendingPublish::from_outbound(m),
-                                    ]);
-                                    let (more, closed) = self.drain_fresh_batch();
+                                    let mut fresh = Vec::new();
+                                    batcher.push(m, self.config.batch_size, &mut fresh);
+                                    let (more, closed) = self.drain_fresh_batch(&mut batcher);
                                     fresh.extend(more);
+                                    batcher.flush_all(&mut fresh);
                                     input_closed |= closed;
                                     append_retry_bounded(
                                         &mut retry_q,
@@ -209,6 +371,9 @@ impl Publisher {
                     async_nats::connection::State::Connected
                 );
             if !connected {
+                let mut sealed = Vec::new();
+                batcher.flush_all(&mut sealed);
+                append_retry_bounded(&mut retry_q, sealed, max_retry_queue);
                 if publisher_ready {
                     warn!("NATS disconnected; clearing readiness marker");
                     clear_publisher_ready(&self.config, "NATS disconnected")?;
@@ -224,25 +389,30 @@ impl Publisher {
 
             // Interleave: non-blocking drain of fresh traffic first so retries
             // never head-of-line block the listener channels for the full window.
-            let (mut batch, closed) = self.drain_fresh_batch();
+            let (mut batch, closed) = self.drain_fresh_batch(&mut batcher);
             if batch.is_empty() && !closed {
+                let now = Instant::now();
                 let wait_retry = !retry_q.is_empty();
-                let retry_wait = next_retry_at.saturating_duration_since(Instant::now());
+                let retry_wait = next_retry_at.saturating_duration_since(now);
                 // Cap wait so idle disconnect still clears readiness promptly.
                 let readiness_wake = Duration::from_secs(1);
-                let wait = if wait_retry {
+                let mut wait = if wait_retry {
                     retry_wait.min(readiness_wake)
                 } else {
                     readiness_wake
                 };
+                if let Some(deadline) = batcher.next_deadline() {
+                    wait = wait.min(deadline.saturating_duration_since(now));
+                }
                 tokio::select! {
                     msg = self.rx.recv() => {
                         match msg {
                             Some(m) => {
-                                batch.push(PendingPublish::from_outbound(m));
-                                let (more, more_closed) = self.drain_fresh_batch();
+                                batcher.push(m, self.config.batch_size, &mut batch);
+                                let (more, more_closed) = self.drain_fresh_batch(&mut batcher);
                                 batch.extend(more);
                                 if more_closed {
+                                    batcher.flush_all(&mut batch);
                                     self.handle_publish_pass(
                                         &client,
                                         &admin_js,
@@ -273,6 +443,8 @@ impl Publisher {
                                 }
                             }
                             None => {
+                                batcher.flush_all(&mut batch);
+                                append_retry_bounded(&mut retry_q, batch, max_retry_queue);
                                 return self
                                     .drain_retries_until_empty(
                                         &client,
@@ -288,9 +460,14 @@ impl Publisher {
                         }
                     }
                     _ = sleep(wait) => {
-                        // Periodic wake: recheck connection state / retry schedule.
+                        // Periodic wake: flush due partial batches / recheck connection & retry schedule.
+                        batcher.flush_due(Instant::now(), &mut batch);
                     }
                 }
+            }
+
+            if closed {
+                batcher.flush_all(&mut batch);
             }
 
             if !batch.is_empty() {
@@ -477,12 +654,18 @@ impl Publisher {
         Ok(())
     }
 
-    fn drain_fresh_batch(&mut self) -> (Vec<PendingPublish>, bool) {
-        let mut batch = Vec::with_capacity(self.config.batch_size);
+    fn drain_fresh_batch(&mut self, batcher: &mut FlowBatcher) -> (Vec<PendingPublish>, bool) {
+        let max_ready = self.config.batch_size.max(1);
+        let max_drained = max_ready.saturating_mul(PUBLISH_CONCURRENCY);
+        let mut ready = Vec::new();
+        let mut drained = 0usize;
         let mut closed = false;
-        while batch.len() < self.config.batch_size {
+        while ready.len() < max_ready && drained < max_drained {
             match self.rx.try_recv() {
-                Ok(msg) => batch.push(PendingPublish::from_outbound(msg)),
+                Ok(msg) => {
+                    drained += 1;
+                    batcher.push(msg, max_ready, &mut ready);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     closed = true;
@@ -490,7 +673,8 @@ impl Publisher {
                 }
             }
         }
-        (batch, closed)
+        batcher.flush_due(Instant::now(), &mut ready);
+        (ready, closed)
     }
 
     async fn publish_and_requeue(
@@ -807,9 +991,12 @@ impl Publisher {
                     return TaskOutcome::Done;
                 }
                 let bytes = item.payload.len();
-                let publish = PublishMessage::build()
-                    .payload(item.payload.clone().into())
+                let mut publish = PublishMessage::build()
+                    .payload(item.payload.clone())
                     .message_id(item.msg_id.clone());
+                if let Some(ct) = item.content_type {
+                    publish = publish.header("Content-Type", ct);
+                }
 
                 if cert_policy.as_ref().is_some_and(|guard| guard.ensure_authorized().is_err()) {
                     return TaskOutcome::Retry(item);
@@ -826,14 +1013,14 @@ impl Publisher {
                     return TaskOutcome::Retry(item);
                 }
 
-                match js.send_publish(item.subject.clone(), publish).await {
+                match js.send_publish(item.subject.as_ref().to_owned(), publish).await {
                     Ok(ack_fut) => {
                         // Command::Request is in the async-nats client channel —
                         // not yet a confirmed store. Classify ACK carefully.
                         let item = item.mark_attempted();
                         match ack_fut.await {
                             Ok(_seq) => {
-                                metrics.record_publish(&item.subject, bytes);
+                                metrics.record_publish_count(&item.subject, item.flow_count, bytes);
                                 TaskOutcome::Done
                             }
                             Err(e) => {
@@ -1520,9 +1707,11 @@ async fn ensure_legacy_events_subjects_only(
 
 #[derive(Debug, Clone)]
 struct PendingPublish {
-    subject: String,
-    payload: Vec<u8>,
+    subject: Arc<str>,
+    payload: bytes::Bytes,
     msg_id: String,
+    flow_count: usize,
+    content_type: Option<&'static str>,
     /// UDP accept / first channel enqueue (never-attempted TTL basis).
     ingress_at: Instant,
     /// When send_publish first returned Ok (attempted on client channel).
@@ -1536,8 +1725,10 @@ impl PendingPublish {
     fn from_outbound((subject, payload, ingress_at): OutboundFlow) -> Self {
         Self {
             subject,
-            payload,
+            payload: bytes::Bytes::from(payload),
             msg_id: next_msg_id(),
+            flow_count: 1,
+            content_type: None,
             ingress_at,
             first_attempt_at: None,
             ever_ambiguous: false,
@@ -1546,7 +1737,7 @@ impl PendingPublish {
 
     #[cfg(test)]
     fn new(subject: String, payload: Vec<u8>) -> Self {
-        Self::from_outbound((subject, payload, Instant::now()))
+        Self::from_outbound((Arc::from(subject), payload, Instant::now()))
     }
 
     fn mark_attempted(mut self) -> Self {
@@ -1771,18 +1962,47 @@ fn update_retry_schedule(
 }
 
 static MSG_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static PROCESS_START_NANOS: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+
+fn process_start_nanos() -> u128 {
+    *PROCESS_START_NANOS.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    })
+}
 
 fn next_msg_id() -> String {
     // Stable across retries for JetStream de-duplication (Nats-Msg-Id).
     // Instance prefix avoids collisions after process restart within duplicate_window.
     let seq = MSG_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let start = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    // seq is unique per process; start nanos prefixes a process generation.
-    // Using only seq after first call is fine; include pid for multi-replica.
-    format!("fc-{}-{}-{}", std::process::id(), start, seq)
+    format!(
+        "fc-{}-{}-{}",
+        std::process::id(),
+        process_start_nanos(),
+        seq
+    )
+}
+
+fn next_batch_msg_id(subject: &str, payload: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let seq = MSG_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = Sha256::new();
+    hasher.update(std::process::id().to_be_bytes());
+    hasher.update(process_start_nanos().to_be_bytes());
+    hasher.update(seq.to_be_bytes());
+    hasher.update(subject.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(payload);
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = [0u8; 32];
+    for (i, &b) in digest[..16].iter().enumerate() {
+        hex[i * 2] = HEX[(b >> 4) as usize];
+        hex[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    format!("fcb-{}", std::str::from_utf8(&hex).expect("ascii hex"))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3613,5 +3833,97 @@ mod tests {
         let config = new_flows_stream_config("flows", &netflow_subjects(), flows_shape(GIB, 1));
         let json = serde_json::to_value(&config).unwrap();
         assert_eq!(json["metadata"]["serviceradar.owner"], "flow-collector");
+    }
+
+    #[test]
+    fn flow_batcher_groups_raw_subjects_and_keeps_host_slice_solo() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(5);
+        let mut batcher = FlowBatcher::default();
+        let mut out = Vec::new();
+
+        // Host-slice traffic stays single-message without batch header.
+        batcher.push(
+            (Arc::from("flow.host-slice.agent-1"), vec![1, 2, 3], t0),
+            3,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].subject.as_ref(), "flow.host-slice.agent-1");
+        assert_eq!(out[0].content_type, None);
+        assert_eq!(out[0].flow_count, 1);
+        assert_eq!(out[0].payload.as_ref(), &[1, 2, 3]);
+        out.clear();
+
+        // Three raw flows on the same subject seal at max_flows=3 with earliest ingress time.
+        batcher.push(
+            (Arc::from("flows.raw.netflow"), vec![0x10, 0x11], t1),
+            3,
+            &mut out,
+        );
+        batcher.push(
+            (Arc::from("flows.raw.netflow"), vec![0x20], t0),
+            3,
+            &mut out,
+        );
+        batcher.push((Arc::from("flows.raw.sflow"), vec![0x30], t1), 3, &mut out);
+        assert!(out.is_empty());
+
+        batcher.push(
+            (Arc::from("flows.raw.netflow"), vec![0x40, 0x41, 0x42], t1),
+            3,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        let sealed = &out[0];
+        assert_eq!(sealed.subject.as_ref(), "flows.raw.netflow");
+        assert_eq!(sealed.content_type, Some(FLOW_BATCH_CONTENT_TYPE));
+        assert_eq!(sealed.flow_count, 3);
+        assert_eq!(sealed.ingress_at, t0);
+        assert_eq!(
+            sealed.payload.as_ref(),
+            &[
+                0x0a, 2, 0x10, 0x11, 0x0a, 1, 0x20, 0x0a, 3, 0x40, 0x41, 0x42
+            ]
+        );
+        assert!(sealed.msg_id.starts_with("fcb-"));
+        out.clear();
+
+        // Remaining sflow partial batch flushes cleanly via flush_due.
+        batcher.flush_due(
+            t1 + FLOW_BATCH_FLUSH_INTERVAL + Duration::from_secs(1),
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].subject.as_ref(), "flows.raw.sflow");
+        assert_eq!(out[0].flow_count, 1);
+        assert_eq!(out[0].content_type, Some(FLOW_BATCH_CONTENT_TYPE));
+        assert_eq!(out[0].payload.as_ref(), &[0x0a, 1, 0x30]);
+        out.clear();
+
+        // Single flow exceeding MAX_FLOW_BATCH_BYTES bypasses batching.
+        batcher.push(
+            (
+                Arc::from("flows.raw.netflow"),
+                vec![0xaa; MAX_FLOW_BATCH_BYTES + 1],
+                t0,
+            ),
+            10,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].content_type, None);
+        assert_eq!(out[0].flow_count, 1);
+        out.clear();
+
+        // Distinct batches on the same subject get distinct msg_ids even for identical bytes.
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        batcher.push((Arc::from("flows.raw.netflow"), vec![7, 8], t0), 2, &mut a);
+        batcher.push((Arc::from("flows.raw.netflow"), vec![7, 8], t0), 2, &mut a);
+        batcher.push((Arc::from("flows.raw.netflow"), vec![7, 8], t0), 2, &mut b);
+        batcher.push((Arc::from("flows.raw.netflow"), vec![7, 8], t0), 2, &mut b);
+        assert_eq!(a[0].payload, b[0].payload);
+        assert_ne!(a[0].msg_id, b[0].msg_id);
     }
 }

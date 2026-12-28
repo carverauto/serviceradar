@@ -34,6 +34,9 @@ use crate::transforms::{
 };
 
 pub(super) const ATTRIBUTED_EVENT_TYPE: &str = "attributed_flow";
+/// Content-Type header value for batched `FlowMessage` protobuf envelopes
+/// (`message FlowBatch { repeated bytes flows = 1; }`).
+pub const FLOW_BATCH_CONTENT_TYPE: &str = "application/x-serviceradar-flow-batch-v1";
 
 // ---------------------------------------------------------------------------
 // flows.raw.*
@@ -46,12 +49,22 @@ pub fn transform_flows(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
+    let is_batch = msg
+        .content_type
+        .is_some_and(|v| v.eq_ignore_ascii_case(FLOW_BATCH_CONTENT_TYPE));
     if !ctx.starrocks_enabled {
-        outputs.unstored_records += u64::from(!msg.payload.is_empty());
+        outputs.unstored_records += if is_batch {
+            proto_decode::count_batch_frames(msg.payload)
+        } else {
+            u64::from(!msg.payload.is_empty())
+        };
         return Ok(TransformOutcome::AckUnstored);
     }
     if msg.payload.is_empty() {
         return Ok(TransformOutcome::AckUnstored);
+    }
+    if is_batch {
+        return proto_decode::transform_flow_batch_protobuf(msg, ctx, arena, sinks, outputs);
     }
     if wire::looks_like_json(msg.payload) {
         return json_decode::transform_flow_json(msg, ctx, arena, sinks, outputs);

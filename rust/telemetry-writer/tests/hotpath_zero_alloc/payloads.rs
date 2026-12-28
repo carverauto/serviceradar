@@ -269,7 +269,18 @@ pub fn build_flow_message_payload(i: u64) -> Vec<u8> {
     encode_varint_field(102, 64497, &mut flow);
     encode_varint_field(101, 4259840, &mut flow);
     encode_varint_field(110, SYNTHETIC_TS_NANOS, &mut flow); // time_received_ns
+    encode_varint_field(111, SYNTHETIC_TS_NANOS - 1_000_000, &mut flow); // time_flow_start_ns
+    encode_varint_field(112, SYNTHETIC_TS_NANOS, &mut flow); // time_flow_end_ns
     flow
+}
+
+/// Encodes multiple `FlowMessage` payloads into a `FlowBatch` protobuf envelope.
+pub fn build_flow_batch_payload(frames: &[Vec<u8>]) -> Vec<u8> {
+    let mut batch = Vec::new();
+    for frame in frames {
+        encode_bytes_field(1, frame, &mut batch);
+    }
+    batch
 }
 
 // ---------------------------------------------------------------------------

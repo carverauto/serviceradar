@@ -160,8 +160,9 @@ impl HostSliceMetrics {
         }
     }
 
-    pub fn record_published(&self, bytes: usize) {
-        self.records_published.fetch_add(1, Ordering::Relaxed);
+    pub fn record_published_count(&self, count: usize, bytes: usize) {
+        self.records_published
+            .fetch_add(count as u64, Ordering::Relaxed);
         self.bytes_published
             .fetch_add(bytes as u64, Ordering::Relaxed);
     }
@@ -188,8 +189,12 @@ impl HostSliceMetricsRegistry {
     }
 
     pub fn record_publish(&self, subject: &str, bytes: usize) {
+        self.record_publish_count(subject, 1, bytes);
+    }
+
+    pub fn record_publish_count(&self, subject: &str, count: usize, bytes: usize) {
         if let Some(metrics) = self.by_subject.get(subject) {
-            metrics.record_published(bytes);
+            metrics.record_published_count(count, bytes);
         }
     }
 

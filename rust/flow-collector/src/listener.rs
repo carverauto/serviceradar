@@ -93,7 +93,7 @@ pub struct Listener {
 #[derive(Clone)]
 pub struct FlowOutput {
     tx: mpsc::Sender<OutboundFlow>,
-    subject: String,
+    subject: Arc<str>,
     host_slice_router: Arc<HostSliceRouter>,
     pub metrics: Arc<ListenerMetrics>,
     subject_drops: Arc<SubjectDropRegistry>,
@@ -154,7 +154,7 @@ impl FlowOutput {
         subject_drops: Arc<SubjectDropRegistry>,
     ) -> Self {
         Self {
-            subject,
+            subject: Arc::from(subject),
             host_slice_router,
             tx,
             metrics,
@@ -166,7 +166,7 @@ impl FlowOutput {
         for flow_msg in messages {
             let encoded = flow_to_bytes(&flow_msg);
 
-            if !self.publish_encoded(protocol, self.subject.clone(), encoded.clone())? {
+            if !self.publish_encoded(protocol, Arc::clone(&self.subject), encoded)? {
                 continue;
             }
 
@@ -178,7 +178,7 @@ impl FlowOutput {
                 );
                 if !self.publish_encoded(
                     protocol,
-                    target.subject.to_string(),
+                    Arc::clone(&target.subject),
                     host_slice_encoded,
                 )? {
                     break;
@@ -188,7 +188,7 @@ impl FlowOutput {
         Ok(())
     }
 
-    fn publish_encoded(&self, protocol: &str, subject: String, encoded: Vec<u8>) -> Result<bool> {
+    fn publish_encoded(&self, protocol: &str, subject: Arc<str>, encoded: Vec<u8>) -> Result<bool> {
         // Stamp ingress at transport accept so publisher never-attempted TTL bounds
         // hold time across both channel layers.
         match self.tx.try_send((subject, encoded, Instant::now())) {
@@ -572,18 +572,12 @@ mod tests {
             .unwrap();
         handle.abort();
 
-        let mut subjects = vec![first.0.clone(), second.0.clone()];
+        let mut subjects = vec![first.0.as_ref(), second.0.as_ref()];
         subjects.sort();
 
-        assert_eq!(
-            subjects,
-            vec![
-                "flow.host-slice.agent-1".to_string(),
-                "flows.raw.test".to_string()
-            ]
-        );
+        assert_eq!(subjects, vec!["flow.host-slice.agent-1", "flows.raw.test"]);
 
-        let host_slice_payload = if first.0 == "flow.host-slice.agent-1" {
+        let host_slice_payload = if first.0.as_ref() == "flow.host-slice.agent-1" {
             first.1.as_slice()
         } else {
             second.1.as_slice()

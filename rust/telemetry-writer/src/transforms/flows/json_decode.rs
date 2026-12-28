@@ -91,19 +91,15 @@ pub(super) fn transform_flow_json(
         .as_deref()
         .and_then(|t| dst_mac.and_then(|m| t.value.vendor_for_mac(m)));
     let app_snap = ctx.snapshots.flow_app_rules.load();
-    let trie_snap = ctx.snapshots.network_tries.load();
-    let src_prov = trie_snap
-        .as_deref()
-        .and_then(|t| src_ip_parsed.and_then(|ip| t.value.provider_for(ip)));
-    let dst_prov = trie_snap
-        .as_deref()
-        .and_then(|t| dst_ip_parsed.and_then(|ip| t.value.provider_for(ip)));
-    let src_tags = trie_snap
-        .as_deref()
-        .and_then(|t| src_ip_parsed.and_then(|ip| t.value.prefix_tags_for(ip)));
-    let dst_tags = trie_snap
-        .as_deref()
-        .and_then(|t| dst_ip_parsed.and_then(|ip| t.value.prefix_tags_for(ip)));
+    let trie_snap = if src_ip_parsed.is_some() || dst_ip_parsed.is_some() {
+        arena.network_tries_cache.get(&ctx.snapshots.network_tries)
+    } else {
+        None
+    };
+    let src_prov = trie_snap.and_then(|t| src_ip_parsed.and_then(|ip| t.value.provider_for(ip)));
+    let dst_prov = trie_snap.and_then(|t| dst_ip_parsed.and_then(|ip| t.value.provider_for(ip)));
+    let src_tags = trie_snap.and_then(|t| src_ip_parsed.and_then(|ip| t.value.prefix_tags_for(ip)));
+    let dst_tags = trie_snap.and_then(|t| dst_ip_parsed.and_then(|ip| t.value.prefix_tags_for(ip)));
 
     let first = |keys: &[&str]| keys.iter().find_map(|k| obj.get(*k).filter(|v| truthy(v)));
     let timestamp = obj.get("timestamp").filter(|v| !v.is_null());
