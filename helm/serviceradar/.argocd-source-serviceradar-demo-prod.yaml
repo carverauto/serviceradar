@@ -11,25 +11,25 @@ helm:
   - name: core.eventWriter.enabled
     value: "false"
   - name: core.migrations.expectedVersion
-    value: "20261227120000"
+    value: "20261227230000"
     forcestring: true
   - name: image.digests.telemetryWriter
-    value: sha256:47d8fac43b4b2203af4725aa6e302df86e38e228ede9c5f1812076ccf7a01c4a
+    value: sha256:f18fc270093a93a15dcba2dfc796c113b972bf2110360afd7b8d04d4a324426f
     forcestring: true
   - name: image.digests.core
-    value: sha256:50cd82513afc59896ec4f3e21e5f03900761e9b2c6d8e0eb5b80916c583f5a53
+    value: sha256:1072b68186d0f4d8baa39dd4a8ebb827f82d068b949468c2c1133fc3774879ce
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:b2ec85d258439ddc1dab460eb050f7644b360c946c5ee2fa7adcb6a56cd1e051
+    value: sha256:105f90896e8879ff0cc0ad57c7340fd5b4cbe1a714e4f33f5ea9a2e8e9a06873
     forcestring: true
   - name: image.digests.tools
-    value: sha256:de433af49142eeb433edaacc0b837b34bcf5dc6a06fd773d0737e97564bf096f
+    value: sha256:39a54432a8197324226ab883f3260bb8f3ecf58081dddc5aed4522f2c048ac61
     forcestring: true
   - name: image.digests.agent
-    value: sha256:4e35daf65756bf2cf63f477d746ddd9efa4555b311d170616bfb50b28886fcc3
+    value: sha256:1e06e925647b376014b5b441c82d90e238b41038317422a52854fc57aba06442
     forcestring: true
   - name: image.digests.agentGateway
-    value: sha256:e453bf5fb73d07cfcf743a11be10f6849b4832a1ff4769e5c365f945d00c0b14
+    value: sha256:57cd6fb687d3ecba156e461d59a1759d0d51df4c3e3dd27699b1f1a98643194c
     forcestring: true
   - name: image.digests.logCollector
     value: sha256:8c56a8a6f1eb8c7d51933918467cd3f35d35c742d15d7b3eae502379f3928d8c

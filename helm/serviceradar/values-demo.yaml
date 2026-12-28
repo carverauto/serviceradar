@@ -55,6 +55,9 @@ argocdImageUpdater:
 tools:
   enabled: true
 
+telemetryWriter:
+  replicaCount: 3
+
 # Opt-in StarRocks analytics for the demo lab FE/CN in namespace starrocks.
 # Object table data uses the DuckDB Linode analytics bucket, not Barman.
 analytics:
