@@ -73,13 +73,10 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
       )
       |> Ash.create!(actor: actor)
 
-    DeviceCorrelationCache.clear()
-
-    assert DeviceCorrelation.resolve(%{hostname: hostname}) == device.uid
-
-    DeviceCorrelationCache.clear()
-
-    assert DeviceCorrelation.resolve(%{device_uid: hostname}) == device.uid
+    for candidate <- [%{hostname: hostname}, %{device_uid: hostname}] do
+      assert DeviceCorrelationCache.lookup(DeviceCorrelationCache.cache_key(candidate)) == :miss
+      assert DeviceCorrelation.resolve(candidate) == device.uid
+    end
   end
 
   test "leaves ambiguous same-named devices unattributed, emits ambiguous_name, and caches the miss",
@@ -209,7 +206,6 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
 
   test "resolves canonical device UID inline inside an active Repo.transaction without timing out",
        %{device: device, unique: unique} do
-    DeviceCorrelationCache.clear()
     parent = self()
     handler_id = "device-correlation-in-tx-#{unique}"
 
@@ -227,6 +223,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     on_exit(fn -> :telemetry.detach(handler_id) end)
 
     candidate = %{device_uid: device.uid}
+    assert DeviceCorrelationCache.lookup(DeviceCorrelationCache.cache_key(candidate)) == :miss
 
     assert {:ok, resolved} =
              Repo.transaction(fn ->
@@ -294,7 +291,6 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
         )
       end
 
-      DeviceCorrelationCache.clear()
       parent = self()
       handler_id = "device-correlation-timeout-#{unique}"
 
@@ -336,6 +332,8 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
           :agent_id -> candidate
           key -> %{key => device.uid}
         end
+
+      assert DeviceCorrelationCache.lookup(DeviceCorrelationCache.cache_key(candidate)) == :miss
 
       holder =
         Task.async(fn ->
