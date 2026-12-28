@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.QueryData do
   @moduledoc false
 
+  alias ServiceRadar.SNMP.MibTranslator
+
   require Logger
 
   @default_interfaces_limit 200
@@ -74,7 +76,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.QueryData do
         end
       end)
 
-    {dedupe_log_rows(results), pagination, error}
+    {results |> dedupe_log_rows() |> MibTranslator.translate_logs(), pagination, error}
   end
 
   def srql_for_tab_if_needed("interfaces", uid, limit, srql), do: srql_for_tab("interfaces", uid, limit, srql)

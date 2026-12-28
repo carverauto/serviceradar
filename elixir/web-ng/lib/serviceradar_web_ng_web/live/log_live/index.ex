@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadar.Observability.OtelPubSub
   alias ServiceRadar.Observability.ThreatIntelInvestigation
   alias ServiceRadar.ReferenceData.ServicePorts
+  alias ServiceRadar.SNMP.MibTranslator
   alias ServiceRadarWebNG.AlertActions
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Components.EventTypePicker
@@ -4555,7 +4556,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   defp run_tab_load_task(worker_socket, tab, match_params, query_params, request, srql_mod) do
     auto_open? = tab == "netflows" and Map.get(worker_socket.assigns, :netflow_auto_open, false)
     {_entity, list_key} = tab_entity(tab)
-    list_result = SRQLPage.fetch_list(request)
+
+    list_result =
+      if tab == "logs" do
+        request |> SRQLPage.fetch_list() |> translate_log_list_result()
+      else
+        SRQLPage.fetch_list(request)
+      end
 
     {effective_request, effective_result, fallback_query} =
       if tab == "traces" and blank_param?(Map.get(query_params, "q")) and
@@ -4599,6 +4606,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         ),
       tab_assigns: tab_assigns
     }
+  end
+
+  defp translate_log_list_result({rows, error, viz, pagination}) do
+    {MibTranslator.translate_logs(rows), error, viz, pagination}
   end
 
   defp apply_tab_load_payload(socket, %{
