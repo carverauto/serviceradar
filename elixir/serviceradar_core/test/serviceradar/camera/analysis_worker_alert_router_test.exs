@@ -50,6 +50,8 @@ defmodule ServiceRadar.Camera.AnalysisWorkerAlertRouterTest do
              )
 
     assert_receive {:record_event, event_attrs}
+    assert <<millis::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(event_attrs.id)
+    assert millis == DateTime.to_unix(event_attrs.time, :millisecond)
     assert event_attrs.log_name == "camera.analysis.worker.alert"
     assert event_attrs.metadata["camera_analysis_worker_id"] == "worker-alpha"
     assert event_attrs.metadata["alert_transition"] == "activate"
@@ -61,6 +63,7 @@ defmodule ServiceRadar.Camera.AnalysisWorkerAlertRouterTest do
     assert_receive {:create_alert, alert_attrs}
     assert alert_attrs.source_type == :event
     assert alert_attrs.source_id == "camera_analysis_worker:worker-alpha:unhealthy"
+    assert alert_attrs.event_id == event_attrs.id
     assert alert_attrs.metadata["camera_analysis_worker_id"] == "worker-alpha"
     assert alert_attrs.metadata["event_id"] == event_attrs.id
     assert alert_attrs.metadata["notification_policy_path"] == "standard_alert"

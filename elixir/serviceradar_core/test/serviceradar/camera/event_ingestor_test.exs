@@ -304,4 +304,37 @@ defmodule ServiceRadar.Camera.EventIngestorTest do
     assert_receive {:record_event, %{id: "camera-event-legacy-2"}}
     refute_received {:load_source, _}
   end
+
+  test "generates a writer-compatible UUIDv7 when a camera event omits id" do
+    parent = self()
+    expected_ms = DateTime.to_unix(~U[2026-03-23 15:59:45Z], :millisecond)
+
+    payload = %{
+      "status" => "OK",
+      "observed_at" => "2026-03-23T16:00:00Z",
+      "events" => [
+        %{
+          "time" => "2026-03-23T15:59:45Z",
+          "class_uid" => 1008,
+          "category_uid" => 1,
+          "type_uid" => 100_801,
+          "activity_id" => 1,
+          "severity_id" => 1,
+          "message" => "AXIS event: tns1:VideoSource/Motion"
+        }
+      ]
+    }
+
+    assert :ok =
+             EventIngestor.ingest(payload, %{agent_id: "agent-camera-1"},
+               publish_event: fn attrs ->
+                 send(parent, {:record_event, attrs})
+                 {:ok, attrs}
+               end,
+               load_source: fn _descriptor, _actor -> nil end
+             )
+
+    assert_receive {:record_event, attrs}
+    assert <<^expected_ms::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(attrs.id)
+  end
 end
