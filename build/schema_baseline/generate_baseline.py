@@ -276,11 +276,19 @@ def generate(url: str, workspace: pathlib.Path) -> pathlib.Path:
         raise GenerationError("rows outside the platform tables would be lost:\n" + unreproduced)
 
     # Both ledgers belong in the baseline schema (see SchemaBootstrap.sync_migration_ledgers!/1);
-    # a replay run under core's config alone creates only one.
-    if psql(url, "SELECT to_regclass('platform.ash_schema_migrations') IS NULL") == "t":
+    # replaying without creating `platform` first puts the ledger in `public`, and replaying
+    # under one app's config alone creates only one ledger.
+    missing_ledgers = psql(
+        url,
+        "SELECT table_name FROM (VALUES ('platform.schema_migrations'), "
+        "('platform.ash_schema_migrations')) AS t(table_name) "
+        "WHERE to_regclass(table_name) IS NULL",
+    ).splitlines()
+    if missing_ledgers:
         raise GenerationError(
-            "platform.ash_schema_migrations is missing; replay with "
-            "`mix serviceradar.db.migrate --no-baseline`, which keeps both migration ledgers"
+            f"{', '.join(missing_ledgers)} missing; create the `platform` schema first "
+            "(`CREATE SCHEMA IF NOT EXISTS platform`) and replay with "
+            "`mix serviceradar.db.migrate --no-baseline` so both platform ledgers are populated"
         )
     ledger = [int(v) for v in psql(url, "SELECT version FROM platform.schema_migrations").split()]
     ash_ledger = [
@@ -289,6 +297,7 @@ def generate(url: str, workspace: pathlib.Path) -> pathlib.Path:
     if sorted(ash_ledger) != sorted(ledger):
         raise GenerationError(
             "platform.schema_migrations and platform.ash_schema_migrations disagree; "
+            "create the `platform` schema first (`CREATE SCHEMA IF NOT EXISTS platform`) and "
             "replay with `mix serviceradar.db.migrate --no-baseline` so both ledgers match"
         )
     through = included_through(ledger, migration_versions(workspace / MIGRATIONS_RELATIVE))

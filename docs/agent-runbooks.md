@@ -1043,9 +1043,11 @@ Context for the `mix serviceradar.db.migrate` rule in `AGENTS.md`.
   hypertable and continuous-aggregate registration, compression settings with compression and
   retention policies, and the rows the migrations seeded, with non-immutable defaults (ids,
   epochs, timestamps) left for each install to generate. It stops when the catalog holds state it
-  does not reproduce. Prepare the source with `mix serviceradar.db.migrate --no-baseline`
-  on an empty scratch database. Both platform ledgers must agree and contain every migration
-  on disk through the newest replayed version. Generate the SQL and metadata together.
+  does not reproduce. Prepare an empty scratch database by creating its `platform` schema
+  first (`CREATE SCHEMA IF NOT EXISTS platform`, so the migration ledger lands in
+  `platform` instead of `public`) and running `mix serviceradar.db.migrate --no-baseline`.
+  Both platform ledgers must exist, agree, and contain every migration on disk through the
+  newest replayed version. Generate the SQL and metadata together.
 
   `//build/contracts:schema_baseline_freshness_test` counts migrations outside the snapshot
   and checks the SQL checksum. The bootstrap integration test compares both ledgers, seed
