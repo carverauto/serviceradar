@@ -81,92 +81,92 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   def apply_bulk_edit(socket, params, srql_module) do
-    if params["action"] in ["enable_metrics", "disable_metrics"] and
-         InterfaceData.settings_unread?(socket.assigns.network_interfaces) do
-      socket
-      |> assign(:show_interfaces_bulk_edit, false)
-      |> put_flash(:error, @settings_unread)
-    else
-      save_bulk_edit(socket, params, srql_module)
+    cond do
+      not RBAC.can?(socket.assigns.current_scope, "devices.update") ->
+        socket
+        |> assign(:show_interfaces_bulk_edit, false)
+        |> put_flash(:error, @settings_denied)
+
+      params["action"] in ["enable_metrics", "disable_metrics"] and
+          InterfaceData.settings_unread?(socket.assigns.network_interfaces) ->
+        socket
+        |> assign(:show_interfaces_bulk_edit, false)
+        |> put_flash(:error, @settings_unread)
+
+      true ->
+        save_bulk_edit(socket, params, srql_module)
     end
   end
 
   defp save_bulk_edit(socket, params, srql_module) do
     scope = socket.assigns.current_scope
+    selected = socket.assigns.selected_interfaces
+    device_uid = socket.assigns.device_uid
+    action = Map.get(params, "action", "favorite")
 
-    if RBAC.can?(scope, "devices.update") do
-      selected = socket.assigns.selected_interfaces
-      device_uid = socket.assigns.device_uid
-      action = Map.get(params, "action", "favorite")
+    {socket, success_count, action_label} =
+      case action do
+        "favorite" ->
+          {count, new_favorites} =
+            InterfaceData.bulk_update_favorites(
+              scope,
+              device_uid,
+              selected,
+              true,
+              socket.assigns.favorited_interfaces
+            )
 
-      {socket, success_count, action_label} =
-        case action do
-          "favorite" ->
-            {count, new_favorites} =
-              InterfaceData.bulk_update_favorites(
-                scope,
-                device_uid,
-                selected,
-                true,
-                socket.assigns.favorited_interfaces
-              )
+          {assign(socket, :favorited_interfaces, new_favorites), count, "added to favorites"}
 
-            {assign(socket, :favorited_interfaces, new_favorites), count, "added to favorites"}
+        "unfavorite" ->
+          {count, new_favorites} =
+            InterfaceData.bulk_update_favorites(
+              scope,
+              device_uid,
+              selected,
+              false,
+              socket.assigns.favorited_interfaces
+            )
 
-          "unfavorite" ->
-            {count, new_favorites} =
-              InterfaceData.bulk_update_favorites(
-                scope,
-                device_uid,
-                selected,
-                false,
-                socket.assigns.favorited_interfaces
-              )
+          {assign(socket, :favorited_interfaces, new_favorites), count, "removed from favorites"}
 
-            {assign(socket, :favorited_interfaces, new_favorites), count, "removed from favorites"}
+        "enable_metrics" ->
+          {count, skipped} = bulk_update_metrics(socket, true)
+          {socket, count, "enabled for metrics collection" <> skipped}
 
-          "enable_metrics" ->
-            {count, skipped} = bulk_update_metrics(socket, true)
-            {socket, count, "enabled for metrics collection" <> skipped}
+        "disable_metrics" ->
+          {count, skipped} = bulk_update_metrics(socket, false)
+          {socket, count, "disabled for metrics collection" <> skipped}
 
-          "disable_metrics" ->
-            {count, skipped} = bulk_update_metrics(socket, false)
-            {socket, count, "disabled for metrics collection" <> skipped}
+        "add_tags" ->
+          tags_string = Map.get(params, "tags", "")
+          tags = InterfaceData.parse_tags(tags_string)
 
-          "add_tags" ->
-            tags_string = Map.get(params, "tags", "")
-            tags = InterfaceData.parse_tags(tags_string)
+          if tags == [] do
+            {socket, 0, "tagged (no tags provided)"}
+          else
+            count = InterfaceData.bulk_update_tags(scope, device_uid, selected, tags)
+            {socket, count, "tagged with: #{Enum.join(tags, ", ")}"}
+          end
 
-            if tags == [] do
-              {socket, 0, "tagged (no tags provided)"}
-            else
-              count = InterfaceData.bulk_update_tags(scope, device_uid, selected, tags)
-              {socket, count, "tagged with: #{Enum.join(tags, ", ")}"}
-            end
+        "mark_internet_egress" ->
+          count = InterfaceData.bulk_update_internet_egress(scope, device_uid, selected, true)
+          {socket, count, "marked as Internet egress"}
 
-          "mark_internet_egress" ->
-            count = InterfaceData.bulk_update_internet_egress(scope, device_uid, selected, true)
-            {socket, count, "marked as Internet egress"}
+        "clear_internet_egress" ->
+          count = InterfaceData.bulk_update_internet_egress(scope, device_uid, selected, false)
+          {socket, count, "cleared from Internet egress"}
 
-          "clear_internet_egress" ->
-            count = InterfaceData.bulk_update_internet_egress(scope, device_uid, selected, false)
-            {socket, count, "cleared from Internet egress"}
+        _ ->
+          {socket, 0, "updated"}
+      end
 
-          _ ->
-            {socket, 0, "updated"}
-        end
-
-      socket
-      |> assign(:show_interfaces_bulk_edit, false)
-      |> assign(:selected_interfaces, MapSet.new())
-      |> assign(:interfaces_bulk_edit_form, to_form(%{"action" => "favorite"}, as: :bulk))
-      |> reload_settings_and_metrics(srql_module)
-      |> put_flash(:info, "#{success_count} interface(s) #{action_label}")
-    else
-      socket
-      |> assign(:show_interfaces_bulk_edit, false)
-      |> put_flash(:error, @settings_denied)
-    end
+    socket
+    |> assign(:show_interfaces_bulk_edit, false)
+    |> assign(:selected_interfaces, MapSet.new())
+    |> assign(:interfaces_bulk_edit_form, to_form(%{"action" => "favorite"}, as: :bulk))
+    |> reload_settings_and_metrics(srql_module)
+    |> put_flash(:info, "#{success_count} interface(s) #{action_label}")
   end
 
   defp bulk_update_metrics(socket, enable?) do

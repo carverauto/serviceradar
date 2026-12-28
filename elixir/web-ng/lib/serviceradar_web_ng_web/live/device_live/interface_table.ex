@@ -7,6 +7,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
 
+  @settings_unread_editable "Interface settings could not be loaded. Reload the page to change metrics."
+  @settings_unread_readonly "Interface settings could not be loaded. Reload the page to try again."
+
   attr(:interfaces, :list, required: true)
   attr(:selected_interfaces, :any, required: true)
   attr(:favorited_interfaces, :any, required: true)
@@ -99,48 +102,58 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
               </td>
               <td class="w-8 text-center">
                 <% metrics_enabled = Map.get(iface, "metrics_enabled", false) %>
+                <% settings_unread = iface["settings_unread"] == true %>
                 <% metrics_editable =
                   InterfaceData.metrics_editable?(iface, not metrics_enabled) %>
-                <.ui_button
-                  :if={@can_edit && iface_uid && metrics_editable}
-                  id={"interface-metrics-toggle-#{iface_uid}"}
-                  type="button"
-                  phx-click="toggle_interface_metrics"
-                  phx-value-uid={iface_uid}
-                  phx-disable-with="Saving..."
-                  disabled={@interface_metrics_busy or iface["settings_unread"] == true}
-                  title={metric_toggle_title(iface, metrics_enabled)}
-                  size="xs"
-                  variant="ghost"
-                  class="p-0"
-                >
-                  <.icon
-                    name={if metrics_enabled, do: "hero-chart-bar-solid", else: "hero-chart-bar"}
-                    class={[
-                      "size-4",
-                      if(metrics_enabled,
-                        do: "text-success hover:text-success/80",
-                        else: "text-sr-ink/20 hover:text-success/70"
-                      )
-                    ]}
-                  />
-                </.ui_button>
-                <span
-                  :if={@can_edit && iface_uid && !metrics_editable}
-                  id={"interface-metrics-undiscovered-#{iface_uid}"}
-                >
-                  <.icon
-                    name="hero-question-mark-circle"
-                    class="size-4 text-sr-muted"
-                    title={InterfaceData.discovery_guidance()}
-                  />
-                </span>
-                <.icon
-                  :if={(!@can_edit or !iface_uid) and metrics_enabled}
-                  name="hero-chart-bar-solid"
-                  class="size-4 text-success"
-                  title="Metrics collection enabled"
-                />
+                <%= cond do %>
+                  <% @can_edit && iface_uid && metrics_editable -> %>
+                    <.ui_button
+                      id={"interface-metrics-toggle-#{iface_uid}"}
+                      type="button"
+                      phx-click="toggle_interface_metrics"
+                      phx-value-uid={iface_uid}
+                      phx-disable-with="Saving..."
+                      disabled={@interface_metrics_busy or settings_unread}
+                      title={metric_toggle_title(iface, metrics_enabled)}
+                      size="xs"
+                      variant="ghost"
+                      class="p-0"
+                    >
+                      <.icon
+                        name={if metrics_enabled, do: "hero-chart-bar-solid", else: "hero-chart-bar"}
+                        class={[
+                          "size-4",
+                          if(metrics_enabled,
+                            do: "text-success hover:text-success/80",
+                            else: "text-sr-ink/20 hover:text-success/70"
+                          )
+                        ]}
+                      />
+                    </.ui_button>
+                  <% settings_unread -> %>
+                    <span id={iface_uid && "interface-metrics-unavailable-#{iface_uid}"}>
+                      <.icon
+                        name="hero-exclamation-triangle"
+                        class="size-4 text-warning"
+                        title={unread_metrics_title()}
+                      />
+                    </span>
+                  <% @can_edit && iface_uid -> %>
+                    <span id={"interface-metrics-undiscovered-#{iface_uid}"}>
+                      <.icon
+                        name="hero-question-mark-circle"
+                        class="size-4 text-sr-muted"
+                        title={InterfaceData.discovery_guidance()}
+                      />
+                    </span>
+                  <% metrics_enabled -> %>
+                    <.icon
+                      name="hero-chart-bar-solid"
+                      class="size-4 text-success"
+                      title="Metrics collection enabled"
+                    />
+                  <% true -> %>
+                <% end %>
               </td>
               <td class="text-xs">
                 <div class="flex flex-wrap items-center gap-1.5">
@@ -195,8 +208,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
     """
   end
 
-  defp metric_toggle_title(%{"settings_unread" => true}, _enabled),
-    do: "Interface settings could not be loaded. Reload the page to change metrics."
+  defp unread_metrics_title, do: @settings_unread_readonly
+
+  defp metric_toggle_title(%{"settings_unread" => true}, _enabled), do: @settings_unread_editable
 
   defp metric_toggle_title(iface, enabled) do
     if InterfaceMetrics.sysmon?(iface) do
