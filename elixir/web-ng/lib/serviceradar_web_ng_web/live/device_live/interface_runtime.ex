@@ -4,13 +4,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   import Phoenix.Component, only: [assign: 3, to_form: 2]
   import Phoenix.LiveView, only: [put_flash: 3]
 
-  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsQueue
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundInterfaceRuntime
+  alias ServiceRadarWebNGWeb.InterfaceLive.SettingsAuth
 
-  @settings_denied "You do not have permission to update interface settings."
   @settings_unread "Interface settings could not be loaded. Reload the page to change metrics."
 
   def toggle_select(socket, uid) do
@@ -181,6 +180,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   def toggle_favorite(socket, uid, srql_module) do
+    with_update(socket, &save_favorite(&1, uid, srql_module))
+  end
+
+  defp save_favorite(socket, uid, srql_module) do
     favorited = socket.assigns.favorited_interfaces
     device_uid = socket.assigns.device_uid
     scope = socket.assigns.current_scope
@@ -243,20 +246,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   defp with_update(socket, action) do
-    # Reload the user and permissions together, including the new read-only
-    # scope when an editor was downgraded while the page was open.
-    case RBAC.authorize_current(socket.assigns.current_scope, []) do
-      {:ok, current} ->
-        socket = assign(socket, :current_scope, current)
-        if RBAC.can?(current, "devices.update"), do: action.(socket), else: deny_update(socket)
-
-      {:error, :permission_revoked} ->
-        scope = socket.assigns.current_scope
-        restricted = if scope, do: %{scope | permissions: MapSet.new()}
-
-        socket
-        |> assign(:current_scope, restricted)
-        |> deny_update()
+    case SettingsAuth.authorize_update(socket) do
+      {:ok, socket} -> action.(socket)
+      {:error, socket} -> deny_update(socket)
     end
   end
 
@@ -264,7 +256,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     socket
     |> InterfaceMetricsQueue.discard()
     |> assign(:show_interfaces_bulk_edit, false)
-    |> put_flash(:error, @settings_denied)
+    |> put_flash(:error, SettingsAuth.denied_message())
   end
 
   defp metrics_saved_message([{_uid, true, _source}], _count), do: "Interface metrics enabled"

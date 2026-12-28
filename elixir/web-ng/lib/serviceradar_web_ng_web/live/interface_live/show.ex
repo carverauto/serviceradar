@@ -16,21 +16,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
+  alias ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm
+  alias ServiceRadarWebNGWeb.InterfaceLive.SettingsAuth
   alias ServiceRadarWebNGWeb.InterfaceLive.SnmpMetricNames
 
   require Logger
 
   @settings_edits ~w(toggle_metric toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
+  @edit_modals ~w(open_metric_modal open_group_modal)
   @settings_unread "Interface settings could not be loaded. Reload the page to change them."
   @metric_changed "This metric changed after this form was opened. Review the current values below, then save again."
-  @submitted_numbers [
-    {"value", "Threshold value", nil},
-    {"duration_seconds", "Duration", 0},
-    {"alert_threshold", "Event count", 1},
-    {"alert_window_seconds", "Window", 1},
-    {"alert_cooldown_seconds", "Cooldown", 0},
-    {"alert_renotify_seconds", "Renotify", 0}
-  ]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -204,10 +199,42 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      )}
   end
 
-  def handle_event(event, _params, %{assigns: %{settings_unread?: true}} = socket) when event in @settings_edits,
-    do: {:noreply, put_flash(socket, :error, @settings_unread)}
+  def handle_event("close_metric_modal", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:metric_modal_open, false)
+     |> assign(:metric_modal_metric, nil)}
+  end
 
-  def handle_event("toggle_metric", %{"metric" => metric_name}, socket) do
+  def handle_event("update_threshold_form", %{"metric" => params}, socket) do
+    # Update form with new values when threshold type changes
+    form = params |> MetricThresholdForm.keep_threshold_type(params["name"], socket) |> to_form(as: :metric)
+    {:noreply, assign(socket, :metric_form, form)}
+  end
+
+  def handle_event("close_group_modal", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:group_modal_open, false)
+     |> assign(:group_modal_group, nil)}
+  end
+
+  def handle_event("update_group_form", %{"group" => params}, socket) do
+    form = to_form(params, as: :group)
+    {:noreply, assign(socket, :group_form, form)}
+  end
+
+  def handle_event(event, params, socket) when event in @settings_edits or event in @edit_modals do
+    with_update(socket, fn socket ->
+      if event in @settings_edits and socket.assigns.settings_unread? do
+        {:noreply, put_flash(socket, :error, @settings_unread)}
+      else
+        handle_update_event(event, params, socket)
+      end
+    end)
+  end
+
+  defp handle_update_event("toggle_metric", %{"metric" => metric_name}, socket) do
     source = socket.assigns.metric_source
     shown? = metric_name in MetricsQuery.selection(socket.assigns.settings, source)
 
@@ -227,7 +254,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  def handle_event("toggle_favorite", _params, socket) do
+  defp handle_update_event("toggle_favorite", _params, socket) do
     device_uid = socket.assigns.device_uid
     interface_uid = socket.assigns.interface_uid
     scope = socket.assigns.current_scope
@@ -251,47 +278,28 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  def handle_event("save_egress_settings", %{"egress" => params}, socket) do
-    scope = socket.assigns.current_scope
-
-    if RBAC.can?(scope, "devices.update") do
-      save_egress_settings(socket, scope, params)
-    else
-      {:noreply, put_flash(socket, :error, "You do not have permission to update Internet egress settings.")}
-    end
+  defp handle_update_event("save_egress_settings", %{"egress" => params}, socket) do
+    save_egress_settings(socket, socket.assigns.current_scope, params)
   end
 
-  def handle_event("open_metric_modal", %{"metric" => metric_name}, socket) do
+  defp handle_update_event("open_metric_modal", %{"metric" => metric_name}, socket) do
     if metric_name == "Unknown" or socket.assigns.metric_source == :sysmon do
       {:noreply, socket}
     else
-      {:noreply, show_metric_form(socket, metric_name)}
+      {:noreply, MetricThresholdForm.open(socket, metric_name)}
     end
   end
 
-  def handle_event("close_metric_modal", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:metric_modal_open, false)
-     |> assign(:metric_modal_metric, nil)}
-  end
-
-  def handle_event("update_threshold_form", %{"metric" => params}, socket) do
-    # Update form with new values when threshold type changes
-    form = params |> keep_threshold_type(params["name"], socket) |> to_form(as: :metric)
-    {:noreply, assign(socket, :metric_form, form)}
-  end
-
-  def handle_event("save_metric_settings", _params, %{assigns: %{metric_source: :sysmon}} = socket),
+  defp handle_update_event("save_metric_settings", _params, %{assigns: %{metric_source: :sysmon}} = socket),
     do: {:noreply, socket}
 
-  def handle_event("save_metric_settings", %{"metric" => params}, socket) do
+  defp handle_update_event("save_metric_settings", %{"metric" => params}, socket) do
     metric_name = params["name"] || params["metric"]
 
     if is_nil(metric_name) or metric_name == "" do
       {:noreply, put_flash(socket, :error, "Metric name is required")}
     else
-      with {:ok, params} <- submitted_numbers(params),
+      with {:ok, params} <- MetricThresholdForm.submitted_numbers(params),
            {:ok, current} <- reload_settings(socket),
            {:shown, true, _current} <- {:shown, same_metric?(socket, current, metric_name), current},
            {:ok, updated_settings} <- save_metric_settings(current, params, metric_name) do
@@ -309,7 +317,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           {:noreply,
            current
            |> refresh_interface_metrics(current.assigns.settings)
-           |> show_metric_form(metric_name)
+           |> MetricThresholdForm.open(metric_name)
            |> put_flash(:error, @metric_changed)}
 
         {:error, reason} ->
@@ -318,8 +326,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  # Chart Group Management Events
-  def handle_event("open_group_modal", params, socket) do
+  defp handle_update_event("open_group_modal", params, socket) do
     {group, form_values} =
       case find_chart_group(socket, params["group_id"]) do
         nil ->
@@ -343,19 +350,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:group_modal_open, true)}
   end
 
-  def handle_event("close_group_modal", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:group_modal_open, false)
-     |> assign(:group_modal_group, nil)}
-  end
-
-  def handle_event("update_group_form", %{"group" => params}, socket) do
-    form = to_form(params, as: :group)
-    {:noreply, assign(socket, :group_form, form)}
-  end
-
-  def handle_event("save_group", %{"group" => params}, socket) do
+  defp handle_update_event("save_group", %{"group" => params}, socket) do
     group_name = String.trim(params["name"] || "")
 
     if group_name == "" do
@@ -365,7 +360,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  def handle_event("delete_group", %{"group_id" => group_id}, socket) do
+  defp handle_update_event("delete_group", %{"group_id" => group_id}, socket) do
     with %{} = group <- find_chart_group(socket, group_id),
          {:ok, current} <- reload_settings(socket),
          groups = settings_list_value(current.assigns.settings, :metric_groups),
@@ -381,14 +376,26 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  defp show_metric_form(socket, metric_name) do
-    config = metric_threshold_config(socket.assigns.settings, metric_name)
-    form = to_form(metric_form_values(metric_name, config, socket.assigns.interface), as: :metric)
+  defp with_update(socket, action) do
+    case SettingsAuth.authorize_update(socket) do
+      {:ok, socket} ->
+        socket
+        |> assign(:can_update_devices, true)
+        |> action.()
 
+      {:error, socket} ->
+        {:noreply, deny_update(socket)}
+    end
+  end
+
+  defp deny_update(socket) do
     socket
-    |> assign(:metric_form, form)
-    |> assign(:metric_modal_metric, metric_name)
-    |> assign(:metric_modal_open, true)
+    |> assign(:can_update_devices, false)
+    |> assign(:metric_modal_open, false)
+    |> assign(:metric_modal_metric, nil)
+    |> assign(:group_modal_open, false)
+    |> assign(:group_modal_group, nil)
+    |> put_flash(:error, SettingsAuth.denied_message())
   end
 
   defp same_metric?(shown, current, metric_name) do
@@ -404,32 +411,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     elem(shown, 0) == elem(current, 0) and InterfaceMetrics.same_thresholds?(elem(shown, 1), elem(current, 1))
   end
 
-  defp submitted_numbers(params) do
-    Enum.reduce_while(@submitted_numbers, {:ok, params}, fn {field, label, min}, {:ok, params} ->
-      text = to_string(params[field])
-      number = submitted_number(text, min)
-
-      cond do
-        text == "" -> {:cont, {:ok, params}}
-        number -> {:cont, {:ok, Map.put(params, field, number)}}
-        min -> {:halt, {:invalid, "#{label} must be a whole number of at least #{min}."}}
-        true -> {:halt, {:invalid, "#{label} must be a number."}}
-      end
-    end)
-  end
-
-  defp submitted_number(text, min) do
-    case text |> String.replace(~r/\A(-?)\./, "\\g{1}0.") |> Float.parse() do
-      {number, ""} when is_nil(min) -> number
-      {number, ""} when number >= min and trunc(number) == number -> trunc(number)
-      _ -> nil
-    end
-  end
-
   defp save_metric_settings(socket, params, metric_name) do
     %{settings: settings, interface: interface} = socket.assigns
-    stored = metric_threshold_config(settings, metric_name)
-    config = params |> keep_threshold_type(metric_name, socket) |> edited_metric_config(metric_name, stored, interface)
+    stored = MetricThresholdForm.threshold_config(settings, metric_name)
+
+    config =
+      params
+      |> MetricThresholdForm.keep_threshold_type(metric_name, socket)
+      |> edited_metric_config(metric_name, stored, interface)
 
     if config == stored,
       do: {:ok, settings},
@@ -601,22 +590,32 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                 </div>
                 <div class="flex gap-2 items-center">
                   <% is_favorited = settings_value(@settings, :favorited) %>
-                  <.ui_icon_button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    class={if(is_favorited, do: "text-amber-500", else: "text-sr-muted/50")}
-                    phx-click="toggle_favorite"
-                    title={if is_favorited, do: "Remove from favorites", else: "Add to favorites"}
-                    aria-label={
-                      if is_favorited, do: "Remove from favorites", else: "Add to favorites"
-                    }
-                  >
-                    <.icon
-                      name={if is_favorited, do: "hero-star-solid", else: "hero-star"}
-                      class="size-5"
-                    />
-                  </.ui_icon_button>
+                  <%= cond do %>
+                    <% @can_update_devices -> %>
+                      <.ui_icon_button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        class={if(is_favorited, do: "text-amber-500", else: "text-sr-muted/50")}
+                        phx-click="toggle_favorite"
+                        title={if is_favorited, do: "Remove from favorites", else: "Add to favorites"}
+                        aria-label={
+                          if is_favorited, do: "Remove from favorites", else: "Add to favorites"
+                        }
+                      >
+                        <.icon
+                          name={if is_favorited, do: "hero-star-solid", else: "hero-star"}
+                          class="size-5"
+                        />
+                      </.ui_icon_button>
+                    <% is_favorited -> %>
+                      <.icon
+                        name="hero-star-solid"
+                        class="size-5 text-amber-500"
+                        title="Favorited"
+                      />
+                    <% true -> %>
+                  <% end %>
                   <.interface_status_badge
                     oper_status={Map.get(@interface, "if_oper_status")}
                     admin_status={Map.get(@interface, "if_admin_status")}
@@ -894,12 +893,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         :for={metric <- @available_metrics}
                         metric={metric}
                         enabled={metric_selected?(metric, selected_metrics)}
+                        can_edit={@can_update_devices}
                         event_enabled={metric_event_enabled?(@settings, metric, @interface)}
                         alert_enabled={metric_alert_enabled?(@settings, metric, @interface)}
                         threshold_skipped={
                           invalid_percentage?(
                             metric_raw_name(metric),
-                            config_value(metric_threshold_config(@settings, metric), :threshold_type)
+                            config_value(MetricThresholdForm.threshold_config(@settings, metric), :threshold_type)
                           )
                         }
                       />
@@ -930,11 +930,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         </p>
                       </div>
                       <.ui_button
+                        :if={@can_update_devices}
                         type="button"
                         size="xs"
                         variant="primary"
                         phx-click="open_group_modal"
-                        disabled={not @can_update_devices or @available_metrics == []}
+                        disabled={@available_metrics == []}
                       >
                         <.icon name="hero-plus-mini" class="size-3" /> New Group
                       </.ui_button>
@@ -957,14 +958,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           </div>
 
           <.metric_settings_modal
-            :if={@metric_modal_open}
+            :if={@can_update_devices and @metric_modal_open}
             form={@metric_form}
             metric_name={@metric_modal_metric}
             interface={@interface}
           />
 
           <.chart_group_modal
-            :if={@group_modal_open}
+            :if={@can_update_devices and @group_modal_open}
             form={@group_form}
             group={@group_modal_group}
             available_metrics={@available_metrics}
@@ -1065,6 +1066,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   attr :metric, :map, required: true
   attr :enabled, :boolean, default: false
+  attr :can_edit, :boolean, required: true
   attr :event_enabled, :boolean, default: false
   attr :alert_enabled, :boolean, default: false
   attr :threshold_skipped, :boolean, default: false
@@ -1074,15 +1076,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     <div class={[
       "p-3 rounded-lg border transition",
       @enabled && "border-success bg-success/5",
-      !@enabled && "bg-sr-subtle/50 border-sr-line hover:border-sr-brand/50"
+      !@enabled && "bg-sr-subtle/50 border-sr-line",
+      !@enabled && @can_edit && "hover:border-sr-brand/50"
     ]}>
       <div class="flex items-start justify-between gap-3">
         <div
-          class="flex items-center gap-2 flex-1 cursor-pointer"
-          role="button"
-          tabindex="0"
-          phx-click="open_metric_modal"
-          phx-value-metric={metric_raw_name(@metric)}
+          class={["flex items-center gap-2 flex-1", @can_edit && "cursor-pointer"]}
+          role={if @can_edit, do: "button"}
+          tabindex={if @can_edit, do: "0"}
+          phx-click={if @can_edit, do: "open_metric_modal"}
+          phx-value-metric={if @can_edit, do: metric_raw_name(@metric)}
         >
           <.icon name={metric_category_icon(@metric)} class="size-4 text-sr-brand" />
           <div>
@@ -1099,6 +1102,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           </div>
         </div>
         <.ui_button
+          :if={@can_edit}
           type="button"
           size="xs"
           variant={if @enabled, do: "primary", else: "ghost"}
@@ -1107,13 +1111,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         >
           {if @enabled, do: "Collecting", else: "Enable"}
         </.ui_button>
+        <.ui_badge :if={!@can_edit && @enabled} size="xs" variant="success">
+          Collecting
+        </.ui_badge>
       </div>
       <div
-        class="mt-2 flex items-center justify-between cursor-pointer"
-        role="button"
-        tabindex="0"
-        phx-click="open_metric_modal"
-        phx-value-metric={metric_raw_name(@metric)}
+        class={["mt-2 flex items-center justify-between", @can_edit && "cursor-pointer"]}
+        role={if @can_edit, do: "button"}
+        tabindex={if @can_edit, do: "0"}
+        phx-click={if @can_edit, do: "open_metric_modal"}
+        phx-value-metric={if @can_edit, do: metric_raw_name(@metric)}
       >
         <div class="flex items-center gap-2 text-xs">
           <.ui_badge
@@ -2342,19 +2349,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   defp normalize_map(_), do: %{}
 
   # Metric settings helpers
-  defp metric_threshold_config(settings, metric) do
-    metric_name =
-      case metric do
-        %{} -> metric_raw_name(metric)
-        name -> name
-      end
-
-    thresholds = settings_map_value(settings, :metric_thresholds)
-    normalize_map(Map.get(thresholds, metric_name) || Map.get(thresholds, to_string(metric_name)))
-  end
-
   defp metric_event_enabled?(settings, metric, interface) do
-    config = metric_threshold_config(settings, metric)
+    config = MetricThresholdForm.threshold_config(settings, metric)
 
     InterfaceMetrics.evaluated_threshold?(
       settings_list_value(settings, :metrics_selected),
@@ -2364,64 +2360,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp metric_alert_enabled?(settings, metric, interface) do
-    alert = settings |> metric_threshold_config(metric) |> config_value(:alert)
+    alert = settings |> MetricThresholdForm.threshold_config(metric) |> config_value(:alert)
 
     metric_event_enabled?(settings, metric, interface) and
       InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false)
-  end
-
-  defp metric_form_values(metric_name, config, interface) do
-    alert = config_value(config, :alert, %{})
-    event = config_value(config, :event, %{})
-
-    %{
-      "name" => metric_name,
-      "threshold_type" => current_threshold_type(metric_name, config, interface),
-      "comparison" => config_value(config, :comparison, ""),
-      "value" => InterfaceMetrics.threshold_number(config_value(config, :value)) || "",
-      "duration_seconds" => InterfaceMetrics.duration_seconds(config_value(config, :duration_seconds)),
-      "event_severity" => InterfaceMetrics.event_severity(config),
-      "event_message" => config_value(event, :message, ""),
-      "alert_threshold" => parse_int(config_value(alert, :threshold)) || 1,
-      "alert_window_seconds" => parse_int(config_value(alert, :window_seconds)) || 300,
-      "alert_cooldown_seconds" => parse_int(config_value(alert, :cooldown_seconds)) || 300,
-      "alert_renotify_seconds" => parse_int(config_value(alert, :renotify_seconds)) || 21_600,
-      "alert_severity" => config_value(alert, :severity, "warning"),
-      "alert_title" => config_value(alert, :title, ""),
-      "alert_description" => config_value(alert, :description, "")
-    }
-    |> Map.new(fn {key, value} -> {key, if(is_binary(value) or is_number(value), do: value, else: "")} end)
-    |> Map.merge(%{
-      "enabled" => InterfaceMetrics.enabled_flag?(config_value(config, :enabled), true),
-      "alert_enabled" => InterfaceMetrics.enabled_flag?(config_value(alert, :enabled), false)
-    })
-  end
-
-  # Default to percentage for new traffic thresholds when interface has speed data
-  defp current_threshold_type(metric_name, config, interface) do
-    default =
-      if config == %{} and percentage_available?(metric_name, interface),
-        do: "percentage",
-        else: "absolute"
-
-    if config_value(config, :threshold_type, default) == "percentage", do: "percentage", else: "absolute"
-  end
-
-  defp keep_threshold_type(params, metric_name, socket) do
-    %{settings: settings, interface: interface} = socket.assigns
-
-    type =
-      case params["threshold_type"] do
-        "absolute" ->
-          "absolute"
-
-        submitted ->
-          if submitted == "percentage" and percentage_available?(metric_name, interface),
-            do: submitted,
-            else: current_threshold_type(metric_name, metric_threshold_config(settings, metric_name), interface)
-      end
-
-    Map.put(params, "threshold_type", type)
   end
 
   defp percentage_available?(metric_name, interface),
@@ -2434,7 +2376,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   defp edited_metric_config(params, metric_name, stored, interface) do
     [shown, edited] =
-      for values <- [metric_form_values(metric_name, stored, interface), params] do
+      for values <- [MetricThresholdForm.form_values(metric_name, stored, interface), params] do
         values
         |> Map.new(fn {key, value} -> {key, value |> to_string() |> String.replace(["\r", "\n"], "")} end)
         |> build_metric_config()

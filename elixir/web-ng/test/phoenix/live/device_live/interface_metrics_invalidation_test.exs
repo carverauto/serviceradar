@@ -235,20 +235,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     Process.cancel_timer(toggled.assigns.interface_metrics_flush_timer)
   end
 
-  test "unread settings preserve discovery guidance for editors and unavailable status for viewers" do
-    [row] = InterfaceData.apply_interface_settings([%{"interface_uid" => "if-1", "available_metrics" => []}], :unread)
-    writer = false |> render_interfaces([row]) |> LazyHTML.from_fragment()
-    viewer = false |> render_interfaces([row], false) |> LazyHTML.from_fragment()
-    assert Enum.any?(LazyHTML.query_by_id(writer, "interface-metrics-undiscovered-if-1"))
-    refute Enum.any?(LazyHTML.query_by_id(writer, "interface-metrics-unavailable-if-1"))
-    assert Enum.any?(LazyHTML.query_by_id(viewer, "interface-metrics-unavailable-if-1"))
-    refute Enum.any?(LazyHTML.query_by_id(viewer, "interface-metrics-undiscovered-if-1"))
-
-    for page <- [writer, viewer] do
-      refute Enum.any?(LazyHTML.query(page, "button[phx-click=toggle_interface_metrics]"))
-    end
-  end
-
   test "a port without discovered counters offers guidance, and collection only where a save can succeed" do
     host = %{"if_index" => 3, "metadata" => %{"source" => "sysmon"}}
     inferred = %{"if_index" => 4, "inferred_from_metrics" => true}
@@ -312,13 +298,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
       assert Enum.any?(LazyHTML.query_by_id(editor, id))
     end
 
+    refute Enum.any?(LazyHTML.query(viewer, "[phx-click=toggle_interface_favorite]"))
+    assert Enum.any?(LazyHTML.query(editor, "[phx-click=toggle_interface_favorite]"))
+    assert Enum.any?(LazyHTML.query(viewer, ~s([title="Favorited"])))
     assert Enum.any?(LazyHTML.query(viewer, ~s([title="Metrics collection enabled"])))
   end
 
-  test "a viewer cannot queue a metric change or enable collection for favorites" do
+  test "a viewer cannot queue a metric change, toggle favorites, or enable collection for favorites" do
     socket =
       Phoenix.Component.assign(metrics_socket(),
         current_scope: %Scope{permissions: MapSet.new(["devices.view"])},
+        device_uid: "device-01",
         favorited_interfaces: MapSet.new(["if-1"])
       )
 
@@ -332,6 +322,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
       assert is_nil(rejected.assigns.interface_metrics_flush_timer)
     end
 
+    rejected_favorite = InterfaceRuntime.toggle_favorite(socket, "if-1", :unused)
+    assert rejected_favorite.assigns.flash["error"] =~ "permission"
+    assert rejected_favorite.assigns.favorited_interfaces == MapSet.new(["if-1"])
+
     rejected = InterfaceRuntime.enable_favorited_metrics(socket, :unused)
     assert rejected.assigns.flash["error"] =~ "permission"
     refute rejected.assigns.flash["info"]
@@ -340,6 +334,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     unread_socket = Phoenix.Component.assign(socket, :network_interfaces, unread_rows)
 
     for rejected <- [
+          InterfaceRuntime.toggle_favorite(unread_socket, "if-1", :unused),
           InterfaceRuntime.toggle_metrics(unread_socket, "if-1", :unused),
           InterfaceRuntime.apply_bulk_edit(unread_socket, %{"action" => "enable_metrics"}, :unused),
           InterfaceRuntime.enable_favorited_metrics(unread_socket, :unused)

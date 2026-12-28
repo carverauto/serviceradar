@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.IndexDbTest do
   import Phoenix.LiveViewTest
 
   alias Phoenix.LiveView.Socket
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.RBAC
@@ -96,6 +97,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.IndexDbTest do
       for denied <- [
             InterfaceRuntime.open_bulk_edit(socket),
             InterfaceRuntime.apply_bulk_edit(editing, %{"action" => "enable_metrics"}, :unused),
+            InterfaceRuntime.toggle_favorite(socket, uid, :unused),
             InterfaceRuntime.toggle_metrics(socket, uid, :unused),
             InterfaceRuntime.enable_favorited_metrics(socket, :unused),
             InterfaceRuntime.flush_interface_metrics(queued, token, :unused)
@@ -105,6 +107,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.IndexDbTest do
         assert denied.assigns.interface_metrics_pending == %{}
         refute denied.assigns.interface_metrics_busy
         refute denied.assigns.show_interfaces_bulk_edit
+        assert denied.assigns.favorited_interfaces == MapSet.new([uid])
         refute MapSet.member?(denied.assigns.metrics_enabled_interfaces, uid)
         refute hd(denied.assigns.network_interfaces)["metrics_enabled"]
       end
@@ -114,6 +117,119 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.IndexDbTest do
                  "SELECT count(*) FROM platform.interface_settings WHERE device_id = $1 AND interface_uid = $2",
                  [socket.assigns.device_uid, uid]
                )
+    end
+
+    test "an editor loses update access on the interface detail view", %{
+      conn: conn,
+      socket: socket,
+      uid: uid,
+      user: user
+    } do
+      device = socket.assigns.device_uid
+      now = DateTime.utc_now(:second)
+      group = %{"id" => "traffic-group", "name" => "Traffic", "metrics" => ["ifInOctets", "ifOutOctets"]}
+
+      Repo.insert_all("discovered_interfaces", [
+        %{
+          device_id: device,
+          interface_uid: uid,
+          if_name: "Gi0/7",
+          if_index: 7,
+          timestamp: now,
+          available_metrics: hd(socket.assigns.network_interfaces)["available_metrics"]
+        }
+      ])
+
+      {:ok, initial} =
+        InterfaceSettings.upsert(
+          device,
+          uid,
+          %{
+            favorited: true,
+            metrics_enabled: true,
+            metrics_selected: ["ifInOctets"],
+            metric_groups: [group],
+            internet_egress: false
+          },
+          scope: Scope.for_user(user)
+        )
+
+      snapshot = fn ->
+        {:ok, current} = InterfaceSettings.get_by_interface(device, uid, actor: AshTestHelpers.system_actor())
+
+        Map.take(current, [
+          :favorited,
+          :metrics_enabled,
+          :metrics_selected,
+          :metric_thresholds,
+          :metric_groups,
+          :internet_egress
+        ])
+      end
+
+      before = snapshot.()
+      assert before.favorited == initial.favorited
+
+      {:ok, view, _html} = live(log_in_user(conn, user), ~p"/devices/#{device}/interfaces/#{uid}")
+
+      for selector <- [
+            "[phx-click=toggle_favorite]",
+            "button[phx-click=toggle_metric][phx-value-metric='ifInOctets']",
+            "[phx-click=open_metric_modal][phx-value-metric='ifInOctets']",
+            "#interface-egress-form",
+            "[phx-click=open_group_modal]",
+            "[phx-click=delete_group]"
+          ] do
+        assert has_element?(view, selector)
+      end
+
+      render_click(view, "open_metric_modal", %{"metric" => "ifInOctets"})
+      assert has_element?(view, "#interface-metric-modal")
+
+      user
+      |> Ash.Changeset.for_update(:update_role, %{role: :viewer}, actor: AshTestHelpers.system_actor())
+      |> Ash.update!()
+
+      metric_params = %{
+        "name" => "ifInOctets",
+        "enabled" => "true",
+        "threshold_type" => "absolute",
+        "comparison" => "gt",
+        "value" => "1000"
+      }
+
+      group_params = %{
+        "id" => "",
+        "name" => "New Group",
+        "metrics" => %{"ifInOctets" => "true"}
+      }
+
+      for {event, params} <- [
+            {"save_metric_settings", %{"metric" => metric_params}},
+            {"toggle_metric", %{"metric" => "ifOutOctets"}},
+            {"toggle_favorite", %{}},
+            {"save_egress_settings", %{"egress" => %{"internet_egress" => "true"}}},
+            {"open_metric_modal", %{"metric" => "ifInOctets"}},
+            {"open_group_modal", %{}},
+            {"save_group", %{"group" => group_params}},
+            {"delete_group", %{"group_id" => group["id"]}}
+          ] do
+        assert render_click(view, event, params) =~ "permission"
+        assert snapshot.() == before
+      end
+
+      for hidden <- [
+            "[phx-click=toggle_favorite]",
+            "button[phx-click=toggle_metric]",
+            "[phx-click=open_metric_modal]",
+            "#interface-egress-form",
+            "[phx-click=open_group_modal]",
+            "[phx-click=delete_group]",
+            "#interface-metric-modal",
+            "#interface-group-modal"
+          ] do
+        refute has_element?(view, hidden)
+      end
     end
 
     test "a current writer still needs a successful settings read", %{socket: socket, uid: uid} do
