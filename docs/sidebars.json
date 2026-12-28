@@ -34,6 +34,27 @@
     },
     {
       "type": "category",
+      "label": "Migrate",
+      "items": [
+        {
+          "type": "doc",
+          "id": "migrate-from-prtg",
+          "label": "From PRTG"
+        },
+        {
+          "type": "doc",
+          "id": "migrate-from-librenms",
+          "label": "From LibreNMS"
+        },
+        {
+          "type": "doc",
+          "id": "migrate-from-zabbix",
+          "label": "From Zabbix"
+        }
+      ]
+    },
+    {
+      "type": "category",
       "label": "Deploy",
       "items": [
         {
