@@ -26,6 +26,8 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   @default_batch_size 64
   @default_edge_batch_size 128
   @default_expires_ms 2_000
+  @default_first_receive_timeout_ms 250
+  @default_next_receive_timeout_ms 100
   @default_max_concurrency 6
   @stream StateStreamSpec.state_stream_name()
 
@@ -39,11 +41,16 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     :expires_ms,
     :pull_interval_ms,
     :retry_ms,
+    :inbox_prefix,
     edge_batch_size: @default_edge_batch_size,
     max_idle_interval_ms: @default_max_idle_interval_ms,
     lease_held_backoff_ms: @default_lease_held_backoff_ms,
     max_concurrency: @default_max_concurrency,
     polling: %{},
+    pull_inboxes: %{},
+    inflight: %{},
+    subscriptions: %{},
+    conn_monitors: %{},
     priority_waiting: :queue.new(),
     waiting: :queue.new(),
     idle_streaks: %{},
@@ -136,6 +143,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       lease_held_backoff_ms:
         Keyword.get(opts, :lease_held_backoff_ms, @default_lease_held_backoff_ms),
       retry_ms: Keyword.get(opts, :retry_ms, @default_retry_ms),
+      inbox_prefix: Keyword.get_lazy(opts, :inbox_prefix, &generate_inbox_prefix/0),
       max_concurrency: max_concurrency
     }
 
@@ -153,6 +161,37 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
   def handle_call(:durables, _from, state) do
     {:reply, state.durables, state}
+  end
+
+  def handle_call({:register_pull, conn, inbox, task_pid}, _from, state) do
+    case ensure_wildcard_subscription(conn, state) do
+      {:ok, next_state} ->
+        {:reply, :ok, %{next_state | inflight: Map.put(next_state.inflight, inbox, task_pid)}}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @impl true
+  def handle_cast({:unregister_pull, inbox, task_pid}, state) do
+    inflight =
+      if Map.get(state.inflight, inbox) == task_pid do
+        Map.delete(state.inflight, inbox)
+      else
+        state.inflight
+      end
+
+    {:noreply, %{state | inflight: inflight}}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    Enum.each(state.subscriptions, fn {conn, sid} ->
+      safe_unsub(conn, sid)
+    end)
+
+    :ok
   end
 
   @impl true
@@ -180,21 +219,21 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
   def handle_info({ref, :offline}, state) when is_map_key(state.polling, ref) do
     Process.demonitor(ref, [:flush])
-    {spec, polling} = Map.pop!(state.polling, ref)
+    {spec, state} = pop_polling(state, ref)
     Process.send_after(self(), {:ready, spec}, state.retry_ms)
-    {:noreply, start_pulls(%{state | polling: polling})}
+    {:noreply, start_pulls(state)}
   end
 
   def handle_info({ref, :lease_held}, state) when is_map_key(state.polling, ref) do
     Process.demonitor(ref, [:flush])
-    {spec, polling} = Map.pop!(state.polling, ref)
+    {spec, state} = pop_polling(state, ref)
     Process.send_after(self(), {:ready, spec}, state.lease_held_backoff_ms)
-    {:noreply, start_pulls(%{state | polling: polling})}
+    {:noreply, start_pulls(state)}
   end
 
   def handle_info({ref, {acked, nacked}}, state) when is_map_key(state.polling, ref) do
     Process.demonitor(ref, [:flush])
-    {spec, polling} = Map.pop!(state.polling, ref)
+    {spec, state} = pop_polling(state, ref)
 
     {priority_waiting, idle_streaks} =
       if acked > 0 do
@@ -209,8 +248,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     {:noreply,
      start_pulls(%{
        state
-       | polling: polling,
-         priority_waiting: priority_waiting,
+       | priority_waiting: priority_waiting,
          idle_streaks: idle_streaks,
          acked: state.acked + acked,
          nacked: state.nacked + nacked
@@ -219,9 +257,37 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state)
       when is_map_key(state.polling, ref) do
-    {spec, polling} = Map.pop!(state.polling, ref)
+    {spec, state} = pop_polling(state, ref)
     Process.send_after(self(), {:ready, spec}, state.retry_ms)
-    {:noreply, start_pulls(%{state | polling: polling})}
+    {:noreply, start_pulls(state)}
+  end
+
+  def handle_info({:DOWN, mon_ref, :process, _pid, _reason}, state)
+      when is_map_key(state.conn_monitors, mon_ref) do
+    {conn, conn_monitors} = Map.pop!(state.conn_monitors, mon_ref)
+
+    {:noreply,
+     %{
+       state
+       | conn_monitors: conn_monitors,
+         subscriptions: Map.delete(state.subscriptions, conn)
+     }}
+  end
+
+  def handle_info({:msg, %{topic: topic} = msg}, state) do
+    case Map.get(state.inflight, topic) do
+      pid when is_pid(pid) ->
+        if Process.alive?(pid) do
+          send(pid, {:msg, msg})
+        else
+          nak_stray_message(msg, state)
+        end
+
+      nil ->
+        nak_stray_message(msg, state)
+    end
+
+    {:noreply, state}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -242,8 +308,12 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   end
 
   defp start_pull(spec, state) do
+    inbox_prefix = state.inbox_prefix || generate_inbox_prefix()
+    inbox = "#{inbox_prefix}.#{System.unique_integer([:positive])}"
+
     opts =
-      Map.take(state, [
+      state
+      |> Map.take([
         :route_fun,
         :lease_manager,
         :holder_id,
@@ -251,6 +321,8 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         :edge_batch_size,
         :expires_ms
       ])
+      |> Map.put(:consumer, self())
+      |> Map.put(:inbox, inbox)
 
     connect = state.connect_fun
 
@@ -270,7 +342,12 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         end
       end)
 
-    start_pulls(%{state | polling: Map.put(state.polling, task.ref, spec)})
+    start_pulls(%{
+      state
+      | inbox_prefix: inbox_prefix,
+        polling: Map.put(state.polling, task.ref, spec),
+        pull_inboxes: Map.put(state.pull_inboxes, task.ref, inbox)
+    })
   end
 
   defp poll_durable(conn, %{mode: :leased_block, family: family, block: block} = spec, state)
@@ -303,8 +380,17 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     fetch_batch(conn, durable_name, state, nil, edge)
   end
 
+  @doc false
+  def pull_request_payload(batch) when is_integer(batch) and batch >= 1 do
+    # `no_wait: true` without `expires` requests an immediate non-blocking batch:
+    # JetStream delivers whatever is currently queued (or a 404 status) and closes
+    # the pull request immediately instead of holding it open past the client timeout.
+    Jason.encode!(%{batch: batch, no_wait: true})
+  end
+
   defp fetch_batch(conn, durable, state, preacquired_lease, edge) do
-    inbox = "_INBOX.state_v1.#{durable}.#{Ash.UUIDv7.generate()}"
+    inbox = state.inbox
+    consumer = state.consumer
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream}.#{durable}"
 
     batch =
@@ -314,20 +400,15 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         true -> state.batch_size
       end
 
-    payload =
-      Jason.encode!(%{
-        batch: batch,
-        expires: state.expires_ms * 1_000_000,
-        no_wait: true
-      })
+    payload = pull_request_payload(batch)
 
-    case Gnat.sub(conn, self(), inbox) do
-      {:ok, sid} ->
+    case GenServer.call(consumer, {:register_pull, conn, inbox, self()}, 5_000) do
+      :ok ->
         try do
           case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
             :ok ->
               if edge do
-                messages = collect_edge(batch, [])
+                messages = collect_edge(batch, [], @default_first_receive_timeout_ms)
                 results = Router.route_edge_batch(Enum.map(messages, & &1.body))
 
                 messages
@@ -339,14 +420,21 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
                   end
                 end)
               else
-                drain_messages(conn, state, preacquired_lease, 0, 0)
+                drain_messages(
+                  conn,
+                  state,
+                  preacquired_lease,
+                  0,
+                  0,
+                  @default_first_receive_timeout_ms
+                )
               end
 
             _ ->
               {0, 0}
           end
         after
-          Gnat.unsub(conn, sid)
+          GenServer.cast(consumer, {:unregister_pull, inbox, self()})
         end
 
       _ ->
@@ -354,25 +442,25 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     end
   end
 
-  defp collect_edge(0, acc), do: Enum.reverse(acc)
+  defp collect_edge(0, acc, _timeout_ms), do: Enum.reverse(acc)
 
-  defp collect_edge(left, acc) do
+  defp collect_edge(left, acc, timeout_ms) do
     receive do
       {:msg, %{reply_to: reply, body: _} = msg} when is_binary(reply) and reply != "" ->
-        collect_edge(left - 1, [msg | acc])
+        collect_edge(left - 1, [msg | acc], @default_next_receive_timeout_ms)
 
       {:msg, _status} ->
         Enum.reverse(acc)
     after
-      100 -> Enum.reverse(acc)
+      timeout_ms -> Enum.reverse(acc)
     end
   end
 
-  defp drain_messages(_conn, state, lease, acked, nacked)
+  defp drain_messages(_conn, state, lease, acked, nacked, _timeout_ms)
        when (not is_nil(lease) and acked + nacked > 0) or acked + nacked >= state.batch_size,
        do: {acked, nacked}
 
-  defp drain_messages(conn, state, lease, acked, nacked) do
+  defp drain_messages(conn, state, lease, acked, nacked, timeout_ms) do
     receive do
       {:msg, %{reply_to: reply_to} = msg} when is_binary(reply_to) and reply_to != "" ->
         ack_fun = fn signal -> Gnat.pub(conn, reply_to, signal) end
@@ -388,16 +476,111 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
           )
 
         case handle_delivery(msg, ack_fun, delivery_opts) do
-          {:ok, _} -> drain_messages(conn, state, lease, acked + 1, nacked)
-          {:error, _} -> drain_messages(conn, state, lease, acked, nacked + 1)
+          {:ok, _} ->
+            drain_messages(
+              conn,
+              state,
+              lease,
+              acked + 1,
+              nacked,
+              @default_next_receive_timeout_ms
+            )
+
+          {:error, _} ->
+            drain_messages(
+              conn,
+              state,
+              lease,
+              acked,
+              nacked + 1,
+              @default_next_receive_timeout_ms
+            )
         end
 
       {:msg, _status_msg} ->
         {acked, nacked}
     after
-      100 ->
+      timeout_ms ->
         {acked, nacked}
     end
+  end
+
+  defp ensure_wildcard_subscription(conn, state) when is_map_key(state.subscriptions, conn) do
+    {:ok, state}
+  end
+
+  defp ensure_wildcard_subscription(conn, state) do
+    prefix = state.inbox_prefix || generate_inbox_prefix()
+    wildcard = "#{prefix}.*"
+
+    case safe_sub(conn, wildcard) do
+      {:ok, sid} ->
+        mon_ref = if is_pid(conn), do: Process.monitor(conn)
+
+        conn_monitors =
+          if mon_ref, do: Map.put(state.conn_monitors, mon_ref, conn), else: state.conn_monitors
+
+        {:ok,
+         %{
+           state
+           | inbox_prefix: prefix,
+             subscriptions: Map.put(state.subscriptions, conn, sid),
+             conn_monitors: conn_monitors
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, other}
+    end
+  end
+
+  defp pop_polling(state, ref) do
+    {spec, polling} = Map.pop!(state.polling, ref)
+    {inbox, pull_inboxes} = Map.pop(state.pull_inboxes, ref)
+    inflight = if inbox, do: Map.delete(state.inflight, inbox), else: state.inflight
+
+    {spec, %{state | polling: polling, pull_inboxes: pull_inboxes, inflight: inflight}}
+  end
+
+  defp nak_stray_message(%{reply_to: reply_to} = msg, state)
+       when is_binary(reply_to) and reply_to != "" do
+    conn = Map.get(msg, :gnat) || Enum.at(Map.keys(state.subscriptions), 0)
+
+    if conn do
+      Task.start(fn ->
+        try do
+          Gnat.pub(conn, reply_to, "-NAK")
+        rescue
+          _ -> :ok
+        catch
+          _, _ -> :ok
+        end
+      end)
+    end
+  end
+
+  defp nak_stray_message(_msg, _state), do: :ok
+
+  defp safe_sub(conn, subject) do
+    Gnat.sub(conn, self(), subject)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  defp safe_unsub(conn, sid) do
+    Gnat.unsub(conn, sid)
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp generate_inbox_prefix do
+    "_INBOX.state_v1." <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
   end
 
   defp prepare_route_opts(body, lease_manager, holder_id, opts, base_opts) do
