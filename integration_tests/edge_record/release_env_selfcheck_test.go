@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -96,6 +97,32 @@ func TestReleaseWaitHealthyRespectsContext(t *testing.T) {
 	}
 }
 
+// Each fake release can block on its own FIFO with no writer. The shell
+// blocks opening it, so cancellation terminates the only process involved.
+func installFakeRelease(t *testing.T, binDir, script string) string {
+	t.Helper()
+	bin := filepath.Join(binDir, "fake_release")
+	if err := syscall.Mkfifo(bin+".block", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestShardCommandsHonorTimeoutAndCallerCancellation(t *testing.T) {
+	bin := installFakeRelease(t, t.TempDir(), "#!/bin/sh\nread -r _ < \"$0.block\"\n")
+	if _, err := runShardCommand(t.Context(), 150*time.Millisecond, bin, nil, "clone"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stalled clone: got %v, want deadline exceeded", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := runShardCommand(ctx, shardDescribeTimeout, bin, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled describe: got %v, want context canceled", err)
+	}
+}
+
 func TestReleaseRPCRespectsTimeoutAndContext(t *testing.T) {
 	dir := t.TempDir()
 	binDir := filepath.Join(dir, "bin")
@@ -104,13 +131,11 @@ func TestReleaseRPCRespectsTimeoutAndContext(t *testing.T) {
 	}
 	script := `#!/bin/sh
 if [ "$1" = "rpc" ] && [ "$2" = "hang" ]; then
-  exec sleep 60
+  read -r _ < "$0.block"
 fi
 echo "rpc-ok"
 `
-	if err := os.WriteFile(filepath.Join(binDir, "fake_release"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	installFakeRelease(t, binDir, script)
 
 	proc := &ReleaseProcess{Name: "fake_release", RootDir: dir}
 	out, err := proc.RPC(t.Context(), "ok", 5*time.Second)
@@ -157,16 +182,14 @@ func TestReleaseStopRunsIndependentCleanupAndBoundsStalledStop(t *testing.T) {
 			"  start)\n" +
 			"    echo $$ > \"" + pidFile + ".tmp\"\n" +
 			"    mv \"" + pidFile + ".tmp\" \"" + pidFile + "\"\n" +
-			"    exec sleep 60\n" +
+			"    read -r _ < \"$0.block\"\n" +
 			"    ;;\n" +
 			"  stop)\n" +
 			"    touch \"" + stoppedFile + "\"\n" +
 			"    kill -TERM \"$(cat \"" + pidFile + "\")\" 2>/dev/null || true\n" +
 			"    ;;\n" +
 			"esac\n"
-		if err := os.WriteFile(filepath.Join(extractDir, "bin", "fake_release"), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		installFakeRelease(t, filepath.Join(extractDir, "bin"), script)
 
 		startCtx, cancel := context.WithCancel(t.Context())
 		proc, err := StartExtractedRelease(startCtx, extractDir, "fake_release", dir, CoreEnvConfig{}, readyServer.URL, 5*time.Second)
@@ -188,16 +211,29 @@ func TestReleaseStopRunsIndependentCleanupAndBoundsStalledStop(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(extractDir, "bin"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		script := "#!/bin/sh\nexec sleep 60\n"
-		if err := os.WriteFile(filepath.Join(extractDir, "bin", "fake_release"), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		script := "#!/bin/sh\n: > \"$0.$1\"\nread -r _ < \"$0.block\"\n"
+		bin := installFakeRelease(t, filepath.Join(extractDir, "bin"), script)
 
 		proc, err := StartExtractedRelease(t.Context(), extractDir, "fake_release", dir, CoreEnvConfig{}, server.URL, 5*time.Second)
 		if err != nil {
 			t.Fatalf("StartExtractedRelease: %v", err)
 		}
-		proc.Stop()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			proc.Stop()
+		}()
+		const deadline = releaseStopCommandTimeout + releaseCmdWaitDelay + 2*time.Second
+		select {
+		case <-done:
+		case <-time.After(deadline):
+			// Terminate only this test's process. Its exit also cancels the stop command.
+			_ = proc.cmd.Process.Kill()
+			t.Fatalf("stalled stop exceeded %s", deadline)
+		}
+		if _, err := os.Stat(bin + ".stop"); err != nil {
+			t.Fatalf("stop command did not enter the blocking fixture: %v", err)
+		}
 		select {
 		case <-proc.exited:
 		default:

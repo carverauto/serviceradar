@@ -27,6 +27,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
+)
+
+// Allow the fixture policy's five-minute generation lock budget plus
+// time to create the clone. Describing it only reads connection metadata.
+const (
+	shardCloneTimeout    = 6 * time.Minute
+	shardDescribeTimeout = 30 * time.Second
 )
 
 var (
@@ -69,20 +77,17 @@ func provisionShard(ctx context.Context, shard string) error {
 		return fmt.Errorf("resolve provision_generation_edge_record rlocation: %w", err)
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, binPath, "clone")
-	cmd.Env = append(os.Environ(), "SERVICERADAR_TEST_DB_SHARDS="+shard)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("run provision_generation_edge_record clone: %w\nstderr: %s", err, stderr.String())
+	env := append(os.Environ(), "SERVICERADAR_TEST_DB_SHARDS="+shard)
+	stdout, err := runShardCommand(ctx, shardCloneTimeout, binPath, env, "clone")
+	if err != nil {
+		return fmt.Errorf("run provision_generation_edge_record clone: %w", err)
 	}
 
 	var out struct {
 		Status string `json:"status"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &out); err != nil {
-		return fmt.Errorf("parse provision_generation_edge_record output %q: %w", stdout.String(), err)
+	if err := json.Unmarshal(bytes.TrimSpace(stdout), &out); err != nil {
+		return fmt.Errorf("parse provision_generation_edge_record output %q: %w", stdout, err)
 	}
 	if out.Status != "cloned" {
 		return fmt.Errorf("%w: status %q, want cloned", errShardStatus, out.Status)
@@ -101,19 +106,34 @@ func describeShard(ctx context.Context) (*ShardCNPGConfig, error) {
 		return nil, fmt.Errorf("resolve describe_shard rlocation: %w", err)
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, binPath)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("run describe_shard: %w\nstderr: %s", err, stderr.String())
+	stdout, err := runShardCommand(ctx, shardDescribeTimeout, binPath, nil)
+	if err != nil {
+		return nil, fmt.Errorf("run describe_shard: %w", err)
 	}
 
 	var cfg ShardCNPGConfig
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &cfg); err != nil {
-		return nil, fmt.Errorf("parse describe_shard output (%d bytes, withheld: it carries the fixture credentials): %w", stdout.Len(), err)
+	if err := json.Unmarshal(bytes.TrimSpace(stdout), &cfg); err != nil {
+		return nil, fmt.Errorf("parse describe_shard output (%d bytes, withheld: it carries the fixture credentials): %w", len(stdout), err)
 	}
 	return &cfg, nil
+}
+
+func runShardCommand(ctx context.Context, timeout time.Duration, bin string, env []string, args ...string) ([]byte, error) {
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, bin, args...)
+	cmd.WaitDelay = releaseCmdWaitDelay
+	cmd.Env = env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err != nil {
+		if cmdCtx.Err() != nil {
+			return nil, fmt.Errorf("shard command interrupted: %w", cmdCtx.Err())
+		}
+		return nil, fmt.Errorf("%w\nstderr: %s", err, stderr.String())
+	}
+	return stdout, nil
 }
 
 // freePorts returns n distinct TCP ports for releases that bind them later: core
