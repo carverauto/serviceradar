@@ -7,9 +7,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
   Reads the active JetStream sizing profile from `:profile`,
   `SERVICERADAR_NATS_JETSTREAM_PROFILE`, or `SERVICERADAR_NATS_PROFILE`, and
   caps replica counts via `:replicas` or `SERVICERADAR_NATS_REPLICAS`. When an
-  existing stream differs in supported mutable fields (`subjects`, `max_bytes`,
-  `max_age`), it updates the stream while honoring `discard: "new"` safety
-  (`StateBucketSizing.plan/3`).
+  existing stream needs an update, `StateStreamReconciler.JetStream` limits
+  changes to mutable fields and guards `discard: "new"` stream sizes with
+  `StateBucketSizing.plan/3`.
   """
 
   use GenServer

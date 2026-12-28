@@ -1,20 +1,17 @@
 defmodule ServiceRadar.Observability.MtrResultPublisher do
   @moduledoc """
-  Publishes status-path MTR trace results to JetStream for EventWriter to persist.
+  Publishes status-path MTR trace results to JetStream for the Rust telemetry writer.
 
   On-demand runs, bulk jobs, and scheduled checks that still arrive on the
   status path deliver full MTR traces to core. Core publishes one message per
-  trace to `mtr.results.ingest`, and `ServiceRadar.EventWriter.Processors.Mtr`
-  persists it. A scheduled check whose agent holds a current
+  trace to `mtr.results.ingest`. A scheduled check whose agent holds a current
   `serviceradar.mtr.scheduled_trace` grant is stored by
   `ServiceRadar.Edge.Projectors.ScheduledMtrTrace` and never reaches this
   publisher.
 
-  Each message carries a `trace_uuid` generated here. The processor stores the
-  trace under that id and skips ids it has already stored, so a redelivered
-  message does not create a second copy. A result with no usable timestamp is
-  stamped at publish time, so every delivery stores the trace at the same time
-  and the processor's id-plus-time lookup finds the copy it stored earlier.
+  The generated `trace_uuid` doubles as the JetStream message ID. Stamping
+  results that lack a usable timestamp at publish time keeps both identity
+  and event time stable across redeliveries.
 
   ## Message format (JSON)
 
@@ -24,8 +21,9 @@ defmodule ServiceRadar.Observability.MtrResultPublisher do
         "broadcast": {"command_id": "...", "target": "...", "agent_id": "..."}
       }
 
-  `broadcast` is optional; when present the processor announces the stored
-  trace on `ServiceRadar.Observability.MtrPubSub` so open pages refresh.
+  When `broadcast` is present, `ServiceRadar.TelemetryWriter.NotifyRelay`
+  announces the stored trace on `ServiceRadar.Observability.MtrPubSub` so
+  open pages refresh.
   """
 
   alias ServiceRadar.NATS.JetStreamPublish
@@ -46,7 +44,7 @@ defmodule ServiceRadar.Observability.MtrResultPublisher do
   Options:
 
     * `:broadcast` - a map, or a function of the result returning one, attached
-      so the processor can announce the stored trace
+      for the post-ingest notification
     * `:publish` - `(subject, body, opts -> :ok | {:error, term})` (tests)
 
   Returns `:ok` once every message is stored, or the first error.

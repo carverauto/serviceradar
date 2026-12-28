@@ -12,9 +12,8 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
   @doc """
   Returns true when a stream config is raw NetFlow/sFlow persistence (`flows.raw.*`).
 
-  `flow.host-slice.*` must **not** become EventWriter flow consumers (attribution
-  joining is currently unsupported/out of scope and would dilute Broadway pull
-  budget).
+  Keep `flow.host-slice.*` out of the raw flow pull budget. These subjects
+  require attribution joining and do not carry raw flows.
   """
   def flow_stream?(%{subject: subject}) when is_binary(subject),
     do: String.starts_with?(subject, "flows.raw.")
@@ -28,15 +27,15 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
   Returns true for every EventWriter consumer bound to the dedicated `flows`
   stream: raw flows and flow process attribution observations.
 
-  These share the flow demand domain and the `flows` stream's ownership rules
-  (no fallback onto `events`, no shape reconciliation of a collector-owned
-  stream). Only raw flows route to `Processors.Flows`; see `flow_stream?/1`.
+  Both follow the same ownership rules (no fallback onto `events`, no shape
+  reconciliation of a collector-owned stream). For raw flows alone, see
+  `flow_stream?/1`.
   """
   def flows_stream_consumer?(%{subject: @attribution_observations_subject}), do: true
   def flows_stream_consumer?(stream), do: flow_stream?(stream)
 
   @doc """
-  Default stream configurations for the dedicated raw-flow EventWriter pipeline.
+  Default stream configurations for the Rust writer's flow consumers.
 
   Publishes land on the dedicated JetStream stream `flows` (not shared `events`).
   """
@@ -234,9 +233,8 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
     end
   end
 
-  # Flow process attribution observations share the flow demand domain and the
-  # `flows` stream with raw flows (openspec move-flow-attribution-to-starrocks,
-  # Decision 1) but are loaded by their own processor.
+  # See openspec move-flow-attribution-to-starrocks, Decision 1 for why
+  # attribution observations share the raw flow stream.
   def attribution_observations_stream do
     Map.merge(flows_stream_base(), %{
       name: "FLOW_ATTRIBUTION_OBSERVATIONS",

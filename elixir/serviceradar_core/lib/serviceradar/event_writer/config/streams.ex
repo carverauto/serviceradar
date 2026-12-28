@@ -72,10 +72,8 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   `TELEMETRY_EDGE_RECORD_V1_BULK`), not an independently invented convention.
   Only the BULK traffic class is wired: 0.12's own acceptance scope is "ONE
   committed BULK `SweepObservationBatchV1` fixture"; INTERACTIVE is a separate,
-  not-yet-provisioned stream this task does not touch. `batch_size: 1` because
-  `ServiceRadar.EventWriter.Processors.EdgeRecord` runs one real,
-  all-or-nothing CNPG transaction per record -- a redelivered message must
-  never be folded into another record's batch outcome. The gateway has already
+  not-yet-provisioned stream this task does not touch. `batch_size: 1` keeps
+  a redelivery independent of another record's batch outcome. The gateway has already
   acknowledged a stored record to its agent, so the stream uses `DiscardNew`:
   when `MaxBytes` is reached, NATS refuses new publishes (`err_code` 10077)
   rather than evicting records the gateway already acknowledged, and the gateway
@@ -151,9 +149,8 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   decided AUDIT (`Sr-Edge-Late-Admission-Grant`), which the gateway resolves
   ACCEPTED_AUDIT_ONLY on this stream's PubAck.
 
-  The same `EdgeRecord` processor consumes it, so the record claims its delivery slot and ledger
-  row and nothing else: an audit delivery is never projected. The processor refuses any record
-  on this subject that is not an audit delivery. Shape and replication follow the primary stream.
+  Only audit deliveries are valid on this subject. They claim a delivery slot and
+  ledger row without projection. Shape and replication follow the primary stream.
   """
   def edge_record_audit_stream do
     %{
@@ -172,10 +169,8 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
 
   This is a dead-letter stream, not a projection input. `MaxAge` is disabled and `DiscardNew`
   refuses a publish once it is full, so a quarantined record is never aged or evicted out: the
-  gateway's publish fails, the sequence stays unresolved and the agent keeps the bytes. The
-  `EdgeRecordQuarantine` processor reads each message only to report it (a log line naming the
-  stream sequence, and a counter); it writes nothing and leaves the message in the stream for
-  inspection. The full DLQ catalog, retention and redrive are a later change.
+  gateway's publish fails, the sequence stays unresolved and the agent keeps the bytes.
+  The Rust writer counts quarantined records and leaves them available for inspection.
   """
   def edge_record_security_quarantine_stream do
     %{
@@ -213,8 +208,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   deliveries under capped backoff span about 25 minutes; 72h keeps the previous
   horizon unchanged now that the source stream has no `MaxAge` to derive it
   from). `MaxAge` here is disabled, which is what lets the window be that long.
-  The `EdgeRecordDeadLetter` processor binds this stream's durable and writes
-  nothing; an acknowledgement does not remove a message under limits retention.
+  An acknowledgement does not remove a message under limits retention.
   The DLQ catalog, retention and redrive are `add-edge-record-stream-partitioning`.
   """
   # 72h in nanoseconds: covers the longest possible source redelivery span (20
@@ -259,12 +253,11 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   end
 
   @doc """
-  MTR trace results (`mtr.results.>`), ingested by the Rust writer.
+  Status-path traces from `ServiceRadar.Observability.MtrResultPublisher`.
 
-  The only path MTR traces take to storage, so the stream is the buffer while
-  the writer or the database is unavailable: 1 GiB / 24h, discard old. Each
-  message carries a Nats-Msg-Id (its trace id); the duplicate window stores a
-  retried publish once.
+  This stream buffers results while the writer or the database is unavailable
+  (1 GiB / 24h, discard old). JetStream deduplicates retries with the same
+  `Nats-Msg-Id` within the duplicate window.
 
   Keep this in all subscription profiles for the same reason as `scan_results_stream/0`.
   """
