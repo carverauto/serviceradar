@@ -9,6 +9,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   """
 
   alias ServiceRadar.Edge.ContractCatalog
+  alias ServiceRadar.Edge.ResolvedRoute
   alias ServiceRadar.Edge.StreamRoute
   alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.Edge.WireDecode
@@ -71,16 +72,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
   """
   @spec publish_dlq(map(), keyword()) :: :ok | {:error, term()}
   def publish_dlq(envelope, opts \\ []) when is_map(envelope) do
-    subject = dlq_subject(envelope)
+    {subject, expected_stream} = dlq_route(envelope)
     body = encode_dlq_payload(Map.get(envelope, :payload))
     msg_id = dlq_msg_id(envelope)
 
     publish_opts =
       [
         headers: [
-          {"Nats-Expected-Stream",
-           "TELEMETRY_EDGE_RECORD_DLQ_V1_" <>
-             (subject |> String.split(".") |> Enum.at(3) |> String.upcase())}
+          {"Nats-Expected-Stream", expected_stream}
           | List.wrap(Map.get(envelope, :headers))
         ],
         timeout: Keyword.get(opts, :timeout, 5_000)
@@ -93,7 +92,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
 
   @doc "Derives the `telemetry.edge-record-dlq.v1.*` subject for `envelope`."
   @spec dlq_subject(map()) :: String.t()
-  def dlq_subject(envelope) do
+  def dlq_subject(envelope), do: envelope |> dlq_route() |> elem(0)
+
+  defp dlq_route(envelope) do
     contract = Map.get(envelope, :contract) || "unknown"
 
     version =
@@ -105,14 +106,22 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
     source_subject = header_value(envelope, "Sr-Edge-Dlq-Source-Subject")
 
     case source_subject && StreamRoute.dead_letter_route(source_subject, {contract, version}) do
-      {:ok, route} ->
-        route
+      {:ok, %ResolvedRoute{subject: subject, expected_stream: expected_stream}} ->
+        {subject, expected_stream}
 
       _ ->
         safe_contract = sanitize_token(contract)
 
-        "telemetry.edge-record-dlq.v1.#{@dlq_default_class}.#{@dlq_default_partition}.#{safe_contract}.v#{version}"
+        subject =
+          "telemetry.edge-record-dlq.v1.#{@dlq_default_class}.#{@dlq_default_partition}.#{safe_contract}.v#{version}"
+
+        {subject, fallback_expected_stream(subject)}
     end
+  end
+
+  defp fallback_expected_stream(subject) do
+    "TELEMETRY_EDGE_RECORD_DLQ_V1_" <>
+      (subject |> String.split(".") |> Enum.at(3) |> String.upcase())
   end
 
   defp lookup_projector(contract, version) do

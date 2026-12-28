@@ -53,6 +53,10 @@ impl<'a> SnmpFactMeta<'a> {
     }
 }
 
+const SNMP_FACT_DEDUP_WINDOW_US: i64 = 900_000_000;
+const IFHOST_DEDUP_WINDOW_US: i64 = 300_000_000;
+const KEY_SEP: u8 = 0x1f;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_metric_state_inputs(
     msg: &MessageView<'_>,
@@ -82,163 +86,249 @@ pub(super) fn emit_metric_state_inputs(
     let device_block = u32::from(block_for_key(device_uid));
 
     if !device_uid.is_empty() && !snmp_meta.oid.is_empty() {
-        let oid_name = if snmp_meta.oid_name.is_empty() {
-            metric_name
-        } else {
-            snmp_meta.oid_name
-        };
-        let data_type = if snmp_meta.data_type.is_empty() {
-            "unknown"
-        } else {
-            snmp_meta.data_type
-        };
-        let mut input = outputs.fact_pool.pop().unwrap_or_else(|| StateInput {
-            family: StateFamily::DeviceSnmpFact as i32,
-            contract_version: 1,
-            payload: Some(state_input::Payload::DeviceSnmpFact(
-                DeviceSnmpFact::default(),
-            )),
-            ..Default::default()
-        });
-        input.block = device_block;
-        msg.stream.clone_into(&mut input.source_stream);
-        msg.subject.clone_into(&mut input.source_subject);
-        input.source_sequence = msg.stream_seq;
-        input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
-        let Some(state_input::Payload::DeviceSnmpFact(row)) = input.payload.as_mut() else {
-            unreachable!()
-        };
-        row.observed_at_ns = observed_at_ns;
-        device_uid.clone_into(&mut row.device_uid);
-        partition.clone_into(&mut row.partition);
-        agent_id.clone_into(&mut row.agent_id);
-        let facts = &mut row.facts_json;
-        facts.clear();
-        facts.push_str("{\"oid\":");
-        wire::push_json_str(facts, snmp_meta.oid);
-        facts.push_str(",\"oid_index\":");
-        wire::push_json_str(facts, snmp_meta.oid_index);
-        facts.push_str(",\"oid_name\":");
-        wire::push_json_str(facts, oid_name);
-        facts.push_str(",\"data_type\":");
-        wire::push_json_str(facts, data_type);
-        facts.push_str(",\"value\":");
-        wire::push_json_str(facts, raw_value);
-        if !snmp_meta.snmp_profile_id.is_empty() {
-            facts.push_str(",\"snmp_profile_id\":");
-            wire::push_json_str(facts, snmp_meta.snmp_profile_id);
-        }
-        if !snmp_meta.plugin_package_id.is_empty() {
-            facts.push_str(",\"plugin_package_id\":");
-            wire::push_json_str(facts, snmp_meta.plugin_package_id);
-        }
-        if ip_attributed && !host_ip.is_empty() {
-            facts.push_str(",\"target_device_ip\":");
-            wire::push_json_str(facts, host_ip);
-        }
-        facts.push('}');
-
-        let mut key_buf = wire::StackStr::<256>::new();
-        let fits = key_buf.push_str("snmp_fact:")
-            && key_buf.push_str(msg_ident)
-            && key_buf.push_byte(b':')
-            && key_buf.push_u64(metric_idx as u64)
-            && key_buf.push_byte(b':')
-            && key_buf.push_u64(point_idx as u64)
-            && key_buf.push_byte(b':')
-            && key_buf.push_str(device_uid)
-            && key_buf.push_byte(b':')
-            && key_buf.push_str(snmp_meta.oid)
-            && key_buf.push_byte(b':')
-            && key_buf.push_str(snmp_meta.oid_index);
-        if !fits {
-            wire::write_digest_key(
-                &mut key_buf,
-                "snmp_fact:",
+        let bucket = msg.received_at_us.div_euclid(SNMP_FACT_DEDUP_WINDOW_US);
+        let mut seen_buf = wire::StackStr::<256>::new();
+        let seen_fits = seen_buf.push_str("snmp_fact_seen:")
+            && seen_buf.push_str(device_uid)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(snmp_meta.oid)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(snmp_meta.oid_index)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(raw_value)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(snmp_meta.snmp_profile_id)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(snmp_meta.plugin_package_id)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_i64(bucket);
+        let seen_ready = seen_fits
+            || wire::write_digest_key(
+                &mut seen_buf,
+                "snmp_fact_seen:",
                 &[
-                    msg_ident.as_bytes(),
-                    &(metric_idx as u64).to_be_bytes(),
-                    &(point_idx as u64).to_be_bytes(),
                     device_uid.as_bytes(),
                     snmp_meta.oid.as_bytes(),
                     snmp_meta.oid_index.as_bytes(),
-                    &observed_at_ns.to_be_bytes(),
+                    raw_value.as_bytes(),
+                    snmp_meta.snmp_profile_id.as_bytes(),
+                    snmp_meta.plugin_package_id.as_bytes(),
+                    &bucket.to_be_bytes(),
                 ],
             );
+        if !seen_ready || wire::mark_state_input_seen(seen_buf.as_str(), outputs) {
+            let oid_name = if snmp_meta.oid_name.is_empty() {
+                metric_name
+            } else {
+                snmp_meta.oid_name
+            };
+            let data_type = if snmp_meta.data_type.is_empty() {
+                "unknown"
+            } else {
+                snmp_meta.data_type
+            };
+            let mut input = outputs.fact_pool.pop().unwrap_or_else(|| StateInput {
+                family: StateFamily::DeviceSnmpFact as i32,
+                contract_version: 1,
+                payload: Some(state_input::Payload::DeviceSnmpFact(
+                    DeviceSnmpFact::default(),
+                )),
+                ..Default::default()
+            });
+            input.block = device_block;
+            msg.stream.clone_into(&mut input.source_stream);
+            msg.subject.clone_into(&mut input.source_subject);
+            input.source_sequence = msg.stream_seq;
+            input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
+            let Some(state_input::Payload::DeviceSnmpFact(row)) = input.payload.as_mut() else {
+                unreachable!()
+            };
+            row.observed_at_ns = observed_at_ns;
+            device_uid.clone_into(&mut row.device_uid);
+            partition.clone_into(&mut row.partition);
+            agent_id.clone_into(&mut row.agent_id);
+            let facts = &mut row.facts_json;
+            facts.clear();
+            facts.push_str("{\"oid\":");
+            wire::push_json_str(facts, snmp_meta.oid);
+            facts.push_str(",\"oid_index\":");
+            wire::push_json_str(facts, snmp_meta.oid_index);
+            facts.push_str(",\"oid_name\":");
+            wire::push_json_str(facts, oid_name);
+            facts.push_str(",\"data_type\":");
+            wire::push_json_str(facts, data_type);
+            facts.push_str(",\"value\":");
+            wire::push_json_str(facts, raw_value);
+            if !snmp_meta.snmp_profile_id.is_empty() {
+                facts.push_str(",\"snmp_profile_id\":");
+                wire::push_json_str(facts, snmp_meta.snmp_profile_id);
+            }
+            if !snmp_meta.plugin_package_id.is_empty() {
+                facts.push_str(",\"plugin_package_id\":");
+                wire::push_json_str(facts, snmp_meta.plugin_package_id);
+            }
+            if ip_attributed && !host_ip.is_empty() {
+                facts.push_str(",\"target_device_ip\":");
+                wire::push_json_str(facts, host_ip);
+            }
+            facts.push('}');
+
+            let mut key_buf = wire::StackStr::<256>::new();
+            let fits = key_buf.push_str("snmp_fact:")
+                && key_buf.push_str(msg_ident)
+                && key_buf.push_byte(b':')
+                && key_buf.push_u64(metric_idx as u64)
+                && key_buf.push_byte(b':')
+                && key_buf.push_u64(point_idx as u64)
+                && key_buf.push_byte(b':')
+                && key_buf.push_str(device_uid)
+                && key_buf.push_byte(b':')
+                && key_buf.push_str(snmp_meta.oid)
+                && key_buf.push_byte(b':')
+                && key_buf.push_str(snmp_meta.oid_index);
+            if !fits {
+                wire::write_digest_key(
+                    &mut key_buf,
+                    "snmp_fact:",
+                    &[
+                        msg_ident.as_bytes(),
+                        &(metric_idx as u64).to_be_bytes(),
+                        &(point_idx as u64).to_be_bytes(),
+                        device_uid.as_bytes(),
+                        snmp_meta.oid.as_bytes(),
+                        snmp_meta.oid_index.as_bytes(),
+                        &observed_at_ns.to_be_bytes(),
+                    ],
+                );
+            }
+            key_buf.as_str().clone_into(&mut input.idempotency_key);
+            outputs.state_inputs.push(input);
         }
-        key_buf.as_str().clone_into(&mut input.idempotency_key);
-        outputs.state_inputs.push(input);
     }
 
     if has_ifhost_identity {
-        let mut input = outputs.host_pool.pop().unwrap_or_else(|| StateInput {
-            family: StateFamily::InterfaceHostObservation as i32,
-            contract_version: 1,
-            payload: Some(state_input::Payload::InterfaceHostObservation(
-                InterfaceHostObservation::default(),
-            )),
-            ..Default::default()
-        });
-        input.block = device_block;
-        msg.stream.clone_into(&mut input.source_stream);
-        msg.subject.clone_into(&mut input.source_subject);
-        input.source_sequence = msg.stream_seq;
-        input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
-        let Some(state_input::Payload::InterfaceHostObservation(row)) = input.payload.as_mut()
-        else {
-            unreachable!()
-        };
-        row.observed_at_ns = observed_at_ns;
-        device_uid.clone_into(&mut row.device_uid);
-        interface_uid.clone_into(&mut row.interface_uid);
-        host_ip.clone_into(&mut row.host_ip);
-        host_id.clone_into(&mut row.host_id);
-        partition.clone_into(&mut row.partition);
-        row.if_index = if_index;
-        let attrs = &mut row.attributes_json;
-        attrs.clear();
-        super::write_merged_tags_json(metadata.as_slice(), attrs);
-        attrs.pop();
-        for (key, value) in [
-            ("interface", interface),
-            ("agent_id", agent_id),
-            ("gateway_id", gateway),
-        ] {
-            if !value.is_empty() && metadata.get(key).is_empty() {
-                crate::transforms::candidates::string_field(attrs, key, value);
+        let oper_state = metadata.get("oper_state");
+        let interface_kind = metadata.get("interface_kind");
+        let interface_mac = {
+            let mac = metadata.get("interface_mac");
+            if mac.is_empty() {
+                metadata.get("mac")
+            } else {
+                mac
             }
-        }
-        attrs.push('}');
-        let mut key_buf = wire::StackStr::<256>::new();
-        let fits = key_buf.push_str("ifhost:")
-            && key_buf.push_str(msg_ident)
-            && key_buf.push_byte(b':')
-            && key_buf.push_u64(metric_idx as u64)
-            && key_buf.push_byte(b':')
-            && key_buf.push_u64(point_idx as u64)
-            && key_buf.push_byte(b':')
-            && key_buf.push_str(device_uid)
-            && key_buf.push_byte(b':')
-            && key_buf.push_i64(i64::from(if_index))
-            && key_buf.push_byte(b':')
-            && key_buf.push_str(host_ip);
-        if !fits {
-            wire::write_digest_key(
-                &mut key_buf,
-                "ifhost:",
+        };
+        let if_name = {
+            let name = metadata.get("if_name");
+            if !name.is_empty() {
+                name
+            } else {
+                let tag = metadata.get("interface");
+                if tag.is_empty() { interface } else { tag }
+            }
+        };
+        let bucket = msg.received_at_us.div_euclid(IFHOST_DEDUP_WINDOW_US);
+        let mut seen_buf = wire::StackStr::<256>::new();
+        let seen_fits = seen_buf.push_str("ifhost_seen:")
+            && seen_buf.push_str(device_uid)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_i64(i64::from(if_index))
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(host_ip)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(oper_state)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(interface_kind)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(interface_mac)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_str(if_name)
+            && seen_buf.push_byte(KEY_SEP)
+            && seen_buf.push_i64(bucket);
+        let seen_ready = seen_fits
+            || wire::write_digest_key(
+                &mut seen_buf,
+                "ifhost_seen:",
                 &[
-                    msg_ident.as_bytes(),
-                    &(metric_idx as u64).to_be_bytes(),
-                    &(point_idx as u64).to_be_bytes(),
                     device_uid.as_bytes(),
                     &i64::from(if_index).to_be_bytes(),
                     host_ip.as_bytes(),
-                    &observed_at_ns.to_be_bytes(),
+                    oper_state.as_bytes(),
+                    interface_kind.as_bytes(),
+                    interface_mac.as_bytes(),
+                    if_name.as_bytes(),
+                    &bucket.to_be_bytes(),
                 ],
             );
+        if !seen_ready || wire::mark_state_input_seen(seen_buf.as_str(), outputs) {
+            let mut input = outputs.host_pool.pop().unwrap_or_else(|| StateInput {
+                family: StateFamily::InterfaceHostObservation as i32,
+                contract_version: 1,
+                payload: Some(state_input::Payload::InterfaceHostObservation(
+                    InterfaceHostObservation::default(),
+                )),
+                ..Default::default()
+            });
+            input.block = device_block;
+            msg.stream.clone_into(&mut input.source_stream);
+            msg.subject.clone_into(&mut input.source_subject);
+            input.source_sequence = msg.stream_seq;
+            input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
+            let Some(state_input::Payload::InterfaceHostObservation(row)) = input.payload.as_mut()
+            else {
+                unreachable!()
+            };
+            row.observed_at_ns = observed_at_ns;
+            device_uid.clone_into(&mut row.device_uid);
+            interface_uid.clone_into(&mut row.interface_uid);
+            host_ip.clone_into(&mut row.host_ip);
+            host_id.clone_into(&mut row.host_id);
+            partition.clone_into(&mut row.partition);
+            row.if_index = if_index;
+            let attrs = &mut row.attributes_json;
+            attrs.clear();
+            super::write_merged_tags_json(metadata.as_slice(), attrs);
+            attrs.pop();
+            for (key, value) in [
+                ("interface", interface),
+                ("agent_id", agent_id),
+                ("gateway_id", gateway),
+            ] {
+                if !value.is_empty() && metadata.get(key).is_empty() {
+                    crate::transforms::candidates::string_field(attrs, key, value);
+                }
+            }
+            attrs.push('}');
+            let mut key_buf = wire::StackStr::<256>::new();
+            let fits = key_buf.push_str("ifhost:")
+                && key_buf.push_str(msg_ident)
+                && key_buf.push_byte(b':')
+                && key_buf.push_u64(metric_idx as u64)
+                && key_buf.push_byte(b':')
+                && key_buf.push_u64(point_idx as u64)
+                && key_buf.push_byte(b':')
+                && key_buf.push_str(device_uid)
+                && key_buf.push_byte(b':')
+                && key_buf.push_i64(i64::from(if_index))
+                && key_buf.push_byte(b':')
+                && key_buf.push_str(host_ip);
+            if !fits {
+                wire::write_digest_key(
+                    &mut key_buf,
+                    "ifhost:",
+                    &[
+                        msg_ident.as_bytes(),
+                        &(metric_idx as u64).to_be_bytes(),
+                        &(point_idx as u64).to_be_bytes(),
+                        device_uid.as_bytes(),
+                        &i64::from(if_index).to_be_bytes(),
+                        host_ip.as_bytes(),
+                        &observed_at_ns.to_be_bytes(),
+                    ],
+                );
+            }
+            key_buf.as_str().clone_into(&mut input.idempotency_key);
+            outputs.state_inputs.push(input);
         }
-        key_buf.as_str().clone_into(&mut input.idempotency_key);
-        outputs.state_inputs.push(input);
     }
     Ok(())
 }

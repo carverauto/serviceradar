@@ -760,4 +760,128 @@ fn trapd_metric_batch_decodes_all_16_points_with_distinct_instance_series_keys()
     assert_ne!(rows_a[0]["series_key"], rows_b[0]["series_key"]);
 }
 
+#[test]
+fn snmp_fact_and_ifhost_dedup_across_windows_and_value_changes() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(
+        &reg,
+        "device_attribution",
+        br#"{"addresses":[{"partition":"default","ip":"192.0.2.42","confirmed":true,"device_uid":"sr:dedup-snmp-1"}],"agents":[{"agent_id":"agent-dedup-1","device_uid":"sr:dedup-ifhost-1"}],"interfaces":[{"device_uid":"sr:dedup-ifhost-1","if_name":"eth0","if_index":9,"recent":true}]}"#,
+    );
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = ndjson_sinks();
+
+    let snmp_payload = |value: &str, profile: &str| {
+        inventory_batch(
+            "",
+            "192.0.2.42",
+            "sysDescr",
+            value,
+            2,
+            &[("data_type", "octet_string")],
+            &[
+                ("non_numeric", "true"),
+                ("oid", "1.3.6.1.2.1.1.1.0"),
+                ("oid_index", "0"),
+                ("snmp_profile_id", profile),
+            ],
+        )
+    };
+
+    let base_us = 1_750_000_200_000_000i64;
+    let mut run_at = |payload: &[u8], received_at_us: i64, id: &str| {
+        let mut out = TransformOutputs::default();
+        let mut m = msg("metrics.snmp", payload);
+        m.received_at_us = received_at_us;
+        m.nats_msg_id = Some(id);
+        let outcome = transform(&m, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
+        (outcome, out)
+    };
+
+    let p1 = snmp_payload("ExampleOS 1.0", "019b1000-0000-7000-8000-000000000010");
+    // First emission stages a key; before commit_seen_keys, a retry must NOT be suppressed.
+    let (_, out1) = run_at(&p1, base_us, "snmp-1");
+    assert_eq!(out1.state_inputs.len(), 1);
+    assert_eq!(out1.pending_seen_keys.len(), 1);
+    let (_, out_retry) = run_at(&p1, base_us + 10_000_000, "snmp-retry");
+    assert_eq!(out_retry.state_inputs.len(), 1);
+    crate::transforms::commit_seen_keys(&out1.pending_seen_keys);
+
+    // Same value & profile in the same 15-minute window is suppressed.
+    let (_, out_dup) = run_at(&p1, base_us + 60_000_000, "snmp-dup");
+    assert!(out_dup.state_inputs.is_empty());
+    assert!(out_dup.pending_seen_keys.is_empty());
+
+    // Changed value in the same window emits immediately.
+    let p_val = snmp_payload("ExampleOS 1.1", "019b1000-0000-7000-8000-000000000010");
+    let (_, out_val) = run_at(&p_val, base_us + 60_000_000, "snmp-val");
+    assert_eq!(out_val.state_inputs.len(), 1);
+    crate::transforms::commit_seen_keys(&out_val.pending_seen_keys);
+
+    // Changed profile in the same window emits immediately.
+    let p_prof = snmp_payload("ExampleOS 1.1", "019b1000-0000-7000-8000-000000000011");
+    let (_, out_prof) = run_at(&p_prof, base_us + 60_000_000, "snmp-prof");
+    assert_eq!(out_prof.state_inputs.len(), 1);
+
+    // Next 15-minute window refreshes unchanged fact.
+    let (_, out_next) = run_at(&p1, base_us + 900_000_000, "snmp-next-window");
+    assert_eq!(out_next.state_inputs.len(), 1);
+
+    // Values exceeding 256 bytes use the digest fallback without truncation collisions.
+    let long_a = format!("{}a", "x".repeat(280));
+    let long_b = format!("{}b", "x".repeat(280));
+    let p_long_a = snmp_payload(&long_a, "019b1000-0000-7000-8000-000000000010");
+    let p_long_b = snmp_payload(&long_b, "019b1000-0000-7000-8000-000000000010");
+    let (_, out_long_a) = run_at(&p_long_a, base_us, "snmp-long-a");
+    assert_eq!(out_long_a.state_inputs.len(), 1);
+    crate::transforms::commit_seen_keys(&out_long_a.pending_seen_keys);
+    let (_, out_long_a_dup) = run_at(&p_long_a, base_us + 1_000_000, "snmp-long-a-dup");
+    assert!(out_long_a_dup.state_inputs.is_empty());
+    let (_, out_long_b) = run_at(&p_long_b, base_us + 1_000_000, "snmp-long-b");
+    assert_eq!(out_long_b.state_inputs.len(), 1);
+
+    // InterfaceHostObservation dedups unchanged rows within 5 minutes and emits on state change or next window.
+    let ifhost_payload = |oper_state: &str| {
+        let mut p = inventory_batch(
+            "obsolete",
+            "",
+            "network.bytes_recv",
+            "42",
+            9,
+            &[],
+            &[
+                ("interface", "eth0"),
+                ("interface_kind", "ethernet"),
+                ("oper_state", oper_state),
+                ("interface_mac", "02:00:5e:10:00:01"),
+            ],
+        );
+        let mut resource = Vec::new();
+        pb::str(1, "agent-dedup-1", &mut resource);
+        pb::str(3, "default", &mut resource);
+        pb::bytes(2, &resource, &mut p);
+        let mut identity = Vec::new();
+        pb::str(1, "sysmon-metrics", &mut identity);
+        pb::bytes(3, &identity, &mut p);
+        p
+    };
+
+    let if_up = ifhost_payload("up");
+    let (_, out_if1) = run_at(&if_up, base_us, "if-1");
+    assert_eq!(out_if1.state_inputs.len(), 1);
+    crate::transforms::commit_seen_keys(&out_if1.pending_seen_keys);
+    let (_, out_if_dup) = run_at(&if_up, base_us + 60_000_000, "if-dup");
+    assert!(out_if_dup.state_inputs.is_empty());
+    let if_down = ifhost_payload("down");
+    let (_, out_if_down) = run_at(&if_down, base_us + 60_000_000, "if-down");
+    assert_eq!(out_if_down.state_inputs.len(), 1);
+    let (_, out_if_next) = run_at(&if_up, base_us + 300_000_000, "if-next-window");
+    assert_eq!(out_if_next.state_inputs.len(), 1);
+}
+
 mod defaults;
