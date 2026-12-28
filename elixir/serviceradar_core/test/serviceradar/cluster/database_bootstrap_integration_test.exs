@@ -173,13 +173,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     # becomes the full on-disk count and this fails.
     metadata = SchemaBootstrap.baseline_metadata!()
     included_through = metadata["included_through"]
-
-    on_disk =
-      :serviceradar_core
-      |> Application.app_dir("priv/repo/migrations")
-      |> Path.join("*.exs")
-      |> Path.wildcard()
-      |> Enum.map(&SchemaBootstrap.migration_version_from_file/1)
+    on_disk = on_disk_migration_versions()
 
     expected_applied = length(on_disk -- metadata["migration_versions"])
 
@@ -216,16 +210,34 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
       IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
       '''
 
-    result = run_subprocess!(admin_url, scratch_db, subprocess_ca_file, code)
-    assert result["missing_after"] == []
-    assert result["repeated"] == []
-    assert Enum.all?(result["credited"], &(&1 not in result["applied"]))
+    omitted = [
+      20_261_225_190_000,
+      20_261_226_000_000,
+      20_261_226_010_000,
+      20_261_226_020_000,
+      20_261_226_030_000,
+      20_261_226_160_000,
+      20_261_226_182_000
+    ]
 
-    assert length(result["credited"]) == 7
+    expected_versions = on_disk_migration_versions()
+    result = run_subprocess!(admin_url, scratch_db, subprocess_ca_file, code)
+
     assert result["missing_before"] == ~w(alerts_fire_key_unique_idx ansible_weekly_delegations
       bgp_observation_receipts deleted_device_sightings telemetry_writer_settings
       webhook_endpoints webhook_group_times webhook_receipts)
+    assert result["missing_after"] == []
+    assert result["bgp_observation_receipts_retention"] == ["7 days"]
+    assert result["repeated"] == []
     assert 20_261_228_134_000 in result["applied"]
+    assert Enum.all?(omitted, &(&1 not in result["applied"]))
+    assert Enum.all?(omitted, &(&1 in expected_versions))
+    assert 20_261_228_134_000 in expected_versions
+
+    assert result["ledgers"] == %{
+             "schema_migrations" => expected_versions,
+             "ash_schema_migrations" => expected_versions
+           }
   end
 
   @tag timeout: 600_000
@@ -297,13 +309,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     # exactly how this bug hid.
     metadata = SchemaBootstrap.baseline_metadata!()
     included_through = metadata["included_through"]
-
-    on_disk =
-      :serviceradar_core
-      |> Application.app_dir("priv/repo/migrations")
-      |> Path.join("*.exs")
-      |> Path.wildcard()
-      |> Enum.map(&SchemaBootstrap.migration_version_from_file/1)
+    on_disk = on_disk_migration_versions()
 
     expected_applied = length(on_disk -- metadata["migration_versions"])
 
@@ -391,6 +397,15 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     end)
 
     assert System.monotonic_time(:millisecond) - started_at >= 4_500
+  end
+
+  defp on_disk_migration_versions do
+    :serviceradar_core
+    |> Application.app_dir("priv/repo/migrations")
+    |> Path.join("*.exs")
+    |> Path.wildcard()
+    |> Enum.map(&SchemaBootstrap.migration_version_from_file/1)
+    |> Enum.sort()
   end
 
   defp drop_database!(admin_opts, database) do

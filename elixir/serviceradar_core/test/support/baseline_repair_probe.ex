@@ -64,13 +64,15 @@ defmodule ServiceRadar.TestSupport.BaselineRepairProbe do
     before = missing()
     applied = Ecto.Migrator.run(Repo, :up, all: true)
     SchemaBootstrap.sync_migration_ledgers!(Repo)
+    repeated = Ecto.Migrator.run(Repo, :up, all: true)
 
     %{
-      credited: @omitted,
       missing_before: before,
       missing_after: missing(),
+      bgp_observation_receipts_retention: retention_policies("bgp_observation_receipts"),
+      ledgers: ledger_versions(),
       applied: applied,
-      repeated: Ecto.Migrator.run(Repo, :up, all: true)
+      repeated: repeated
     }
   end
 
@@ -149,6 +151,23 @@ defmodule ServiceRadar.TestSupport.BaselineRepairProbe do
       %{rows: rows} = Repo.query!("SELECT version FROM platform.#{table} ORDER BY version")
       {table, Enum.map(rows, &hd/1)}
     end)
+  end
+
+  defp retention_policies(table) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT config->>'drop_after'
+        FROM timescaledb_information.jobs
+        WHERE proc_name = 'policy_retention'
+          AND hypertable_schema = 'platform'
+          AND hypertable_name = $1
+        ORDER BY job_id
+        """,
+        [table]
+      )
+
+    Enum.map(rows, &hd/1)
   end
 
   defp timescaledb_catalog_state do
