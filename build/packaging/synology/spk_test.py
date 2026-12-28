@@ -5,6 +5,7 @@ import http.server
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -46,12 +47,22 @@ class SynologyPackageTest(unittest.TestCase):
             }}).encode(),
         }))
 
+    def parse_info(self, text):
+        info = {}
+        for line in text.splitlines():
+            match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)="([^"\\]*)"', line)
+            self.assertIsNotNone(match, f"invalid INFO line: {line!r}")
+            key, value = match.groups()
+            self.assertNotIn(key, info, f"duplicate INFO key: {key}")
+            info[key] = value
+        return info
+
     def test_container_manager_owns_one_socket_free_project(self):
         data = spk.package(self.source, "1.15.1", 1)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            info = archive.extractfile("INFO").read().decode().splitlines()
-            self.assertIn('install_dep_packages="ContainerManager>=20.10.23-1432"', info)
-            self.assertIn('version="1.15.1-0001"', info)
+            info = self.parse_info(archive.extractfile("INFO").read().decode())
+            self.assertEqual(info["install_dep_packages"], "ContainerManager>=20.10.23-1432")
+            self.assertEqual(info["version"], "1.15.1-0001")
             self.assertTrue(archive.getmember("scripts/start-stop-status").mode & 0o100)
             privilege = json.load(archive.extractfile("conf/privilege"))
             self.assertEqual(privilege["defaults"]["run-as"], "package")
