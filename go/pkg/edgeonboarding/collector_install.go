@@ -20,10 +20,11 @@ const (
 	preflightCertsExist        = "certs_exist"
 )
 
-var (
-	errCollectorServiceUser = errors.New("install the collector package to create the serviceradar service user before enrollment")
-	collectorCertNames      = []string{"collector.pem", "collector-key.pem", "ca-chain.pem"}
-)
+var errCollectorServiceUser = errors.New("install the collector package to create the serviceradar service user before enrollment")
+
+func collectorCertNames() []string {
+	return []string{"collector.pem", "collector-key.pem", "ca-chain.pem"}
+}
 
 // The signed configuration filename identifies the native input. Both log
 // inputs also ship the launcher that selects which one the service runs.
@@ -67,9 +68,10 @@ func checkCollectorTarget(target string, conflict error) error {
 }
 
 func collectorHostCertState(certsDir string) (string, error) {
+	names := collectorCertNames()
 	present := 0
 	complete := 0
-	for _, name := range collectorCertNames {
+	for _, name := range names {
 		target := filepath.Join(certsDir, name)
 		_, err := os.Lstat(target)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -83,7 +85,7 @@ func collectorHostCertState(certsDir string) (string, error) {
 		}
 	}
 	switch {
-	case complete == len(collectorCertNames):
+	case complete == len(names):
 		return hostCertsComplete, nil
 	case present > 0:
 		return hostCertsPartial, nil
@@ -177,8 +179,9 @@ func (owner collectorFileOwner) copyFile(src, dest string, mode os.FileMode) err
 }
 
 func validateCollectorCertificates(certsSrc, certsDir string) (bool, error) {
+	names := collectorCertNames()
 	bundledCount := 0
-	for _, name := range collectorCertNames {
+	for _, name := range names {
 		p := filepath.Join(certsSrc, name)
 		info, err := os.Stat(p)
 		if err != nil {
@@ -193,14 +196,14 @@ func validateCollectorCertificates(certsSrc, certsDir string) (bool, error) {
 		bundledCount++
 	}
 
-	if bundledCount == len(collectorCertNames) {
+	if bundledCount == len(names) {
 		return true, nil
 	}
 	if bundledCount != 0 {
 		return false, ErrCollectorBundleIncomplete
 	}
 
-	for _, name := range collectorCertNames {
+	for _, name := range names {
 		if !nonEmptyFileExists(filepath.Join(certsDir, name)) {
 			return false, ErrCollectorBundleIncomplete
 		}

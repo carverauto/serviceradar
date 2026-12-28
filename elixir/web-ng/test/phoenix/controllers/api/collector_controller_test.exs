@@ -469,8 +469,8 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
         else: %{}
 
     ready_package =
-      Enum.reduce(
-        tls_args,
+      tls_args
+      |> Enum.reduce(
         provisioning_package
         |> Ash.Changeset.new()
         |> Ash.Changeset.set_argument(:nats_credential_id, credential.id)

@@ -70,8 +70,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorEnrollment do
   defp parse_skip_overwrite_header("false"), do: {:ok, false}
   defp parse_skip_overwrite_header(_), do: {:error, :invalid_preflight_header}
 
-  defp validate_client_preflight(%{collector_type: type}, _key, _opts) when type in [:falcosidekick, :bmp],
-    do: :ok
+  defp validate_client_preflight(%{collector_type: type}, _key, _opts) when type in [:falcosidekick, :bmp], do: :ok
 
   defp validate_client_preflight(_package, key, opts) do
     host_certs = Keyword.get(opts, :host_certs)

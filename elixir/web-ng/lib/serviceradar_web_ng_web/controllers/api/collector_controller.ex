@@ -214,7 +214,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
 
   defp extract_download_token(conn) do
     header_value(conn, "x-serviceradar-download-token") ||
-      (conn |> body_param("download_token") |> normalize_download_token())
+      conn |> body_param("download_token") |> normalize_download_token()
   end
 
   defp extract_preflight_opts(conn) do

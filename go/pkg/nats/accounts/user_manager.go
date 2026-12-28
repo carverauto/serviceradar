@@ -202,6 +202,8 @@ func validateUserPermissions(
 	return nil
 }
 
+const hubJetStreamDomain = "hub"
+
 func collectorPublishScope(credType UserCredentialType, custom *UserPermissions) (string, bool) {
 	if credType != CredentialTypeCollector {
 		return "", false
@@ -224,9 +226,10 @@ func collectorPublishScope(credType UserCredentialType, custom *UserPermissions)
 				site = domain
 			}
 		case isRuleBucketRead(op):
-			if domain == "" {
+			switch domain {
+			case "":
 				defaultDomain = true
-			} else if domain == "hub" {
+			case hubJetStreamDomain:
 				hubRules = true
 			}
 		}
@@ -253,9 +256,9 @@ func allowedCollectorPublishSystemSubject(site, subject string) bool {
 
 	if isRuleBucketRead(op) {
 		if site != "" {
-			return domain == "hub"
+			return domain == hubJetStreamDomain
 		}
-		return domain == "" || domain == "hub"
+		return domain == "" || domain == hubJetStreamDomain
 	}
 
 	return false
@@ -313,7 +316,7 @@ func allowedLeafLinkSubject(site, subject string) bool {
 		return true
 	}
 	domain, op, ok := splitJetStreamAPISubject(subject)
-	return ok && ((domain == site && op == ">") || (domain == "hub" && isRuleBucketRead(op)))
+	return ok && ((domain == site && op == ">") || (domain == hubJetStreamDomain && isRuleBucketRead(op)))
 }
 
 func splitJetStreamAPISubject(subject string) (string, string, bool) {
