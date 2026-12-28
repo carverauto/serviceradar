@@ -124,7 +124,7 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 
 	// Missing operator seed must fail cleanly rather than rotating the account.
 	var out bytes.Buffer
-	if _, err := ensureCollectorCredentials(credsDir, defaultPlatformAccount, "", &out); !errors.Is(err, errCollectorCredsOperatorSeedMissing) {
+	if err := ensureCollectorCredentials(credsDir, defaultPlatformAccount, "", &out); !errors.Is(err, errCollectorCredsOperatorSeedMissing) {
 		t.Fatalf("expected missing operator seed error, got %v", err)
 	}
 
@@ -141,21 +141,7 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 		t.Fatalf("expected 1 signing key on updated platform account, got %d", len(newClaims.SigningKeys))
 	}
 
-	// Idempotent second run leaves account JWT untouched.
-	afterFirst, err := os.ReadFile(jwtPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := RunNatsCollectorCreds(&CmdConfig{NATSOutputDir: credsDir, NATSPlatformAccount: defaultPlatformAccount}); err != nil {
-		t.Fatalf("second RunNatsCollectorCreds: %v", err)
-	}
-	afterSecond, err := os.ReadFile(jwtPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(afterFirst, afterSecond) {
-		t.Fatal("second RunNatsCollectorCreds modified the account JWT")
-	}
+	assertCollectorCredsRerunPreservesJWT(t, credsDir, jwtPath)
 
 	// Restart broker with updated resolver JWTs and verify pre-existing data,
 	// existing platform.creds, and newly issued log-collector.creds / trapd.creds.
@@ -216,4 +202,22 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 		}
 		flowConn.Close()
 	})
+}
+
+func assertCollectorCredsRerunPreservesJWT(t *testing.T, credsDir, jwtPath string) {
+	t.Helper()
+	afterFirst, err := os.ReadFile(jwtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunNatsCollectorCreds(&CmdConfig{NATSOutputDir: credsDir, NATSPlatformAccount: defaultPlatformAccount}); err != nil {
+		t.Fatalf("second RunNatsCollectorCreds: %v", err)
+	}
+	afterSecond, err := os.ReadFile(jwtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterFirst, afterSecond) {
+		t.Fatal("second RunNatsCollectorCreds modified the account JWT")
+	}
 }

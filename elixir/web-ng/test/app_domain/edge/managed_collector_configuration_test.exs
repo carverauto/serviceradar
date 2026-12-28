@@ -41,13 +41,16 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
     refute Map.has_key?(launcher, "rules")
 
     assert flowgger["output"]["nats_subject"] == "logs.normalized.syslog"
+
     assert flowgger["output"]["nats_tls_cert"] ==
              "/etc/serviceradar/managed-components/example-collector/current/client/component.pem"
+
     refute Map.has_key?(flowgger["output"], "nats_creds_file")
     refute Map.has_key?(flowgger["output"], "nats_cert_policy_local_leaf_file")
 
     assert otel["nats"]["tls"]["cert_file"] ==
              "/etc/serviceradar/managed-components/example-collector/current/client/component.pem"
+
     refute Map.has_key?(otel["nats"], "creds_file")
     refute Map.has_key?(otel["nats"]["tls"], "cert_policy_local_leaf_file")
 
@@ -64,7 +67,12 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
       edge_site_id: "11111111-2222-3333-4444-555555555555"
     }
 
-    package = %CollectorPackage{id: "3a000000-0000-4000-8000-000000000005", collector_type: :flowgger, config_overrides: %{}}
+    package = %CollectorPackage{
+      id: "3a000000-0000-4000-8000-000000000005",
+      collector_type: :flowgger,
+      config_overrides: %{}
+    }
+
     files = CollectorBundleGenerator.managed_configuration(package, component, nil)
     launcher = parse_toml!(files["log-collector.toml"])
 
@@ -74,6 +82,7 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
     assert launcher["rules"]["subject"] == "logs.syslog"
     assert launcher["rules"]["nats"]["domain"] == "hub"
     assert launcher["rules"]["nats"]["bucket"] == "serviceradar-zen-rules"
+
     assert launcher["rules"]["nats"]["tls"] == %{
              "cert_file" => "/etc/serviceradar/managed-components/example-collector/current/client/component.pem",
              "key_file" => "/etc/serviceradar/managed-components/example-collector/current/client/component-key.pem",
@@ -100,11 +109,19 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
     }
 
     package = %CollectorPackage{id: "3a000000-0000-4000-8000-000000000004", collector_type: :otel, config_overrides: %{}}
-    otel = package |> CollectorBundleGenerator.managed_configuration(component, %{}) |> Map.fetch!("otel.toml") |> parse_toml!()
+
+    otel =
+      package
+      |> CollectorBundleGenerator.managed_configuration(component, %{})
+      |> Map.fetch!("otel.toml")
+      |> parse_toml!()
+
     assert otel["nats"]["domain"] == "edge_11111111222233334444555555555555"
     refute Map.has_key?(otel["nats"]["tls"], "domain")
+
     assert otel["nats"]["tls"]["cert_file"] ==
              "/etc/serviceradar/managed-components/example-collector/current/client/component.pem"
+
     assert otel["nats"]["tls"]["cert_policy_file"] == "/etc/serviceradar/managed-components/policy.json"
   end
 

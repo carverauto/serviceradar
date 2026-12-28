@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/carverauto/serviceradar/go/pkg/nats/accounts"
@@ -75,9 +76,7 @@ func RunNatsCollectorCreds(cfg *CmdConfig) error {
 		}
 	}
 
-	_, err := ensureCollectorCredentials(credsDir, accountName, seed, os.Stdout)
-
-	return err
+	return ensureCollectorCredentials(credsDir, accountName, seed, os.Stdout)
 }
 
 type collectorCredSpec struct {
@@ -116,22 +115,22 @@ func writeCollectorCredentials(account, seed string, paths *natsBootstrapPaths) 
 	return nil
 }
 
-func ensureCollectorCredentials(credsDir, accountName, operatorSeed string, out io.Writer) (bool, error) {
+func ensureCollectorCredentials(credsDir, accountName, operatorSeed string, out io.Writer) error {
 	var missing []collectorCredSpec
 	for _, spec := range collectorCredSpecs() {
 		path := filepath.Join(credsDir, spec.name+".creds")
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 			missing = append(missing, spec)
 		} else if err != nil {
-			return false, fmt.Errorf("stat %s: %w", path, err)
+			return fmt.Errorf("stat %s: %w", path, err)
 		}
 	}
 	if len(missing) == 0 {
-		return false, nil
+		return nil
 	}
 
 	if strings.TrimSpace(operatorSeed) == "" {
-		return false, fmt.Errorf("%w (%s or %s)", errCollectorCredsOperatorSeedMissing, natsOperatorSeedEnv, filepath.Join(credsDir, natsOperatorSeedFile))
+		return fmt.Errorf("%w (%s or %s)", errCollectorCredsOperatorSeedMissing, natsOperatorSeedEnv, filepath.Join(credsDir, natsOperatorSeedFile))
 	}
 
 	operator, err := accounts.NewOperator(&accounts.OperatorConfig{
@@ -139,45 +138,45 @@ func ensureCollectorCredentials(credsDir, accountName, operatorSeed string, out 
 		OperatorSeed: operatorSeed,
 	})
 	if err != nil {
-		return false, fmt.Errorf("load operator: %w", err)
+		return fmt.Errorf("load operator: %w", err)
 	}
 
 	jwtPath, currentJWT, err := findAccountJWT(filepath.Join(credsDir, natsAccountJWTSubdir), accountName, operator.PublicKey(), out)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if jwtPath == "" {
-		return false, fmt.Errorf("%w for %q under %s", errCollectorCredsAccountMissing, accountName, credsDir)
+		return fmt.Errorf("%w for %q under %s", errCollectorCredsAccountMissing, accountName, credsDir)
 	}
 
 	signingSeed, signingPub, err := accounts.GenerateAccountKey()
 	if err != nil {
-		return false, fmt.Errorf("generate collector signing key: %w", err)
+		return fmt.Errorf("generate collector signing key: %w", err)
 	}
 
 	signer := accounts.NewAccountSigner(operator)
 	accountPub, updatedJWT, err := signer.AddAccountSigningKey(currentJWT, signingPub)
 	if err != nil {
-		return false, fmt.Errorf("register signing key on account %q: %w", accountName, err)
+		return fmt.Errorf("register signing key on account %q: %w", accountName, err)
 	}
 
 	if err := writeFileAtomic(jwtPath, []byte(updatedJWT), natsAccountJWTFileMode); err != nil {
-		return false, err
+		return err
 	}
 
 	for _, spec := range missing {
 		credentials, err := spec.issue(accountName, accountPub, signingSeed)
 		if err != nil {
-			return false, fmt.Errorf("issue %s credentials: %w", spec.name, err)
+			return fmt.Errorf("issue %s credentials: %w", spec.name, err)
 		}
 		path := filepath.Join(credsDir, spec.name+".creds")
 		if err := writeFileAtomic(path, []byte(credentials.CredsFileContent), 0600); err != nil {
-			return false, fmt.Errorf("write %s credentials: %w", spec.name, err)
+			return fmt.Errorf("write %s credentials: %w", spec.name, err)
 		}
 		_, _ = fmt.Fprintf(out, "issued %s credentials under existing account %q (%s)\n", spec.name, accountName, accountPub)
 	}
 
-	return true, nil
+	return nil
 }
 
 // Bucket readers need a direct lookup, an ordered consumer and flow control.
@@ -232,10 +231,11 @@ func generateLogCollectorCredsWithKey(account, accountPublicKey, signingKeySeed 
 func generateTrapdCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
 	// Core creates SNMP_TRAPS. The receiver only publishes its own batches
 	// and metrics and reads MIBs from the two operator-managed buckets.
-	allow := []string{"traps.snmp.v1.default.*", "metrics.trapd.*", "$JS.API.STREAM.MSG.GET.OBJ_serviceradar-snmp-mibs-operator"}
-	for _, stream := range []string{"KV_serviceradar-snmp-mibs", "OBJ_serviceradar-snmp-mibs-operator"} {
-		allow = append(allow, readCollectorBucket(stream)...)
-	}
+	allow := slices.Concat(
+		[]string{"traps.snmp.v1.default.*", "metrics.trapd.*", "$JS.API.STREAM.MSG.GET.OBJ_serviceradar-snmp-mibs-operator"},
+		readCollectorBucket("KV_serviceradar-snmp-mibs"),
+		readCollectorBucket("OBJ_serviceradar-snmp-mibs-operator"),
+	)
 	permissions := &accounts.UserPermissions{PublishAllow: allow, SubscribeAllow: []string{"_INBOX.>"}}
 	return accounts.GenerateUserCredentialsWithSigningKey(account, accountPublicKey, signingKeySeed, "trapd", accounts.CredentialTypeService, permissions, 0)
 }
