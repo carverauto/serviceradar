@@ -133,8 +133,9 @@ pub async fn run_publisher(
             if in_flight.contains(&idx) {
                 continue;
             }
-            match spool.peek_oldest(idx) {
+            match spool.peek_replayable(idx) {
                 Ok(Some((seq, batch))) => {
+                    metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
                     in_flight.insert(idx);
                     tasks.push(spawn_publish(
                         Arc::clone(&transport),
@@ -143,7 +144,9 @@ pub async fn run_publisher(
                         BatchOrigin::Spooled(seq),
                     ));
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
+                }
                 Err(err) => {
                     log::error!("failed to read oldest spooled batch for block b{idx:03}: {err:#}");
                 }
@@ -435,6 +438,78 @@ mod tests {
         assert_eq!(ids, vec!["msg-1", "msg-2", "msg-3"]);
         assert_eq!(metrics.spool_batches.load(Ordering::Relaxed), 0);
         assert_eq!(metrics.replayed.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn corrupt_spooled_head_is_quarantined_and_live_delivery_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let ip = Ipv4Addr::new(192, 0, 2, 12);
+        let (id1, block) = make_batch_id(ip, b"live-after-corrupt");
+        let idx = block.as_u8();
+        let subject = snmp_trap::trap_subject("site01", block);
+
+        let mut spool = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
+        spool
+            .enqueue(
+                idx,
+                &SpooledBatch {
+                    block,
+                    subject: subject.clone(),
+                    msg_id: "corrupt-head".into(),
+                    records: 1,
+                    payload: Bytes::from_static(b"payload"),
+                },
+            )
+            .unwrap();
+        let block_dir = dir.path().join("spool").join(format!("b{idx:03}"));
+        let head = std::fs::read_dir(&block_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut raw = std::fs::read(&head).unwrap();
+        raw[5] = 0;
+        std::fs::write(&head, &raw).unwrap();
+
+        let transport = Arc::new(FakeTransport::new(false));
+        let metrics = Arc::new(Metrics::default());
+        let (tx, rx) = mpsc::channel(4);
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+
+        let handle = tokio::spawn(run_publisher(
+            transport.clone(),
+            spool,
+            metrics.clone(),
+            rx,
+            out_tx,
+        ));
+
+        tx.send(PendingBatch {
+            batch_id: id1,
+            block,
+            subject,
+            msg_id: "live-msg".into(),
+            records: 1,
+            payload: Bytes::from_static(b"valid-otlp"),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        handle.await.unwrap();
+
+        assert_eq!(out_rx.recv().await, Some(BatchOutcome::Stored(id1)));
+        let published = transport.published.lock().unwrap();
+        let ids: Vec<&str> = published.iter().map(|p| p.msg_id.as_str()).collect();
+        assert_eq!(ids, vec!["live-msg"]);
+        assert_eq!(metrics.spool_batches.load(Ordering::Relaxed), 0);
+        let quarantined = dir
+            .path()
+            .join("spool")
+            .join("quarantine")
+            .join(format!("b{idx:03}"))
+            .join(head.file_name().unwrap());
+        assert!(quarantined.exists());
     }
 
     #[tokio::test]

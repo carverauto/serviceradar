@@ -6,10 +6,25 @@
 
 use crate::nats_stream;
 use async_nats::jetstream;
+use async_nats::jetstream::context::CreateStreamErrorKind;
 use async_nats::jetstream::stream::Config;
 use std::ffi::OsString;
+use std::fmt;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// Explicit broker refusal to create a missing stream (for example, when its
+/// reservation exceeds `max_file_store` or the stream configuration is invalid).
+#[derive(Debug)]
+pub struct StreamCreateRefused(pub String);
+
+impl fmt::Display for StreamCreateRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StreamCreateRefused {}
 
 /// Limit for a stream that has none when the operator sets no size: the size of
 /// the `events` stream in the packaged `jetstream-sizes.env` (2 GiB).
@@ -94,8 +109,14 @@ pub async fn ensure_shared_stream(
         max_bytes: configured.unwrap_or(DEFAULT_MAX_BYTES),
         ..Default::default()
     };
-    let mut stream = js.get_or_create_stream(create).await.map_err(|err| {
-        format!("stream '{name}' for subject(s) {subjects:?} could not be created: {err}")
+    let mut stream = js.get_or_create_stream(create).await.map_err(|err| -> Error {
+        let message =
+            format!("stream '{name}' for subject(s) {subjects:?} could not be created: {err}");
+        if matches!(err.kind(), CreateStreamErrorKind::JetStream(_)) {
+            Box::new(StreamCreateRefused(message))
+        } else {
+            message.into()
+        }
     })?;
 
     // Read the broker's current config, including claims from other processes.

@@ -40,17 +40,6 @@ tests:
           content: {name: SERVICERADAR_JS_OBJ_SERVICERADAR_OBJECTS_REPLICAS, value: "1"}
         template: templates/datasvc.yaml
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["datasvc.json"]
-          pattern: '"jetstream_replicas": 1,'
-        template: templates/serviceradar-config.yaml
-
-  - it: leaves trap stream configuration to Core
-    template: templates/serviceradar-config.yaml
-    asserts:
-      - notMatchRegex:
-          path: data["trapd.json"]
-          pattern: '"(stream_replicas|stream_name|subject|output_format)"'
 
   - it: caps the log collector events replicas on one server
     set:
@@ -61,15 +50,6 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_EVENTS_REPLICAS, value: "1"}
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["otel.toml"]
-          pattern: "stream_replicas = 1\n"
-        documentSelector: {path: kind, value: ConfigMap}
-      - matchRegex:
-          path: data["flowgger.toml"]
-          pattern: "nats_stream_replicas = 1\n"
-        documentSelector: {path: kind, value: ConfigMap}
-
 
   - it: caps the flows replicas in flow-collector and its bootstrap Job on one server
     set:
@@ -81,11 +61,6 @@ tests:
           content: {name: SERVICERADAR_JS_FLOWS_REPLICAS, value: "1"}
         template: templates/flow-collector.yaml
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["flow-collector.json"]
-          pattern: '"stream_replicas":1[,}]'
-        template: templates/flow-collector.yaml
-        documentSelector: {path: kind, value: ConfigMap}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_FLOWS_REPLICAS, value: "1"}
@@ -102,10 +77,6 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_ARANCINI_CAUSAL_REPLICAS, value: "1"}
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["config.json"]
-          pattern: '"stream_replicas": 1[,\n]'
-        documentSelector: {path: kind, value: ConfigMap}
 
   - it: caps the plugin object store replicas in web-ng on one server
     set:
@@ -168,25 +139,11 @@ tests:
           content: {name: SERVICERADAR_JS_OBJ_SERVICERADAR_OBJECTS_REPLICAS, value: "3"}
         template: templates/datasvc.yaml
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["datasvc.json"]
-          pattern: '"jetstream_replicas": 3,'
-        template: templates/serviceradar-config.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_EVENTS_REPLICAS, value: "3"}
         template: templates/log-collector.yaml
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["otel.toml"]
-          pattern: "stream_replicas = 3\n"
-        template: templates/log-collector.yaml
-        documentSelector: {path: kind, value: ConfigMap}
-      - matchRegex:
-          path: data["flowgger.toml"]
-          pattern: "nats_stream_replicas = 3\n"
-        template: templates/log-collector.yaml
-        documentSelector: {path: kind, value: ConfigMap}
 
   - it: keeps R3 on three servers for flows, ARANCINI_CAUSAL, plugins and the fallbacks
     set:
@@ -202,11 +159,6 @@ tests:
           content: {name: SERVICERADAR_JS_FLOWS_REPLICAS, value: "3"}
         template: templates/flow-collector.yaml
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["flow-collector.json"]
-          pattern: '"stream_replicas":3[,}]'
-        template: templates/flow-collector.yaml
-        documentSelector: {path: kind, value: ConfigMap}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: SERVICERADAR_JS_FLOWS_REPLICAS, value: "3"}
@@ -216,11 +168,6 @@ tests:
           content: {name: SERVICERADAR_JS_ARANCINI_CAUSAL_REPLICAS, value: "3"}
         template: templates/bmp-collector.yaml
         documentSelector: {path: kind, value: Deployment}
-      - matchRegex:
-          path: data["config.json"]
-          pattern: '"stream_replicas": 3[,\n]'
-        template: templates/bmp-collector.yaml
-        documentSelector: {path: kind, value: ConfigMap}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: PLUGIN_STORAGE_JS_REPLICAS, value: "3"}

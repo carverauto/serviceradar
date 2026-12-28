@@ -41,6 +41,11 @@ struct BlockQueue {
     next_seq: u64,
 }
 
+enum ReadBatchError {
+    Io(anyhow::Error),
+    Invalid(anyhow::Error),
+}
+
 /// Bounded FIFO disk spool partitioned by [`Block`].
 pub struct DiskSpool {
     root: PathBuf,
@@ -70,6 +75,7 @@ impl DiskSpool {
     }
 
     fn recover(&mut self) -> Result<()> {
+        let mut quarantined = 0u64;
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let path = entry.path();
@@ -107,11 +113,25 @@ impl DiskSpool {
                 let Ok(seq) = seq_str.parse::<u64>() else {
                     continue;
                 };
-                let size = file_entry.metadata()?.len();
-                self.total_bytes = self.total_bytes.saturating_add(size);
-                self.total_batches = self.total_batches.saturating_add(1);
                 max_seq = max_seq.max(seq + 1);
-                files.insert(seq, (fpath, size));
+                match read_batch_file(idx, &fpath) {
+                    Ok(_) => {
+                        let size = file_entry.metadata()?.len();
+                        self.total_bytes = self.total_bytes.saturating_add(size);
+                        self.total_batches = self.total_batches.saturating_add(1);
+                        files.insert(seq, (fpath, size));
+                    }
+                    Err(ReadBatchError::Invalid(err)) => {
+                        let dest = quarantine_file(&self.root, idx, &fpath)?;
+                        quarantined += 1;
+                        log::warn!(
+                            "quarantined incompatible trap spool batch {} to {}: {err:#}",
+                            fpath.display(),
+                            dest.display()
+                        );
+                    }
+                    Err(ReadBatchError::Io(err)) => return Err(err),
+                }
             }
 
             if !files.is_empty() {
@@ -124,6 +144,13 @@ impl DiskSpool {
                     },
                 );
             }
+        }
+        if quarantined > 0 {
+            log::warn!(
+                "quarantined {quarantined} incompatible trap spool batch(es) under {}; \
+                 drain pending trap spools before upgrading to OTLP-only releases",
+                self.root.join("quarantine").display()
+            );
         }
         Ok(())
     }
@@ -221,6 +248,7 @@ impl DiskSpool {
     }
 
     /// Reads the oldest batch for `block_idx` without removing it.
+    #[cfg(test)]
     pub fn peek_oldest(&self, block_idx: u8) -> Result<Option<(u64, SpooledBatch)>> {
         let Some(queue) = self.blocks.get(&block_idx) else {
             return Ok(None);
@@ -228,12 +256,46 @@ impl DiskSpool {
         let Some((&seq, (path, _))) = queue.files.iter().next() else {
             return Ok(None);
         };
-        let mut buf = Vec::new();
-        File::open(path)
-            .with_context(|| format!("failed to open spooled batch {}", path.display()))?
-            .read_to_end(&mut buf)?;
-        let batch = decode_batch(block_idx, buf.into())?;
-        Ok(Some((seq, batch)))
+        match read_batch_file(block_idx, path) {
+            Ok(batch) => Ok(Some((seq, batch))),
+            Err(ReadBatchError::Io(err) | ReadBatchError::Invalid(err)) => Err(err),
+        }
+    }
+
+    /// Reads the oldest valid batch for `block_idx`, moving any incompatible or
+    /// corrupt head batch into `<spool>/quarantine/` so it cannot block replay.
+    pub fn peek_replayable(&mut self, block_idx: u8) -> Result<Option<(u64, SpooledBatch)>> {
+        loop {
+            let Some((seq, path)) = self
+                .blocks
+                .get(&block_idx)
+                .and_then(|queue| queue.files.iter().next())
+                .map(|(&seq, (path, _))| (seq, path.clone()))
+            else {
+                return Ok(None);
+            };
+            match read_batch_file(block_idx, &path) {
+                Ok(batch) => return Ok(Some((seq, batch))),
+                Err(ReadBatchError::Invalid(err)) => {
+                    let dest = quarantine_file(&self.root, block_idx, &path)?;
+                    if let Some(queue) = self.blocks.get_mut(&block_idx) {
+                        if let Some((_, size)) = queue.files.remove(&seq) {
+                            self.total_bytes = self.total_bytes.saturating_sub(size);
+                            self.total_batches = self.total_batches.saturating_sub(1);
+                        }
+                        if queue.files.is_empty() {
+                            self.blocks.remove(&block_idx);
+                        }
+                    }
+                    log::warn!(
+                        "quarantined incompatible trap spool batch {} to {}: {err:#}",
+                        path.display(),
+                        dest.display()
+                    );
+                }
+                Err(ReadBatchError::Io(err)) => return Err(err),
+            }
+        }
     }
 
     /// Deletes the specified oldest batch after durable broker acknowledgement.
@@ -315,6 +377,51 @@ fn decode_batch(block_idx: u8, data: Bytes) -> Result<SpooledBatch> {
     })
 }
 
+fn read_batch_file(block_idx: u8, path: &Path) -> std::result::Result<SpooledBatch, ReadBatchError> {
+    let mut buf = Vec::new();
+    let mut file = File::open(path)
+        .with_context(|| format!("failed to open spooled batch {}", path.display()))
+        .map_err(ReadBatchError::Io)?;
+    file.read_to_end(&mut buf)
+        .with_context(|| format!("failed to read spooled batch {}", path.display()))
+        .map_err(ReadBatchError::Io)?;
+    decode_batch(block_idx, buf.into()).map_err(ReadBatchError::Invalid)
+}
+
+fn quarantine_file(root: &Path, block_idx: u8, src: &Path) -> Result<PathBuf> {
+    let dest_dir = root.join("quarantine").join(format!("b{block_idx:03}"));
+    fs::create_dir_all(&dest_dir)
+        .with_context(|| format!("failed to create quarantine dir {}", dest_dir.display()))?;
+    let fname = src
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("spool batch has no filename: {}", src.display()))?;
+    let mut dest = dest_dir.join(fname);
+    if dest.exists() {
+        let stem = fname.to_string_lossy();
+        let mut suffix = 1u64;
+        loop {
+            let candidate = dest_dir.join(format!("{stem}.{suffix}"));
+            if !candidate.exists() {
+                dest = candidate;
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    fs::rename(src, &dest).with_context(|| {
+        format!(
+            "failed to quarantine spooled batch {} to {}",
+            src.display(),
+            dest.display()
+        )
+    })?;
+    if let Some(src_dir) = src.parent() {
+        sync_dir(src_dir);
+    }
+    sync_dir(&dest_dir);
+    Ok(dest)
+}
+
 fn sync_dir(dir: &Path) {
     if let Ok(file) = File::open(dir) {
         let _ = file.sync_all();
@@ -388,6 +495,44 @@ mod tests {
 
         assert_eq!(reopened.total_batches(), 0);
         assert_eq!(reopened.total_bytes(), 0);
+        assert!(!reopened.has_block(idx));
+    }
+
+    #[test]
+    fn recover_quarantines_legacy_codec_and_keeps_valid_otlp_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let block = Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 30)));
+        let idx = block.as_u8();
+        let block_dir = dir.path().join("spool").join(format!("b{idx:03}"));
+        fs::create_dir_all(&block_dir).unwrap();
+
+        let legacy = sample_batch(block, "legacy-json", b"{\"trap\":1}");
+        let mut legacy_raw = encode_batch(&legacy).unwrap();
+        legacy_raw[5] = 0;
+        let legacy_path = block_dir.join(format!("{:020}.batch", INITIAL_TAIL_SEQ));
+        fs::write(&legacy_path, &legacy_raw).unwrap();
+
+        let valid = sample_batch(block, "otlp-1", b"zstd-payload");
+        let valid_raw = encode_batch(&valid).unwrap();
+        let valid_path = block_dir.join(format!("{:020}.batch", INITIAL_TAIL_SEQ + 1));
+        fs::write(&valid_path, &valid_raw).unwrap();
+
+        let mut reopened = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
+        assert_eq!(reopened.total_batches(), 1);
+        assert_eq!(reopened.total_bytes(), valid_raw.len() as u64);
+        assert!(!legacy_path.exists());
+        let quarantined = dir
+            .path()
+            .join("spool")
+            .join("quarantine")
+            .join(format!("b{idx:03}"))
+            .join(format!("{:020}.batch", INITIAL_TAIL_SEQ));
+        assert_eq!(fs::read(&quarantined).unwrap(), legacy_raw);
+
+        let (seq, batch) = reopened.peek_replayable(idx).unwrap().unwrap();
+        assert_eq!(batch, valid);
+        reopened.remove(idx, seq).unwrap();
+        assert_eq!(reopened.total_batches(), 0);
         assert!(!reopened.has_block(idx));
     }
 

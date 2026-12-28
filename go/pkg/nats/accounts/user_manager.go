@@ -18,6 +18,7 @@ package accounts
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -61,15 +62,42 @@ func GenerateUserCredentials(
 	permissions *UserPermissions,
 	expirationSeconds int64,
 ) (*UserCredentials, error) {
-	// Parse account seed to get key pair for signing
-	accountKP, err := nkeys.FromSeed([]byte(accountSeed))
+	return GenerateUserCredentialsWithSigningKey(
+		namespace,
+		"",
+		accountSeed,
+		userName,
+		credType,
+		permissions,
+		expirationSeconds,
+	)
+}
+
+// GenerateUserCredentialsWithSigningKey creates NATS credentials for a user in
+// an existing account identified by accountPublicKey, signed by signingKeySeed
+// (which may be either the account's primary key or one of its registered
+// signing keys). When accountPublicKey is empty, it is derived from
+// signingKeySeed.
+func GenerateUserCredentialsWithSigningKey(
+	namespace string,
+	accountPublicKey string,
+	signingKeySeed string,
+	userName string,
+	credType UserCredentialType,
+	permissions *UserPermissions,
+	expirationSeconds int64,
+) (*UserCredentials, error) {
+	signingKP, err := nkeys.FromSeed([]byte(signingKeySeed))
 	if err != nil {
 		return nil, fmt.Errorf("invalid account seed: %w", err)
 	}
 
-	accountPublicKey, err := accountKP.PublicKey()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get account public key: %w", err)
+	accountPublicKey = strings.TrimSpace(accountPublicKey)
+	if accountPublicKey == "" {
+		accountPublicKey, err = signingKP.PublicKey()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get account public key: %w", err)
+		}
 	}
 
 	// Generate user key pair
@@ -106,8 +134,8 @@ func GenerateUserCredentials(
 		claims.Expires = expiresAt.Unix()
 	}
 
-	// Sign the user claims with the account key
-	userJWT, err := claims.Encode(accountKP)
+	// Sign the user claims with the account or signing key
+	userJWT, err := claims.Encode(signingKP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign user claims: %w", err)
 	}

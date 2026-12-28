@@ -17,10 +17,17 @@
 package cli
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/carverauto/serviceradar/go/pkg/nats/accounts"
 )
 
 func TestBootstrapCollectorCredentials(t *testing.T) {
@@ -64,4 +71,149 @@ func TestBootstrapCollectorCredentials(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots an embedded nats-server")
+	}
+
+	t.Setenv(accounts.MaxFileStoreEnv, "30G")
+	credsDir := bootstrapLocalCreds(t)
+	jwtPath, oldClaims := platformAccountJWT(t, credsDir)
+	storeDir := filepath.Join(t.TempDir(), "jetstream")
+
+	// Simulate an existing Compose volume that predates log-collector.creds and trapd.creds.
+	for _, name := range []string{"log-collector.creds", "trapd.creds"} {
+		if err := os.Remove(filepath.Join(credsDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Populate streams and data under the existing platform account before upgrade.
+	withPlatformJetStream(t, credsDir, storeDir, func(js nats.JetStreamContext) {
+		if _, err := js.AddStream(&nats.StreamConfig{
+			Name:     "events",
+			Subjects: []string{"logs.normalized.syslog", "logs.otel", "otel.>"},
+			MaxBytes: 16 * 1024 * 1024,
+		}); err != nil {
+			t.Fatalf("create events stream: %v", err)
+		}
+		if _, err := js.AddStream(&nats.StreamConfig{
+			Name:      "SNMP_TRAPS",
+			Subjects:  []string{"traps.snmp.v1.>"},
+			Retention: nats.WorkQueuePolicy,
+			MaxBytes:  16 * 1024 * 1024,
+		}); err != nil {
+			t.Fatalf("create SNMP_TRAPS stream: %v", err)
+		}
+		kv, err := js.CreateKeyValue(&nats.KeyValueConfig{
+			Bucket:   "serviceradar-zen-rules",
+			MaxBytes: 1024 * 1024,
+		})
+		if err != nil {
+			t.Fatalf("create rule bucket: %v", err)
+		}
+		if _, err := kv.Put("zen/rulesets/events/logs.syslog.json", []byte(`{"digest":"sha256:pre-upgrade"}`)); err != nil {
+			t.Fatalf("seed rule bucket: %v", err)
+		}
+		if _, err := js.Publish("logs.otel", []byte("pre-upgrade-record")); err != nil {
+			t.Fatalf("seed events stream: %v", err)
+		}
+	})
+
+	// Missing operator seed must fail cleanly rather than rotating the account.
+	var out bytes.Buffer
+	if _, err := ensureCollectorCredentials(credsDir, defaultPlatformAccount, "", &out); !errors.Is(err, errCollectorCredsOperatorSeedMissing) {
+		t.Fatalf("expected missing operator seed error, got %v", err)
+	}
+
+	t.Setenv(natsOperatorSeedEnv, "")
+	if err := RunNatsCollectorCreds(&CmdConfig{NATSOutputDir: credsDir, NATSPlatformAccount: defaultPlatformAccount}); err != nil {
+		t.Fatalf("RunNatsCollectorCreds: %v", err)
+	}
+
+	_, newClaims := platformAccountJWT(t, credsDir)
+	if newClaims.Subject != oldClaims.Subject || newClaims.Name != oldClaims.Name {
+		t.Fatalf("platform account rotated: %s/%s -> %s/%s", oldClaims.Name, oldClaims.Subject, newClaims.Name, newClaims.Subject)
+	}
+	if len(newClaims.SigningKeys) != 1 {
+		t.Fatalf("expected 1 signing key on updated platform account, got %d", len(newClaims.SigningKeys))
+	}
+
+	// Idempotent second run leaves account JWT untouched.
+	afterFirst, err := os.ReadFile(jwtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunNatsCollectorCreds(&CmdConfig{NATSOutputDir: credsDir, NATSPlatformAccount: defaultPlatformAccount}); err != nil {
+		t.Fatalf("second RunNatsCollectorCreds: %v", err)
+	}
+	afterSecond, err := os.ReadFile(jwtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterFirst, afterSecond) {
+		t.Fatal("second RunNatsCollectorCreds modified the account JWT")
+	}
+
+	// Restart broker with updated resolver JWTs and verify pre-existing data,
+	// existing platform.creds, and newly issued log-collector.creds / trapd.creds.
+	withPlatformJetStreamConn(t, credsDir, storeDir, func(platformNC *nats.Conn, platformJS nats.JetStreamContext, _ *permErrTracker) {
+		info, err := platformJS.StreamInfo("events")
+		if err != nil {
+			t.Fatalf("existing events stream lost after migration: %v", err)
+		}
+		if info.State.Msgs != 1 {
+			t.Fatalf("existing events messages = %d, want 1", info.State.Msgs)
+		}
+
+		// Connect as newly issued log-collector.creds in the same account.
+		logConn, err := nats.Connect(platformNC.ConnectedUrl(), nats.UserCredentials(filepath.Join(credsDir, "log-collector.creds")))
+		if err != nil {
+			t.Fatalf("connect log-collector.creds: %v", err)
+		}
+		defer logConn.Close()
+		logJS, err := logConn.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		kv, err := logJS.KeyValue("serviceradar-zen-rules")
+		if err != nil {
+			t.Fatalf("log-collector opens rule bucket: %v", err)
+		}
+		entry, err := kv.Get("zen/rulesets/events/logs.syslog.json")
+		if err != nil || string(entry.Value()) != `{"digest":"sha256:pre-upgrade"}` {
+			t.Fatalf("log-collector read rule bucket: %v %q", err, entry)
+		}
+		if _, err := logJS.Publish("logs.normalized.syslog", []byte("post-upgrade-syslog")); err != nil {
+			t.Fatalf("log-collector publish normalized syslog: %v", err)
+		}
+
+		// Connect as newly issued trapd.creds in the same account.
+		trapConn, err := nats.Connect(platformNC.ConnectedUrl(), nats.UserCredentials(filepath.Join(credsDir, "trapd.creds")))
+		if err != nil {
+			t.Fatalf("connect trapd.creds: %v", err)
+		}
+		defer trapConn.Close()
+		trapJS, err := trapConn.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := trapJS.Publish("traps.snmp.v1.default.b001", []byte("post-upgrade-trap")); err != nil {
+			t.Fatalf("trapd publish compressed trap: %v", err)
+		}
+
+		trapInfo, err := platformJS.StreamInfo("SNMP_TRAPS")
+		if err != nil || trapInfo.State.Msgs != 1 {
+			t.Fatalf("SNMP_TRAPS stream after trapd publish: err=%v msgs=%d", err, trapInfo.State.Msgs)
+		}
+
+		// Verify existing flow-collector.creds still authenticates to the same account.
+		flowConn, err := nats.Connect(platformNC.ConnectedUrl(), nats.UserCredentials(filepath.Join(credsDir, "flow-collector.creds")), nats.Timeout(5*time.Second))
+		if err != nil {
+			t.Fatalf("existing flow-collector.creds failed after migration: %v", err)
+		}
+		flowConn.Close()
+	})
 }

@@ -205,13 +205,26 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
 
     case collector_type do
       :flowgger ->
+        {events_api, rules_api} =
+          case edge_site_id(package) do
+            nil ->
+              {"$JS.API", "$JS.API"}
+
+            site_id ->
+              {
+                "$JS.#{ManagedComponentNatsPermissions.jetstream_domain(site_id)}.API",
+                "$JS.#{ManagedComponentNatsPermissions.hub_jetstream_domain()}.API"
+              }
+          end
+
         %{
-          publish_allow: [
-            "logs.normalized.syslog",
-            "$JS.API.STREAM.INFO.events",
-            "$JS.API.STREAM.CREATE.events",
-            "$JS.API.STREAM.UPDATE.events"
-          ],
+          publish_allow:
+            [
+              "logs.normalized.syslog",
+              "#{events_api}.STREAM.INFO.events",
+              "#{events_api}.STREAM.CREATE.events",
+              "#{events_api}.STREAM.UPDATE.events"
+            ] ++ ManagedComponentNatsPermissions.rule_bucket_read_subjects(rules_api),
           subscribe_allow: ["_INBOX.>"]
         }
 
@@ -352,6 +365,19 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
     do: Enum.any?(errors, &stale_record?/1)
 
   defp stale_record?(_error), do: false
+
+  defp edge_site_id(package) do
+    case Map.get(package, :edge_site_id) do
+      id when is_binary(id) ->
+        case String.trim(id) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
+    end
+  end
 
   defp maybe_add_scheduled_at(opts, nil), do: opts
   defp maybe_add_scheduled_at(opts, %DateTime{} = at), do: Keyword.put(opts, :scheduled_at, at)

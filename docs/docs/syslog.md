@@ -108,7 +108,7 @@ the deployment.
 
 For network transports, `source_ip` is the address observed by the collector.
 The log detail view displays it as **Source IP**, SRQL can filter it with
-`source_ip:"10.208.254.4"`, and the original Flowgger `_remote_addr` value is
+`source_ip:"192.0.2.25"`, and the original Flowgger `_remote_addr` value is
 also retained in the log attributes for troubleshooting. That field is the
 transport peer address. A `remote_addr` entry in RFC 5424 structured data, or a
 configured `_remote_addr` field, cannot replace it, and the collector omits the field

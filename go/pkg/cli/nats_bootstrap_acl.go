@@ -243,27 +243,7 @@ func GenerateAgentFlowCollectorCreds(
 }
 
 func generateFlowCollectorCreds(accountName string, accountSeed string) (*accounts.UserCredentials, error) {
-	permissions := &accounts.UserPermissions{
-		PublishAllow: append([]string{
-			"flow.host-slice.>",
-			"flow.raw.>",
-			"flows.raw.>",
-		}, flowCollectorStreamPermissions()...),
-		PublishDeny:    []string{"$SYS.>", "flow.attributed.>"},
-		SubscribeAllow: []string{"_INBOX.>", "config.flow-collector.>"},
-		SubscribeDeny:  []string{"$SYS.>", "flow.host-slice.>", "flow.attributed.>"},
-		AllowResponses: true,
-		MaxResponses:   16,
-	}
-
-	return accounts.GenerateUserCredentials(
-		accountName,
-		accountSeed,
-		"flow-collector",
-		accounts.CredentialTypeService,
-		permissions,
-		0,
-	)
+	return generateFlowCollectorCredsWithKey(accountName, "", accountSeed)
 }
 
 func flowCollectorStreamPermissions() []string {

@@ -87,6 +87,11 @@ impl NATSPublisher {
             match self.connect_once().await {
                 Ok(conn) => return Ok(conn),
                 Err(err) => {
+                    if err.is::<nats_stream_limit::StreamCreateRefused>() {
+                        eprintln!("NATS stream creation refused: {err}");
+                        return Err(err);
+                    }
+
                     let limit = self.cfg.connect_attempts;
 
                     if limit != 0 && attempt >= limit {

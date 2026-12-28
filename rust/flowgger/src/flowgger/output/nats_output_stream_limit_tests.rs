@@ -82,6 +82,26 @@ fn the_output_frees_a_store_that_its_unlimited_stream_filled() {
 }
 
 #[tokio::test]
+async fn refused_stream_create_fails_startup_even_with_unlimited_connect_attempts() {
+    let mut broker = Broker::start_with_store::<&str>(1_000_000, "", &[]);
+    let _js = broker.connect().await;
+    let (mut worker, records) = worker_with(&broker.url, 1, 1024, 2_000, "");
+    worker.cfg.connect_attempts = 0;
+    worker.cfg.connect_initial_backoff = Duration::from_secs(1);
+    worker.cfg.connect_max_backoff = Duration::from_secs(1);
+    worker.cfg.stream_max_bytes = Some(4_000_000);
+    drop(records);
+    let err = timeout(Duration::from_secs(5), worker.run())
+        .await
+        .expect("refused stream create must not retry forever")
+        .expect_err("refused stream create must fail startup");
+    assert!(
+        err.contains("could not be created"),
+        "expected stream creation refusal, got: {err}"
+    );
+}
+
+#[tokio::test]
 async fn joining_an_owned_stream_preserves_its_limits_and_replica_count() {
     let mut broker = Broker::start();
     let js = broker.connect().await;

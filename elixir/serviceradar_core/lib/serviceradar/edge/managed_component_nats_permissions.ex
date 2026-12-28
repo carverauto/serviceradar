@@ -3,6 +3,9 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   alias ServiceRadar.NATS.MqttClientPermissions
 
+  @hub_jetstream_domain "hub"
+  @zen_rule_bucket "serviceradar-zen-rules"
+
   @raw_telemetry_subjects [
     "logs.>",
     "otel.>",
@@ -32,15 +35,16 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       id ->
         js_api = "$JS.#{jetstream_domain(id)}.API.>"
 
-        allow = [
-          js_api,
-          "$JS.S.>",
-          "$JSC.R.>",
-          "$JS.FC.>",
-          "$JS.ACK.>",
-          "_INBOX.>",
-          "serviceradar.control.>"
-        ]
+        allow =
+          [
+            js_api,
+            "$JS.S.>",
+            "$JSC.R.>",
+            "$JS.FC.>",
+            "$JS.ACK.>",
+            "_INBOX.>",
+            "serviceradar.control.>"
+          ] ++ rule_bucket_api_subjects("$JS.#{@hub_jetstream_domain}.API")
 
         %{
           publish: allow,
@@ -100,8 +104,50 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
             requests
           end
 
-        %{publish: subjects ++ requests ++ ["$JS.ACK.>", "_INBOX.>"], subscribe: ["_INBOX.>"]}
+        rules_grants =
+          if component.component_type == "log-collector" do
+            rules_api =
+              case edge_site_id(component) do
+                nil -> "$JS.API"
+                _id -> "$JS.#{@hub_jetstream_domain}.API"
+              end
+
+            rule_bucket_read_subjects(rules_api)
+          else
+            []
+          end
+
+        %{
+          publish: subjects ++ requests ++ rules_grants ++ ["$JS.ACK.>", "_INBOX.>"],
+          subscribe: ["_INBOX.>"]
+        }
     end
+  end
+
+  @doc "JetStream domain name of the hub broker for cross-leaf rule reads."
+  @spec hub_jetstream_domain() :: String.t()
+  def hub_jetstream_domain, do: @hub_jetstream_domain
+
+  @doc "Dedicated NATS KV bucket name carrying compiled Zen rule bundles."
+  @spec zen_rule_bucket() :: String.t()
+  def zen_rule_bucket, do: @zen_rule_bucket
+
+  @doc "Read-only JetStream API and flow-control subjects for the Zen rule bucket."
+  @spec rule_bucket_read_subjects(String.t()) :: [String.t()]
+  def rule_bucket_read_subjects(api_prefix) when is_binary(api_prefix) do
+    rule_bucket_api_subjects(api_prefix) ++ ["$JS.FC.KV_#{@zen_rule_bucket}.>"]
+  end
+
+  defp rule_bucket_api_subjects(api_prefix) do
+    stream = "KV_#{@zen_rule_bucket}"
+
+    [
+      "#{api_prefix}.STREAM.INFO.#{stream}",
+      "#{api_prefix}.DIRECT.GET.#{stream}.>",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}.>",
+      "#{api_prefix}.CONSUMER.DELETE.#{stream}.>"
+    ]
   end
 
   @doc "Stable JetStream domain for one edge site's independent persistence store."

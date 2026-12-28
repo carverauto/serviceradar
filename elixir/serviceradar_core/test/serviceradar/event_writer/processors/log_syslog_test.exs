@@ -102,14 +102,14 @@ defmodule ServiceRadar.EventWriter.Processors.LogSyslogTest do
       result =
         LogDecoder.row_from_fields(
           %{
-            "host" => "docker-mailserver-6bbcfbc66c-p4xjt",
-            "short_message" => "dovecot: disconnected"
+            "host" => "mail01.example.com",
+            "short_message" => "imapd: client disconnected"
           },
           %{subject: "logs.normalized.syslog"}
         )
 
-      assert result.body == "dovecot: disconnected"
-      assert result.service_name == "docker-mailserver-6bbcfbc66c-p4xjt"
+      assert result.body == "imapd: client disconnected"
+      assert result.service_name == "mail01.example.com"
     end
 
     test "parses severity emitted by syslog normalization" do
@@ -133,9 +133,9 @@ defmodule ServiceRadar.EventWriter.Processors.LogSyslogTest do
       result =
         LogDecoder.row_from_fields(
           %{
-            "host" => "unifi-gw",
+            "host" => "gw01.example.com",
             "level" => 4,
-            "short_message" => "[NETFILTER] iptables drop"
+            "short_message" => "packet filter drop"
           },
           %{subject: "logs.normalized.syslog"}
         )
@@ -156,19 +156,19 @@ defmodule ServiceRadar.EventWriter.Processors.LogSyslogTest do
       result =
         LogDecoder.row_from_fields(
           %{
-            "host" => "switch-1",
+            "host" => "sw01.example.com",
             "short_message" => "interface changed",
-            "_remote_addr" => "default:10.208.254.4",
+            "_remote_addr" => "default:192.0.2.25",
             "_syslog_format" => "rfc3164",
-            "attributes" => %{"device" => "switch-1"}
+            "attributes" => %{"device" => "sw01.example.com"}
           },
           %{subject: "logs.normalized.syslog"}
         )
 
-      assert result.source_ip == "10.208.254.4"
-      assert result.attributes["_remote_addr"] == "default:10.208.254.4"
+      assert result.source_ip == "192.0.2.25"
+      assert result.attributes["_remote_addr"] == "default:192.0.2.25"
       assert result.attributes["_syslog_format"] == "rfc3164"
-      assert result.attributes["device"] == "switch-1"
+      assert result.attributes["device"] == "sw01.example.com"
     end
 
     test "preserves IPv6 peer metadata without splitting its colons" do
@@ -203,15 +203,15 @@ defmodule ServiceRadar.EventWriter.Processors.LogSyslogTest do
         LogDecoder.row_from_fields(
           %{
             "short_message" => "<134>LEEF:2.0|Vendor|Product|1|100|An event|",
-            "_remote_addr" => "default:10.208.254.4",
+            "_remote_addr" => "default:198.51.100.42",
             "_syslog_format" => "unknown",
             "_syslog_parse_fallback" => true
           },
           %{subject: "logs.normalized.syslog"}
         )
 
-      assert result.source_ip == "10.208.254.4"
-      assert result.attributes["_remote_addr"] == "default:10.208.254.4"
+      assert result.source_ip == "198.51.100.42"
+      assert result.attributes["_remote_addr"] == "default:198.51.100.42"
       assert result.attributes["_syslog_format"] == "unknown"
       assert result.attributes["_syslog_parse_fallback"]
     end

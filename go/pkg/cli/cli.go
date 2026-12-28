@@ -842,6 +842,7 @@ func ParseFlags() (*CmdConfig, error) {
 		"edge":                  EdgeHandler{},
 		"nats-bootstrap":        NatsBootstrapHandler{},
 		"nats-account-limits":   NatsAccountLimitsHandler{},
+		"nats-collector-creds":  NatsCollectorCredsHandler{},
 		"admin":                 AdminHandler{},
 		"auth":                  AuthHandler{},
 	}

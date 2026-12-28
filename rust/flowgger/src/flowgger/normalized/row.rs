@@ -2,9 +2,7 @@
 //! The reserved column prefix and ingest metadata cannot be set by the sender.
 
 mod ids;
-mod unruled;
 use ids::otel_id;
-pub(super) use unruled::unruled;
 
 use super::otlp::{
     AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, LogRecord, Resource,
@@ -56,9 +54,14 @@ fn reserved(key: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// `record` is the normalized record and `received` the Unix time in
-/// nanoseconds at which the collector took it from the socket.
-pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
+/// `record` is the normalized record, `transport_addr` is `(partition, peer)`
+/// when known from the socket, and `received` is the Unix time in nanoseconds
+/// at which the collector took it from the socket.
+pub fn resource_logs(
+    record: &Json,
+    transport_addr: Option<(&str, &str)>,
+    received: u64,
+) -> ResourceLogs {
     let resource_attributes = object(
         field(record, "resource_attributes", "resourceAttributes")
             .or_else(|| truthy(record.get("resource"))),
@@ -123,7 +126,7 @@ pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
         });
     let columns = [
         ("source", truthy(record.get("source")).and_then(text)),
-        ("source_ip", source_ip(record)),
+        ("source_ip", source_ip(record, transport_addr)),
         ("service_name", service_name.and_then(text)),
         (
             "service_version",
@@ -390,18 +393,37 @@ fn trace_flags(record: &Json) -> Option<u32> {
 
 /// The sender address, from the first of `source_ip`, `_remote_addr` and
 /// `source` that holds one. Each may carry a partition prefix, a port or
-/// IPv6 brackets around the address.
-fn source_ip(record: &Json) -> Option<String> {
-    [
-        field(record, "source_ip", "sourceIp"),
-        record.get("_remote_addr"),
-        record.get("source"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(Value::as_str)
-    .find_map(address)
-    .map(str::to_owned)
+/// IPv6 brackets around the address. When `_remote_addr` still matches the
+/// transport `(partition, peer)`, parse `peer` directly so a hex partition
+/// prefix cannot be mistaken for an IPv6 hextet.
+fn source_ip(record: &Json, transport_addr: Option<(&str, &str)>) -> Option<String> {
+    if let Some(ip) = field(record, "source_ip", "sourceIp")
+        .and_then(Value::as_str)
+        .and_then(address)
+    {
+        return Some(ip.to_owned());
+    }
+    if let Some(remote) = record.get("_remote_addr").and_then(Value::as_str) {
+        let candidate = match transport_addr {
+            Some((partition, peer))
+                if remote
+                    .strip_prefix(partition)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    == Some(peer) =>
+            {
+                peer
+            }
+            _ => remote,
+        };
+        if let Some(ip) = address(candidate) {
+            return Some(ip.to_owned());
+        }
+    }
+    record
+        .get("source")
+        .and_then(Value::as_str)
+        .and_then(address)
+        .map(str::to_owned)
 }
 
 fn address(value: &str) -> Option<&str> {

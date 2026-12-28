@@ -81,13 +81,18 @@ impl NormalizedEncoder {
         }
     }
 
-    fn builtin(&self, record: Record, received: u64) -> otlp::ResourceLogs {
-        if !self.extra.is_empty()
-            && let serde_json::Value::Object(fields) = self.rule_input(&record).to_value()
-        {
-            return row::resource_logs(&fields, received);
-        }
-        row::unruled(record, &self.partition, received)
+    fn builtin(&self, record: &Record, received: u64) -> otlp::ResourceLogs {
+        let serde_json::Value::Object(fields) = self.rule_input(record).to_value() else {
+            unreachable!("rule_input always returns an object")
+        };
+        row::resource_logs(&fields, self.transport_addr(record), received)
+    }
+
+    fn transport_addr<'a>(&'a self, record: &'a Record) -> Option<(&'a str, &'a str)> {
+        record
+            .remote_addr
+            .as_deref()
+            .map(|addr| (self.partition.as_str(), addr))
     }
 
     /// Build the in-memory fields that operator-authored Zen rules read.
@@ -167,7 +172,7 @@ impl Encoder for NormalizedEncoder {
     fn encode(&self, record: Record) -> Result<Vec<u8>, &'static str> {
         let received = (self.clock)();
         let current = self.rules.current();
-        let mut digest = "";
+        let digest = current.as_deref().map_or("", |bundle| bundle.digest.as_str());
         let resource = if let Some(bundle) = current.as_ref()
             && !bundle.rules.is_empty()
         {
@@ -175,21 +180,17 @@ impl Encoder for NormalizedEncoder {
             match bundle.rules.normalize(input) {
                 Ok(result) => match result.to_value() {
                     serde_json::Value::Object(fields) => {
-                        digest = &bundle.digest;
-                        row::resource_logs(&fields, received)
+                        row::resource_logs(&fields, self.transport_addr(&record), received)
                     }
-                    _ => self.builtin(record, received),
+                    _ => self.builtin(&record, received),
                 },
                 Err(error) => {
                     report_rule_failure(&error);
-                    self.builtin(record, received)
+                    self.builtin(&record, received)
                 }
             }
         } else {
-            if let Some(bundle) = &current {
-                digest = &bundle.digest;
-            }
-            self.builtin(record, received)
+            self.builtin(&record, received)
         };
         let request = otlp::ExportLogsServiceRequest {
             resource_logs: vec![resource],

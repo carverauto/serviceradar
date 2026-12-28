@@ -17,26 +17,93 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/carverauto/serviceradar/go/pkg/nats/accounts"
 )
 
+var (
+	errCollectorCredsOperatorSeedMissing = errors.New("operator seed is required to issue missing collector credentials for an existing platform account")
+	errCollectorCredsAccountMissing      = errors.New("existing platform account JWT not found")
+)
+
+// NatsCollectorCredsHandler handles flags for the nats-collector-creds subcommand.
+type NatsCollectorCredsHandler struct{}
+
+// Parse processes the command-line arguments for the nats-collector-creds subcommand.
+func (NatsCollectorCredsHandler) Parse(args []string, cfg *CmdConfig) error {
+	fs := flag.NewFlagSet("nats-collector-creds", flag.ExitOnError)
+	credsDir := fs.String("creds-dir", defaultNATSCredsDir, "Directory holding operator.seed and the jwt/ account JWTs written by nats-bootstrap")
+	account := fs.String("account", defaultPlatformAccount, "Name of the platform account to issue missing collector credentials under")
+
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("parsing nats-collector-creds flags: %w", err)
+	}
+
+	cfg.NATSOutputDir = strings.TrimSpace(*credsDir)
+	cfg.NATSPlatformAccount = strings.TrimSpace(*account)
+
+	return nil
+}
+
+// RunNatsCollectorCreds issues any missing scoped collector credentials
+// (flow-collector, log-collector, trapd) under the existing platform account
+// by registering an ephemeral signing key on its account JWT. The account
+// public key, existing credentials, and JetStream data stay intact.
+func RunNatsCollectorCreds(cfg *CmdConfig) error {
+	credsDir := cfg.NATSOutputDir
+	if credsDir == "" {
+		credsDir = defaultNATSCredsDir
+	}
+
+	accountName := strings.TrimSpace(cfg.NATSPlatformAccount)
+	if accountName == "" {
+		accountName = defaultPlatformAccount
+	}
+
+	seed := strings.TrimSpace(os.Getenv(natsOperatorSeedEnv))
+	if seed == "" {
+		data, readErr := os.ReadFile(filepath.Join(credsDir, natsOperatorSeedFile))
+		if readErr == nil {
+			seed = strings.TrimSpace(string(data))
+		}
+	}
+
+	_, err := ensureCollectorCredentials(credsDir, accountName, seed, os.Stdout)
+
+	return err
+}
+
+type collectorCredSpec struct {
+	name  string
+	issue func(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error)
+}
+
+func collectorCredSpecs() []collectorCredSpec {
+	return []collectorCredSpec{
+		{"flow-collector", generateFlowCollectorCredsWithKey},
+		{"log-collector", generateLogCollectorCredsWithKey},
+		{"trapd", generateTrapdCredsWithKey},
+	}
+}
+
 // Each collector gets a separate identity in the platform account. The
 // platform user cannot publish collector-normalized syslog or SNMP traps.
 func writeCollectorCredentials(account, seed string, paths *natsBootstrapPaths) error {
-	for _, service := range []struct {
-		name   string
-		target *string
-		issue  func(string, string) (*accounts.UserCredentials, error)
-	}{
-		{"flow-collector", &paths.flowCollectorCredsPath, generateFlowCollectorCreds},
-		{"log-collector", &paths.logCollectorCredsPath, generateLogCollectorCreds},
-		{"trapd", &paths.trapdCredsPath, generateTrapdCreds},
-	} {
-		credentials, err := service.issue(account, seed)
+	targets := map[string]*string{
+		"flow-collector": &paths.flowCollectorCredsPath,
+		"log-collector":  &paths.logCollectorCredsPath,
+		"trapd":          &paths.trapdCredsPath,
+	}
+
+	for _, service := range collectorCredSpecs() {
+		credentials, err := service.issue(account, "", seed)
 		if err != nil {
 			return fmt.Errorf("issue %s credentials: %w", service.name, err)
 		}
@@ -44,9 +111,73 @@ func writeCollectorCredentials(account, seed string, paths *natsBootstrapPaths) 
 		if err := os.WriteFile(path, []byte(credentials.CredsFileContent), 0600); err != nil {
 			return fmt.Errorf("write %s credentials: %w", service.name, err)
 		}
-		*service.target = path
+		*targets[service.name] = path
 	}
 	return nil
+}
+
+func ensureCollectorCredentials(credsDir, accountName, operatorSeed string, out io.Writer) (bool, error) {
+	var missing []collectorCredSpec
+	for _, spec := range collectorCredSpecs() {
+		path := filepath.Join(credsDir, spec.name+".creds")
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			missing = append(missing, spec)
+		} else if err != nil {
+			return false, fmt.Errorf("stat %s: %w", path, err)
+		}
+	}
+	if len(missing) == 0 {
+		return false, nil
+	}
+
+	if strings.TrimSpace(operatorSeed) == "" {
+		return false, fmt.Errorf("%w (%s or %s)", errCollectorCredsOperatorSeedMissing, natsOperatorSeedEnv, filepath.Join(credsDir, natsOperatorSeedFile))
+	}
+
+	operator, err := accounts.NewOperator(&accounts.OperatorConfig{
+		Name:         defaultNATSOperatorName,
+		OperatorSeed: operatorSeed,
+	})
+	if err != nil {
+		return false, fmt.Errorf("load operator: %w", err)
+	}
+
+	jwtPath, currentJWT, err := findAccountJWT(filepath.Join(credsDir, natsAccountJWTSubdir), accountName, operator.PublicKey(), out)
+	if err != nil {
+		return false, err
+	}
+	if jwtPath == "" {
+		return false, fmt.Errorf("%w for %q under %s", errCollectorCredsAccountMissing, accountName, credsDir)
+	}
+
+	signingSeed, signingPub, err := accounts.GenerateAccountKey()
+	if err != nil {
+		return false, fmt.Errorf("generate collector signing key: %w", err)
+	}
+
+	signer := accounts.NewAccountSigner(operator)
+	accountPub, updatedJWT, err := signer.AddAccountSigningKey(currentJWT, signingPub)
+	if err != nil {
+		return false, fmt.Errorf("register signing key on account %q: %w", accountName, err)
+	}
+
+	if err := writeFileAtomic(jwtPath, []byte(updatedJWT), natsAccountJWTFileMode); err != nil {
+		return false, err
+	}
+
+	for _, spec := range missing {
+		credentials, err := spec.issue(accountName, accountPub, signingSeed)
+		if err != nil {
+			return false, fmt.Errorf("issue %s credentials: %w", spec.name, err)
+		}
+		path := filepath.Join(credsDir, spec.name+".creds")
+		if err := writeFileAtomic(path, []byte(credentials.CredsFileContent), 0600); err != nil {
+			return false, fmt.Errorf("write %s credentials: %w", spec.name, err)
+		}
+		_, _ = fmt.Fprintf(out, "issued %s credentials under existing account %q (%s)\n", spec.name, accountName, accountPub)
+	}
+
+	return true, nil
 }
 
 // Bucket readers need a direct lookup, an ordered consumer and flow control.
@@ -61,7 +192,32 @@ func readCollectorBucket(stream string) []string {
 	}
 }
 
-func generateLogCollectorCreds(account, seed string) (*accounts.UserCredentials, error) {
+func generateFlowCollectorCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
+	permissions := &accounts.UserPermissions{
+		PublishAllow: append([]string{
+			"flow.host-slice.>",
+			"flow.raw.>",
+			"flows.raw.>",
+		}, flowCollectorStreamPermissions()...),
+		PublishDeny:    []string{"$SYS.>", "flow.attributed.>"},
+		SubscribeAllow: []string{"_INBOX.>", "config.flow-collector.>"},
+		SubscribeDeny:  []string{"$SYS.>", "flow.host-slice.>", "flow.attributed.>"},
+		AllowResponses: true,
+		MaxResponses:   16,
+	}
+
+	return accounts.GenerateUserCredentialsWithSigningKey(
+		account,
+		accountPublicKey,
+		signingKeySeed,
+		"flow-collector",
+		accounts.CredentialTypeService,
+		permissions,
+		0,
+	)
+}
+
+func generateLogCollectorCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
 	permissions := &accounts.UserPermissions{
 		PublishAllow: append([]string{
 			"logs.normalized.syslog", "logs.otel", "otel.>",
@@ -70,10 +226,10 @@ func generateLogCollectorCreds(account, seed string) (*accounts.UserCredentials,
 		}, readCollectorBucket("KV_serviceradar-zen-rules")...),
 		SubscribeAllow: []string{"_INBOX.>", "config.rum.policy.updates"},
 	}
-	return accounts.GenerateUserCredentials(account, seed, "log-collector", accounts.CredentialTypeService, permissions, 0)
+	return accounts.GenerateUserCredentialsWithSigningKey(account, accountPublicKey, signingKeySeed, "log-collector", accounts.CredentialTypeService, permissions, 0)
 }
 
-func generateTrapdCreds(account, seed string) (*accounts.UserCredentials, error) {
+func generateTrapdCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
 	// Core creates SNMP_TRAPS. The receiver only publishes its own batches
 	// and metrics and reads MIBs from the two operator-managed buckets.
 	allow := []string{"traps.snmp.v1.default.*", "metrics.trapd.*", "$JS.API.STREAM.MSG.GET.OBJ_serviceradar-snmp-mibs-operator"}
@@ -81,5 +237,5 @@ func generateTrapdCreds(account, seed string) (*accounts.UserCredentials, error)
 		allow = append(allow, readCollectorBucket(stream)...)
 	}
 	permissions := &accounts.UserPermissions{PublishAllow: allow, SubscribeAllow: []string{"_INBOX.>"}}
-	return accounts.GenerateUserCredentials(account, seed, "trapd", accounts.CredentialTypeService, permissions, 0)
+	return accounts.GenerateUserCredentialsWithSigningKey(account, accountPublicKey, signingKeySeed, "trapd", accounts.CredentialTypeService, permissions, 0)
 }

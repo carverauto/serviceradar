@@ -139,6 +139,11 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
       })
 
     assert "$JS.#{domain}.API.>" in perms.publish
+    assert "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules" in perms.publish
+    assert "$JS.hub.API.DIRECT.GET.KV_serviceradar-zen-rules.>" in perms.publish
+    assert "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules" in perms.publish
+    assert "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules.>" in perms.publish
+    assert "$JS.hub.API.CONSUMER.DELETE.KV_serviceradar-zen-rules.>" in perms.publish
     assert "$JS.S.>" in perms.publish
     assert "$JSC.R.>" in perms.publish
     assert "$JS.FC.>" in perms.publish
@@ -146,6 +151,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     assert "_INBOX.>" in perms.publish
     assert "serviceradar.control.>" in perms.publish
     assert "$JS.#{domain}.API.>" in perms.subscribe
+    assert "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules" in perms.subscribe
     assert "$JS.S.>" in perms.subscribe
     assert "$JSC.R.>" in perms.subscribe
     assert "$JS.FC.>" in perms.subscribe
@@ -154,6 +160,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     refute ">" in perms.publish
     refute ">" in perms.subscribe
     refute "$JS.API.>" in perms.publish
+    refute "$JS.hub.API.>" in perms.publish
 
     for subject <- ManagedComponentNatsPermissions.raw_telemetry_subjects() do
       assert subject in perms.publish_deny
@@ -265,6 +272,26 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.syslog"))
     refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.normalized.other"))
     refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.snmp"))
+
+    for subject <- [
+          "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules",
+          "$JS.hub.API.DIRECT.GET.KV_serviceradar-zen-rules.$KV.serviceradar-zen-rules.zen.rulesets",
+          "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules",
+          "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules.watcher",
+          "$JS.hub.API.CONSUMER.DELETE.KV_serviceradar-zen-rules.watcher",
+          "$JS.FC.KV_serviceradar-zen-rules.reply"
+        ] do
+      assert Enum.any?(logs_allow, &nats_subject_allows?(&1, subject)), subject
+    end
+
+    for denied <- [
+          "$JS.hub.API.STREAM.INFO.events",
+          "$JS.hub.API.STREAM.INFO.KV_serviceradar-datasvc",
+          "$JS.hub.API.STREAM.PURGE.KV_serviceradar-zen-rules",
+          "$KV.serviceradar-zen-rules.zen"
+        ] do
+      refute Enum.any?(logs_allow, &nats_subject_allows?(&1, denied)), denied
+    end
 
     assert Enum.any?(
              trapd_allow,

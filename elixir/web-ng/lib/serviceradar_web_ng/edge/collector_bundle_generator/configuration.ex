@@ -45,8 +45,44 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
 
     case component.component_type do
       "log-collector" ->
+        flowgger_enabled? = package.collector_type == :flowgger
+
+        rules_block =
+          if flowgger_enabled? do
+            rules_domain = if domain, do: ManagedComponentNatsPermissions.hub_jetstream_domain()
+
+            """
+
+            [rules]
+            stream_name = "events"
+            subject = "logs.syslog"
+
+            [rules.nats]
+            url = #{encode_toml_value(nats_url)}
+            #{if rules_domain, do: "domain = #{encode_toml_value(rules_domain)}\n", else: ""}bucket = #{encode_toml_value(ManagedComponentNatsPermissions.zen_rule_bucket())}
+
+            [rules.nats.tls]
+            cert_file = #{encode_toml_value(tls.cert_file)}
+            key_file = #{encode_toml_value(tls.key_file)}
+            ca_file = #{encode_toml_value(tls.ca_file)}
+            """
+          else
+            ""
+          end
+
         launcher =
-          "[flowgger]\nenabled = #{package.collector_type == :flowgger}\nconfig_file = \"/etc/serviceradar/flowgger.toml\"\n\n[otel]\nenabled = #{package.collector_type == :otel}\nconfig_file = \"/etc/serviceradar/otel.toml\"\n\n[health]\nlisten_addr = \"127.0.0.1:50044\"\n"
+          """
+          [flowgger]
+          enabled = #{flowgger_enabled?}
+          config_file = "/etc/serviceradar/flowgger.toml"
+
+          [otel]
+          enabled = #{package.collector_type == :otel}
+          config_file = "/etc/serviceradar/otel.toml"
+
+          [health]
+          listen_addr = "127.0.0.1:50044"
+          """ <> rules_block
 
         %{
           "log-collector.toml" => launcher,

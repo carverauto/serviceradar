@@ -102,8 +102,14 @@ The NATS bootstrap issues `log-collector.creds` and `trapd.creds` in the
 platform account. Use those scoped identities for the respective receivers.
 The log collector reads the Zen rule bucket and publishes OTLP syslog
 batches to `logs.normalized.syslog`. The trap receiver publishes compressed
-OTLP to `traps.snmp.v1.default.*`. If supplying bootstrap files, include both
-credentials for the same account. Initialization refuses incomplete sets to
+OTLP to `traps.snmp.v1.default.*`. On an existing Compose volume that predates
+these files, `nats-creds-init` runs `serviceradar-cli nats-collector-creds`
+using `operator.seed` (or `NATS_OPERATOR_SEED`) to register a signing key on
+the existing platform account JWT and issue only the missing collector
+credentials; the platform account public key, existing credentials, and
+JetStream data remain untouched. If supplying external seed files without
+`operator.seed` or `NATS_OPERATOR_SEED`, include all scoped collector
+credentials for the same account; initialization refuses incomplete volumes to
 protect existing JetStream storage.
 
 The platform NATS account's JetStream quota follows the same

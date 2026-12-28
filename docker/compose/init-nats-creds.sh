@@ -4,16 +4,34 @@ set -euo pipefail
 creds_dir="/etc/serviceradar/creds"
 seed_dir="/seed/creds"
 
-bootstrap_complete() {
+base_bootstrap_complete() {
   [ -f "${creds_dir}/operator.jwt" ] &&
   [ -f "${creds_dir}/system.jwt" ] &&
   [ -f "${creds_dir}/system_account.pub" ] &&
   [ -f "${creds_dir}/system.creds" ] &&
   [ -f "${creds_dir}/platform.creds" ] &&
+  [ -f "${creds_dir}/nats.conf" ]
+}
+
+bootstrap_complete() {
+  base_bootstrap_complete &&
   [ -f "${creds_dir}/flow-collector.creds" ] &&
   [ -f "${creds_dir}/log-collector.creds" ] &&
-  [ -f "${creds_dir}/trapd.creds" ] &&
-  [ -f "${creds_dir}/nats.conf" ]
+  [ -f "${creds_dir}/trapd.creds" ]
+}
+
+persist_operator_metadata() {
+  if [[ ! -f "${creds_dir}/operator.seed" ]]; then
+    if [[ -n "${NATS_OPERATOR_SEED:-}" ]]; then
+      echo "Persisting operator seed to creds volume."
+      echo "${NATS_OPERATOR_SEED}" > "${creds_dir}/operator.seed"
+    else
+      echo "Warning: operator.seed missing and NATS_OPERATOR_SEED not set; NATS account provisioning will fail."
+    fi
+  fi
+  if [[ ! -f "${creds_dir}/system_account.pub" ]] && [[ -n "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY:-}" ]]; then
+    echo "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY}" > "${creds_dir}/system_account.pub"
+  fi
 }
 
 fix_runtime_perms() {
@@ -32,19 +50,21 @@ fix_runtime_perms() {
 }
 
 if bootstrap_complete; then
-  if [[ ! -f "${creds_dir}/operator.seed" ]]; then
-    if [[ -n "${NATS_OPERATOR_SEED:-}" ]]; then
-      echo "Persisting operator seed to creds volume."
-      echo "${NATS_OPERATOR_SEED}" > "${creds_dir}/operator.seed"
-    else
-      echo "Warning: operator.seed missing and NATS_OPERATOR_SEED not set; NATS account provisioning will fail."
-    fi
-  fi
-  if [[ ! -f "${creds_dir}/system_account.pub" ]] && [[ -n "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY:-}" ]]; then
-    echo "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY}" > "${creds_dir}/system_account.pub"
-  fi
+  persist_operator_metadata
   fix_runtime_perms
   echo "NATS creds already present; skipping bootstrap."
+  exit 0
+fi
+
+if base_bootstrap_complete; then
+  persist_operator_metadata
+  echo "Existing NATS credentials predate scoped collector credentials; issuing missing collector credentials under the existing platform account."
+  serviceradar-cli nats-collector-creds --creds-dir "${creds_dir}"
+  fix_runtime_perms
+  if ! bootstrap_complete; then
+    echo "Failed to populate required scoped collector credentials." >&2
+    exit 1
+  fi
   exit 0
 fi
 
@@ -68,12 +88,9 @@ mkdir -p "${creds_dir}"
 if [[ -f "${seed_dir}/operator.jwt" ]]; then
   echo "Copying seed NATS creds into volume."
   cp -a "${seed_dir}/." "${creds_dir}/"
-  if [[ ! -f "${creds_dir}/operator.seed" ]] && [[ -n "${NATS_OPERATOR_SEED:-}" ]]; then
-    echo "Persisting operator seed to creds volume."
-    echo "${NATS_OPERATOR_SEED}" > "${creds_dir}/operator.seed"
-  fi
-  if [[ ! -f "${creds_dir}/system_account.pub" ]] && [[ -n "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY:-}" ]]; then
-    echo "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY}" > "${creds_dir}/system_account.pub"
+  persist_operator_metadata
+  if base_bootstrap_complete && ! bootstrap_complete; then
+    serviceradar-cli nats-collector-creds --creds-dir "${creds_dir}"
   fi
   fix_runtime_perms
   if ! bootstrap_complete; then
@@ -90,11 +107,5 @@ elif [[ -n "${NATS_OPERATOR_SEED:-}" ]]; then
   args+=(--import-operator-seed "${NATS_OPERATOR_SEED}")
 fi
 serviceradar-cli "${args[@]}"
-if [[ ! -f "${creds_dir}/operator.seed" ]] && [[ -n "${NATS_OPERATOR_SEED:-}" ]]; then
-  echo "Persisting operator seed to creds volume."
-  echo "${NATS_OPERATOR_SEED}" > "${creds_dir}/operator.seed"
-fi
-if [[ ! -f "${creds_dir}/system_account.pub" ]] && [[ -n "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY:-}" ]]; then
-  echo "${NATS_SYSTEM_ACCOUNT_PUBLIC_KEY}" > "${creds_dir}/system_account.pub"
-fi
+persist_operator_metadata
 fix_runtime_perms

@@ -169,7 +169,13 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorkerTest do
                "logs.normalized.syslog",
                "$JS.API.STREAM.INFO.events",
                "$JS.API.STREAM.CREATE.events",
-               "$JS.API.STREAM.UPDATE.events"
+               "$JS.API.STREAM.UPDATE.events",
+               "$JS.API.STREAM.INFO.KV_serviceradar-zen-rules",
+               "$JS.API.DIRECT.GET.KV_serviceradar-zen-rules.>",
+               "$JS.API.CONSUMER.CREATE.KV_serviceradar-zen-rules",
+               "$JS.API.CONSUMER.CREATE.KV_serviceradar-zen-rules.>",
+               "$JS.API.CONSUMER.DELETE.KV_serviceradar-zen-rules.>",
+               "$JS.FC.KV_serviceradar-zen-rules.>"
              ]
 
       assert request.permissions.subscribe_allow == ["_INBOX.>"]

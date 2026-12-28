@@ -46,6 +46,10 @@ undecoded bytes without the original packet.
 
 Keep `state_dir` writable on persistent storage. When the broker refuses a
 batch, the bounded local spool retains the same bytes and message ID for
-retry. Monitor spool usage, refusals, malformed input, kernel drops and
-successful deliveries. The collector publishes protobuf `MetricBatch` messages
-on `metrics.trapd.<instance>` every 30 seconds by default.
+retry. Before upgrading a persistent `state_dir` from a pre-OTLP (JSON)
+release, allow the spool to drain first; any incompatible legacy batches found
+at startup are moved to `<state_dir>/spool/quarantine/` with a warning rather
+than replayed or deleted, keeping OTLP delivery unblocked. Monitor spool usage,
+refusals, malformed input, kernel drops and successful deliveries. The
+collector publishes protobuf `MetricBatch` messages on `metrics.trapd.<instance>`
+every 30 seconds by default.

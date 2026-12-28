@@ -41,6 +41,13 @@ across pod replacements, set `trapd.existingClaim` to a dedicated writable PVC
 and `trapd.replicaCount` to `1`. The chart then uses `Recreate` to avoid two
 writers. Plan for a gap in UDP reception while Kubernetes replaces the pod.
 
+Before upgrading an existing `trapd` instance with persistent spool storage from
+a pre-OTLP (JSON) release, drain its local spool while connected to the broker.
+The OTLP-only binary never replays legacy JSON spool batches: if any remain on
+disk at startup, `trapd` moves them into `<state_dir>/spool/quarantine/` and
+logs a warning so previously acknowledged files stay inspectable without
+blocking new OTLP trap deliveries.
+
 **trapd security:** trapd's gRPC interface supports a `SecurityMode` of `mtls` (the default) or `none`. When `grpc_listen_addr` is set, `none` is rejected — the gRPC endpoint must use `mtls`. The default gRPC health/listener address is `0.0.0.0:50043`. Keep the trap UDP port (162) and the gRPC port restricted to trusted networks.
 
 ## Trap Processing Pipeline

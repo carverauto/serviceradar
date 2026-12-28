@@ -257,7 +257,7 @@ fn any_object_a_rule_returns_maps_to_one_record(tc: TestCase) {
     let received = tc.draw(gs::integers::<u64>());
 
     let request = otlp::ExportLogsServiceRequest {
-        resource_logs: vec![row::resource_logs(&normalized, received)],
+        resource_logs: vec![row::resource_logs(&normalized, None, received)],
     };
     let decoded =
         otlp::ExportLogsServiceRequest::decode(request.encode_to_vec().as_slice()).unwrap();
@@ -316,7 +316,7 @@ fn the_stored_time_is_the_senders_unless_its_clock_is_wrong(tc: TestCase) {
         normalized.insert("_syslog_format".to_owned(), json!(format));
     }
     let received = u64::try_from(received_seconds).unwrap() * 1_000_000_000 + received_nanos;
-    let resource = row::resource_logs(&normalized, received);
+    let resource = row::resource_logs(&normalized, None, received);
     let request = otlp::ExportLogsServiceRequest {
         resource_logs: vec![resource],
     };

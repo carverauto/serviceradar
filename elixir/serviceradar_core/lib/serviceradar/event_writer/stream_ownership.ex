@@ -17,8 +17,8 @@ defmodule ServiceRadar.EventWriter.StreamOwnership do
       reconciles it to the fallback size. A collector that starts inside the
       window claims the stream first, so EventWriter never shrinks it.
 
-  flowgger and trapd also limit the size of an unclaimed `events` stream. They
-  never claim it and never change the size of a claimed one.
+  flowgger also limits the size of an unclaimed `events` stream. It never
+  claims it and never changes the size of a claimed one.
 
   `decide/3` is the pure claim decision. `reconcile/3` is one tick of the
   ownership reconcile timer in `ServiceRadar.EventWriter.ConsumerReconciler`:
