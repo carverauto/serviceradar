@@ -52,8 +52,11 @@ MCP at `/mcp` is off by default. Enable it with
 `SERVICERADAR_MCP_ENABLED=true` and see [MCP Integration](./mcp-integration.md)
 for Helm, Compose, and Codex / Claude Code / Grok client setup.
 
-Compose enables EventWriter by default to persist telemetry from JetStream.
-Set `EVENT_WRITER_ENABLED=false` in `.env` to disable persistence by EventWriter.
+Compose starts the Rust `telemetry-writer` service and enables
+`TELEMETRY_WRITER_ENABLED=true` on `core-elx` by default to persist telemetry
+from JetStream. Set `TELEMETRY_WRITER_ENABLED=false` in `.env` to disable the
+matching `core-elx` supervisor, and `EVENT_WRITER_ENABLED=false` to disable
+shared EventWriter coordination and alert evaluator flags on `core-elx`.
 
 ## Common Commands
 

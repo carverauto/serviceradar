@@ -111,10 +111,20 @@ defmodule ServiceRadar.NATS.DurablePublish do
 
   # The fallback is lossless. A PubAck timeout is what a JetStream stall or
   # leader election produces, and it clears on its own, so it logs at info.
+  # A 409 / err_code 10158 ("duplicate message id is in process") means
+  # JetStream is already processing a concurrent publish with the same msg_id;
+  # it resolves cleanly on retry from the durable job and also logs at info.
   # Any other reason (no stream captures the subject, a permissions violation, a
   # stream API error) usually does not clear by retrying and stays a warning.
   defp log_publish_fallback(:timeout, metadata),
     do: Logger.info("JetStream publish timed out; retrying from a durable job", metadata)
+
+  defp log_publish_fallback({:jetstream, %{"code" => 409, "err_code" => 10_158}}, metadata),
+    do:
+      Logger.info(
+        "JetStream publish hit concurrent deduplication; retrying from a durable job",
+        metadata
+      )
 
   defp log_publish_fallback(_reason, metadata),
     do: Logger.warning("JetStream publish failed; retrying from a durable job", metadata)

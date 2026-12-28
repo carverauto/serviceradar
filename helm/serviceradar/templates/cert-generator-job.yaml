@@ -324,7 +324,7 @@ spec:
         {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
         {{- $baselineCerts = concat $baselineCerts (list "media-worker.pem" "media-worker-key.pem" "vantage.pem" "vantage-key.pem") }}
         {{- end }}
-        {{- if default false (default (dict) .Values.telemetryWriter).enabled }}
+        {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
         {{- $baselineCerts = concat $baselineCerts (list "telemetry-writer.pem" "telemetry-writer-key.pem") }}
         {{- end }}
         {{- $projectedCerts := list }}

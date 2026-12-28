@@ -37,8 +37,16 @@ tests:
       - failedTemplate:
           errorMessage: telemetry writer requires its dedicated database role and credentials
 
-  - it: renders nothing when disabled by default
+  - it: renders Deployment and supporting resources by default
     template: templates/telemetry-writer.yaml
+    asserts:
+      - hasDocuments:
+          count: 5
+
+  - it: renders nothing when explicitly disabled
+    template: templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: false
     asserts:
       - hasDocuments:
           count: 0
@@ -285,8 +293,22 @@ tests:
           path: kind
           value: Deployment
 
+  - it: enables TELEMETRY_WRITER_ENABLED on core by default
+    template: templates/core.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WRITER_ENABLED
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+
   - it: omits TELEMETRY_WRITER_ENABLED from core when telemetryWriter is disabled
     template: templates/core.yaml
+    set:
+      telemetryWriter.enabled: false
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env

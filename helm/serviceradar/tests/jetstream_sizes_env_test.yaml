@@ -394,7 +394,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: SERVICERADAR_JS_FLOWS_MAX_BYTES, value: "3221225472"}
+          content: {name: SERVICERADAR_JS_FLOWS_MAX_BYTES, value: "2147483648"}
 
   - it: an explicit EventWriter size wins over the profile
     set:
@@ -490,7 +490,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: SERVICERADAR_JS_FLOWS_MAX_BYTES, value: "34359738368"}
+          content: {name: SERVICERADAR_JS_FLOWS_MAX_BYTES, value: "30064771072"}
         documentSelector:
           path: kind
           value: Deployment
@@ -502,7 +502,7 @@ tests:
           value: Deployment
       - matchRegex:
           path: data["flow-collector.json"]
-          pattern: '"stream_max_bytes":34359738368'
+          pattern: '"stream_max_bytes":30064771072'
         documentSelector:
           path: kind
           value: ConfigMap

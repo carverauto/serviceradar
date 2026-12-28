@@ -255,6 +255,13 @@ analytics:
       # Secret) before Helm bootstrap, like certs.runtimeSecretName.
       fePasswordSecretName: serviceradar-starrocks-fe
 
+# The 2G tenant-2g JetStream profile cannot fit telemetry-writer streams plus
+# the 512 MiB snapshot payload object store alongside core streams (2.26 GiB
+# vs 1.58 GiB limit). Keep it explicitly disabled until the tenant plan sizes
+# up or writer reservations are scaled for 2G plans.
+telemetryWriter:
+  enabled: false
+
 flowCollector:
   enabled: true
   replicaCount: 1

@@ -5,7 +5,7 @@
 {{- if or (eq $cnpgSecretName (default "cnpg-superuser" $cnpg.superuserSecret)) (eq "serviceradar_telemetry_writer" (default "serviceradar" $cnpg.username)) (eq $cnpgSecretName (default "serviceradar-db-credentials" $cnpg.credentialsSecret)) -}}
 {{- fail "telemetry writer requires its dedicated database role and credentials" -}}
 {{- end -}}
-{{- if default false $tw.enabled -}}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list $tw "enabled")) "true" -}}
 {{- $sa := include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "telemetryWriter") -}}
 {{- $saCfg := default (dict) $tw.serviceAccount -}}
 {{- if $saCfg.name -}}{{- $sa = $saCfg.name -}}{{- end -}}

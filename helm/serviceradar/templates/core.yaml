@@ -542,7 +542,7 @@ spec:
         - name: EVENT_WRITER_WORKERS
           value: {{ default 1 $coreVals.replicas | quote }}
         {{- end }}
-        {{- if .Values.telemetryWriter.enabled }}
+        {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
         - name: TELEMETRY_WRITER_ENABLED
           value: "true"
         - name: SERVICERADAR_NATS_JETSTREAM_PROFILE

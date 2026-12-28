@@ -1,6 +1,8 @@
 defmodule ServiceRadar.NATS.DurablePublishTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias ServiceRadar.NATS.DurablePublish
 
   defp after_publish(parent) do
@@ -157,5 +159,36 @@ defmodule ServiceRadar.NATS.DurablePublishTest do
                  flunk("must not publish when repo is unavailable")
                end
              )
+  end
+
+  test "concurrent JetStream deduplication logs at info and still enqueues retry" do
+    parent = self()
+
+    log =
+      capture_log([level: :info], fn ->
+        assert {:ok, :enqueued} =
+                 DurablePublish.publish("events.internal.jobs", "{}",
+                   msg_id: "g",
+                   in_transaction?: fn -> false end,
+                   publish: fn _subject, _body, _opts ->
+                     {:error,
+                      {:jetstream,
+                       %{
+                         "code" => 409,
+                         "description" => "duplicate message id is in process",
+                         "err_code" => 10_158
+                       }}}
+                   end,
+                   enqueue: fn job ->
+                     send(parent, {:enqueued, job.changes.args})
+                     {:ok, job}
+                   end
+                 )
+      end)
+
+    assert_received {:enqueued, %{"subject" => "events.internal.jobs", "msg_id" => "g"}}
+    assert log =~ "[info]"
+    assert log =~ "JetStream publish hit concurrent deduplication"
+    refute log =~ "[warning]"
   end
 end

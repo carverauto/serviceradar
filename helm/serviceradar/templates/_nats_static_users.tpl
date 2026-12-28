@@ -69,7 +69,7 @@ _INBOX.media-worker
      durable consumer names are fixed by the addon's worker; they are part of the
      documented camera media contract. */}}
 {{- $vantageEnabled := eq (include "serviceradar.vantageEnabled" .) "true" }}
-{{- $telemetryWriterEnabled := default false (default (dict) .Values.telemetryWriter).enabled }}
+{{- $telemetryWriterEnabled := eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 {{- $mediaJobsStream := "CAMERA_MEDIA_JOBS" }}
 {{- $mediaResultsStream := "CAMERA_MEDIA_RESULTS" }}
 {{- $mediaLiveConsumer := "camera_visual_index_worker_v1_live" }}

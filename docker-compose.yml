@@ -529,12 +529,11 @@ services:
       - NATS_SERVER_NAME=nats.serviceradar
       - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
       - EVENT_WRITER_ENABLED=${EVENT_WRITER_ENABLED:-true}
-      # Set TELEMETRY_WRITER_ENABLED=true when running the telemetry-writer profile
-      # so core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
-      # state consumers alongside the Rust writer container.
+      # core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
+      # state consumers alongside the Rust telemetry-writer container (on by default).
       - OTEL_LOGS_SUBJECT=${OTEL_LOGS_SUBJECT:-logs.otel}
       - AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT=${AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT:-${OTEL_LOGS_SUBJECT:-logs.otel}}
-      - TELEMETRY_WRITER_ENABLED=${TELEMETRY_WRITER_ENABLED:-false}
+      - TELEMETRY_WRITER_ENABLED=${TELEMETRY_WRITER_ENABLED:-true}
       - EVENT_WRITER_CONSUMER_NAME=${EVENT_WRITER_CONSUMER_NAME:-serviceradar-event-writer}
       - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-${EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS:-}}
       - SERVICERADAR_NATS_MQTT_ENABLED=${SERVICERADAR_NATS_MQTT_ENABLED:-false}
@@ -1167,7 +1166,7 @@ services:
     restart: unless-stopped
 
   telemetry-writer:
-    # Enable the matching core-elx supervisor with TELEMETRY_WRITER_ENABLED=true.
+    # Runs by default alongside core-elx (TELEMETRY_WRITER_ENABLED=true).
     image: ghcr.io/carverauto/serviceradar-telemetry-writer:${APP_TAG:-latest}
     container_name: serviceradar-telemetry-writer-mtls
     # Covers SIGTERM flush, lease handoff, and immediate -NAK of held messages.
@@ -1175,8 +1174,6 @@ services:
     env_file:
       # JetStream sizing profile (small, medium or large); see docker/compose/profiles.
       - ./docker/compose/profiles/${SERVICERADAR_NATS_PROFILE:-small}.env
-    profiles:
-      - telemetry-writer
     environment:
       - RUST_LOG=${RUST_LOG:-info}
       - HEALTH_LISTEN_ADDR=0.0.0.0:9095
