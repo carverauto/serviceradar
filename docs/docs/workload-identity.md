@@ -96,8 +96,47 @@ socket when enabled. Useful fields include:
 - Compose project, service, and one-off container markers.
 - Network namespace and exposed/listening ports when available.
 
-Docker socket access is privileged. Mount it read-only where the platform permits,
-and prefer the narrowest collector mode that satisfies the deployment.
+### Optional Docker status inventory
+
+On a Docker host such as a NAS, use the native Workload Identity add-on to
+inventory stopped containers as well as running ones. Choose this mode when
+you need lifecycle state. Keep `docker` or `auto` for PID and image enrichment.
+The status mode replaces the normal Docker projection for that assignment.
+
+```json
+{
+  "enabled": true,
+  "runtime": {
+    "type": "docker-status",
+    "socket": "/var/run/docker.sock"
+  },
+  "max_identities": 256
+}
+```
+
+The collector lists containers with `all=true` and inspects each selected ID.
+In the local `latest.json` snapshot each identity includes its container ID,
+name, and validated Compose project, service and one-off labels when available.
+The following annotations travel with the existing workload identity record.
+
+| Annotation | Meaning |
+| --- | --- |
+| `docker.state` | Current lifecycle state, including created, running, restarting and exited |
+| `docker.health` | Docker health check for a running container, otherwise unknown |
+| `docker.restart_count` | Restart count when Docker supplies one |
+| `docker.exit_code` | Last exit code for exited or dead containers when available |
+
+Check snapshot age and `degradation_reason` before interpreting an absence.
+A failed list, timeout or total inspection failure leaves the prior snapshot
+in place. A partial inspection or truncation marks the new snapshot degraded.
+The collector inspects at most 1,024 containers per cycle and honors a lower
+`max_identities`. A completed one-off job may have exited normally. A running
+container alone does not establish application availability.
+
+Only the native collector needs access to the socket. It issues GET requests
+and omits commands, environment, paths, unrelated labels and health logs from
+this snapshot. Docker socket access is privileged even with a read-only bind
+mount. Keep it out of the base agent, WASM plugins and remote listeners.
 
 ## Security model
 

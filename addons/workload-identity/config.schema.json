@@ -35,13 +35,13 @@
     "runtime": {
       "type": "object",
       "title": "Runtime source",
-      "description": "Optional runtime selector. Use auto discovery by default, containerd/crio/cri for Kubernetes CRI sockets, or docker for Docker and Docker Compose hosts.",
+      "description": "Optional runtime selector. Use auto discovery by default, containerd/crio/cri for Kubernetes CRI sockets, or docker for running workload identity. Select docker-status explicitly for running and stopped containers with lifecycle, health and selected Compose tags only.",
       "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string",
           "title": "Runtime type",
-          "enum": ["auto", "containerd", "crio", "cri", "docker"],
+          "enum": ["auto", "containerd", "crio", "cri", "docker", "docker-status"],
           "default": "auto"
         },
         "socket": {

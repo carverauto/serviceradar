@@ -235,3 +235,12 @@ sh_binary(
         "BUNDLE_RUNFILE": "$(rootpath :netprobe_addon_bundle.linux.amd64.tar.gz)",
     },
 )
+
+sh_binary(
+    name = "stage_workload_identity_addon",
+    srcs = ["stage_addon_bundle.sh"],
+    data = [":workload_identity_addon_bundle.linux.amd64.tar.gz"],
+    env = {
+        "BUNDLE_RUNFILE": "$(rootpath :workload_identity_addon_bundle.linux.amd64.tar.gz)",
+    },
+)

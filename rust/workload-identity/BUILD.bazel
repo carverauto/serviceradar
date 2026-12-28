@@ -2,6 +2,7 @@ load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("//build:benchmarks.bzl", "rust_benchmark")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -51,7 +52,16 @@ cargo_build_script(
 
 rust_library(
     name = "workload_identity",
-    srcs = ["src/lib.rs"],
+    srcs = glob(
+        [
+            "src/*.rs",
+            "src/docker/*.rs",
+        ],
+        exclude = [
+            "src/tests.rs",
+            "src/docker/tests.rs",
+        ],
+    ),
     crate_name = "serviceradar_workload_identity",
     crate_root = "src/lib.rs",
     data = ["//proto:cri_proto_src"],
@@ -74,7 +84,10 @@ rust_binary(
 
 rust_test(
     name = "workload_identity_test",
-    srcs = ["src/lib.rs"],
+    srcs = glob([
+        "src/*.rs",
+        "src/docker/*.rs",
+    ]),
     crate_name = "serviceradar_workload_identity",
     crate_root = "src/lib.rs",
     data = ["//proto:cri_proto_src"],
@@ -90,5 +103,38 @@ rust_test(
     srcs = ["src/bin/workload-identity.rs"],
     compile_data = ["//go/pkg/agent:addonconfig_contract_fixtures"],
     crate_root = "src/bin/workload-identity.rs",
-    deps = WORKLOAD_IDENTITY_DEPS + [":workload_identity"],
+    deps = WORKLOAD_IDENTITY_DEPS + [
+        ":workload_identity",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "docker_status_props_test",
+    srcs = ["tests/docker_status_props.rs"],
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
+    deps = [
+        ":workload_identity",
+        "@crates//:hegeltest",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "docker_status_bench_bin",
+    srcs = ["benches/docker_status.rs"],
+    crate_root = "benches/docker_status.rs",
+    deps = [
+        ":workload_identity",
+        "@crates//:criterion",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_benchmark(
+    name = "docker_status_bench",
+    binary = ":docker_status_bench_bin",
 )

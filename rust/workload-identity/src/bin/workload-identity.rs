@@ -136,6 +136,9 @@ async fn main() -> Result<()> {
 
     loop {
         if let Err(err) = collect_once(&config).await {
+            if args.once && runtime_kind(&config).as_deref() == Some("docker-status") {
+                return Err(err);
+            }
             eprintln!("workload identity collection failed: {err:#}");
         }
 
@@ -218,6 +221,7 @@ async fn collect_identities(config: &Config, root: &Path) -> Result<CollectedIde
                 }
             },
         },
+        Some("docker-status") => collect_docker_status(config, root).await,
         Some("docker") => collect_docker_identities(config, root).await,
         Some("containerd") | Some("crio") | Some("cri") => {
             collect_cri_identities(config, root).await
@@ -263,6 +267,27 @@ async fn collect_docker_identities(config: &Config, root: &Path) -> Result<Colle
         endpoint: Some(SnapshotEndpoint::Docker(endpoint)),
         identities,
         degradation_reason: None,
+    })
+}
+
+#[cfg(unix)]
+async fn collect_docker_status(config: &Config, root: &Path) -> Result<CollectedIdentities> {
+    use serviceradar_workload_identity::docker::status;
+    let path = config
+        .runtime
+        .as_ref()
+        .and_then(|r| r.socket.as_deref())
+        .filter(|s| !s.as_os_str().is_empty())
+        .or(config.docker_endpoint.as_deref())
+        .filter(|s| !s.as_os_str().is_empty())
+        .unwrap_or(Path::new("/var/run/docker.sock"));
+    let socket = root.join(path.strip_prefix("/").unwrap_or(path));
+    let result = status::collect(&socket, config.max_identities).await?;
+    Ok(CollectedIdentities {
+        // Do not forward the host path or any raw Docker response.
+        endpoint: None,
+        identities: result.identities,
+        degradation_reason: result.degradation.map(str::to_owned),
     })
 }
 
@@ -410,6 +435,25 @@ mod addon_config_contract_tests {
             runtime.socket,
             Some(PathBuf::from("/run/containerd/containerd.sock"))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_status_poll_preserves_the_previous_snapshot() {
+        use super::{collect_once, fs};
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg: Config = serde_json::from_str(
+            r#"{"enabled":true,"runtime":{"type":"docker-status","socket":"/missing.sock"}}"#,
+        )
+        .unwrap();
+        cfg.root = Some(root.path().to_path_buf());
+        cfg.spool_dir = root.path().to_path_buf();
+        let latest = cfg.spool_dir.join("latest.json");
+        let previous = r#"{"observed_at_unix_nano":1,"identities":[]}"#;
+        fs::write(&latest, previous).unwrap();
+        let err = collect_once(&cfg).await.unwrap_err();
+        assert_eq!(err.to_string(), "Docker status list unavailable");
+        assert_eq!(fs::read_to_string(latest).unwrap(), previous);
     }
 
     #[test]

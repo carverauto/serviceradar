@@ -7317,6 +7317,8 @@ version = "0.1.6"
 dependencies = [
  "anyhow",
  "clap",
+ "criterion",
+ "hegeltest",
  "hyper-util",
  "log",
  "prost",
