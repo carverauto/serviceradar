@@ -13,6 +13,7 @@ export default class ChartRangeSelectionController {
     this.pointer = null
     this.anchorIndex = null
     this.activeIndex = null
+    this.hasSelection = false
     this.suppressChartClick = false
     this.cleanup = null
     this.gestureCleanup = null
@@ -27,7 +28,8 @@ export default class ChartRangeSelectionController {
     if (unchanged) {
       const statusChanged = this.options.statusKey !== normalized.statusKey
       this.options = normalized
-      if (statusChanged && normalized.enabled && !normalized.overlay.classList.contains("hidden")) {
+      const overlayHidden = normalized.overlay?.classList.contains("hidden")
+      if (normalized.enabled && this.hasSelection && (statusChanged || overlayHidden)) {
         this.renderSelection()
       }
       return
@@ -75,27 +77,32 @@ export default class ChartRangeSelectionController {
     const onPointerCancel = (event) => this.pointerCancel(event)
     const onLostPointerCapture = (event) => this.lostPointerCapture(event)
     const onKeyDown = (event) => this.keyDown(event)
+    const onDragStart = (event) => event.preventDefault()
 
     svg.addEventListener("pointerdown", onPointerDown)
     svg.addEventListener("pointermove", onPointerMove)
     svg.addEventListener("pointerup", onPointerUp)
     svg.addEventListener("pointercancel", onPointerCancel)
+    svg.addEventListener("dragstart", onDragStart)
     root.addEventListener("pointermove", onPointerMove)
     root.addEventListener("pointerup", onPointerUp)
     root.addEventListener("pointercancel", onPointerCancel)
     root.addEventListener("lostpointercapture", onLostPointerCapture)
     root.addEventListener("keydown", onKeyDown)
+    root.addEventListener("dragstart", onDragStart)
 
     this.cleanup = () => {
       svg.removeEventListener("pointerdown", onPointerDown)
       svg.removeEventListener("pointermove", onPointerMove)
       svg.removeEventListener("pointerup", onPointerUp)
       svg.removeEventListener("pointercancel", onPointerCancel)
+      svg.removeEventListener("dragstart", onDragStart)
       root.removeEventListener("pointermove", onPointerMove)
       root.removeEventListener("pointerup", onPointerUp)
       root.removeEventListener("pointercancel", onPointerCancel)
       root.removeEventListener("lostpointercapture", onLostPointerCapture)
       root.removeEventListener("keydown", onKeyDown)
+      root.removeEventListener("dragstart", onDragStart)
     }
   }
 
@@ -156,9 +163,15 @@ export default class ChartRangeSelectionController {
   }
 
   pointerDown(event) {
-    if (this.pointer) return
+    if (typeof event.button === "number" && event.button !== 0) return
+    if (this.pointer && this.pointer.pointerId !== event.pointerId) return
+
+    const samePointerStale = this.pointer !== null
     const index = this.bucketIndexForEvent(event)
-    if (index === null) return
+    if (index === null) {
+      if (samePointerStale) this.resetSelection()
+      return
+    }
 
     this.resetSelection()
     this.pointer = {
@@ -173,8 +186,17 @@ export default class ChartRangeSelectionController {
 
   pointerMove(event) {
     const pointer = this.pointer
-    if (!pointer || pointer.pointerId !== event.pointerId || !this.displacementQualifies(event, pointer)) return
+    if (!pointer || pointer.pointerId !== event.pointerId) return
 
+    if (event.pointerType === "mouse" && typeof event.buttons === "number" && (event.buttons & 1) === 0) {
+      this.resetSelection()
+      return
+    }
+
+    if (!this.displacementQualifies(event, pointer)) return
+
+    event.preventDefault?.()
+    this.clearTextSelection()
     this.capturePointer()
     const activeIndex = this.bucketIndexForEvent(event, true)
     if (activeIndex === null) return
@@ -273,6 +295,7 @@ export default class ChartRangeSelectionController {
     this.options.overlay.setAttribute("x", overlay.x)
     this.options.overlay.setAttribute("width", overlay.width)
     this.options.overlay.classList.remove("hidden")
+    this.hasSelection = true
     const formattedStatus = this.options.formatStatus?.(selectedRange)
     this.options.status.textContent =
       typeof formattedStatus === "string" && formattedStatus !== ""
@@ -297,6 +320,7 @@ export default class ChartRangeSelectionController {
     this.stopTrackingGesture()
     this.pointer = null
     this.anchorIndex = null
+    this.hasSelection = false
     this.options?.overlay?.classList.add("hidden")
     this.options?.overlay?.removeAttribute("x")
     this.options?.overlay?.removeAttribute("width")
@@ -321,23 +345,45 @@ export default class ChartRangeSelectionController {
     }
   }
 
+  clearTextSelection() {
+    const selection = this.options?.root?.ownerDocument?.defaultView?.getSelection?.()
+    if (!selection || typeof selection.removeAllRanges !== "function") return
+    if (selection.rangeCount === 0 || selection.isCollapsed === true) return
+    selection.removeAllRanges()
+  }
+
   trackGestureOutsideChart() {
     this.stopTrackingGesture()
     const root = this.options?.root
     const target = root?.ownerDocument
-    if (!target || target === root || typeof target.addEventListener !== "function") return
+    const view = target?.defaultView
+    const hasDoc = target && target !== root && typeof target.addEventListener === "function"
+    const hasView = view && view !== root && view !== target && typeof view.addEventListener === "function"
+    if (!hasDoc && !hasView) return
 
     const onPointerMove = (event) => this.pointerMove(event)
     const onPointerUp = (event) => this.pointerUp(event)
     const onPointerCancel = (event) => this.pointerCancel(event)
-    target.addEventListener("pointermove", onPointerMove)
-    target.addEventListener("pointerup", onPointerUp)
-    target.addEventListener("pointercancel", onPointerCancel)
+    const onWindowBlur = () => this.cancelSelection()
+
+    if (hasDoc) {
+      target.addEventListener("pointermove", onPointerMove)
+      target.addEventListener("pointerup", onPointerUp)
+      target.addEventListener("pointercancel", onPointerCancel)
+    }
+    if (hasView) {
+      view.addEventListener("blur", onWindowBlur)
+    }
 
     this.gestureCleanup = () => {
-      target.removeEventListener("pointermove", onPointerMove)
-      target.removeEventListener("pointerup", onPointerUp)
-      target.removeEventListener("pointercancel", onPointerCancel)
+      if (hasDoc) {
+        target.removeEventListener("pointermove", onPointerMove)
+        target.removeEventListener("pointerup", onPointerUp)
+        target.removeEventListener("pointercancel", onPointerCancel)
+      }
+      if (hasView) {
+        view.removeEventListener("blur", onWindowBlur)
+      }
     }
   }
 

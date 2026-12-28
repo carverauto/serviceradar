@@ -462,4 +462,141 @@ describe("ChartRangeSelectionController", () => {
     expect(config.emit).not.toHaveBeenCalled()
     expect(controller.consumeChartClick()).toBe(false)
   })
+
+  it("ignores non-primary button presses without wedging subsequent primary drags", () => {
+    const config = options()
+    const controller = new ChartRangeSelectionController(config)
+
+    config.svg.dispatch({...pointer("pointerdown", 0, 1), button: 2})
+    expect(controller.pointer).toBeNull()
+    expect(config.root.capturedPointers.size).toBe(0)
+
+    config.svg.dispatch({...pointer("pointerdown", 0, 1), button: 0})
+    config.svg.dispatch({...pointer("pointermove", 100, 1), pointerType: "mouse", buttons: 1})
+    config.svg.dispatch({...pointer("pointerup", 100, 1), button: 0})
+
+    expect(config.emit).toHaveBeenCalledOnce()
+    expect(config.emit).toHaveBeenCalledWith({
+      start: "2026-08-27T10:00:00Z",
+      end: "2026-08-27T12:59:59.999999Z",
+    })
+  })
+
+  it("recovers cleanly when the same pointerId starts a new drag after a missed pointerup", () => {
+    const config = options()
+    const controller = new ChartRangeSelectionController(config)
+
+    config.svg.dispatch(pointer("pointerdown", 0, 1))
+    config.svg.dispatch(pointer("pointermove", 50, 1))
+    // No pointerup arrives; a fresh drag starts with the same pointerId.
+    config.svg.dispatch(pointer("pointerdown", 0, 1))
+    config.svg.dispatch(pointer("pointermove", 100, 1))
+    config.svg.dispatch(pointer("pointerup", 100, 1))
+
+    expect(config.emit).toHaveBeenCalledOnce()
+    expect(config.emit).toHaveBeenCalledWith({
+      start: "2026-08-27T10:00:00Z",
+      end: "2026-08-27T12:59:59.999999Z",
+    })
+    expect(controller.pointer).toBeNull()
+  })
+
+  it("cancels a stale gesture on window blur and removes the blur listener", () => {
+    const view = element()
+    const documentTarget = element()
+    documentTarget.defaultView = view
+    const root = element()
+    root.ownerDocument = documentTarget
+    const config = options({root})
+    const controller = new ChartRangeSelectionController(config)
+
+    config.svg.dispatch(pointer("pointerdown", 0, 3))
+    config.svg.dispatch(pointer("pointermove", 100, 3))
+    expect(view.listenerCount("blur")).toBe(1)
+
+    view.dispatch({type: "blur"})
+    expect(controller.pointer).toBeNull()
+    expect(config.overlay.classList.contains("hidden")).toBe(true)
+    expect(view.listenerCount("blur")).toBe(0)
+
+    config.svg.dispatch(pointer("pointerdown", 0, 3))
+    config.svg.dispatch(pointer("pointerup", 100, 3))
+    expect(config.emit).toHaveBeenCalledOnce()
+  })
+
+  it("cancels a stale mouse gesture when pointermove reports no pressed primary button", () => {
+    const config = options()
+    const controller = new ChartRangeSelectionController(config)
+
+    config.svg.dispatch({...pointer("pointerdown", 0, 4), pointerType: "mouse", button: 0})
+    config.svg.dispatch({...pointer("pointermove", 100, 4), pointerType: "mouse", buttons: 0})
+
+    expect(controller.pointer).toBeNull()
+    expect(config.overlay.classList.contains("hidden")).toBe(true)
+
+    config.svg.dispatch({...pointer("pointerdown", 0, 4), pointerType: "mouse", button: 0})
+    config.svg.dispatch({...pointer("pointermove", 100, 4), pointerType: "mouse", buttons: 1})
+    config.svg.dispatch({...pointer("pointerup", 100, 4), pointerType: "mouse", button: 0})
+    expect(config.emit).toHaveBeenCalledOnce()
+  })
+
+  it("restores overlay and status text when morphdom resets them during an unchanged update", () => {
+    const config = options()
+    const controller = new ChartRangeSelectionController(config)
+
+    config.svg.dispatch(pointer("pointerdown", 0, 6))
+    config.svg.dispatch(pointer("pointermove", 100, 6))
+    expect(config.overlay.classList.contains("hidden")).toBe(false)
+    expect(config.status.textContent).toBe("Selected 2026-08-27T10:00:00Z to 2026-08-27T12:59:59.999999Z")
+
+    // Simulate morphdom patching the template back to its default hidden/empty state.
+    config.overlay.classList.add("hidden")
+    config.overlay.setAttribute("width", "0")
+    config.status.textContent = ""
+
+    controller.update({...config})
+
+    expect(config.overlay.classList.contains("hidden")).toBe(false)
+    expect(config.overlay.getAttribute("x")).toBe("0")
+    expect(config.overlay.getAttribute("width")).toBe("100")
+    expect(config.status.textContent).toBe("Selected 2026-08-27T10:00:00Z to 2026-08-27T12:59:59.999999Z")
+
+    // After Escape cancels the selection, an unchanged update must not resurrect it.
+    config.root.dispatch({key: "Escape", preventDefault: vi.fn(), type: "keydown"})
+    config.overlay.classList.add("hidden")
+    controller.update({...config})
+    expect(config.overlay.classList.contains("hidden")).toBe(true)
+    expect(config.status.textContent).toBe("")
+  })
+
+  it("prevents native dragstart on svg and root and clears non-empty text selection while dragging", () => {
+    const removeAllRanges = vi.fn()
+    const view = {
+      ...element(),
+      getSelection: () => ({isCollapsed: false, rangeCount: 1, removeAllRanges}),
+    }
+    const documentTarget = element()
+    documentTarget.defaultView = view
+    const root = element()
+    root.ownerDocument = documentTarget
+    const config = options({root})
+    const controller = new ChartRangeSelectionController(config)
+
+    const svgDragStart = {preventDefault: vi.fn(), type: "dragstart"}
+    const rootDragStart = {preventDefault: vi.fn(), type: "dragstart"}
+    config.svg.dispatch(svgDragStart)
+    config.root.dispatch(rootDragStart)
+    expect(svgDragStart.preventDefault).toHaveBeenCalledOnce()
+    expect(rootDragStart.preventDefault).toHaveBeenCalledOnce()
+
+    const move = {...pointer("pointermove", 100, 8), preventDefault: vi.fn()}
+    config.svg.dispatch(pointer("pointerdown", 0, 8))
+    config.svg.dispatch(move)
+    expect(move.preventDefault).toHaveBeenCalledOnce()
+    expect(removeAllRanges).toHaveBeenCalledOnce()
+
+    controller.destroy()
+    expect(config.svg.listenerCount("dragstart")).toBe(0)
+    expect(config.root.listenerCount("dragstart")).toBe(0)
+  })
 })
