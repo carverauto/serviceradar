@@ -8,8 +8,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SparklineTest do
 
   @moduletag :db_free
   @uid "sr:host-lumen"
+  @table :sparkline_test_stubs
 
   setup do
+    :ets.new(@table, [:named_table, :public, :set])
     previous = Application.get_env(:serviceradar_web_ng, :srql_module)
     Application.put_env(:serviceradar_web_ng, :srql_module, __MODULE__)
 
@@ -40,7 +42,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SparklineTest do
           }
         end)
 
-      Process.put(:sweep_rows, rows)
+      :ets.insert(@table, {:sweep_rows, rows})
       {sparklines, nil} = Telemetry.icmp_sparklines(%{}, [%{"uid" => @uid}])
       document = render_spark(Map.fetch!(sparklines, @uid))
 
@@ -77,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SparklineTest do
           }
         end
 
-      Process.put(:sweep_rows, rows)
+      :ets.insert(@table, {:sweep_rows, rows})
       {sparklines, nil} = Telemetry.icmp_sparklines(%{}, [%{"uid" => @uid}])
 
       [stroke] =
@@ -101,7 +103,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SparklineTest do
   def query(query, _opts) do
     rows =
       if String.contains?(query, "metric_type:sweep metric_name:sweep.host.icmp_response_time_ns") do
-        Process.get(:sweep_rows, [])
+        case :ets.lookup(@table, :sweep_rows) do
+          [{:sweep_rows, stored}] -> stored
+          [] -> []
+        end
       else
         []
       end

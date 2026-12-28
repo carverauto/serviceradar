@@ -4,6 +4,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker
+  alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.ManifestKV
   alias ServiceRadar.TelemetryWriter.StarRocksTuning
@@ -109,6 +110,99 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
 
       assert [%{"revocation_id" => "rev-1", "reason" => "certificate_revoked"}] =
                grants["revoked_intervals"]
+    end
+
+    test "device attribution UNIONs live primary IPs with confirmed/updated IP and interface_ip aliases and deduplicates trimmed rows" do
+      parent = self()
+
+      query_maps = fn _q, sql ->
+        if sql =~ "FROM platform.ocsf_devices" and sql =~ "FROM platform.device_alias_states" do
+          send(parent, {:addresses_sql, sql})
+
+          {:ok,
+           [
+             %{
+               "partition" => "default",
+               "ip" => "192.0.2.10",
+               "device_uid" => "dev-1",
+               "deleted_at" => nil
+             },
+             %{
+               "partition" => "default",
+               "ip" => " 192.0.2.10 ",
+               "device_uid" => "dev-1",
+               "deleted_at" => nil
+             },
+             %{
+               "partition" => "default",
+               "ip" => "192.0.2.10",
+               "device_uid" => "dev-2",
+               "deleted_at" => nil
+             },
+             %{
+               "partition" => "lab",
+               "ip" => "198.51.100.20",
+               "device_uid" => "dev-3",
+               "deleted_at" => nil
+             },
+             %{
+               "partition" => "default",
+               "ip" => "192.0.2.99",
+               "device_uid" => "dev-deleted",
+               "deleted_at" => ~U[2026-01-01 00:00:00Z]
+             },
+             %{
+               "partition" => "default",
+               "ip" => "not-an-ip",
+               "device_uid" => "dev-invalid",
+               "deleted_at" => nil
+             }
+           ]}
+        else
+          {:ok, []}
+        end
+      end
+
+      assert {:ok, bin} =
+               EnrichmentLoaders.load_device_attribution(query_maps, fn _, _ -> {:ok, %{}} end)
+
+      assert_received {:addresses_sql, sql}
+
+      [primary_sql, alias_sql] = String.split(sql, ~r/\bUNION\b/, parts: 2)
+      assert primary_sql =~ "FROM platform.ocsf_devices d"
+      assert primary_sql =~ "d.deleted_at IS NULL"
+      assert primary_sql =~ "d.ip AS ip"
+      assert primary_sql =~ "d.uid AS device_uid"
+      assert primary_sql =~ "COALESCE(d.partition, 'default') AS partition"
+
+      assert alias_sql =~ "FROM platform.device_alias_states a"
+      assert alias_sql =~ "JOIN platform.ocsf_devices d ON d.uid = a.device_id"
+      assert alias_sql =~ "a.alias_type IN ('ip', 'interface_ip')"
+      assert alias_sql =~ "a.state IN ('confirmed', 'updated')"
+      assert alias_sql =~ "d.deleted_at IS NULL"
+      assert alias_sql =~ "COALESCE(a.partition, d.partition, 'default') AS partition"
+      assert alias_sql =~ "ORDER BY partition, ip, device_uid"
+
+      assert Jason.decode!(bin)["addresses"] == [
+               %{
+                 "partition" => "default",
+                 "ip" => "192.0.2.10",
+                 "device_uid" => "dev-1",
+                 "confirmed" => true
+               },
+               %{
+                 "partition" => "default",
+                 "ip" => "192.0.2.10",
+                 "device_uid" => "dev-2",
+                 "confirmed" => true
+               },
+               %{
+                 "partition" => "lab",
+                 "ip" => "198.51.100.20",
+                 "device_uid" => "dev-3",
+                 "confirmed" => true
+               }
+             ]
     end
 
     test "propagates DB and Ash loader errors without substituting empty/default payloads" do
