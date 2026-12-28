@@ -188,8 +188,7 @@ dependencies = [
 [[package]]
 name = "arancini-lib"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec44bb0e01a62226d0bb6c60928aa1dff17d39f1cd98a697604d16c80b35b679"
+source = "git+https://github.com/carverauto/arancini.git?rev=291ea5ed45486ba4deb42ba1e137d70d30b6a6b6#291ea5ed45486ba4deb42ba1e137d70d30b6a6b6"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
@@ -6850,7 +6849,6 @@ dependencies = [
  "criterion",
  "env_logger",
  "hegeltest",
- "hex",
  "log",
  "loom",
  "prost",

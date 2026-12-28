@@ -5,6 +5,13 @@ Compose. It accepts BMP v3 and publishes route-monitoring updates, Peer Up/Down
 notifications, and router connection lifecycle events to the `ARANCINI_CAUSAL`
 NATS JetStream stream.
 
+Cargo and Bazel pin the same reviewed revision of
+[arancini-lib](https://github.com/carverauto/arancini/pull/23). This keeps
+the collector and the standalone project on one implementation of BMP
+timestamps, withdrawals and per-family next hops. Return to a registry
+version once it includes those changes. Keep the decoder schema in sync
+with the upstream `Update` and regenerate `update_capnp.rs` when it changes.
+
 The default admission limits are 16 simultaneous sessions, an effective
 256 KiB frame ceiling, and a 30-second absolute read deadline per frame.
 The hard decoder ceiling bounds control-message TLV and statistics collections;
