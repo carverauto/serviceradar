@@ -38,7 +38,7 @@ defmodule ServiceRadar.Monitoring.AlertGenerator do
   `ServiceRadar.Monitoring.Alert`), running `Alert.:send_notification` to emit
   the `:fire` routing request into `ServiceRadar.Notifications`. That scan is
   the first-notification safety net for alert-creation paths that do not go
-  through `AlertLifecycle` (`LogPromotion` and `TrivyReports` are two in tree),
+  through `AlertLifecycle`, including those from `TrivyOwner`,
   and it is why this module must NOT enqueue a routing request of its own.
 
   This module used to call `ServiceRadar.Monitoring.WebhookNotifier` after each
@@ -272,17 +272,14 @@ defmodule ServiceRadar.Monitoring.AlertGenerator do
 
   ## `:device_uid` must already be canonical
 
-  `alerts.device_uid` carries a foreign key to `ocsf_devices(uid)`, so a value
-  that is not a real device uid does not produce a mislabelled alert — it fails
-  the insert and the alert is **lost**. The three callers degrade differently and
-  all of them degrade quietly, so this is worth being blunt about: trivy logs and
-  drops, log promotion counts it as attempted-not-created, and the stateful
-  engine returns an error the state machine only logs — dropping the snapshot's
-  `alert_id` so the rule re-fires forever.
+  The foreign key from `alerts.device_uid` to `ocsf_devices(uid)` rejects an
+  unknown UID. Pass the canonical UID from `DeviceCorrelation.resolve/1` or
+  nil if unresolved. Never pass a raw hostname, IP, or record field.
 
-  Trading "an alert with no device" for "no alert" is a bad trade. Callers pass
-  the output of `DeviceCorrelation.resolve/1` (canonical uid, or nil) and never a
-  raw hostname, IP, or record field.
+  An insert failure counts as an unsuccessful attempt in log promotion and
+  can leave a stateful rule firing repeatedly without a snapshot `alert_id`.
+  See `ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner` for how Critical
+  alert failures affect transition retries.
 
   Populating this is not only a labelling change. It activates two systems that
   are dormant while the column is NULL: the create-time out-of-service gate on

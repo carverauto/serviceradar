@@ -55,15 +55,9 @@ defmodule ServiceRadar.Notifications.Suppression do
 
   `openspec/changes/add-device-active-lifecycle` owns suppressing device-scoped
   event and alert **generation** for inactive devices, and this module does not
-  duplicate that. The notification layer re-checks anyway, because two
-  alert-creation paths bypass the stateful alert engine entirely and create
-  alerts with no deduplication and no device-activity filter:
-
-    * `ServiceRadar.Observability.LogPromotion.update_alert_counts/2`
-    * `ServiceRadar.EventWriter.Processors.TrivyReports.maybe_create_priority_alert/3`
-
-  So this layer never assumes an alert reaching it was already filtered for
-  device activity state.
+  duplicate that. Alerts can bypass the stateful engine, and a device can
+  leave service after alert creation. Re-check its activity before routing
+  even if the creator already checked it.
 
   ## `:snoozed` is derived, never a state
 
