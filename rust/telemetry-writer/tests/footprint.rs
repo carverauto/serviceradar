@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 
 use async_nats::jetstream::consumer::{self, AckPolicy};
 use async_nats::jetstream::{kv, stream};
-use serviceradar_telemetry_writer::tables::DatasetId;
 use serviceradar_telemetry_writer::worker::routing::{DEFAULT_CONSUMER_BASE, active_bindings, block_durable_name, durable_name};
 use serviceradar_telemetry_writer::worker::{CnpgConfig, WorkerPool, WriterConfig};
 use snapshot_client::{
