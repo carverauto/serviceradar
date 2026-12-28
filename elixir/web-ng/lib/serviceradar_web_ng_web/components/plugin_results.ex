@@ -212,12 +212,13 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
     """
   end
 
-  @containers ~w(p h1 h2 h3 h4 h5 h6 blockquote ul ol li em strong del code table thead tbody tr th td)
+  @containers ~w(p h1 h2 h3 h4 h5 h6 blockquote ul em strong del code table thead tbody tr th td)
+  @autolink_escape_regex ~r/<(?!(?:https?:\/\/|mailto:|[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+>))/i
 
   defp markdown_to_html(content) do
     # Keep raw HTML literal. Parsing a verbatim block loses the original
     # attribute quoting. Protect ampersands first so code preserves entities.
-    source = content |> String.replace("&", "&amp;") |> String.replace(~r/<(?!https?:\/\/|mailto:)/i, "&lt;")
+    source = content |> String.replace("&", "&amp;") |> String.replace(@autolink_escape_regex, "&lt;")
 
     case EarmarkParser.as_ast(source, breaks: true, gfm_tables: true) do
       {:ok, nodes, _} -> {:safe, Enum.map(nodes, &render_node/1)}
@@ -233,9 +234,12 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
     ["<pre><code>", Enum.map(lines, &render_node/1), "\n</code></pre>"]
   end
 
-  defp render_node({"li", _, [<<"[", mark, "] ", rest::binary>> | tail], _}) when mark in [?x, ?X, ?\s] do
-    checked = if mark == ?\s, do: "", else: " checked"
-    [~s(<li><input type="checkbox" disabled), checked, "> ", Enum.map([rest | tail], &render_node/1), "</li>"]
+  defp render_node({"ol", attrs, children, _}) do
+    ["<ol", ordered_list_attributes(attrs), ">", Enum.map(children, &render_node/1), "</ol>"]
+  end
+
+  defp render_node({"li", _, children, _}) do
+    ["<li>", render_list_item(children), "</li>"]
   end
 
   defp render_node({tag, _, children, _}) when tag in @containers do
@@ -250,6 +254,34 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
 
   defp render_node({"img", attrs, _, _}), do: ["<img", link_attributes(attrs, "src", ""), ">"]
   defp render_node({_, _, children, _}), do: Enum.map(children, &render_node/1)
+
+  defp render_list_item([<<"[", mark, "] ", rest::binary>> | tail]) when mark in [?x, ?X, ?\s] do
+    [task_checkbox(mark), Enum.map([rest | tail], &render_node/1)]
+  end
+
+  defp render_list_item([{"p", _, [<<"[", mark, "] ", rest::binary>> | p_tail], _} | tail]) when mark in [?x, ?X, ?\s] do
+    [
+      "<p>",
+      task_checkbox(mark),
+      Enum.map([rest | p_tail], &render_node/1),
+      "</p>",
+      Enum.map(tail, &render_node/1)
+    ]
+  end
+
+  defp render_list_item(children), do: Enum.map(children, &render_node/1)
+
+  defp task_checkbox(?\s), do: ~s(<input type="checkbox" disabled> )
+  defp task_checkbox(_), do: ~s(<input type="checkbox" disabled checked> )
+
+  defp ordered_list_attributes(attrs) do
+    attrs
+    |> Map.new()
+    |> Map.take(["start"])
+    |> Map.filter(fn {"start", value} -> is_binary(value) and value =~ ~r/^\d+$/ end)
+    |> Phoenix.HTML.attributes_escape()
+    |> Safe.to_iodata()
+  end
 
   defp link_attributes(attrs, key, fallback) do
     attrs = Map.new(attrs)

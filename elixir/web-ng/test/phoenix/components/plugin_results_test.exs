@@ -94,6 +94,106 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     assert LazyHTML.text(LazyHTML.query(document, "table tbody td:last-child")) == "Ready"
   end
 
+  test "renders email autolinks while escaping email-like raw HTML" do
+    content = """
+    Contact <support@example.org> or <ops+alerts@sub.example.org> or <mailto:alerts@example.org>.
+
+    Literal code `<support@example.org>`.
+
+    <a href="mailto:support@example.org" onclick="alert(1)">mail</a>
+
+    <img/src=x@y.z>
+    """
+
+    document =
+      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+
+    assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
+             "mailto:support@example.org",
+             "mailto:ops+alerts@sub.example.org",
+             "mailto:alerts@example.org"
+           ]
+
+    assert document |> LazyHTML.query("a") |> Enum.map(&LazyHTML.text/1) == [
+             "support@example.org",
+             "ops+alerts@sub.example.org",
+             "alerts@example.org"
+           ]
+
+    assert document |> LazyHTML.query("code") |> LazyHTML.text() == "<support@example.org>"
+    assert Enum.empty?(LazyHTML.query(document, "img, [onclick]"))
+    assert LazyHTML.text(document) =~ ~s{<a href="mailto:support@example.org" onclick="alert(1)">mail</a>}
+    assert LazyHTML.text(document) =~ "<img/src=x@y.z>"
+  end
+
+  test "renders checkboxes for both tight and loose task lists" do
+    content = """
+    - [X] **tight done**
+    - [ ] tight pending
+
+    ---
+
+    - [x] loose ready
+
+      Extra detail.
+
+    - [ ] loose pending
+    """
+
+    document =
+      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+
+    assert [_] = Enum.to_list(LazyHTML.query(document, "li > input[type='checkbox'][disabled][checked]"))
+    assert [_] = Enum.to_list(LazyHTML.query(document, "li > input[type='checkbox'][disabled]:not([checked])"))
+    assert [_] = Enum.to_list(LazyHTML.query(document, "li > p > input[type='checkbox'][disabled][checked]"))
+    assert [_] = Enum.to_list(LazyHTML.query(document, "li > p > input[type='checkbox'][disabled]:not([checked])"))
+    assert document |> LazyHTML.query("li strong") |> LazyHTML.text() == "tight done"
+
+    text = LazyHTML.text(document)
+    refute text =~ "[x]"
+    refute text =~ "[X]"
+    refute text =~ "[ ]"
+    assert text =~ "loose ready"
+    assert text =~ "Extra detail."
+    assert text =~ "loose pending"
+  end
+
+  test "preserves numeric start attribute on ordered lists while stripping invalid attributes" do
+    content = """
+    3. Restart the agent
+    4. Verify status
+
+    ---
+
+    1. First step
+    2. Second step
+
+    ---
+
+    1. Hardened step
+    {: start="bad" onclick="alert(1)"}
+    """
+
+    document =
+      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+
+    lists = Enum.to_list(LazyHTML.query(document, "ol"))
+    assert length(lists) == 3
+
+    [started_list, default_list, hardened_list] = lists
+
+    assert LazyHTML.attribute(started_list, "start") == ["3"]
+
+    assert started_list |> LazyHTML.query("li") |> Enum.map(&LazyHTML.text/1) == [
+             "Restart the agent",
+             "Verify status"
+           ]
+
+    assert LazyHTML.attribute(default_list, "start") == []
+    assert LazyHTML.attribute(hardened_list, "start") == []
+    assert Enum.empty?(LazyHTML.query(document, "[onclick]"))
+  end
+
   test "escapes raw HTML in Markdown content" do
     content = """
     <script>alert(1)</script>
