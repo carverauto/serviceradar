@@ -314,16 +314,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       slow_device_task_ms,
       flows_limit
     )
-    |> maybe_add_log_specs(
-      load_logs_data?,
-      srql_module,
-      uid,
-      scope,
-      params,
-      slow_device_task_ms,
-      logs_limit,
-      identities
-    )
+    |> maybe_add_log_specs(%{
+      load_logs_data?: load_logs_data?,
+      srql_module: srql_module,
+      uid: uid,
+      scope: scope,
+      params: params,
+      slow_device_task_ms: slow_device_task_ms,
+      logs_limit: logs_limit,
+      identities: identities
+    })
     |> maybe_add_snmp_trap_probe_spec(
       srql_module,
       uid,
@@ -389,7 +389,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       ]
   end
 
-  defp maybe_add_log_specs(specs, true, srql_module, uid, scope, params, slow_device_task_ms, logs_limit, identities) do
+  defp maybe_add_log_specs(specs, %{
+         load_logs_data?: true,
+         srql_module: srql_module,
+         uid: uid,
+         scope: scope,
+         params: params,
+         slow_device_task_ms: slow_device_task_ms,
+         logs_limit: logs_limit,
+         identities: identities
+       }) do
     specs ++
       [
         DeviceTaskData.spec(slow_device_task_ms, :logs, fn ->
@@ -405,17 +414,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       ]
   end
 
-  defp maybe_add_log_specs(
-         specs,
-         false,
-         _srql_module,
-         _uid,
-         _scope,
-         _params,
-         _slow_device_task_ms,
-         _logs_limit,
-         _identities
-       ), do: specs
+  defp maybe_add_log_specs(specs, %{load_logs_data?: false}), do: specs
 
   defp maybe_add_snmp_trap_probe_spec(specs, srql_module, uid, scope, slow_device_task_ms, identities) do
     specs ++
