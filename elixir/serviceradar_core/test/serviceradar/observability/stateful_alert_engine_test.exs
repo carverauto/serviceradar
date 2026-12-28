@@ -410,10 +410,9 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
       "source_subject" => subject
     }
 
-    message = %Broadway.Message{
+    message = %{
       data: Jason.encode!(payload),
-      metadata: %{subject: subject, received_at: DateTime.utc_now()},
-      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+      metadata: %{subject: subject, received_at: DateTime.utc_now()}
     }
 
     row = AnalyticsSignals.parse_message(%{data: message.data, metadata: message.metadata})

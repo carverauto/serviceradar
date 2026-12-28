@@ -1441,8 +1441,6 @@ CORE_DEPS = [
     "@hexpm//:ash_state_machine",
     "@hexpm//:bcrypt_elixir",
     "@hexpm//:boundary",
-    "@hexpm//:broadway",
-    "@hexpm//:broadway_dashboard",
     "@hexpm//:castore",
     "@hexpm//:cloak",
     "@hexpm//:ecto_sql",

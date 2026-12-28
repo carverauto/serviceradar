@@ -16,7 +16,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
 
   import ExUnit.CaptureLog
 
-  alias Broadway.Message
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.IssuerKey
   alias ServiceRadar.Edge.OutputGrants
@@ -349,7 +348,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
 
       test = self()
 
-      message = %Message{
+      message = %{
         data: frame.record_bytes,
         metadata: %{
           headers: frame.headers,
@@ -361,8 +360,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
             delivery_count: 1,
             stream_sequence: 1
           }
-        },
-        acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+        }
       }
 
       {result, log} = with_log(fn -> EdgeRecord.process_batch([message]) end)
@@ -630,7 +628,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
   defp chunk_offset(opts), do: Keyword.get(opts, :chunk_index, 0)
 
   defp bulk_message(frame, test_pid, delivery_count, stream_sequence) do
-    %Message{
+    %{
       data: frame.record_bytes,
       metadata: %{
         headers: frame.headers,
@@ -642,8 +640,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
           delivery_count: delivery_count,
           stream_sequence: stream_sequence
         }
-      },
-      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+      }
     }
   end
 

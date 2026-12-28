@@ -398,6 +398,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
             ServiceRadar.EventWriter.ConsumerLagReporter,
             ServiceRadar.FlowAttribution.Correlator,
             ServiceRadar.Edge.AddonRecordsStream,
+            ServiceRadar.Webhooks.RecordConsumer,
             ServiceRadar.Edge.AddonReturns
           ] do
         assert id in child_ids

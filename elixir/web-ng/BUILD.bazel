@@ -376,7 +376,6 @@ WEB_NG_DEPS = [
     "@hexpm//:bandit",
     "@hexpm//:bcrypt_elixir",
     "@hexpm//:boundary",
-    "@hexpm//:broadway_dashboard",
     "@hexpm//:castore",
     "@hexpm//:dns_cluster",
     "@hexpm//:ecto_sql",

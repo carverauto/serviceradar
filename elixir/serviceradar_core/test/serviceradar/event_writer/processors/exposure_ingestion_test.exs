@@ -1,7 +1,6 @@
 defmodule ServiceRadar.EventWriter.Processors.ExposureIngestionTest do
   use ExUnit.Case, async: false
 
-  alias Broadway.Message
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.LoadSupervisor
   alias ServiceRadar.EventWriter.Config
@@ -85,10 +84,9 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureIngestionTest do
     newest = transition(12, %{"kev" => true, "cvss_score" => 9.4, "pkgver_ord" => 103})
     older = transition(11, %{"kev" => true, "cvss_score" => 6.2})
 
-    message = %Message{
+    message = %{
       data: Jason.encode!(newest),
-      metadata: %{subject: "vulnerability.assessment.transitions.3"},
-      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+      metadata: %{subject: "vulnerability.assessment.transitions.3"}
     }
 
     task = Task.async(fn -> ingest([message, encode(older)]) end)

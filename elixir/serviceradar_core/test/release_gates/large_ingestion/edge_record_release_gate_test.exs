@@ -19,7 +19,6 @@ defmodule ServiceRadar.EdgeRecordLargeIngestionReleaseGateTest do
 
   use ServiceRadar.DataCase, async: false
 
-  alias Broadway.Message
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.ContractBundle
   alias ServiceRadar.Edge.ContractRegistry
@@ -125,10 +124,9 @@ defmodule ServiceRadar.EdgeRecordLargeIngestionReleaseGateTest do
       state = EdgeRecordLargeIngestionReleaseGateTest.broker_state()
       headers = Keyword.fetch!(opts, :headers)
 
-      message = %Message{
+      message = %{
         data: payload,
-        metadata: %{subject: subject, headers: headers},
-        acknowledger: Broadway.NoopAcknowledger.init()
+        metadata: %{subject: subject, headers: headers}
       }
 
       metrics_request = fn metrics_subject, metrics_body, metrics_opts ->

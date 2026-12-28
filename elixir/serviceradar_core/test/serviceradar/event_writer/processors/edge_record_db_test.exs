@@ -17,7 +17,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
   import ExUnit.CaptureLog
 
   alias Ash.Error.Unknown.UnknownError
-  alias Broadway.Message
   alias ServiceRadar.Actors.SystemActor
   alias Serviceradar.Agent.Addon.V1.OtlpRelayFrame
   alias Serviceradar.Agent.Addon.V1.TelemetryBatch, as: AddonTelemetryBatch
@@ -1346,23 +1345,19 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDbTest do
         end
 
       # The delivery as the broker hands it over: lower-cased header names.
-      delivered =
-        Message.failed(
-          %Message{
-            data: frame.record_bytes,
-            metadata: %{
-              subject: "telemetry.edge-record.v1.bulk.p07",
-              headers: Enum.map(frame.headers, fn {k, v} -> {String.downcase(k), v} end),
-              jetstream_ack: %{
-                stream: "TELEMETRY_EDGE_RECORD_V1_BULK",
-                stream_sequence: 7,
-                delivery_count: 20
-              }
-            },
-            acknowledger: {__MODULE__, :ack_ref, %{}}
-          },
-          error
-        )
+      delivered = %{
+        data: frame.record_bytes,
+        metadata: %{
+          subject: "telemetry.edge-record.v1.bulk.p07",
+          headers: Enum.map(frame.headers, fn {k, v} -> {String.downcase(k), v} end),
+          jetstream_ack: %{
+            stream: "TELEMETRY_EDGE_RECORD_V1_BULK",
+            stream_sequence: 7,
+            delivery_count: 20
+          }
+        },
+        status: {:failed, error}
+      }
 
       letter = EdgeRecordDeadLetter.build(delivered, DateTime.utc_now())
       event_id = Ecto.UUID.load!(frame.record.event_id)
