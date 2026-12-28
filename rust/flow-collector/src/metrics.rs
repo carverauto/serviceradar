@@ -160,8 +160,9 @@ impl HostSliceMetrics {
         }
     }
 
-    pub fn record_published(&self, bytes: usize) {
-        self.records_published.fetch_add(1, Ordering::Relaxed);
+    pub fn record_published_count(&self, count: usize, bytes: usize) {
+        self.records_published
+            .fetch_add(count as u64, Ordering::Relaxed);
         self.bytes_published
             .fetch_add(bytes as u64, Ordering::Relaxed);
     }
@@ -187,9 +188,9 @@ impl HostSliceMetricsRegistry {
         Self { by_subject }
     }
 
-    pub fn record_publish(&self, subject: &str, bytes: usize) {
+    pub fn record_publish_count(&self, subject: &str, count: usize, bytes: usize) {
         if let Some(metrics) = self.by_subject.get(subject) {
-            metrics.record_published(bytes);
+            metrics.record_published_count(count, bytes);
         }
     }
 
@@ -937,8 +938,8 @@ mod tests {
             "flow.host-slice.agent-1".to_string(),
         )]);
 
-        registry.record_publish("flow.host-slice.agent-1", 128);
-        registry.record_publish("flows.raw.netflow", 1024);
+        registry.record_publish_count("flow.host-slice.agent-1", 1, 128);
+        registry.record_publish_count("flows.raw.netflow", 1, 1024);
 
         let metrics = registry.all();
 

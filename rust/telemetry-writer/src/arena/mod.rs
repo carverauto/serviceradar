@@ -28,7 +28,9 @@ mod tests;
 
 use std::sync::Arc;
 
-use snapshot_client::{FlowAppRulesSnapshot, OuiTableSnapshot, SnapshotEntry, SnapshotSlot};
+use snapshot_client::{
+    FlowAppRulesSnapshot, NetworkTriesSnapshot, OuiTableSnapshot, SnapshotEntry, SnapshotSlot,
+};
 use thiserror::Error;
 use zstd::zstd_safe::{self, DCtx, DParameter, InBuffer, OutBuffer, ResetDirective};
 
@@ -114,6 +116,7 @@ pub struct ScratchArena {
     pub(crate) metric_series: Vec<Option<crate::transforms::metrics::Series>>,
     pub(crate) oui_cache: SnapshotCache<OuiTableSnapshot>,
     pub(crate) app_rules_cache: SnapshotCache<FlowAppRulesSnapshot>,
+    pub(crate) network_tries_cache: SnapshotCache<NetworkTriesSnapshot>,
     pub scratch_bytes: Vec<u8>,
     dctx: DCtx<'static>,
 }
@@ -133,6 +136,7 @@ impl ScratchArena {
             metric_series: (0..256).map(|_| None).collect(),
             oui_cache: SnapshotCache::default(),
             app_rules_cache: SnapshotCache::default(),
+            network_tries_cache: SnapshotCache::default(),
             scratch_bytes: Vec::with_capacity(4096),
             dctx,
         }

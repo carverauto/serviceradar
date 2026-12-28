@@ -32,6 +32,108 @@ use super::{
     ocsf_protocol_name, out_of_range, well_known_service, write_str_slice_json,
 };
 
+#[inline]
+fn write_json_str_array_csv(buf: &mut bytes::BytesMut, tags: &[String]) {
+    use bytes::BufMut as _;
+    buf.put_u8(b'[');
+    for (i, tag) in tags.iter().enumerate() {
+        if i > 0 {
+            buf.put_u8(b',');
+        }
+        crate::arena::write_json_escaped_str(buf, tag);
+    }
+    buf.put_u8(b']');
+}
+
+/// Counts non-empty `FlowMessage` frames in a `FlowBatch` envelope without
+/// decoding individual flows. Falls back to `1` for non-empty malformed payloads.
+pub(super) fn count_batch_frames(payload: &[u8]) -> u64 {
+    if payload.is_empty() {
+        return 0;
+    }
+    let mut r = wire::WireReader::new(payload);
+    let mut count = 0u64;
+    while let Ok(Some((tag, wt))) = r.next_tag() {
+        if tag == 1 && wt == wire::WIRE_LEN_DELIM {
+            match r.read_len_delimited() {
+                Ok(frame) if !frame.is_empty() => count += 1,
+                Ok(_) => {}
+                Err(_) => return count.max(1),
+            }
+        } else if r.skip(wt).is_err() {
+            return count.max(1);
+        }
+    }
+    count
+}
+
+pub(super) fn transform_flow_batch_protobuf(
+    msg: &MessageView<'_>,
+    ctx: &TransformContext<'_>,
+    arena: &mut ScratchArena,
+    sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
+) -> Result<TransformOutcome, TransformError> {
+    let mut r = wire::WireReader::new(msg.payload);
+    let mut stored = 0usize;
+    let mut frame_idx = 0usize;
+    while let Some((tag, wt)) = match r.next_tag() {
+        Ok(next) => next,
+        Err(e) => {
+            return Ok(TransformOutcome::DeadLetter {
+                reason: "invalid_flow_batch_protobuf".to_owned(),
+                detail: e.msg().to_owned(),
+            });
+        }
+    } {
+        if tag == 1 {
+            if wt != wire::WIRE_LEN_DELIM {
+                return Ok(TransformOutcome::DeadLetter {
+                    reason: "invalid_flow_batch_protobuf".to_owned(),
+                    detail: "flow batch field 1 must be length-delimited".to_owned(),
+                });
+            }
+            let frame = match r.read_len_delimited() {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    return Ok(TransformOutcome::DeadLetter {
+                        reason: "invalid_flow_batch_protobuf".to_owned(),
+                        detail: e.msg().to_owned(),
+                    });
+                }
+            };
+            if frame.is_empty() {
+                continue;
+            }
+            let outcome = transform_flow_protobuf_bytes(
+                frame,
+                false,
+                Some(frame_idx),
+                msg,
+                ctx,
+                arena,
+                sinks,
+                outputs,
+            )?;
+            if outcome != TransformOutcome::Stored {
+                return Ok(outcome);
+            }
+            frame_idx += 1;
+            stored += 1;
+        } else if let Err(e) = r.skip(wt) {
+            return Ok(TransformOutcome::DeadLetter {
+                reason: "invalid_flow_batch_protobuf".to_owned(),
+                detail: e.msg().to_owned(),
+            });
+        }
+    }
+    if stored == 0 {
+        Ok(TransformOutcome::AckUnstored)
+    } else {
+        Ok(TransformOutcome::Stored)
+    }
+}
+
 pub(super) fn transform_flow_protobuf(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
@@ -39,12 +141,27 @@ pub(super) fn transform_flow_protobuf(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    let (flow, attr) = if msg.payload.first() == Some(&0x0a)
-        && let Ok(Some(pair)) = try_scan_attributed(msg.payload)
+    transform_flow_protobuf_bytes(msg.payload, true, None, msg, ctx, arena, sinks, outputs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_flow_protobuf_bytes(
+    payload: &[u8],
+    allow_attributed: bool,
+    batch_idx: Option<usize>,
+    msg: &MessageView<'_>,
+    ctx: &TransformContext<'_>,
+    arena: &mut ScratchArena,
+    sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
+) -> Result<TransformOutcome, TransformError> {
+    let (flow, attr) = if allow_attributed
+        && payload.first() == Some(&0x0a)
+        && let Ok(Some(pair)) = try_scan_attributed(payload)
     {
         (pair.0, Some(pair.1))
     } else {
-        match scan_flow_message(msg.payload) {
+        match scan_flow_message(payload) {
             Ok(f) => (f, None),
             Err(e) => {
                 return Ok(TransformOutcome::DeadLetter {
@@ -108,22 +225,14 @@ pub(super) fn transform_flow_protobuf(
         flow.dst_port.try_into().ok().filter(|p| *p != 0),
     );
     let trie_snap = if src_ip.is_some() || dst_ip.is_some() {
-        ctx.snapshots.network_tries.load()
+        arena.network_tries_cache.get(&ctx.snapshots.network_tries)
     } else {
         None
     };
-    let src_provider = trie_snap
-        .as_deref()
-        .and_then(|t| src_ip.and_then(|(ip, _)| t.value.provider_for(ip)));
-    let dst_provider = trie_snap
-        .as_deref()
-        .and_then(|t| dst_ip.and_then(|(ip, _)| t.value.provider_for(ip)));
-    let src_tags = trie_snap
-        .as_deref()
-        .and_then(|t| src_ip.and_then(|(ip, _)| t.value.prefix_tags_for(ip)));
-    let dst_tags = trie_snap
-        .as_deref()
-        .and_then(|t| dst_ip.and_then(|(ip, _)| t.value.prefix_tags_for(ip)));
+    let src_provider = trie_snap.and_then(|t| src_ip.and_then(|(ip, _)| t.value.provider_for(ip)));
+    let dst_provider = trie_snap.and_then(|t| dst_ip.and_then(|(ip, _)| t.value.provider_for(ip)));
+    let src_tags = trie_snap.and_then(|t| src_ip.and_then(|(ip, _)| t.value.prefix_tags_for(ip)));
+    let dst_tags = trie_snap.and_then(|t| dst_ip.and_then(|(ip, _)| t.value.prefix_tags_for(ip)));
 
     let chosen_ns = [
         flow.time_flow_end_ns,
@@ -221,9 +330,14 @@ pub(super) fn transform_flow_protobuf(
     let src_ip_str = src_ip.map(|(_, s)| s);
     let dst_ip_str = dst_ip.map(|(_, s)| s);
     let sampler_str = sampler_ip.map(|(_, s)| s);
-    let time_dt = (-62_167_219_200_000_000..253_402_300_800_000_000)
-        .contains(&time_us)
-        .then(|| crate::arena::datetime_bytes(time_us));
+    let in_dt_range = |us: i64| (-62_167_219_200_000_000..253_402_300_800_000_000).contains(&us);
+    let time_dt = in_dt_range(time_us).then(|| crate::arena::datetime_bytes(time_us));
+    let start_dt = start_us
+        .filter(|&us| in_dt_range(us))
+        .map(crate::arena::datetime_bytes);
+    let end_dt = end_us
+        .filter(|&us| in_dt_range(us))
+        .map(crate::arena::datetime_bytes);
     let mut obs_id_buf = [0u8; 36];
     hash_proto_observation(
         time,
@@ -255,14 +369,9 @@ pub(super) fn transform_flow_protobuf(
     if let Some(sink) = wire::find_sink(sinks, TableId::OcsfNetworkActivity) {
         if let Some(dt) = &time_dt
             && attr.is_none()
-            && start_us.is_none()
-            && end_us.is_none()
-            && src_provider.is_none()
-            && dst_provider.is_none()
-            && src_tags.is_none_or(|t| t.is_empty())
-            && dst_tags.is_none_or(|t| t.is_empty())
-            && (flow.bytes_in | flow.bytes_out | flow.packets_in | flow.packets_out) == 0
-            && let Some(res) = sink.try_write_csv_row(ctx.msg_idx, 384, |buf| {
+            && (start_us.is_none() || start_dt.is_some())
+            && (end_us.is_none() || end_dt.is_some())
+            && let Some(res) = sink.try_write_csv_row(ctx.msg_idx, 512, |buf| {
                 use crate::arena::{CSV_COLUMN_SEP, write_csv_field, write_i64, write_u64};
                 use bytes::BufMut as _;
                 macro_rules! sep {
@@ -284,6 +393,37 @@ pub(super) fn transform_flow_protobuf(
                         sep!();
                         if $v > 0 {
                             write_u64(buf, u64::from($v));
+                        } else {
+                            buf.extend_from_slice(b"\\N");
+                        }
+                    };
+                }
+                macro_rules! opt_u64_nz {
+                    ($v:expr) => {
+                        sep!();
+                        if $v > 0 {
+                            write_u64(buf, $v);
+                        } else {
+                            buf.extend_from_slice(b"\\N");
+                        }
+                    };
+                }
+                macro_rules! opt_dt {
+                    ($v:expr) => {
+                        sep!();
+                        match $v {
+                            Some(bytes) => buf.extend_from_slice(bytes),
+                            None => buf.extend_from_slice(b"\\N"),
+                        }
+                    };
+                }
+                macro_rules! opt_tags {
+                    ($v:expr) => {
+                        sep!();
+                        if let Some(tags) = $v
+                            && !tags.is_empty()
+                        {
+                            write_json_str_array_csv(buf, tags);
                         } else {
                             buf.extend_from_slice(b"\\N");
                         }
@@ -314,7 +454,8 @@ pub(super) fn transform_flow_protobuf(
                 write_i64(buf, bytes_i64); // 18
                 sep!();
                 write_i64(buf, packets_i64); // 19
-                buf.extend_from_slice(b"\x1f\\N\x1f\\N"); // 20, 21
+                opt_dt!(start_dt.as_ref()); // 20
+                opt_dt!(end_dt.as_ref()); // 21
                 opt_u32!(flow.src_as); // 22
                 opt_u32!(flow.dst_as); // 23
                 opt_u32!(flow.tcp_flags); // 24
@@ -328,11 +469,19 @@ pub(super) fn transform_flow_protobuf(
                 write_csv_field(buf, src_mac_vendor).map_err(|f| (30, f))?; // 30
                 sep!();
                 write_csv_field(buf, dst_mac_vendor).map_err(|f| (31, f))?; // 31
-                buf.extend_from_slice(b"\x1f\\N\x1f\\N"); // 32, 33
+                sep!();
+                write_csv_field(buf, src_provider).map_err(|f| (32, f))?; // 32
+                sep!();
+                write_csv_field(buf, dst_provider).map_err(|f| (33, f))?; // 33
                 opt_safe!((flow.proto > 0).then_some("iana")); // 34
                 opt_safe!(direction_label.map(|_| "counters")); // 35
                 opt_safe!(dst_service_label.map(|_| "well_known_port")); // 36
-                buf.extend_from_slice(b"\x1f\\N\x1f\\N\x1f\\N\x1f\\N\x1f\\N\x1f\\N"); // 37..=42
+                opt_tags!(src_tags); // 37
+                opt_tags!(dst_tags); // 38
+                opt_u64_nz!(flow.bytes_in); // 39
+                opt_u64_nz!(flow.bytes_out); // 40
+                opt_u64_nz!(flow.packets_in); // 41
+                opt_u64_nz!(flow.packets_out); // 42
                 sep!();
                 write_i64(buf, i64::from(sampling_rate)); // 43
                 buf.extend_from_slice(b"\x1f0"); // 44
@@ -465,7 +614,10 @@ pub(super) fn transform_flow_protobuf(
         let mut msg_id_buf = wire::StackStr::<256>::new();
         let msg_ident = wire::format_msg_identity(msg, &mut msg_id_buf).unwrap_or("unknown");
         let mut obs_key_buf = wire::StackStr::<300>::new();
-        let _ = write!(&mut obs_key_buf, "bgp:{msg_ident}");
+        let _ = match batch_idx {
+            Some(i) => write!(&mut obs_key_buf, "bgp:{msg_ident}:{i}"),
+            None => write!(&mut obs_key_buf, "bgp:{msg_ident}"),
+        };
         let obs_key = obs_key_buf.as_str();
         let mut next_hop_buf = wire::StackStr::<64>::new();
         let next_hop = wire::format_ip_bytes(flow.bgp_next_hop, &mut next_hop_buf)
