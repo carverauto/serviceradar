@@ -133,9 +133,10 @@ impl Projector {
 #[hegel::test]
 fn sdk_to_ocsf_row_preserves_nested_values(tc: TestCase) {
     let counter = tc.draw(gs::integers::<i64>());
+    let whole = f64::from(tc.draw(gs::integers::<i32>()));
     let list = tc.draw(gs::vecs(gs::integers::<u32>()).max_size(24));
     let value = dns(
-        json!({"counter":counter, "path":list, "values":[false, -1.25, null, {}, [], "a\"b\n"]}),
+        json!({"counter":counter, "whole":whole, "path":list, "values":[false, 0.0, 1234.0, -1.25, null, {}, [], "a\"b\n"]}),
     );
     let bytes = frame(&value);
     let mut p = Projector::new(SinkFormat::StarRocksNdJson);
@@ -191,6 +192,7 @@ fn edge_verdict_produces_one_typed_prediction() {
         "anomaly": {
             "series_key": "synthetic:cpu",
             "state": "anomaly_open",
+            "sample_value": 1234.0,
             "observed_at_unix_nano": exact_ns
         }
     });
@@ -264,7 +266,7 @@ fn nested_leaf(mut value: &Value, levels: usize) -> &Value {
     value
 }
 
-fn otlp_log_with_nested_attr(levels: usize) -> Vec<u8> {
+fn otlp_log_with_fields(body: &Value, attrs: &Value) -> Vec<u8> {
     fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
         while v >= 0x80 {
             out.push((v as u8) | 0x80);
@@ -277,33 +279,98 @@ fn otlp_log_with_nested_attr(levels: usize) -> Vec<u8> {
         encode_varint(data.len() as u64, out);
         out.extend_from_slice(data);
     }
-    let attrs_kvlist = frame(&json!({ "nested": nested_object(levels, json!("leaf")) }));
-    let mut body_av = Vec::new();
-    encode_len(1, b"nested log", &mut body_av);
-    let mut lr_with_attrs = Vec::new();
-    lr_with_attrs.push(0x09);
-    lr_with_attrs.extend_from_slice(&1_750_000_000_123_000_000_u64.to_le_bytes());
-    encode_len(5, &body_av, &mut lr_with_attrs);
-    let mut pos = 1usize;
-    let mut len = 0usize;
-    let mut shift = 0u32;
-    loop {
-        let b = attrs_kvlist[pos];
-        pos += 1;
-        len |= usize::from(b & 0x7f) << shift;
-        if b & 0x80 == 0 {
-            break;
+    fn decode_len_field(buf: &[u8]) -> (&[u8], &[u8]) {
+        let mut pos = 1usize;
+        let mut len = 0usize;
+        let mut shift = 0u32;
+        loop {
+            let b = buf[pos];
+            pos += 1;
+            len |= usize::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
         }
-        shift += 7;
+        (&buf[pos..pos + len], &buf[pos + len..])
     }
-    encode_len(6, &attrs_kvlist[pos..pos + len], &mut lr_with_attrs);
+    let body_kvlist = frame(&json!({ "body": body }));
+    let (body_kv, _) = decode_len_field(&body_kvlist);
+    let (_, body_val_tag) = decode_len_field(body_kv);
+    let (body_av, _) = decode_len_field(body_val_tag);
+
+    let attrs_kvlist = frame(attrs);
+    let mut lr = Vec::new();
+    lr.push(0x09);
+    lr.extend_from_slice(&1_750_000_000_123_000_000_u64.to_le_bytes());
+    encode_len(5, body_av, &mut lr);
+    let mut rest = attrs_kvlist.as_slice();
+    while !rest.is_empty() {
+        let (kv, next) = decode_len_field(rest);
+        encode_len(6, kv, &mut lr);
+        rest = next;
+    }
     let mut scope_logs = Vec::new();
-    encode_len(2, &lr_with_attrs, &mut scope_logs);
+    encode_len(2, &lr, &mut scope_logs);
     let mut resource_logs = Vec::new();
     encode_len(2, &scope_logs, &mut resource_logs);
     let mut req = Vec::new();
     encode_len(1, &resource_logs, &mut req);
     req
+}
+
+fn otlp_log_with_nested_attr(levels: usize) -> Vec<u8> {
+    otlp_log_with_fields(
+        &json!("nested log"),
+        &json!({ "nested": nested_object(levels, json!("leaf")) }),
+    )
+}
+
+#[test]
+fn whole_valued_doubles_stay_floats_only_for_collector_logs() {
+    let mut p = Projector::new(SinkFormat::StarRocksNdJson);
+    let structured_body = json!({"sample": 1234.0, "zero": 0.0, "count": 7});
+    let attrs = json!({"sample": 1234.0, "serviceradar": {"source": "plugin"}});
+    let structured_log = otlp_log_with_fields(&structured_body, &attrs);
+    let scalar_log = otlp_log_with_fields(&json!(1234.0), &json!({"sample": 1234.0}));
+
+    for subject in ["logs.otel.plugin", "logs.v1.b000.otel.addon"] {
+        assert_eq!(
+            p.project(DatasetId::Logs, subject, &structured_log),
+            TransformOutcome::Stored
+        );
+        let row = p.row(TableId::Logs);
+        let body: Value = serde_json::from_str(row["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body, structured_body);
+        assert_eq!(row["attributes"]["sample"], json!(1234.0));
+
+        assert_eq!(
+            p.project(DatasetId::Logs, subject, &scalar_log),
+            TransformOutcome::Stored
+        );
+        let scalar_row = p.row(TableId::Logs);
+        assert_eq!(scalar_row["body"], "1234.0");
+        assert_eq!(scalar_row["attributes"]["sample"], json!(1234.0));
+    }
+
+    assert_eq!(
+        p.project(DatasetId::Logs, "logs.otel", &structured_log),
+        TransformOutcome::Stored
+    );
+    let ordinary_row = p.row(TableId::Logs);
+    assert_eq!(
+        serde_json::from_str::<Value>(ordinary_row["body"].as_str().unwrap()).unwrap(),
+        json!({"sample": 1234, "zero": 0, "count": 7})
+    );
+    assert_eq!(ordinary_row["attributes"]["sample"], json!(1234));
+
+    assert_eq!(
+        p.project(DatasetId::Logs, "logs.otel", &scalar_log),
+        TransformOutcome::Stored
+    );
+    let ordinary_scalar = p.row(TableId::Logs);
+    assert_eq!(ordinary_scalar["body"], "1234");
+    assert_eq!(ordinary_scalar["attributes"]["sample"], json!(1234));
 }
 
 #[test]

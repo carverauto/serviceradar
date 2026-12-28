@@ -109,7 +109,7 @@ pub(super) fn write_body_field(
         AnyValueField::Int(v) => {
             let _ = write!(dst, "{v}");
         }
-        AnyValueField::Double(f) => push_json_f64(dst, f),
+        AnyValueField::Double(f) => push_json_f64(dst, f, mode),
         AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, depth, mode)?,
         AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, mode, depth)?,
         AnyValueField::Bytes(raw) => push_base64_str(dst, raw),
@@ -118,11 +118,25 @@ pub(super) fn write_body_field(
 }
 
 #[inline]
-fn push_json_f64(dst: &mut String, f: f64) {
-    if f.is_finite() {
-        let _ = write!(dst, "{f}");
-    } else {
+fn push_json_f64(dst: &mut String, f: f64, mode: DisplayMode) {
+    if !f.is_finite() {
         dst.push_str("null");
+    } else if mode == DisplayMode::Collector {
+        struct Ascii<'a>(&'a mut String);
+        impl std::io::Write for Ascii<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .push_str(std::str::from_utf8(bytes).map_err(std::io::Error::other)?);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let _ = serde_json::to_writer(Ascii(dst), &f);
+    } else {
+        let _ = write!(dst, "{f}");
     }
 }
 
@@ -156,7 +170,7 @@ pub(super) fn write_any_value_json(
         Some(AnyValueField::Int(v)) => {
             let _ = write!(dst, "{v}");
         }
-        Some(AnyValueField::Double(f)) => push_json_f64(dst, f),
+        Some(AnyValueField::Double(f)) => push_json_f64(dst, f, mode),
         Some(AnyValueField::Array(arr)) => write_otlp_array_json(arr, dst, depth + 1, mode)?,
         Some(AnyValueField::KvList(kvl)) => {
             write_otlp_kvlist_json(kvl, dst, mode, depth + 1)?;

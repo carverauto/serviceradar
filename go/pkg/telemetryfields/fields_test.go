@@ -63,8 +63,12 @@ func TestMarshalPreservesScalarKindsAndEmptyValues(t *testing.T) {
 }
 
 func TestMarshalRejectsInvalidOrExcessiveFields(t *testing.T) {
-	for _, x := range []map[string]any{nil, {}, {"": 1}, {"invalid": math.Inf(1)}, {"invalid": math.NaN()},
-		{"invalid": "\xff"}, {"invalid": struct{}{}}, {"inner": map[string]string{"": "bad"}}} {
+	for _, x := range []map[string]any{
+		nil, {}, {"": 1}, {"invalid": math.Inf(1)}, {"invalid": math.NaN()},
+		{"invalid": "\xff"}, {"invalid": struct{}{}}, {"inner": map[string]any{"": "bad"}},
+		{"invalid": int32(1)}, {"invalid": []string{"a"}},
+		{"invalid": []map[string]any{{"a": 1}}}, {"invalid": map[string]string{"a": "b"}},
+	} {
 		if _, ok := Marshal(x); ok {
 			t.Fatalf("accepted invalid field %v", x)
 		}
