@@ -1,8 +1,11 @@
 # NATS JetStream sizes on upgraded packaged installs
 
-This applies to deb/rpm installs of `serviceradar-nats` that were installed
-before JetStream sizing profiles and are now being upgraded. Fresh installs
-already have the change below and need nothing.
+Before upgrading a syslog or legacy JSON trap collector, follow the
+[events backlog precautions](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors)
+even if you already use a sizing profile.
+
+The NATS configuration edit below applies only to deb/rpm installations of
+`serviceradar-nats` that predate JetStream sizing profiles.
 
 ## What changed
 
@@ -33,12 +36,6 @@ Your copy still has the old ceiling:
 
 With the new stream sizes (25.46875 GiB for single-server `small`), a 10G
 ceiling cannot place every stream. Replace that one line.
-
-## Check the events backlog before upgrading
-
-Before the first start of a syslog or legacy JSON trap collector, follow
-[the backlog precautions in Size Edge Storage for Outages](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors).
-Drain the backlog or raise the limit before upgrading to avoid immediate eviction.
 
 ## Procedure
 
