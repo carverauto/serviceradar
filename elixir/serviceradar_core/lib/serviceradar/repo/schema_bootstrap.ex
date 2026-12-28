@@ -77,8 +77,9 @@ defmodule ServiceRadar.Repo.SchemaBootstrap do
     schema_file = baseline_schema_file!(metadata)
     verify_baseline_checksum!(schema_file, metadata)
 
+    versions = baseline_versions!(migrations_path, metadata)
     run_schema_file!(repo, schema_file)
-    mark_baseline_migrations_applied!(repo, migrations_path, metadata)
+    mark_baseline_migrations_applied!(repo, versions)
     record_schema_baseline!(repo, metadata)
     :ok
   end
@@ -370,9 +371,34 @@ defmodule ServiceRadar.Repo.SchemaBootstrap do
     )
   end
 
-  defp mark_baseline_migrations_applied!(repo, migrations_path, %{
-         "included_through" => included_through
-       }) do
+  @doc """
+  Returns the exact replayed versions before applying any DDL. A timestamp
+  below the snapshot high-water mark may have landed on a later branch.
+  """
+  @spec baseline_versions!(Path.t(), map()) :: [integer()]
+  def baseline_versions!(path, %{
+        "migration_versions" => [_ | _] = versions,
+        "included_through" => last
+      }) do
+    available =
+      path
+      |> Path.join("*.exs")
+      |> Path.wildcard()
+      |> MapSet.new(&migration_version_from_file/1)
+
+    if !(versions == Enum.sort(Enum.uniq(versions)) and List.last(versions) == last and
+           Enum.all?(versions, &MapSet.member?(available, &1))) do
+      raise "invalid schema baseline migration versions"
+    end
+
+    versions
+  end
+
+  def baseline_versions!(_path, _metadata) do
+    raise "schema baseline metadata missing migration versions"
+  end
+
+  defp mark_baseline_migrations_applied!(repo, versions) do
     ledger = migration_ledger_table(repo)
 
     repo.query!("""
@@ -382,19 +408,7 @@ defmodule ServiceRadar.Repo.SchemaBootstrap do
     )
     """)
 
-    versions =
-      migrations_path
-      |> Path.join("*.exs")
-      |> Path.wildcard()
-      |> Enum.map(&migration_version_from_file/1)
-      |> Enum.filter(&(&1 <= included_through))
-      |> Enum.sort()
-
     Enum.each(versions, &mark_platform_migration_applied!(repo, ledger, &1))
-  end
-
-  defp mark_baseline_migrations_applied!(_repo, _migrations_path, _metadata) do
-    raise RuntimeError, "schema baseline metadata missing included_through"
   end
 
   defp mark_platform_migration_applied!(repo, ledger, version) when is_integer(version) do

@@ -5,10 +5,10 @@ set -euo pipefail
 #
 # Proves the committed baseline
 #   elixir/serviceradar_core/priv/repo/baseline/platform_schema.sql
-# is identical to the schema produced by replaying every migration up to and
-# including `included_through` (from baseline/metadata.json). This is the exact
-# invariant a fresh install depends on: it loads the baseline, then runs only
-# migrations newer than the marker. If the baseline drifts from the migrations
+# is identical to the schema from replaying the exact versions listed in
+# baseline/metadata.json. A migration can land below the newest timestamp
+# after a snapshot ships. A fresh install only skips listed migrations.
+# If the baseline drifts from the migrations
 # it claims to summarise, fresh installs get a wrong schema. That is how a
 # baseline missing 77 tables shipped and bricked new installs.
 #
@@ -146,7 +146,7 @@ admin_psql -c "CREATE DATABASE \"${replay_db}\""
 echo "==> Loading committed baseline into ${baseline_db}"
 psql -w "${SR_BASELINE_DSN}" -v ON_ERROR_STOP=1 -q -X -f "${SCHEMA_FILE}" >/dev/null
 
-echo "==> Replaying migrations (through ${included_through}) into ${replay_db}"
+echo "==> Replaying exact migrations in baseline ${included_through} into ${replay_db}"
 # Ecto stores its migration ledger in the `platform` prefix
 # (config/test.exs: migration_default_prefix), so the schema must exist before
 # the first migration runs. Startup does the same via ensure_platform_schema!.
@@ -158,7 +158,25 @@ psql -w "${SR_REPLAY_DSN}" -v ON_ERROR_STOP=1 -q -X -c "CREATE SCHEMA IF NOT EXI
   SERVICERADAR_TEST_DATABASE_URL="${SR_REPLAY_DSN}" \
   CNPG_SSL_MODE="${SR_SSLMODE}" \
   CNPG_TLS_SERVER_NAME="${SR_DB_HOST}" \
-    mix ecto.migrate --to "${included_through}"
+    mix run --no-start -e '
+      alias ServiceRadar.Repo.SchemaBootstrap
+      path = Application.app_dir(:serviceradar_core, "priv/repo/migrations")
+      versions = SchemaBootstrap.baseline_versions!(path, SchemaBootstrap.baseline_metadata!())
+      files = Path.wildcard(Path.join(path, "*.exs"))
+      by_version = Enum.group_by(files, &SchemaBootstrap.migration_version_from_file/1)
+
+      migrations =
+        for version <- versions do
+          [file] = Map.fetch!(by_version, version)
+          [module] = for {mod, _} <- Code.compile_file(file), function_exported?(mod, :__migration__, 0), do: mod
+          {version, module}
+        end
+
+      {:ok, ^versions, _} =
+        Ecto.Migrator.with_repo(ServiceRadar.Repo, fn repo ->
+          Ecto.Migrator.run(repo, migrations, :up, all: true)
+        end)
+    '
 )
 
 echo "==> Comparing baseline schema against migration replay"

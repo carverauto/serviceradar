@@ -70,6 +70,39 @@ defmodule ServiceRadar.Repo.SchemaBootstrapTest do
     end
   end
 
+  describe "baseline_versions!/2" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      for version <- [100, 200, 300] do
+        File.write!(Path.join(dir, "#{version}_sample.exs"), "")
+      end
+
+      %{metadata: %{"included_through" => 300, "migration_versions" => [100, 300]}}
+    end
+
+    test "a later merge with an earlier timestamp stays pending", %{
+      tmp_dir: path,
+      metadata: metadata
+    } do
+      assert SchemaBootstrap.baseline_versions!(path, metadata) == [100, 300]
+    end
+
+    test "rejects missing, duplicate, out-of-order or unknown versions", %{
+      tmp_dir: path,
+      metadata: metadata
+    } do
+      for versions <- [nil, [], [100, 200], [100, 100, 300], [200, 100, 300], [100, 250, 300]] do
+        assert_raise RuntimeError, ~r/schema baseline/, fn ->
+          SchemaBootstrap.baseline_versions!(
+            path,
+            Map.put(metadata, "migration_versions", versions)
+          )
+        end
+      end
+    end
+  end
+
   describe "baseline_metadata!/0" do
     test "the committed baseline declares the fields startup reads" do
       metadata = SchemaBootstrap.baseline_metadata!()

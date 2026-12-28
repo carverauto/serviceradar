@@ -529,11 +529,18 @@ def assemble(schema_dump: str, sections: list[str]) -> str:
     return (normalize_schema_dump(schema_dump) + "".join(sections)).rstrip("\n") + "\n"
 
 
-def render_metadata(included_through: int, schema_sha256: str) -> str:
+def render_metadata(included_through: int, schema_sha256: str, ledger: list[int]) -> str:
+    # An older timestamp may land after the dump was generated. Record only
+    # versions actually replayed in the database that produced this snapshot.
+    versions = sorted(ledger)
+    rows = ",\n".join(
+        "    " + ", ".join(map(str, versions[i : i + 6])) for i in range(0, len(versions), 6)
+    )
     return (
         "{\n"
         '  "version": 1,\n'
         f'  "included_through": {included_through},\n'
+        f'  "migration_versions": [\n{rows}\n  ],\n'
         f'  "schema_file": "{SCHEMA_FILE}",\n'
         f'  "schema_sha256": "{schema_sha256}",\n'
         f'  "postgres_major": {POSTGRES_MAJOR},\n'
@@ -602,7 +609,7 @@ def generate(url: str, workspace: pathlib.Path) -> pathlib.Path:
     schema_path = baseline_dir / SCHEMA_FILE
     schema_path.write_text(body)
     sha = hashlib.sha256(body.encode()).hexdigest()
-    (baseline_dir / METADATA_FILE).write_text(render_metadata(through, sha))
+    (baseline_dir / METADATA_FILE).write_text(render_metadata(through, sha, ledger))
     return schema_path
 
 

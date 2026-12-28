@@ -235,7 +235,11 @@ class SchemaBaselineFreshnessTest(unittest.TestCase):
         self.assertTrue(versions, f"no migrations found under {MIGRATIONS}")
 
         included_through = int(self.metadata["included_through"])
-        behind = [v for v in versions if v > included_through]
+        covered = self.metadata["migration_versions"]
+        self.assertEqual(covered, sorted(set(covered)))
+        self.assertEqual(covered[-1], included_through)
+        self.assertTrue(set(covered).issubset(versions))
+        behind = sorted(set(versions) - set(covered))
 
         self.assertLessEqual(
             len(behind),
@@ -279,11 +283,11 @@ class SchemaBaselineReproducesReplayTest(unittest.TestCase):
     def setUp(self) -> None:
         self.metadata = json.loads((ROOT / METADATA).read_text())
         self.schema_sql = (ROOT / BASELINE_DIR / self.metadata["schema_file"]).read_text()
-        through = int(self.metadata["included_through"])
+        versions = set(self.metadata["migration_versions"])
         self.covered = [
             path
             for path in sorted((ROOT / MIGRATIONS).glob("*.exs"))
-            if (m := VERSION_RE.match(path.name)) and int(m.group(1)) <= through
+            if (m := VERSION_RE.match(path.name)) and int(m.group(1)) in versions
         ]
 
     def test_every_covered_seed_is_in_the_baseline(self) -> None:

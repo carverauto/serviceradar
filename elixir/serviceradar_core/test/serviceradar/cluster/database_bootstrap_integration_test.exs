@@ -156,6 +156,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
   } do
     first = run_startup_migrations!(admin_url, scratch_db, subprocess_ca_file)
 
+    assert first["missing_relations"] == []
     assert first["baseline_count"] == 1
     assert first["migration_count"] > 0
     assert first["platform_object_count"] > 0
@@ -201,6 +202,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
 
     second = run_startup_migrations!(admin_url, scratch_db, subprocess_ca_file)
 
+    assert second["missing_relations"] == []
     assert second["baseline_count"] == 1
     assert second["migration_count"] == first["migration_count"]
     assert second["platform_object_count"] == first["platform_object_count"]
@@ -235,7 +237,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
       |> Path.wildcard()
       |> Enum.map(&SchemaBootstrap.migration_version_from_file/1)
 
-    expected_applied = Enum.count(on_disk, &(&1 > included_through))
+    expected_applied = length(on_disk -- metadata["migration_versions"])
 
     # Guard the guard: if the baseline ever covered nothing, the assertion below would pass
     # trivially against a full replay.
@@ -249,13 +251,38 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
            the migrator path applied #{result["applied_count"]} migrations, expected \
            #{expected_applied}.
 
-           #{length(on_disk)} migrations exist on disk and the baseline covers through \
+           #{length(on_disk)} migrations exist on disk and the baseline has high-water mark \
            #{included_through}. Applying all of them means the baseline bootstrap was skipped \
            and every fresh database is back to a full replay -- see issue #4151.
            """
 
     assert result["baseline_count"] == 1
     assert result["recorded_count"] == length(on_disk)
+  end
+
+  test "a database credited by timestamp recovers the missing relations", %{
+    admin_url: admin_url,
+    scratch_db: scratch_db,
+    subprocess_ca_file: subprocess_ca_file
+  } do
+    code =
+      subprocess_preamble() <>
+        ~S'''
+        result = ServiceRadar.TestSupport.BaselineRepairProbe.upgrade!()
+        IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
+        '''
+
+    result = run_subprocess!(admin_url, scratch_db, subprocess_ca_file, code)
+    assert result["missing_after"] == []
+    assert result["repeated"] == []
+    assert Enum.all?(result["credited"], &(&1 not in result["applied"]))
+
+    if 20_261_228_134_000 not in SchemaBootstrap.baseline_metadata!()["migration_versions"] do
+      assert 20_261_226_182_000 in result["credited"]
+      assert "webhook_endpoints" in result["missing_before"]
+      assert "telemetry_writer_settings" in result["missing_before"]
+      assert 20_261_228_134_000 in result["applied"]
+    end
   end
 
   test "the migrator path records the baseline in the repo's configured ledger", %{
@@ -283,7 +310,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
       |> Path.wildcard()
       |> Enum.map(&SchemaBootstrap.migration_version_from_file/1)
 
-    expected_applied = Enum.count(on_disk, &(&1 > included_through))
+    expected_applied = length(on_disk -- metadata["migration_versions"])
 
     # Guard the guard: if the baseline ever covered nothing, the assertion below would pass
     # trivially against a full replay.
@@ -303,7 +330,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
            the migrator path applied #{result["applied_count"]} migrations, expected \
            #{expected_applied}.
 
-           #{length(on_disk)} migrations exist on disk and the baseline covers through \
+           #{length(on_disk)} migrations exist on disk and the baseline has high-water mark \
            #{included_through}. Applying all of them means the baseline marks landed in a \
            ledger the migrator does not read and every fresh database is back to a full \
            replay -- see issue #321.
@@ -909,6 +936,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
       )
 
     IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(%{
+      missing_relations: ServiceRadar.TestSupport.BaselineRepairProbe.missing(),
       migration_count: migration_count,
       baseline_count: baseline_count,
       platform_object_count: platform_object_count,
