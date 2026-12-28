@@ -27,6 +27,35 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventRangeTest do
             ]} = EventRange.buckets([%{bucket: ~U[2026-08-27 10:00:00Z]}])
   end
 
+  test "honors bucket_end for non-hourly windows and falls back to one hour when missing or not after start" do
+    points = [
+      %{bucket: ~U[2026-08-27 10:00:00Z], bucket_end: ~U[2026-08-27 10:01:00.500000Z]},
+      %{bucket: ~U[2026-08-27 10:15:00Z], bucket_end: ~U[2026-08-27 10:30:00Z]},
+      %{bucket: ~U[2026-08-27 11:00:00Z], bucket_end: ~U[2026-08-27 11:00:00Z]},
+      %{bucket: ~U[2026-08-27 12:00:00Z]}
+    ]
+
+    assert {:ok,
+            [
+              %{x: 36, start: "2026-08-27T10:00:00Z", end: "2026-08-27T10:00:59.999999Z"},
+              %{x: 229, start: "2026-08-27T10:15:00Z", end: "2026-08-27T10:29:59.999999Z"},
+              %{x: 423, start: "2026-08-27T11:00:00Z", end: "2026-08-27T11:59:59.999999Z"},
+              %{x: 616, start: "2026-08-27T12:00:00Z", end: "2026-08-27T12:59:59.999999Z"}
+            ]} = EventRange.buckets(points)
+
+    assert {:ok, {~U[2026-08-27 10:00:00Z], ~U[2026-08-27 10:29:59.999999Z]}} =
+             EventRange.selection(points, %{
+               "start" => "2026-08-27T10:00:00Z",
+               "end" => "2026-08-27T10:29:59.999999Z"
+             })
+
+    assert :error =
+             EventRange.selection(points, %{
+               "start" => "2026-08-27T10:00:00Z",
+               "end" => "2026-08-27T10:59:59.999999Z"
+             })
+  end
+
   test "rejects empty, non-list, and partially invalid trend data" do
     assert :error = EventRange.buckets([])
     assert :error = EventRange.buckets(%{bucket: ~U[2026-08-27 10:00:00Z]})

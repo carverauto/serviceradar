@@ -16,7 +16,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventRange do
     case Enum.reduce_while(Enum.with_index(points), {:ok, []}, fn {point, index}, {:ok, acc} ->
            case bucket_start(point) do
              {:ok, start_time} ->
-               end_time = start_time |> DateTime.shift(hour: 1) |> DateTime.add(-1, :microsecond)
+               end_time = bucket_end(point, start_time)
 
                bucket = %{
                  x: x(index, count),
@@ -54,12 +54,24 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventRange do
 
   def selection(_points, _params), do: :error
 
-  defp bucket_start(%{bucket: %DateTime{time_zone: "Etc/UTC", utc_offset: 0, std_offset: 0} = bucket}),
+  defp bucket_start(%{bucket: bucket}), do: utc_or_naive_second(bucket)
+  defp bucket_start(_), do: :error
+
+  defp bucket_end(point, start_time) do
+    with {:ok, raw_end} <- utc_or_naive_second(Map.get(point, :bucket_end)),
+         :gt <- DateTime.compare(raw_end, start_time) do
+      DateTime.add(raw_end, -1, :microsecond)
+    else
+      _ -> start_time |> DateTime.shift(hour: 1) |> DateTime.add(-1, :microsecond)
+    end
+  end
+
+  defp utc_or_naive_second(%DateTime{time_zone: "Etc/UTC", utc_offset: 0, std_offset: 0} = bucket),
     do: {:ok, DateTime.truncate(bucket, :second)}
 
-  defp bucket_start(%{bucket: %NaiveDateTime{} = bucket}) do
+  defp utc_or_naive_second(%NaiveDateTime{} = bucket) do
     {:ok, bucket |> NaiveDateTime.truncate(:second) |> DateTime.from_naive!("Etc/UTC")}
   end
 
-  defp bucket_start(_), do: :error
+  defp utc_or_naive_second(_), do: :error
 end

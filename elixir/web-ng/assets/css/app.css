@@ -4191,6 +4191,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 
 .sr-ops-events-range-selector {
   touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sr-ops-events-range-selector:focus-visible {
@@ -4276,6 +4278,9 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   flex: 1;
   width: 100%;
   min-height: 10rem;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sr-ops-events-grid line {
@@ -4335,6 +4340,9 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   font-size: 11px;
   text-align: center;
   text-anchor: middle;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sr-ops-events-axis .sr-ops-events-y-label {
