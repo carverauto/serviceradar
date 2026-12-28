@@ -1,6 +1,7 @@
 //! Typed BEAM boundary for the persistent membership index; no JSON intermediates.
 use crate::bitmap_index::{
     Index, Instruction, Kind, PendingStatus, Query, Row, Stage, Value, ValuePage, ViewRow,
+    MAX_FACETS,
 };
 use crate::core::arrow_serde::vec_into_binary;
 use rustler::types::list::ListIterator;
@@ -42,7 +43,7 @@ fn rows(term: Term<'_>) -> Result<Vec<Row>, &'static str> {
     list(term, 500, |value| {
         let (ordinal, live, attributes): (u32, bool, Term) =
             value.decode().map_err(|_| "invalid_row")?;
-        let attributes = list(attributes, 32, |attribute| {
+        let attributes = list(attributes, MAX_FACETS, |attribute| {
             let (key, value): (Term, Binary) = attribute.decode().map_err(|_| "invalid_facet")?;
             let value = if value.len() > 256 {
                 Value::Unavailable
@@ -244,7 +245,7 @@ fn bitmap_index_new(
         dictionary,
         epoch,
         kind.into(),
-        list(supported, 32, |value| text(value, 64))?,
+        list(supported, MAX_FACETS, |value| text(value, 64))?,
     )?)))
 }
 #[rustler::nif(schedule = "DirtyCpu")]

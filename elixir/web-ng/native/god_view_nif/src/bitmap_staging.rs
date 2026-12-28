@@ -1,7 +1,7 @@
 //! One bounded unpublished source transaction per index. Partial address pages
 //! never become visible, and dropping a cancelled worker releases its staging.
 use super::addresses::{Entry, STAGE_BYTES};
-use super::{section, Budget, Charge, Error, Index, Row, Status, Value, BATCH_LIMIT};
+use super::{section, Budget, Charge, Error, Index, Row, Status, Value, BATCH_LIMIT, MAX_FACETS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -149,7 +149,7 @@ impl Index {
         let mut live = BTreeMap::new();
         let mut bytes = 65536 + rows.capacity() * std::mem::size_of::<Row>();
         for (id, current, attrs) in &rows {
-            if *id == 0 || live.insert(*id, *current).is_some() || attrs.len() > 32 {
+            if *id == 0 || live.insert(*id, *current).is_some() || attrs.len() > MAX_FACETS {
                 return Err("invalid_row");
             }
             bytes += attrs.capacity() * std::mem::size_of::<(String, Value)>();
