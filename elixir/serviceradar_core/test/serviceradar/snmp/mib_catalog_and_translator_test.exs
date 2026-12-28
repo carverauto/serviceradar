@@ -117,6 +117,19 @@ defmodule ServiceRadar.SNMP.MibCatalogAndTranslatorTest do
         is_bits: true,
         enumerations: [{0, "overtemp"}, {1, "fanFail"}],
         objects: []
+      },
+      "1.3.6.1.4.1.59999.1.3" => %{
+        oid: "1.3.6.1.4.1.59999.1.3",
+        name: "eventDescription",
+        module: "SYNTH-ENV-MIB",
+        pack: "vendor",
+        kind: "scalar",
+        severity: nil,
+        display_hint: nil,
+        units: nil,
+        is_bits: false,
+        enumerations: [],
+        objects: []
       }
     }
   end
@@ -296,6 +309,10 @@ defmodule ServiceRadar.SNMP.MibCatalogAndTranslatorTest do
               %{"oid" => "1.3.6.1.2.1.2.2.1.8.9", "value" => "INTEGER: 1"},
               %{"oid" => "1.3.6.1.4.1.59999.1.1.0", "value" => "42"},
               %{"oid" => "1.3.6.1.4.1.59999.1.2.0", "value" => "3"},
+              %{
+                "oid" => "1.3.6.1.4.1.59999.1.3.0",
+                "value" => "OCTET STRING: synth port 4 online"
+              },
               %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: synth-secret"}
             ]
           }
@@ -306,6 +323,8 @@ defmodule ServiceRadar.SNMP.MibCatalogAndTranslatorTest do
       assert translated["event_name"] == "SYNTH-IF-MIB::linkDown"
       assert translated["body"] =~ "linkDown from 192.0.2.10:"
       assert translated["body"] =~ "down (2)"
+      assert translated["body"] =~ "eventDescription synth port 4 online"
+      refute translated["body"] =~ "OCTET STRING:"
       refute translated["body"] =~ "synth-secret"
 
       snmp = translated["attributes"]["snmp"]
@@ -316,6 +335,11 @@ defmodule ServiceRadar.SNMP.MibCatalogAndTranslatorTest do
       assert snmp["vars"]["ifOperStatus.9"] == "up (1)"
       assert snmp["vars"]["tempReading"] == "42 celsius"
       assert snmp["vars"]["alarmFlags"] == "overtemp, fanFail"
+      assert snmp["vars"]["eventDescription"] == "synth port 4 online"
+
+      desc_vb = Enum.find(snmp["varbinds"], &(&1["oid"] == "1.3.6.1.4.1.59999.1.3.0"))
+      assert desc_vb["value"] == "OCTET STRING: synth port 4 online"
+      assert desc_vb["display_value"] == "synth port 4 online"
 
       comm_vb = Enum.find(snmp["varbinds"], &(&1["oid"] == "1.3.6.1.6.3.18.1.4.0"))
       assert comm_vb["value"] == "[REDACTED]"

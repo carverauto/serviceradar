@@ -369,7 +369,10 @@ defmodule ServiceRadar.SNMP.MibTranslator do
   end
 
   defp format_raw_value(nil), do: ""
-  defp format_raw_value(value) when is_binary(value), do: value
+
+  defp format_raw_value(value) when is_binary(value),
+    do: String.replace_prefix(value, "OCTET STRING: ", "")
+
   defp format_raw_value(value) when is_integer(value), do: Integer.to_string(value)
   defp format_raw_value(value), do: inspect(value)
 

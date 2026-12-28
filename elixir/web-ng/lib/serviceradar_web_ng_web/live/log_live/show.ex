@@ -29,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
      |> assign(:page_title, "Log Viewer")
      |> assign(:log_id, nil)
      |> assign(:log, nil)
+     |> assign(:raw_log, nil)
      |> assign(:resource_context, nil)
      |> assign(:signal_display, nil)
      |> assign(:trap_view, nil)
@@ -63,9 +64,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
     # The collector's network source is distinct from the resource described by the log.
     source_scope = if ResourceDetail.inventory?(socket.assigns.current_scope), do: socket.assigns.current_scope
-    {log, error} = load_log(result, source_scope)
+    {raw_log, error} = load_log(result, source_scope)
+    log = MibTranslator.translate_log(raw_log)
+    trap_view = MibTranslator.trap_view_model(raw_log)
     # Side stream: related entries (service/time context). SRQL chrome: this log.
-    stream_query = stream_query_for_log(log)
+    stream_query = stream_query_for_log(raw_log)
 
     {stream, next_cursor, prev_cursor} =
       load_stream_page(stream_query, log, log_id, nil, socket.assigns.current_scope)
@@ -87,10 +90,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     {:noreply,
      socket
      |> assign(:log_id, log_id)
+     |> assign(:raw_log, raw_log)
      |> assign(:log, log)
      |> assign(:resource_context, context)
-     |> assign(:signal_display, build_signal_display(log))
-     |> assign(:trap_view, MibTranslator.trap_view_model(log))
+     |> assign(:signal_display, build_signal_display(raw_log))
+     |> assign(:trap_view, trap_view)
      |> assign(:show_raw_oids, false)
      |> assign(:error, error)
      |> assign(:stream_entries, stream)
@@ -111,7 +115,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   end
 
   def handle_event("toggle_raw_oids", _params, socket) do
-    {:noreply, assign(socket, :show_raw_oids, not socket.assigns.show_raw_oids)}
+    show_raw_oids = not socket.assigns.show_raw_oids
+    active = active_log(socket.assigns.log, socket.assigns.raw_log, show_raw_oids)
+
+    {:noreply,
+     socket
+     |> assign(:show_raw_oids, show_raw_oids)
+     |> assign(:page_title, page_title_for(active, socket.assigns.log_id))}
   end
 
   def handle_event("set_body_mode", %{"mode" => mode}, socket) when mode in ~w(parsed raw json highlighted) do
@@ -161,7 +171,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
   def handle_event("copy_json", _params, socket) do
     text =
-      case socket.assigns.log do
+      case active_log(socket.assigns.log, socket.assigns.raw_log, socket.assigns.show_raw_oids) do
         %{} = log ->
           log
           |> Map.delete("source_device_uid")
@@ -177,7 +187,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
   def handle_event("copy_message", _params, socket) do
     text =
-      case socket.assigns.log do
+      case active_log(socket.assigns.log, socket.assigns.raw_log, socket.assigns.show_raw_oids) do
         %{} = log -> display_message(log)
         _ -> ""
       end
@@ -265,8 +275,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   @impl true
   def render(assigns) do
     assigns =
-      assign(
-        assigns,
+      assigns
+      |> assign(:active_log, active_log(assigns.log, assigns.raw_log, assigns.show_raw_oids))
+      |> assign(
         :visible_stream,
         DetailStreamComponents.filter_stream_entries(
           assigns.stream_entries,
@@ -286,7 +297,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
         </div>
 
         <div
-          :if={is_map(@log)}
+          :if={is_map(@active_log)}
           class="grid min-h-0 min-w-0 max-w-full flex-1 grid-cols-1 overflow-hidden border-t border-sr-line lg:grid-cols-[15.5rem_minmax(0,1fr)] xl:grid-cols-[16.5rem_minmax(0,1fr)]"
         >
           <%!-- Desktop-only stream; mobile is detail-only --%>
@@ -301,7 +312,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
             selected_id={@log_id}
             stream_severity={@stream_severity}
             severity_filters={~w(all info warn error debug)}
-            context_label={Map.get(@log, "service_name")}
+            context_label={Map.get(@active_log, "service_name")}
             stream_query={@stream_query || Map.get(@srql, :query)}
             editable_query={true}
             has_prev={@stream_page > 1}
@@ -311,17 +322,17 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
           <section class="flex min-h-0 min-w-0 flex-col overflow-hidden lg:border-l lg:border-sr-line">
             <.log_detail_header
-              log={@log}
+              log={@active_log}
               log_id={@log_id}
               can_create_rules?={can_create_rules?(@current_scope)}
             />
-            <.log_meta_strip log={@log} timezone={@current_scope.user.timezone} />
+            <.log_meta_strip log={@active_log} timezone={@current_scope.user.timezone} />
 
             <div class="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-5">
-              <.log_message_hero log={@log} body_mode={@body_mode} />
+              <.log_message_hero log={@active_log} body_mode={@body_mode} />
               <SnmpTrapPanel.panel
                 :if={is_map(@trap_view)}
-                log={@log}
+                log={@active_log}
                 trap_view={@trap_view}
                 show_raw_oids={@show_raw_oids}
               />
@@ -330,8 +341,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
                 context={@resource_context}
                 timezone={@current_scope.user.timezone}
               />
-              <.log_ingest_identity log={@log} />
-              <.log_attributes_panel log={@log} />
+              <.log_ingest_identity log={@active_log} />
+              <.log_attributes_panel log={@active_log} />
               <.signal_display_panel
                 :if={is_list(@signal_display)}
                 id="log-signal-display"
@@ -357,7 +368,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
         :if={@show_rule_builder}
         module={PromotionRuleBuilder}
         id="rule-builder"
-        log={@log}
+        log={@active_log}
         current_scope={@current_scope}
       />
     </Layouts.app>
@@ -440,8 +451,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       {:ok, %{"results" => results} = resp} when is_list(results) ->
         entries =
           results
+          |> Enum.map(&redact_log_record/1)
+          |> MibTranslator.translate_logs()
           |> Enum.with_index()
-          |> Enum.map(fn {row, idx} -> row |> redact_log_record() |> stream_entry(idx) end)
+          |> Enum.map(fn {row, idx} -> stream_entry(row, idx) end)
 
         entries =
           if is_nil(cursor) and is_map(log) do
@@ -604,8 +617,36 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     end
   end
 
+  defp active_log(_log, raw_log, true) when is_map(raw_log), do: raw_log
+  defp active_log(log, _raw_log, _show_raw_oids), do: log
+
+  defp display_headline(%{} = log) do
+    body = display_message(log)
+
+    case resolved_snmp_trap_name(log) do
+      name when is_binary(name) and name != "" ->
+        if body == "", do: name, else: summarize_headline(body)
+
+      _ ->
+        log_headline(body)
+    end
+  end
+
+  defp display_headline(_), do: nil
+
+  defp resolved_snmp_trap_name(%{} = log) do
+    case parse_attributes(Map.get(log, "attributes")) do
+      %{"snmp" => %{"trap" => %{"resolved" => true, "name" => name}}}
+      when is_binary(name) and name != "" ->
+        name
+
+      _ ->
+        nil
+    end
+  end
+
   defp page_title_for(%{} = log, log_id) do
-    case log_headline(display_message(log)) do
+    case display_headline(log) do
       nil -> "Log · #{String.slice(to_string(log_id), 0, 8)}"
       title -> title
     end
@@ -618,8 +659,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   attr(:can_create_rules?, :boolean, default: false)
 
   defp log_detail_header(assigns) do
-    body = display_message(assigns.log)
-    title = log_headline(body) || "Log entry"
+    title = display_headline(assigns.log) || "Log entry"
 
     assigns =
       assigns
