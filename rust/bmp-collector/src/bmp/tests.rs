@@ -48,52 +48,54 @@ fn route_frame(announced: &[u8], withdrawn: &[u8], attributes: &[u8]) -> Bytes {
     )
 }
 
-fn mp_attribute(kind: u8, count: usize) -> Vec<u8> {
+fn mp_attribute_with_nlri(flags: u8, kind: u8, nlri: &[u8]) -> Vec<u8> {
     let mut body = vec![0, 2, 1]; // IPv6 unicast.
     if kind == 14 {
         body.push(16);
         body.extend_from_slice(&[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         body.push(0);
     }
-    body.extend_from_slice(&[32, 0x20, 1, 0xd, 0xb8].repeat(count));
-    let mut attribute = vec![0x90, kind];
+    body.extend_from_slice(nlri);
+    let mut attribute = vec![flags, kind];
     attribute.extend_from_slice(&(body.len() as u16).to_be_bytes());
     attribute.extend_from_slice(&body);
     attribute
 }
 
+fn mp_attribute(kind: u8, count: usize) -> Vec<u8> {
+    mp_attribute_with_nlri(0x90, kind, &[32, 0x20, 1, 0xd, 0xb8].repeat(count))
+}
+
 #[derive(Clone)]
 struct TestSink {
-    updates: tokio::sync::mpsc::Sender<arancini_lib::update::Update>,
+    updates: tokio::sync::mpsc::Sender<crate::model::RouteUpdate>,
     peers: tokio::sync::mpsc::Sender<(std::net::IpAddr, crate::model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::Sender<(std::net::IpAddr, crate::model::RouterEventPayload)>,
     order: tokio::sync::mpsc::UnboundedSender<String>,
 }
 
-impl UpdateSender for TestSink {
-    fn send<'a>(
+impl BmpEventSender for TestSink {
+    fn send_route_update<'a>(
         &'a self,
-        update: arancini_lib::update::Update,
+        route: crate::model::RouteUpdate,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
-            let kind = if update.synthetic {
+            let kind = if route.update.synthetic {
                 "update:synthetic_withdraw"
-            } else if update.announced {
+            } else if route.update.announced {
                 "update:announce"
             } else {
                 "update:withdraw"
             };
             self.updates
-                .send(update)
+                .send(route)
                 .await
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
             let _ = self.order.send(kind.to_string());
             Ok(())
         })
     }
-}
 
-impl BmpEventSender for TestSink {
     fn send_peer_event<'a>(
         &'a self,
         router_addr: std::net::IpAddr,
@@ -128,7 +130,7 @@ impl BmpEventSender for TestSink {
 }
 
 struct TestReceivers {
-    updates: tokio::sync::mpsc::Receiver<arancini_lib::update::Update>,
+    updates: tokio::sync::mpsc::Receiver<crate::model::RouteUpdate>,
     peers: tokio::sync::mpsc::Receiver<(std::net::IpAddr, crate::model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::Receiver<(std::net::IpAddr, crate::model::RouterEventPayload)>,
     order: tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -269,11 +271,12 @@ async fn rejects_combined_nlri_before_sending_and_preserves_valid_controls() {
         .await
         .unwrap();
     for _ in 0..8192 {
-        let update = rx.try_recv().unwrap();
-        assert!(update.announced);
-        assert_eq!(update.prefix_len, 24);
+        let route = rx.try_recv().unwrap();
+        assert_eq!(route.path_id, None);
+        assert!(route.update.announced);
+        assert_eq!(route.update.prefix_len, 24);
         assert_eq!(
-            update.prefix_addr,
+            route.update.prefix_addr,
             "::ffff:192.0.2.0".parse::<std::net::IpAddr>().unwrap()
         );
     }
@@ -296,6 +299,8 @@ async fn rejects_combined_nlri_before_sending_and_preserves_valid_controls() {
             &[mp_attribute(14, 4096), mp_attribute(14, 4097)].concat(),
         ),
         route_frame(&path_prefixes, &[], &[]),
+        route_frame(&[], &[], &mp_attribute_with_nlri(0x90, 14, &path_prefixes)),
+        route_frame(&[], &[], &mp_attribute_with_nlri(0x90, 15, &path_prefixes)),
     ];
     for mut frame in oversized {
         let error = process_bmp_message::<MemoryStore, _>(
@@ -324,7 +329,7 @@ async fn rejects_combined_nlri_before_sending_and_preserves_valid_controls() {
         .unwrap();
     let mut directions = Vec::new();
     for _ in 0..4 {
-        directions.push(rx.try_recv().unwrap().announced);
+        directions.push(rx.try_recv().unwrap().update.announced);
     }
     assert_eq!(directions, [true, false, true, false]);
     assert!(rx.try_recv().is_err());
@@ -334,18 +339,57 @@ mod withdrawals;
 
 #[test]
 fn rejects_truncated_nlri_in_both_modes() {
-    let mut bytes = route_frame(&[0xfe, 1, 2], &[], &[]);
-    let error = decode_bmp_message(&mut bytes).expect_err("no complete path or prefix");
-    assert!(format!("{error:#}").contains("NLRI"));
+    for mut bytes in [
+        route_frame(&[0xfe, 1, 2], &[], &[]),
+        route_frame(&[], &[0xfe, 1, 2], &[]),
+        route_frame(&[], &[], &mp_attribute_with_nlri(0x90, 14, &[128, 0x20, 1])),
+        route_frame(&[], &[], &mp_attribute_with_nlri(0x90, 15, &[128, 0x20, 1])),
+        route_frame(&[], &[], &mp_attribute_with_nlri(0xd0, 14, &[128, 0x20, 1])),
+        route_frame(&[], &[], &mp_attribute_with_nlri(0xd0, 15, &[128, 0x20, 1])),
+    ] {
+        let error = decode_bmp_message(&mut bytes).expect_err("no complete path or prefix");
+        assert!(format!("{error:#}").contains("NLRI"), "{error:#}");
+    }
 }
 
 #[hegel::test]
 fn retries_route_monitoring_with_add_path(tc: hegel::TestCase) {
     use hegel::generators as gs;
 
+    let announce = tc.draw(gs::booleans());
+    let multiprotocol = tc.draw(gs::booleans());
+    if multiprotocol {
+        // First octet >= 0x81 cannot describe a plain IPv6 prefix length (max 128).
+        let id = tc.draw(gs::integers::<u32>()) | 0x8100_0000;
+        let flags = if tc.draw(gs::booleans()) { 0xd0 } else { 0x90 };
+        let kind = if announce { 14 } else { 15 };
+        let mut nlri = id.to_be_bytes().to_vec();
+        nlri.extend_from_slice(&[32, 0x20, 1, 0xd, 0xb8]);
+        let mut frame = route_frame(&[], &[], &mp_attribute_with_nlri(flags, kind, &nlri));
+        let decoded = decode_bmp_message(&mut frame).unwrap();
+        let BmpMessageBody::RouteMonitoring(monitor) = decoded.message_body else {
+            panic!("expected route monitoring");
+        };
+        let BgpMessage::Update(update) = monitor.bgp_message else {
+            panic!("expected BGP update");
+        };
+        let nlri = if announce {
+            update.attributes.get_reachable_nlri().expect("MP_REACH_NLRI")
+        } else {
+            update
+                .attributes
+                .get_unreachable_nlri()
+                .expect("MP_UNREACH_NLRI")
+        };
+        assert_eq!(nlri.prefixes.len(), 1);
+        assert_eq!(nlri.prefixes[0].path_id, Some(id));
+        assert_eq!(nlri.prefixes[0].prefix.to_string(), "2001:db8::/32");
+        assert!(frame.is_empty());
+        return;
+    }
+
     // The first octet cannot describe a plain IPv4 prefix length.
     let id = tc.draw(gs::integers::<u32>()) | 0x8000_0000;
-    let announce = tc.draw(gs::booleans());
     let mut nlri = id.to_be_bytes().to_vec();
     nlri.extend_from_slice(&[24, 203, 0, 113]);
     let mut frame = if announce {

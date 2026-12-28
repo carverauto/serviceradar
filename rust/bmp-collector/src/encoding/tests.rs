@@ -1,5 +1,5 @@
 use super::*;
-use arancini_lib::update::UpdateAttributes;
+use arancini_lib::update::{Update, UpdateAttributes};
 use chrono::Utc;
 use hegel::{TestCase, generators as gs};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -101,13 +101,22 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
     a.mp_unreach_afi = draw_u16();
     a.mp_unreach_safi = draw_u8();
 
-    let bytes = encode(&event).unwrap();
+    let path_id = draw_u32();
+    let route = RouteUpdate {
+        update: event.clone(),
+        path_id,
+    };
+
+    let bytes = encode(&route).unwrap();
     let mut remaining = bytes.as_ref();
     let reader =
         capnp::serialize::read_message_from_flat_slice(&mut remaining, Default::default()).unwrap();
     let r = reader.get_root::<update::Reader>().unwrap();
     assert!(remaining.is_empty());
-    assert!(!format!("{r:?}").is_empty());
+    let debug_text = format!("{r:?}");
+    assert!(debug_text.contains("pathId = "));
+    assert!(debug_text.contains("hasPathId = "));
+    assert_eq!(r.get_has_path_id().then(|| r.get_path_id()), route.path_id);
     assert_eq!(r.get_time_received_ns(), 1_750_000_000_123_456_789);
     assert_eq!(
         r.get_time_bmp_header_ns(),
@@ -223,19 +232,27 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
 fn oversized_path_uses_extra_segments_and_bad_timestamps_do_not_wrap() {
     let mut event = fixture(true);
     Arc::make_mut(&mut event.attrs).as_path = vec![64496; 1024];
-    let bytes = encode(&event).unwrap();
+    let bytes = encode(&RouteUpdate {
+        update: event.clone(),
+        path_id: Some(0xf000_0001),
+    })
+    .unwrap();
     let reader =
         capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), Default::default())
             .unwrap();
-    let path = reader
-        .get_root::<update::Reader>()
-        .unwrap()
-        .get_as_path()
-        .unwrap();
+    let root = reader.get_root::<update::Reader>().unwrap();
+    assert_eq!(root.get_has_path_id().then(|| root.get_path_id()), Some(0xf000_0001));
+    let path = root.get_as_path().unwrap();
     assert_eq!(path.len(), 1024);
     assert_eq!(path.get(1023), 64496);
     event.time_received_ns = chrono::DateTime::from_timestamp_nanos(-1);
-    assert!(encode(&event).is_err());
+    assert!(
+        encode(&RouteUpdate {
+            update: event,
+            path_id: None,
+        })
+        .is_err()
+    );
 }
 
 #[test]
@@ -257,10 +274,14 @@ fn bench_bmp_encoding() {
         attrs.as_path = vec![64496; size];
         attrs.communities = vec![(64496, 18); 4];
         attrs.large_communities = vec![(64496, 1, 2); 2];
-        let payload = encode(&event).unwrap();
+        let route = RouteUpdate {
+            update: event,
+            path_id: None,
+        };
+        let payload = encode(&route).unwrap();
         println!("path={size} frame_bytes={}", payload.len());
         criterion.bench_function(&format!("bmp/encode/{size}"), |b| {
-            b.iter(|| encode(black_box(&event)).unwrap())
+            b.iter(|| encode(black_box(&route)).unwrap())
         });
         criterion.bench_function(&format!("bmp/retry/{size}"), |b| {
             b.iter(|| black_box(&payload).clone())

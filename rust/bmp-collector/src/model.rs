@@ -1,3 +1,4 @@
+use arancini_lib::update::Update;
 use bgpkit_parser::bmp::messages::{BmpPeerType, BmpPerPeerHeader, PeerDownReason};
 use bgpkit_parser::models::{BgpMessage, CapabilityValue, ParamValue};
 use chrono::{DateTime, Utc};
@@ -5,6 +6,12 @@ pub use serviceradar_telemetry_proto::{
     BmpPeerEvent as PeerEventPayload, BmpRouterEvent as RouterEventPayload,
 };
 use std::net::IpAddr;
+
+#[derive(Debug, Clone)]
+pub struct RouteUpdate {
+    pub update: Update,
+    pub path_id: Option<u32>,
+}
 
 pub fn peer_up_payload(
     router_addr: IpAddr,

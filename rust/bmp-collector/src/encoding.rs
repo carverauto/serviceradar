@@ -1,9 +1,9 @@
 //! Unpacked Arancini Update frames on the route subjects. IPv4 addresses
 //! use the same 16-byte mapped representation as the Arancini bridge.
 
+use crate::model::RouteUpdate;
 use crate::update_capnp::update;
 use anyhow::{Context, Result};
-use arancini_lib::update::Update;
 use bytes::Bytes;
 use capnp::message::{Builder, ScratchSpaceHeapAllocator};
 use capnp::{Word, serialize};
@@ -25,7 +25,8 @@ fn unix_ns(time: chrono::DateTime<chrono::Utc>) -> Result<u64> {
         .context("BMP timestamp outside the Arancini nanosecond range")
 }
 
-pub fn encode(update: &Update) -> Result<Bytes> {
+pub fn encode(route_update: &RouteUpdate) -> Result<Bytes> {
+    let update = &route_update.update;
     // Typical routes fit on the stack. Cap'n Proto adds heap segments for
     // larger paths or community lists. Only the framed output escapes.
     let mut scratch = [capnp::word(0, 0, 0, 0, 0, 0, 0, 0); 128];
@@ -42,6 +43,10 @@ pub fn encode(update: &Update) -> Result<Bytes> {
     route.set_peer_asn(update.peer_asn);
     route.set_prefix_addr(&address(update.prefix_addr));
     route.set_prefix_len(update.prefix_len);
+    if let Some(path_id) = route_update.path_id {
+        route.set_path_id(path_id);
+        route.set_has_path_id(true);
+    }
     route.set_is_post_policy(update.is_post_policy);
     route.set_is_adj_rib_out(update.is_adj_rib_out);
     route.set_announced(update.announced);

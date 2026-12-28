@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::encoding;
-use crate::model::{PeerEventPayload, RouterEventPayload};
+use crate::model::{PeerEventPayload, RouteUpdate, RouterEventPayload};
 use async_nats::{Subject, jetstream};
 use bytes::Bytes;
 use log::{debug, warn};
@@ -13,7 +13,6 @@ mod stream;
 #[cfg(test)]
 mod tests;
 use anyhow::{Context, Result};
-use arancini_lib::sender::UpdateSender;
 use arancini_lib::update::Update;
 use async_nats::ConnectOptions;
 use std::future::Future;
@@ -25,7 +24,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
-pub trait BmpEventSender: Send + Sync {
+pub trait BmpEventSender: Send + Sync + 'static {
+    fn send_route_update<'a>(
+        &'a self,
+        update: crate::model::RouteUpdate,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+
     fn send_peer_event<'a>(
         &'a self,
         router_addr: IpAddr,
@@ -110,14 +114,20 @@ impl Publisher {
         })
     }
 
-    async fn publish_update(&self, update: &Update) -> Result<()> {
+    async fn publish_update(&self, route: &RouteUpdate) -> Result<()> {
+        let update = &route.update;
         let subject = subject_for_update(&self.config.subject_prefix, update);
-        let payload = encoding::encode(update)?;
+        let payload = encoding::encode(route)?;
         let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
-            "published arancini update router={} peer={} prefix={}/{} to {}",
-            update.router_addr, update.peer_addr, update.prefix_addr, update.prefix_len, subject
+            "published arancini update router={} peer={} prefix={}/{} path_id={:?} to {}",
+            update.router_addr,
+            update.peer_addr,
+            update.prefix_addr,
+            update.prefix_len,
+            route.path_id,
+            subject
         );
         Ok(())
     }
@@ -285,16 +295,14 @@ fn path_exists(path: &str) -> bool {
     Path::new(path).exists()
 }
 
-impl UpdateSender for Publisher {
-    fn send<'a>(
+impl BmpEventSender for Publisher {
+    fn send_route_update<'a>(
         &'a self,
-        update: Update,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+        update: RouteUpdate,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move { self.publish_update(&update).await })
     }
-}
 
-impl BmpEventSender for Publisher {
     fn send_peer_event<'a>(
         &'a self,
         router_addr: IpAddr,

@@ -8,21 +8,24 @@ one place. Both Cargo and Bazel resolve its revision from the workspace lock.
 
 - Receive BMP v3 frames over TCP. Bound frame size, elapsed read time,
   connection count and the combined number of prefixes per update. Retry
-  Add-Path when the parser reports malformed NLRI, including a warning that
-  would silently drop all prefixes. A second malformed result fails the frame.
+  Add-Path when the parser reports malformed classic or multiprotocol NLRI,
+  including warnings that would otherwise drop prefixes into raw attributes.
+  A second malformed result fails the frame before dispatch.
 - Use one `ARANCINI_CAUSAL` stream. The subject selects the decoder. Route
   announcements and withdrawals both use `arancini.updates.>`. A standard,
-  unpacked Cap'n Proto `Update` carries direction, attributes and timestamps.
-  The writer reads segments from the message. Presence bits distinguish
-  absent attributes from zero, and the BMP header timestamp remains absent
-  when the sender supplied zero. Receipt time can still date the stored row.
+  unpacked Cap'n Proto `Update` carries direction, optional Add-Path ID,
+  attributes and timestamps. The writer reads segments from the message.
+  Presence bits distinguish absent attributes and path IDs from zero, and
+  the BMP header timestamp remains absent when the sender supplied zero.
+  Receipt time can still date the stored row.
 - Use `BmpPeerEvent` on `arancini.peers.>` and `BmpRouterEvent` on
   `arancini.routers.>`. The writer forwards typed state and the source
   sequence to Core. The dedicated state owners project peer and router
   transitions. The writer handles the routing and event rows.
 - Reject invalid frames before storing rows. There is no format probing
-  or second JSON consumer. Validate the subject suffix against the decoded
-  record so ingress and state projection agree on the router.
+  or second JSON consumer. Require a non-empty subject suffix under
+  `arancini.updates.>`, `arancini.peers.>` or `arancini.routers.>`, and
+  dead-letter bare subjects or invalid wire payloads.
 - Keep the collector's bounded publish queue and explicit acknowledgement
   deadline. A full stream rejects a new message, and a rejected publish
   fails the router session. The stream retains admitted data for replay.

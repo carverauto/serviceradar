@@ -6,7 +6,8 @@ use bgpkit_parser::bmp::messages::{
     parse_peer_down_notification, parse_per_peer_header, parse_route_mirroring, parse_stats_report,
     parse_termination_message,
 };
-use bgpkit_parser::models::{Afi, Asn, AsnLength, BgpMessage, BgpOpenMessage};
+use bgpkit_parser::error::BgpValidationWarning;
+use bgpkit_parser::models::{Afi, Asn, AsnLength, AttrType, BgpMessage, BgpOpenMessage};
 use bytes::Bytes;
 use log::debug;
 use std::net::Ipv4Addr;
@@ -110,20 +111,7 @@ fn parse_route_monitoring_with_add_path_retry(
     let attempt = |add_path| -> Result<_> {
         let mut cursor = data.clone();
         let message = parse_bgp_message(&mut cursor, add_path, asn_len)?;
-        // A lenient parse can return a successful UPDATE with an empty list
-        // when the path identifier was mistaken for an IPv4 prefix length.
-        if let BgpMessage::Update(update) = &message
-            && update
-                .attributes
-                .validation_warnings()
-                .iter()
-                .any(|warning| {
-                    matches!(
-                        warning,
-                        bgpkit_parser::error::BgpValidationWarning::MalformedNlri { .. }
-                    )
-                })
-        {
+        if has_malformed_nlri(&message) {
             anyhow::bail!("malformed route-monitoring NLRI");
         }
         Ok((cursor, message))
@@ -139,6 +127,30 @@ fn parse_route_monitoring_with_add_path_retry(
         bgp_message,
         tlvs: Vec::new(),
     })
+}
+
+fn has_malformed_nlri(message: &BgpMessage) -> bool {
+    let BgpMessage::Update(update) = message else {
+        return false;
+    };
+    update
+        .attributes
+        .validation_warnings()
+        .iter()
+        .any(|warning| {
+            matches!(
+                warning,
+                BgpValidationWarning::MalformedNlri { .. }
+                    | BgpValidationWarning::OptionalAttributeError {
+                        attr_type: AttrType::MP_REACHABLE_NLRI | AttrType::MP_UNREACHABLE_NLRI,
+                        ..
+                    }
+                    | BgpValidationWarning::PartialAttributeError {
+                        attr_type: AttrType::MP_REACHABLE_NLRI | AttrType::MP_UNREACHABLE_NLRI,
+                        ..
+                    }
+            )
+        })
 }
 
 fn parse_peer_up_notification_lenient(

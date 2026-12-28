@@ -2,15 +2,15 @@ use super::*;
 
 #[derive(Clone)]
 struct SessionTestSink {
-    updates: tokio::sync::mpsc::UnboundedSender<arancini_lib::update::Update>,
+    updates: tokio::sync::mpsc::UnboundedSender<model::RouteUpdate>,
     peers: tokio::sync::mpsc::UnboundedSender<(std::net::IpAddr, model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::UnboundedSender<(std::net::IpAddr, model::RouterEventPayload)>,
 }
 
-impl UpdateSender for SessionTestSink {
-    fn send<'a>(
+impl BmpEventSender for SessionTestSink {
+    fn send_route_update<'a>(
         &'a self,
-        update: arancini_lib::update::Update,
+        update: model::RouteUpdate,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
             self.updates
@@ -18,9 +18,7 @@ impl UpdateSender for SessionTestSink {
                 .map_err(|err| anyhow::anyhow!("{err}"))
         })
     }
-}
 
-impl BmpEventSender for SessionTestSink {
     fn send_peer_event<'a>(
         &'a self,
         router_addr: std::net::IpAddr,
@@ -47,7 +45,7 @@ impl BmpEventSender for SessionTestSink {
 }
 
 struct SessionTestReceivers {
-    _updates: tokio::sync::mpsc::UnboundedReceiver<arancini_lib::update::Update>,
+    _updates: tokio::sync::mpsc::UnboundedReceiver<model::RouteUpdate>,
     _peers: tokio::sync::mpsc::UnboundedReceiver<(std::net::IpAddr, model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::UnboundedReceiver<(std::net::IpAddr, model::RouterEventPayload)>,
 }

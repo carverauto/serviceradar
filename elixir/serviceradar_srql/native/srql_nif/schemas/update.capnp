@@ -44,6 +44,8 @@ struct Update {
     hasMpReachSafi      @38 :Bool;
     hasMpUnreachAfi     @39 :Bool;
     hasMpUnreachSafi    @40 :Bool;
+    pathId              @41 :UInt32;
+    hasPathId           @42 :Bool;
 }
 
 struct Community {

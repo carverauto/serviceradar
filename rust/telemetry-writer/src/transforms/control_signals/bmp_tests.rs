@@ -94,6 +94,7 @@ fn unaligned_message_preserves_attributes_and_reuses_the_event_id() {
         let metadata = &bmp["metadata"];
         assert_eq!(metadata["router_addr"], "192.0.2.1");
         assert_eq!(metadata["peer_bgp_id"], "192.0.2.3");
+        assert!(metadata["path_id"].is_null());
         assert_eq!(metadata["is_post_policy"], true);
         assert_eq!(metadata["is_adj_rib_out"], true);
         let attrs = &metadata["attrs"];
@@ -136,6 +137,8 @@ fn route_preserves_zero_vs_absent_attributes_and_zero_header_timestamp() {
     update.set_peer_asn(64496);
     update.set_prefix_addr(&[203, 0, 113, 0]);
     update.set_prefix_len(24);
+    update.set_path_id(0);
+    update.set_has_path_id(true);
     update.set_announced(true);
     update.set_time_bmp_header_ns(0);
     update.set_time_received_ns(observed_ns() as u64 + 1_000_000_000);
@@ -172,6 +175,7 @@ fn route_preserves_zero_vs_absent_attributes_and_zero_header_timestamp() {
     for doc in [&bmp["metadata"], &event["metadata"], &event["unmapped"]] {
         assert_eq!(doc["time_bmp_header_ns"], "1970-01-01T00:00:00Z");
         assert_eq!(doc["time_received_ns"], "2026-01-02T03:04:06.123456Z");
+        assert_eq!(doc["path_id"], 0);
         let attrs = &doc["attrs"];
         assert!(attrs["next_hop"].is_null());
         for present_zero in [
@@ -203,6 +207,41 @@ fn route_preserves_zero_vs_absent_attributes_and_zero_header_timestamp() {
     assert_eq!(bmp["time"], "2025-06-15 15:06:40.000000");
     assert_eq!(bmp["metadata"]["time_bmp_header_ns"], "1970-01-01T00:00:00Z");
     assert_eq!(bmp["metadata"]["time_received_ns"], "1970-01-01T00:00:00Z");
+    assert!(bmp["metadata"]["path_id"].is_null());
+
+    let mut path_a = capnp::message::Builder::new_default();
+    let mut ua = path_a.init_root::<crate::update_capnp::update::Builder>();
+    ua.set_router_addr(&[192, 0, 2, 1]);
+    ua.set_peer_addr(&[198, 51, 100, 2]);
+    ua.set_prefix_addr(&[203, 0, 113, 0]);
+    ua.set_prefix_len(24);
+    ua.set_path_id(0xf000_0001);
+    ua.set_has_path_id(true);
+    ua.set_announced(true);
+    ua.set_time_bmp_header_ns(observed_ns() as u64);
+    let bytes_a = capnp::serialize::write_message_to_words(&path_a);
+
+    let mut path_b = capnp::message::Builder::new_default();
+    let mut ub = path_b.init_root::<crate::update_capnp::update::Builder>();
+    ub.set_router_addr(&[192, 0, 2, 1]);
+    ub.set_peer_addr(&[198, 51, 100, 2]);
+    ub.set_prefix_addr(&[203, 0, 113, 0]);
+    ub.set_prefix_len(24);
+    ub.set_path_id(0xf000_0002);
+    ub.set_has_path_id(true);
+    ub.set_announced(true);
+    ub.set_time_bmp_header_ns(observed_ns() as u64);
+    let bytes_b = capnp::serialize::write_message_to_words(&path_b);
+
+    let (out_a, _, sinks_a) = run("arancini.updates.router.64496.ipv4", &bytes_a);
+    let (out_b, _, sinks_b) = run("arancini.updates.router.64496.ipv4", &bytes_b);
+    assert_eq!(out_a, TransformOutcome::Stored);
+    assert_eq!(out_b, TransformOutcome::Stored);
+    let row_a: Value = serde_json::from_slice(sinks_a[0].bytes()).unwrap();
+    let row_b: Value = serde_json::from_slice(sinks_b[0].bytes()).unwrap();
+    assert_eq!(row_a["metadata"]["path_id"], 0xf000_0001u64);
+    assert_eq!(row_b["metadata"]["path_id"], 0xf000_0002u64);
+    assert_ne!(row_a["id"], row_b["id"]);
 }
 
 #[test]

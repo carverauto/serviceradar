@@ -43,6 +43,14 @@ pub(crate) fn decode_capnp_payload(bytes: &[u8]) -> anyhow::Result<Value> {
         "prefix_len".to_string(),
         Value::Number(serde_json::Number::from(update.get_prefix_len() as u64)),
     );
+    payload.insert(
+        "path_id".to_string(),
+        if update.get_has_path_id() {
+            Value::Number(serde_json::Number::from(update.get_path_id() as u64))
+        } else {
+            Value::Null
+        },
+    );
     payload.insert("announced".to_string(), Value::Bool(update.get_announced()));
     payload.insert("synthetic".to_string(), Value::Bool(update.get_synthetic()));
 

@@ -52,7 +52,7 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
 
     metadata.clear();
     let mut serializer = serde_json::Serializer::new(metadata);
-    let mut row = serializer.serialize_struct("Route", 14)?;
+    let mut row = serializer.serialize_struct("Route", 15)?;
     row.serialize_field("time_received_ns", &received)?;
     row.serialize_field("time_bmp_header_ns", &bmp_header)?;
     row.serialize_field("router_addr", &route.router)?;
@@ -62,6 +62,10 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
     row.serialize_field("peer_asn", &route.asn)?;
     row.serialize_field("prefix_addr", &route.prefix)?;
     row.serialize_field("prefix_len", &route.prefix_len)?;
+    row.serialize_field(
+        "path_id",
+        &update.get_has_path_id().then(|| update.get_path_id()),
+    )?;
     row.serialize_field("is_post_policy", &update.get_is_post_policy())?;
     row.serialize_field("is_adj_rib_out", &update.get_is_adj_rib_out())?;
     row.serialize_field("announced", &route.announced)?;

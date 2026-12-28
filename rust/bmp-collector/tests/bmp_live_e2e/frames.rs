@@ -129,6 +129,21 @@ pub(super) fn as_path_attr(asns: &[u32]) -> Vec<u8> {
     attr
 }
 
+pub(super) fn mp_v6_add_path_attr(kind: u8, path_id: u32, prefix: &[u8]) -> Vec<u8> {
+    let mut body = vec![0, 2, 1];
+    if kind == 14 {
+        body.push(16);
+        body.extend_from_slice(&[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        body.push(0);
+    }
+    body.extend_from_slice(&path_id.to_be_bytes());
+    body.extend_from_slice(prefix);
+    let mut attr = vec![0x90, kind];
+    attr.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    attr.extend_from_slice(&body);
+    attr
+}
+
 pub(super) fn route_frame(
     peer_type: u8,
     distinguisher: u64,

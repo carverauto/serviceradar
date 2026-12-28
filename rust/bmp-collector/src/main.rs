@@ -14,7 +14,6 @@ use crate::bmp::{BmpMessageOutcome, NormalizedMemoryStore, PeerScopedState};
 use crate::config::Config;
 use crate::publisher::{BmpEventSender, Publisher};
 use anyhow::{Context, Result};
-use arancini_lib::sender::UpdateSender;
 use bytes::Bytes;
 use chrono::Utc;
 use clap::Parser;
@@ -158,7 +157,7 @@ async fn run_connection_session<R, S>(
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
-    S: UpdateSender + BmpEventSender + Clone + 'static,
+    S: BmpEventSender + Clone + 'static,
 {
     let connection_id = Arc::new(uuid::Uuid::new_v4().to_string());
     let state = PeerScopedState::<NormalizedMemoryStore>::new();

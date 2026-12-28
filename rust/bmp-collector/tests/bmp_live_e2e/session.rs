@@ -163,6 +163,44 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
     .await
     .expect("send prefix_b duplicate withdraw");
 
+    // Announce two high Add-Path IPv6 paths for 2001:db8:1::/48, then withdraw the first.
+    let v6_prefix = [48, 0x20, 1, 0xd, 0xb8, 0, 1];
+    let v6_path_a = 0xf000_0001u32;
+    let v6_path_b = 0xf000_0002u32;
+    tcp1.write_all(&route_frame(
+        1,
+        distinguisher,
+        [192, 0, 2, 2],
+        64_512,
+        &[],
+        &[],
+        &mp_v6_add_path_attr(14, v6_path_a, &v6_prefix),
+    ))
+    .await
+    .expect("send IPv6 Add-Path A announce");
+    tcp1.write_all(&route_frame(
+        1,
+        distinguisher,
+        [192, 0, 2, 2],
+        64_512,
+        &[],
+        &[],
+        &mp_v6_add_path_attr(14, v6_path_b, &v6_prefix),
+    ))
+    .await
+    .expect("send IPv6 Add-Path B announce");
+    tcp1.write_all(&route_frame(
+        1,
+        distinguisher,
+        [192, 0, 2, 2],
+        64_512,
+        &[],
+        &[],
+        &mp_v6_add_path_attr(15, v6_path_a, &v6_prefix),
+    ))
+    .await
+    .expect("send IPv6 Add-Path A explicit withdraw");
+
     // Send Peer Down (reason 4 = remote_system_closed_no_data).
     tcp1.write_all(&peer_down_frame(
         1,
@@ -241,22 +279,27 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
                 .starts_with("arancini.updates.v4_127_0_0_1.64512.")
         })
         .collect();
-    // Expected 5 updates:
-    //   0: announce 198.51.100.0/24 as_path=[64512]
+    // Expected 9 updates:
+    //   0: announce 198.51.100.0/24 as_path=[64512] (path_id=null)
     //   1: re-announce 198.51.100.0/24 as_path=[64513, 64512]
     //   (untracked withdraw 203.0.113.0/24 suppressed)
     //   2: announce 203.0.113.0/24 as_path=[64512]
     //   3: explicit withdraw 203.0.113.0/24
     //   (duplicate withdraw 203.0.113.0/24 suppressed)
-    //   4: single synthetic withdraw 198.51.100.0/24 on Peer Down
+    //   4: announce 2001:db8:1::/48 path_id=v6_path_a
+    //   5: announce 2001:db8:1::/48 path_id=v6_path_b
+    //   6: explicit withdraw 2001:db8:1::/48 path_id=v6_path_a
+    //   7: synthetic withdraw 198.51.100.0/24 path_id=null on Peer Down
+    //   8: synthetic withdraw 2001:db8:1::/48 path_id=v6_path_b on Peer Down
     assert_eq!(
         update_events.len(),
-        5,
-        "expected exactly 5 updates (re-announce kept, untracked/duplicate withdraws suppressed, 1 synthetic withdraw): {update_events:#?}"
+        9,
+        "expected exactly 9 updates (re-announce kept, untracked/duplicate withdraws suppressed, Add-Path distinct, 2 synthetic withdraws): {update_events:#?}"
     );
     assert_eq!(update_events[0].payload["prefix_addr"], "198.51.100.0");
     assert_eq!(update_events[0].payload["announced"], true);
     assert_eq!(update_events[0].payload["synthetic"], false);
+    assert!(update_events[0].payload["path_id"].is_null());
     assert_eq!(
         update_events[0].payload["attrs"]["as_path"],
         serde_json::json!([64512])
@@ -278,18 +321,43 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
     assert_eq!(update_events[3].payload["announced"], false);
     assert_eq!(update_events[3].payload["synthetic"], false);
 
-    let synth_withdraw = update_events[4];
+    assert_eq!(update_events[4].payload["prefix_addr"], "2001:db8:1::");
+    assert_eq!(update_events[4].payload["prefix_len"], 48);
+    assert_eq!(update_events[4].payload["announced"], true);
+    assert_eq!(update_events[4].payload["path_id"], u64::from(v6_path_a));
+
+    assert_eq!(update_events[5].payload["prefix_addr"], "2001:db8:1::");
+    assert_eq!(update_events[5].payload["prefix_len"], 48);
+    assert_eq!(update_events[5].payload["announced"], true);
+    assert_eq!(update_events[5].payload["path_id"], u64::from(v6_path_b));
+
+    assert_eq!(update_events[6].payload["prefix_addr"], "2001:db8:1::");
+    assert_eq!(update_events[6].payload["prefix_len"], 48);
+    assert_eq!(update_events[6].payload["announced"], false);
+    assert_eq!(update_events[6].payload["synthetic"], false);
+    assert_eq!(update_events[6].payload["path_id"], u64::from(v6_path_a));
+
+    let synth_withdraw = update_events[7];
     assert_eq!(synth_withdraw.payload["prefix_addr"], "198.51.100.0");
     assert_eq!(synth_withdraw.payload["prefix_len"], 24);
     assert_eq!(synth_withdraw.payload["announced"], false);
     assert_eq!(synth_withdraw.payload["synthetic"], true);
+    assert!(synth_withdraw.payload["path_id"].is_null());
 
-    // Crucial ordering regression: Peer Down MUST land in JetStream BEFORE synthetic withdraw.
+    let synth_withdraw_v6 = update_events[8];
+    assert_eq!(synth_withdraw_v6.payload["prefix_addr"], "2001:db8:1::");
+    assert_eq!(synth_withdraw_v6.payload["prefix_len"], 48);
+    assert_eq!(synth_withdraw_v6.payload["announced"], false);
+    assert_eq!(synth_withdraw_v6.payload["synthetic"], true);
+    assert_eq!(synth_withdraw_v6.payload["path_id"], u64::from(v6_path_b));
+
+    // Crucial ordering regression: Peer Down MUST land in JetStream BEFORE synthetic withdraws.
     assert!(
-        peer_down.seq < synth_withdraw.seq,
-        "Peer Down (seq={}) must precede synthetic withdraw (seq={})",
+        peer_down.seq < synth_withdraw.seq && synth_withdraw.seq < synth_withdraw_v6.seq,
+        "Peer Down (seq={}) must precede synthetic withdraws (seq={}, {})",
         peer_down.seq,
-        synth_withdraw.seq
+        synth_withdraw.seq,
+        synth_withdraw_v6.seq
     );
 
     // Verify exactly ONE disconnected event on Termination + EOF, and no heartbeats after disconnected.

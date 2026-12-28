@@ -1,21 +1,24 @@
 use crate::model::{
-    peer_down_payload, peer_up_payload, router_connected_payload, router_disconnected_payload,
+    RouteUpdate, peer_down_payload, peer_up_payload, router_connected_payload,
+    router_disconnected_payload,
 };
 use crate::publisher::BmpEventSender;
 use anyhow::{Context, Result};
-use arancini_lib::processor::{peer_down_notification, peer_up_notification, route_monitoring};
+use arancini_lib::processor::{peer_down_notification, peer_up_notification};
 use arancini_lib::sender::UpdateSender;
 use arancini_lib::state::{AsyncState, new_state};
 use arancini_lib::state_store::memory::MemoryStore;
 use arancini_lib::state_store::store::StateStore;
-use arancini_lib::update::{Update, map_to_ipv6, new_metadata};
-use bgpkit_parser::bmp::messages::{BmpMessageBody, BmpPeerType, BmpPerPeerHeader};
+use arancini_lib::update::{Update, UpdateMetadata, decode_updates, map_to_ipv6, new_metadata};
+use bgpkit_parser::bmp::messages::{BmpMessageBody, BmpPeerType, BmpPerPeerHeader, RouteMonitoring};
 use bgpkit_parser::models::{AttributeValue, BgpMessage};
 use bytes::Bytes;
 use chrono::Utc;
 use log::debug;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -111,7 +114,7 @@ impl PeerScopeKey {
 /// `AsyncState<T>` isolates announcements, explicit withdraws, Peer Down synthetic withdraws,
 /// and `peer_up_withdraws_handler` sweeps across VRFs.
 pub struct PeerScopedState<T: StateStore> {
-    scopes: Arc<Mutex<HashMap<PeerScopeKey, AsyncState<T>>>>,
+    scopes: Arc<Mutex<HashMap<PeerScopeKey, HashMap<Option<u32>, AsyncState<T>>>>>,
 }
 
 impl<T: StateStore> Clone for PeerScopedState<T> {
@@ -135,24 +138,56 @@ impl<T: StateStore + Default + Send> PeerScopedState<T> {
         }
     }
 
-    async fn get_or_insert(&self, key: PeerScopeKey) -> AsyncState<T> {
+    async fn get_or_insert(&self, key: PeerScopeKey, path_id: Option<u32>) -> AsyncState<T> {
         let mut scopes = self.scopes.lock().await;
         scopes
             .entry(key)
+            .or_default()
+            .entry(path_id)
             .or_insert_with(|| new_state(T::default()))
             .clone()
     }
 
-    async fn get(&self, key: PeerScopeKey) -> Option<AsyncState<T>> {
-        self.scopes.lock().await.get(&key).cloned()
+    async fn get(&self, key: PeerScopeKey, path_id: Option<u32>) -> Option<AsyncState<T>> {
+        self.scopes
+            .lock()
+            .await
+            .get(&key)
+            .and_then(|paths| paths.get(&path_id))
+            .cloned()
     }
 
-    async fn prune_if_empty(&self, key: PeerScopeKey, scoped: &AsyncState<T>) {
+    async fn entries_for_scope(&self, key: PeerScopeKey) -> Vec<(Option<u32>, AsyncState<T>)> {
+        let mut entries: Vec<_> = self
+            .scopes
+            .lock()
+            .await
+            .get(&key)
+            .map(|paths| {
+                paths
+                    .iter()
+                    .map(|(&path_id, state)| (path_id, state.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        entries.sort_by_key(|(path_id, _)| *path_id);
+        entries
+    }
+
+    async fn prune_if_empty(&self, key: PeerScopeKey, path_id: Option<u32>, scoped: &AsyncState<T>) {
         let mut scopes = self.scopes.lock().await;
-        if let Some(current) = scopes.get(&key)
-            && Arc::ptr_eq(current, scoped)
-            && current.lock().await.store.get_peers().is_empty()
-        {
+        let remove_scope = if let Some(paths) = scopes.get_mut(&key) {
+            if let Some(current) = paths.get(&path_id)
+                && Arc::ptr_eq(current, scoped)
+                && current.lock().await.store.get_peers().is_empty()
+            {
+                paths.remove(&path_id);
+            }
+            paths.is_empty()
+        } else {
+            false
+        };
+        if remove_scope {
             scopes.remove(&key);
         }
     }
@@ -163,9 +198,29 @@ impl<T: StateStore + Default + Send> PeerScopedState<T> {
     }
 }
 
+#[derive(Clone)]
+struct PathTaggingSender<S> {
+    inner: S,
+    path_id: Option<u32>,
+}
+
+impl<S: BmpEventSender + Clone> UpdateSender for PathTaggingSender<S> {
+    fn send<'a>(
+        &'a self,
+        update: Update,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        let path_id = self.path_id;
+        Box::pin(async move {
+            self.inner
+                .send_route_update(RouteUpdate { update, path_id })
+                .await
+        })
+    }
+}
+
 pub async fn process_bmp_message<
     T: StateStore + Default + Send,
-    S: UpdateSender + BmpEventSender,
+    S: BmpEventSender + Clone,
 >(
     state: Option<PeerScopedState<T>>,
     tx: S,
@@ -218,19 +273,28 @@ pub async fn process_bmp_message<
                         metadata.peer_addr
                     )
                 })?;
-            let scope_key = PeerScopeKey::from_header(&header);
-            let scoped_state = match &state {
-                Some(scoped) => Some(scoped.get_or_insert(scope_key).await),
-                None => None,
-            };
-            peer_up_notification(scoped_state, tx, metadata.clone(), body)
-                .await
-                .with_context(|| {
-                    format!(
-                        "{socket}: PeerUpNotification processing failed for peer {}",
-                        metadata.peer_addr
+            if let Some(scoped) = &state {
+                let scope_key = PeerScopeKey::from_header(&header);
+                let _ = scoped.get_or_insert(scope_key, None).await;
+                for (path_id, peer_state) in scoped.entries_for_scope(scope_key).await {
+                    peer_up_notification(
+                        Some(peer_state),
+                        PathTaggingSender {
+                            inner: tx.clone(),
+                            path_id,
+                        },
+                        metadata.clone(),
+                        body.clone(),
                     )
-                })?;
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "{socket}: PeerUpNotification processing failed for peer {}",
+                            metadata.peer_addr
+                        )
+                    })?;
+                }
+            }
         }
         BmpMessageBody::RouteMonitoring(body) => {
             let metadata = metadata
@@ -241,16 +305,14 @@ pub async fn process_bmp_message<
             validate_prefix_count(&body.bgp_message)?;
             if !metadata.peer_addr.is_unspecified() {
                 let scope_key = PeerScopeKey::from_header(&header);
-                let scoped_state = match &state {
-                    Some(scoped) => Some(scoped.get_or_insert(scope_key).await),
-                    None => None,
-                };
-                route_monitoring(scoped_state, tx, metadata.clone(), body)
+                let peer_addr = metadata.peer_addr;
+                let peer_asn = metadata.peer_asn;
+                process_route_monitoring(state.as_ref(), &tx, scope_key, metadata, body)
                     .await
                     .with_context(|| {
                         format!(
                             "{socket}: RouteMonitoring processing failed for peer {} asn {}",
-                            metadata.peer_addr, metadata.peer_asn
+                            peer_addr, peer_asn
                         )
                     })?;
             }
@@ -282,21 +344,27 @@ pub async fn process_bmp_message<
                         metadata.peer_addr
                     )
                 })?;
-            let scope_key = PeerScopeKey::from_header(&header);
-            let scoped_state = match &state {
-                Some(scoped) => scoped.get(scope_key).await,
-                None => None,
-            };
-            peer_down_notification(scoped_state.clone(), tx, metadata.clone(), body)
-                .await
-                .with_context(|| {
-                    format!(
-                        "{socket}: PeerDownNotification processing failed for peer {}",
-                        metadata.peer_addr
+            if let Some(scoped) = &state {
+                let scope_key = PeerScopeKey::from_header(&header);
+                for (path_id, peer_state) in scoped.entries_for_scope(scope_key).await {
+                    peer_down_notification(
+                        Some(peer_state.clone()),
+                        PathTaggingSender {
+                            inner: tx.clone(),
+                            path_id,
+                        },
+                        metadata.clone(),
+                        body.clone(),
                     )
-                })?;
-            if let (Some(scoped), Some(peer_state)) = (&state, &scoped_state) {
-                scoped.prune_if_empty(scope_key, peer_state).await;
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "{socket}: PeerDownNotification processing failed for peer {}",
+                            metadata.peer_addr
+                        )
+                    })?;
+                    scoped.prune_if_empty(scope_key, path_id, &peer_state).await;
+                }
             }
         }
         BmpMessageBody::TerminationMessage(_) => {
@@ -313,6 +381,138 @@ pub async fn process_bmp_message<
     }
 
     Ok(BmpMessageOutcome::Continue)
+}
+
+async fn process_route_monitoring<T: StateStore + Default + Send, S: BmpEventSender>(
+    state: Option<&PeerScopedState<T>>,
+    tx: &S,
+    scope_key: PeerScopeKey,
+    metadata: UpdateMetadata,
+    body: RouteMonitoring,
+) -> Result<()> {
+    let updates = decode_route_updates(body, metadata)?;
+    for route_update in updates {
+        let emit = match state {
+            Some(scoped) => apply_route_state(scoped, scope_key, &route_update).await?,
+            None => true,
+        };
+        if emit {
+            tx.send_route_update(route_update).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn apply_route_state<T: StateStore + Default + Send>(
+    scoped: &PeerScopedState<T>,
+    scope_key: PeerScopeKey,
+    route_update: &RouteUpdate,
+) -> Result<bool> {
+    let update = &route_update.update;
+    let path_id = route_update.path_id;
+    if update.announced {
+        let peer_state = scoped.get_or_insert(scope_key, path_id).await;
+        let mut state_lock = peer_state.lock().await;
+        return state_lock.update(&update.router_addr, &update.peer_addr, update);
+    }
+
+    let Some(peer_state) = scoped.get(scope_key, path_id).await else {
+        return Ok(false);
+    };
+    let emit = {
+        let mut state_lock = peer_state.lock().await;
+        let emit = state_lock.update(&update.router_addr, &update.peer_addr, update)?;
+        if path_id.is_some()
+            && state_lock
+                .store
+                .get_updates_by_peer(&update.router_addr, &update.peer_addr)
+                .is_empty()
+        {
+            state_lock.remove_peer(&update.router_addr, &update.peer_addr)?;
+        }
+        emit
+    };
+    if path_id.is_some() {
+        scoped.prune_if_empty(scope_key, path_id, &peer_state).await;
+    }
+    Ok(emit)
+}
+
+fn decode_route_updates(
+    body: RouteMonitoring,
+    metadata: UpdateMetadata,
+) -> Result<Vec<RouteUpdate>> {
+    let prefix_paths = extract_prefix_path_ids(&body.bgp_message);
+    let updates = decode_updates(body, metadata).unwrap_or_default();
+    anyhow::ensure!(
+        updates.len() == prefix_paths.len(),
+        "decoded route count {} does not match prefix path metadata count {}",
+        updates.len(),
+        prefix_paths.len()
+    );
+    updates
+        .into_iter()
+        .zip(prefix_paths)
+        .map(|(update, (addr, len, announced, path_id))| {
+            anyhow::ensure!(
+                update.prefix_addr == addr
+                    && update.prefix_len == len
+                    && update.announced == announced,
+                "decoded route {}/{} (announced={}) does not align with prefix metadata {}/{} (announced={})",
+                update.prefix_addr,
+                update.prefix_len,
+                update.announced,
+                addr,
+                len,
+                announced
+            );
+            Ok(RouteUpdate { update, path_id })
+        })
+        .collect()
+}
+
+fn extract_prefix_path_ids(message: &BgpMessage) -> Vec<(IpAddr, u8, bool, Option<u32>)> {
+    let BgpMessage::Update(update) = message else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    entries.extend(update.announced_prefixes.iter().map(|p| {
+        (
+            map_to_ipv6(p.prefix.addr()),
+            p.prefix.prefix_len(),
+            true,
+            p.path_id,
+        )
+    }));
+    entries.extend(update.withdrawn_prefixes.iter().map(|p| {
+        (
+            map_to_ipv6(p.prefix.addr()),
+            p.prefix.prefix_len(),
+            false,
+            p.path_id,
+        )
+    }));
+    if let Some(nlri) = update.attributes.get_reachable_nlri() {
+        entries.extend(nlri.prefixes.iter().map(|p| {
+            (
+                map_to_ipv6(p.prefix.addr()),
+                p.prefix.prefix_len(),
+                true,
+                p.path_id,
+            )
+        }));
+    }
+    if let Some(nlri) = update.attributes.get_unreachable_nlri() {
+        entries.extend(nlri.prefixes.iter().map(|p| {
+            (
+                map_to_ipv6(p.prefix.addr()),
+                p.prefix.prefix_len(),
+                false,
+                p.path_id,
+            )
+        }));
+    }
+    entries
 }
 
 fn validate_prefix_count(message: &BgpMessage) -> Result<()> {

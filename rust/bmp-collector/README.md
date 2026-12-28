@@ -72,13 +72,14 @@ IPv4-mapped IPv6 addresses) and IPv6 as `v6_<hex_segments>`.
 
 Each accepted TCP session maintains an in-memory per-session prefix table
 (`PeerScopedState<NormalizedMemoryStore>`, partitioning arancini-lib's
-`MemoryStore` by `(peer_type, peer_distinguisher)` with IPv4 address
-normalization so VRF peers sharing an IP address do not collide). All route
-announcements pass through so re-announcements and path or attribute changes are
-never suppressed, while withdrawals publish only for prefixes currently tracked
-in that peer scope's store. On Peer Down, the collector publishes the Peer Down
-event to `arancini.peers.>` first and then emits synthetic withdrawals
-(`synthetic: true`) to `arancini.updates.>` for each tracked prefix of that
+`MemoryStore` by `(peer_type, peer_distinguisher, path_id)` with IPv4 address
+normalization so VRF peers sharing an IP address and Add-Path routes sharing a
+prefix do not collide). All route announcements pass through so
+re-announcements and path or attribute changes are never suppressed, while
+withdrawals publish only for prefixes currently tracked under that peer scope
+and path ID. On Peer Down, the collector publishes the Peer Down event to
+`arancini.peers.>` first and then emits synthetic withdrawals (`synthetic: true`)
+to `arancini.updates.>` for each tracked `(prefix, path_id)` of that
 `(peer_type, peer_distinguisher, peer_addr)` scope.
 
 All publisher clones share limits of 1,000 messages and 4 MiB of serialized
@@ -142,7 +143,7 @@ available memory and router workload. Default frame storage is bounded by
 prefix decoding, published updates, NATS, runtime overhead, and each session's
 in-memory `PeerScopedState<NormalizedMemoryStore>` prefix table. Because each
 accepted session tracks announced prefixes per
-`(router, peer_type, peer_distinguisher, peer, pre/post-policy)` to emit
+`(router, peer_type, peer_distinguisher, peer, pre/post-policy, path_id)` to emit
 synthetic withdrawals on Peer Down, memory usage grows with active routing table
 sizes across concurrent sessions; size pod memory limits accordingly for
 full-table peers or higher `max_connections`. Configuring frames above 256 KiB

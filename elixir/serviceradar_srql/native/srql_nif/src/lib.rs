@@ -286,6 +286,9 @@ fn encode_capnp_payload(value: &Value) -> anyhow::Result<Vec<u8>> {
 
     let peer_asn = required_u64(obj, "peer_asn")? as u32;
     let prefix_len = required_u64(obj, "prefix_len")? as u8;
+    let path_id = optional_u64(obj, "path_id")
+        .map(|v| u32::try_from(v).map_err(|_| anyhow::anyhow!("path_id exceeds u32")))
+        .transpose()?;
     let announced = required_bool(obj, "announced")?;
     let synthetic = optional_bool(obj, "synthetic").unwrap_or(false);
 
@@ -308,6 +311,10 @@ fn encode_capnp_payload(value: &Value) -> anyhow::Result<Vec<u8>> {
         u.set_peer_asn(peer_asn);
         u.set_prefix_addr(&prefix_addr);
         u.set_prefix_len(prefix_len);
+        if let Some(id) = path_id {
+            u.set_path_id(id);
+            u.set_has_path_id(true);
+        }
         u.set_is_post_policy(false);
         u.set_is_adj_rib_out(false);
         u.set_announced(announced);
