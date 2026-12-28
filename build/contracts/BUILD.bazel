@@ -271,12 +271,22 @@ py_test(
     size = "small",
     srcs = ["release_package_workflow_test.py"],
     data = [
+        "//:.github/workflows/release.yml",
+        "@jq_linux_amd64//file",
+        "@jq_linux_arm64//file",
+    ],
+    deps = ["@pyyaml//:yaml"],
+)
+
+py_test(
+    name = "release_image_workflow_test",
+    size = "small",
+    srcs = ["release_image_workflow_test.py"],
+    data = [
         "//:.github/workflows/image-security.yml",
         "//:.github/workflows/release.yml",
         "//scripts:ci/harbor-publish.py",
         "//scripts:list-publishable-oci-repositories.sh",
-        "@jq_linux_amd64//file",
-        "@jq_linux_arm64//file",
     ],
     deps = ["@pyyaml//:yaml"],
 )
