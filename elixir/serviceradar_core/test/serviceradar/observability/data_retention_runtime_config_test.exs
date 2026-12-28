@@ -215,12 +215,21 @@ defmodule ServiceRadar.Observability.DataRetentionRuntimeConfigTest do
   end
 
   test "the Core app and release honor OCSF retention and chunk settings" do
+    unset = %{
+      "SERVICERADAR_OCSF_EVENTS_RETENTION_DAYS" => nil,
+      "SERVICERADAR_OCSF_EVENTS_CHUNK_INTERVAL_HOURS" => nil
+    }
+
     env = %{
       "SERVICERADAR_OCSF_EVENTS_RETENTION_DAYS" => "19",
       "SERVICERADAR_OCSF_EVENTS_CHUNK_INTERVAL_HOURS" => "8"
     }
 
     for path <- ["config/runtime.exs", @runtime_config] do
+      defaults = worker_config(unset, path)
+      assert defaults[:ocsf_events_retention_days] == 14
+      assert defaults[:ocsf_events_chunk_interval_hours] == 6
+
       worker = worker_config(env, path)
       assert worker[:ocsf_events_retention_days] == 19
       assert worker[:ocsf_events_chunk_interval_hours] == 8
