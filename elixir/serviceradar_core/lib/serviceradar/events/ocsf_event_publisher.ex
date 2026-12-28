@@ -122,7 +122,8 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   @doc """
   Runs the northbound event handlers for a durable event. Handler events and
   synthetic probes never trigger handlers. A handler failure is logged and
-  never propagates: the event is already stored.
+  never propagates. JetStream has acknowledged the message, but the writer
+  may still be buffering the event.
   """
   @spec run_northbound_handlers(map() | OcsfEvent.t()) :: :ok
   def run_northbound_handlers(event) do
