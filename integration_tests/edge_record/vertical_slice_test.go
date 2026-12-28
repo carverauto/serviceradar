@@ -54,6 +54,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -91,9 +92,10 @@ import (
 // rlocation-relative paths; mustRlocation resolves them to real filesystem
 // paths at test runtime through the runfiles manifest.
 var (
-	gatewayReleaseTarRlocation string
-	coreReleaseTarRlocation    string
-	agentBinaryRlocation       string
+	gatewayReleaseTarRlocation     string
+	coreReleaseTarRlocation        string
+	agentBinaryRlocation           string
+	telemetryWriterBinaryRlocation string
 	// provisionShardRlocation and describeShardRlocation are
 	// //rust/integration-db:provision_generation_edge_record's and
 	// :describe_shard's binaries, this test's only source of a CNPG
@@ -116,11 +118,15 @@ var (
 )
 
 const (
-	edgeRecordStreamName = "TELEMETRY_EDGE_RECORD_V1_BULK"
-	rpcTimeout           = 30 * time.Second
-	pollTimeout          = 20 * time.Second
-	pollInterval         = 50 * time.Millisecond
-	agentPollInterval    = 200 * time.Millisecond
+	edgeRecordStreamName          = "TELEMETRY_EDGE_RECORD_V1_BULK"
+	stateStreamName               = "STATE_V1"
+	stateEdgeLedgerSubjectPrefix  = "state.v1.edge_record_ledger."
+	stateEdgeLedgerDurableName    = "state-v1-edge_record_ledger"
+	rpcTimeout                    = 30 * time.Second
+	pollTimeout                   = 20 * time.Second
+	pollInterval                  = 50 * time.Millisecond
+	agentPollInterval             = 200 * time.Millisecond
+	telemetryWriterStartupTimeout = 120 * time.Second
 )
 
 func resolveRlocation(rlocationPath string) (string, error) {
@@ -266,6 +272,7 @@ type harness struct {
 
 	gwProc   *ReleaseProcess
 	coreProc *ReleaseProcess
+	twProc   *TelemetryWriterProcess
 	agent    *AgentProcess
 
 	gatewayAddr       string
@@ -375,8 +382,8 @@ func newHarness(t *testing.T) *harness {
 
 	cnpg, cnpgCAFile := resolveCNPG(t, dir)
 
-	ports := freePorts(t, 4)
-	grpcPort, gwArtifactPort, gwMetricsPort, coreMetricsPort := ports[0], ports[1], ports[2], ports[3]
+	ports := freePorts(t, 5)
+	grpcPort, gwArtifactPort, gwMetricsPort, coreMetricsPort, twHealthPort := ports[0], ports[1], ports[2], ports[3], ports[4]
 
 	h.gatewayAddr = fmt.Sprintf("127.0.0.1:%d", grpcPort)
 
@@ -431,6 +438,7 @@ func newHarness(t *testing.T) *harness {
 	gatewayTarPath := mustRlocation(t, gatewayReleaseTarRlocation)
 	coreTarPath := mustRlocation(t, coreReleaseTarRlocation)
 	agentBinaryPath := mustRlocation(t, agentBinaryRlocation)
+	twBinaryPath := mustRlocation(t, telemetryWriterBinaryRlocation)
 
 	// Extract both release tarballs concurrently so gateway unpacking overlaps
 	// with core unpacking and startup instead of sitting sequentially on the critical path.
@@ -474,6 +482,31 @@ func newHarness(t *testing.T) *harness {
 
 	h.connectTrustCore(t)
 	h.installIngestProbe(t)
+	h.ensureCutoverMarker(t)
+
+	twProc, err := StartTelemetryWriter(
+		twBinaryPath, filepath.Join(dir, "telemetry-writer"),
+		TelemetryWriterConfig{
+			NATSURL:           natsH.URL,
+			NATSCredsFile:     natsH.CredsPath,
+			CNPGHost:          cnpg.Host,
+			CNPGPort:          cnpg.Port,
+			CNPGDatabase:      cnpg.Database,
+			CNPGUsername:      cnpg.Username,
+			CNPGPassword:      cnpg.Password,
+			CNPGSSLMode:       cnpg.SSLMode,
+			CNPGCAFile:        cnpgCAFile,
+			CNPGTLSServerName: cnpg.TLSServerName,
+			HealthPort:        twHealthPort,
+			ReplicaID:         "vslice-tw-0",
+		},
+		telemetryWriterStartupTimeout,
+	)
+	if err != nil {
+		t.Fatalf("start telemetry-writer: %v", err)
+	}
+	t.Cleanup(twProc.Stop)
+	h.twProc = twProc
 
 	agentProc, err := StartAgent(
 		agentBinaryPath, filepath.Join(dir, "agent"), h.gatewayAddr, h.gatewayServerName,
@@ -698,13 +731,14 @@ func (h *harness) testGroupA(t *testing.T) {
 		time.Sleep(pollInterval)
 	}
 	if lastCount != 1 {
-		t.Fatalf("event_ledger row for fixture never appeared within %s (last count=%d); see %s, %s and %s in this test's undeclared outputs (outputs.zip)",
+		t.Fatalf("event_ledger row for fixture never appeared within %s (last count=%d); see %s, %s, %s and %s in this test's undeclared outputs (outputs.zip)",
 			pollTimeout, lastCount,
-			h.preservedLogName(h.agent.stderrPath), h.preservedLogName(h.gwProc.stderrPath), h.preservedLogName(h.coreProc.stderrPath))
+			h.preservedLogName(h.agent.stderrPath), h.preservedLogName(h.gwProc.stderrPath),
+			h.preservedLogName(h.twProc.stderrPath), h.preservedLogName(h.coreProc.stderrPath))
 	}
 
 	h.waitIngestObservation(t, fx.EventID, probeTransactionResult, 1)
-	h.groupAStoredBytes = h.onlyStoredMessage(t)
+	h.groupAStoredBytes = h.onlyStoredStateEdgePayload(t)
 	h.releaseIngestProbe(t, fx.EventID, probeTransactionResult, 1)
 
 	h.assertCommittedFixtureValues(t, fx, h.spoolID, seq)
@@ -951,7 +985,7 @@ func (h *harness) testGroupC(t *testing.T) {
 		if firstVersions == "[nil]" {
 			t.Fatalf("first commit wrote no sweep_host_results rows")
 		}
-		storedSeq := h.requireOneStoredMessage(t, fxC.RecordBytes)
+		storedSeq := h.requireOneStoredStateEdgePayload(t, fxC.RecordBytes)
 
 		h.releaseIngestProbe(t, fxC.EventID, probeTransactionResult, 1)
 
@@ -1116,10 +1150,76 @@ func requireSingleDisposition(
 	return disps[0]
 }
 
-// edgeRecordStream opens the edge-record stream over a fresh NATS connection
-// authenticated with the same .creds file the releases use. The connection
-// closes when t ends.
-func (h *harness) edgeRecordStream(t *testing.T) (jetstream.Stream, error) {
+// ensureCutoverMarker opens the scale-alert-evaluation-pipeline cutover KV
+// gate so serviceradar-telemetry-writer binds alert-feeding streams including
+// TELEMETRY_EDGE_RECORD_V1_BULK. CoreEnvConfig keeps Oban disabled, so core's
+// Rollout.admission_ready/0 does not write the marker on its own.
+func (h *harness) ensureCutoverMarker(t *testing.T) {
+	t.Helper()
+	nc, err := nats.Connect(h.nats.URL, nats.UserCredentials(h.nats.CredsPath))
+	if err != nil {
+		t.Fatalf("connect nats for cutover marker: %v", err)
+	}
+	defer nc.Close()
+
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream context for cutover marker: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+
+	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+		Bucket:   "serviceradar_cutover",
+		Storage:  jetstream.FileStorage,
+		MaxBytes: 1 << 20,
+		Replicas: 1,
+		History:  1,
+	})
+	if err != nil {
+		t.Fatalf("create cutover KV bucket: %v", err)
+	}
+	if _, err := kv.Put(ctx, "scale-alert-evaluation-pipeline", []byte("open")); err != nil {
+		t.Fatalf("put cutover marker: %v", err)
+	}
+}
+
+// waitTelemetryWriterSnapshot polls serviceradar-telemetry-writer's /readyz
+// report until snapshot name has loaded at least version.
+func (h *harness) waitTelemetryWriterSnapshot(t *testing.T, name string, version uint64) {
+	t.Helper()
+	client := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.Now().Add(pollTimeout)
+	var lastVersion uint64
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(h.twProc.HealthURL)
+		if err == nil {
+			var report struct {
+				Snapshots []struct {
+					Name    string `json:"name"`
+					Ready   bool   `json:"ready"`
+					Version uint64 `json:"version"`
+				} `json:"snapshots"`
+			}
+			decErr := json.NewDecoder(resp.Body).Decode(&report)
+			_ = resp.Body.Close()
+			if decErr == nil {
+				for _, s := range report.Snapshots {
+					if s.Name == name {
+						lastVersion = s.Version
+						if s.Ready && s.Version >= version {
+							return
+						}
+					}
+				}
+			}
+		}
+		time.Sleep(pollInterval)
+	}
+	t.Fatalf("telemetry-writer snapshot %q never reached version %d within %s (last=%d)", name, version, pollTimeout, lastVersion)
+}
+
+func (h *harness) openStream(t *testing.T, streamName string) (jetstream.Stream, error) {
 	t.Helper()
 	nc, err := nats.Connect(h.nats.URL, nats.UserCredentials(h.nats.CredsPath))
 	if err != nil {
@@ -1133,11 +1233,161 @@ func (h *harness) edgeRecordStream(t *testing.T) (jetstream.Stream, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
 	defer cancel()
-	stream, err := js.Stream(ctx, edgeRecordStreamName)
+	stream, err := js.Stream(ctx, streamName)
 	if err != nil {
-		return nil, fmt.Errorf("open stream %s: %w", edgeRecordStreamName, err)
+		return nil, fmt.Errorf("open stream %s: %w", streamName, err)
 	}
 	return stream, nil
+}
+
+// edgeRecordStream opens the edge-record stream over a fresh NATS connection
+// authenticated with the same .creds file the releases use. The connection
+// closes when t ends.
+func (h *harness) edgeRecordStream(t *testing.T) (jetstream.Stream, error) {
+	t.Helper()
+	return h.openStream(t, edgeRecordStreamName)
+}
+
+func (h *harness) stateStream(t *testing.T) (jetstream.Stream, error) {
+	t.Helper()
+	return h.openStream(t, stateStreamName)
+}
+
+// extractEdgeRecordPayload extracts EdgeRecordLedgerInput.decoded_payload
+// (field 8) from a serialized StateInput's edge_record_ledger_input (field 27).
+func extractEdgeRecordPayload(stateInput []byte) ([]byte, bool) {
+	ledger, ok := findLengthDelimitedField(stateInput, 27)
+	if !ok {
+		return nil, false
+	}
+	return findLengthDelimitedField(ledger, 8)
+}
+
+func findLengthDelimitedField(buf []byte, wantField uint64) ([]byte, bool) {
+	for len(buf) > 0 {
+		tag, n := binary.Uvarint(buf)
+		if n <= 0 {
+			return nil, false
+		}
+		buf = buf[n:]
+		fieldNum, wireType := tag>>3, tag&0x7
+		switch wireType {
+		case 0: // varint
+			_, vn := binary.Uvarint(buf)
+			if vn <= 0 {
+				return nil, false
+			}
+			buf = buf[vn:]
+		case 1: // 64-bit
+			if len(buf) < 8 {
+				return nil, false
+			}
+			buf = buf[8:]
+		case 2: // length-delimited
+			ln, lnN := binary.Uvarint(buf)
+			if lnN <= 0 || uint64(len(buf[lnN:])) < ln {
+				return nil, false
+			}
+			val := buf[lnN : lnN+int(ln)]
+			buf = buf[lnN+int(ln):]
+			if fieldNum == wantField {
+				return val, true
+			}
+		case 5: // 32-bit
+			if len(buf) < 4 {
+				return nil, false
+			}
+			buf = buf[4:]
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+// storedStateEdgeMessagesCarrying returns the STATE_V1 sequence of every
+// stored edge_record_ledger message whose decoded_payload equals recordBytes.
+func (h *harness) storedStateEdgeMessagesCarrying(t *testing.T, recordBytes []byte) []uint64 {
+	t.Helper()
+	stream, err := h.stateStream(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("state stream info: %v", err)
+	}
+	if info.State.Msgs == 0 {
+		return nil
+	}
+
+	var seqs []uint64
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
+		msg, err := stream.GetMsg(ctx, seq)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("get stored STATE_V1 message %d: %v", seq, err)
+		}
+		if !strings.HasPrefix(msg.Subject, stateEdgeLedgerSubjectPrefix) {
+			continue
+		}
+		if payload, ok := extractEdgeRecordPayload(msg.Data); ok && bytes.Equal(payload, recordBytes) {
+			seqs = append(seqs, seq)
+		}
+	}
+	return seqs
+}
+
+func (h *harness) requireOneStoredStateEdgePayload(t *testing.T, recordBytes []byte) uint64 {
+	t.Helper()
+	seqs := h.storedStateEdgeMessagesCarrying(t, recordBytes)
+	if len(seqs) != 1 {
+		t.Fatalf("stream %s stores %d edge_record_ledger messages carrying this fixture's bytes (sequences %v), want exactly 1",
+			stateStreamName, len(seqs), seqs)
+	}
+	return seqs[0]
+}
+
+func (h *harness) onlyStoredStateEdgePayload(t *testing.T) []byte {
+	t.Helper()
+	stream, err := h.stateStream(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("state stream info: %v", err)
+	}
+	var payloads [][]byte
+	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
+		msg, err := stream.GetMsg(ctx, seq)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("get stored STATE_V1 message %d: %v", seq, err)
+		}
+		if !strings.HasPrefix(msg.Subject, stateEdgeLedgerSubjectPrefix) {
+			continue
+		}
+		payload, ok := extractEdgeRecordPayload(msg.Data)
+		if !ok {
+			t.Fatalf("STATE_V1 message %d on %s is missing EdgeRecordLedgerInput.decoded_payload", seq, msg.Subject)
+		}
+		payloads = append(payloads, payload)
+	}
+	if len(payloads) != 1 {
+		t.Fatalf("stream %s stores %d edge_record_ledger messages, want exactly the held record", stateStreamName, len(payloads))
+	}
+	return payloads[0]
 }
 
 // storedMessagesCarrying returns the stream sequence of every message stored
@@ -1175,45 +1425,6 @@ func (h *harness) storedMessagesCarrying(t *testing.T, recordBytes []byte) []uin
 	return seqs
 }
 
-// requireOneStoredMessage fails t unless exactly one stored message carries
-// recordBytes, and returns its stream sequence. The source stream is a
-// WorkQueue, so call it only while EventWriter has not acknowledged that
-// record (an ingest probe hold, or a delivery that failed before its ack).
-func (h *harness) requireOneStoredMessage(t *testing.T, recordBytes []byte) uint64 {
-	t.Helper()
-	seqs := h.storedMessagesCarrying(t, recordBytes)
-	if len(seqs) != 1 {
-		t.Fatalf("stream %s stores %d messages carrying this fixture's bytes (sequences %v), want exactly 1",
-			edgeRecordStreamName, len(seqs), seqs)
-	}
-	return seqs[0]
-}
-
-// onlyStoredMessage fails t unless the edge-record stream stores exactly one
-// message, and returns that message's body as JetStream stored it.
-func (h *harness) onlyStoredMessage(t *testing.T) []byte {
-	t.Helper()
-	stream, err := h.edgeRecordStream(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
-	defer cancel()
-
-	info, err := stream.Info(ctx)
-	if err != nil {
-		t.Fatalf("stream info: %v", err)
-	}
-	if info.State.Msgs != 1 {
-		t.Fatalf("stream %s stores %d messages, want exactly the held record", edgeRecordStreamName, info.State.Msgs)
-	}
-	raw, err := stream.GetMsg(ctx, info.State.FirstSeq)
-	if err != nil {
-		t.Fatalf("get stored message (seq %d): %v", info.State.FirstSeq, err)
-	}
-	return raw.Data
-}
-
 // edgeRecordLastSeq returns the edge-record stream's last assigned sequence.
 // It counts every stored publication, including ones the WorkQueue retention
 // already removed after EventWriter acknowledged them.
@@ -1233,13 +1444,12 @@ func (h *harness) edgeRecordLastSeq(t *testing.T) uint64 {
 	return info.State.LastSeq
 }
 
-// requireConsumedWithoutRepublish waits until EventWriter's durable has
-// acknowledged storedSeq and the WorkQueue stream has removed it, then fails t
-// if any publication was stored after it: a later sequence would be a
-// replacement publication rather than a redelivery of the stored one.
+// requireConsumedWithoutRepublish waits until Core's STATE_V1 edge-record
+// durable has acknowledged storedSeq and the WorkQueue stream has removed it,
+// then fails t if any publication was stored after it.
 func (h *harness) requireConsumedWithoutRepublish(t *testing.T, storedSeq uint64) {
 	t.Helper()
-	stream, err := h.edgeRecordStream(t)
+	stream, err := h.stateStream(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1251,22 +1461,28 @@ func (h *harness) requireConsumedWithoutRepublish(t *testing.T, storedSeq uint64
 		_, getErr := stream.GetMsg(ctx, storedSeq)
 		cancel()
 		if getErr != nil && !errors.Is(getErr, jetstream.ErrMsgNotFound) {
-			t.Fatalf("get stored message %d: %v", storedSeq, getErr)
+			t.Fatalf("get stored STATE_V1 message %d: %v", storedSeq, getErr)
 		}
 		removed := errors.Is(getErr, jetstream.ErrMsgNotFound)
 		if floor >= storedSeq && removed {
 			break
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatalf("stream sequence %d was not acknowledged and removed within %s (durable ack floor %d, still stored %t)",
+			t.Fatalf("STATE_V1 sequence %d was not acknowledged and removed within %s (durable ack floor %d, still stored %t)",
 				storedSeq, pollTimeout, floor, !removed)
 		}
 		time.Sleep(pollInterval)
 	}
 
-	if last := h.edgeRecordLastSeq(t); last != storedSeq {
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("state stream info: %v", err)
+	}
+	if info.State.LastSeq != storedSeq {
 		t.Errorf("stream %s last sequence is %d, want %d: a publication was stored after the redelivered record",
-			edgeRecordStreamName, last, storedSeq)
+			stateStreamName, info.State.LastSeq, storedSeq)
 	}
 }
 
@@ -1619,7 +1835,7 @@ func (h *harness) testGroupD(t *testing.T) {
 
 		h.waitIngestObservation(t, fx3.EventID, probeBeforeCommit, 2)
 
-		storedSeq := h.requireOneStoredMessage(t, fx3.RecordBytes)
+		storedSeq := h.requireOneStoredStateEdgePayload(t, fx3.RecordBytes)
 		heldFloor := h.edgeRecordAckFloor(t)
 		held := h.snapshotFixtureRows(t, fx3, spoolID)
 		h.releaseIngestProbe(t, fx3.EventID, probeBeforeCommit, 2)
@@ -1688,7 +1904,7 @@ func (h *harness) testGroupD(t *testing.T) {
 		// the redelivery path would never execute. The SIGKILLed process is
 		// reaped by the Stop cleanup newHarness registered for it.
 		h.waitIngestObservation(t, fx4.EventID, probeBeforeCommit, 1)
-		storedSeq := h.requireOneStoredMessage(t, fx4.RecordBytes)
+		storedSeq := h.requireOneStoredStateEdgePayload(t, fx4.RecordBytes)
 		if floor := h.edgeRecordAckFloor(t); floor >= storedSeq {
 			t.Fatalf("durable ack floor %d reached stream sequence %d while its only delivery is held before commit", floor, storedSeq)
 		}
@@ -1896,156 +2112,35 @@ func (h *harness) assertCumulativeDeliveryAck(t *testing.T) {
 		sess.ResolvedThrough = msg.GetAck().GetResolvedThroughSequence()
 
 		h.waitIngestObservation(t, fxN.EventID, probeBeforeCommit, 1)
-		h.requireOneStoredMessage(t, fxN.RecordBytes)
+		h.requireOneStoredStateEdgePayload(t, fxN.RecordBytes)
 		h.releaseIngestProbe(t, fxN.EventID, probeBeforeCommit, 1)
 	}
 	_ = stream.CloseSend()
 }
 
-// producerDiagnosticsExpr prints, for every EventWriter Broadway producer in
-// the core node, the producer state that decides whether the edge durable is
-// pulled: demand, buffered messages, per-pull-subject inflight accounting, and
-// the edge consumers it holds. Diagnostic only; nothing here acts on the
-// pipeline.
-const producerDiagnosticsExpr = `
-find = fn
-  _f, %{pull_inflight_by_subject: _} = s -> s
-  f, %_{} = s -> f.(f, Map.from_struct(s))
-  f, s when is_map(s) -> Enum.find_value(Map.values(s), &f.(f, &1))
-  f, s when is_tuple(s) -> Enum.find_value(Tuple.to_list(s), &f.(f, &1))
-  f, s when is_list(s) -> if length(s) < 64, do: Enum.find_value(s, &f.(f, &1)), else: nil
-  _, _ -> nil
-end
-
-edge? = fn v -> v |> inspect(limit: 50) |> String.downcase() |> String.contains?("edge") end
-
-Process.registered()
-|> Enum.filter(&(Atom.to_string(&1) =~ "Broadway.Producer_"))
-|> Enum.each(fn name ->
-  case find.(find, :sys.get_state(name, 5_000)) do
-    nil ->
-      IO.puts("producer|#{inspect(name)}|no producer state found")
-
-    st ->
-      consumers = (get_in(st, [Access.key(:consumer_context, %{}), Access.key(:consumers, [])]) || [])
-      edge = Enum.filter(consumers, edge?)
-
-      IO.puts("producer|#{inspect(name)}|connected=#{inspect(Map.get(st, :connected))} demand=#{inspect(Map.get(st, :demand))} pending_count=#{inspect(Map.get(st, :pending_count))} max_buffered=#{inspect(Map.get(st, :max_buffered))} pull_inflight=#{inspect(Map.get(st, :pull_inflight))} consumers=#{length(consumers)} edge_consumers=#{inspect(edge, limit: 20)}")
-      IO.puts("producer|#{inspect(name)}|pull_inflight_by_subject=#{inspect(Map.get(st, :pull_inflight_by_subject), limit: 50)} pull_inflight_started_at=#{inspect(Map.get(st, :pull_inflight_started_at), limit: 50)} now_ms=#{System.monotonic_time(:millisecond)}")
-      IO.puts("producer|#{inspect(name)}|failed_streams=#{inspect(Map.get(st, :failed_streams), limit: 20)} degraded_streams=#{inspect(Map.get(st, :degraded_streams), limit: 20)}")
-  end
-end)
-`
-
-// producerPullTraceExpr traces the shared EventWriter producer for 2s: every
-// JetStream pull it issues (grouped by durable, with the request options) and
-// every message it receives on the edge durable's pull inbox, status replies
-// included. Tracing is switched off in an after block, so a failed evaluation
-// cannot leave the production process traced.
-const producerPullTraceExpr = `
-pid = Process.whereis(ServiceRadar.EventWriter.Pipeline.Broadway.Producer_0)
-mfa = {Gnat.Jetstream.API.Consumer, :request_next_message, 6}
-edge_inbox = "_INBOX.serviceradar.event_writer.pull.serviceradar-event-writer.edge_record"
-
-if pid == nil do
-  IO.puts("trace|no shared producer registered")
-else
-  find_sids = fn
-    _f, %{sid_to_pull_subject: sids} when is_map(sids) -> sids
-    f, %_{} = s -> f.(f, Map.from_struct(s))
-    f, s when is_map(s) -> Enum.find_value(Map.values(s), &f.(f, &1))
-    f, s when is_tuple(s) -> Enum.find_value(Tuple.to_list(s), &f.(f, &1))
-    f, s when is_list(s) -> if length(s) < 64, do: Enum.find_value(s, &f.(f, &1)), else: nil
-    _, _ -> nil
-  end
-  %{} = sid_to_pull_subject = find_sids.(find_sids, :sys.get_state(pid, 5_000))
-  edge_message? = fn
-    {:msg, %{topic: topic} = msg} ->
-      topic == edge_inbox or Map.get(sid_to_pull_subject, Map.get(msg, :sid)) == edge_inbox
-    _ -> false
-  end
-
-  :erlang.trace_pattern(mfa, true, [:global])
-  :erlang.trace(pid, true, [:call, :receive, {:tracer, self()}])
-
-  events =
-    try do
-      Process.sleep(2_000)
-      :erlang.trace(pid, false, [:call, :receive])
-      collect = fn f, acc ->
-        receive do
-          {:trace, ^pid, _, _} = e -> f.(f, [e | acc])
-          {:trace, ^pid, _, _, _} = e -> f.(f, [e | acc])
-        after
-          200 -> Enum.reverse(acc)
-        end
-      end
-      collect.(collect, [])
-    after
-      :erlang.trace(pid, false, [:call, :receive])
-      :erlang.trace_pattern(mfa, false, [:global])
-    end
-
-  pulls =
-    for {:trace, _, :call, {_, _, [_conn, stream, durable, _reply, _domain, opts]}} <- events,
-      do: {stream, durable, opts}
-
-  pulls
-  |> Enum.frequencies_by(fn {_stream, durable, _opts} -> durable end)
-  |> Enum.sort()
-  |> Enum.each(fn {durable, n} -> IO.puts("trace|pulls|#{durable}|#{n}") end)
-
-  pulls
-  |> Enum.filter(fn {_s, durable, _o} -> durable =~ "edge" end)
-  |> Enum.take(3)
-  |> Enum.each(fn {s, d, o} -> IO.puts("trace|edge_pull|#{s}|#{d}|#{inspect(o)}") end)
-
-  receives = for {:trace, _, :receive, m} <- events, do: m
-
-  receives
-  |> Enum.frequencies_by(fn
-    {:msg, _} = m -> if edge_message?.(m), do: :edge_inbox_msg, else: :other_msg
-    {:"$gen_producer", _, _} -> :gen_producer
-    {:"$gen_call", _, _} -> :gen_call
-    m when is_tuple(m) -> elem(m, 0)
-    m -> m
-  end)
-  |> Enum.each(fn {k, n} -> IO.puts("trace|recv|#{inspect(k)}|#{n}") end)
-
-  receives
-  |> Enum.filter(edge_message?)
-  |> Enum.take(5)
-  |> Enum.each(fn {:msg, m} ->
-    IO.puts("trace|edge_inbox|" <> inspect(Map.drop(m, [:body]) |> Map.put(:body_bytes, byte_size(m.body || "")), limit: 30))
-  end)
-
-  IO.puts("trace|events|#{length(events)}")
-end
-`
-
 // pipelineDiagnostics describes the edge-record pipeline at the moment a wait
-// timed out: the EventWriter producers' pull state in core and the edge
-// durable's JetStream consumer state. It never fails t; a diagnostic that
-// cannot be read says so in its output.
+// timed out: telemetry-writer readiness, core StateConsumer stats, and both
+// TELEMETRY_EDGE_RECORD_V1_BULK and STATE_V1 stream/consumer state.
 func (h *harness) pipelineDiagnostics(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
 
-	if out, err := h.coreProc.RPC(producerDiagnosticsExpr, rpcTimeout); err != nil {
-		fmt.Fprintf(&b, "core producers: unavailable: %v\n", err)
-	} else {
-		for _, line := range strings.Split(out, "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "producer|") {
-				fmt.Fprintf(&b, "core %s\n", strings.TrimSpace(line))
-			}
+	if h.twProc != nil {
+		client := &http.Client{Timeout: 2 * time.Second}
+		if resp, err := client.Get(h.twProc.HealthURL); err != nil {
+			fmt.Fprintf(&b, "telemetry-writer readyz: unavailable: %v\n", err)
+		} else {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			fmt.Fprintf(&b, "telemetry-writer readyz (%d): %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 	}
 
-	if out, err := h.coreProc.RPC(producerPullTraceExpr, rpcTimeout); err != nil {
-		fmt.Fprintf(&b, "core producer trace: unavailable: %v\n", err)
+	if out, err := h.coreProc.RPC(`IO.puts("state_consumer|" <> inspect(ServiceRadar.TelemetryWriter.StateConsumer.stats()))`, rpcTimeout); err != nil {
+		fmt.Fprintf(&b, "core state_consumer: unavailable: %v\n", err)
 	} else {
 		for _, line := range strings.Split(out, "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "trace|") {
+			if strings.HasPrefix(strings.TrimSpace(line), "state_consumer|") {
 				fmt.Fprintf(&b, "core %s\n", strings.TrimSpace(line))
 			}
 		}
@@ -2055,36 +2150,40 @@ func (h *harness) pipelineDiagnostics(t *testing.T) string {
 		b.WriteString("jetstream: disabled\n")
 		return b.String()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
-	defer cancel()
-	stream, err := h.edgeRecordStream(t)
-	if err != nil {
-		fmt.Fprintf(&b, "jetstream: unavailable: %v\n", err)
-		return b.String()
-	}
-	if si, err := stream.Info(ctx); err != nil {
-		fmt.Fprintf(&b, "stream %s: info unavailable: %v\n", edgeRecordStreamName, err)
-	} else {
-		fmt.Fprintf(&b, "stream %s: msgs=%d first_seq=%d last_seq=%d consumers=%d\n",
-			edgeRecordStreamName, si.State.Msgs, si.State.FirstSeq, si.State.LastSeq, si.State.Consumers)
-	}
-	lister := stream.ListConsumers(ctx)
-	for ci := range lister.Info() {
-		fmt.Fprintf(&b, "consumer %s: delivered_stream=%d ack_floor_stream=%d num_pending=%d num_ack_pending=%d num_redelivered=%d num_waiting=%d max_ack_pending=%d max_waiting=%d max_deliver=%d ack_wait=%s\n",
-			ci.Name, ci.Delivered.Stream, ci.AckFloor.Stream, ci.NumPending, ci.NumAckPending,
-			ci.NumRedelivered, ci.NumWaiting, ci.Config.MaxAckPending, ci.Config.MaxWaiting,
-			ci.Config.MaxDeliver, ci.Config.AckWait)
-	}
-	if err := lister.Err(); err != nil {
-		fmt.Fprintf(&b, "list consumers: %v\n", err)
+	for _, sname := range []string{edgeRecordStreamName, stateStreamName} {
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		stream, err := h.openStream(t, sname)
+		if err != nil {
+			cancel()
+			fmt.Fprintf(&b, "stream %s: unavailable: %v\n", sname, err)
+			continue
+		}
+		if si, err := stream.Info(ctx); err != nil {
+			fmt.Fprintf(&b, "stream %s: info unavailable: %v\n", sname, err)
+		} else {
+			fmt.Fprintf(&b, "stream %s: msgs=%d first_seq=%d last_seq=%d consumers=%d\n",
+				sname, si.State.Msgs, si.State.FirstSeq, si.State.LastSeq, si.State.Consumers)
+		}
+		lister := stream.ListConsumers(ctx)
+		for ci := range lister.Info() {
+			if sname == stateStreamName && ci.Name != stateEdgeLedgerDurableName {
+				continue
+			}
+			fmt.Fprintf(&b, "consumer %s/%s: delivered_stream=%d ack_floor_stream=%d num_pending=%d num_ack_pending=%d num_redelivered=%d num_waiting=%d max_ack_pending=%d max_waiting=%d max_deliver=%d ack_wait=%s\n",
+				sname, ci.Name, ci.Delivered.Stream, ci.AckFloor.Stream, ci.NumPending, ci.NumAckPending,
+				ci.NumRedelivered, ci.NumWaiting, ci.Config.MaxAckPending, ci.Config.MaxWaiting,
+				ci.Config.MaxDeliver, ci.Config.AckWait)
+		}
+		if err := lister.Err(); err != nil {
+			fmt.Fprintf(&b, "list consumers %s: %v\n", sname, err)
+		}
+		cancel()
 	}
 	return b.String()
 }
 
-// edgeRecordAckFloor returns the stream sequence through which the
-// EventWriter's durable consumer on the edge-record stream has acknowledged
-// every message. The harness reads with direct gets only, so that durable is
-// the stream's one consumer.
+// edgeRecordAckFloor returns the STATE_V1 sequence through which Core's
+// edge_record_ledger durable consumer has acknowledged every message.
 func (h *harness) edgeRecordAckFloor(t *testing.T) uint64 {
 	t.Helper()
 	return h.edgeRecordConsumerInfo(t).AckFloor.Stream
@@ -2092,29 +2191,22 @@ func (h *harness) edgeRecordAckFloor(t *testing.T) uint64 {
 
 func (h *harness) edgeRecordConsumerInfo(t *testing.T) *jetstream.ConsumerInfo {
 	t.Helper()
-	stream, err := h.edgeRecordStream(t)
+	stream, err := h.stateStream(t)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
 	defer cancel()
 
-	lister := stream.ListConsumers(ctx)
-	var consumers []*jetstream.ConsumerInfo
-	for info := range lister.Info() {
-		consumers = append(consumers, info)
+	consumer, err := stream.Consumer(ctx, stateEdgeLedgerDurableName)
+	if err != nil {
+		t.Fatalf("open consumer %s on %s: %v", stateEdgeLedgerDurableName, stateStreamName, err)
 	}
-	if err := lister.Err(); err != nil {
-		t.Fatalf("list consumers on %s: %v", edgeRecordStreamName, err)
+	info, err := consumer.Info(ctx)
+	if err != nil {
+		t.Fatalf("consumer info %s on %s: %v", stateEdgeLedgerDurableName, stateStreamName, err)
 	}
-	if len(consumers) != 1 {
-		names := make([]string, len(consumers))
-		for i, c := range consumers {
-			names[i] = c.Name
-		}
-		t.Fatalf("stream %s has consumers %v, want exactly EventWriter's durable", edgeRecordStreamName, names)
-	}
-	return consumers[0]
+	return info
 }
 
 // requireJetStream fails t when the broker has JetStream off, which only a
@@ -2846,6 +2938,9 @@ func (h *harness) testGroupG(t *testing.T) {
 	}
 	if seqs := h.storedMessagesCarrying(t, fx.RecordBytes); len(seqs) != 0 {
 		t.Errorf("stream %s stores the refused record at sequences %v, want none", edgeRecordStreamName, seqs)
+	}
+	if seqs := h.storedStateEdgeMessagesCarrying(t, fx.RecordBytes); len(seqs) != 0 {
+		t.Errorf("stream %s stores the refused record at sequences %v, want none", stateStreamName, seqs)
 	}
 }
 
