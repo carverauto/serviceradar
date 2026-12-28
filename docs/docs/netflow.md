@@ -20,19 +20,17 @@ for the observation path, the correlator, and the `in:attributed_flows` evidence
 ServiceRadar uses a single canonical NetFlow ingest path:
 
 ```
-Network Devices → Flow Collector → NATS JetStream `flows` → EventWriter → StarRocks ocsf_network_activity
- v5 UDP :2055       (Rust)          flows.raw.netflow      (Broadway)     (+ CNPG bgp_routing_info)
+Network Devices -> Flow Collector -> NATS JetStream `flows` -> Rust telemetry writer -> StarRocks ocsf_network_activity
+ v5 UDP :2055        (Rust)           flows.raw.netflow                               (+ CNPG bgp_routing_info)
  IPFIX TLS :4740
 ```
-
-Raw flows use a **dedicated JetStream stream** (`flows` by default), not the shared multi-signal `events` bus used for logs/OTEL/Falco. EventWriter consumes flows on a **separate Broadway pipeline** so GenStage demand is not fair-shared with other telemetry.
 
 **Key Components:**
 - **Flow Collector**: Rust daemon for NetFlow, IPFIX, and sFlow. Ports and the UDP template opt-in are under [Collector Layout](#collector-layout).
 - **AutoScopedParser**: RFC-compliant per-source template isolation
 - **NATS JetStream (`flows`)**: Dedicated stream for protobuf `FlowMessage` bytes on `flows.raw.netflow` / `flows.raw.sflow` (owned max_bytes/max_age, R=3 in HA)
-- **EventWriter flow pipeline**: Dedicated Elixir/Broadway demand domain that long-polls JetStream, decodes protobuf, Stream Loads OCSF flow rows into StarRocks, and derives BGP observations
-- **StarRocks (required for NetFlow)**: The only flow store. EventWriter Stream Loads flow rows into the warehouse `ocsf_network_activity` table. See [Flow storage and delivery](#flow-storage-and-delivery) for routing, acknowledgement and upgrade behavior.
+- **Rust telemetry writer** pulls raw flows from JetStream, decodes protobuf messages and loads OCSF flow rows into StarRocks using Stream Load.
+- **StarRocks (required for NetFlow)**: The only flow store. See [Flow storage and delivery](#flow-storage-and-delivery) for routing, acknowledgement and upgrade behavior.
 - **CNPG**: Derived `bgp_routing_info` and the enrichment and attribution current state the warehouse joins. CNPG stores no flow rows.
 - **SRQL**: Query flows via `in:flows` from the warehouse's `ocsf_network_activity`.
 - **Web UI**: NetFlow dashboard with BGP topology visualization
@@ -50,7 +48,7 @@ report no flows. They do not fall back to CNPG on a warehouse failure.
 flow evidence; it never reads CNPG flows. Its IOC cache and device-identity
 lookups remain in CNPG.
 
-NetFlow, sFlow and IPFIX flows are stored only in the warehouse. EventWriter
+NetFlow, sFlow and IPFIX flows are stored only in the warehouse. The Rust writer
 never writes them to CNPG: the legacy CNPG `platform.ocsf_network_activity`
 hypertable and its continuous aggregates are dropped by migration
 `20261019160000_drop_cnpg_flow_hypertable_and_caggs`. Flow
@@ -63,8 +61,7 @@ rather than duplicates.
 Without the warehouse, flows are not stored at all. The Helm chart refuses to
 render `flowCollector.enabled` unless `analytics.starrocks.enabled` is set.
 Flows that still arrive from another publisher are acknowledged without being
-decoded or stored, and EventWriter logs once per node that NetFlow ingestion
-requires StarRocks. No BGP observation is derived from them.
+decoded or stored. They produce no BGP observations.
 
 Full-row ingestion and correlation updates carry agent and process attribution.
 The risk reader resolves device identity through `ocsf_agents` first, then the
@@ -118,12 +115,11 @@ Send template-free NetFlow to `<FLOW_COLLECTOR_ADDRESS>:2055/UDP` and sFlow to `
 The shipped Compose stack leaves the flow collector off unless you pass
 `--profile flows` or `--profile network-ingest`. `--profile starrocks` starts
 the StarRocks warehouse (`starrocks/allin1-ubuntu:3.5.21`) independently; set
-`STARROCKS_ENABLED=true` alongside it so EventWriter stores telemetry there, and set
+`STARROCKS_ENABLED=true` alongside it so the Rust writer stores telemetry there, and set
 `STARROCKS_ROOT_PASSWORD` in `.env` (the container refuses to start without it;
 see `README-Docker.md`). NetFlow requires the warehouse: start the `flows`
 profile together with `--profile starrocks` and `STARROCKS_ENABLED=true`.
-Without it EventWriter acknowledges flow batches without storing them, and the
-dashboard NetFlow panel and `in:flows` are refused.
+Without the warehouse, the NetFlow panel and `in:flows` are unavailable.
 For the supported warehouse versions and the 3.5 to 4.1 upgrade, Compose
 included, see
 [Installing the StarRocks warehouse](./helm-configuration.md#installing-the-starrocks-warehouse).
@@ -324,7 +320,7 @@ The flow collector reads a single JSON file (`/etc/serviceradar/flow-collector.j
 - `stream_name`: Dedicated JetStream stream for flow subjects (default/production: `flows`; do not share with the multi-signal `events` stream). If the broker refuses a stream update, the collector logs a warning and uses the existing stream as it is, provided it covers every published subject and `events` holds none of them.
 - `stream_subjects`: Stream subjects to ensure exist for canonical raw flow ingest (each listener's `subject` is merged in automatically)
 - `stream_max_bytes`: Stream size cap in bytes. Binary default for stream_name=`flows` is **10 GiB** (recovery headroom). Docker Compose and the OCI-baked config override to **1 GiB** as part of the bounded 7.125 GiB aggregate described above. Tenant overlays use ≤256 MiB under 2G file stores. Helm sizes it from `nats.jetstream.profile` (8 GiB / R=3 in `small`; see [Helm configuration](./helm-configuration.md)). **Never** apply these retention values when `stream_name` is still `events` (legacy mode is subject-merge only). **Must not** change an existing StatefulSet PVC size via Helm (volumeClaimTemplates are immutable); moving to a larger profile follows `docs/nats-jetstream-profile-runbook.md` in the repository. The `SERVICERADAR_JS_FLOWS_MAX_BYTES` and `SERVICERADAR_JS_FLOWS_REPLICAS` environment variables override `stream_max_bytes` and `stream_replicas` (environment, then JSON, then default); an empty value is treated as unset and any other non-positive or non-integer value fails startup. On startup the collector reconciles an existing `flows` stream to the resolved size and replicas, evicting the oldest messages if the stream is over the new cap.
-- `stream_max_age_secs`: Stream MaxAge in seconds (default: 21600 / 6 hours). The **flow-collector** is the retention owner for the `flows` stream: it marks the stream with `serviceradar.owner: flow-collector` metadata, and EventWriter must not shrink those limits on reconcile. For an edge site, see [Size Edge Storage for Outages](./edge-outage-sizing.md).
+- `stream_max_age_secs`: Stream MaxAge in seconds (default: 21600 / 6 hours). The **flow-collector** is the retention owner for the `flows` stream: it marks the stream with `serviceradar.owner: flow-collector` metadata, and Core must not shrink those limits on reconcile. For an edge site, see [Size Edge Storage for Outages](./edge-outage-sizing.md).
 - `stream_replicas`: JetStream replica count (default: 1 in the binary; Helm HA sets 3). Prefer R=3 in multi-node NATS so demo matches production HA. The chart checks the resulting JetStream reservations against `max_file_store` at render time.
 - `partition`: Partition tag applied to ingested flows (default: `default`)
 - `listeners`: One entry per UDP socket (`netflow` or `sflow`)

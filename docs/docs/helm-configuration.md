@@ -583,10 +583,9 @@ MTR and OTel metrics and traces.
 telemetry dataset, logs and events included, is written to and read from the
 warehouse only; while it is not, from CNPG only. Nothing is shadowed into the
 other store, and turning the warehouse on does not copy the history CNPG
-already holds. The one exception is the lifecycle events that `AnalyticsSignals`
-records (inventory vulnerability findings and causal predictions): their CNPG
-row is the state the next transition is computed from, so it is kept, and the
-event is also loaded into the warehouse.
+already holds. For inventory vulnerability findings and causal predictions,
+`AnalyticsOwner` keeps the state needed for the next transition in CNPG and
+publishes lifecycle events to JetStream for delivery to the selected store.
 `analytics.starrocks.shadowDatasets` was removed; the chart refuses to render
 while it is set, including an empty list. Delete it from your values.
 `analytics.starrocks.cutoverDatasets`, the former per-dataset list, no longer

@@ -57,7 +57,6 @@ defmodule ServiceRadar.EventWriter.Config do
   @default_flow_pull_batch_size 64
   @default_flow_max_ack_pending 1024
 
-  # See coordinator_stream?/1 for why each stays on the coordinator.
   @coordinator_streams ~w(ANALYTICS_PREDICTIONS ARANCINI_CAUSAL ARANCINI_PEERS ARANCINI_ROUTERS SIEM_CAUSAL K8S_INVENTORY TRIVY)
 
   defstruct [

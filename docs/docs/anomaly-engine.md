@@ -23,7 +23,7 @@ flowchart TB
 
   subgraph Core["Core platform"]
     Baseline["EdgeBaselineProducer<br/>hour-of-week baselines"]
-    Ingest["EventWriter analytics processor<br/>episode upsert + transition rows"]
+    Ingest["AnalyticsOwner<br/>episode upsert + transition rows"]
     Alerts["stateful alert engine"]
     Forecast["capacity forecasting<br/>significance-gated runway episodes"]
     UI["web-ng findings and device panels"]
