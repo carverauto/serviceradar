@@ -114,7 +114,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
     test "propagates DB and Ash loader errors without substituting empty/default payloads" do
       query_fun = fn sql, _params ->
         cond do
-          sql =~ "netflow_oui_prefixes" -> {:error, :oui_timeout}
+          sql =~ "netflow_oui_dataset_snapshots" -> {:error, :oui_timeout}
           sql =~ "device_alias_states" -> {:error, :attr_timeout}
           true -> {:ok, %{columns: [], rows: []}}
         end
@@ -132,6 +132,152 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
       assert {:error, :attr_timeout} = results["device_attribution"]
       assert {:error, %RuntimeError{message: "ash down"}} = results["flow_app_rules"]
       assert {:ok, _} = results["zen_bundle"]
+    end
+
+    test "caches provider CIDRs and OUI prefixes by active snapshot metadata across worker syncs" do
+      snap_a = "00000000-0000-0000-0000-000000000001"
+      snap_b = "00000000-0000-0000-0000-000000000002"
+      promoted_t1 = ~U[2026-01-01 00:00:00Z]
+      promoted_t2 = ~U[2026-01-02 00:00:00Z]
+
+      {:ok, db} =
+        Agent.start_link(fn ->
+          %{
+            provider_meta: [[snap_a, "sha-p1", 1, promoted_t1]],
+            provider_rows: [["203.0.113.0/24", "example-a"]],
+            oui_meta: [[snap_a, "sha-o1", 1, promoted_t1]],
+            oui_rows: [["00:00:5E", "IANA A"]],
+            calls: [],
+            captured: %{}
+          }
+        end)
+
+      query_fun = fn sql, params ->
+        state = Agent.get(db, & &1)
+
+        cond do
+          sql =~ "FROM platform.netflow_provider_dataset_snapshots" ->
+            {:ok,
+             %{columns: ~w(id source_sha256 record_count promoted_at), rows: state.provider_meta}}
+
+          sql =~ "FROM platform.netflow_provider_cidrs" ->
+            [[active_id | _]] = state.provider_meta
+            assert params == [Ecto.UUID.dump!(active_id)]
+            Agent.update(db, &%{&1 | calls: [:providers | &1.calls]})
+            {:ok, %{columns: ~w(cidr provider), rows: state.provider_rows}}
+
+          sql =~ "FROM platform.netflow_oui_dataset_snapshots" ->
+            {:ok, %{columns: ~w(id source_sha256 record_count promoted_at), rows: state.oui_meta}}
+
+          sql =~ "FROM platform.netflow_oui_prefixes" ->
+            [[active_id | _]] = state.oui_meta
+            assert params == [Ecto.UUID.dump!(active_id)]
+            Agent.update(db, &%{&1 | calls: [:oui | &1.calls]})
+            {:ok, %{columns: ~w(oui_prefix_hex organization), rows: state.oui_rows}}
+
+          true ->
+            {:ok, %{columns: [], rows: []}}
+        end
+      end
+
+      {:ok, worker} =
+        SnapshotSyncWorker.start_link(
+          name: nil,
+          sync_on_boot: false,
+          interval_ms: 0,
+          ensure_buckets_fun: fn -> :ok end,
+          fetch_manifest_fun: fn _ -> {:ok, nil} end,
+          publish_opts: [
+            kv_put: fn _b, _k, _v -> :ok end,
+            kv_put_cas: fn _b, _k, _v, expected -> {:ok, expected + 1} end
+          ],
+          loader_fun: fn cache ->
+            {:ok, bundle} =
+              Loaders.load_all(
+                query_fun: query_fun,
+                enrichment_cache: cache,
+                settings_loader: fn -> {:ok, Settings.defaults()} end,
+                flow_app_rules_fun: fn -> {:ok, []} end
+              )
+
+            Agent.update(db, &%{&1 | captured: bundle.results})
+            {:ok, bundle}
+          end
+        )
+
+      take_calls = fn ->
+        Agent.get_and_update(db, fn s -> {Enum.reverse(s.calls), %{s | calls: []}} end)
+      end
+
+      # Tick 1: cold cache loads both tables once.
+      assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+      assert Enum.sort(take_calls.()) == [:oui, :providers]
+      captured = Agent.get(db, & &1.captured)
+      assert [%{"provider" => "example-a"}] = decode_ok(captured["network_tries"])["providers"]
+      assert %{"entries" => %{"00:00:5E" => "IANA A"}} = decode_ok(captured["oui_table"])
+
+      # Tick 2: unchanged metadata skips both full-table reads.
+      assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+      assert take_calls.() == []
+      captured = Agent.get(db, & &1.captured)
+      assert [%{"provider" => "example-a"}] = decode_ok(captured["network_tries"])["providers"]
+      assert %{"entries" => %{"00:00:5E" => "IANA A"}} = decode_ok(captured["oui_table"])
+
+      # Tick 3: new provider snapshot id triggers reload only for providers.
+      Agent.update(db, fn s ->
+        %{
+          s
+          | provider_meta: [[snap_b, "sha-p2", 1, promoted_t2]],
+            provider_rows: [["203.0.113.0/24", "example-b"]]
+        }
+      end)
+
+      assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+      assert take_calls.() == [:providers]
+      captured = Agent.get(db, & &1.captured)
+      assert [%{"provider" => "example-b"}] = decode_ok(captured["network_tries"])["providers"]
+      assert %{"entries" => %{"00:00:5E" => "IANA A"}} = decode_ok(captured["oui_table"])
+
+      # Tick 4: same OUI id with changed source_sha256 triggers reload only for OUI.
+      Agent.update(db, fn s ->
+        %{
+          s
+          | oui_meta: [[snap_a, "sha-o2", 1, promoted_t2]],
+            oui_rows: [["00:00:5E", "IANA B"]]
+        }
+      end)
+
+      assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+      assert take_calls.() == [:oui]
+      captured = Agent.get(db, & &1.captured)
+      assert [%{"provider" => "example-b"}] = decode_ok(captured["network_tries"])["providers"]
+      assert %{"entries" => %{"00:00:5E" => "IANA B"}} = decode_ok(captured["oui_table"])
+
+      # Tick 5: no active snapshot returns empty payloads without querying detail tables.
+      Agent.update(db, fn s -> %{s | provider_meta: [], oui_meta: []} end)
+      assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+      assert take_calls.() == []
+      captured = Agent.get(db, & &1.captured)
+      assert decode_ok(captured["network_tries"])["providers"] == []
+      assert decode_ok(captured["oui_table"])["entries"] == %{}
+
+      # Tick 6: metadata reports record_count > 0 but row query returns [] -> error, not cached.
+      Agent.update(db, fn s ->
+        %{s | provider_meta: [[snap_b, "sha-p3", 5, promoted_t2]], provider_rows: []}
+      end)
+
+      assert {:error,
+              {:partial_snapshot_publish,
+               [{"network_tries", {:load_failed, {:active_snapshot_empty, :providers, ^snap_b}}}]}} =
+               SnapshotSyncWorker.sync(worker)
+
+      assert take_calls.() == [:providers]
+
+      Agent.update(db, fn s -> %{s | provider_rows: [["198.51.100.0/24", "example-c"]]} end)
+      assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+      assert take_calls.() == [:providers]
+      captured = Agent.get(db, & &1.captured)
+      assert [%{"provider" => "example-c"}] = decode_ok(captured["network_tries"])["providers"]
     end
   end
 
@@ -434,12 +580,37 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
            ]
          }}
 
-      sql =~ "FROM platform.netflow_oui_prefixes" ->
+      sql =~ "FROM platform.netflow_oui_dataset_snapshots" ->
         assert sql =~ "is_active = TRUE"
+
+        {:ok,
+         %{
+           columns: ~w(id source_sha256 record_count promoted_at),
+           rows: [
+             ["00000000-0000-0000-0000-000000000001", "sha-oui", 1, ~U[2026-01-01 00:00:00Z]]
+           ]
+         }}
+
+      sql =~ "FROM platform.netflow_oui_prefixes" ->
         {:ok, %{columns: ~w(oui_prefix_hex organization), rows: [["00:00:5E", "IANA Example"]]}}
 
-      sql =~ "FROM platform.netflow_provider_cidrs" ->
+      sql =~ "FROM platform.netflow_provider_dataset_snapshots" ->
         assert sql =~ "is_active = TRUE"
+
+        {:ok,
+         %{
+           columns: ~w(id source_sha256 record_count promoted_at),
+           rows: [
+             [
+               "00000000-0000-0000-0000-000000000002",
+               "sha-provider",
+               1,
+               ~U[2026-01-01 00:00:00Z]
+             ]
+           ]
+         }}
+
+      sql =~ "FROM platform.netflow_provider_cidrs" ->
         {:ok, %{columns: ~w(cidr provider), rows: [["203.0.113.0/24", "example-cloud"]]}}
 
       sql =~ "FROM platform.prefix_tags" ->
