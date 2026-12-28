@@ -30,6 +30,13 @@ The ServiceRadar sidecar watches the resulting Kubernetes report resources.
 - **Querying**: Once ingested, vulnerability data is available for review through the
   ServiceRadar UI and SRQL like any other dataset.
 
+The writer requires nonblank strings for `event_id`, `cluster_id`, `report_kind`,
+`name`, `uid`, and `resource_version`, a nested `report` KeyValueList, and an
+RFC 3339 `observed_at` timestamp from the sidecar. If any of these fields are
+missing or invalid, the writer dead-letters the message with
+`invalid_report_fields` even if the protobuf decodes successfully. It writes
+no log row and leaves the stored report and findings unchanged.
+
 Before upgrading, pause the sidecar and let the existing consumer drain pending
 JSON reports. Upgrade the sidecar, Rust telemetry writer and Core together
 before resuming publication. The writer rejects JSON reports.
