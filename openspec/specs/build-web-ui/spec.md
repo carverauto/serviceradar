@@ -341,17 +341,19 @@ The interfaces table SHALL support row selection for bulk operations.
 
 ### Requirement: Interface Bulk Edit
 
-The interfaces table SHALL provide bulk edit functionality for selected interfaces.
+The interfaces table SHALL check current
+[interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+when opening Bulk Edit and again when applying changes.
 
 #### Scenario: Bulk enable metrics collection
-- **GIVEN** multiple interfaces are selected
-- **WHEN** the user clicks "Bulk Edit" and enables "Metrics Collection"
+- **GIVEN** an editor has selected multiple interfaces eligible for collection
+- **WHEN** the editor clicks "Bulk Edit" and enables "Metrics Collection"
 - **THEN** all selected interfaces have metrics collection enabled
 - **AND** the metrics indicator icon appears on those rows
 
 #### Scenario: Bulk favorite interfaces
-- **GIVEN** multiple interfaces are selected
-- **WHEN** the user clicks "Bulk Edit" and clicks "Add to Favorites"
+- **GIVEN** an editor has selected multiple interfaces
+- **WHEN** the editor clicks "Bulk Edit" and clicks "Add to Favorites"
 - **THEN** all selected interfaces are marked as favorites
 - **AND** the star icon fills in on those rows
 
@@ -369,13 +371,13 @@ The interfaces table SHALL show a star for favorites. Only users with
 SHALL see clickable stars to toggle favorite status.
 
 #### Scenario: Favorite an interface
-- **GIVEN** an interface row with an unfilled star icon
+- **GIVEN** an editor viewing a row with an unfilled star icon
 - **WHEN** the user clicks the star icon
 - **THEN** the star fills in to indicate favorited status
 - **AND** the favorite state is persisted to the backend
 
 #### Scenario: Unfavorite an interface
-- **GIVEN** an interface row with a filled star icon
+- **GIVEN** an editor viewing a row with a filled star icon
 - **WHEN** the user clicks the star icon
 - **THEN** the star becomes unfilled
 - **AND** the interface is removed from favorites
@@ -388,7 +390,7 @@ The system SHALL provide a dedicated interface details page showing comprehensiv
 
 #### Scenario: Navigate to interface details
 - **GIVEN** a user viewing the interfaces table
-- **WHEN** they click on an interface row or the details icon
+- **WHEN** they click the interface name
 - **THEN** they navigate to `/devices/:device_id/interfaces/:interface_id`
 - **AND** the interface details page loads
 
@@ -405,10 +407,10 @@ The system SHALL provide a dedicated interface details page showing comprehensiv
   - Operational and admin status with colorized indicators
 
 #### Scenario: Enable metrics collection from details
-- **GIVEN** the interface details page for an interface without metrics collection
-- **WHEN** the user toggles the "Enable Metrics Collection" switch
-- **THEN** metrics collection is enabled for this interface
-- **AND** the toggle reflects the enabled state
+- **GIVEN** an operator with [interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+- **AND** an SNMP interface with no metrics selected
+- **WHEN** the operator selects an available metric
+- **THEN** the page shows collection as enabled
 
 ---
 
