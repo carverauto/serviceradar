@@ -27,7 +27,7 @@ examples:
 | Agent | `agent.json` |
 | Datasvc | `datasvc.json` |
 | Trapd (SNMP traps) | `trapd.json` |
-| Flowgger (syslog/flow) | `flowgger.toml` |
+| Log collector (syslog and OTLP) | `log-collector.toml` selects the active inputs. See [collector enrollment](./cli-reference.md#enroll) for the matching input files. |
 
 In Kubernetes, these files are delivered through the `serviceradar-config`
 ConfigMap and mounted into each pod. On standalone hosts, they live directly on

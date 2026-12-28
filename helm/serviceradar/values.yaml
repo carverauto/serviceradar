@@ -208,9 +208,10 @@ kv:
   certDir: /etc/serviceradar/certs
 natsCreds:
   # Automatic generation bootstraps identities only on a fresh install.
-  # Upgrades require the complete serviceradar-nats-creds Secret. If it is
-  # missing or incomplete, restore it or provision missing keys under the
-  # existing identities before retrying. The hook never rotates credentials.
+  # Upgrades require a complete serviceradar-nats-creds Secret with distinct
+  # core.creds and platform.creds values. Restore the Secret or provision
+  # missing credentials under the existing NATS accounts before retrying.
+  # The hook never rotates credentials.
   autoGenerate: true
   # Supplying any inline credential disables generation. With Core enabled,
   # supply distinct platform and core credentials, each with its own grants.
