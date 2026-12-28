@@ -4,6 +4,7 @@ defmodule ServiceRadar.BootConfig.Telemetry do
   import Config
 
   alias ServiceRadar.EventWriter.Config
+  alias ServiceRadar.EventWriter.Config.Options
   alias ServiceRadar.EventWriter.Config.Subscriptions
 
   def configure(mode) when mode in [:core, :release] do
@@ -64,6 +65,18 @@ defmodule ServiceRadar.BootConfig.Telemetry do
         false
       end
 
+    max_ack_pending =
+      Options.parse_positive_int_env!(
+        "EVENT_WRITER_MAX_ACK_PENDING",
+        Config.default_max_ack_pending()
+      )
+
+    ack_wait_ns =
+      Options.parse_positive_int_env!(
+        "EVENT_WRITER_ACK_WAIT_SECONDS",
+        div(Config.default_ack_wait_ns(), 1_000_000_000)
+      ) * 1_000_000_000
+
     config :serviceradar_core, ServiceRadar.EventWriter,
       nats: [
         host: nats_uri.host || "localhost",
@@ -74,8 +87,16 @@ defmodule ServiceRadar.BootConfig.Telemetry do
         tls: nats_tls_config
       ],
       consumer_name: System.get_env("EVENT_WRITER_CONSUMER_NAME", "serviceradar-event-writer"),
+      max_ack_pending: max_ack_pending,
+      ack_wait_ns: ack_wait_ns,
       jetstream_sizes: Config.jetstream_sizes_from_env!(),
       streams: Subscriptions.runtime_streams(mode),
       flow_streams: Config.default_flow_streams()
+
+    if flow_max_ack_pending =
+         Options.parse_positive_int_env!("EVENT_WRITER_FLOW_MAX_ACK_PENDING") do
+      config :serviceradar_core, ServiceRadar.EventWriter,
+        flow_max_ack_pending: flow_max_ack_pending
+    end
   end
 end

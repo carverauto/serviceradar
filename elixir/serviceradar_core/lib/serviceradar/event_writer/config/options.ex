@@ -144,9 +144,9 @@ defmodule ServiceRadar.EventWriter.Config.Options do
         )
 
       value ->
-        case Integer.parse(value) do
-          {seconds, _} when seconds > 0 -> seconds * 1_000_000_000
-          _ -> @default_ack_wait_ns
+        case parse_positive_int(value) do
+          {:ok, seconds} -> seconds * 1_000_000_000
+          :error -> @default_ack_wait_ns
         end
     end
   end
@@ -157,10 +157,42 @@ defmodule ServiceRadar.EventWriter.Config.Options do
         sanitize_positive_int(configured, default)
 
       value ->
-        case Integer.parse(value) do
-          {parsed, _} when parsed > 0 -> parsed
-          _ -> default
+        case parse_positive_int(value) do
+          {:ok, parsed} -> parsed
+          :error -> default
         end
+    end
+  end
+
+  def parse_positive_int_env!(env_name) when is_binary(env_name) do
+    case System.get_env(env_name) do
+      nil -> nil
+      value -> parse_positive_int!(env_name, value)
+    end
+  end
+
+  def parse_positive_int_env!(env_name, default)
+      when is_binary(env_name) and is_integer(default) and default > 0 do
+    case System.get_env(env_name) do
+      nil -> default
+      value -> parse_positive_int!(env_name, value)
+    end
+  end
+
+  defp parse_positive_int!(env_name, value) do
+    case parse_positive_int(value) do
+      {:ok, parsed} ->
+        parsed
+
+      :error ->
+        raise ArgumentError, "#{env_name} must be a positive integer, got: #{inspect(value)}"
+    end
+  end
+
+  defp parse_positive_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} when parsed > 0 -> {:ok, parsed}
+      _ -> :error
     end
   end
 

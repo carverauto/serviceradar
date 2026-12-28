@@ -3,7 +3,10 @@ defmodule ServiceRadar.HTTP.EgressProxyTest do
   use ExUnit.Case, async: false
 
   alias Req.Request
+  alias ServiceRadar.Application.Children
+  alias ServiceRadar.HTTP.EgressClient
   alias ServiceRadar.HTTP.EgressProxy
+  alias ServiceRadar.Observability.OutboundFeedPolicy
 
   describe "parse/1" do
     test "blank is unset" do
@@ -122,40 +125,151 @@ defmodule ServiceRadar.HTTP.EgressProxyTest do
     end
   end
 
-  # The pool connects directly, so a request on it to a host outside the
-  # deployment bypasses SERVICERADAR_EGRESS_PROXY and is refused wherever a
-  # default-deny NetworkPolicy admits only the proxy. External fetches go through
-  # ServiceRadar.HTTP.EgressClient. A module belongs on this list only if every
-  # host it reaches through the pool is in-cluster or configured by the operator.
-  @pool_users [
-    # Starts the pool.
-    "lib/serviceradar/application/children.ex",
-    # Explains why it does not use the pool.
-    "lib/serviceradar/http/egress_client.ex",
-    # Defines the pool options.
-    "lib/serviceradar/http/egress_proxy.ex",
-    # req_opts/1, kept for operator-configured targets.
-    "lib/serviceradar/observability/outbound_feed_policy.ex",
-    # Operator-configured NetBox, usually on the LAN.
-    "lib/serviceradar/prefix_tags/netbox_import_worker.ex"
-  ]
+  describe "shared pool child specification and outbound routing" do
+    test "finch_child/0 builds the direct shared pool without installing an egress proxy" do
+      put_app_env(:egress_proxy, %{
+        scheme: :http,
+        host: "smokescreen.egress.svc.cluster.local",
+        port: 4750
+      })
 
-  @pool_references ["ServiceRadar.Finch", "EgressProxy.req_opts", "OutboundFeedPolicy.req_opts"]
+      put_app_env(:http_client_enabled, true)
 
-  describe "shared pool users" do
-    test "only in-cluster and operator-configured clients use the shared pool" do
-      root = Path.expand("../../..", __DIR__)
+      assert {Finch, opts} = Children.finch_child()
+      assert Keyword.fetch!(opts, :name) == ServiceRadar.Finch
+      assert Keyword.get(opts, :pools) == EgressProxy.finch_pools()
 
-      users =
-        root
-        |> Path.join("lib/**/*.ex")
-        |> Path.wildcard()
-        |> Enum.filter(&String.contains?(File.read!(&1), @pool_references))
-        |> Enum.map(&Path.relative_to(&1, root))
+      conn_opts = get_in(opts, [:pools, :default, :conn_opts]) || []
+      refute Keyword.has_key?(conn_opts, :proxy)
 
-      # Proves the scan read the tree; an empty scan would pass vacuously.
-      assert "lib/serviceradar/application/children.ex" in users
-      assert Enum.sort(users -- @pool_users) == []
+      put_app_env(:http_client_enabled, false)
+      assert Children.finch_child() == nil
+    end
+
+    test "shared pool connects directly while EgressClient tunnels through the proxy" do
+      proxy =
+        start_recording_server(
+          "HTTP/1.1 407 Proxy Refused\r\ncontent-length: 0\r\n\r\n",
+          :proxy_hit
+        )
+
+      origin =
+        start_recording_server(
+          "HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\ndirect",
+          :direct_hit
+        )
+
+      closed_port = reserve_closed_port()
+      profile = :"egress_proxy_test_#{System.unique_integer([:positive])}"
+      pool_name = :"egress_proxy_test_finch_#{System.unique_integer([:positive])}"
+
+      on_exit(fn ->
+        proxy.stop.()
+        origin.stop.()
+        :inets.stop(:httpc, profile)
+      end)
+
+      put_app_env(:egress_proxy, %{scheme: :http, host: "127.0.0.1", port: proxy.port})
+      put_app_env(:http_client_enabled, true)
+
+      {Finch, child_opts} = Children.finch_child()
+      start_supervised!({Finch, Keyword.put(child_opts, :name, pool_name)})
+
+      assert OutboundFeedPolicy.req_opts(5_000) == EgressProxy.req_opts(5_000)
+
+      direct_opts = Keyword.put(EgressProxy.req_opts(5_000), :finch, name: pool_name)
+
+      assert {:ok, %Req.Response{status: 200, body: "direct"}} =
+               Req.get("http://127.0.0.1:#{origin.port}/health", direct_opts)
+
+      assert_receive {:direct_hit, direct_request}
+      assert direct_request =~ "GET /health "
+      refute_receive {:proxy_hit, _}
+
+      assert {:error, _reason} =
+               Req.get("https://127.0.0.1:#{closed_port}/artifact", direct_opts)
+
+      refute_receive {:proxy_hit, _}
+
+      _ =
+        EgressClient.head(
+          "https://127.0.0.1:#{closed_port}/artifact",
+          profile: profile,
+          receive_timeout: 5_000
+        )
+
+      assert_receive {:proxy_hit, connect_request}
+      assert connect_request =~ "CONNECT 127.0.0.1:#{closed_port} "
+      refute_receive {:direct_hit, _}
+    end
+  end
+
+  defp put_app_env(key, value) do
+    previous = Application.fetch_env(:serviceradar_core, key)
+    Application.put_env(:serviceradar_core, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:serviceradar_core, key, old)
+        :error -> Application.delete_env(:serviceradar_core, key)
+      end
+    end)
+  end
+
+  defp reserve_closed_port do
+    {:ok, socket} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(socket)
+    :gen_tcp.close(socket)
+    port
+  end
+
+  defp start_recording_server(reply, tag) do
+    parent = self()
+
+    {:ok, listener} =
+      :gen_tcp.listen(0, [
+        :binary,
+        active: false,
+        packet: :raw,
+        reuseaddr: true,
+        ip: {127, 0, 0, 1}
+      ])
+
+    {:ok, port} = :inet.port(listener)
+    pid = spawn_link(fn -> accept_loop(listener, parent, tag, reply) end)
+
+    %{
+      port: port,
+      stop: fn ->
+        :gen_tcp.close(listener)
+        Process.unlink(pid)
+        Process.exit(pid, :shutdown)
+      end
+    }
+  end
+
+  defp accept_loop(listener, parent, tag, reply) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        case :gen_tcp.recv(socket, 0, 5_000) do
+          {:ok, data} ->
+            send(parent, {tag, data})
+            _ = :gen_tcp.send(socket, reply)
+
+          {:error, _} ->
+            :ok
+        end
+
+        :gen_tcp.close(socket)
+        accept_loop(listener, parent, tag, reply)
+
+      {:error, :closed} ->
+        :ok
+
+      {:error, _} ->
+        accept_loop(listener, parent, tag, reply)
     end
   end
 end

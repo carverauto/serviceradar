@@ -244,15 +244,33 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       assert Config.load().ack_wait_ns == 90_000_000_000
     end
 
-    test "invalid or non-positive env values fall back to safe defaults" do
-      System.put_env("EVENT_WRITER_MAX_ACK_PENDING", "0")
+    test "invalid, non-positive, or partially numeric env values fall back to safe defaults" do
+      vars = [
+        {"EVENT_WRITER_MAX_ACK_PENDING", "0"},
+        {"EVENT_WRITER_ACK_WAIT_SECONDS", "1_024"},
+        {"EVENT_WRITER_FLOW_MAX_ACK_PENDING", "1_024"}
+      ]
+
+      previous = Map.new(vars, fn {k, _} -> {k, System.get_env(k)} end)
 
       on_exit(fn ->
-        System.delete_env("EVENT_WRITER_MAX_ACK_PENDING")
+        Enum.each(previous, fn
+          {k, nil} -> System.delete_env(k)
+          {k, v} -> System.put_env(k, v)
+        end)
       end)
+
+      Enum.each(vars, fn {k, v} -> System.put_env(k, v) end)
 
       config = Config.load()
       assert config.max_ack_pending == 256
+      assert config.ack_wait_ns == 120_000_000_000
+
+      System.put_env("EVENT_WRITER_MAX_ACK_PENDING", "1_024")
+      assert Config.load().max_ack_pending == 256
+
+      flow = Config.load_flow()
+      assert flow.max_ack_pending == Config.default_flow_max_ack_pending()
     end
   end
 

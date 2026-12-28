@@ -24,6 +24,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporter do
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.Telemetry, as: EventWriterTelemetry
   alias ServiceRadar.NATS.Connection
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec
   alias ServiceRadar.TelemetryWriter.StateStreamSpec.Durables
 
   require Logger
@@ -54,20 +55,32 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporter do
       |> Durables.ordered_specs([])
       |> Enum.group_by(& &1.family, & &1.durable_name)
 
-    Enum.flat_map(config.streams, fn stream ->
-      names =
-        Map.get_lazy(ordered, String.downcase(stream.name), fn ->
-          [Config.durable_name(config.consumer_name, stream.name)]
-        end)
+    configured =
+      Enum.flat_map(config.streams, fn stream ->
+        names =
+          Map.get_lazy(ordered, String.downcase(stream.name), fn ->
+            [Config.durable_name(config.consumer_name, stream.name)]
+          end)
 
-      for name <- names do
+        for name <- names do
+          %{
+            stream: Config.jetstream_stream_name(stream),
+            durable: name,
+            subject_class: EventWriterTelemetry.subject_class(stream.subject)
+          }
+        end
+      end)
+
+    snmp_traps =
+      for spec <- StateStreamSpec.all_snmp_traps_durable_specs() do
         %{
-          stream: Config.jetstream_stream_name(stream),
-          durable: name,
-          subject_class: EventWriterTelemetry.subject_class(stream.subject)
+          stream: spec.stream,
+          durable: spec.durable_name,
+          subject_class: EventWriterTelemetry.subject_class(spec.filter_subject)
         }
       end
-    end)
+
+    Enum.uniq_by(configured ++ snmp_traps, &{&1.stream, &1.durable})
   end
 
   @doc false

@@ -36,31 +36,71 @@ render_env() {
     "$@" >"${output_file}"
 }
 
-assert_env() {
+inspect_core_env() {
   local rendered="$1"
-  local name="$2"
-  local expected="$3"
+  local mode="$2"
+  local name="$3"
+  local expected="${4:-}"
 
-  python3 - "$rendered" "$name" "$expected" <<'PY'
-import re
+  python3 - "$rendered" "$mode" "$name" "$expected" <<'PY'
 import sys
+import yaml
 
-path, wanted_name, wanted_value = sys.argv[1:4]
-text = open(path, "r", encoding="utf-8").read()
+path, mode, wanted_name, wanted_value = sys.argv[1:5]
 
-pattern = re.compile(
-    r"^\s*-\s+name:\s+" + re.escape(wanted_name) +
-    r"\s*\n\s+value:\s+(?P<value>.+?)\s*$",
-    re.MULTILINE,
-)
-match = pattern.search(text)
+with open(path, "r", encoding="utf-8") as fh:
+    docs = [doc for doc in yaml.safe_load_all(fh) if isinstance(doc, dict)]
 
-if match is None:
-    print(f"missing env {wanted_name}", file=sys.stderr)
+deployments = [
+    doc
+    for doc in docs
+    if doc.get("kind") == "Deployment"
+    and (doc.get("metadata") or {}).get("name") == "serviceradar-core"
+]
+if len(deployments) != 1:
+    print(
+        f"expected 1 Deployment/serviceradar-core, found {len(deployments)}",
+        file=sys.stderr,
+    )
     sys.exit(1)
 
-actual = match.group("value").strip().strip('"')
+containers = (
+    ((deployments[0].get("spec") or {}).get("template") or {}).get("spec") or {}
+).get("containers") or []
+core_containers = [c for c in containers if isinstance(c, dict) and c.get("name") == "core-elx"]
+if len(core_containers) != 1:
+    print(
+        f"expected 1 core-elx container in Deployment/serviceradar-core, found {len(core_containers)}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
+env_entries = core_containers[0].get("env") or []
+matches = [
+    entry
+    for entry in env_entries
+    if isinstance(entry, dict) and str(entry.get("name")) == wanted_name
+]
+
+if mode == "absent":
+    if matches:
+        print(f"unexpected env {wanted_name} on core-elx", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+
+if len(matches) != 1:
+    print(
+        f"expected exactly 1 env {wanted_name} on core-elx, found {len(matches)}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+entry = matches[0]
+if "value" not in entry or "valueFrom" in entry:
+    print(f"env {wanted_name} on core-elx must use literal value", file=sys.stderr)
+    sys.exit(1)
+
+actual = "" if entry["value"] is None else str(entry["value"])
 if actual != wanted_value:
     print(
         f"{wanted_name}: expected {wanted_value!r}, got {actual!r}",
@@ -70,14 +110,12 @@ if actual != wanted_value:
 PY
 }
 
-assert_env_absent() {
-  local rendered="$1"
-  local name="$2"
+assert_env() {
+  inspect_core_env "$1" "present" "$2" "$3"
+}
 
-  if grep -qE "^[[:space:]]*-[[:space:]]+name:[[:space:]]+${name}$" "${rendered}"; then
-    echo "unexpected env ${name}" >&2
-    exit 1
-  fi
+assert_env_absent() {
+  inspect_core_env "$1" "absent" "$2"
 }
 
 check_default_render() {
@@ -88,10 +126,10 @@ check_default_render() {
   assert_env "${rendered}" "TELEMETRY_WRITER_ENABLED" "true"
   assert_env_absent "${rendered}" "EVENT_WRITER_ENABLED"
   assert_env_absent "${rendered}" "ANOMALY_ANALYSIS_CONSUMER_ENABLED"
-  assert_env "${rendered}" "SERVICERADAR_ANOMALY_METRIC_CLASS_OVERRIDES_JSON" '{\"cpu\":{\"drift_mode\":\"deseasonalized_only\"},\"disk\":{\"drift_mode\":\"off\"},\"icmp\":{\"drift_mode\":\"off\"},\"interface\":{\"drift_mode\":\"deseasonalized_only\"},\"memory\":{\"drift_mode\":\"deseasonalized_only\"},\"other\":{\"drift_mode\":\"off\"},\"red\":{}}'
+  assert_env "${rendered}" "SERVICERADAR_ANOMALY_METRIC_CLASS_OVERRIDES_JSON" '{"cpu":{"drift_mode":"deseasonalized_only"},"disk":{"drift_mode":"off"},"icmp":{"drift_mode":"off"},"interface":{"drift_mode":"deseasonalized_only"},"memory":{"drift_mode":"deseasonalized_only"},"other":{"drift_mode":"off"},"red":{}}'
   assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECASTING_ENABLED" "true"
   assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECASTING_MIN_POINTS" "72"
-  assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECAST_CONFIG_METRIC_CLASS_OVERRIDES_JSON" '{\"cpu\":{},\"disk\":{},\"flow\":{},\"interface\":{},\"memory\":{}}'
+  assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECAST_CONFIG_METRIC_CLASS_OVERRIDES_JSON" '{"cpu":{},"disk":{},"flow":{},"interface":{},"memory":{}}'
 }
 
 check_legacy_missing_values_render() {

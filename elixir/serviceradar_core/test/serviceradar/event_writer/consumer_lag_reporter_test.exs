@@ -5,8 +5,10 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
 
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.ConsumerLagReporter
+  alias ServiceRadar.EventWriter.ConsumerReconciler
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
-  test "polls actual ordered shards and shared consumers without phantom names" do
+  test "polls actual ordered shards, shared consumers, and SNMP traps without phantom names" do
     config = %Config{
       nats: %{host: "localhost", port: 4222, tls: false},
       consumer_name: "serviceradar-event-writer",
@@ -32,7 +34,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
 
     assert Enum.map(metrics, & &1.durable) ==
              Enum.map(0..15, fn shard ->
-               "serviceradar-event-writer-metrics-#{ServiceRadar.TelemetryWriter.StateStreamSpec.block_token(shard)}"
+               "serviceradar-event-writer-metrics-#{StateStreamSpec.block_token(shard)}"
              end)
 
     assert Enum.all?(metrics, &(&1.subject_class == "metrics"))
@@ -42,8 +44,26 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
                stream: "events",
                durable: "serviceradar-event-writer-otel-metrics",
                subject_class: "otel_metrics"
+             },
+             %{
+               stream: "SNMP_TRAPS",
+               durable: "serviceradar-event-writer-snmp-traps",
+               subject_class: "snmp_traps"
              }
            ]
+
+    default_config = ConsumerReconciler.default_config()
+    refute Enum.any?(default_config.streams, &(&1.name == "SNMP_TRAPS"))
+
+    reported_durables =
+      default_config
+      |> ConsumerLagReporter.consumer_refs()
+      |> MapSet.new(& &1.durable)
+
+    for durable <- StateStreamSpec.writer_durables(true) do
+      assert MapSet.member?(reported_durables, durable),
+             "lag reporter omitted active writer durable #{durable}"
+    end
   end
 
   test "raw flows poll the dedicated flow stream by declaration name" do
@@ -67,6 +87,11 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
                stream: "flows",
                durable: "serviceradar-event-writer-netflow-raw",
                subject_class: "flows"
+             },
+             %{
+               stream: "SNMP_TRAPS",
+               durable: "serviceradar-event-writer-snmp-traps",
+               subject_class: "snmp_traps"
              }
            ]
   end
@@ -107,7 +132,8 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
              "edge_record_audit",
              "edge_record_quarantine",
              "edge_record_dlq",
-             "edge_record_recovery"
+             "edge_record_recovery",
+             "snmp_traps"
            ]
 
     assert ConsumerLagReporter.polled_stream_names(consumers) == [
@@ -115,7 +141,8 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
              "TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK",
              "TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK",
              "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK",
-             "TELEMETRY_EDGE_RECORD_RECOVERY_V1"
+             "TELEMETRY_EDGE_RECORD_RECOVERY_V1",
+             "SNMP_TRAPS"
            ]
   end
 

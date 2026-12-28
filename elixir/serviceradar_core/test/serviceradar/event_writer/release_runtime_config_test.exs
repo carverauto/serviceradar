@@ -82,6 +82,43 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     assert config[:nats][:creds_file] == @base_env["NATS_CREDS_FILE"]
   end
 
+  test "both boot paths strictly parse live acknowledgement settings" do
+    for path <- ["config/runtime.exs", @runtime_config] do
+      defaults = event_writer_config(%{}, path)
+      assert defaults[:max_ack_pending] == 256
+      assert defaults[:ack_wait_ns] == 120_000_000_000
+      refute Keyword.has_key?(defaults, :flow_max_ack_pending)
+
+      tuned =
+        event_writer_config(
+          %{
+            "EVENT_WRITER_MAX_ACK_PENDING" => "512",
+            "EVENT_WRITER_ACK_WAIT_SECONDS" => "90",
+            "EVENT_WRITER_FLOW_MAX_ACK_PENDING" => "2048"
+          },
+          path
+        )
+
+      assert tuned[:max_ack_pending] == 512
+      assert tuned[:ack_wait_ns] == 90_000_000_000
+      assert tuned[:flow_max_ack_pending] == 2048
+
+      for env_name <- [
+            "EVENT_WRITER_MAX_ACK_PENDING",
+            "EVENT_WRITER_ACK_WAIT_SECONDS",
+            "EVENT_WRITER_FLOW_MAX_ACK_PENDING"
+          ],
+          bad <- ["1_024", "0", "-5", "abc", ""] do
+        error =
+          assert_raise ArgumentError, fn ->
+            read_event_writer_config_once(%{env_name => bad}, path)
+          end
+
+        assert Exception.message(error) =~ env_name
+      end
+    end
+  end
+
   test "both boot paths ignore retired Elixir ingestion settings" do
     for path <- ["config/runtime.exs", @runtime_config] do
       config =
@@ -195,20 +232,24 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
   end
 
   defp event_writer_config(overrides \\ %{}, path \\ @runtime_config) do
+    read_event_writer_config_once(overrides, path)
+  end
+
+  defp read_event_writer_config_once(overrides, path) do
     env = Map.merge(@base_env, overrides)
     previous = Map.new(env, fn {key, _value} -> {key, System.get_env(key)} end)
 
     Enum.each(env, fn {key, value} -> System.put_env(key, value) end)
 
-    on_exit(fn ->
+    try do
+      Config.Reader.read!(path, env: :prod)[:serviceradar_core][
+        ServiceRadar.EventWriter
+      ]
+    after
       Enum.each(previous, fn
         {key, nil} -> System.delete_env(key)
         {key, value} -> System.put_env(key, value)
       end)
-    end)
-
-    Config.Reader.read!(path, env: :prod)[:serviceradar_core][
-      ServiceRadar.EventWriter
-    ]
+    end
   end
 end
