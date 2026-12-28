@@ -100,7 +100,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
         finding_ocsf_fields(kind, entity_key, meta)
 
       device_uid =
-        non_empty(get_in(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
+        non_empty(nested_get(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
           non_empty(meta["device_id"]) || entity_key
 
       severity_id = parse_severity_id(meta["severity"], meta["severity_id"])
@@ -165,6 +165,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.InventoryDefau
   @spec deterministic_uuid_v7(integer(), binary()) :: String.t()
   def deterministic_uuid_v7(ts_ms, seed) when is_integer(ts_ms) and is_binary(seed),
     do: ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID.v7(ts_ms, seed)
+
+  @doc false
+  @spec nested_get(term(), [term()]) :: term()
+  def nested_get(value, []), do: value
+
+  def nested_get(map, [key | rest]) when is_map(map) and not is_struct(map) do
+    map |> Map.get(key) |> nested_get(rest)
+  end
+
+  def nested_get(_non_map, _keys), do: nil
 
   def unmapped(%{"unmapped" => fields} = meta) when is_map(fields),
     do: Map.merge(Map.delete(meta, "unmapped"), fields)
