@@ -162,6 +162,64 @@ When an agent requests its sysmon configuration, ServiceRadar resolves it in thi
 | `thresholds.memory_warning` | Memory warning threshold (%) | `"80"` |
 | `thresholds.memory_critical` | Memory critical threshold (%) | `"95"` |
 
+## Workload metrics on Linux
+
+Enable sysmon for the agent. To measure systemd services on a cgroup v2
+host, merge these keys into the agent's existing `/etc/serviceradar/sysmon.json`.
+Collection is off by default.
+
+```json
+{
+  "collect_cgroups": true,
+  "cgroup_roots": ["/sys/fs/cgroup/system.slice"],
+  "cgroup_include": ["/system.slice/*.service"],
+  "cgroup_exclude": ["/system.slice/example.service"],
+  "cgroup_limit": 32
+}
+```
+
+Roots are absolute directories under `/sys/fs/cgroup`. An empty list selects
+only the hierarchy root. Explicit roots enable subtree traversal. Patterns
+match hierarchy paths, where `*` stays within one path segment. Exclusions
+prune entire subtrees. Avoid summing parent and child usage because a parent
+can include its descendants.
+
+The agent samples up to 32 groups by default and accepts a limit up to 128.
+Discovery considers at most 1,024 directories and 2,048 entries per directory.
+Narrow the roots if groups are missing. Check the agent log for invalid
+selectors, unavailable controllers or unreadable files. Host metrics continue
+when a workload cannot be read.
+
+A gateway profile still controls whether sysmon runs. The agent reads workload
+selectors locally on startup and refreshes them about every five minutes.
+For Docker hosts without cgroup v2, a compatible Workload Identity add-on can
+supply a separate Docker resource snapshot. Enable only one source per node.
+With cgroup collection enabled, sysmon ignores Docker resource snapshots.
+
+### Find a busy workload
+
+Open the device's metrics tab and look for **Workloads**. The table uses up to
+4,096 recent points from the last 15 minutes and shows up to 50 workloads,
+ordered by CPU cores used. One fully occupied core reads as 1.00. Memory and
+task count are the latest readings. Disk throughput and CPU require two samples
+from the same instance within five minutes. A dash means the value is unavailable.
+A restart, a counter decrease or a missing controller can leave a rate blank.
+
+The authenticated `GET /api/devices/:uid/workloads` endpoint returns the same
+summary. Both device and metrics read permissions are required. Workload labels
+describe the observed device and never grant access.
+
+Use SRQL to inspect the underlying series for one device. The tags identify
+the cgroup path or container ID. Metadata includes the reset anchor and exact
+integer value.
+
+```text
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:"workload.cpu.usage_usec" time:last_15m limit:128
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:"workload.memory.current" time:last_15m limit:128
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:"workload.pids.current" time:last_15m limit:128
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:("workload.io.rbytes","workload.io.wbytes") time:last_15m limit:128
+```
+
 ## Best Practices
 
 1. **Create a baseline profile** - Use a catch-all SRQL query (e.g., `in:devices`) if you want default monitoring

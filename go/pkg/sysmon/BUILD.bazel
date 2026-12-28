@@ -5,6 +5,10 @@ package(default_visibility = ["//visibility:public"])
 go_library(
     name = "sysmon",
     srcs = [
+        "cgroup_config.go",
+        "cgroup_linux.go",
+        "cgroup_other.go",
+        "cgroup_stats_linux.go",
         "collector.go",
         "config.go",
         "cpu.go",
@@ -32,6 +36,8 @@ go_library(
 go_test(
     name = "sysmon_test",
     srcs = [
+        "cgroup_config_test.go",
+        "cgroup_linux_test.go",
         "collector_test.go",
         "process_test.go",
     ],

@@ -97,8 +97,12 @@ func WithPartition(partition string) CollectorOption {
 
 // NewCollector creates a new DefaultCollector with the given configuration.
 func NewCollector(config *ParsedConfig, opts ...CollectorOption) (*DefaultCollector, error) {
+	snapshot, err := config.snapshot()
+	if err != nil {
+		return nil, err
+	}
 	c := &DefaultCollector{
-		config:    config,
+		config:    snapshot,
 		stopCh:    make(chan struct{}),
 		stoppedCh: make(chan struct{}),
 		// Default buffer size 60 (e.g. 1 minute at 1s interval)
@@ -141,18 +145,20 @@ func (c *DefaultCollector) Start(ctx context.Context) error {
 	// This allows Stop() to interrupt long-running operations like CPU sampling.
 	collectionCtx, cancel := context.WithCancel(ctx)
 	c.cancel = cancel
+	config := c.config
 	c.mu.Unlock()
 
 	go c.collectionLoop(collectionCtx)
 
 	c.log.Info().
-		Str("sample_interval", c.config.SampleInterval.String()).
-		Bool("collect_cpu", c.config.CollectCPU).
-		Bool("collect_memory", c.config.CollectMemory).
-		Bool("collect_disk", c.config.CollectDisk).
-		Bool("collect_network", c.config.CollectNetwork).
-		Bool("collect_processes", c.config.CollectProcesses).
-		Int("process_limit", c.config.ProcessLimit).
+		Str("sample_interval", config.SampleInterval.String()).
+		Bool("collect_cpu", config.CollectCPU).
+		Bool("collect_memory", config.CollectMemory).
+		Bool("collect_disk", config.CollectDisk).
+		Bool("collect_network", config.CollectNetwork).
+		Bool("collect_processes", config.CollectProcesses).
+		Bool("collect_cgroups", config.CollectCgroups).
+		Int("process_limit", config.ProcessLimit).
 		Msg("sysmon collector started")
 
 	return nil
@@ -247,6 +253,14 @@ func (c *DefaultCollector) Collect(ctx context.Context) (*MetricSample, error) {
 			sample.Processes = processes
 			sample.ProcessCount = processCount
 		}
+	}
+
+	if config.CollectCgroups {
+		groups, err := collectCgroups(ctx, config)
+		if err != nil && ctx.Err() == nil {
+			c.log.Warn().Err(err).Int("collected", len(groups)).Msg("cgroup-v2 collection incomplete")
+		}
+		sample.Cgroups = groups
 	}
 
 	// Update timestamp to reflect collection completion
@@ -344,11 +358,15 @@ func spikeMemory(base *MetricSample, usagePercent float64) MemoryMetric {
 
 // Reconfigure updates the collector with new configuration.
 func (c *DefaultCollector) Reconfigure(config *ParsedConfig) error {
+	snapshot, err := config.snapshot()
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	oldInterval := c.config.SampleInterval
-	c.config = config
+	c.config = snapshot
 
 	// Update CPU collector if sample interval changed
 	if oldInterval != config.SampleInterval {
@@ -362,6 +380,7 @@ func (c *DefaultCollector) Reconfigure(config *ParsedConfig) error {
 		Bool("collect_disk", config.CollectDisk).
 		Bool("collect_network", config.CollectNetwork).
 		Bool("collect_processes", config.CollectProcesses).
+		Bool("collect_cgroups", config.CollectCgroups).
 		Int("process_limit", config.ProcessLimit).
 		Msg("sysmon collector reconfigured")
 

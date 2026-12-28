@@ -97,3 +97,75 @@ fn blank_metric_names_and_types_use_envelope_kind_and_delta_defaults() {
         assert_eq!(row["is_delta"], true);
     }
 }
+
+#[test]
+fn workload_counters_keep_exact_values_and_reset_lineage_on_the_attested_host() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(
+        &reg,
+        "device_attribution",
+        br#"{"agents":[{"agent_id":"inventory-agent","device_uid":"sr:inventory-host"}]}"#,
+    );
+    let mut batch = Vec::new();
+    pb::str(1, "serviceradar.metric.v1", &mut batch);
+    let mut resource = Vec::new();
+    pb::str(1, "inventory-agent", &mut resource);
+    pb::str(2, "edge-gateway", &mut resource);
+    pb::str(9, "sr:unverified", &mut resource);
+    pb::bytes(2, &resource, &mut batch);
+    let mut identity = Vec::new();
+    pb::str(1, "sysmon-metrics", &mut identity);
+    pb::bytes(3, &identity, &mut batch);
+    let mut metric = Vec::new();
+    pb::str(1, "workload.cpu.usage_usec", &mut metric);
+    pb::str(2, "sysmon.workload", &mut metric);
+    pb::uint(3, 2, &mut metric);
+    pb::uint(4, 2, &mut metric);
+    pb::uint(5, 1, &mut metric);
+    pb::str(6, "us", &mut metric);
+    pb::uint(8, 64, &mut metric);
+    for (path, anchor, value, when) in [
+        ("/one.slice", "a", (1u64 << 60) + 1, 1),
+        ("/two.slice", "b", 3, 1),
+        ("/one.slice", "c", 17, 2),
+    ] {
+        let mut point = Vec::new();
+        pb::fixed64(1, (value as f64).to_bits(), &mut point);
+        pb::str(2, &value.to_string(), &mut point);
+        pb::uint(3, 3, &mut point);
+        pb::uint(4, (1_700_000_000 + when) * 1_000_000_000, &mut point);
+        pb::str(6, anchor, &mut point);
+        pb::bytes(20, &pb::string_entry("cgroup_path", path), &mut point);
+        pb::bytes(20, &point, &mut metric);
+    }
+    pb::bytes(20, &metric, &mut batch);
+    let mut sinks = ndjson_sinks();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let outcome = transform(
+        &msg(
+            "metrics.sysmon.sysmon_workload.workload_cpu_usage_usec",
+            &batch,
+        ),
+        &ctx,
+        &mut ScratchArena::with_defaults(),
+        &mut sinks,
+        &mut TransformOutputs::default(),
+    )
+    .unwrap();
+    assert_eq!(outcome, TransformOutcome::Stored);
+    let stored = rows(&sinks, TableId::TimeseriesMetrics);
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[0]["device_id"], "sr:inventory-host");
+    assert_eq!(stored[0]["tags"]["cgroup_path"], "/one.slice");
+    assert_eq!(stored[0]["metadata"]["raw_value"], "1152921504606846977");
+    assert_eq!(stored[0]["metadata"]["reset_anchor"], "a");
+    assert_eq!(stored[2]["metadata"]["reset_anchor"], "c");
+    assert_eq!(stored[0]["metadata"]["temporality"], "cumulative");
+    assert_eq!(stored[0]["metadata"]["is_monotonic"], true);
+    assert_ne!(stored[0]["series_key"], stored[1]["series_key"]);
+    assert_eq!(stored[0]["series_key"], stored[2]["series_key"]);
+}

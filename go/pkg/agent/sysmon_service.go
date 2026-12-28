@@ -66,15 +66,16 @@ type sysmonStatusSummary struct {
 
 // SysmonService wraps the sysmon collector as an agent Service.
 type SysmonService struct {
-	mu        sync.RWMutex
-	collector sysmon.Collector
-	config    *sysmon.ParsedConfig
-	agentID   string
-	partition string
-	logger    logger.Logger
-	started   bool
-	configDir string
-	cachePath string
+	mu                    sync.RWMutex
+	collector             sysmon.Collector
+	config                *sysmon.ParsedConfig
+	agentID               string
+	partition             string
+	logger                logger.Logger
+	started               bool
+	configDir             string
+	cachePath             string
+	lastDockerObservation int64
 
 	// Config refresh
 	rawConfig    sysmon.Config // Original config for hash comparison
@@ -182,10 +183,7 @@ func (s *SysmonService) Start(ctx context.Context) error {
 		s.logger.Warn().Err(err).Msg("Failed to cache sysmon config")
 	}
 
-	// Initialize and start the config refresh loop
-	s.stopRefresh = make(chan struct{})
-	s.refreshDone = make(chan struct{})
-	go s.configRefreshLoop(ctx)
+	s.startConfigRefresh(ctx)
 
 	s.started = true
 	s.logger.Info().
@@ -355,13 +353,15 @@ func (s *SysmonService) GetLatestSample() *sysmon.MetricSample {
 
 // DrainMetrics returns all buffered metric samples since the last call.
 func (s *SysmonService) DrainMetrics() []*sysmon.MetricSample {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if s.collector == nil {
 		return nil
 	}
-	return s.collector.Drain()
+	samples := s.collector.Drain()
+	s.appendDockerResources(samples)
+	return samples
 }
 
 // GetConfigSource returns the source of the current configuration.

@@ -56,9 +56,29 @@ type MetricSample struct {
 	// Processes contains top process metrics.
 	Processes []ProcessMetric `json:"processes"`
 
+	// Cgroups holds optional per-workload resource measurements.
+	Cgroups []CgroupMetric `json:"cgroups,omitempty"`
+
 	// ProcessCount is the total number of processes observed before the top-N
 	// Processes list is capped.
 	ProcessCount int `json:"process_count,omitempty"`
+}
+
+// CgroupMetric records one workload instance. Keys absent from a map were
+// unavailable. Counter values are raw, cumulative and tied to ResetAnchor.
+// The agent can also carry a Docker snapshot taken outside the sysmon cycle.
+type CgroupMetric struct {
+	Path               string            `json:"path,omitempty"`
+	ResetAnchor        string            `json:"reset_anchor"`
+	Slice              string            `json:"slice,omitempty"`
+	ContainerID        string            `json:"container_id,omitempty"`
+	PodUID             string            `json:"pod_uid,omitempty"`
+	ContainerName      string            `json:"container_name,omitempty"`
+	ComposeProject     string            `json:"compose_project,omitempty"`
+	ComposeService     string            `json:"compose_service,omitempty"`
+	ObservedAtUnixNano uint64            `json:"observed_at_unix_nano,omitempty"`
+	Counters           map[string]uint64 `json:"counters,omitempty"`
+	Gauges             map[string]uint64 `json:"gauges,omitempty"`
 }
 
 // CPUMetric represents CPU utilization for a single core.

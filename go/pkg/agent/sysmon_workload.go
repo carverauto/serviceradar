@@ -1,0 +1,141 @@
+// Copyright 2026 Carver Automation Corporation.
+// SPDX-License-Identifier: Apache-2.0
+
+package agent
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/carverauto/serviceradar/go/pkg/sysmon"
+)
+
+const (
+	workloadSnapshotBytes = 1 << 20
+	workloadSnapshotTTL   = 5 * time.Minute
+)
+
+var errInvalidWorkloadSnapshot = errors.New("invalid workload resource snapshot")
+
+type dockerResourceSnapshot struct {
+	ObservedAt int64                 `json:"observed_at_unix_nano"`
+	Workloads  []sysmon.CgroupMetric `json:"workloads"`
+}
+
+// The Workload Identity add-on owns the socket. Opting into Docker metrics
+// produces this separate, atomic snapshot alongside its inventory file.
+func readDockerResources(path string, last int64, now time.Time) ([]sysmon.CgroupMetric, int64, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, last, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > workloadSnapshotBytes {
+		return nil, last, errInvalidWorkloadSnapshot
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, last, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, workloadSnapshotBytes+1))
+	if err != nil {
+		return nil, last, err
+	}
+	var snapshot dockerResourceSnapshot
+	if len(data) > workloadSnapshotBytes || json.Unmarshal(data, &snapshot) != nil || len(snapshot.Workloads) > sysmon.MaxCgroupLimit {
+		return nil, last, errInvalidWorkloadSnapshot
+	}
+	oldest := now.Add(-workloadSnapshotTTL).UnixNano()
+	if snapshot.ObservedAt <= last || snapshot.ObservedAt < oldest || snapshot.ObservedAt > now.UnixNano() {
+		return nil, last, nil
+	}
+	seen := make(map[string]bool, len(snapshot.Workloads))
+	for i := range snapshot.Workloads {
+		w := &snapshot.Workloads[i]
+		// A sample can precede completion of the whole Docker scan. Retain
+		// its own observation time so CPU and IO rates use the real interval.
+		if w.ObservedAtUnixNano == 0 {
+			w.ObservedAtUnixNano = uint64(snapshot.ObservedAt)
+		}
+		if seen[w.ContainerID] || !validDockerWorkload(w, oldest, snapshot.ObservedAt) {
+			return nil, last, errInvalidWorkloadSnapshot
+		}
+		seen[w.ContainerID] = true
+	}
+	return snapshot.Workloads, snapshot.ObservedAt, nil
+}
+
+func validDockerWorkload(w *sysmon.CgroupMetric, oldest, completed int64) bool {
+	if w.ObservedAtUnixNano < uint64(oldest) || w.ObservedAtUnixNano > uint64(completed) {
+		return false
+	}
+	if len(w.ContainerID) != 64 || w.Path != "" || w.Slice != "" || w.PodUID != "" || len(w.ContainerName) > 255 || len(w.ComposeProject) > 255 || len(w.ComposeService) > 255 {
+		return false
+	}
+	if _, err := hex.DecodeString(w.ContainerID); err != nil {
+		return false
+	}
+	id, stamp, ok := strings.Cut(w.ResetAnchor, ":")
+	start, err := strconv.ParseInt(stamp, 10, 64)
+	return ok && id == w.ContainerID && err == nil && start > 0 && uint64(start) <= w.ObservedAtUnixNano
+}
+
+// Drain hands ownership to the edge queue. A retry reuses the original sample
+// and timestamp. Never mutate a sample that Latest may still be serving.
+func (s *SysmonService) appendDockerResources(samples []*sysmon.MetricSample) {
+	if len(samples) == 0 || s.config == nil || !s.config.Enabled || s.config.CollectCgroups {
+		return
+	}
+	index := len(samples) - 1
+	if samples[index] == nil || len(samples[index].Cgroups) != 0 {
+		return
+	}
+	path := filepath.Join(filepath.Dir(workloadSnapshotPath(s.configDir)), "resource-metrics.json")
+	rows, stamp, err := readDockerResources(path, s.lastDockerObservation, time.Now())
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			s.logger.Warn().Err(err).Msg("Skipping Docker resource snapshot")
+		}
+		return
+	}
+	s.lastDockerObservation = stamp
+	if len(rows) == 0 {
+		return
+	}
+	sample := *samples[index]
+	sample.Cgroups = rows
+	samples[index] = &sample
+}
+
+// The gateway profile owns host settings and the sysmon master switch.
+// Linux hierarchy selectors are local to the node. A cached copy must not
+// silently opt a node back in after its local file has been removed.
+func withLocalCgroups(config, local sysmon.Config) sysmon.Config {
+	config.CollectCgroups = local.CollectCgroups
+	config.CgroupRoots = local.CgroupRoots
+	config.CgroupInclude = local.CgroupInclude
+	config.CgroupExclude = local.CgroupExclude
+	config.CgroupLimit = local.CgroupLimit
+	return config
+}
+
+// Invalid local workload selectors must never suppress host sampling or
+// prevent the gateway from disabling sysmon. Validate this optional portion
+// independently from host settings, which may be supplied by another source.
+func (s *SysmonService) validateLocalCgroups(cfg sysmon.Config) sysmon.Config {
+	if cfg.CollectCgroups {
+		scope := withLocalCgroups(sysmon.Config{}, cfg)
+		if _, err := scope.Parse(); err != nil {
+			s.logger.Warn().Err(err).Msg("Ignoring invalid local cgroup settings")
+			return withLocalCgroups(cfg, sysmon.Config{})
+		}
+	}
+	return cfg
+}

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -65,6 +66,16 @@ type Config struct {
 	// CollectProcesses enables process metrics collection.
 	CollectProcesses bool `json:"collect_processes"`
 
+	// CollectCgroups opts in to Linux cgroup-v2 counters and gauges.
+	// Without explicit roots only the hierarchy root is sampled. Roots
+	// name subtrees under /sys/fs/cgroup. Globs match hierarchy paths,
+	// e.g. /system.slice/*.service, and exclusions prune entire subtrees.
+	CollectCgroups bool     `json:"collect_cgroups,omitempty"`
+	CgroupRoots    []string `json:"cgroup_roots,omitempty"`
+	CgroupInclude  []string `json:"cgroup_include,omitempty"`
+	CgroupExclude  []string `json:"cgroup_exclude,omitempty"`
+	CgroupLimit    int      `json:"cgroup_limit,omitempty"`
+
 	// ProcessLimit bounds the number of process metrics retained per sample.
 	// Values <= 0 collect every process.
 	ProcessLimit int `json:"process_limit,omitempty"`
@@ -91,6 +102,7 @@ func DefaultConfig() Config {
 		CollectNetwork:   false, // Opt-in due to verbosity
 		CollectProcesses: false, // Opt-in due to resource usage
 		ProcessLimit:     DefaultProcessLimit,
+		CgroupLimit:      DefaultCgroupLimit,
 		DiskPaths:        []string{},
 		DiskExcludePaths: []string{},
 		Thresholds:       make(map[string]string),
@@ -107,6 +119,11 @@ type ParsedConfig struct {
 	CollectNetwork   bool
 	CollectProcesses bool
 	ProcessLimit     int
+	CollectCgroups   bool
+	CgroupRoots      []string
+	CgroupInclude    []string
+	CgroupExclude    []string
+	CgroupLimit      int
 	DiskPaths        []string
 	DiskExcludePaths []string
 	Thresholds       map[string]string
@@ -122,9 +139,18 @@ func (c *Config) Parse() (*ParsedConfig, error) {
 		CollectNetwork:   c.CollectNetwork,
 		CollectProcesses: c.CollectProcesses,
 		ProcessLimit:     c.ProcessLimit,
+		CollectCgroups:   c.CollectCgroups,
+		CgroupRoots:      slices.Clone(c.CgroupRoots),
+		CgroupInclude:    slices.Clone(c.CgroupInclude),
+		CgroupExclude:    slices.Clone(c.CgroupExclude),
+		CgroupLimit:      c.CgroupLimit,
 		DiskPaths:        c.DiskPaths,
 		DiskExcludePaths: c.DiskExcludePaths,
 		Thresholds:       c.Thresholds,
+	}
+
+	if err := parsed.validateCgroups(); err != nil {
+		return nil, err
 	}
 
 	// Parse sample interval
@@ -192,6 +218,13 @@ func (c *Config) MergeWithDefaults() Config {
 	merged.CollectDisk = c.CollectDisk
 	merged.CollectNetwork = c.CollectNetwork
 	merged.CollectProcesses = c.CollectProcesses
+	merged.CollectCgroups = c.CollectCgroups
+	merged.CgroupRoots = slices.Clone(c.CgroupRoots)
+	merged.CgroupInclude = slices.Clone(c.CgroupInclude)
+	merged.CgroupExclude = slices.Clone(c.CgroupExclude)
+	if c.CgroupLimit != 0 {
+		merged.CgroupLimit = c.CgroupLimit
+	}
 	if c.ProcessLimit > 0 {
 		merged.ProcessLimit = c.ProcessLimit
 	}

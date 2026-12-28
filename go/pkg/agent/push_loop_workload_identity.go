@@ -93,7 +93,10 @@ func (p *PushLoop) workloadIdentitySnapshotPath() string {
 	p.server.mu.RLock()
 	configDir := p.server.configDir
 	p.server.mu.RUnlock()
+	return workloadSnapshotPath(configDir)
+}
 
+func workloadSnapshotPath(configDir string) string {
 	if configDir == "" {
 		return defaultWorkloadIdentitySnapshotPath
 	}

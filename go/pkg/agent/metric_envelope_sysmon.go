@@ -65,6 +65,7 @@ func buildSysmonMetricBatch(samples []*sysmon.MetricSample, ctx metricEnvelopeCo
 		batch.Metrics = append(batch.Metrics, sysmonDiskMetrics(sample, observedAt)...)
 		batch.Metrics = append(batch.Metrics, sysmonNetworkMetrics(sample, observedAt)...)
 		batch.Metrics = append(batch.Metrics, sysmonProcessMetrics(sample, observedAt)...)
+		batch.Metrics = append(batch.Metrics, sysmonWorkloadMetrics(sample.Cgroups, observedAt)...)
 	}
 
 	if len(batch.Metrics) == 0 {
