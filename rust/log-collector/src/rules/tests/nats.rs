@@ -215,3 +215,109 @@ async fn rule_reader_enforces_the_managed_leaf_policy_before_dialing() {
     let err = NatsBucket(config).connect().await.err().unwrap();
     assert!(err.contains("managed NATS TLS requires a CA file"), "{err}");
 }
+
+#[tokio::test]
+#[ignore = "requires root-owned policy files, run //rust/log-collector:managed_rule_reader_test"]
+async fn managed_rule_reader_checks_enrolled_leaf() {
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir_in("/").unwrap();
+    let write = |name: &str, contents: String| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    };
+    let mut ca = CertificateParams::default();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    let ca_file = write("ca.pem", issuer.pem());
+    let issue = |name: &str| {
+        let key = KeyPair::generate().unwrap();
+        let params = CertificateParams::new(vec![name.to_owned(), "127.0.0.1".into()]).unwrap();
+        let cert = params.signed_by(&key, &issuer).unwrap();
+        (
+            write(name, cert.pem()),
+            write(&format!("{name}.key"), key.serialize_pem()),
+            serviceradar_cert_policy::fingerprint(cert.der()),
+        )
+    };
+    let (server, key, fingerprint) = issue("leaf.example.com");
+    let (client, client_key, other) = issue("reader.example.com");
+    let port = free_port();
+    let config = write(
+        "nats.conf",
+        format!(
+            "listen: 127.0.0.1:{port}\njetstream {{ store_dir: {:?} }}\ntls {{ cert_file: {server:?}, key_file: {key:?}, ca_file: {ca_file:?}, verify: true }}",
+            dir.path().join("store")
+        ),
+    );
+    let broker = Broker::spawn(config, port);
+    let url = broker.url().replace("nats://", "tls://");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let admin = loop {
+        match ConnectOptions::new()
+            .add_root_certificates(ca_file.clone())
+            .add_client_certificate(client.clone(), client_key.clone())
+            .connect(url.as_str())
+            .await
+        {
+            Ok(admin) => break admin,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "{error}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let store = jetstream::new(admin)
+        .create_key_value(kv::Config {
+            bucket: BUCKET.to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    store.put(KEY, no_rules().into()).await.unwrap();
+
+    // Only a bound local leaf can restore a stale snapshot after restart.
+    let policy = |allowed: &str| {
+        write(
+            "policy.json",
+            format!(
+                r#"{{"version":1,"generated_at":"2020-01-01T00:00:00Z","valid_until":"2020-01-01T00:00:30Z","allowed_fingerprints":["{allowed}"]}}"#
+            ),
+        )
+    };
+    let binding = |endpoint: &str| {
+        write(
+            "binding.json",
+            format!(
+                r#"{{"version":1,"endpoint":"{endpoint}","server_dns_name":"leaf.example.com"}}"#
+            ),
+        )
+    };
+    let reader = NatsBucket(
+        toml::from_str(&format!(
+            r#"
+            url = "{url}"
+            [tls]
+            ca_file = {ca_file:?}
+            cert_file = {client:?}
+            key_file = {client_key:?}
+            cert_policy_file = {:?}
+            cert_policy_local_leaf_file = {:?}
+            "#,
+            policy(&fingerprint),
+            binding("tls://127.0.0.1:1")
+        ))
+        .unwrap(),
+    );
+    let err = reader.connect().await.err().unwrap();
+    assert!(err.contains("endpoint differs"), "{err}");
+    binding(&url);
+    let mut session = reader.connect().await.unwrap();
+    assert_eq!(session.get(KEY).await.unwrap(), Some(no_rules()));
+    drop(session);
+    policy(&other);
+    assert!(reader.connect().await.is_err());
+}
