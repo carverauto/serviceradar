@@ -873,6 +873,7 @@ use_repo(
     "io_opentelemetry_go_otel_sdk_log",
     "io_opentelemetry_go_otel_sdk_metric",
     "io_opentelemetry_go_otel_trace",
+    "io_opentelemetry_go_proto_otlp",
     "net_pgregory_rapid",
     "org_golang_google_genproto_googleapis_rpc",
     "org_golang_google_grpc",

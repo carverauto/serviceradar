@@ -222,15 +222,17 @@ message TrivyReportInput {
   int32 severity_id = 10;
   uint32 finding_count = 11;
   int64 observed_at_ns = 12;
-  string report_json = 13;
+  reserved 13;
   string observation_id = 14;
+  bytes report_fields = 15; // OTLP KeyValueList
 }
 
 message K8sNodeSnapshotInput {
   string cluster_id = 1;
   int64 snapshot_at_ns = 2;
   uint32 node_count = 3;
-  string nodes_json = 4;
+  reserved 4;
+  bytes snapshot_proto = 5; // serviceradar.collector.v1.NodeSnapshot
 }
 
 message K8sPublicEndpointsInput {
@@ -238,8 +240,9 @@ message K8sPublicEndpointsInput {
   string source = 2;
   int64 snapshot_at_ns = 3;
   uint32 endpoint_count = 4;
-  string endpoints_json = 5;
-  string correlation_hints_json = 6;
+  reserved 5, 6;
+  bytes snapshot_proto = 7; // serviceradar.edge.v1.K8sPublicEndpointsSnapshotV1
+  string ingest_partition = 8;
 }
 
 message BmpRouterStateInput {

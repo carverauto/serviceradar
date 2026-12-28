@@ -261,15 +261,8 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
 
   def parse_event_rows(_), do: []
 
-  defp parse_entry(%{data: data, metadata: metadata}) do
-    with {:ok, payload} <- decode_payload(data),
-         {:ok, entry} <- build_entry(payload, metadata, data) do
-      entry
-    else
-      {:error, reason} ->
-        emit_drop(reason, metadata[:subject])
-        nil
-    end
+  defp parse_entry(%{data: data, metadata: metadata}) when is_map(data) do
+    build_entry(data, metadata, Jason.encode!(data))
   rescue
     e ->
       Logger.warning("Failed to parse Trivy report",
@@ -282,16 +275,6 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
   end
 
   defp parse_entry(_), do: nil
-
-  defp decode_payload(data) when is_binary(data) do
-    case Jason.decode(data) do
-      {:ok, payload} when is_map(payload) -> {:ok, payload}
-      {:ok, _payload} -> {:error, :payload_not_map}
-      {:error, _} -> {:error, :invalid_json}
-    end
-  end
-
-  defp decode_payload(_), do: {:error, :invalid_payload}
 
   defp build_entry(decoded, metadata, received) do
     {payload, raw_data} = FieldParser.clean_payload(decoded, received)
@@ -370,18 +353,17 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
 
     promoted_digest = promoted_digest(severity)
 
-    {:ok,
-     %{
-       event_uuid: event_uuid,
-       event_time: event_time,
-       log_row: log_row,
-       report_row: report_row,
-       finding_rows: finding_rows,
-       scan_activity_row: scan_activity_row,
-       event_row: event_row,
-       severity_id: severity_id,
-       promoted_digest: promoted_digest
-     }}
+    %{
+      event_uuid: event_uuid,
+      event_time: event_time,
+      log_row: log_row,
+      report_row: report_row,
+      finding_rows: finding_rows,
+      scan_activity_row: scan_activity_row,
+      event_row: event_row,
+      severity_id: severity_id,
+      promoted_digest: promoted_digest
+    }
   end
 
   defp build_log_row(%{

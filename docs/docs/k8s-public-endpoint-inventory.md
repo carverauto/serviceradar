@@ -71,7 +71,7 @@ Customer cluster (or “workload cluster”)
 │         │                                                   │
 │  serviceradar-k8s-inventory   (release ns, e.g. serviceradar)│
 │         │  NATS mTLS                                        │
-│  serviceradar-nats  →  core EventWriter                     │
+|  serviceradar-nats  ->  Rust telemetry writer  ->  Core     |
 │         │                                                   │
 │  platform.public_endpoints_current  + attributed_flows join │
 └─────────────────────────────────────────────────────────────┘
@@ -133,7 +133,7 @@ Also required:
 | Image `serviceradar-k8s-inventory` | Same tag/digest family as the rest of the release |
 | Runtime mTLS certs (`k8s-inventory.pem` / key) | NATS client identity; chart cert generator includes them |
 | NATS ACL for `CN=serviceradar-k8s-inventory` → `inventory.k8s.>` | Publish path |
-| Core with EventWriter `K8S_INVENTORY` stream + migration | Persistence into `public_endpoints_current` |
+| JetStream `k8s_inventory`, Rust telemetry writer and Core | Persistence into `public_endpoints_current` |
 
 ### Namespace scoping
 
@@ -191,7 +191,7 @@ Customer cluster (no full ServiceRadar)
    agent-gateway  (central or serviceradar.cloud)
           │ JetStream inventory.k8s.public_endpoints
           ▼
-   core EventWriter → public_endpoints_current
+   Rust telemetry writer -> Core -> public_endpoints_current
           │
           └─► SRQL / Attributed Flows (cluster_id disambiguates)
 ```
@@ -216,7 +216,7 @@ Infrastructure administration area. The binding contains:
 Bindings are control-plane policy. ServiceRadar does not learn them from a
 snapshot, agent heartbeat, or existing endpoint row. An absent or mismatched
 binding rejects the whole snapshot before any row is inserted, updated, revived,
-or soft-deleted. The EventWriter rejection metric and log identify the cluster,
+or soft-deleted. The Core rejection metric and log identify the cluster,
 agent, and partition that failed validation without logging snapshot contents.
 
 When replacing a cluster agent, update the existing binding to the new enrolled
@@ -285,17 +285,26 @@ Cloud without a written trust model.
 
 ## Architecture
 
+On a direct JetStream connection the collector publishes protobuf
+`K8sPublicEndpointsSnapshotV1` and `NodeSnapshot` messages. The Rust telemetry
+writer validates each full snapshot and forwards its original bytes in a state
+message. Core checks the cluster, observation time and record count before
+applying the replacement. An empty list in a valid newer snapshot can retire
+all current entries for that cluster. A missing or malformed frame cannot.
+Upgrade the collector, telemetry writer and Core together. The HTTP snapshot
+view and local agent spool keep their existing formats.
+
 ```text
 kube-apiserver
     │  get/list/watch (read-only ClusterRole; optional namespace filter)
     ▼
 serviceradar-k8s-inventory  (Deployment + ServiceAccount in release ns)
-    │  snapshot JSON  (cluster_id stamped)
+    |  snapshot protobuf  (cluster_id stamped)
     ▼
 NATS JetStream  subject inventory.k8s.public_endpoints
     │  (stream k8s_inventory)
     ▼
-core EventWriter  →  platform.public_endpoints_current
+Rust telemetry writer -> Core -> platform.public_endpoints_current
     │
     ├─► SRQL / web-ng  in:public_endpoints
     │                  UI: /inventory/public-endpoints
@@ -308,7 +317,7 @@ You can:
 1. Run **`k8s-inventory snapshot`** from a workstation (uses your kubeconfig).
 2. Run the **in-cluster collector** (uses the Helm ServiceAccount) and publish
    to NATS JetStream (`inventory.k8s.public_endpoints`).
-3. Query current ownership via SRQL (core EventWriter + migration):
+3. Query current ownership via SRQL.
 
    ```text
    in:public_endpoints ip:198.51.100.10 port:22
@@ -359,7 +368,7 @@ Read-only verbs only: `get`, `list`, `watch` on:
 **Not granted:** secrets, pods/exec, nodes/proxy, create/update/delete on
 cluster objects.
 
-Node snapshots publish on `inventory.k8s.nodes`. EventWriter upserts
+Node snapshots publish on `inventory.k8s.nodes`. Core upserts
 `platform.k8s_nodes_current`. For readiness behavior and notification setup,
 see [Kubernetes node NotReady](./notifications.md#kubernetes-node-notready).
 

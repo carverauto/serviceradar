@@ -699,3 +699,20 @@ marker, forward only.
 5. Is the read "all datasets" right for the state-bearing families as D2
    draws it (the writer consumes and decodes, core applies), or should any
    of that state move to Rust as well?
+
+### Direct Kubernetes collector transport
+
+The node list and public endpoint list are full replacements. Use versioned
+protobuf snapshots so a malformed delivery cannot masquerade as an empty list.
+The endpoint payload uses the existing public endpoint protobuf. Direct
+publishers leave agent identity empty. Agent spooling and its grant-bound
+projector keep their separate local interface. The Rust writer validates the
+wire data, partitions on cluster ID and passes the original binary to Core.
+Core decodes once for the inventory projection.
+
+Report resources have dynamic nested fields. The sidecar encodes those as an
+OTLP KeyValueList before publish and reuses the bytes for retries. The writer
+projects log attributes for storage, and hands the field list to the state owner.
+Promotion and readiness still happen in Core. Coordinate the change on the three
+subjects with a drain of pending deliveries before switching formats. There is
+no JSON fallback.

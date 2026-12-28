@@ -94,9 +94,8 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     end
   end
 
-  defp parse_snapshot(%{data: data} = message) do
-    with {:ok, payload} <- decode_json(data),
-         {:ok, cluster_id} <- required_string(payload, "cluster_id"),
+  defp parse_snapshot(%{data: payload} = message) when is_map(payload) do
+    with {:ok, cluster_id} <- required_string(payload, "cluster_id"),
          {:ok, snapshot_at} <- parse_time(payload["generated_at"] || payload["snapshot_at"]),
          endpoints when is_list(endpoints) <- Map.get(payload, "endpoints", []),
          :ok <- validate_endpoint_clusters(endpoints, cluster_id),
@@ -342,16 +341,6 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
   end
-
-  defp decode_json(data) when is_binary(data) do
-    case Jason.decode(data) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _ -> {:error, :invalid_json}
-    end
-  end
-
-  defp decode_json(data) when is_map(data), do: {:ok, data}
-  defp decode_json(_), do: {:error, :invalid_json}
 
   defp validate_endpoint_clusters(endpoints, cluster_id) do
     if Enum.all?(endpoints, fn

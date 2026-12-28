@@ -186,7 +186,8 @@ fn manifest_for(name: SnapshotName, payload: &[u8]) -> SnapshotManifest {
 pub fn build_oracle_snapshots(case: &OracleCase) -> SnapshotRegistry {
     let reg = SnapshotRegistry::new();
     let grants = br#"{"partitions":{"00000000-0000-4000-8000-000000000099":"default"}}"#;
-    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::EdgeGrants, grants), grants).unwrap();
+    reg.apply_snapshot_bytes(&manifest_for(SnapshotName::EdgeGrants, grants), grants)
+        .unwrap();
 
     let mut oui_entries = BTreeMap::new();
     oui_entries.insert("00:00:5E".to_owned(), "IANA-Example-Vendor".to_owned());
@@ -281,8 +282,10 @@ pub fn build_oracle_snapshots(case: &OracleCase) -> SnapshotRegistry {
         .unwrap();
 
     if let Some(limit) = case.limit {
-        let settings = serde_json::to_vec(&serde_json::json!({"candidate_inline_max_bytes":limit})).unwrap();
-        reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, &settings), &settings).unwrap();
+        let settings =
+            serde_json::to_vec(&serde_json::json!({"candidate_inline_max_bytes":limit})).unwrap();
+        reg.apply_snapshot_bytes(&manifest_for(SnapshotName::Settings, &settings), &settings)
+            .unwrap();
     }
     let rule_set_raw = serde_json::to_vec(&serde_json::json!({
         "version": 1,
@@ -380,15 +383,25 @@ pub fn build_msg<'a>(case: &'a OracleCase, payload: &'a [u8], stream_seq: u64) -
         || case.dataset == "edge_record_audit"
         || case.dataset == "edge_record_recovery")
         .then(oracle_edge_provenance);
+    let no_agent_headers = edge_transport_provenance.is_some()
+        || matches!(case.dataset.as_str(), "k8s_nodes" | "k8s_public_endpoints");
     MessageView {
         subject: &case.subject,
         payload,
         nats_msg_id: case.nats_msg_id.as_deref(),
         stream: &case.stream,
         stream_seq,
-        ingest_identity: if edge_transport_provenance.is_some() { "" } else { "agent-example-01" },
-        ingest_agent_id: if edge_transport_provenance.is_some() { "" } else { "agent-example-01" },
-        ingest_partition: if edge_transport_provenance.is_some() { "" } else { "default" },
+        ingest_identity: if no_agent_headers {
+            ""
+        } else {
+            "agent-example-01"
+        },
+        ingest_agent_id: if no_agent_headers {
+            ""
+        } else {
+            "agent-example-01"
+        },
+        ingest_partition: if no_agent_headers { "" } else { "default" },
         log_schema: case.log_schema.as_deref(),
         content_type: None,
         otlp_signal: None,

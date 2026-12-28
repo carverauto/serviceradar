@@ -13,6 +13,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   alias ServiceRadar.Observability.MtrGraph
   alias ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.FencedMetrics
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryFrames
 
   @signals %{"logs" => :logs, "traces" => :traces, "metrics" => :metrics}
   @oper_statuses %{
@@ -139,36 +140,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   @doc "Applies a full-cluster node snapshot through `Processors.K8sNodes`."
   @spec k8s_node_snapshot(map()) :: {:ok, non_neg_integer()} | {:error, term()}
   def k8s_node_snapshot(payload) do
-    data =
-      Jason.encode!(%{
-        "cluster_id" => field(payload, :cluster_id),
-        "generated_at" => payload |> field(:snapshot_at_ns) |> ns_time() |> DateTime.to_iso8601(),
-        "nodes" => List.wrap(decode_json_any(field(payload, :nodes_json)))
-      })
-
-    K8sNodes.ingest_snapshot(%{data: data, metadata: %{}})
+    with {:ok, data} <- InventoryFrames.nodes(payload) do
+      K8sNodes.ingest_snapshot(%{data: data, metadata: %{}})
+    end
   end
 
-  @doc "Applies a public endpoints snapshot through `Processors.K8sPublicEndpoints`."
+  @doc "Projects a validated full replacement on the existing cluster binding."
   @spec k8s_public_endpoints(map()) :: {:ok, non_neg_integer()} | {:error, term()}
   def k8s_public_endpoints(payload) do
-    hints = decode_json(field(payload, :correlation_hints_json))
-
-    data =
-      then(
-        %{
-          "cluster_id" => field(payload, :cluster_id),
-          "generated_at" =>
-            payload |> field(:snapshot_at_ns) |> ns_time() |> DateTime.to_iso8601(),
-          "endpoints" => List.wrap(decode_json_any(field(payload, :endpoints_json)))
-        },
-        &if(map_size(hints) > 0, do: Map.put(&1, "correlation_hints", hints), else: &1)
-      )
-
-    K8sPublicEndpoints.ingest_message(%{
-      data: data,
-      metadata: %{headers: source_headers(field(payload, :source))}
-    })
+    with {:ok, message} <- InventoryFrames.endpoints(payload) do
+      K8sPublicEndpoints.ingest_message(message)
+    end
   end
 
   @doc "Projects a BMP router state event."
@@ -311,11 +293,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
   defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
   defp non_neg_int(_), do: nil
-
-  defp source_headers("agent:" <> agent_id = identity),
-    do: [{"sr-ingest-identity", identity}, {"sr-agent-id", agent_id}]
-
-  defp source_headers(_source), do: []
 
   defp ns_time(ns) when is_integer(ns) and ns > 0, do: DateTime.from_unix!(ns, :nanosecond)
   defp ns_time(_), do: DateTime.utc_now()

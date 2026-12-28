@@ -103,9 +103,8 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
     end)
   end
 
-  defp parse_snapshot(%{data: data}) do
-    with {:ok, payload} <- decode_json(data),
-         {:ok, cluster_id} <- required_string(payload, "cluster_id"),
+  defp parse_snapshot(%{data: payload}) when is_map(payload) do
+    with {:ok, cluster_id} <- required_string(payload, "cluster_id"),
          {:ok, snapshot_at} <- parse_time(payload["generated_at"]),
          nodes when is_list(nodes) <- Map.get(payload, "nodes", []) do
       %{
@@ -342,16 +341,6 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
     |> :crypto.hash(cluster_id <> "|" <> name)
     |> Base.encode16(case: :lower)
   end
-
-  defp decode_json(data) when is_binary(data) do
-    case Jason.decode(data) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _ -> {:error, :invalid_json}
-    end
-  end
-
-  defp decode_json(data) when is_map(data), do: {:ok, data}
-  defp decode_json(_), do: {:error, :invalid_json}
 
   defp required_string(map, key) do
     case Map.get(map, key) do

@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 
 use crate::runner::{OracleCase, SYNTHETIC_TS_NANOS};
 
+#[path = "../../src/test_collectors.rs"]
+mod collectors;
 #[path = "../../fixtures/wire.rs"]
 mod wire;
 use wire::*;
@@ -312,6 +314,9 @@ fn encode_edge_record_proto(p: &serde_json::Value) -> Vec<u8> {
 pub fn encode_payload(case: &OracleCase) -> Vec<u8> {
     match case.encoding.as_str() {
         "json" => serde_json::to_vec(&case.payload).unwrap(),
+        "trivy_fields" => collectors::fields(&case.payload),
+        "node_snapshot" => collectors::nodes(&case.payload),
+        "endpoint_snapshot" => collectors::endpoints(&case.payload),
         "raw_utf8" => case
             .payload_raw
             .as_deref()

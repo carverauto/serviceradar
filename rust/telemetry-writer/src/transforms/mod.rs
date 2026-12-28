@@ -19,6 +19,7 @@
 //! snapshot references, and reusable [`TransformOutputs`].
 
 mod candidates;
+mod observation;
 #[cfg(test)]
 pub(crate) use candidates::{emit_json, seasonal_target};
 mod seen;
@@ -135,6 +136,7 @@ pub struct TransformOutputs {
     interface_pool: Vec<StateInput>,
     bgp_pool: Vec<StateInput>,
     host_pool: Vec<StateInput>,
+    inventory: observation::InventoryPool,
     pub state_inputs: Vec<StateInput>,
     pub republishes: Vec<RepublishRequest>,
     pub unstored_records: u64,
@@ -172,36 +174,12 @@ impl TransformOutputs {
             interface_pool: Vec::new(),
             bgp_pool: Vec::new(),
             host_pool: Vec::new(),
+            inventory: observation::InventoryPool::default(),
             state_inputs: Vec::with_capacity(cap),
             republishes: Vec::with_capacity(cap / 4),
             unstored_records: 0,
             pending_seen_keys: StagedKeys::with_capacity(cap),
         }
-    }
-
-    fn observation(
-        pool: &mut Vec<StateInput>,
-        msg: &MessageView<'_>,
-        key: &str,
-        family: serviceradar_telemetry_proto::StateFamily,
-        payload: impl FnOnce() -> serviceradar_telemetry_proto::state_input::Payload,
-    ) -> StateInput {
-        let mut input = pool.pop().unwrap_or_else(|| StateInput {
-            contract_version: 1,
-            family: family as i32,
-            idempotency_key: String::with_capacity(256),
-            source_stream: String::with_capacity(32),
-            source_subject: String::with_capacity(64),
-            payload: Some(payload()),
-            ..Default::default()
-        });
-        key.clone_into(&mut input.idempotency_key);
-        input.block = u32::from(serviceradar_telemetry_proto::block_for_key(key));
-        msg.stream.clone_into(&mut input.source_stream);
-        msg.subject.clone_into(&mut input.source_subject);
-        input.source_sequence = msg.stream_seq;
-        input.received_at_ns = msg.received_at_us.saturating_mul(1_000);
-        input
     }
 
     fn emit_catalog(
@@ -308,7 +286,7 @@ impl TransformOutputs {
             Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
             Some(Payload::BgpRoutingObservation(_)) => self.bgp_pool.push(input),
             Some(Payload::InterfaceHostObservation(_)) => self.host_pool.push(input),
-            _ => {}
+            _ => self.inventory.recycle(input),
         }
     }
 

@@ -8,7 +8,7 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpointsTest do
   # the pure half here is what makes the 300-odd lines of normalization actually covered.
   defp message(payload) do
     %{
-      data: Jason.encode!(payload),
+      data: payload,
       metadata: %{subject: "inventory.k8s.public_endpoints"}
     }
   end

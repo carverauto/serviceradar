@@ -2032,7 +2032,6 @@ if config_env() == :prod do
           name: "TRIVY",
           stream_name: "trivy_reports",
           subject: "trivy.report.>",
-          processor: ServiceRadar.EventWriter.Processors.TrivyReports,
           batch_size: 100,
           batch_timeout: 1_000
         },
@@ -2041,7 +2040,6 @@ if config_env() == :prod do
           name: "K8S_INVENTORY",
           stream_name: "k8s_inventory",
           subject: "inventory.k8s.public_endpoints",
-          processor: ServiceRadar.EventWriter.Processors.K8sPublicEndpoints,
           batch_size: 1,
           batch_timeout: 2_000,
           stream_retention: "limits",

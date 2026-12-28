@@ -1,0 +1,22 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "telemetryfields",
+    srcs = ["fields.go"],
+    importpath = "github.com/carverauto/serviceradar/go/pkg/telemetryfields",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@io_opentelemetry_go_proto_otlp//common/v1:common",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_test(
+    name = "telemetryfields_test",
+    srcs = ["fields_test.go"],
+    embed = [":telemetryfields"],
+    deps = [
+        "@io_opentelemetry_go_proto_otlp//common/v1:common",
+        "@org_golang_google_protobuf//proto",
+    ],
+)

@@ -542,6 +542,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/sweep_jobs/sweep_status_update_lock_order_db_test.exs": 1,
     "test/serviceradar/sweep_jobs/sweep_supersede_lock_order_db_test.exs": 1,
     "test/serviceradar/sweep_jobs/sweep_targeting_integration_test.exs": 1,
+    "test/serviceradar/telemetry_writer/inventory_state_db_test.exs": 1,
     "test/serviceradar/test_support_sandbox_test.exs": 1,
     "test/serviceradar/workload_identity_test.exs": 1,
     "test/serviceradar/nats/managed_certificate_account_write_test.exs": 1,

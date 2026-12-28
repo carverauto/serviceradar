@@ -15,7 +15,7 @@
 //! Repeated OTLP `KeyValue` field serializers (unsorted JSON, sorted stable
 //! JSON, and canonical v2 bytes) using stack storage up to [`MAX_STACK_KV`].
 
-use super::otlp_kv::{read_otlp_kv, write_any_value_canonical, write_any_value_json};
+use super::otlp_kv::{DisplayMode, read_otlp_kv, write_any_value_canonical, write_any_value_json};
 use super::{
     MAX_STACK_KV, WIRE_LEN_DELIM, WireError, WireReader, push_canonical_str, push_json_str,
 };
@@ -29,6 +29,33 @@ pub(crate) fn write_kv_fields_json(
     skip_prefix: Option<&str>,
     extra_str: Option<(&str, &str)>,
     dst: &mut String,
+) -> Result<usize, WireError> {
+    write_kv_fields_mode(
+        parent_bytes,
+        field_num,
+        skip_prefix,
+        extra_str,
+        dst,
+        0,
+        DisplayMode::Ordinary,
+    )
+}
+
+pub(crate) fn write_collector_fields_json(
+    bytes: &[u8],
+    dst: &mut String,
+) -> Result<usize, WireError> {
+    write_kv_fields_mode(bytes, 1, None, None, dst, 0, DisplayMode::Collector)
+}
+
+pub(super) fn write_kv_fields_mode(
+    parent_bytes: &[u8],
+    field_num: u32,
+    skip_prefix: Option<&str>,
+    extra_str: Option<(&str, &str)>,
+    dst: &mut String,
+    depth: u8,
+    mode: DisplayMode,
 ) -> Result<usize, WireError> {
     let mut r = WireReader::new(parent_bytes);
     let mut count = 0usize;
@@ -56,7 +83,7 @@ pub(crate) fn write_kv_fields_json(
             push_json_str(dst, k);
             dst.push(':');
             match v {
-                Some(vb) => write_any_value_json(vb, dst, 0, false)?,
+                Some(vb) => write_any_value_json(vb, dst, depth, mode)?,
                 None => dst.push_str("null"),
             }
             count += 1;
@@ -77,45 +104,6 @@ pub(crate) fn write_kv_fields_json(
     }
     dst.push('}');
     Ok(count)
-}
-
-pub(super) fn write_kv_slices_json_unsorted(
-    parent_bytes: &[u8],
-    field_num: u32,
-    skip_prefix: Option<&str>,
-    dst: &mut String,
-    depth: u8,
-) -> Result<(), WireError> {
-    let mut r = WireReader::new(parent_bytes);
-    let mut first = true;
-    dst.push('{');
-    while let Some((tag, wt)) = r.next_tag()? {
-        if tag == field_num && wt == WIRE_LEN_DELIM {
-            let (k, v) = read_otlp_kv(r.read_len_delimited()?)?;
-            if k.is_empty() {
-                continue;
-            }
-            if let Some(prefix) = skip_prefix
-                && k.starts_with(prefix)
-            {
-                continue;
-            }
-            if !first {
-                dst.push(',');
-            }
-            first = false;
-            push_json_str(dst, k);
-            dst.push(':');
-            match v {
-                Some(vb) => write_any_value_json(vb, dst, depth, false)?,
-                None => dst.push_str("null"),
-            }
-        } else {
-            r.skip(wt)?;
-        }
-    }
-    dst.push('}');
-    Ok(())
 }
 
 /// Writes repeated `KeyValue` entries at `field_num` inside `parent_bytes` as
@@ -169,7 +157,7 @@ pub(crate) fn write_sorted_kv_slices_json(
             push_json_str(dst, k);
             dst.push(':');
             match v {
-                Some(vb) => write_any_value_json(vb, dst, depth, true)?,
+                Some(vb) => write_any_value_json(vb, dst, depth, DisplayMode::Sorted)?,
                 None => dst.push_str("null"),
             }
         }
@@ -197,7 +185,7 @@ pub(crate) fn write_sorted_kv_slices_json(
         push_json_str(dst, k);
         dst.push(':');
         match v {
-            Some(vb) => write_any_value_json(vb, dst, depth, true)?,
+            Some(vb) => write_any_value_json(vb, dst, depth, DisplayMode::Sorted)?,
             None => dst.push_str("null"),
         }
     }

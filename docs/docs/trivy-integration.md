@@ -19,11 +19,12 @@ structured vulnerability reports.
 
 - **Scanning**: Trivy inspects container images and produces vulnerability findings
   (CVE ID, severity, affected package, fixed version).
-- **Transport**: Reports are published over NATS JetStream on the `trivy.report.>`
-  subject hierarchy.
-- **Ingestion**: The core event-writer pipeline consumes those messages and persists
-  them to the `trivy_reports` table in CNPG, where retention is managed alongside the
-  rest of ServiceRadar's telemetry.
+- The sidecar publishes each existing report as a protobuf OTLP `KeyValueList`
+  on `trivy.report.>` in NATS JetStream. Upgrade the sidecar, Rust telemetry
+  writer and Core together.
+- The Rust telemetry writer projects the log row and forwards the original
+  protobuf fields to Core. Core updates `trivy_reports` and `trivy_findings`
+  in CNPG and evaluates report transitions.
 - **Events**: A report whose severity is High or above appears in the event log
   when that changes, not on every rescan: one `Create` event when it first
   reaches High, one `Update` event when its severity or finding count changes,
@@ -131,17 +132,17 @@ Use this path when the ServiceRadar control plane runs with `docker compose`.
 The Trivy sidecar still watches a Kubernetes cluster through kubeconfig; Compose
 provides the local NATS/CNPG/UI sink.
 
-### Step 1: Start ServiceRadar With EventWriter Enabled
+### Step 1. Start the Rust telemetry writer
 
 Follow the [Docker Compose quick start](./docker-setup.md#quick-start) with
-EventWriter enabled.
+`TELEMETRY_WRITER_ENABLED=true` and the `telemetry-writer` service running.
 
 Regenerate certs if your `cert-data` volume was created before the
 `trivy-sidecar` certificate existed:
 
 ```bash
 docker compose run --rm cert-generator
-docker compose up -d nats core-elx
+docker compose up -d nats core-elx telemetry-writer
 ```
 
 ### Step 2: Run The Sidecar On The Compose Network

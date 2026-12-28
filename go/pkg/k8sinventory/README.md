@@ -14,7 +14,7 @@ Optional Node readiness collection is described in the
 |---|---|---|
 | A | Done | Pure `BuildSnapshot`, unit tests, `snapshot` CLI (no NATS) |
 | B | Done (collector) | Debounced controller, informers, publish modes, Helm optional |
-| C | Done | Core EventWriter, `public_endpoints_current`, SRQL, VIP→attributed flow join |
+| C | Done | Rust telemetry writer, Core state owner, `public_endpoints_current`, SRQL, VIP to attributed flow join |
 
 No host-agent kube API access. Cluster-plane Deployment only.
 
@@ -30,6 +30,16 @@ Given a public flow destination such as `198.51.100.10:22`:
 1. **Ownership** — LoadBalancer Service and/or Gateway API route
 2. **Backends** — EndpointSlice pod/node/port
 3. **Correlation hints** — public NetFlow tuple → post-DNAT socket
+
+## JetStream delivery
+
+The collector sends deterministic protobuf snapshots. Public endpoints use
+`serviceradar.edge.v1.K8sPublicEndpointsSnapshotV1` and nodes use
+`serviceradar.collector.v1.NodeSnapshot`. Build the publisher, telemetry writer
+and Core from the same revision. The writer validates a complete replacement
+and passes the frame to Core. A dated empty list clears the current rows for
+its cluster. A missing frame or an inconsistent count cannot clear them.
+The local stdout and agent spool formats are unchanged.
 
 ## Tests (no cluster / no NATS)
 
