@@ -180,6 +180,7 @@ fn build_tls_config(cfg: &CnpgConfig) -> Result<rustls::ClientConfig> {
             .add(cert)
             .with_context(|| format!("invalid CA certificate in {ca_file}"))?;
     }
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

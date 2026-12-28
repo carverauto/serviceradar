@@ -73,7 +73,7 @@ default = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aya = { version = "0.13.1", features = ["tokio"] }
-aya-log = "0.3"
+aya-log = "0.4"
 bytes = { workspace = true }
 libc = "0.2"
 procfs = "0.18"

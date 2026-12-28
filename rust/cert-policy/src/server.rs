@@ -63,6 +63,7 @@ fn tls_config(config: &Config, store: Arc<Store>) -> Result<ServerConfig> {
     for cert in CertificateDer::pem_file_iter(&config.ca_file)? {
         roots.add(cert?)?;
     }
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier =
         WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;

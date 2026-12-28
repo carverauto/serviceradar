@@ -332,7 +332,7 @@ fn generate_p0f_tables(out_dir: &str) -> Result<(), Box<dyn std::error::Error>> 
         if let Some(key) = entry.signature.exact_lookup_key()
             && seen.insert(key.clone())
         {
-            map.entry(key, &index.to_string());
+            map.entry(key, index.to_string());
         }
         if entry.signature.requires_fallback_match() {
             fallback_indices.push(index);

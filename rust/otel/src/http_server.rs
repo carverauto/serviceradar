@@ -241,7 +241,11 @@ fn build_tls_acceptor(identity: &TlsIdentityPem) -> Result<tokio_rustls::TlsAcce
         .map_err(|e| format!("failed to parse TLS key for OTLP/HTTP listener: {e}"))?
         .ok_or("no private key found in TLS key file for OTLP/HTTP listener")?;
 
-    let mut config = rustls::ServerConfig::builder()
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("failed to select TLS protocol versions for OTLP/HTTP listener: {e}"))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("invalid TLS identity for OTLP/HTTP listener: {e}"))?;

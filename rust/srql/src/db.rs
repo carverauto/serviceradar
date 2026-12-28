@@ -1,6 +1,5 @@
 use crate::config::AppConfig;
 use anyhow::{Context, Result};
-use async_trait::async_trait;
 use bb8::{ManageConnection, Pool};
 use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
 use std::borrow::Cow;
@@ -116,7 +115,6 @@ impl PgConnectionManager {
     }
 }
 
-#[async_trait]
 impl ManageConnection for PgConnectionManager {
     type Connection = AsyncPgConnection;
     type Error = anyhow::Error;

@@ -1,3 +1,6 @@
+// Tests intentionally exercise classical `ring` peers against hybrid negotiation.
+#![allow(deprecated)]
+
 use crate::{Snapshot, Store, fingerprint, nats};
 use async_nats::ConnectOptions;
 use chrono::{Duration as ChronoDuration, Utc};

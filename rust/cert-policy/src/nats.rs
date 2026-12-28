@@ -63,6 +63,7 @@ impl Drop for Guard {
 }
 
 fn hybrid_provider() -> Arc<CryptoProvider> {
+    #[allow(deprecated)]
     let mut provider = rustls::crypto::ring::default_provider();
     provider
         .kx_groups

@@ -18,6 +18,7 @@ impl Drop for Collector {
 
 #[tokio::test]
 async fn embedded_syslog_and_unified_health_share_one_mtls_listener() {
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let files = tempfile::tempdir().unwrap();
     let root = files.path();

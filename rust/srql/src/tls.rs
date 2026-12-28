@@ -19,7 +19,7 @@ use rustls::pki_types::PrivateKeyDer;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pemfile::certs;
 use std::io::{BufReader, Cursor};
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -63,6 +63,7 @@ static CRYPTO_PROVIDER: Once = Once::new();
 
 fn ensure_crypto_provider() {
     CRYPTO_PROVIDER.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
@@ -98,7 +99,12 @@ pub fn postgres_connector(
         anyhow::bail!("the CA bundle contained no certificates");
     }
 
-    let builder = ClientConfig::builder().with_root_certificates(root_store);
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("failed to select TLS protocol versions")?
+        .with_root_certificates(root_store);
 
     let config = match (client_cert_pem, client_key_pem) {
         (None, None) => builder.with_no_client_auth(),

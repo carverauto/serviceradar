@@ -385,6 +385,7 @@ fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending()
     };
 
     // The log collector binary selects this provider at startup.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let mut authority = CertificateParams::default();
