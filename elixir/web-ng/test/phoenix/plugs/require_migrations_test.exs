@@ -81,8 +81,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireMigrationsTest do
     conn = RequireMigrations.call(build_conn(), enabled: true)
 
     refute conn.halted
+    assert :persistent_term.get(@cache_key) == :ok
 
     File.rm(marker)
+
+    # Once migrations are latched :ok, subsequent requests never re-check even with ttl=0.
+    conn2 = RequireMigrations.call(build_conn(), enabled: true, cache_ttl_ms: 0)
+    refute conn2.halted
   end
 
   test "blocks requests when the configured migrations marker is missing" do

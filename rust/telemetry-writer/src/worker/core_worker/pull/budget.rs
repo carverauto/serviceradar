@@ -194,6 +194,18 @@ impl PullBudgetUsage {
     }
 }
 
+/// Caps a long-poll wakeup probe on an idle binding (`pending == 0`) so hundreds
+/// of idle block bindings never monopolize the worker's message or byte budget.
+pub(super) fn idle_pull_caps(
+    worker_max_bytes: usize,
+    shares: usize,
+    max_msgs: usize,
+    max_bytes: usize,
+) -> (usize, usize) {
+    let half_share_bytes = (worker_max_bytes / (shares.max(1) * 2)).max(1);
+    (max_msgs.min(1), max_bytes.min(half_share_bytes.min(64 * 1024)))
+}
+
 /// Computes the `(messages, bytes)` grant a single binding may request without
 /// exceeding either the worker-wide budget or its own per-binding limit.
 pub(super) fn pull_grant_for_binding(

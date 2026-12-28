@@ -217,6 +217,93 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       for pid <- [pid1, pid2, pid3], do: send(pid, :stop)
     end
+
+    test "prioritizes shared durables ahead of leased blocks and backs off empty leased polls" do
+      parent = self()
+
+      leased =
+        for i <- 0..3 do
+          %{durable_name: "leased-#{i}", mode: :leased_block, family: "trivy_report", block: i}
+        end
+
+      shared = %{
+        durable_name: "state-v1-edge_record_ledger",
+        mode: :shared,
+        family: "edge_record_ledger",
+        block: nil
+      }
+
+      state = %StateConsumer{
+        durables: leased ++ [shared],
+        max_concurrency: 1,
+        retry_ms: 20,
+        pull_interval_ms: 40,
+        max_idle_interval_ms: 200,
+        lease_held_backoff_ms: 120,
+        connect_fun: fn ->
+          send(parent, :connected)
+          {:error, :offline}
+        end
+      }
+
+      assert {:noreply, after_poll} = StateConsumer.handle_info(:poll, state)
+      assert [%{durable_name: "state-v1-edge_record_ledger"}] = Map.values(after_poll.polling)
+      assert_receive :connected, 250
+
+      leased_spec = hd(leased)
+      ref = make_ref()
+
+      idle_state = %StateConsumer{
+        polling: %{ref => leased_spec},
+        pull_interval_ms: 30,
+        max_idle_interval_ms: 200,
+        lease_held_backoff_ms: 120
+      }
+
+      assert {:noreply, %{idle_streaks: %{"leased-0" => 1}}} =
+               StateConsumer.handle_info({ref, {0, 0}}, idle_state)
+
+      assert_receive {:ready, ^leased_spec}, 250
+
+      ref2 = make_ref()
+
+      held_state = %StateConsumer{
+        polling: %{ref2 => leased_spec},
+        lease_held_backoff_ms: 40
+      }
+
+      assert {:noreply, %{polling: polling}} =
+               StateConsumer.handle_info({ref2, :lease_held}, held_state)
+
+      assert polling == %{}
+      assert_receive {:ready, ^leased_spec}, 250
+    end
+
+    test "pull request payload uses no_wait without expires and dispatches persistent inbox replies" do
+      decoded = Jason.decode!(StateConsumer.pull_request_payload(64))
+      assert decoded == %{"batch" => 64, "no_wait" => true}
+      refute Map.has_key?(decoded, "expires")
+
+      inbox = "_INBOX.state_v1.deadbeef.1"
+      state = %StateConsumer{inflight: %{inbox => self()}}
+      msg = %{topic: inbox, reply_to: "$JS.ACK.STATE_V1.test.1", body: "payload"}
+
+      assert {:noreply, ^state} = StateConsumer.handle_info({:msg, msg}, state)
+      assert_received {:msg, ^msg}
+
+      assert {:noreply, %{inflight: %{}}} =
+               StateConsumer.handle_cast({:unregister_pull, inbox, self()}, state)
+
+      mon_ref = make_ref()
+
+      conn_state = %StateConsumer{
+        subscriptions: %{:conn => 42},
+        conn_monitors: %{mon_ref => :conn}
+      }
+
+      assert {:noreply, %{subscriptions: %{}, conn_monitors: %{}}} =
+               StateConsumer.handle_info({:DOWN, mon_ref, :process, self(), :noproc}, conn_state)
+    end
   end
 
   test "shared source broker payload starts unlimited retries at the stream ack wait" do

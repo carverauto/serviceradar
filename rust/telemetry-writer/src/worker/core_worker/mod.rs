@@ -286,7 +286,9 @@ impl CoreWorker {
             if self.leases.remaining() == Some(Duration::ZERO) {
                 continue;
             }
-            self.flush_due(&mut io, self.leases.has_draining_blocks()).await;
+            let force_flush =
+                self.leases.has_draining_blocks() || self.has_recovering_in_flight();
+            self.flush_due(&mut io, force_flush).await;
             self.advance_publications(&mut io, None).await;
             self.advance_dlqs(&io, None);
             let deadline = Instant::now() + self.config.shutdown_drain_timeout;
@@ -428,9 +430,13 @@ impl CoreWorker {
         );
         let snapshots_ok = self.snapshots.is_ready_for_datasets(&self.snapshot_keys);
         let bindings_ok = if nats_ok && !self.shutting_down() {
+            if self.leases.maintenance_wait().is_zero() {
+                self.leases.renew_due(&mut self.bindings, &self.metrics).await;
+            }
             let leases_ok = !self.has_eligible_ordered_binding()
                 || self.leases.ensure_assigned(&io.js, &self.metrics, &mut self.bindings).await;
-            leases_ok && !self.leases.maintenance_wait().is_zero() && self.bind_eligible(io).await
+            let leases_valid = self.leases.remaining() != Some(Duration::ZERO);
+            leases_ok && leases_valid && self.bind_eligible(io).await
         } else {
             false
         };
@@ -466,6 +472,20 @@ impl CoreWorker {
             b.session.as_ref()?.next_wake(now)
         });
         flushes.chain(pulls).fold(wait, |wait, at| wait.min(at.saturating_duration_since(now)))
+    }
+
+    /// Returns `true` when an ordered session in crash-recovery mode holds
+    /// completed in-flight deliveries waiting on coalescer flush age before
+    /// it can pull the next recovery batch.
+    fn has_recovering_in_flight(&self) -> bool {
+        self.bindings.iter().any(|b| {
+            b.session.as_ref().is_some_and(|s| {
+                s.is_recovering()
+                    && s.capacity().in_flight_messages() > 0
+                    && !s.capacity().has_active_pull()
+                    && s.buffered_usage().0 == 0
+            })
+        })
     }
 
     /// Index of the binding a delivery came from.

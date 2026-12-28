@@ -207,6 +207,8 @@ impl PullSession {
             .or_else(|| self.capacity.next_timeout().map(|(t, _)| t))
     }
 
+    pub fn is_recovering(&self) -> bool { self.recover_after.is_some() }
+
     async fn next_message_inner(
         &mut self,
         caller_deadline: Option<Instant>,
