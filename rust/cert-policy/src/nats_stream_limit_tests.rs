@@ -4,7 +4,7 @@ fn stream(max_bytes: i64, owner: Option<&str>) -> Config {
     Config {
         max_bytes,
         metadata: owner
-            .map(|owner| (OWNER_METADATA_KEY.to_string(), owner.to_string()))
+            .map(|owner| ("serviceradar.owner".to_string(), owner.to_string()))
             .into_iter()
             .collect(),
         ..Default::default()
@@ -14,7 +14,7 @@ fn stream(max_bytes: i64, owner: Option<&str>) -> Config {
 #[test]
 fn a_stream_gets_the_configured_size_or_a_default_when_it_has_none() {
     for (existing, owner, configured, expected) in [
-        (-1, None, None, Some(DEFAULT_MAX_BYTES)),
+        (-1, None, None, Some(2_147_483_648)),
         (-1, None, Some(500), Some(500)),
         (700, None, Some(500), Some(500)),
         (500, None, Some(500), None),

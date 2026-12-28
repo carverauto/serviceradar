@@ -4,6 +4,7 @@
 //! fills it, and the server then refuses new messages for every stream. A
 //! collector that creates or finds such a stream therefore limits it.
 
+use crate::nats_stream;
 use async_nats::jetstream;
 use async_nats::jetstream::stream::Config;
 use std::ffi::OsString;
@@ -63,41 +64,93 @@ fn new_limit(stream: &Config, configured: Option<i64>) -> Option<i64> {
     }
 }
 
-/// Sets the size limit of the stream `name` when it needs one: the configured
-/// size, or [`DEFAULT_MAX_BYTES`] for a stream without any limit. A stream that
-/// another component has claimed keeps its limits. Returns a description of the
-/// change, if there was one.
-///
-/// The caller can go on after an error: the stream works as it did before.
-pub async fn limit_stream(
+/// A warning is nonfatal only for a stream that can accept the published subjects.
+pub enum StreamSetup {
+    Unchanged,
+    Resized(String),
+    Warning(String),
+}
+
+/// Create or join a shared stream without claiming it. Keep subject setup
+/// separate from resizing: a refused reservation must not prevent a collector
+/// from using an existing stream.
+pub async fn ensure_shared_stream(
     js: &jetstream::Context,
     name: &str,
+    subjects: Vec<String>,
+    replicas: usize,
     configured: Option<i64>,
-) -> Result<Option<String>, Error> {
-    let mut stream = js.get_stream(name).await?;
+) -> Result<StreamSetup, Error> {
+    let _guard = nats_stream::reconciliation_guard().await;
+    let create = Config {
+        name: name.into(),
+        subjects: subjects.clone(),
+        storage: jetstream::stream::StorageType::File,
+        num_replicas: replicas,
+        max_bytes: configured.unwrap_or(DEFAULT_MAX_BYTES),
+        ..Default::default()
+    };
+    let mut stream = js.get_or_create_stream(create).await.map_err(|err| {
+        format!("stream '{name}' for subject(s) {subjects:?} could not be created: {err}")
+    })?;
+
+    // Read the broker's current config, including claims from other processes.
+    let current = &stream.info().await?.config;
+    let mut updated = current.clone();
+    for subject in &subjects {
+        // Adding a literal under an existing wildcard is a rejected overlap.
+        if !updated
+            .subjects
+            .iter()
+            .any(|s| nats_stream::covers(s, subject))
+        {
+            updated.subjects.push(subject.clone());
+        }
+    }
+    if !current.metadata.contains_key(OWNER_METADATA_KEY) {
+        updated.num_replicas = replicas;
+    }
+    if updated.subjects != current.subjects || updated.num_replicas != current.num_replicas {
+        match js.update_stream(updated).await {
+            Ok(_) => {}
+            Err(err) if nats_stream::update_refused(&err) => {
+                nats_stream::require_stream_covers(js, name, &subjects).await?;
+                return Ok(StreamSetup::Warning(format!(
+                    "stream '{name}' configuration is managed elsewhere (update: {err}), using it as it is"
+                )));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    // Never resize from the snapshot used to join. Another process can own
+    // the stream by now, or have added more subjects and metadata.
+    if new_limit(current, configured).is_none() {
+        return Ok(StreamSetup::Unchanged);
+    }
     let info = stream.info().await?;
     let Some(limit) = new_limit(&info.config, configured) else {
-        return Ok(None);
+        return Ok(StreamSetup::Unchanged);
     };
     let (before, stored) = (info.config.max_bytes, info.state.bytes);
     let config = Config {
         max_bytes: limit,
         ..info.config.clone()
     };
-    js.update_stream(config).await.map_err(|err| {
-        format!(
+    if let Err(err) = js.update_stream(config).await {
+        return Ok(StreamSetup::Warning(format!(
             "stream '{name}' keeps max_bytes={before}, because {limit} was refused: {err}. \
              Without a limit it can fill the NATS store and block every other stream. \
              Check {} and the server's max_file_store",
             max_bytes_var(name)
-        )
-    })?;
+        )));
+    }
     let deleted = if stored > limit.unsigned_abs() {
         "; its oldest messages were deleted to fit"
     } else {
         ""
     };
-    Ok(Some(format!(
+    Ok(StreamSetup::Resized(format!(
         "stream '{name}' max_bytes: before={before} after={limit} stored={stored}{deleted}"
     )))
 }

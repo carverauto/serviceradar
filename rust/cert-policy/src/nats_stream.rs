@@ -11,6 +11,15 @@ use async_nats::jetstream::context::{UpdateStreamError, UpdateStreamErrorKind};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
+/// Serialize stream setup across the log collector's independent Flowgger and
+/// OTEL runtimes. JetStream updates replace the whole config, so the owner and
+/// collectors must hold this from their first read through their last write.
+/// This is local to the process and never held while publishing messages.
+pub async fn reconciliation_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    static RECONCILING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    RECONCILING.lock().await
+}
+
 /// True when the broker left a stream update unanswered. A broker that accepts
 /// the request and rejects the configuration answers with a JetStream error,
 /// which is not a refusal.
@@ -55,7 +64,7 @@ pub async fn require_stream_covers(
 
 /// Whether `pattern` matches every subject that `subject` matches. `*` stands
 /// for exactly one token and `>` for one or more trailing tokens.
-fn covers(pattern: &str, subject: &str) -> bool {
+pub(crate) fn covers(pattern: &str, subject: &str) -> bool {
     let mut pattern = pattern.split('.');
     let mut subject = subject.split('.');
     loop {

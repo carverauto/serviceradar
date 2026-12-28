@@ -24,3 +24,25 @@ fn only_a_pattern_that_matches_every_published_message_covers_the_subject() {
         );
     }
 }
+
+use super::covers as subject_covers;
+
+#[test]
+fn wildcard_covers_literals() {
+    // the #4303/#4302 cases: the events stream's `logs.>` already owns these,
+    // so the literal append must be skipped (no overlapping STREAM.UPDATE).
+    assert!(subject_covers("logs.>", "logs.snmp"));
+    assert!(subject_covers("logs.>", "logs.syslog"));
+    assert!(subject_covers("logs.>", "logs.snmp.partition-a"));
+    assert!(subject_covers("logs.*", "logs.snmp"));
+    assert!(subject_covers("logs.snmp", "logs.snmp"));
+}
+
+#[test]
+fn does_not_cover_unrelated_or_narrower() {
+    assert!(!subject_covers("otel.>", "logs.snmp"));
+    assert!(!subject_covers("logs.snmp", "logs.syslog"));
+    assert!(!subject_covers("logs.*", "logs.snmp.extra"));
+    // a literal pattern must not be treated as covering the wildcard
+    assert!(!subject_covers("logs.snmp", "logs.>"));
+}

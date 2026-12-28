@@ -1,6 +1,5 @@
 use super::*;
 use async_nats::jetstream::{self, stream::Config as StreamConfig};
-use serviceradar_cert_policy::nats_stream_limit::DEFAULT_MAX_BYTES;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -91,9 +90,9 @@ async fn every_stream_trapd_uses_has_a_size_limit() {
     .unwrap();
 
     for (stream, subject, configured, expected) in [
-        ("NEW", "synthetic.new", None, DEFAULT_MAX_BYTES),
+        ("NEW", "synthetic.new", None, 2_147_483_648),
         ("SIZED", "synthetic.sized", Some(4_096), 4_096),
-        ("INSTALLED", "synthetic.installed", None, DEFAULT_MAX_BYTES),
+        ("INSTALLED", "synthetic.installed", None, 2_147_483_648),
     ] {
         ensure_stream(&js, &config(stream, subject), configured)
             .await
@@ -107,4 +106,29 @@ async fn every_stream_trapd_uses_has_a_size_limit() {
             .max_bytes;
         assert_eq!(limit, expected, "{stream}");
     }
+}
+
+#[tokio::test]
+async fn legacy_startup_reports_refused_reservations_but_otlp_needs_no_events_stream() {
+    let mut broker = Broker::start();
+    let js = broker.connect().await;
+    js.create_stream(StreamConfig {
+        name: "RESERVED".into(),
+        subjects: vec!["synthetic.busy".into()],
+        max_bytes: 4_000_000_000,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let mut cfg = config("SYNTHETIC_TRAPS", "synthetic.traps");
+    let failure = prepare_output_stream(&js, &cfg).await.unwrap_err();
+    assert!(
+        failure.to_string().contains("could not be created"),
+        "{failure:#}"
+    );
+    assert!(js.get_stream("SYNTHETIC_TRAPS").await.is_err());
+
+    cfg.output_format = OutputFormat::OtlpV1;
+    prepare_output_stream(&js, &cfg).await.unwrap();
 }

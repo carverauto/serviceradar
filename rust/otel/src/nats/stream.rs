@@ -286,6 +286,7 @@ pub(super) async fn ensure_stream(
     jetstream: &jetstream::Context,
     config: &NATSConfig,
 ) -> Result<()> {
+    let _guard = nats_stream::reconciliation_guard().await;
     debug!("Creating/verifying JetStream stream: {}", config.stream);
     let create_config = create_stream_config(config);
     debug!("Stream will handle subjects: {:?}", create_config.subjects);

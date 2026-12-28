@@ -11,7 +11,7 @@ const FLOWS: &str = "SYNTHETIC_FLOWS";
 /// starts the output with `max_bytes` for its stream and waits until it is up.
 /// Returns the stream's limit and whether the other stream accepts a message.
 async fn start_output_on_full_store(max_bytes: i64) -> (i64, bool) {
-    let mut broker = Broker::start_with_store::<&str>(STORE, &[]);
+    let mut broker = Broker::start_with_store::<&str>(STORE, "", &[]);
     let js = broker.connect().await;
     for (name, subject, max_bytes) in [
         (FLOWS, "flows.>", 5_000_000),
@@ -79,4 +79,33 @@ fn the_output_frees_a_store_that_its_unlimited_stream_filled() {
         // More than the store can reserve: refused, and nothing gets worse.
         assert_eq!(start_output_on_full_store(19_000_000).await, (-1, false));
     });
+}
+
+#[tokio::test]
+async fn joining_an_owned_stream_preserves_its_limits_and_replica_count() {
+    let mut broker = Broker::start();
+    let js = broker.connect().await;
+    let mut stream = js
+        .create_stream(StreamConfig {
+            name: "SYNTHETIC_LOGS".into(),
+            subjects: vec!["synthetic.owner".into()],
+            max_bytes: 65_536,
+            num_replicas: 1,
+            metadata: [("serviceradar.owner".into(), "otel-log-collector".into())].into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (mut worker, _) = worker_with(&broker.url, 1, 1024, 2_000, "nats_stream_replicas = 3");
+    worker.cfg.stream_max_bytes = Some(4096);
+    NATSPublisher { cfg: worker.cfg }
+        .connect_once()
+        .await
+        .unwrap();
+    let stored = &stream.info().await.unwrap().config;
+    assert_eq!(stored.metadata["serviceradar.owner"], "otel-log-collector");
+    assert_eq!(stored.max_bytes, 65_536);
+    assert_eq!(stored.num_replicas, 1);
+    assert!(stored.subjects.iter().any(|s| s == "synthetic.owner"));
+    assert!(stored.subjects.iter().any(|s| s == "synthetic.logs"));
 }

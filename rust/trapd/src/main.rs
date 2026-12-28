@@ -22,7 +22,7 @@ use futures::Stream;
 use log::{info, warn};
 #[cfg(test)]
 use serde::Serialize;
-use serviceradar_cert_policy::{nats_stream, nats_stream_limit};
+use serviceradar_cert_policy::nats_stream_limit::{self, StreamSetup};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
@@ -347,72 +347,15 @@ fn ensure_rustls_provider_installed() {
     });
 }
 
-/// Whether an existing stream `pattern` subject already covers `subject` under
-/// NATS wildcard semantics (`*` = one token, `>` = tail). Used to skip a literal
-/// subject append that is already covered (e.g. `logs.snmp` under `logs.>`):
-/// appending it anyway makes JetStream reject the STREAM.UPDATE with a
-/// subject-overlap error (10052) — exactly fj #4303.
-fn subject_covers(pattern: &str, subject: &str) -> bool {
-    let pattern_tokens: Vec<&str> = pattern.split('.').collect();
-    let subject_tokens: Vec<&str> = subject.split('.').collect();
-
-    let mut subject_index = 0;
-    for (idx, token) in pattern_tokens.iter().enumerate() {
-        match *token {
-            ">" => return idx == pattern_tokens.len() - 1,
-            "*" => {
-                if subject_index >= subject_tokens.len() {
-                    return false;
-                }
-                subject_index += 1;
-            }
-            literal => {
-                if subject_index >= subject_tokens.len() || subject_tokens[subject_index] != literal
-                {
-                    return false;
-                }
-                subject_index += 1;
-            }
-        }
-    }
-
-    subject_index == subject_tokens.len()
-}
-
-#[cfg(test)]
-mod subject_covers_tests {
-    use super::subject_covers;
-
-    #[test]
-    fn wildcard_covers_literals() {
-        // the #4303/#4302 cases: the events stream's `logs.>` already owns these,
-        // so the literal append must be skipped (no overlapping STREAM.UPDATE).
-        assert!(subject_covers("logs.>", "logs.snmp"));
-        assert!(subject_covers("logs.>", "logs.syslog"));
-        assert!(subject_covers("logs.>", "logs.snmp.partition-a"));
-        assert!(subject_covers("logs.*", "logs.snmp"));
-        assert!(subject_covers("logs.snmp", "logs.snmp"));
-    }
-
-    #[test]
-    fn does_not_cover_unrelated_or_narrower() {
-        assert!(!subject_covers("otel.>", "logs.snmp"));
-        assert!(!subject_covers("logs.snmp", "logs.syslog"));
-        assert!(!subject_covers("logs.*", "logs.snmp.extra"));
-        // a literal pattern must not be treated as covering the wildcard
-        assert!(!subject_covers("logs.snmp", "logs.>"));
-    }
-}
-
 // Only legacy JSON uses the shared events stream. The SNMP_TRAPS stream
 // for otlp-v1 is managed by Core.
 async fn prepare_output_stream(js: &async_nats::jetstream::Context, cfg: &Config) -> Result<()> {
     if cfg.output_format == OutputFormat::LegacyJson {
-        let size = nats_stream_limit::configured_max_bytes(&cfg.stream_name, |name| std::env::var_os(name))
-            .map_err(anyhow::Error::from_boxed)?;
-        if let Err(e) = ensure_stream(js, cfg, size).await {
-            warn!("failed to ensure stream {}: {e:#}", cfg.stream_name);
-        }
+        let size = nats_stream_limit::configured_max_bytes(&cfg.stream_name, |name| {
+            std::env::var_os(name)
+        })
+        .map_err(anyhow::Error::from_boxed)?;
+        ensure_stream(js, cfg, size).await?;
     }
     Ok(())
 }
@@ -424,74 +367,20 @@ async fn ensure_stream(
     cfg: &Config,
     max_bytes: Option<i64>,
 ) -> Result<()> {
-    match js.get_stream(&cfg.stream_name).await {
-        Ok(mut stream) => {
-            let info = stream.info().await?;
-            let mut updated_config = info.config.clone();
-            let mut changed = false;
-
-            // Skip the append when an existing subject (e.g. the `logs.>` wildcard on
-            // the shared `events` stream) already covers ours — a literal `logs.snmp`
-            // append would self-overlap and JetStream rejects the UPDATE (10052, #4303).
-            if !updated_config
-                .subjects
-                .iter()
-                .any(|existing| subject_covers(existing, &cfg.subject))
-            {
-                updated_config.subjects.push(cfg.subject.clone());
-                changed = true;
-            }
-            if updated_config.num_replicas != cfg.stream_replicas {
-                updated_config.num_replicas = cfg.stream_replicas;
-                changed = true;
-            }
-
-            if changed {
-                match js.update_stream(updated_config).await {
-                    Ok(_) => {}
-                    Err(err) if nats_stream::update_refused(&err) => {
-                        nats_stream::require_stream_covers(
-                            js,
-                            &cfg.stream_name,
-                            std::slice::from_ref(&cfg.subject),
-                        )
-                        .await
-                        .map_err(anyhow::Error::from_boxed)?;
-                        warn!(
-                            "stream '{}' configuration is managed elsewhere (update: {err}); using it as it is",
-                            cfg.stream_name
-                        );
-                    }
-                    Err(err) => return Err(err.into()),
-                }
-            }
-        }
-        Err(_) => {
-            let stream_config = async_nats::jetstream::stream::Config {
-                name: cfg.stream_name.clone(),
-                subjects: vec![cfg.subject.clone()],
-                storage: async_nats::jetstream::stream::StorageType::File,
-                num_replicas: cfg.stream_replicas,
-                max_bytes: max_bytes.unwrap_or(nats_stream_limit::DEFAULT_MAX_BYTES),
-                ..Default::default()
-            };
-            js.get_or_create_stream(stream_config)
-                .await
-                .with_context(|| {
-                    format!(
-                        "stream '{}' for subject '{}' could not be created",
-                        cfg.stream_name, cfg.subject
-                    )
-                })?;
-        }
+    match nats_stream_limit::ensure_shared_stream(
+        js,
+        &cfg.stream_name,
+        vec![cfg.subject.clone()],
+        cfg.stream_replicas,
+        max_bytes,
+    )
+    .await
+    .map_err(anyhow::Error::from_boxed)?
+    {
+        StreamSetup::Resized(change) => info!("{change}"),
+        StreamSetup::Unchanged => {}
+        StreamSetup::Warning(error) => warn!("{error}"),
     }
-
-    match nats_stream_limit::limit_stream(js, &cfg.stream_name, max_bytes).await {
-        Ok(Some(change)) => info!("{change}"),
-        Ok(None) => {}
-        Err(e) => warn!("stream size limit not applied: {e}"),
-    }
-
     Ok(())
 }
 

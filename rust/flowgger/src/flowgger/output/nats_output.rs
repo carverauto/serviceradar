@@ -15,10 +15,9 @@ use {
     async_nats::jetstream::{
         context::{ContextBuilder, PublishAckFuture, PublishError, PublishErrorKind},
         message::PublishMessage,
-        stream::StorageType,
     },
     async_nats::{Client, ConnectOptions, jetstream},
-    serviceradar_cert_policy::nats_stream_limit,
+    serviceradar_cert_policy::nats_stream_limit::{self, StreamSetup},
     std::{
         any::Any,
         cmp::{max, min},
@@ -35,39 +34,6 @@ use {
         time::{sleep, timeout},
     },
 };
-
-/// Whether an existing stream `pattern` subject already covers `subject` under
-/// NATS wildcard semantics (`*` = one token, `>` = tail). Used to skip a literal
-/// subject append already covered (e.g. `logs.syslog` under `logs.>`): appending
-/// it anyway makes JetStream reject the STREAM.UPDATE with a subject-overlap error
-/// (10052) — exactly fj #4302.
-#[cfg(feature = "nats-output")]
-fn subject_covers(pattern: &str, subject: &str) -> bool {
-    let pattern_tokens: Vec<&str> = pattern.split('.').collect();
-    let subject_tokens: Vec<&str> = subject.split('.').collect();
-
-    let mut subject_index = 0;
-    for (idx, token) in pattern_tokens.iter().enumerate() {
-        match *token {
-            ">" => return idx == pattern_tokens.len() - 1,
-            "*" => {
-                if subject_index >= subject_tokens.len() {
-                    return false;
-                }
-                subject_index += 1;
-            }
-            literal => {
-                if subject_index >= subject_tokens.len() || subject_tokens[subject_index] != literal
-                {
-                    return false;
-                }
-                subject_index += 1;
-            }
-        }
-    }
-
-    subject_index == subject_tokens.len()
-}
 
 #[cfg(feature = "nats-output")]
 fn next_backoff(current: Duration, maximum: Duration) -> Duration {
@@ -440,8 +406,6 @@ struct NATSPublisher {
 #[cfg(feature = "nats-output")]
 impl NATSPublisher {
     async fn connect_once(&self) -> Result<NATSConnection, async_nats::Error> {
-        use serviceradar_cert_policy::nats_stream;
-
         // Start with default connect options.
         // The outer worker owns long-lived reconnect policy. Keeping each
         // async-nats client to one automatic reconnect prevents an abandoned
@@ -483,84 +447,25 @@ impl NATSPublisher {
             None => builder.build(client.clone()),
         };
 
-        match js.get_stream(&self.cfg.stream).await {
-            Ok(mut stream) => {
-                let info = stream.info().await?;
-                let mut updated_config = info.config.clone();
-                let mut changed = false;
-
-                // Skip the append when an existing subject (e.g. `logs.>` on the shared
-                // `events` stream) already covers ours — a literal `logs.syslog` append
-                // would self-overlap and JetStream rejects the UPDATE (10052, #4302).
-                for subject in self.cfg.subjects() {
-                    if !updated_config
-                        .subjects
-                        .iter()
-                        .any(|existing| subject_covers(existing, subject))
-                    {
-                        updated_config.subjects.push(subject.to_owned());
-                        changed = true;
-                    }
-                }
-                if updated_config.num_replicas != self.cfg.stream_replicas {
-                    updated_config.num_replicas = self.cfg.stream_replicas;
-                    changed = true;
-                }
-
-                if changed {
-                    match js.update_stream(updated_config).await {
-                        Ok(_) => {}
-                        Err(err) if nats_stream::update_refused(&err) => {
-                            let published: Vec<String> =
-                                self.cfg.subjects().map(str::to_owned).collect();
-                            nats_stream::require_stream_covers(&js, &self.cfg.stream, &published)
-                                .await?;
-                            eprintln!(
-                                "NATS stream '{}' configuration is managed elsewhere (update: {err}); using it as it is",
-                                self.cfg.stream
-                            );
-                        }
-                        Err(err) => return Err(err.into()),
-                    }
-                }
-            }
-            Err(_) => {
-                let stream_config = jetstream::stream::Config {
-                    name: self.cfg.stream.clone(),
-                    subjects: self.cfg.subjects().map(str::to_owned).collect(),
-                    storage: StorageType::File,
-                    num_replicas: self.cfg.stream_replicas,
-                    max_bytes: self
-                        .cfg
-                        .stream_max_bytes
-                        .unwrap_or(nats_stream_limit::DEFAULT_MAX_BYTES),
-                    ..Default::default()
-                };
-                let subjects = stream_config.subjects.clone();
-                js.get_or_create_stream(stream_config)
-                    .await
-                    .map_err(|err| {
-                        format!(
-                            "stream '{}' for subject(s) {subjects:?} could not be created: {err}",
-                            self.cfg.stream
-                        )
-                    })?;
-            }
-        }
-
-        match nats_stream_limit::limit_stream(&js, &self.cfg.stream, self.cfg.stream_max_bytes)
-            .await
+        match nats_stream_limit::ensure_shared_stream(
+            &js,
+            &self.cfg.stream,
+            self.cfg.subjects().map(str::to_owned).collect(),
+            self.cfg.stream_replicas,
+            self.cfg.stream_max_bytes,
+        )
+        .await?
         {
-            Ok(Some(change)) => eprintln!("NATS {change}"),
-            Ok(None) => {}
-            Err(error) => eprintln!("NATS stream size limit not applied: {error}"),
+            StreamSetup::Resized(change) => eprintln!("NATS {change}"),
+            StreamSetup::Unchanged => {}
+            StreamSetup::Warning(error) => eprintln!("NATS {error}"),
         }
 
         // Read back the server-normalized stream configuration. A zero value in
         // a create request becomes the server's configured default duplicate
         // window, and that actual window defines the safe ACK retry horizon.
-        let mut stream = js.get_stream(&self.cfg.stream).await?;
-        let duplicate_window = stream.info().await?.config.duplicate_window;
+        let stream = js.get_stream(&self.cfg.stream).await?;
+        let duplicate_window = stream.cached_info().config.duplicate_window;
 
         Ok(NATSConnection {
             cert_policy,

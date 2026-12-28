@@ -34,6 +34,16 @@ Your copy still has the old ceiling:
 With the new stream sizes (25.46875 GiB for single-server `small`), a 10G
 ceiling cannot place every stream. Replace that one line.
 
+## Check the events backlog before upgrading
+
+A syslog or legacy JSON trap collector can now resize an existing unclaimed
+`events` stream on first start. If it holds more than the configured limit,
+JetStream immediately deletes the oldest messages to fit. Drain the backlog
+first or set `SERVICERADAR_JS_EVENTS_MAX_BYTES` on every collector host to a
+size that accommodates the backlog and fits the server budget. With no
+override, a new or unlimited stream gets 2 GiB and an existing positive size
+stays in place. For an owned stream, configure its owner.
+
 ## Procedure
 
 1. Confirm the sizes file is installed:

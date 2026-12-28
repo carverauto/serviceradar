@@ -13,18 +13,18 @@ Use this page to choose those limits from the number of devices and the longest
 outage you want to survive.
 
 :::warning
-Messages stored during an outage are not sent to ServiceRadar automatically yet.
-Current releases keep them on the leaf, and only messages received after the
-connection returns arrive in ServiceRadar. Automatic delivery is tracked in
-[issue #7836](https://github.com/carverauto/serviceradar/issues/7836). The limits
-on this page decide what is still on the leaf to deliver.
+For an enrolled leaf with a unique JetStream domain and a configured hub
+source, the hub copies the backlog when the connection returns. Verify that
+the hub stream lists the leaf as a source and that its lag falls after
+reconnect. A local acknowledgement alone does not guarantee delivery. The
+hub cannot recover messages that expired or were evicted on the leaf first.
 :::
 
 ## What the leaf stores
 
 | Stream | Data | Default limits | When the stream is full |
 |---|---|---|---|
-| `events` | Syslog, SNMP traps, OpenTelemetry | 2 GiB and 30 minutes if OpenTelemetry is enabled; none for a new stream without it | Oldest messages are deleted |
+| `events` | Syslog, legacy JSON traps, OpenTelemetry | 2 GiB by default. OpenTelemetry also sets a 30-minute age limit | Oldest messages are deleted |
 | `flows` | NetFlow, sFlow, IPFIX | 3 GiB with `jetstream-sizes.env`, otherwise 1 GiB or 10 GiB (see Step 3); 6 hours, or 2 hours if the collector package was installed first | Oldest records are deleted |
 | `ARANCINI_CAUSAL` | BMP routing updates | 2 GiB with the packaged environment file, otherwise 10 GiB; 24 hours | New updates are refused |
 
@@ -38,13 +38,11 @@ Three things to know before you plan:
   is still 30 minutes, and the other way round.
 - **`events` is shared.** Busy OpenTelemetry traces or metrics can push out syslog
   and traps. Add them up when you size it.
-- **Without OpenTelemetry, a new `events` stream has no limit of its own.** When
-  only the syslog or trap collector writes to it, it keeps growing until the store
-  is full, also while the site is connected, and then blocks the other streams
-  too. A stream that already has limits from an earlier OpenTelemetry collector
-  keeps them after OpenTelemetry is turned off, and drops old messages at those
-  limits, so a larger store does not help it. Step 3 explains how to set limits
-  in both cases.
+- **Check the stream owner.** Syslog and legacy JSON trap collectors apply
+  the configured size only to an unclaimed stream. Without an override they
+  keep any positive size, or set 2 GiB on a new or unlimited stream. They
+  leave age limits and owner-managed sizes in place. OTLP traps use the
+  separate, Core-managed `SNMP_TRAPS` stream.
 
 ## What leaf storage does not cover
 
@@ -180,7 +178,7 @@ SERVICERADAR_JS_ARANCINI_CAUSAL_MAX_BYTES=2147483648
 | `events` | `/etc/serviceradar/otel.toml`, in `[nats]` | `max_age_secs = 345600` |
 | `flows` | `/etc/serviceradar/flow-collector.json` | `"stream_max_age_secs": 345600` |
 
-Only OpenTelemetry sets `events` limits at startup. Set `enabled = true` under
+Only OpenTelemetry sets the `events` age limit at startup. Set `enabled = true` under
 `[otel]` in `/etc/serviceradar/log-collector.toml`. At a trap-only site, read the
 [backlog warning](#after-a-reinstall) before installing the managed OpenTelemetry
 log collector against the same leaf. Then set the limits in its files.
@@ -188,10 +186,17 @@ log collector against the same leaf. Then set the limits in its files.
 Leave the BMP age at 24 hours. That stream refuses new updates when it is full
 and closes the router's BMP session, so a longer age makes that more likely.
 
-Restart the collectors you changed, and the BMP collector at sites that use it:
+Before restarting, check the backlog. Applying a size below the stored bytes
+immediately evicts the oldest messages. This includes the first start after
+an upgrade from an unlimited stream. If you need that backlog, let it drain
+or set a larger size that fits the store before upgrading.
+
+Restart the collectors you changed. Include trapd at sites using legacy JSON
+traps and the BMP collector at sites that use it.
 
 ```bash
 sudo systemctl restart serviceradar-log-collector
+sudo systemctl restart serviceradar-trapd
 sudo systemctl restart serviceradar-flow-collector
 sudo systemctl restart serviceradar-bmp-collector
 ```
