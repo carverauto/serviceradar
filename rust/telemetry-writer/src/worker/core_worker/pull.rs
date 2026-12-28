@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 
 pub(super) use self::budget::{BindingState, build_bindings};
 use self::budget::{
-    PullBudgetUsage, binding_is_eligible, idle_pull_caps, pull_grant_for_binding,
+    PullBudgetUsage, binding_is_eligible, busy_pull_caps, idle_pull_caps, pull_grant_for_binding,
 };
 use super::{CoreWorker, Io};
 
@@ -371,8 +371,13 @@ impl CoreWorker {
                 let idle = self.bindings[bi].pending.1 == 0
                     && session.capacity().oversize_floor().is_none();
                 let (cap_msgs, cap_bytes) = if !idle {
-                    usage.reservation_shares = 1;
-                    (max_msgs, max_bytes)
+                    busy_pull_caps(
+                        self.worker_max_in_flight_messages,
+                        self.worker_max_in_flight_bytes,
+                        &mut usage,
+                        max_msgs,
+                        max_bytes,
+                    )
                 } else {
                     idle_pull_caps(
                         self.worker_max_in_flight_bytes,
