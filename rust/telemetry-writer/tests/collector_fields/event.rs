@@ -125,11 +125,7 @@ fn indexed_projections_keep_encoded_bytes_and_nested_camera_state() {
     v["metadata"]["event_type"] = json!("placeholder");
     let mut list = KeyValueList::decode(frame(&v).as_slice()).unwrap();
     for (map_key, field_key) in [("src_endpoint", "ip"), ("metadata", "event_type")] {
-        let entry = list
-            .values
-            .iter_mut()
-            .find(|e| e.key == map_key)
-            .unwrap();
+        let entry = list.values.iter_mut().find(|e| e.key == map_key).unwrap();
         let Some(Field::KvlistValue(map)) = &mut entry.value.as_mut().unwrap().value else {
             panic!("expected {map_key} map");
         };
