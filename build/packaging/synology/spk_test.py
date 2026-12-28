@@ -1,9 +1,14 @@
 """Exercise the DSM archive and Container Manager project contract."""
 
 import gzip
+import http.server
 import io
 import json
+from pathlib import Path
+import subprocess
 import tarfile
+import tempfile
+import threading
 import tomllib
 import unittest
 
@@ -37,7 +42,7 @@ class SynologyPackageTest(unittest.TestCase):
         data = spk.package(self.source, "1.15.1", 1)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             info = archive.extractfile("INFO").read().decode().splitlines()
-            self.assertIn('install_dep_packages="ContainerManager"', info)
+            self.assertIn('install_dep_packages="ContainerManager>=20.10.23-1432"', info)
             self.assertIn('version="1.15.1-0001"', info)
             self.assertTrue(archive.getmember("scripts/start-stop-status").mode & 0o100)
             privilege = json.load(archive.extractfile("conf/privilege"))
@@ -71,11 +76,75 @@ class SynologyPackageTest(unittest.TestCase):
         self.assertNotIn("cpus", services["dgraph"])
         self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
 
+    def test_status_script_checks_health_ready(self):
+        data = spk.package(self.source, "1.15.1", 1)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            member = archive.getmember("scripts/start-stop-status")
+            content = archive.extractfile(member).read()
+
+        ready_status = [503]
+        paths = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                if self.path == "/health/ready":
+                    body = b"ready" if ready_status[0] == 200 else b"not ready"
+                    self.send_response(ready_status[0])
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(302)
+                    self.send_header("Location", "/users/log-in")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        class ReusableHTTPServer(http.server.ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script = Path(tmpdir) / "start-stop-status"
+            script.write_bytes(content)
+            script.chmod(member.mode & 0o777)
+
+            for verb in ("start", "stop", "prestart", "prestop"):
+                result = subprocess.run([str(script), verb], check=False)
+                self.assertEqual(result.returncode, 0, verb)
+            invalid = subprocess.run([str(script), "invalid"], check=False)
+            self.assertEqual(invalid.returncode, 1)
+
+            with ReusableHTTPServer(("127.0.0.1", 18080), Handler) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    unready = subprocess.run([str(script), "status"], check=False)
+                    self.assertEqual(unready.returncode, 3)
+                    self.assertEqual(paths, ["/health/ready"])
+
+                    paths.clear()
+                    ready_status[0] = 200
+                    ready = subprocess.run([str(script), "status"], check=False)
+                    self.assertEqual(ready.returncode, 0)
+                    self.assertEqual(paths, ["/health/ready"])
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
+
+            stopped = subprocess.run([str(script), "status"], check=False)
+            self.assertEqual(stopped.returncode, 3)
+
     def test_other_releases_do_not_receive_a_version_specific_library(self):
         source = gzip.compress(gzip.decompress(self.source).replace(b"1.15.1", b"2.33.4"))
         files = spk.project_files(source, "2.33.4")
         self.assertNotIn("serviceradar/mdex.so", files)
-        self.assertNotIn(b"mdex.so", files["serviceradar/compose.yaml"])
+        self.assertNotIn("serviceradar/MDEx-LICENSE.txt", files)
+        compose = yaml.safe_load(files["serviceradar/compose.yaml"])
+        self.assertEqual(compose["services"]["web-ng"].get("volumes", []), [])
 
     def test_mislabeled_release_fails(self):
         with self.assertRaisesRegex(ValueError, "version"):

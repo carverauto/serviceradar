@@ -2,7 +2,8 @@
 
 This target wraps a trusted, checksummed ServiceRadar Compose release from
 the same source version. It is for fresh installations on x86_64 DSM 7.2.1+
-with Container Manager. It does not migrate pre-existing Compose projects.
+with Container Manager 20.10.23-1432+. It does not migrate pre-existing
+Compose projects.
 The result is unsigned. Do not disable DSM signature checks or change global
 trust settings to install it.
 

@@ -19,7 +19,7 @@ STATUS = b"""#!/bin/sh
 case "$1" in
     start|stop|prestart|prestop) exit 0 ;;
     status)
-        /usr/bin/curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:18080/ && exit 0
+        /usr/bin/curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:18080/health/ready && exit 0
         exit 3 ;;
     *) exit 1 ;;
 esac
@@ -131,7 +131,7 @@ arch="x86_64"
 os_min_ver="7.2.1-69057"
 maintainer="Carver Automation"
 description="ServiceRadar monitoring stack for Container Manager. Access via an SSH tunnel on port 18080."
-install_dep_packages="ContainerManager"
+install_dep_packages="ContainerManager>=20.10.23-1432"
 startable="yes"
 '''
     members = {
