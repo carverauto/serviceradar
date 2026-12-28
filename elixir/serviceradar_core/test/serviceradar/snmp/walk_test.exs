@@ -207,6 +207,7 @@ defmodule ServiceRadar.SNMP.WalkTest do
       fake_command = %{
         id: cmd_id,
         command_type: "snmp.walk",
+        agent_id: "agent-synth-exec-01",
         status: :completed,
         payload: %{
           "device_uid" => "dev-synth-switch-01",
@@ -257,6 +258,7 @@ defmodule ServiceRadar.SNMP.WalkTest do
                )
 
       assert res.status == "completed"
+      assert res.agent_id == "agent-synth-exec-01"
       assert res.truncated == true
       assert res.duration_ms == 37
       assert [status_vb, community_vb] = res.varbinds
@@ -278,6 +280,199 @@ defmodule ServiceRadar.SNMP.WalkTest do
                    {:ok, %{id: cmd_id, command_type: "mtr.run", status: :completed}}
                  end
                )
+    end
+  end
+
+  describe "agent resolution and walkable device helpers" do
+    defp ok_creds do
+      fn _dev, _agent ->
+        {:ok,
+         %{
+           credential: %{version: :v2c, community: "synth-ro-comm"},
+           profile: %{name: "Switch Default", port: 161},
+           source: :profile
+         }}
+      end
+    end
+
+    test "resolves explicit agent_id override before session discovery" do
+      opts = [
+        device_loader: fn _scope, _uid -> {:ok, device(%{agent_id: nil})} end,
+        session_lister: fn ->
+          flunk("session_lister should not be called with explicit agent_id")
+        end,
+        credential_resolver: ok_creds(),
+        command_bus: CaptureCommandBus
+      ]
+
+      assert {:ok, %{agent_id: "agent-explicit-01"}} =
+               Walk.start_walk(
+                 scope(:operator),
+                 %{
+                   "device_uid" => "dev-synth-switch-01",
+                   "oid" => "1.3.6.1.2.1.1",
+                   "agent_id" => "  agent-explicit-01  "
+                 },
+                 opts
+               )
+
+      assert_receive {:dispatched, "agent-explicit-01", "snmp.walk", _payload, _opts}
+    end
+
+    test "picks online SNMP-capable agent in matching partition for agentless switch" do
+      sessions = [
+        %{
+          agent_id: "agent-other-part",
+          partition_id: "branch-a",
+          capabilities: ["snmp"],
+          canonical_principal?: true
+        },
+        %{
+          agent_id: "agent-no-snmp",
+          partition_id: "default",
+          capabilities: ["icmp"],
+          canonical_principal?: true
+        },
+        %{
+          agent_id: "agent-default-z",
+          partition_id: "default",
+          capabilities: ["snmp"],
+          canonical_principal?: true
+        },
+        %{
+          agent_id: "agent-default-a",
+          partition_id: "default",
+          capabilities: ["snmp"],
+          canonical_principal?: false
+        }
+      ]
+
+      opts = [
+        device_loader: fn _scope, _uid ->
+          {:ok, device(%{agent_id: nil, availability_source_agent_id: nil})}
+        end,
+        session_lister: fn -> sessions end,
+        observation_loader: fn _uid -> [] end,
+        credential_resolver: ok_creds(),
+        command_bus: CaptureCommandBus
+      ]
+
+      assert {:ok, %{agent_id: "agent-default-z"}} =
+               Walk.start_walk(
+                 scope(:operator),
+                 %{"device_uid" => "dev-synth-switch-01", "oid" => "1.3.6.1.2.1.1"},
+                 opts
+               )
+
+      assert_receive {:dispatched, "agent-default-z", "snmp.walk", _payload, _opts}
+    end
+
+    test "prefers recent online observed agent when device availability_source_agent_id is offline" do
+      sessions = [
+        %{
+          agent_id: "agent-canon-fallback",
+          partition_id: "default",
+          capabilities: ["snmp"],
+          canonical_principal?: true
+        },
+        %{
+          agent_id: "agent-observed-online",
+          partition_id: "default",
+          capabilities: ["snmp"],
+          canonical_principal?: false
+        }
+      ]
+
+      opts = [
+        device_loader: fn _scope, _uid ->
+          {:ok, device(%{agent_id: nil, availability_source_agent_id: "agent-stale-offline"})}
+        end,
+        session_lister: fn -> sessions end,
+        observation_loader: fn "dev-synth-switch-01" ->
+          [
+            %{agent_id: "agent-older-offline"},
+            %{agent_id: "agent-observed-online"}
+          ]
+        end,
+        credential_resolver: ok_creds(),
+        command_bus: CaptureCommandBus
+      ]
+
+      assert {:ok, %{agent_id: "agent-observed-online"}} =
+               Walk.start_walk(
+                 scope(:operator),
+                 %{"device_uid" => "dev-synth-switch-01", "oid" => "1.3.6.1.2.1.1"},
+                 opts
+               )
+
+      assert_receive {:dispatched, "agent-observed-online", "snmp.walk", _payload, _opts}
+    end
+
+    test "falls back to device agent_id or :no_agent_for_device when no partition sessions are online" do
+      no_agent_opts = [
+        device_loader: fn _scope, _uid ->
+          {:ok, device(%{agent_id: nil, availability_source_agent_id: nil})}
+        end,
+        session_lister: fn -> [] end,
+        credential_resolver: ok_creds(),
+        command_bus: CaptureCommandBus
+      ]
+
+      assert {:error, :no_agent_for_device} =
+               Walk.start_walk(
+                 scope(:operator),
+                 %{"device_uid" => "dev-synth-switch-01", "oid" => "1.3.6.1.2.1.1"},
+                 no_agent_opts
+               )
+
+      offline_agent_opts =
+        Keyword.put(no_agent_opts, :device_loader, fn _scope, _uid ->
+          {:ok, device(%{agent_id: "agent-historical-01"})}
+        end)
+
+      assert {:ok, %{agent_id: "agent-historical-01"}} =
+               Walk.start_walk(
+                 scope(:operator),
+                 %{"device_uid" => "dev-synth-switch-01", "oid" => "1.3.6.1.2.1.1"},
+                 offline_agent_opts
+               )
+    end
+
+    test "list_walkable_devices/3 preserves order and get_walkable_device/3 returns annotated device" do
+      devices = [
+        device(%{uid: "dev-a", hostname: "switch-a", ip: "192.0.2.11"}),
+        device(%{uid: "dev-b", hostname: "switch-b", ip: "192.0.2.12"})
+      ]
+
+      describer = fn uid ->
+        %{
+          source: :profile,
+          profile: %{name: "Profile #{uid}"},
+          version: :v2c,
+          credential_configured?: true
+        }
+      end
+
+      assert {:ok, [a, b]} =
+               Walk.list_walkable_devices(scope(:operator), "",
+                 device_lister: fn _scope, "", _limit -> {:ok, devices} end,
+                 credential_describer: describer
+               )
+
+      assert a.uid == "dev-a"
+      assert a.profile_name == "Profile dev-a"
+      assert b.uid == "dev-b"
+      assert b.snmp_version == "v2c"
+
+      assert {:ok, single} =
+               Walk.get_walkable_device(scope(:operator), "dev-b",
+                 device_loader: fn _scope, "dev-b" -> {:ok, List.last(devices)} end,
+                 credential_describer: describer
+               )
+
+      assert single.uid == "dev-b"
+      assert single.hostname == "switch-b"
+      assert single.credential_configured? == true
     end
   end
 end

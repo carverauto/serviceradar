@@ -131,6 +131,15 @@ defmodule ServiceRadarWebNGWeb.Api.SnmpWalkController do
     send_error(conn, :too_many_requests, "agent_busy", "Agent is busy: #{reason}")
   end
 
+  defp render_error(conn, {:agent_offline, agent_id}) do
+    send_error(
+      conn,
+      :service_unavailable,
+      "agent_offline",
+      "Agent #{agent_id} is offline and cannot execute an SNMP walk"
+    )
+  end
+
   defp render_error(conn, reason) do
     send_error(conn, :unprocessable_entity, "snmp_walk_error", inspect(reason))
   end

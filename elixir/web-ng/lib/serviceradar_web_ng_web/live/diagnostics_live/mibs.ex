@@ -31,6 +31,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
      |> assign(:can_manage?, can_manage?)
      |> assign(:can_walk?, can_walk?)
      |> assign(:walk, MibWalkEvents.initial_state())
+     |> assign(:context_device_uid, nil)
      |> assign(:search_query, "")
      |> assign(:tree_nodes, [])
      |> assign(:expanded_oids, MapSet.new())
@@ -48,14 +49,32 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
   def handle_params(params, _uri, socket) do
     if connected?(socket) and socket.assigns.can_view? do
       socket = load_initial_data(socket)
+      device_uid = normalize_param(params["device_uid"])
+      prev_device_uid = socket.assigns[:context_device_uid]
 
-      case params["oid"] do
-        oid when is_binary(oid) and oid != "" ->
-          {:noreply, select_object(socket, oid)}
+      socket =
+        if is_binary(device_uid) do
+          socket
+          |> assign(:context_device_uid, device_uid)
+          |> maybe_preselect_walk_device(device_uid, prev_device_uid)
+        else
+          socket
+        end
 
-        _ ->
-          {:noreply, socket}
-      end
+      socket =
+        case normalize_param(params["oid"]) do
+          oid when is_binary(oid) -> select_object(socket, oid)
+          _ -> socket
+        end
+
+      socket =
+        if params["walk"] in ["1", "true"] and socket.assigns.can_walk? do
+          MibWalkEvents.open_panel(socket)
+        else
+          socket
+        end
+
+      {:noreply, socket}
     else
       {:noreply, socket}
     end
@@ -106,7 +125,13 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
   end
 
   def handle_event("select_oid", %{"oid" => oid}, socket) do
-    {:noreply, push_patch(socket, to: ~p"/diagnostics/mibs?#{%{oid: oid}}")}
+    params =
+      case context_device_uid(socket) do
+        uid when is_binary(uid) -> %{oid: oid, device_uid: uid}
+        nil -> %{oid: oid}
+      end
+
+    {:noreply, push_patch(socket, to: ~p"/diagnostics/mibs?#{params}")}
   end
 
   def handle_event("set_severity", %{"severity" => params}, socket) do
@@ -159,13 +184,30 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
 
   def handle_event(event, params, socket) when event in @walk_events do
     if socket.assigns.can_walk? do
-      {:noreply, MibWalkEvents.dispatch_event(event, params, socket)}
+      socket = MibWalkEvents.dispatch_event(event, params, socket)
+
+      socket =
+        if event == "walk_clear_device" do
+          assign(socket, :context_device_uid, nil)
+        else
+          socket
+        end
+
+      {:noreply, socket}
     else
       {:noreply, socket}
     end
   end
 
   @impl true
+  def handle_info({:load_walk_devices, query}, socket) do
+    if socket.assigns.can_walk? do
+      {:noreply, MibWalkEvents.finish_loading_devices(socket, query)}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_info({:poll_snmp_walk, command_id}, socket) do
     if socket.assigns.can_walk? do
       {:noreply, MibWalkEvents.poll_command(socket, command_id)}
@@ -216,6 +258,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
               variant={if(@walk.open?, do: "soft", else: "primary")}
               size="sm"
               phx-click="toggle_walk_panel"
+              phx-disable-with={if(@walk.open?, do: "Hiding…", else: "Opening…")}
             >
               {if(@walk.open?, do: "Hide Walk", else: "Walk Device")}
             </.ui_button>
@@ -525,6 +568,33 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
         assign(socket, :error, format_error(reason))
     end
   end
+
+  defp maybe_preselect_walk_device(socket, device_uid, prev_device_uid) do
+    walk = socket.assigns.walk
+    selected = walk.selected_device
+
+    already_selected? = is_map(selected) and Map.get(selected, :uid) == device_uid
+    same_context? = prev_device_uid == device_uid and not is_nil(selected)
+
+    if socket.assigns.can_walk? and not already_selected? and not same_context? do
+      MibWalkEvents.preselect_device(socket, device_uid)
+    else
+      socket
+    end
+  end
+
+  defp context_device_uid(socket) do
+    normalize_param(socket.assigns[:context_device_uid])
+  end
+
+  defp normalize_param(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_param(_), do: nil
 
   defp library_module do
     Application.get_env(:serviceradar_web_ng, :snmp_mib_library_module, MibLibrary)

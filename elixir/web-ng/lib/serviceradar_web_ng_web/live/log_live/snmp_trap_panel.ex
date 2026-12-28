@@ -13,10 +13,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.SnmpTrapPanel do
   attr :log, :map, required: true
   attr :show_raw_oids, :boolean, default: false
   attr :trap_view, :map, default: nil
+  attr :device_uid, :string, default: nil
 
   def panel(assigns) do
     view = assigns.trap_view || MibTranslator.trap_view_model(assigns.log)
-    assigns = assign(assigns, :view, view)
+    effective_device_uid = normalize_uid(assigns.device_uid) || normalize_uid(view && view.device_uid)
+
+    assigns =
+      assigns
+      |> assign(:view, view)
+      |> assign(:effective_device_uid, effective_device_uid)
 
     ~H"""
     <section
@@ -54,9 +60,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.SnmpTrapPanel do
 
         <div class="flex flex-wrap items-center gap-2">
           <.link
-            :if={is_binary(@view.device_uid) and @view.device_uid != ""}
+            :if={@effective_device_uid}
             id="snmp-trap-device-link"
-            navigate={"/devices/#{@view.device_uid}"}
+            navigate={"/devices/#{@effective_device_uid}"}
             class="inline-flex items-center gap-1 rounded-sr-control border border-sr-line px-2.5 py-1 text-xs font-medium text-sr-brand hover:bg-sr-subtle/40"
           >
             View device
@@ -64,7 +70,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.SnmpTrapPanel do
           <.link
             :if={is_binary(@view.trap_oid) and @view.trap_oid != ""}
             id="snmp-trap-mib-link"
-            navigate={"/diagnostics/mibs?oid=#{URI.encode_www_form(@view.trap_oid)}"}
+            navigate={mib_browser_path(@view.trap_oid, @effective_device_uid)}
             class="inline-flex items-center gap-1 rounded-sr-control border border-sr-line px-2.5 py-1 text-xs font-medium text-sr-ink hover:bg-sr-subtle/40"
           >
             Open in MIB Browser
@@ -140,4 +146,23 @@ defmodule ServiceRadarWebNGWeb.LogLive.SnmpTrapPanel do
   defp severity_variant("medium"), do: "warning"
   defp severity_variant("low"), do: "info"
   defp severity_variant(_), do: "ghost"
+
+  defp normalize_uid(uid) when is_binary(uid) do
+    case String.trim(uid) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_uid(_), do: nil
+
+  defp mib_browser_path(trap_oid, device_uid) do
+    params = maybe_add_param([{"oid", trap_oid}], "device_uid", device_uid)
+
+    "/diagnostics/mibs?" <> URI.encode_query(params)
+  end
+
+  defp maybe_add_param(params, key, value) when is_binary(value) and value != "", do: params ++ [{key, value}]
+
+  defp maybe_add_param(params, _key, _value), do: params
 end

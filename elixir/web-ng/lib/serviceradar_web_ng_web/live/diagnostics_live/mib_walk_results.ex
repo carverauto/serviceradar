@@ -26,6 +26,15 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkResults do
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2 text-xs">
           <.ui_badge variant="outline" size="sm">{@walk.result.target_ip}</.ui_badge>
+          <.ui_badge
+            :if={is_binary(@walk.result[:agent_id]) and @walk.result[:agent_id] != ""}
+            id="mib-walk-result-agent"
+            variant="ghost"
+            size="sm"
+            class="font-mono"
+          >
+            Agent: {@walk.result[:agent_id]}
+          </.ui_badge>
           <.ui_badge :if={@walk.result.version} variant="ghost" size="sm">
             {@walk.result.version}
           </.ui_badge>

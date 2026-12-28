@@ -334,6 +334,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
                 :if={is_map(@trap_view)}
                 log={@active_log}
                 trap_view={@trap_view}
+                device_uid={trap_device_uid(@resource_context, @trap_view)}
                 show_raw_oids={@show_raw_oids}
               />
               <ResourceDetail.panel
@@ -376,6 +377,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
     # -- data loading -----------------------------------------------------------
   end
+
+  defp trap_device_uid(%{"resolution" => "resolved", "subject" => %{"uid" => uid}}, _trap_view)
+       when is_binary(uid) and uid != "", do: uid
+
+  defp trap_device_uid(_context, %{device_uid: uid}) when is_binary(uid) and uid != "", do: uid
+  defp trap_device_uid(_context, _trap_view), do: nil
 
   defp load_log(result, scope) do
     case result do
