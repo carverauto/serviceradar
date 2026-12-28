@@ -34,13 +34,16 @@ defmodule ServiceRadar.TestSupport.HostInterfaceObservation do
   end
 
   def observe(ctx, offset, extra \\ %{}) do
-    attrs = %{
-      "interface" => "eth0",
-      "interface_kind" => "physical",
-      "oper_state" => "up",
-      "interface_mac" => "02:00:00:00:00:71",
-      "agent_id" => ctx.agent
-    }
+    attrs =
+      %{
+        "interface" => "eth0",
+        "interface_kind" => "physical",
+        "oper_state" => "up",
+        "interface_mac" => "02:00:00:00:00:71",
+        "agent_id" => ctx.agent
+      }
+      |> Map.merge(extra)
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     Owners.interface_host_observation(%{
       device_uid: ctx.device,
@@ -49,7 +52,7 @@ defmodule ServiceRadar.TestSupport.HostInterfaceObservation do
       interface_uid: "ifindex:7",
       if_index: 7,
       observed_at_ns: (ctx.time + offset) * 1_000_000_000,
-      attributes_json: Jason.encode!(Map.merge(attrs, extra))
+      attributes_json: Jason.encode!(attrs)
     })
   end
 

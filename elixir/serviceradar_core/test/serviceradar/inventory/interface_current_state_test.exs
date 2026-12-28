@@ -259,6 +259,48 @@ defmodule ServiceRadar.Inventory.InterfaceCurrentStateTest do
       assert [] = HostInterfaceObservation.pending(ctx.device)
     end
 
+    test "virtual host status updates preserve a mapper-owned MAC", %{actor: actor} = ctx do
+      mac = "02:00:00:00:00:73"
+      seen = DateTime.from_unix!(ctx.time)
+
+      record =
+        Map.merge(
+          %{
+            timestamp: seen,
+            created_at: seen,
+            device_id: ctx.device,
+            interface_uid: "ifindex:7",
+            device_ip: "192.0.2.44",
+            if_index: 7,
+            if_name: "tap100i0",
+            interface_kind: "virtual",
+            if_oper_status: 1,
+            if_phys_address: mac,
+            metadata: %{"source" => "mapper"}
+          },
+          Interface.initial_oper_status_timestamps(1, seen)
+        )
+
+      assert %Ash.BulkResult{status: :success} =
+               Ash.bulk_create([record], Interface, :observe_mapper,
+                 actor: actor,
+                 return_errors?: true
+               )
+
+      assert {:ok, %{result: 1}} =
+               HostInterfaceObservation.observe(ctx, 1, %{
+                 "interface" => "tap100i0",
+                 "interface_kind" => "virtual",
+                 "oper_state" => "down",
+                 "interface_mac" => nil
+               })
+
+      assert [%{if_oper_status: 2, if_phys_address: ^mac, metadata: %{"source" => "mapper"}}] =
+               interfaces(ctx.device)
+
+      assert [_] = HostInterfaceObservation.pending(ctx.device)
+    end
+
     test "the projection waits for the outer transaction and is discarded on rollback", ctx do
       result =
         NotificationQueue.with_queue(fn ->
