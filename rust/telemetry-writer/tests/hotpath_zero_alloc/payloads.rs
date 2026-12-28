@@ -174,6 +174,7 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
     encode_bytes_field(3, &identity, &mut batch);
     encode_varint_field(6, SYNTHETIC_TS_NANOS, &mut batch); // emitted_at_unix_nano
     encode_bytes_field(20, &metric, &mut batch); // metrics
+    let step = offset_ns / 100_000_000;
     for (name, kind) in [
         ("ifInOctets", "snmp"),
         ("network.bytes_recv", "sysmon.network"),
@@ -182,8 +183,8 @@ pub fn build_metric_batch_payload(point_count: usize, offset_ns: u64) -> Vec<u8>
         encode_str_field(1, name, &mut sample);
         encode_str_field(2, kind, &mut sample);
         let mut point = Vec::new();
-        encode_f64_field(1, 42.0, &mut point);
-        encode_varint_field(7, 7, &mut point);
+        encode_f64_field(1, 42.0 + step as f64, &mut point);
+        encode_varint_field(7, 7 + step, &mut point);
         if kind == "snmp" {
             encode_bytes_field(
                 31,

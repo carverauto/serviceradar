@@ -26,6 +26,11 @@ pub(super) use otlp::delivery_dataset;
 /// Durable consumer base name shared with the Elixir EventWriter.
 pub const DEFAULT_CONSUMER_BASE: &str = "serviceradar-event-writer";
 
+/// Number of ordered shard consumers per high-volume alert-feeding stream
+/// (`EVENTS`, `LOGS`, `METRICS`). Each shard covers `BLOCK_COUNT / ORDERED_SHARD_COUNT`
+/// (8) wire blocks via JetStream `filter_subjects`.
+pub const ORDERED_SHARD_COUNT: u16 = 16;
+
 /// One externally managed stream/durable pair the writer binds to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding {
@@ -35,8 +40,11 @@ pub struct Binding {
     pub dataset: DatasetId,
     /// Transient retries hand the message back without delay (exposure pages, #7833).
     pub immediate_retry: bool,
-    /// Whether this binding participates in fenced ordered block leasing.
+    /// Whether this binding participates in fenced ordered leasing.
     pub block_leased: bool,
+    /// Whether this leased binding fans out across `ORDERED_SHARD_COUNT` shards
+    /// instead of using a single block-0 leased durable.
+    pub sharded_blocks: bool,
 }
 
 const fn b(stream: &'static str, consumer: &'static str, dataset: DatasetId) -> Binding {
@@ -46,17 +54,29 @@ const fn b(stream: &'static str, consumer: &'static str, dataset: DatasetId) -> 
         dataset,
         immediate_retry: false,
         block_leased: dataset.is_alert_feeding(),
+        sharded_blocks: false,
+    }
+}
+
+const fn sharded(stream: &'static str, consumer: &'static str, dataset: DatasetId) -> Binding {
+    Binding {
+        stream,
+        consumer,
+        dataset,
+        immediate_retry: false,
+        block_leased: true,
+        sharded_blocks: true,
     }
 }
 
 /// Every durable EventWriter consumes today.
 pub const BINDINGS: &[Binding] = &[
-    b("events", "EVENTS", DatasetId::Events),
+    sharded("events", "EVENTS", DatasetId::Events),
     b("events", "PDNS_OCSF", DatasetId::PowerDns),
     b("events", "FALCO", DatasetId::Falco),
     b("events", "OTEL_METRICS", DatasetId::OtelMetrics),
     b("events", "OTEL_TRACES", DatasetId::OtelTraces),
-    b("events", "LOGS", DatasetId::Logs),
+    sharded("events", "LOGS", DatasetId::Logs),
     b("SNMP_TRAPS", "SNMP_TRAPS", DatasetId::SnmpTraps),
     b(
         "events",
@@ -65,7 +85,7 @@ pub const BINDINGS: &[Binding] = &[
     ),
     b("events", "RUM_BEACONS", DatasetId::RumBeacons),
     b("events", "SIEM_CAUSAL", DatasetId::AnalyticsSignals),
-    b("metrics", "METRICS", DatasetId::Metrics),
+    sharded("metrics", "METRICS", DatasetId::Metrics),
     b("trivy_reports", "TRIVY", DatasetId::Trivy),
     b(
         "k8s_inventory",
@@ -144,6 +164,7 @@ pub const BINDINGS: &[Binding] = &[
         dataset: DatasetId::ExposureSnapshots,
         immediate_retry: true,
         block_leased: false,
+        sharded_blocks: false,
     },
 ];
 

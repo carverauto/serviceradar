@@ -3,16 +3,15 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   The one way core produces an OCSF event.
 
   An event is published to JetStream on `events.internal.<family>` and stored
-  by EventWriter (`ServiceRadar.EventWriter.Processors.Events`) in whichever
-  telemetry backend is active, mirrored, and evaluated against stateful rules
-  exactly like an event from any other source. Nothing in core inserts into
+  by the Rust telemetry writer in the active backend. The writer also
+  produces alert candidates for matching rules. Nothing in core inserts into
   `ocsf_events` itself.
 
   `publish/2`:
 
-    1. builds the event from the `OcsfEvent` attributes, assigning `id` and
-       `time` when absent, so the caller holds the event's identity before it
-       is stored;
+    1. fills in missing `time` and `id` fields. Generated UUIDv7 IDs identify
+       the stored row. The publisher sends caller-provided IDs on the wire,
+       and the writer derives a UUIDv7 from the event time and ID for non-v7 IDs.
     2. suppresses an operational event for a device that is out of service;
     3. does not publish a synthetic liveness probe, which must never be stored;
     4. publishes durably (`ServiceRadar.NATS.DurablePublish`): a failed
@@ -20,8 +19,7 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
     5. runs the northbound event handlers once the event is durable;
     6. returns `{:ok, %OcsfEvent{}}` with the id and every field.
 
-  An event is visible to readers after the EventWriter batch interval, not on
-  return.
+  An event becomes visible when the telemetry writer flushes its batch.
   """
 
   alias ServiceRadar.Automation.Northbound.EventHandlerRunner
@@ -124,7 +122,8 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   @doc """
   Runs the northbound event handlers for a durable event. Handler events and
   synthetic probes never trigger handlers. A handler failure is logged and
-  never propagates: the event is already stored.
+  never propagates. JetStream has acknowledged the message, but the writer
+  may still be buffering the event.
   """
   @spec run_northbound_handlers(map() | OcsfEvent.t()) :: :ok
   def run_northbound_handlers(event) do
@@ -150,6 +149,21 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   # a producer names its family at compile time.
   def subject(family), do: Channels.build("events.internal." <> Map.fetch!(@families, family))
 
+  @doc """
+  Generates a writer-compatible RFC 9562 UUIDv7 event ID for `time`.
+  """
+  @spec generate_id(DateTime.t() | String.t() | nil) :: String.t()
+  def generate_id(%DateTime{} = time), do: generate_v7_for_datetime(time)
+
+  def generate_id(time) when is_binary(time) do
+    case DateTime.from_iso8601(time) do
+      {:ok, dt, _offset} -> generate_v7_for_datetime(dt)
+      _ -> Ash.UUIDv7.generate()
+    end
+  end
+
+  def generate_id(_time), do: Ash.UUIDv7.generate()
+
   defp durable_publish(event, subject, opts) do
     publish = Keyword.get(opts, :publish, &DurablePublish.publish/3)
 
@@ -167,28 +181,33 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   # before it is stored.
   defp build(attrs) do
     fields = Map.take(attrs, @json_fields)
+    time = fields[:time] || DateTime.utc_now()
+
+    # The Rust writer maps non-v7 IDs to deterministic v7 IDs. Mint a v7
+    # here so a generated ID identifies the same row after storage.
+    id = fields[:id] || generate_id(time)
 
     defaults =
       @map_fields
       |> Map.new(&{&1, %{}})
       |> Map.put(:observables, [])
-      |> Map.put(:id, Ash.UUID.generate())
-      |> Map.put(:time, DateTime.utc_now())
+      |> Map.put(:id, id)
+      |> Map.put(:time, time)
 
-    fields =
-      defaults
-      |> Map.merge(fields, fn _field, default, value -> value || default end)
-      |> Map.update!(:id, &canonical_id/1)
+    fields = Map.merge(defaults, fields, fn _field, default, value -> value || default end)
 
     struct(OcsfEvent, fields)
   end
 
-  # Producers building rows for a raw insert carry the id as 16 raw bytes; the
-  # event travels as JSON, so it is published in its canonical text form.
-  defp canonical_id(<<_::128>> = raw), do: Ecto.UUID.load!(raw)
-  defp canonical_id(id), do: id
+  defp generate_v7_for_datetime(%DateTime{} = time) do
+    if DateTime.to_unix(time, :millisecond) >= 0 do
+      Ash.UUIDv7.generate(time)
+    else
+      Ash.UUIDv7.generate(~U[1970-01-01 00:00:00Z])
+    end
+  end
 
-  # Every field is sent, null included, so EventWriter stores exactly what the
+  # Every field is sent, null included, so the writer stores exactly what the
   # producer set: it fills `log_name` and `raw_data` only when the key is
   # absent, as it does for external producers that omit them.
   defp to_json(event) do

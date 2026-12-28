@@ -4,15 +4,12 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec.Durables do
   alias ServiceRadar.TelemetryWriter.OtlpLogSubjects
   alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
-  @ordered ~w(EVENTS PDNS_OCSF FALCO LOGS SIEM_CAUSAL METRICS TRIVY
-              ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
-
   def writer_durables(cutover_open) do
     config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
 
     shared =
       for stream <- config.streams,
-          stream.name not in @ordered,
+          stream.name not in StateStreamSpec.ordered_stream_names(),
           stream.name != "EDGE_RECORD_DLQ",
           cutover_open or stream.name not in ~w(EDGE_RECORD EDGE_RECORD_RECOVERY) do
         ServiceRadar.EventWriter.ConsumerSetup.durable_name(config, stream)
@@ -36,33 +33,68 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec.Durables do
       |> Keyword.get_lazy(:otlp_subjects, &OtlpLogSubjects.configured/0)
       |> OtlpLogSubjects.filters()
 
+    {:ok, base_spec} = StateStreamSpec.snmp_traps_durable_spec(opts)
+
     for source <- streams,
-        source.name in @ordered,
-        spec <- StateStreamSpec.all_snmp_traps_durable_specs(opts) do
-      token = StateStreamSpec.block_token(spec.block)
-      family = String.downcase(source.name)
-      suffix = String.replace(family, "_", "-")
+        source.name in StateStreamSpec.ordered_stream_names(),
+        spec <- build_ordered_specs(source, base_spec, subjects) do
+      spec
+    end
+  end
 
-      prefix =
-        if family == "logs", do: "logs", else: String.replace_suffix(source.subject, ".>", "")
+  defp build_ordered_specs(source, base_spec, subjects) do
+    family = String.downcase(source.name)
+    suffix = String.replace(family, "_", "-")
 
-      tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
-      partitioned = "#{prefix}.v1.#{token}.#{tail}"
+    prefix =
+      if family == "logs", do: "logs", else: String.replace_suffix(source.subject, ".>", "")
 
+    if source.name in StateStreamSpec.sharded_ordered_names() do
+      shard_count = StateStreamSpec.ordered_shard_count()
+      blocks_per_shard = div(StateStreamSpec.block_count(), shard_count)
+
+      for shard <- 0..(shard_count - 1) do
+        token = StateStreamSpec.block_token(shard)
+        first_block = shard * blocks_per_shard
+        last_block = first_block + blocks_per_shard - 1
+
+        partitioned =
+          for b <- first_block..last_block, do: "#{prefix}.v1.#{StateStreamSpec.block_token(b)}.>"
+
+        filters =
+          if shard == 0 do
+            Enum.uniq(partitioned ++ legacy_filters(prefix, subjects))
+          else
+            partitioned
+          end
+
+        %{
+          base_spec
+          | stream: source.stream_name,
+            family: family,
+            block: shard,
+            durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
+            filter_subject: filters
+        }
+      end
+    else
       filters =
-        cond do
-          spec.block != 0 -> partitioned
-          prefix == source.subject -> [source.subject, partitioned]
-          true -> [partitioned | legacy_filters(prefix, subjects)]
+        if prefix == source.subject do
+          [source.subject, "#{source.subject}.v1.>"]
+        else
+          source.subject
         end
 
-      %{
-        spec
-        | stream: source.stream_name,
-          family: family,
-          durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
-          filter_subject: filters
-      }
+      [
+        %{
+          base_spec
+          | stream: source.stream_name,
+            family: family,
+            block: 0,
+            durable_name: "serviceradar-event-writer-#{suffix}",
+            filter_subject: filters
+        }
+      ]
     end
   end
 

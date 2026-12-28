@@ -68,15 +68,12 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumerPullTest do
         end
 
       leased_routes =
-        for family <- leased, block <- 0..127 do
-          token = "b" <> String.pad_leading(Integer.to_string(block), 3, "0")
-
-          {:leased_block, family, block, "state-v1-#{family}-#{token}",
-           "state.v1.#{family}.#{token}"}
+        for family <- leased do
+          {:leased_block, family, 0, "state-v1-#{family}", "state.v1.#{family}.>"}
         end
 
-      assert length(durables) == 780
-      assert MapSet.size(MapSet.new(durables, & &1.durable_name)) == 780
+      assert length(durables) == 18
+      assert MapSet.size(MapSet.new(durables, & &1.durable_name)) == 18
 
       routes =
         MapSet.new(durables, fn spec ->

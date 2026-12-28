@@ -53,9 +53,8 @@ defmodule ServiceRadar.Observability.MetricEnvelope do
     (which removes it) before persisting them. Default `false`.
   - `:agent_host_producer` - when `true`, a row with no `device_id` from a batch
     whose attested ingest source measures the reporting agent's own host
-    (sysmon) carries `agent_host_metric: true`, for
-    `ServiceRadar.EventWriter.Processors.Metrics.attribute_device_ids/1`, which
-    attributes it to that agent's device and removes the key. Default `false`.
+    (sysmon) carries `agent_host_metric: true` for attribution to the agent's
+    device. The caller must remove this marker before persistence. Default `false`.
   """
   @spec decode_rows_count(binary(), keyword()) ::
           {:ok, [map()], non_neg_integer()} | {:error, term()}
@@ -78,9 +77,8 @@ defmodule ServiceRadar.Observability.MetricEnvelope do
   end
 
   # No producer or gateway sets resource.device_id for sysmon/SNMP/ICMP. The
-  # persistence caller attributes those rows after decoding
-  # (ServiceRadar.EventWriter.Processors.Metrics.attribute_device_ids/1, using
-  # the markers set below); this optional resolver stays off the anomaly
+  # persistence caller can attribute those rows after decoding using the
+  # markers set below. This optional resolver stays off the anomaly
   # sample-extract path, which keys on attested identity, not canonical device_id.
   defp resolve_device_ids(rows, nil), do: rows
 

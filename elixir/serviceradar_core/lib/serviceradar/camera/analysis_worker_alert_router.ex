@@ -261,10 +261,11 @@ defmodule ServiceRadar.Camera.AnalysisWorkerAlertRouter do
     {severity_id, severity} = severity_for_transition(transition)
     worker_id = transition.worker.worker_id
     alert_state = transition.alert_state || transition.previous_alert_state
+    time = DateTime.truncate(DateTime.utc_now(), :microsecond)
 
     %{
-      id: Ash.UUID.generate(),
-      time: DateTime.truncate(DateTime.utc_now(), :microsecond),
+      id: OcsfEventPublisher.generate_id(time),
+      time: time,
       class_uid: @default_class_uid,
       category_uid: @default_category_uid,
       type_uid: @default_type_uid,
@@ -384,8 +385,7 @@ defmodule ServiceRadar.Camera.AnalysisWorkerAlertRouter do
     %{"name" => name, "type" => "string", "value" => value}
   end
 
-  # Published to JetStream; the returned event carries the id and time the
-  # alert links. EventWriter broadcasts once it is stored.
+  # The alert references the generated ID and time before the row is visible.
   defp record_event(attrs, _actor), do: OcsfEventPublisher.publish(attrs, family: :camera)
 
   defp create_alert(attrs, actor) do

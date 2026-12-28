@@ -53,9 +53,21 @@ defmodule ServiceRadar.Jobs.JobHealthDbTest do
 
     for minute <- [31, 32, 60], do: :ok = JobHealth.evaluate([name], at(minute))
     assert events(name) == ["background_job_overdue_start"]
-    assert [%{status: :pending, title: title, description: description}] = alerts(name)
+    assert [%{status: :pending, title: title, description: description} = alert] = alerts(name)
     assert title =~ "no longer completes"
     assert description =~ name
+
+    Oban.drain_queue(queue: :events)
+
+    assert %{rows: [["background_job_overdue_start", ^name]]} =
+             Repo.query!(
+               """
+               SELECT status_code, metadata->>'correlation_uid'
+               FROM platform.ocsf_events
+               WHERE id = $1 AND time = $2
+               """,
+               [Ecto.UUID.dump!(alert.event_id), alert.event_time]
+             )
 
     :ok = JobHealth.completed(%{name => @every_five_minutes}, at(61))
     :ok = JobHealth.evaluate([name], at(62))
