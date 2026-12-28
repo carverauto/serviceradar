@@ -41,30 +41,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
   test "loads latency sources concurrently while preserving source precedence" do
     parent = self()
 
-    barrier =
-      spawn_link(fn ->
-        pids =
-          for _ <- 1..3 do
-            receive do
-              {:arrived, pid} -> pid
-            after
-              500 -> exit(:barrier_timeout)
-            end
-          end
-
-        Enum.each(pids, &send(&1, :go))
-      end)
-
     stub(fn query, _opts ->
-      send(barrier, {:arrived, self()})
-
-      receive do
-        :go -> :ok
-      after
-        500 -> raise "sources did not execute concurrently"
-      end
-
-      send(parent, {:icmp_query, query})
+      send(parent, {:source_ready, source_index(query), self()})
+      assert_receive :release_source
 
       case source_index(query) do
         0 -> rows([point(@host_alpha, 250_000)])
@@ -73,7 +52,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ICMPDataTest do
       end
     end)
 
-    assert {:ok, result} = load([@host_alpha, @host_bravo])
+    # Observe all three workers before releasing any of them. A serial
+    # implementation cannot reach the second source while the first is held.
+    loading = Task.async(fn -> load([@host_alpha, @host_bravo]) end)
+
+    workers =
+      for source <- 0..2 do
+        assert_receive {:source_ready, ^source, worker}
+        worker
+      end
+
+    assert length(Enum.uniq(workers)) == 3
+    Enum.each(Enum.reverse(workers), &send(&1, :release_source))
+    assert {:ok, result} = Task.await(loading)
 
     assert Enum.map(result, &{&1["series"], &1["value"]}) == [
              {@host_alpha, 0.25},
