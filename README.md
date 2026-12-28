@@ -210,7 +210,7 @@ ServiceRadar publishes Cosign-signed images to `ghcr.io/carverauto`. The public 
 - **Cloud Quickstart**: [docs.serviceradar.cloud/docs/cloud-quickstart](https://docs.serviceradar.cloud/docs/cloud-quickstart)
 - **Developer Portal & SDKs**: [developer.serviceradar.cloud](https://developer.serviceradar.cloud)
 - **Hosted Cloud & Commercial Support**: [serviceradar.cloud/solutions/hosted-serviceradar-cloud](https://serviceradar.cloud/solutions/hosted-serviceradar-cloud) or [request a demo](https://serviceradar.cloud/request-demo)
-- **Migrating from another NMS**: Start with the [Quickstart](https://docs.serviceradar.cloud/docs/quickstart) and [Introduction](https://docs.serviceradar.cloud/docs/intro). Dedicated migration and comparison guides will be linked here as they are published on the docs site.
+- **Migrating from another NMS**: [Migrating from PRTG](./docs/docs/migrate-from-prtg.md), [Migrating from LibreNMS](./docs/docs/migrate-from-librenms.md), and [Migrating from Zabbix](./docs/docs/migrate-from-zabbix.md) (also published on [docs.serviceradar.cloud](https://docs.serviceradar.cloud)).
 
 ## Contributing
 
