@@ -129,13 +129,27 @@ fn generated_message_id_is_stable_header_safe_hex() {
 }
 
 #[test]
-#[should_panic(expected = "logs.normalized.<source>")]
+#[should_panic(expected = "logs.normalized.syslog")]
 fn rejects_an_untrusted_log_subject() {
     let config = Config::from_string(
         r#"
 [output]
 nats_url = "nats://localhost:4222"
 nats_subject = "logs.syslog"
+"#,
+    )
+    .unwrap();
+    NATSOutput::new(&config);
+}
+
+#[test]
+#[should_panic(expected = "output.nats_subject must be logs.normalized.syslog")]
+fn rejects_a_different_normalized_source() {
+    let config = Config::from_string(
+        r#"
+[output]
+nats_url = "nats://localhost:4222"
+nats_subject = "logs.normalized.trap"
 "#,
     )
     .unwrap();

@@ -77,9 +77,9 @@ other replication is set up, and the leaf holds no copy of the rules.
 
 Consequences:
 
-- **The hub needs a JetStream domain name.** The packaged hub configuration
-  sets `domain: hub`; the Helm chart's hub sets none. The chart gains the same
-  domain so a leaf can address it.
+- **The hub needs a JetStream domain name.** The packaged hub, Helm and
+  Compose use `domain: hub`. A collector on a leaf targets `hub` for rule
+  reads and its site domain for local stream management.
 - **Disconnected operation is in memory only.** A collector that is running
   when the site loses the hub keeps applying its active ruleset and reports it
   as possibly stale, as it does today. A collector that starts while the site
@@ -91,10 +91,12 @@ across a collector restart while disconnected. That was dropped: it adds
 replication to configure and monitor on every site for a case pass-through
 already handles.
 
-Reading hub JetStream through a leaf was built and tested in this project
-before, but is not deployed anywhere today. Task 2.1 re-verifies it on a real
-leaf with the permissions a managed leaf has, and checks that giving the
-chart's hub a domain does not disturb an existing deployment's streams.
+A two-broker test in `rust/log-collector/src/rules/tests/nats/leaf.rs`
+covers the scoped read, a live change, the stale ruleset during a hub outage,
+startup during that outage and both readers receiving changes after reconnect.
+A separate synthetic upgrade check retained stored messages and the durable
+consumer's pending work across the addition of the hub domain. Tasks 2.1, 2.2
+and 2.5 still require verification on a deployed managed leaf and hub.
 
 ### 4. Built-in mapping before the first rule bundle
 

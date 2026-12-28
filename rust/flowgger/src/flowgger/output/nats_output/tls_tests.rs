@@ -101,7 +101,7 @@ fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending()
         let mut stream = js
             .create_stream(jetstream::stream::Config {
                 name: "SYNTHETIC_LOGS".into(),
-                subjects: vec!["logs.normalized.synthetic".into()],
+                subjects: vec!["logs.normalized.syslog".into()],
                 no_ack: true,
                 duplicate_window: Duration::from_secs(120),
                 ..Default::default()
@@ -172,7 +172,7 @@ fn fatal_error_waits_one_publish_timeout_for_admitted_records() {
             let mut stream = js
                 .create_stream(jetstream::stream::Config {
                     name: "SYNTHETIC_LOGS".into(),
-                    subjects: vec!["logs.normalized.synthetic".into()],
+                    subjects: vec!["logs.normalized.syslog".into()],
                     ..Default::default()
                 })
                 .await

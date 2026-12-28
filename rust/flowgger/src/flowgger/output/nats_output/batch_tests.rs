@@ -21,7 +21,7 @@ fn records_are_protobuf_and_batched_separately_before_and_after_rules() {
 [output]
 nats_url = "{}"
 nats_stream = "SYNTHETIC_LOGS"
-nats_subject = "logs.normalized.synthetic"
+nats_subject = "logs.normalized.syslog"
 nats_timeout = 2000
 nats_connect_attempts = 5
 nats_connect_initial_backoff_ms = 10
@@ -90,7 +90,7 @@ nats_batch_max_age_ms = 50
         }
         let batch = |payload: &str, ruleset: &str| {
             (
-                "logs.normalized.synthetic".to_owned(),
+                "logs.normalized.syslog".to_owned(),
                 payload.to_owned(),
                 Some("otlp-normalized-v1".to_owned()),
                 Some(ruleset.to_owned()),
@@ -100,7 +100,7 @@ nats_batch_max_age_ms = 50
             published,
             [
                 (
-                    "logs.normalized.synthetic".to_owned(),
+                    "logs.normalized.syslog".to_owned(),
                     "early".to_owned(),
                     Some("otlp-normalized-v1".to_owned()),
                     None
@@ -136,7 +136,7 @@ fn failing_output_still_publishes_its_open_batch() {
 [output]
 nats_url = "{}"
 nats_stream = "SYNTHETIC_LOGS"
-nats_subject = "logs.normalized.synthetic"
+nats_subject = "logs.normalized.syslog"
 nats_timeout = 2000
 nats_connect_attempts = 5
 nats_connect_initial_backoff_ms = 10
@@ -171,7 +171,7 @@ nats_batch_max_age_ms = 600000
         let mut stream = stream.clone();
         assert_eq!(stream.info().await.unwrap().state.messages, 1);
         let message = stream.get_raw_message(1).await.unwrap();
-        assert_eq!(message.subject.as_str(), "logs.normalized.synthetic");
+        assert_eq!(message.subject.as_str(), "logs.normalized.syslog");
         assert_eq!(message.payload.as_ref(), &record_frame("", "a")[1..]);
     });
 }

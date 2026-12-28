@@ -48,14 +48,9 @@ impl NATSOutput {
             .map_or("logs.normalized.syslog", |v| {
                 v.as_str().expect("output.nats_subject must be a string")
             });
-        assert!(
-            subject
-                .strip_prefix("logs.normalized.")
-                .is_some_and(|token| !token.is_empty()
-                    && token
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))),
-            "output.nats_subject must be logs.normalized.<source>"
+        assert_eq!(
+            subject, "logs.normalized.syslog",
+            "output.nats_subject must be logs.normalized.syslog"
         );
         let subject = subject.to_owned();
 

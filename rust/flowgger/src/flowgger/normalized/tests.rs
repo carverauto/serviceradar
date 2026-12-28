@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 mod bench;
 mod props;
+mod provenance;
 
 thread_local! {
     static RECEIVED: Cell<u64> = const { Cell::new(0) };
@@ -488,46 +489,4 @@ fn a_record_its_rules_cannot_evaluate_is_encoded_as_it_arrived() {
     assert_eq!(digest, expected_digest);
     assert_eq!(with_broken_rule, without_rules);
     assert_eq!(attribute(only_record(&with_broken_rule), "rule"), None);
-}
-
-#[test]
-fn hex_partition_with_ipv6_peer_preserves_source_ip_across_all_rule_paths() {
-    let base_cfg = Config::from_string("[output]\npartition = \"a\"\n").unwrap();
-    let extra_cfg = Config::from_string(
-        "[output]\npartition = \"a\"\n[output.fields]\nsite = \"SITE01\"\n",
-    )
-    .unwrap();
-    let passthrough = json!({
-        "nodes": [
-            {"id": "in", "type": "inputNode", "name": "Request"},
-            {"id": "out", "type": "outputNode", "name": "Response"}
-        ],
-        "edges": [
-            {"id": "e1", "sourceId": "in", "targetId": "out", "type": "edge"}
-        ]
-    })
-    .to_string();
-    let sample = Record {
-        remote_addr: Some("2001:db8::7".to_owned()),
-        ..record()
-    };
-
-    for (cfg, rules) in [
-        (&base_cfg, Arc::new(ActiveRules::new("events", "logs.syslog"))),
-        (&base_cfg, active(&[])),
-        (&base_cfg, active(&[("pass".to_owned(), passthrough.clone())])),
-        (&extra_cfg, Arc::new(ActiveRules::new("events", "logs.syslog"))),
-        (&extra_cfg, active(&[("pass".to_owned(), passthrough)])),
-    ] {
-        let (_, request) = decode(&encoder(cfg, rules).encode(props::copy(&sample)).unwrap());
-        let log = only_record(&request);
-        assert_eq!(
-            attribute(log, "serviceradar.column.source_ip"),
-            Some(&otlp::any_value::Value::String("2001:db8::7".to_owned()))
-        );
-        assert_eq!(
-            attribute(log, "_remote_addr"),
-            Some(&otlp::any_value::Value::String("a:2001:db8::7".to_owned()))
-        );
-    }
 }

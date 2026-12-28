@@ -15,10 +15,9 @@ listen_addr = "0.0.0.0:50044"
 # Follow the Zen ruleset core publishes for syslog and normalize syslog here.
 # The collector reads it from the NATS rule bucket with the same connection
 # settings as [nats] in otel.toml; uncomment to enable.
-# An optional domain = "..." names the JetStream domain that holds the rules
-# bucket. Leave it unset for a collector connected to the hub; an edge
-# collector, which reaches the hub through its leaf, sets the hub's JetStream
-# domain (edge support is delivered later).
+# On a leaf, set domain = "hub" under [rules.nats] for rule reads. Use
+# the local site domain for the Flowgger and OTLP publishers. Leave the
+# rules domain unset when connected directly to the hub.
 #
 # [rules.nats]
 # url = "nats://serviceradar-nats:4222"

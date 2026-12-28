@@ -194,6 +194,13 @@ immediately evicts the oldest messages. This includes the first start after
 an upgrade from an unlimited stream. If you need that backlog, let it drain
 or set a larger size that fits the store before upgrading.
 
+Use the generated `log-collector.toml` with its matching `flowgger.toml`
+or `otel.toml`. A syslog collector on a leaf reads the rule bucket in
+the `hub` domain and publishes OTLP protobuf on `logs.normalized.syslog`
+to its local `events` stream. The receiver keeps applying its last rules
+during a hub outage. Restarting it during that outage clears those rules
+from memory. Built-in field mapping continues until the rules return.
+
 Restart the collectors you changed. Include the BMP collector at sites that use it.
 
 ```bash

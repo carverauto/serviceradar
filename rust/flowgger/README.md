@@ -76,7 +76,7 @@ bridge thread per worker keeps an idle synchronous queue off the Tokio runtime.
 ## Normalized batches
 
 The NATS output sends OTLP `ExportLogsServiceRequest` batches on
-`logs.normalized.syslog`. This is the default `output.nats_subject`. Each
+`logs.normalized.syslog`. This is the only accepted `output.nats_subject`. Each
 message carries `Content-Type: application/x-protobuf`, a `Nats-Msg-Id` and
 `Sr-Log-Schema: otlp-normalized-v1`. While the first rule bundle is loading,
 the built-in mapping supplies the columns and `Sr-Ruleset-Id` is absent.

@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const STREAM: &str = "SYNTHETIC_BENCH";
-const SUBJECT: &str = "logs.normalized.bench";
+const SUBJECT: &str = "logs.normalized.syslog";
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")

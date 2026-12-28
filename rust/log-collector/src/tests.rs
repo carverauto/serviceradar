@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -53,7 +52,7 @@ async fn flowgger_table(base_toml: &str, pinned: Option<&str>) -> toml::Table {
         listen: Some("127.0.0.1:1514".to_string()),
         nats_url: Some("tls://nats.example.com:4222".to_string()),
         nats_creds_file: Some("/creds/fg.creds".to_string()),
-        nats_subject: Some("logs.normalized.custom".to_string()),
+        nats_subject: Some("logs.normalized.syslog".to_string()),
         nats_stream: Some("custom-events".to_string()),
     };
     let loaded = load_flowgger_config(base.to_str().unwrap(), &overrides, pinned_path)
@@ -83,7 +82,7 @@ listen = "0.0.0.0:514"
 nats_url = "tls://nats.example.com:4222"
 nats_timeout_ms = 5000
 nats_creds_file = "/creds/fg.creds"
-nats_subject = "logs.normalized.custom"
+nats_subject = "logs.normalized.syslog"
 nats_stream = "custom-events"
 "#,
     )
@@ -148,7 +147,7 @@ listen = "192.0.2.10:514"
 type = "tcp"
 listen = "192.0.2.10:601"
 [output]
-nats_subject = "logs.normalized.pinned"
+nats_subject = "logs.normalized.syslog"
 "#,
         ),
     )
@@ -165,7 +164,7 @@ listen = "192.0.2.10:601"
 nats_url = "tls://nats.example.com:4222"
 nats_timeout_ms = 5000
 nats_creds_file = "/creds/fg.creds"
-nats_subject = "logs.normalized.pinned"
+nats_subject = "logs.normalized.syslog"
 nats_stream = "custom-events"
 "#,
     )

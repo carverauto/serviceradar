@@ -7,6 +7,13 @@ even if you already use a sizing profile.
 The NATS configuration edit below applies only to deb/rpm installations of
 `serviceradar-nats` that predate JetStream sizing profiles.
 
+If you run a hub with managed leaves, check the JetStream domain on the hub
+before installing the collector bundles. The packaged hub configuration
+(`nats-cloud.conf`), Helm and Compose use `hub`. Keep each leaf's own domain.
+Collectors on a leaf address the hub domain only for syslog rule reads.
+Follow the [edge outage guidance](docs/edge-outage-sizing.md) before
+restarting a collector with a backlog.
+
 ## What changed
 
 The `serviceradar-nats` package now ships `/etc/serviceradar/jetstream-sizes.env`

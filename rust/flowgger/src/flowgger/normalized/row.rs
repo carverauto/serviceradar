@@ -2,7 +2,12 @@
 //! The reserved column prefix and ingest metadata cannot be set by the sender.
 
 mod ids;
+mod source;
+mod unruled;
+
 use ids::otel_id;
+use source::{address, source_ip};
+pub(super) use unruled::{has_typed_fields, unruled};
 
 use super::otlp::{
     AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, LogRecord, Resource,
@@ -11,7 +16,6 @@ use super::otlp::{
 use base64::Engine;
 use serde_json::{Map, Number, Value};
 use std::borrow::Cow;
-use std::net::IpAddr;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -19,7 +23,7 @@ type Json = Map<String, Value>;
 
 /// Record attributes that carry a stored column, not an attribute.
 pub const COLUMN_PREFIX: &str = "serviceradar.column.";
-/// The attribute that holds EventWriter's own ingest metadata. The keys below
+/// The attribute that holds the writer's own ingest metadata. The keys below
 /// it, `serviceradar.ingest.*`, are reserved with it.
 const INGEST_KEY: &str = "serviceradar.ingest";
 
@@ -37,7 +41,7 @@ const SYSLOG_BEHIND_SECONDS: i128 = 30 * 24 * 3_600;
 
 /// Whether a syslog sender's time is too far from the receive time to file
 /// the record under. `ahead` is the sender's whole second minus the receive
-/// time's, as EventWriter compares them.
+/// time's, as the writer compares them.
 fn implausible_syslog_time(format: Option<&str>, ahead: i128) -> bool {
     match format {
         None => false,
@@ -89,7 +93,7 @@ pub fn resource_logs(
         ],
     )
     .map_or(i128::from(received), |value| unix_nanos(value, received));
-    // Whole seconds, which is what EventWriter compares.
+    // Whole seconds, which is what the writer compares.
     let format = record.get("_syslog_format").and_then(Value::as_str);
     let decision = checked_sender_time(sender_time, format, received);
     let time_unix_nano = decision.as_ref().copied().unwrap_or(received);
@@ -242,6 +246,14 @@ fn prune_object(fields: &Json) -> Json {
 /// A timestamp as Unix nanoseconds: RFC 3339 text, integer seconds,
 /// milliseconds or nanoseconds told apart by magnitude, or fractional seconds.
 /// Anything else is `fallback`. A time before 1970 is negative.
+// The decoder and the rule mapper must round a fractional sender
+// timestamp to the same whole microsecond.
+fn seconds_to_nanos(seconds: f64) -> Option<i128> {
+    (-1.0e10..1.0e10)
+        .contains(&seconds)
+        .then(|| (seconds * 1.0e6).round() as i128 * 1_000)
+}
+
 fn unix_nanos(value: &Value, fallback: u64) -> i128 {
     let parsed = match value {
         Value::String(text) => OffsetDateTime::parse(text, &Rfc3339)
@@ -254,8 +266,8 @@ fn unix_nanos(value: &Value, fallback: u64) -> i128 {
             // Whole microseconds: a double cannot hold more for a current time.
             None => number
                 .as_f64()
-                .filter(|seconds| number.is_f64() && (-1.0e10..1.0e10).contains(seconds))
-                .map(|seconds| (seconds * 1.0e6).round() as i128 * 1_000),
+                .filter(|_| number.is_f64())
+                .and_then(seconds_to_nanos),
         },
         _ => None,
     };
@@ -389,75 +401,6 @@ fn body(record: &Json) -> Option<String> {
 fn trace_flags(record: &Json) -> Option<u32> {
     integer_field(first(record, &["trace_flags", "traceFlags", "flags"]))
         .and_then(|flags| u32::try_from(flags).ok())
-}
-
-/// The sender address, from the first of `source_ip`, `_remote_addr` and
-/// `source` that holds one. Each may carry a partition prefix, a port or
-/// IPv6 brackets around the address. When `_remote_addr` still matches the
-/// transport `(partition, peer)`, parse `peer` directly so a hex partition
-/// prefix cannot be mistaken for an IPv6 hextet.
-fn source_ip(record: &Json, transport_addr: Option<(&str, &str)>) -> Option<String> {
-    if let Some(ip) = field(record, "source_ip", "sourceIp")
-        .and_then(Value::as_str)
-        .and_then(address)
-    {
-        return Some(ip.to_owned());
-    }
-    if let Some(remote) = record.get("_remote_addr").and_then(Value::as_str) {
-        let candidate = match transport_addr {
-            Some((partition, peer))
-                if remote
-                    .strip_prefix(partition)
-                    .and_then(|rest| rest.strip_prefix(':'))
-                    == Some(peer) =>
-            {
-                peer
-            }
-            _ => remote,
-        };
-        if let Some(ip) = address(candidate) {
-            return Some(ip.to_owned());
-        }
-    }
-    record
-        .get("source")
-        .and_then(Value::as_str)
-        .and_then(address)
-        .map(str::to_owned)
-}
-
-fn address(value: &str) -> Option<&str> {
-    let value = value.trim();
-    for candidate in [value, bracketless(value)] {
-        if candidate.parse::<IpAddr>().is_ok() {
-            return Some(candidate);
-        }
-        if let Some((prefix, rest)) = candidate.split_once(':')
-            && let Some(ip) = [prefix, rest, bracketless(rest)]
-                .into_iter()
-                .find(|ip| ip.parse::<IpAddr>().is_ok())
-        {
-            return Some(ip);
-        }
-    }
-    None
-}
-
-fn bracketless(value: &str) -> &str {
-    let Some((address, tail)) = value
-        .strip_prefix('[')
-        .and_then(|rest| rest.split_once(']'))
-    else {
-        return value;
-    };
-    let port = tail.strip_prefix(':');
-    let tail_is_port = tail.is_empty()
-        || port.is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
-    if !address.is_empty() && tail_is_port {
-        address
-    } else {
-        value
-    }
 }
 
 fn scope(record: &Json) -> Option<InstrumentationScope> {

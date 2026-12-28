@@ -134,7 +134,7 @@ fn worker_with(
 [output]
 nats_url = "{url}"
 nats_stream = "SYNTHETIC_LOGS"
-nats_subject = "logs.normalized.synthetic"
+nats_subject = "logs.normalized.syslog"
 nats_batch_max_records = 1
 nats_timeout = {timeout_ms}
 nats_connect_attempts = 5
@@ -173,7 +173,7 @@ fn pending_acknowledgments_obey_count_and_byte_limits_and_retries_deduplicate() 
             let mut stream = js
                 .create_stream(jetstream::stream::Config {
                     name: "SYNTHETIC_LOGS".into(),
-                    subjects: vec!["logs.normalized.synthetic".into()],
+                    subjects: vec!["logs.normalized.syslog".into()],
                     no_ack: true,
                     duplicate_window: Duration::from_secs(120),
                     ..Default::default()
@@ -284,7 +284,7 @@ fn records_failing_together_share_one_replacement_connection() {
         let mut stream = js
             .create_stream(jetstream::stream::Config {
                 name: "SYNTHETIC_LOGS".into(),
-                subjects: vec!["logs.normalized.synthetic".into()],
+                subjects: vec!["logs.normalized.syslog".into()],
                 no_ack: true,
                 duplicate_window: Duration::from_secs(120),
                 ..Default::default()

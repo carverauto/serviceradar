@@ -46,7 +46,7 @@ fn structured_data(tc: &TestCase) -> StructuredData {
     }
 }
 
-fn any_record(tc: &TestCase) -> Record {
+pub(super) fn any_record(tc: &TestCase) -> Record {
     let elements = tc.draw(gs::optional(gs::integers::<usize>().max_value(3)));
     Record {
         ts: tc.draw(finite()),
