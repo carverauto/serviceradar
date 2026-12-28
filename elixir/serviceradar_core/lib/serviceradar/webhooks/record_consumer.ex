@@ -9,8 +9,9 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
   applying `applied.v1` revisions or delivering `github.v1` payloads through
   `ServiceRadar.Webhooks.Ingress`.
 
-  Uses a persistent wildcard inbox subscription per connection and `no_wait: true`
-  pulls (without `expires`) so idle polling does not churn `Gnat.sub`/`Gnat.unsub`.
+  Uses a persistent inbox subscription per connection routed by `sid` and
+  `no_wait: true` pulls (without `expires`) so idle polling does not churn
+  `Gnat.sub`/`Gnat.unsub`.
   """
 
   use GenServer
@@ -47,8 +48,8 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
     :pull_interval_ms,
     :inbox_prefix,
     :polling_ref,
-    :polling_inbox,
-    inflight: %{},
+    inflight_by_sid: %{},
+    in_use: %{},
     subscriptions: %{},
     ensured_conns: MapSet.new(),
     conn_monitors: %{},
@@ -220,10 +221,15 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
     {:reply, %{acked: state.acked, nacked: state.nacked, rejected: state.rejected}, state}
   end
 
-  def handle_call({:register_pull, conn, inbox, task_pid}, _from, state) do
-    case ensure_wildcard_subscription(conn, state) do
-      {:ok, next_state} ->
-        {:reply, :ok, %{next_state | inflight: Map.put(next_state.inflight, inbox, task_pid)}}
+  def handle_call({:register_pull, conn, task_pid}, _from, state) do
+    case ensure_subscription(conn, state) do
+      {:ok, inbox, sid, next_state} ->
+        {:reply, {:ok, inbox, sid},
+         %{
+           next_state
+           | in_use: Map.put(next_state.in_use, conn, {sid, task_pid}),
+             inflight_by_sid: Map.put(next_state.inflight_by_sid, sid, task_pid)
+         }}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -231,20 +237,13 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
   end
 
   @impl true
-  def handle_cast({:unregister_pull, inbox, task_pid}, state) do
-    inflight =
-      if Map.get(state.inflight, inbox) == task_pid do
-        Map.delete(state.inflight, inbox)
-      else
-        state.inflight
-      end
-
-    {:noreply, %{state | inflight: inflight}}
+  def handle_cast({:unregister_pull, conn, sid, task_pid}, state) do
+    {:noreply, release_pull(conn, sid, task_pid, state)}
   end
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state.subscriptions, fn {conn, sid} ->
+    Enum.each(state.subscriptions, fn {conn, {_inbox, sid}} ->
       safe_unsub(conn, sid)
     end)
 
@@ -300,8 +299,8 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
     {:noreply, %{state | failures: failures}}
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{polling_ref: ref} = state) do
-    state = clear_polling(state)
+  def handle_info({:DOWN, ref, :process, pid, _reason}, %{polling_ref: ref} = state) do
+    state = state |> release_pulls_for_pid(pid) |> clear_polling()
     failures = state.failures + 1
     delay = ConsumerSetup.retry_delay(failures)
     Process.send_after(self(), :poll, delay)
@@ -311,18 +310,27 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
   def handle_info({:DOWN, mon_ref, :process, _pid, _reason}, state)
       when is_map_key(state.conn_monitors, mon_ref) do
     {conn, conn_monitors} = Map.pop!(state.conn_monitors, mon_ref)
+    {dropped, in_use} = Map.pop(state.in_use, conn)
+
+    inflight_by_sid =
+      case dropped do
+        {sid, task_pid} -> remove_inflight_sid(state.inflight_by_sid, sid, task_pid, in_use)
+        nil -> state.inflight_by_sid
+      end
 
     {:noreply,
      %{
        state
        | conn_monitors: conn_monitors,
          subscriptions: Map.delete(state.subscriptions, conn),
+         in_use: in_use,
+         inflight_by_sid: inflight_by_sid,
          ensured_conns: MapSet.delete(state.ensured_conns, conn)
      }}
   end
 
-  def handle_info({:msg, %{topic: topic} = msg}, state) do
-    case Map.get(state.inflight, topic) do
+  def handle_info({:msg, %{sid: sid} = msg}, state) do
+    case lookup_inflight_pid(msg, sid, state) do
       pid when is_pid(pid) ->
         if Process.alive?(pid) do
           send(pid, {:msg, msg})
@@ -337,11 +345,18 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
     {:noreply, state}
   end
 
+  def handle_info({:msg, msg}, state) do
+    Logger.debug("Webhook RecordConsumer received message without sid",
+      topic: Map.get(msg, :topic)
+    )
+
+    nak_stray_message(msg, state)
+    {:noreply, state}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
   defp start_pull(state) do
-    inbox_prefix = state.inbox_prefix || generate_inbox_prefix()
-    inbox = "#{inbox_prefix}.#{System.unique_integer([:positive])}"
     consumer = self()
     connect_fun = state.connect_fun
     ensure_durable_fun = state.ensure_durable_fun
@@ -353,7 +368,6 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
       Task.async(fn ->
         run_pull(
           consumer,
-          inbox,
           connect_fun,
           ensure_durable_fun,
           consume_fun,
@@ -362,26 +376,13 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
         )
       end)
 
-    %{
-      state
-      | inbox_prefix: inbox_prefix,
-        polling_ref: task.ref,
-        polling_inbox: inbox
-    }
+    %{state | polling_ref: task.ref}
   end
 
-  defp run_pull(
-         consumer,
-         inbox,
-         connect_fun,
-         ensure_durable_fun,
-         consume_fun,
-         batch_size,
-         ensured_conns
-       ) do
+  defp run_pull(consumer, connect_fun, ensure_durable_fun, consume_fun, batch_size, ensured_conns) do
     with {:ok, conn} <- connect_fun.(),
          {:ok, newly_ensured} <- ensure_durable_once(conn, ensured_conns, ensure_durable_fun) do
-      {acked, nacked, rejected} = fetch_batch(consumer, conn, inbox, consume_fun, batch_size)
+      {acked, nacked, rejected} = fetch_batch(consumer, conn, consume_fun, batch_size)
       {:ok, conn, newly_ensured, acked, nacked, rejected}
     else
       {:error, reason} -> {:retry, reason}
@@ -405,12 +406,12 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
     end
   end
 
-  defp fetch_batch(consumer, conn, inbox, consume_fun, batch_size) do
+  defp fetch_batch(consumer, conn, consume_fun, batch_size) do
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{stream_name()}.#{@durable_name}"
     payload = pull_request_payload(batch_size)
 
-    case GenServer.call(consumer, {:register_pull, conn, inbox, self()}, 5_000) do
-      :ok ->
+    case GenServer.call(consumer, {:register_pull, conn, self()}, 5_000) do
+      {:ok, inbox, sid} ->
         try do
           case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
             :ok ->
@@ -428,7 +429,7 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
               {0, 0, 0}
           end
         after
-          GenServer.cast(consumer, {:unregister_pull, inbox, self()})
+          GenServer.cast(consumer, {:unregister_pull, conn, sid, self()})
         end
 
       _ ->
@@ -487,45 +488,87 @@ defmodule ServiceRadar.Webhooks.RecordConsumer do
     end
   end
 
-  defp ensure_wildcard_subscription(conn, state) when is_map_key(state.subscriptions, conn) do
-    {:ok, state}
-  end
+  defp ensure_subscription(conn, state) do
+    case Map.get(state.subscriptions, conn) do
+      {inbox, sid} ->
+        {:ok, inbox, sid, state}
 
-  defp ensure_wildcard_subscription(conn, state) do
-    prefix = state.inbox_prefix || generate_inbox_prefix()
-    wildcard = "#{prefix}.*"
+      nil ->
+        prefix = state.inbox_prefix || generate_inbox_prefix()
+        inbox = "#{prefix}.slot.0"
 
-    case safe_sub(conn, wildcard) do
-      {:ok, sid} ->
-        mon_ref = if is_pid(conn), do: Process.monitor(conn)
+        case safe_sub(conn, inbox) do
+          {:ok, sid} ->
+            mon_ref = if is_pid(conn), do: Process.monitor(conn)
 
-        conn_monitors =
-          if mon_ref, do: Map.put(state.conn_monitors, mon_ref, conn), else: state.conn_monitors
+            conn_monitors =
+              if mon_ref,
+                do: Map.put(state.conn_monitors, mon_ref, conn),
+                else: state.conn_monitors
 
-        {:ok,
-         %{
-           state
-           | inbox_prefix: prefix,
-             subscriptions: Map.put(state.subscriptions, conn, sid),
-             conn_monitors: conn_monitors
-         }}
+            {:ok, inbox, sid,
+             %{
+               state
+               | inbox_prefix: prefix,
+                 subscriptions: Map.put(state.subscriptions, conn, {inbox, sid}),
+                 conn_monitors: conn_monitors
+             }}
 
-      {:error, reason} ->
-        {:error, reason}
+          {:error, reason} ->
+            {:error, reason}
 
-      other ->
-        {:error, other}
+          other ->
+            {:error, other}
+        end
     end
   end
 
-  defp clear_polling(state) do
-    inflight =
-      if state.polling_inbox,
-        do: Map.delete(state.inflight, state.polling_inbox),
-        else: state.inflight
+  defp release_pull(conn, sid, task_pid, state) do
+    case Map.get(state.in_use, conn) do
+      {^sid, ^task_pid} ->
+        in_use = Map.delete(state.in_use, conn)
+        inflight_by_sid = remove_inflight_sid(state.inflight_by_sid, sid, task_pid, in_use)
+        %{state | in_use: in_use, inflight_by_sid: inflight_by_sid}
 
-    %{state | polling_ref: nil, polling_inbox: nil, inflight: inflight}
+      _ ->
+        state
+    end
   end
+
+  defp release_pulls_for_pid(state, pid) when is_pid(pid) do
+    state.in_use
+    |> Enum.filter(fn {_conn, {_sid, owner}} -> owner == pid end)
+    |> Enum.reduce(state, fn {conn, {sid, owner}}, acc ->
+      release_pull(conn, sid, owner, acc)
+    end)
+  end
+
+  defp release_pulls_for_pid(state, _pid), do: state
+
+  defp remove_inflight_sid(inflight_by_sid, sid, task_pid, in_use) do
+    if Map.get(inflight_by_sid, sid) == task_pid do
+      case Enum.find_value(in_use, fn
+             {_conn, {^sid, other_pid}} -> other_pid
+             _ -> nil
+           end) do
+        nil -> Map.delete(inflight_by_sid, sid)
+        other_pid -> Map.put(inflight_by_sid, sid, other_pid)
+      end
+    else
+      inflight_by_sid
+    end
+  end
+
+  defp lookup_inflight_pid(%{gnat: conn}, sid, state) when not is_nil(conn) do
+    case Map.get(state.in_use, conn) do
+      {^sid, pid} -> pid
+      _ -> nil
+    end
+  end
+
+  defp lookup_inflight_pid(_msg, sid, state), do: Map.get(state.inflight_by_sid, sid)
+
+  defp clear_polling(state), do: %{state | polling_ref: nil}
 
   defp nak_stray_message(%{reply_to: reply_to} = msg, state)
        when is_binary(reply_to) and reply_to != "" do

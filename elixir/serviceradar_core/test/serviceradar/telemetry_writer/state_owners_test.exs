@@ -45,6 +45,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
     def committed(_, attempt, _), do: send(self(), {:committed, attempt})
   end
 
+  defmodule ActivationProjector do
+    @moduledoc false
+    def publish(_, result, _), do: result
+  end
+
+  defmodule InTxActivationProjector do
+    @moduledoc false
+    def project(_, _, result, _), do: result
+  end
+
   describe "EdgeLedgerOwner" do
     test "refuses invalid sequence, event id, record digest and semantic digest; passes distinct digests" do
       parent = self()
@@ -199,6 +209,87 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
 
       assert {:error, {:edge_record_retained, {:recovery_retained, :bad}}} =
                EdgeLedgerOwner.apply(recovery, Keyword.put(refusing, :dlq_fn, fn _ -> :ok end))
+    end
+
+    test "DLQs permanent source_snapshot_activation_failed errors while retaining bare sync_run_incomplete" do
+      inserted = fn entries ->
+        {:ok, Map.new(entries, &{SlotLedger.ledger_key(&1), :inserted})}
+      end
+
+      permanent = {:error, {:source_snapshot_activation_failed, :sync_run_incomplete}}
+      resumable = {:error, :sync_run_incomplete}
+      record = input(event: uuid(22), contract: "serviceradar.sync.page.batch")
+      parent = self()
+
+      dlq_fn = fn envelope ->
+        send(parent, {:dlq, envelope})
+        :ok
+      end
+
+      # after_commit path: permanent activation failure is refused, DLQ'd, and not retained.
+      assert {:ok,
+              %{
+                retained: [],
+                refused: [{^record, {:source_snapshot_activation_failed, :sync_run_incomplete}}],
+                dlq_routed: [
+                  %{reason: {:source_snapshot_activation_failed, :sync_run_incomplete}}
+                ]
+              }} =
+               EdgeLedgerOwner.apply_batch([record],
+                 repo: FakeRepo,
+                 slot_ledger_batch_fn: inserted,
+                 dlq_fn: dlq_fn,
+                 project_fn: fn _, _ ->
+                   EdgeLedgerOwner.DefaultAdapters.run_projector(
+                     ActivationProjector,
+                     FakeRepo,
+                     %{network_scope_id: @scope, event_id: uuid(22)},
+                     permanent,
+                     %{primary?: true, gateway_id: "example"}
+                   )
+                 end
+               )
+
+      assert_received {:dlq,
+                       %{reason: {:source_snapshot_activation_failed, :sync_run_incomplete}}}
+
+      # after_commit path: resumable bare :sync_run_incomplete stays retained and is NOT DLQ'd.
+      assert {:ok, %{retained: [{^record, :sync_run_incomplete}], refused: [], dlq_routed: []}} =
+               EdgeLedgerOwner.apply_batch([record],
+                 repo: FakeRepo,
+                 slot_ledger_batch_fn: inserted,
+                 dlq_fn: dlq_fn,
+                 project_fn: fn _, _ ->
+                   EdgeLedgerOwner.DefaultAdapters.run_projector(
+                     ActivationProjector,
+                     FakeRepo,
+                     %{network_scope_id: @scope, event_id: uuid(22)},
+                     resumable,
+                     %{primary?: true, gateway_id: "example"}
+                   )
+                 end
+               )
+
+      refute_received {:dlq, _}
+
+      # in-tx path: consistent classification in run_projector/5.
+      assert {:refused, {:source_snapshot_activation_failed, :sync_run_incomplete}} =
+               EdgeLedgerOwner.DefaultAdapters.run_projector(
+                 InTxActivationProjector,
+                 FakeRepo,
+                 %{network_scope_id: @scope, event_id: uuid(22)},
+                 permanent,
+                 %{primary?: true, gateway_id: "example"}
+               )
+
+      assert {:error, :sync_run_incomplete} =
+               EdgeLedgerOwner.DefaultAdapters.run_projector(
+                 InTxActivationProjector,
+                 FakeRepo,
+                 %{network_scope_id: @scope, event_id: uuid(22)},
+                 resumable,
+                 %{primary?: true, gateway_id: "example"}
+               )
     end
 
     test "SlotLedger persists distinct record_sha256 and semantic_envelope_sha256 digests" do

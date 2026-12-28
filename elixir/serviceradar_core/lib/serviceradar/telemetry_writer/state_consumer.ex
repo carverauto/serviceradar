@@ -47,9 +47,8 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     lease_held_backoff_ms: @default_lease_held_backoff_ms,
     max_concurrency: @default_max_concurrency,
     polling: %{},
-    pull_inboxes: %{},
-    inflight: %{},
-    subscriptions: %{},
+    inflight_by_sid: %{},
+    conn_pools: %{},
     conn_monitors: %{},
     priority_waiting: :queue.new(),
     waiting: :queue.new(),
@@ -163,10 +162,10 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     {:reply, state.durables, state}
   end
 
-  def handle_call({:register_pull, conn, inbox, task_pid}, _from, state) do
-    case ensure_wildcard_subscription(conn, state) do
-      {:ok, next_state} ->
-        {:reply, :ok, %{next_state | inflight: Map.put(next_state.inflight, inbox, task_pid)}}
+  def handle_call({:register_pull, conn, task_pid}, _from, state) do
+    case checkout_slot(conn, task_pid, state) do
+      {:ok, inbox, sid, next_state} ->
+        {:reply, {:ok, inbox, sid}, next_state}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -174,21 +173,16 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   end
 
   @impl true
-  def handle_cast({:unregister_pull, inbox, task_pid}, state) do
-    inflight =
-      if Map.get(state.inflight, inbox) == task_pid do
-        Map.delete(state.inflight, inbox)
-      else
-        state.inflight
-      end
-
-    {:noreply, %{state | inflight: inflight}}
+  def handle_cast({:unregister_pull, conn, sid, task_pid}, state) do
+    {:noreply, release_slot(conn, sid, task_pid, state)}
   end
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state.subscriptions, fn {conn, sid} ->
-      safe_unsub(conn, sid)
+    Enum.each(state.conn_pools, fn {conn, pool} ->
+      Enum.each(pool_slots(pool), fn {_idx, _inbox, sid} ->
+        safe_unsub(conn, sid)
+      end)
     end)
 
     :ok
@@ -255,9 +249,10 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
      })}
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, state)
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state)
       when is_map_key(state.polling, ref) do
     {spec, state} = pop_polling(state, ref)
+    state = release_slots_for_pid(pid, state)
     Process.send_after(self(), {:ready, spec}, state.retry_ms)
     {:noreply, start_pulls(state)}
   end
@@ -265,17 +260,25 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   def handle_info({:DOWN, mon_ref, :process, _pid, _reason}, state)
       when is_map_key(state.conn_monitors, mon_ref) do
     {conn, conn_monitors} = Map.pop!(state.conn_monitors, mon_ref)
+    {dropped_pool, conn_pools} = Map.pop(state.conn_pools, conn)
+
+    inflight_by_sid =
+      case dropped_pool do
+        %{in_use: in_use} -> drop_conn_from_inflight(state.inflight_by_sid, in_use, conn_pools)
+        _ -> state.inflight_by_sid
+      end
 
     {:noreply,
      %{
        state
        | conn_monitors: conn_monitors,
-         subscriptions: Map.delete(state.subscriptions, conn)
+         conn_pools: conn_pools,
+         inflight_by_sid: inflight_by_sid
      }}
   end
 
-  def handle_info({:msg, %{topic: topic} = msg}, state) do
-    case Map.get(state.inflight, topic) do
+  def handle_info({:msg, %{sid: sid} = msg}, state) do
+    case lookup_inflight_pid(msg, sid, state) do
       pid when is_pid(pid) ->
         if Process.alive?(pid) do
           send(pid, {:msg, msg})
@@ -287,6 +290,15 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         nak_stray_message(msg, state)
     end
 
+    {:noreply, state}
+  end
+
+  def handle_info({:msg, msg}, state) do
+    Logger.debug("StateConsumer received message without sid",
+      topic: Map.get(msg, :topic)
+    )
+
+    nak_stray_message(msg, state)
     {:noreply, state}
   end
 
@@ -308,9 +320,6 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   end
 
   defp start_pull(spec, state) do
-    inbox_prefix = state.inbox_prefix || generate_inbox_prefix()
-    inbox = "#{inbox_prefix}.#{System.unique_integer([:positive])}"
-
     opts =
       state
       |> Map.take([
@@ -322,7 +331,6 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         :expires_ms
       ])
       |> Map.put(:consumer, self())
-      |> Map.put(:inbox, inbox)
 
     connect = state.connect_fun
 
@@ -342,12 +350,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         end
       end)
 
-    start_pulls(%{
-      state
-      | inbox_prefix: inbox_prefix,
-        polling: Map.put(state.polling, task.ref, spec),
-        pull_inboxes: Map.put(state.pull_inboxes, task.ref, inbox)
-    })
+    start_pulls(%{state | polling: Map.put(state.polling, task.ref, spec)})
   end
 
   defp poll_durable(conn, %{mode: :leased_block, family: family, block: block} = spec, state)
@@ -389,7 +392,6 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   end
 
   defp fetch_batch(conn, durable, state, preacquired_lease, edge) do
-    inbox = state.inbox
     consumer = state.consumer
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream}.#{durable}"
 
@@ -402,8 +404,8 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
     payload = pull_request_payload(batch)
 
-    case GenServer.call(consumer, {:register_pull, conn, inbox, self()}, 5_000) do
-      :ok ->
+    case GenServer.call(consumer, {:register_pull, conn, self()}, 5_000) do
+      {:ok, inbox, sid} ->
         try do
           case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
             :ok ->
@@ -434,7 +436,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
               {0, 0}
           end
         after
-          GenServer.cast(consumer, {:unregister_pull, inbox, self()})
+          GenServer.cast(consumer, {:unregister_pull, conn, sid, self()})
         end
 
       _ ->
@@ -505,48 +507,142 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     end
   end
 
-  defp ensure_wildcard_subscription(conn, state) when is_map_key(state.subscriptions, conn) do
-    {:ok, state}
+  defp checkout_slot(conn, task_pid, state) do
+    pool = Map.get(state.conn_pools, conn, %{next_slot: 0, free: [], in_use: %{}})
+
+    case pool.free do
+      [{idx, inbox, sid} | rest] ->
+        next_pool = %{
+          pool
+          | free: rest,
+            in_use: Map.put(pool.in_use, sid, {idx, inbox, sid, task_pid})
+        }
+
+        {:ok, inbox, sid, put_in_pool(conn, next_pool, sid, task_pid, state)}
+
+      [] ->
+        if pool.next_slot < state.max_concurrency do
+          idx = pool.next_slot
+          prefix = state.inbox_prefix || generate_inbox_prefix()
+          inbox = "#{prefix}.slot.#{idx}"
+
+          case safe_sub(conn, inbox) do
+            {:ok, sid} ->
+              next_pool = %{
+                pool
+                | next_slot: idx + 1,
+                  in_use: Map.put(pool.in_use, sid, {idx, inbox, sid, task_pid})
+              }
+
+              state = maybe_monitor_conn(%{state | inbox_prefix: prefix}, conn)
+
+              {:ok, inbox, sid, put_in_pool(conn, next_pool, sid, task_pid, state)}
+
+            {:error, reason} ->
+              {:error, reason}
+
+            other ->
+              {:error, other}
+          end
+        else
+          {:error, :no_free_slot}
+        end
+    end
   end
 
-  defp ensure_wildcard_subscription(conn, state) do
-    prefix = state.inbox_prefix || generate_inbox_prefix()
-    wildcard = "#{prefix}.*"
-
-    case safe_sub(conn, wildcard) do
-      {:ok, sid} ->
-        mon_ref = if is_pid(conn), do: Process.monitor(conn)
-
-        conn_monitors =
-          if mon_ref, do: Map.put(state.conn_monitors, mon_ref, conn), else: state.conn_monitors
-
-        {:ok,
-         %{
-           state
-           | inbox_prefix: prefix,
-             subscriptions: Map.put(state.subscriptions, conn, sid),
-             conn_monitors: conn_monitors
-         }}
-
-      {:error, reason} ->
-        {:error, reason}
-
-      other ->
-        {:error, other}
+  defp maybe_monitor_conn(state, conn) do
+    if is_pid(conn) and not Map.has_key?(state.conn_pools, conn) do
+      mon_ref = Process.monitor(conn)
+      %{state | conn_monitors: Map.put(state.conn_monitors, mon_ref, conn)}
+    else
+      state
     end
+  end
+
+  defp put_in_pool(conn, pool, sid, task_pid, state) do
+    %{
+      state
+      | conn_pools: Map.put(state.conn_pools, conn, pool),
+        inflight_by_sid: Map.put(state.inflight_by_sid, sid, task_pid)
+    }
+  end
+
+  defp release_slot(conn, sid, task_pid, state) do
+    case Map.get(state.conn_pools, conn) do
+      %{in_use: %{^sid => {idx, inbox, ^sid, ^task_pid}} = in_use} = pool ->
+        next_pool = %{
+          pool
+          | free: [{idx, inbox, sid} | pool.free],
+            in_use: Map.delete(in_use, sid)
+        }
+
+        conn_pools = Map.put(state.conn_pools, conn, next_pool)
+        inflight_by_sid = remove_inflight_sid(state.inflight_by_sid, sid, task_pid, conn_pools)
+        %{state | conn_pools: conn_pools, inflight_by_sid: inflight_by_sid}
+
+      _ ->
+        state
+    end
+  end
+
+  defp release_slots_for_pid(pid, state) when is_pid(pid) do
+    Enum.reduce(state.conn_pools, state, fn {conn, pool}, acc ->
+      pool.in_use
+      |> Enum.filter(fn {_sid, {_idx, _inbox, _slot_sid, owner}} -> owner == pid end)
+      |> Enum.reduce(acc, fn {sid, _slot}, inner -> release_slot(conn, sid, pid, inner) end)
+    end)
+  end
+
+  defp release_slots_for_pid(_pid, state), do: state
+
+  defp drop_conn_from_inflight(inflight_by_sid, dropped_in_use, remaining_pools) do
+    Enum.reduce(dropped_in_use, inflight_by_sid, fn {sid, {_idx, _inbox, _sid, task_pid}}, acc ->
+      remove_inflight_sid(acc, sid, task_pid, remaining_pools)
+    end)
+  end
+
+  defp remove_inflight_sid(inflight_by_sid, sid, task_pid, conn_pools) do
+    if Map.get(inflight_by_sid, sid) == task_pid do
+      case find_inflight_pid(conn_pools, sid) do
+        nil -> Map.delete(inflight_by_sid, sid)
+        other_pid -> Map.put(inflight_by_sid, sid, other_pid)
+      end
+    else
+      inflight_by_sid
+    end
+  end
+
+  defp find_inflight_pid(conn_pools, sid) do
+    Enum.find_value(conn_pools, fn {_conn, pool} ->
+      case Map.get(pool.in_use, sid) do
+        {_idx, _inbox, ^sid, pid} -> pid
+        nil -> nil
+      end
+    end)
+  end
+
+  defp lookup_inflight_pid(%{gnat: conn}, sid, state) when not is_nil(conn) do
+    case Map.get(state.conn_pools, conn) do
+      %{in_use: %{^sid => {_idx, _inbox, ^sid, pid}}} -> pid
+      _ -> nil
+    end
+  end
+
+  defp lookup_inflight_pid(_msg, sid, state), do: Map.get(state.inflight_by_sid, sid)
+
+  defp pool_slots(pool) do
+    pool.free ++
+      Enum.map(pool.in_use, fn {_sid, {idx, inbox, sid, _pid}} -> {idx, inbox, sid} end)
   end
 
   defp pop_polling(state, ref) do
     {spec, polling} = Map.pop!(state.polling, ref)
-    {inbox, pull_inboxes} = Map.pop(state.pull_inboxes, ref)
-    inflight = if inbox, do: Map.delete(state.inflight, inbox), else: state.inflight
-
-    {spec, %{state | polling: polling, pull_inboxes: pull_inboxes, inflight: inflight}}
+    {spec, %{state | polling: polling}}
   end
 
   defp nak_stray_message(%{reply_to: reply_to} = msg, state)
        when is_binary(reply_to) and reply_to != "" do
-    conn = Map.get(msg, :gnat) || Enum.at(Map.keys(state.subscriptions), 0)
+    conn = Map.get(msg, :gnat) || Enum.at(Map.keys(state.conn_pools), 0)
 
     if conn do
       Task.start(fn ->

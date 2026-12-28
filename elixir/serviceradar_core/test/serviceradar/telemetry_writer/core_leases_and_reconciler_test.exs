@@ -279,30 +279,208 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert_receive {:ready, ^leased_spec}, 250
     end
 
-    test "pull request payload uses no_wait without expires and dispatches persistent inbox replies" do
+    test "pull request payload uses no_wait without expires and routes real JetStream messages by sid" do
       decoded = Jason.decode!(StateConsumer.pull_request_payload(64))
       assert decoded == %{"batch" => 64, "no_wait" => true}
       refute Map.has_key?(decoded, "expires")
 
-      inbox = "_INBOX.state_v1.deadbeef.1"
-      state = %StateConsumer{inflight: %{inbox => self()}}
-      msg = %{topic: inbox, reply_to: "$JS.ACK.STATE_V1.test.1", body: "payload"}
+      fake_gnat = start_fake_gnat(self())
+      task_a = spawn(fn -> receive do: (:stop -> :ok) end)
+      task_b = spawn(fn -> receive do: (:stop -> :ok) end)
+      on_exit(fn -> for p <- [task_a, task_b], Process.alive?(p), do: send(p, :stop) end)
 
-      assert {:noreply, ^state} = StateConsumer.handle_info({:msg, msg}, state)
-      assert_received {:msg, ^msg}
-
-      assert {:noreply, %{inflight: %{}}} =
-               StateConsumer.handle_cast({:unregister_pull, inbox, self()}, state)
-
-      mon_ref = make_ref()
-
-      conn_state = %StateConsumer{
-        subscriptions: %{:conn => 42},
-        conn_monitors: %{mon_ref => :conn}
+      state = %StateConsumer{
+        inbox_prefix: "_INBOX.state_v1.test",
+        max_concurrency: 2
       }
 
-      assert {:noreply, %{subscriptions: %{}, conn_monitors: %{}}} =
-               StateConsumer.handle_info({:DOWN, mon_ref, :process, self(), :noproc}, conn_state)
+      # Concurrent pulls check out two distinct persistent slot subscriptions.
+      assert {:reply, {:ok, inbox0, sid0}, state} =
+               StateConsumer.handle_call({:register_pull, fake_gnat, task_a}, self(), state)
+
+      assert {:reply, {:ok, inbox1, sid1}, state} =
+               StateConsumer.handle_call({:register_pull, fake_gnat, task_b}, self(), state)
+
+      assert inbox0 == "_INBOX.state_v1.test.slot.0"
+      assert inbox1 == "_INBOX.state_v1.test.slot.1"
+      assert sid0 != sid1
+      assert_received {:gnat_sub, ^inbox0, ^sid0}
+      assert_received {:gnat_sub, ^inbox1, ^sid1}
+
+      # Pool is capped at max_concurrency.
+      assert {:reply, {:error, :no_free_slot}, ^state} =
+               StateConsumer.handle_call({:register_pull, fake_gnat, self()}, self(), state)
+
+      # Real JetStream wire format: data message topic is the stream subject, NOT the inbox.
+      data_msg = %{
+        gnat: fake_gnat,
+        sid: sid0,
+        topic: "state.v1.edge_record_ledger.b000",
+        reply_to: "$JS.ACK.STATE_V1.state-v1-edge_record_ledger.1",
+        body: "payload-0"
+      }
+
+      status_msg = %{
+        gnat: fake_gnat,
+        sid: sid1,
+        topic: inbox1,
+        reply_to: nil,
+        body: ""
+      }
+
+      parent = self()
+      # Verify both messages route to the right owner pid by sid.
+      state_self =
+        then(state, fn st ->
+          {:noreply, st} =
+            StateConsumer.handle_cast({:unregister_pull, fake_gnat, sid0, task_a}, st)
+
+          {:noreply, st} =
+            StateConsumer.handle_cast({:unregister_pull, fake_gnat, sid1, task_b}, st)
+
+          st
+        end)
+
+      # Reusing slots emits zero additional Gnat.sub or Gnat.unsub calls.
+      assert {:reply, {:ok, ^inbox1, ^sid1}, state_self} =
+               StateConsumer.handle_call({:register_pull, fake_gnat, parent}, self(), state_self)
+
+      assert {:reply, {:ok, ^inbox0, ^sid0}, state_self} =
+               StateConsumer.handle_call({:register_pull, fake_gnat, task_b}, self(), state_self)
+
+      refute_received {:gnat_sub, _, _}
+      refute_received {:gnat_unsub, _}
+
+      routed_data = %{data_msg | sid: sid1, body: "payload-1"}
+      assert {:noreply, ^state_self} = StateConsumer.handle_info({:msg, routed_data}, state_self)
+      assert_received {:msg, ^routed_data}
+
+      routed_status = %{status_msg | sid: sid1}
+
+      assert {:noreply, ^state_self} =
+               StateConsumer.handle_info({:msg, routed_status}, state_self)
+
+      assert_received {:msg, ^routed_status}
+
+      # Missing sid never crashes the GenServer.
+      assert {:noreply, ^state_self} =
+               StateConsumer.handle_info({:msg, %{topic: inbox1, body: "no-sid"}}, state_self)
+
+      # Dead task releases its slot back to the pool so slots never leak.
+      dead_ref = make_ref()
+
+      dead_state = %{
+        state_self
+        | polling: %{dead_ref => %{durable_name: "d1", mode: :shared}},
+          connect_fun: fn -> {:error, :offline} end,
+          retry_ms: 500
+      }
+
+      assert {:noreply, recovered} =
+               StateConsumer.handle_info({:DOWN, dead_ref, :process, task_b, :killed}, dead_state)
+
+      refute Map.has_key?(recovered.inflight_by_sid, sid0)
+      assert [{0, ^inbox0, ^sid0}] = recovered.conn_pools[fake_gnat].free
+
+      # Dead connection cleans up only its own pool and sids, preserving another conn's same sid.
+      other_conn = :other_conn
+      mon_ref = make_ref()
+
+      multi_state = %{
+        recovered
+        | conn_monitors: %{mon_ref => fake_gnat},
+          conn_pools:
+            Map.put(recovered.conn_pools, other_conn, %{
+              next_slot: 1,
+              free: [],
+              in_use: %{sid1 => {0, "_INBOX.other.slot.0", sid1, task_a}}
+            })
+      }
+
+      assert {:noreply, after_down} =
+               StateConsumer.handle_info(
+                 {:DOWN, mon_ref, :process, fake_gnat, :noproc},
+                 multi_state
+               )
+
+      refute Map.has_key?(after_down.conn_pools, fake_gnat)
+      assert after_down.conn_monitors == %{}
+      assert Map.get(after_down.inflight_by_sid, sid1) == task_a
+
+      # Stale message from the dead connection is NOT routed to other_conn's task with same sid.
+      stale_msg = %{
+        gnat: fake_gnat,
+        sid: sid1,
+        topic: "state.v1.device_snmp_fact.b115",
+        reply_to: "$JS.ACK.STATE_V1.stale.1",
+        body: "stale"
+      }
+
+      assert {:noreply, ^after_down} = StateConsumer.handle_info({:msg, stale_msg}, after_down)
+      refute_received {:msg, ^stale_msg}
+
+      # terminate/2 unsubscribes every persistent slot.
+      assert :ok = StateConsumer.terminate(:normal, recovered)
+      assert_received {:gnat_unsub, ^sid0}
+      assert_received {:gnat_unsub, ^sid1}
+    end
+
+    test "end-to-end pull routes stream-subject JetStream delivery and reuses persistent slot" do
+      parent = self()
+
+      handler = fn conn, subject, _payload, opts, sub_map ->
+        if String.starts_with?(subject, "$JS.API.CONSUMER.MSG.NEXT.") do
+          inbox = Keyword.fetch!(opts, :reply_to)
+          {subscriber, sid} = Map.fetch!(sub_map, inbox)
+          send(parent, {:pull_requested, subject, inbox, sid})
+
+          # Deliver real JetStream data frame (topic != inbox) followed by 404 status frame.
+          send(
+            subscriber,
+            {:msg,
+             %{
+               gnat: conn,
+               sid: sid,
+               topic: "state.v1.device_snmp_fact.b115",
+               reply_to: "$JS.ACK.STATE_V1.state-v1-device_snmp_fact.1",
+               body: "real-msg"
+             }}
+          )
+
+          send(subscriber, {:msg, %{gnat: conn, sid: sid, topic: inbox, reply_to: nil, body: ""}})
+        end
+      end
+
+      fake_gnat = start_fake_gnat(parent, handler)
+
+      consumer =
+        start_supervised!(
+          {StateConsumer,
+           name: :state_consumer_sid_e2e,
+           poll_on_boot: false,
+           max_concurrency: 1,
+           inbox_prefix: "_INBOX.state_v1.e2e",
+           pull_interval_ms: 5_000,
+           connect_fun: fn -> {:ok, fake_gnat} end,
+           durables: [%{durable_name: "state-v1-device_snmp_fact", mode: :shared}],
+           route_fun: fn body, _opts ->
+             send(parent, {:routed, body})
+             {:ok, %{status: :applied}}
+           end},
+          id: :state_consumer_sid_e2e
+        )
+
+      send(consumer, :poll)
+      assert_receive {:gnat_sub, "_INBOX.state_v1.e2e.slot.0", sid}, 500
+      assert_receive {:pull_requested, _, "_INBOX.state_v1.e2e.slot.0", ^sid}, 500
+      assert_receive {:routed, "real-msg"}, 500
+      assert_receive {:gnat_pub, "$JS.ACK.STATE_V1.state-v1-device_snmp_fact.1", "+ACK"}, 500
+
+      # A second poll reuses the same slot with zero extra Gnat.sub/Gnat.unsub calls.
+      assert_receive {:pull_requested, _, "_INBOX.state_v1.e2e.slot.0", ^sid}, 500
+      assert_receive {:routed, "real-msg"}, 500
+      refute_receive {:gnat_sub, _, _}, 50
+      refute_receive {:gnat_unsub, _}, 50
     end
   end
 
@@ -629,6 +807,45 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
   defp matches?([], []), do: true
   defp matches?(_, _), do: false
+
+  defmodule FakeGnat do
+    @moduledoc false
+    use GenServer
+
+    def start_link(args), do: GenServer.start_link(__MODULE__, args)
+
+    @impl true
+    def init({parent, pub_handler}),
+      do: {:ok, %{parent: parent, pub_handler: pub_handler, next_sid: 1, subs: %{}}}
+
+    @impl true
+    def handle_call({:sub, subscriber, topic, _opts}, _from, state) do
+      sid = state.next_sid
+      send(state.parent, {:gnat_sub, topic, sid})
+
+      {:reply, {:ok, sid},
+       %{state | next_sid: sid + 1, subs: Map.put(state.subs, topic, {subscriber, sid})}}
+    end
+
+    def handle_call({:unsub, sid, _opts}, _from, state) do
+      send(state.parent, {:gnat_unsub, sid})
+      {:reply, :ok, state}
+    end
+
+    def handle_call({:pub, subject, payload, opts}, _from, state) do
+      send(state.parent, {:gnat_pub, subject, payload})
+
+      if is_function(state.pub_handler, 5) do
+        state.pub_handler.(self(), subject, payload, opts, state.subs)
+      end
+
+      {:reply, :ok, state}
+    end
+  end
+
+  defp start_fake_gnat(parent, pub_handler \\ nil) do
+    start_supervised!({FakeGnat, {parent, pub_handler}}, id: make_ref())
+  end
 
   defp start_conditional_kv do
     start_supervised!({Agent, fn -> %{seq: 0, entries: %{}} end}, id: make_ref())
