@@ -1,22 +1,22 @@
 # database-bootstrap Specification
 
 ## Purpose
-Bring an empty ServiceRadar database current from the committed schema baseline. Service startup, the CI fixture template, and the documented developer migration task share one bootstrap implementation. The migration ledger stays where the running migrator reads it, a schema relocation that times out names the object and the sessions holding it, and a baseline that has fallen behind the migrations on disk fails its freshness check.
+Bring an empty ServiceRadar database current from the committed schema baseline. Service startup and the documented developer migration task share one bootstrap implementation. The migration ledger stays where the running migrator reads it, a schema relocation that times out names the object and the sessions holding it, and a baseline that has fallen behind the migrations on disk fails its freshness check.
 
 ## Requirements
 
-### Requirement: Every migration entry point bootstraps from the schema baseline
-Bringing a database up to date SHALL apply the schema baseline to a proven-empty database
-regardless of which entry point performs the migration. This SHALL hold for service startup, for
-the CI fixture template preparation, and for the documented developer migration task.
+### Requirement: Startup and developer migrations bootstrap from the schema baseline
+Service startup and the documented developer migration task SHALL apply the schema baseline
+to a proven-empty database by default. CI fixture construction follows the
+[template policy](../../../docs/ci-schema-templates.md).
 
-#### Scenario: CI fixture template bootstraps from the baseline
-- **GIVEN** an empty template database
-- **WHEN** the fixture template migration target runs
+#### Scenario: Startup bootstraps from the baseline
+- **GIVEN** an empty database
+- **WHEN** service startup runs
 - **THEN** the platform schema SHALL be created from the committed baseline
 - **AND** every migration version included in the baseline SHALL be recorded as applied without
   that migration executing
-- **AND** only migrations newer than the baseline SHALL execute
+- **AND** all migrations absent from the baseline version list SHALL execute, even those with earlier timestamps
 
 #### Scenario: Developer migration task bootstraps from the baseline
 - **GIVEN** a developer with an empty scratch database
@@ -91,14 +91,13 @@ when the baseline has fallen further behind than the agreed margin. A failing ch
 how to regenerate the baseline.
 
 #### Scenario: Stale baseline fails the check
-- **GIVEN** migrations exist on disk newer than the baseline's recorded coverage marker by more
-  than the agreed margin
+- **GIVEN** the number of migrations on disk absent from the baseline version list exceeds the agreed margin
 - **WHEN** the baseline freshness check runs
 - **THEN** it SHALL fail
 - **AND** the failure SHALL report the coverage marker, the newest migration on disk, and the
   regeneration procedure
 
 #### Scenario: Current baseline passes the check
-- **GIVEN** the baseline's coverage marker is within the agreed margin of the newest migration
+- **GIVEN** the number of unlisted migrations on disk is within the agreed margin
 - **WHEN** the baseline freshness check runs
 - **THEN** it SHALL pass

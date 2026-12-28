@@ -14,12 +14,7 @@
 
 """Generate the committed schema baseline from a migration-replayed database.
 
-    DATABASE_URL=postgres://... bazel run //build/schema_baseline:generate
-
-`DATABASE_URL` must point at an otherwise empty database that migrations were replayed into
-(`mix serviceradar.db.migrate --no-baseline`; to stop at an earlier version, create the
-`platform` schema first so the ledger lands there, then `mix ecto.migrate --to <version>`). The
-newest version in its `platform.schema_migrations` ledger becomes `included_through`.
+See docs/agent-runbooks.md for replay prerequisites and the regeneration command.
 
 A database created from the baseline must end up where a full replay ends up. `pg_dump
 --schema-only` captures only part of that, so the baseline is the dump plus four sections
