@@ -62,6 +62,7 @@ BUILD_INPUT_PATTERNS = (
     "docs/docs/**",
     "docs/sidebars.json",
     "docs/assistant-denylist.txt",
+    "docker/compose/self-hosted.md",
     # Hashed by //build/contracts:ci_heavy_gate_contract_test.
     "openspec/changes/parallelize-core-integration-tests/benchmark.md",
     # Vendored sources: crates embed their own README.md through include_str!, and vendored

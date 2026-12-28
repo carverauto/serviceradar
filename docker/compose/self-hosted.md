@@ -1,0 +1,107 @@
+# ServiceRadar on Unraid, Synology DSM and Proxmox VE
+
+Use one Compose project per Docker host. It includes the default ServiceRadar
+stack, agent and gateway. The archive pins ServiceRadar image tags to the
+release version. Changing `APP_TAG` does not upgrade this project. Images are
+pulled separately. Optional profiles stay off. This is a CLI installation for
+a trusted private network.
+
+## Choose a host
+
+Live installation, restart, upgrade and restore checks for the targets in
+[proposal #8066](https://github.com/carverauto/serviceradar/pull/8066)
+remain open in [issue #590](https://github.com/carverauto/serviceradar/issues/590).
+No minimum OS or Compose version has been certified. Start with
+Linux AMD64, Docker Engine and Compose v2 or newer. Budget 4 CPUs and 8 GiB
+RAM as a starting estimate. Reserve at least 36 GiB for the small NATS profile
+alone, plus space for images, databases, logs and backups. Check the Docker
+data filesystem as well as the directory holding the project.
+
+- **Unraid** - Enable Docker and verify the Compose plugin is available from
+  the host terminal. Keep the project on a persistent appdata share. Check
+  Docker image storage capacity separately. Keep the Unraid management ports
+  unchanged and use the alternate ports below.
+- **Synology DSM** - Use a model with Container Manager and a working
+  `docker compose` CLI. From an administrative shell, choose a persistent
+  shared folder. Check folder ACLs allow the container users to read the
+  configuration and write logs and device rules. Do not publish this folder
+  as a public file share.
+- **Proxmox VE** - Create a Linux VM with a persistent virtual disk, bridged
+  interface, stable guest address and start-at-boot enabled. Install Docker
+  Engine and the Compose plugin in the guest. Run every command there.
+  Enable Docker at boot and test reachability after rebooting the guest.
+
+Use a dedicated Docker host or VM if service names or published ports collide.
+The database migration helper mounts the local Docker socket and has host-level
+Docker access. Only run a trusted release. Allow outbound access to GHCR,
+Docker Hub and Alpine package mirrors. Check image access before stopping a
+working installation. The optional turn and telemetry-writer profiles need
+separate image access checks.
+
+## First installation
+
+Download `serviceradar-compose-<version>.tar.gz` and its matching `.sha256`
+from the same [GitHub release](https://github.com/carverauto/serviceradar/releases).
+In a fresh persistent parent directory containing only that pair, run:
+
+```sh
+docker compose version
+docker info --format '{{.DockerRootDir}}'
+df -h
+sha256sum -c serviceradar-compose-*.tar.gz.sha256 && tar -xzf serviceradar-compose-*.tar.gz
+cd serviceradar
+cp .env.example .env
+```
+
+Stop on any error. Edit `.env` before startup. Set `SERVICERADAR_HTTP_PORT`
+and `SERVICERADAR_HTTPS_PORT` for web access and `SERVICERADAR_SYSLOG_PORT`
+for both TCP and UDP senders. The sample uses alternate host ports. If you
+omit these settings, Compose publishes HTTP on 80, HTTPS on 443 and syslog
+on 514. Keep the project name and volume prefix at their defaults.
+Keep localhost for tunneled access. For a
+reverse proxy, set SERVICERADAR_HOST to its DNS name and terminate TLS with a
+certificate matching that name. The bundled web certificate covers localhost,
+not an arbitrary NAS address.
+
+Check host listeners and Docker port mappings against the rendered ports.
+Restrict access with the host or upstream firewall, including NATS, syslog,
+OTLP and the data service. Never expose the entire host to the Internet.
+The rendered configuration and bootstrap logs can contain secrets. Keep them
+private. Give the application user write access to logs and the rules directory
+(default UID 10001 for web-ng).
+
+```sh
+docker compose config --quiet
+docker compose config
+docker ps --format '{{.Ports}}'
+docker compose pull
+docker compose up -d --no-build
+docker compose ps -a
+docker compose logs config-updater
+```
+
+Check that bootstrap and migration jobs exit with status zero and long-running
+services stay up. For a private first login with the sample HTTP port, run
+`ssh -L 18080:localhost:18080 user@host.example.com` on your workstation and visit
+<http://localhost:18080>. Use the generated root@localhost password shown by
+config-updater. Verify agent connectivity in the UI and record a test inventory
+item. Restart the host and confirm login, the item and agent connectivity.
+
+## Upgrade and recovery
+
+1. Download and verify the new archive in a different parent directory.
+   Extract it there. Read the release notes for database migration requirements.
+2. Stop the old project with `docker compose down` **without -v**. Never remove
+   or prune its volumes. Take a consistent offline backup of all project volumes
+   (including database, credentials, keys and NATS) and the entire old project
+   directory. On a dedicated VM a powered-off full VM backup covers both when
+   all data disks are included. On NAS systems include Docker's volume storage
+   in addition to the project share. Verify the backup can be restored.
+3. Copy the saved .env, operator rules, logs and any configured seed directory
+   into the new project, preserving permissions. Keep the same project name,
+   volume prefix and Docker host. Repeat the configuration, pull and startup
+   checks above. Verify the existing login, inventory item and connected agent.
+4. If migration or verification fails, stop the new project, restore the full
+   matching offline volume backup and old directory together and start the old
+   project with `docker compose up -d --no-build`. Repeat the login and data
+   checks. Never start old database binaries against upgraded data files.
