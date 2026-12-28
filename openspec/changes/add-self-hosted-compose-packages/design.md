@@ -42,8 +42,8 @@ Package the released Compose files under a single DSM project with an explicit
 Container Manager dependency and an unprivileged package account. Use the
 worker for project creation, start and stop. The initial trial targets fresh
 installs only. Exclude the legacy database migration helper that needs the
-Docker socket. Keep internal services on the project network and publish web
-access only on loopback for the default trial. Retain data under
+Docker socket. Keep internal services on the project network and publish
+HTTP only on loopback in both builds. Retain data under
 `SYNOPKG_PKGVAR/data` using service-specific bind mounts.
 Verify DSM package state, project state and web reachability independently.
 
@@ -53,10 +53,9 @@ the administrator directory. Do not pass the value in Compose settings or log
 the upstream bootstrap output. Remove the staging file once seeded. Existing
 installations keep their credentials through restarts and upgrades.
 
-Package Center uninstall keeps application data by default. Offer an unchecked
-"Delete ServiceRadar data permanently" option that warns about the database,
-credentials, keys, configuration and history. Only an explicit uninstall
-selection authorizes removal. Missing or invalid input preserves data.
+To enforce [data retention](specs/docker-compose-stack/spec.md#scenario-uninstall-and-preserve-data),
+stage data for removal only when DSM reports `UNINSTALL` with
+`wizard_sr_delete=true` and `wizard_sr_keep=false`.
 
 Use the DSM package account and keep the Docker socket inaccessible. Preserve
 the container UIDs and private database modes. On confirmed removal only,

@@ -21,6 +21,7 @@
 - [ ] 3.3 Validate upgrades and backup restore before claiming platform support.
 - [ ] 3.4 Verify the fresh-install wizard and sign in with the chosen password on DSM.
 - [x] 3.5 Verify a DSM-supported cleanup mechanism without granting Docker access to package scripts or containers.
-- [ ] 3.6 Add the optional uninstall choice and tests for default retention, explicit deletion, cancellation, upgrades, ownership checks and incomplete cleanup.
+- [x] 3.6 Add the optional uninstall choice and tests for default retention, explicit deletion, upgrades and failed staging.
+- [ ] 3.6.1 Cover cancellation, ownership checks and incomplete cleanup.
 - [ ] 3.7 Exercise both choices in Package Center with synthetic data, verify unrelated files survive, and test sign-in after reinstall.
 - [ ] 3.8 Verify HTTPS enrollment, mTLS check-in, configuration and newly ingested telemetry from a separate agent host.

@@ -28,6 +28,8 @@ ServiceRadar is a self-hosted, Apache-2.0 open-source network management, IT obs
 
 For Unraid, Synology DSM or a Linux VM on Proxmox VE, see the
 [self-hosted Compose release guide](./docker/compose/self-hosted.md).
+For native Synology installation through Package Center, see the
+[SPK trial guide](./build/packaging/synology/README.md).
 
 Start the full stack locally with automatic mTLS certificate generation, NATS JetStream, CloudNativePG (TimescaleDB + pgvector), Dgraph, `core-elx`, `web-ng`, `agent-gateway`, a local `agent`, and Caddy:
 
