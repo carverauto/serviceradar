@@ -16,32 +16,39 @@ ServiceRadar SHALL preserve missing-only fixed-UUID seeding for Standard and any
 - **AND** a valid custom numeric OID remains selectable for a custom template or explicit target even when no discovery evidence or MIB exists
 
 ### Requirement: Device SNMP configuration preserves existing polling
-ServiceRadar SHALL preview and apply device SNMP monitoring changes through existing SNMP profiles, UUID-backed templates and explicit targets by comparing actual effective before-and-after compiled configs per eligible agent (resolving each agent's profile from its host device and `agent_ids` before target expansion, ownership and credential resolution) through a shared authorized domain service and HTTP JSON API.
+ServiceRadar SHALL preview and apply device SNMP monitoring changes through existing SNMP profiles, UUID-backed templates and explicit targets by comparing actual effective before-and-after compiled configs per eligible agent under the active profile-resolution, target-placement or ownership, target-limit or capacity, merge and credential-resolution rules, rejecting any profile or explicit-target mutation that would exceed target limits or lose existing coverage, through a shared authorized domain service and HTTP JSON API.
 
 #### Scenario: Explicit target preserves interface polling on a shared query profile
-- **GIVEN** two devices are selected by the same enabled query profile resolved by an eligible agent with interface polling
+- **GIVEN** two devices are selected by the same enabled query profile under the active assignment model with interface polling and spare target-limit or capacity headroom
 - **WHEN** an authorized operator previews and applies two drive table columns for one device via a new explicit `SNMPTarget` on that profile
-- **THEN** the preview identifies the effective profile, owning agent, profile interval, walk limits, credential availability and poll cost
+- **THEN** the preview identifies the effective profile, owning agent(s), profile interval, walk limits, credential availability and poll cost
 - **AND** the explicit target carries forward the device's existing interface OIDs alongside the drive columns so explicit-over-query target precedence preserves interface polling
-- **AND** exactly one eligible agent receives one copy of each requested column for that device while the other device retains interface polling and gains no drive OIDs
+- **AND** the assigned owning agent(s) receive one copy of each requested column for that device while the other device retains interface polling and gains no drive OIDs
+
+#### Scenario: Explicit target blocked when it would exceed target limits or lose coverage
+- **GIVEN** an enabled query profile is already at its active per-agent target limit where adding an explicit `SNMPTarget` for an already-matched device increases the pre-merge target count above `snmp_max_targets`
+- **WHEN** an authorized operator previews or attempts to apply that explicit target through the shared domain service or HTTP JSON API
+- **THEN** preview reports the target-limit refusal and resulting coverage loss across the profile
+- **AND** apply rejects the mutation without writing the target or dropping existing interface polling
 
 #### Scenario: Shared query profile edit separates matched count from effective impact
-- **GIVEN** an enabled query profile resolved by an eligible agent matches multiple devices, including one device already overridden by an explicit `SNMPTarget`
+- **GIVEN** an enabled query profile matches multiple devices under the active assignment model, including one device already overridden by an explicit `SNMPTarget`
 - **WHEN** an authorized operator previews attaching a UUID-backed template to that shared profile
-- **THEN** the before-and-after preview separately reports total query-matched devices, devices whose effective compiled target will change, unchanged explicit-target overrides that retain their existing OIDs and any skipped devices
-- **AND** applying the update compiles through existing template resolution and shared OID-set deduplication without silently claiming the explicit target changed
+- **THEN** the before-and-after preview separately reports total query-matched devices, devices whose effective compiled target will change, unchanged explicit-target overrides that retain their existing OIDs and any ineligible, uncovered or skipped devices
+- **AND** applying the update compiles through existing template resolution and shared OID-set deduplication without claiming the explicit target changed
 
-#### Scenario: New profile preview checks agent-host resolution and coverage displacement
-- **GIVEN** an operator proposes a new higher-priority profile whose query matches only a remote device or matches an agent host currently resolving another profile
+#### Scenario: New profile preview checks active assignment and coverage displacement
+- **GIVEN** an operator proposes a new profile that, under the active profile-resolution or placement model, receives no owning agent or displaces unrelated targets or interface polling
 - **WHEN** the preview compares effective before-and-after compiled configs per eligible agent
-- **THEN** the preview reports when no agent resolves the new profile or when an agent switching to the new profile would displace unrelated targets or interface polling
-- **AND** the workflow directs the operator to the existing effective profile or an explicit target when the proposed new profile cannot preserve coverage
+- **THEN** the preview reports the unpolled target or displaced coverage
+- **AND** the workflow directs the operator to the existing effective profile or a limit-checked explicit target and refuses coverage-losing mutations
 
-#### Scenario: Empty-OID query profile and unconfigured device eligibility
-- **GIVEN** an eligible agent resolves an enabled query profile with no template OIDs (reported as No OIDs), or no eligible agent resolves an enabled profile covering the device
+#### Scenario: Empty template input, conflicting OIDs and unconfigured eligibility are distinct
+- **GIVEN** a device is under an enabled query profile whose templates name no OIDs (`No OIDs`), under a profile whose non-empty template OIDs conflict on the same canonical OID (`ambiguous_oid`), or not covered by any eligible profile under the active assignment model
 - **WHEN** an authorized operator previews monitoring setup for that device
-- **THEN** the preview reports that an empty-OID query profile compiles zero query targets and guides the operator to attach a validated UUID template to the resolved profile, add an explicit target on it or configure an eligible profile with prerequisites checked
-- **AND** conflicting OID definitions or missing credentials are reported with their source without modifying active polling or exposing secret material
+- **THEN** an empty-OID query profile is reported as **No OIDs** with guidance to attach a validated UUID template or add a limit-checked explicit target
+- **AND** a conflicting-OID profile is distinguished from **No OIDs**, identifies the conflicting OID and its sources, and directs the operator to resolve the conflict instead of attaching another template
+- **AND** missing prerequisites (such as no eligible profile, unreachable host or missing credentials) are reported without modifying active polling or exposing secret material
 
 #### Scenario: Rollback restores original source and mutations are RBAC-checked and audited
 - **WHEN** a caller without profile management permission submits a mutation, an authorized operator saves a valid change, or an operator rolls back newly created versus pre-existing resources

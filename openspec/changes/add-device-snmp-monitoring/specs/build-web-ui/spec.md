@@ -22,12 +22,12 @@ Device Details SHALL show authorized device SNMP readings, their polling source 
 - **AND** it retains last observation times and offers only actions permitted to the viewer
 
 ### Requirement: Configure device monitoring from Device Details
-Device Details SHALL use shared authenticated JSON-backed operations for catalog browsing, vendor template materialization, before-and-after per-agent preview and profile or target configuration with the same RBAC permissions, validation and audit as other clients.
+Device Details SHALL use shared authenticated JSON-backed operations for catalog browsing, vendor template materialization, before-and-after per-agent preview and guarded profile or target configuration with the same RBAC permissions, validation and audit as other clients.
 
 #### Scenario: First setup and source eligibility
-- **WHEN** an operator with profile management permission opens the SNMP tab for an unconfigured device or a device under an enabled query profile with no OIDs
-- **THEN** the page explains agent-resolved source eligibility, defaults to the existing effective profile or explicit target setup path when a new profile would have no polling agent or would displace existing coverage, and provides a searchable catalog covering seeded product, plugin, custom and materializable vendor browsing templates plus arbitrary valid numeric OIDs
-- **AND** preview compares before-and-after effective agent configs to distinguish existing interface polls, newly requested readings, query-matched count versus effectively changed targets, unchanged explicit-target overrides, displaced targets, missing prerequisites and conflicting definitions
+- **WHEN** an operator with profile management permission opens the SNMP tab for an unconfigured device, a device under an enabled query profile with empty template input (`No OIDs`), or a profile blocked by conflicting template OIDs
+- **THEN** the page explains source eligibility under the active profile-resolution and placement model, distinguishes empty template input from conflicting OID definitions, defaults to the existing effective profile or a limit-checked explicit target when a new profile would have no owning agent or would lose coverage, and provides a searchable catalog covering seeded product, plugin, custom and materializable vendor browsing templates plus arbitrary valid numeric OIDs
+- **AND** preview compares before-and-after effective agent configs to distinguish existing interface polls, newly requested readings, query-matched count versus effectively changed targets, unchanged explicit-target overrides, target-limit or capacity blocks, displaced targets, missing prerequisites and conflicting definitions
 - **AND** the page distinguishes settings saved, configuration delivered to the agent and first reading received from ordinary polling
 
 #### Scenario: Read-only user
