@@ -182,7 +182,7 @@ func TestCollector_Counter32WireGauge(t *testing.T) {
 	points := drainDataPoints(collector)
 	require.Len(t, points, 1)
 	require.Equal(t, TypeGauge, points[0].DataType)
-	require.Equal(t, float64(512), points[0].Value)
+	require.InDelta(t, 512.0, points[0].Value, 0)
 	require.Equal(t, 0, points[0].CounterWidth)
 	require.False(t, points[0].IsMonotonic)
 	require.Empty(t, points[0].Kind)
