@@ -8,11 +8,8 @@ defmodule ServiceRadar.Monitoring.OcsfEvent do
   table carries every attribute here (`priv/starrocks/0036`); a row loaded
   before 0036 has nil for the fields that file added.
 
-  EventWriter (`ServiceRadar.EventWriter.Processors.Events`
-  and the processors that emit events) is the only writer, after a JetStream
-  hop. Core produces an event through
-  `ServiceRadar.Events.OcsfEventPublisher`, which applies the out-of-service
-  device suppression and runs the northbound event handlers.
+  For event publication, suppression and storage semantics, see
+  `ServiceRadar.Events.OcsfEventPublisher`.
   """
 
   use Ash.Resource,

@@ -39,9 +39,8 @@ defmodule ServiceRadar.Inventory.InterfaceThresholdWorker do
   - metric details including interface info
   - threshold configuration metadata
 
-  Events are published through `ServiceRadar.Events.OcsfEventPublisher`:
-  EventWriter stores them in the active telemetry backend, loads the
-  warehouse in batches and applies stateful alert rules once per event.
+  For storage and alert candidate generation, see
+  `ServiceRadar.Events.OcsfEventPublisher`.
   """
 
   use Oban.Worker,

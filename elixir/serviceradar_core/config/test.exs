@@ -382,8 +382,8 @@ config :serviceradar_core,
   event_batcher_enabled: false,
   health_check_runner_enabled: false,
   health_check_registrar_enabled: false,
-  # No NATS in the sandbox. Route supported events and metrics through the
-  # test-only Rust writer port on the current test's database connection.
+  # For sandbox routing and persistence, see the Core README section
+  # "Telemetry integration tests".
   internal_telemetry_publisher: ServiceRadar.TestSupport.InlineTelemetryPublisher,
   service_heartbeat_enabled: false,
   spiffe_cert_monitor_enabled: false,

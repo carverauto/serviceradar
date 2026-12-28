@@ -385,8 +385,7 @@ defmodule ServiceRadar.Camera.AnalysisWorkerAlertRouter do
     %{"name" => name, "type" => "string", "value" => value}
   end
 
-  # Published to JetStream; the returned event carries the id and time the
-  # alert links. EventWriter broadcasts once it is stored.
+  # The alert references the generated ID and time before the row is visible.
   defp record_event(attrs, _actor), do: OcsfEventPublisher.publish(attrs, family: :camera)
 
   defp create_alert(attrs, actor) do

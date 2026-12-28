@@ -9,10 +9,9 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
 
   `publish/2`:
 
-    1. builds the event from the `OcsfEvent` attributes, assigning `id` and
-       `time` when absent, so the caller holds the event's identity before it
-       is stored when the publisher generates the ID. Caller-provided IDs
-       are preserved on the wire. The writer remaps non-v7 IDs on storage;
+    1. fills in missing `time` and `id` fields. Generated UUIDv7 IDs identify
+       the stored row. The publisher sends caller-provided IDs on the wire,
+       and the writer derives a UUIDv7 from the event time and ID for non-v7 IDs.
     2. suppresses an operational event for a device that is out of service;
     3. does not publish a synthetic liveness probe, which must never be stored;
     4. publishes durably (`ServiceRadar.NATS.DurablePublish`): a failed

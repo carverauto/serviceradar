@@ -1045,9 +1045,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       raw_data: normalize_scan_activity_raw_payload(context.payload)
     }
 
-    # The deterministic id makes a re-ingested scan the same event, which
-    # EventWriter stores once; a deferred scan's later upload is a new state and
-    # so a distinct event.
+    # Include the state in the replay identity so a deferred scan's later
+    # upload produces a distinct event.
     case OcsfEventPublisher.publish(row, family: :inventory) do
       {:error, reason} when reason != :suppressed ->
         Logger.warning("Failed to publish endpoint inventory scan event",
