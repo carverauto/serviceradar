@@ -273,15 +273,7 @@ async fn collect_docker_identities(config: &Config, root: &Path) -> Result<Colle
 #[cfg(unix)]
 async fn collect_docker_status(config: &Config, root: &Path) -> Result<CollectedIdentities> {
     use serviceradar_workload_identity::docker::status;
-    let path = config
-        .runtime
-        .as_ref()
-        .and_then(|r| r.socket.as_deref())
-        .filter(|s| !s.as_os_str().is_empty())
-        .or(config.docker_endpoint.as_deref())
-        .filter(|s| !s.as_os_str().is_empty())
-        .unwrap_or(Path::new("/var/run/docker.sock"));
-    let socket = root.join(path.strip_prefix("/").unwrap_or(path));
+    let socket = resolve_docker_status_socket(config, root)?;
     let result = status::collect(&socket, config.max_identities).await?;
     Ok(CollectedIdentities {
         // Do not forward the host path or any raw Docker response.
@@ -289,6 +281,40 @@ async fn collect_docker_status(config: &Config, root: &Path) -> Result<Collected
         identities: result.identities,
         degradation_reason: result.degradation.map(str::to_owned),
     })
+}
+
+#[cfg(unix)]
+fn resolve_docker_status_socket(config: &Config, root: &Path) -> Result<PathBuf> {
+    let explicit = config
+        .runtime
+        .as_ref()
+        .and_then(|runtime| nonblank_path(runtime.socket.as_deref()))
+        .or_else(|| nonblank_path(config.docker_endpoint.as_deref()));
+
+    let path = match explicit {
+        Some(path) => path.to_path_buf(),
+        None => discover_docker_endpoint(root, None)
+            .ok_or_else(|| anyhow::anyhow!("no_docker_endpoint_discovered"))?
+            .path,
+    };
+
+    Ok(if root == Path::new("/") {
+        path
+    } else {
+        root.join(path.strip_prefix("/").unwrap_or(&path))
+    })
+}
+
+#[cfg(unix)]
+fn nonblank_path(path: Option<&Path>) -> Option<&Path> {
+    let path = path?;
+    match path.to_str() {
+        Some(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| Path::new(trimmed))
+        }
+        None => (!path.as_os_str().is_empty()).then_some(path),
+    }
 }
 
 fn runtime_kind(config: &Config) -> Option<String> {
@@ -405,73 +431,5 @@ fn default_max_identities() -> usize {
 }
 
 #[cfg(test)]
-mod addon_config_contract_tests {
-    use super::{Config, DEFAULT_SPOOL_DIR};
-    use std::path::PathBuf;
-
-    /// fj#4383 add-on config contract test: decodes the committed
-    /// core-emitted `config_json` fixture with the REAL daemon decoder so
-    /// core's delivery-path emitter and this struct cannot drift apart.
-    /// Regenerate the fixture with
-    /// `cd elixir/serviceradar_core && mix serviceradar.gen.addon_contract_fixtures`.
-    const CORE_EMITTED_FIXTURE: &str = include_str!(
-        "../../../../go/pkg/agent/testdata/addonconfig_contract/workload-identity.json"
-    );
-
-    #[test]
-    fn decodes_core_emitted_contract_fixture() {
-        let cfg: Config = serde_json::from_str(CORE_EMITTED_FIXTURE)
-            .expect("core-emitted workload-identity config_json must decode with the real decoder");
-
-        assert!(cfg.enabled);
-        assert_eq!(cfg.root, Some(PathBuf::from("/")));
-        assert_eq!(cfg.refresh_interval_s, 120);
-        assert_eq!(cfg.max_identities, 50_000);
-        assert_eq!(cfg.cluster_name.as_deref(), Some("demo-cluster"));
-
-        let runtime = cfg.runtime.expect("runtime section present");
-        assert_eq!(runtime.kind.as_deref(), Some("containerd"));
-        assert_eq!(
-            runtime.socket,
-            Some(PathBuf::from("/run/containerd/containerd.sock"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn failed_status_poll_preserves_the_previous_snapshot() {
-        use super::{collect_once, fs};
-        let root = tempfile::tempdir().unwrap();
-        let mut cfg: Config = serde_json::from_str(
-            r#"{"enabled":true,"runtime":{"type":"docker-status","socket":"/missing.sock"}}"#,
-        )
-        .unwrap();
-        cfg.root = Some(root.path().to_path_buf());
-        cfg.spool_dir = root.path().to_path_buf();
-        let latest = cfg.spool_dir.join("latest.json");
-        let previous = r#"{"observed_at_unix_nano":1,"identities":[]}"#;
-        fs::write(&latest, previous).unwrap();
-        let err = collect_once(&cfg).await.unwrap_err();
-        assert_eq!(err.to_string(), "Docker status list unavailable");
-        assert_eq!(fs::read_to_string(latest).unwrap(), previous);
-    }
-
-    #[test]
-    fn explicit_blank_paths_use_operational_defaults() {
-        let cfg: Config = serde_json::from_str(
-            r#"{
-                "root": "  ",
-                "spool_dir": "",
-                "refresh_interval_s": 60,
-                "max_identities": 50000
-            }"#,
-        )
-        .expect("blank path config must decode");
-
-        assert_eq!(
-            cfg.root, None,
-            "blank root must retain live-node / behavior"
-        );
-        assert_eq!(cfg.spool_dir, PathBuf::from(DEFAULT_SPOOL_DIR));
-    }
-}
+#[path = "workload_identity/tests.rs"]
+mod addon_config_contract_tests;
