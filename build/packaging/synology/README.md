@@ -1,7 +1,7 @@
 # Synology Package Center trial
 
 This target wraps a trusted, checksummed ServiceRadar Compose release from
-the same source version. It is for fresh installations on x86_64 DSM 7.2.1+
+the same source version. It is for fresh installations on x86_64 DSM 7.2.1-69057+
 with Container Manager 20.10.23-1432+. It does not migrate pre-existing
 Compose projects or include optional Compose profiles.
 The result is unsigned. Do not disable DSM signature checks or change global
@@ -22,6 +22,10 @@ The builder writes the SPK and a SHA256 sidecar beside the archive. Use
 a higher revision when rebuilding for the same application version.
 
 ## Install and test
+
+The install scripts have been checked in isolation on DSM. A fresh install
+through the graphical wizard and sign-in with the chosen password still
+need verification.
 
 1. Check that the host has no existing ServiceRadar project, containers or
    volumes and that TCP port 18080 on loopback is free. Check available Docker
