@@ -5,7 +5,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
   alias ServiceRadar.EventWriter.Config.Options
   alias ServiceRadar.EventWriter.Config.Streams
   alias ServiceRadar.EventWriter.Config.Validation
-  alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
 
   def default_streams, do: streams(:default)
 
@@ -16,7 +15,7 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
       # The shared `events` stream is owned by the otel log-collector when it
       # runs. Its bounded discard-old fallback shape (SERVICERADAR_JS_EVENTS_
       # FALLBACK_*, 24h) is applied by apply_jetstream_sizes/2 to every consumer
-      # of `events`; EventWriter reconciles it only while it holds the claim.
+      # of `events`; Core reconciles it only while it holds the claim.
       %{
         name: "EVENTS",
         stream_name: "events",
@@ -79,7 +78,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
         name: "LOGS",
         stream_name: "events",
         subject: "logs.>",
-        processor: ServiceRadar.EventWriter.Processors.Logs,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -117,7 +115,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
         name: "SIEM_CAUSAL",
         stream_name: "events",
         subject: "siem.events.>",
-        processor: AnalyticsSignals,
         batch_size: 100,
         batch_timeout: 1_000
       },

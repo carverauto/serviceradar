@@ -404,12 +404,11 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
                259_200_000_000_000
     end
 
-    test "routes MTR trace results to the Mtr processor from a dedicated stream" do
+    test "provisions a dedicated stream for MTR trace results" do
       mtr = Enum.find(Config.default_streams(), &(&1.name == "MTR_RESULTS"))
 
       assert mtr.stream_name == "mtr_results"
       assert mtr.subject == "mtr.results.>"
-      assert mtr.processor == ServiceRadar.EventWriter.Processors.Mtr
       # The publisher sends a Nats-Msg-Id per trace; the stream must dedupe it.
       assert mtr.stream_duplicate_window > 0
       publisher_subject = MtrResultPublisher.subject()
@@ -429,8 +428,7 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
       assert analytics_predictions.stream_name == "analytics_predictions"
       assert analytics_predictions.subject == "signals.analytics.predictions.>"
 
-      assert analytics_predictions.processor ==
-               ServiceRadar.EventWriter.Processors.AnalyticsSignals
+      assert analytics_predictions.name in ServiceRadar.TelemetryWriter.StateStreamSpec.ordered_stream_names()
 
       # Verdicts must survive core outages >30m: the shared events stream's
       # MaxAge is pinned to 30m by the otel collector, so the dedicated stream
@@ -469,11 +467,10 @@ defmodule ServiceRadar.EventWriter.StreamValidationTest do
       end
     end
 
-    test "stream processors are valid modules when configured" do
-      for stream <- Config.default_streams(), processor = Map.get(stream, :processor) do
-        assert is_atom(processor)
-        # Processor module name should contain "Processors"
-        assert String.contains?(Atom.to_string(processor), "Processors")
+    test "stream declarations contain no Elixir ingestion handlers" do
+      for stream <- Config.default_streams() ++ Config.default_flow_streams() do
+        refute Map.has_key?(stream, :processor), stream.name
+        refute stream.subject == "bmp.events.>"
       end
     end
   end

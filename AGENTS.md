@@ -176,8 +176,7 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   agent→gateway→core gRPC `StreamStatus` path that writes sysmon metrics directly
   to the database is the one known exception, being migrated to JetStream (see
   `openspec/changes/add-causal-anomaly-detection`). Status-path MTR traces
-  still travel on `mtr.results.>` and are stored by the EventWriter `Mtr`
-  processor after core publishes them. A scheduled trace under a current
+  use `mtr.results.>` (see `MtrResultPublisher`). A scheduled trace under a current
   `serviceradar.mtr.scheduled_trace` grant is an edge record stored by
   `ServiceRadar.Edge.Projectors.ScheduledMtrTrace` after that JetStream
   delivery, not from `mtr.results.>`. Do not add new direct-to-DB

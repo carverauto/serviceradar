@@ -7,9 +7,8 @@ defmodule ServiceRadar.EventWriter.Config.Options do
   @default_batch_timeout 1_000
   @default_consumer_name "serviceradar-event-writer"
 
-  # Flow-control defaults. The Broadway producer uses JetStream pull consumers
-  # and requests at most this many NATS messages per pull request. These are
-  # messages, not expanded metric rows; high-payload streams should stay small.
+  # JetStream pull limits count messages before expansion into metric rows.
+  # Keep batches small for streams with large payloads.
   @default_consumer_pull_batch_size 16
   @default_consumer_lag_poll_interval_ms 30_000
 
@@ -42,7 +41,7 @@ defmodule ServiceRadar.EventWriter.Config.Options do
   def default_consumer_lag_poll_interval_ms, do: @default_consumer_lag_poll_interval_ms
 
   @doc """
-  Returns the default Broadway processor concurrency.
+  Returns the compatibility default for the legacy `:processor_concurrency` setting.
   """
   def default_processor_concurrency, do: @default_processor_concurrency
 

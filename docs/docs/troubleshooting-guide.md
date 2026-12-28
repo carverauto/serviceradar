@@ -137,7 +137,7 @@ docker logs serviceradar-flow-collector-mtls | grep "Received.*bytes from"
 kubectl logs -l app=serviceradar-flow-collector | grep "Received.*bytes from"
 
 # 4. Check NATS stream
-nats stream info events
+nats stream info flows
 
 # 5. Query the warehouse directly (flows are stored only in StarRocks)
 mysql -h <STARROCKS_FE_HOST> -P 9030 -u root -p \
@@ -487,25 +487,24 @@ See [Device Configuration](./netflow.md#device-configuration) for full examples.
 Enable debug logging and measure:
 1. UDP receipt → parse complete
 2. Parse complete → NATS publish
-3. NATS publish -> core-elx processing
-4. Core-elx processing -> database write
+3. NATS publish -> Rust writer processing
+4. Rust writer processing -> StarRocks Stream Load
 
 **Bottleneck Identification:**
 
 ```bash
-# Check NATS JetStream lag
-nats stream info events
+# Check pending and unacknowledged messages for each flow consumer
+nats consumer list flows
 
-# Check core-elx ingestion throughput
-docker logs serviceradar-core | grep "EventWriter"
+# Check for ingestion errors
+docker compose logs --tail 100 telemetry-writer
 ```
 
 **Solutions:**
 
 - **Collector bottleneck**: Increase `batch_size`, more CPU
 - **NATS bottleneck**: Scale NATS cluster, check disk I/O
-- **Core-elx ingestion bottleneck**: Scale core replicas or tune Broadway batches
-- **Database bottleneck**: Scale CNPG, optimize indexes, partition tables
+- For growing consumer lag, check the writer logs for StarRocks Stream Load failures. See [Flow storage and delivery](./netflow.md#flow-storage-and-delivery).
 
 ### Still Having Issues?
 
@@ -519,7 +518,7 @@ docker logs --tail 1000 netflow-collector > netflow-collector.log
 docker stats netflow-collector
 
 # NATS stream info
-nats stream info events > nats-stream-info.txt
+nats stream info flows > nats-stream-info.txt
 
 # Warehouse flow count (flows are stored only in StarRocks)
 mysql -h <STARROCKS_FE_HOST> -P 9030 -u root -p -e "SELECT

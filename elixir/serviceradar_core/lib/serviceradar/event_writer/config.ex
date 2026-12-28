@@ -1,6 +1,10 @@
 defmodule ServiceRadar.EventWriter.Config do
   @moduledoc """
-  Configuration management for the EventWriter.
+  Core's JetStream declarations and consumer sizing for the Rust telemetry writer.
+
+  The application key and durable names are shared with existing deployments.
+  Core provisions streams, reconciles ownership and reports lag. These settings
+  do not start an Elixir ingestion pipeline.
 
   Loads configuration from application environment and environment variables,
   with support for multi-stream configurations.
@@ -26,7 +30,7 @@ defmodule ServiceRadar.EventWriter.Config do
 
   ## Environment Variables
 
-  - `EVENT_WRITER_ENABLED` - Enable/disable the EventWriter (default: false)
+  - `EVENT_WRITER_ENABLED` - Enable Core stream management (default: false)
   - `EVENT_WRITER_NATS_URL` - NATS connection URL (e.g., nats://localhost:4222)
   - `EVENT_WRITER_NATS_CREDS_FILE` - Path to NATS .creds file (JWT auth)
   - `EVENT_WRITER_BATCH_SIZE` - Batch size for inserts (default: 100)
@@ -35,10 +39,8 @@ defmodule ServiceRadar.EventWriter.Config do
   - `EVENT_WRITER_CONSUMER_LAG_POLL_INTERVAL_MS` - JetStream consumer lag poll interval (default: 30000)
   - `EVENT_WRITER_OWNERSHIP_RECONCILE_INTERVAL_MS` - stream ownership reconcile tick (default: 300000)
   - `EVENT_WRITER_OWNERSHIP_GRACE_PERIOD_MS` - how long a stream with no `serviceradar.owner`
-    claim stays unclaimed before EventWriter claims it (default: 900000)
-  - `EVENT_WRITER_WORKERS` - how many core replicas run EventWriter workers on the shared
-    durables (default: 1). The Helm chart renders it from the core replica count; it scales
-    each shared durable's `max_ack_pending` and divides the StarRocks Stream Load budget
+    claim stays unclaimed before Core claims it (default: 900000)
+  - `EVENT_WRITER_WORKERS` - replica count used to size shared durables (default: 1)
   - `SERVICERADAR_JS_<STREAM>_MAX_BYTES`, `SERVICERADAR_JS_<STREAM>_FALLBACK_MAX_BYTES` and
     `_FALLBACK_REPLICAS` - JetStream stream sizes, see `jetstream_sizes_from_env!/1`
   """
@@ -55,7 +57,6 @@ defmodule ServiceRadar.EventWriter.Config do
   @default_flow_pull_batch_size 64
   @default_flow_max_ack_pending 1024
 
-  # See coordinator_stream?/1 for why each stays on the coordinator.
   @coordinator_streams ~w(ANALYTICS_PREDICTIONS ARANCINI_CAUSAL ARANCINI_PEERS ARANCINI_ROUTERS SIEM_CAUSAL K8S_INVENTORY TRIVY)
 
   defstruct [
@@ -116,7 +117,6 @@ defmodule ServiceRadar.EventWriter.Config do
   @type stream_config :: %{
           required(:name) => String.t(),
           required(:subject) => String.t(),
-          optional(:processor) => module() | nil,
           optional(:stream_name) => String.t() | nil,
           optional(:batch_size) => pos_integer() | nil,
           optional(:batch_timeout) => pos_integer() | nil,
@@ -140,8 +140,8 @@ defmodule ServiceRadar.EventWriter.Config do
         }
 
   @typedoc """
-  JetStream sizes for the streams EventWriter creates: `max_bytes` and optional
-  `replicas` for the streams only EventWriter creates, and the fallback size and
+  JetStream sizes for the streams Core creates: `max_bytes` and optional
+  `replicas` for the streams only Core creates, and the fallback size and
   replicas for the streams a collector may own. Keys are JetStream stream names.
   """
   @type jetstream_sizes :: %{
@@ -153,7 +153,7 @@ defmodule ServiceRadar.EventWriter.Config do
         }
 
   @doc """
-  Loads the EventWriter configuration from the application environment.
+  Loads the stream configuration from the application environment.
   """
   @spec load() :: t()
   def load do
@@ -186,7 +186,7 @@ defmodule ServiceRadar.EventWriter.Config do
       ack_wait_ns: Options.load_ack_wait_ns(config),
       max_deliver: Options.load_max_deliver(config),
       consumer_lag_poll_interval_ms: Options.load_consumer_lag_poll_interval_ms(config),
-      # Non-flow pipelines keep the legacy no_wait + timer path (pull_expires_ns nil/0).
+      # Only flow consumers set an explicit long-poll expiry here.
       pull_expires_ns: 0,
       ownership_reconcile_interval_ms: Options.load_ownership_reconcile_interval_ms(config),
       ownership_grace_period_ms: Options.load_ownership_grace_period_ms(config),
@@ -197,10 +197,7 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
-  How many core replicas run EventWriter workers bound to the shared durables,
-  from `EVENT_WRITER_WORKERS` (default 1). It is the configured replica count,
-  not a live membership count: a replica that is down only leaves part of the
-  budget unused.
+  Configured replica count for sizing shared consumer limits.
   """
   @spec worker_count() :: pos_integer()
   def worker_count do
@@ -211,44 +208,26 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
-  Whether a stream is consumed by the coordinator alone rather than by every
-  worker replica.
-
-  Some streams feed processors that rely on one EventWriter processing a
-  batcher's batches one at a time: they read current state and write a merge of
-  it without a lock or a version fence, so two replicas processing the same key
-  at once would lose or duplicate a transition. They stay on the coordinator
-  until those processors serialize per key themselves.
-
-    * `ANALYTICS_PREDICTIONS` - anomaly episodes merge `producer_states` from an
-      unlocked read and have no unique open-episode index.
-    * `SIEM_CAUSAL` - causal prediction events decide "new transition" from
-      a read of existing ids, then replace.
-    * `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `ARANCINI_ROUTERS` - the Rust
-      telemetry writer handles BMP ingestion. Core's BMP projector uses the
-      source stream sequence to order peer and router transitions.
-    * `K8S_INVENTORY` - public endpoint snapshots soft-delete rows missing from
-      the snapshot with no fence against an older snapshot committing last.
-    * `TRIVY` - report and finding upserts are last-arrival-wins with unsorted
-      multi-row upserts.
+  Whether Core budgets one durable for this stream across all replicas.
+  The Rust writer manages ordered consumption and leases. This classification
+  is used to size the consumer, independently of the worker that owns it.
   """
   @spec coordinator_stream?(map()) :: boolean()
   def coordinator_stream?(stream) when is_map(stream),
     do: Map.get(stream, :name) in @coordinator_streams
 
-  @doc "The config a worker replica consumes: every stream not kept on the coordinator."
+  @doc "Selects streams sized for shared workers."
   @spec for_workers(t()) :: t()
   def for_workers(%__MODULE__{streams: streams} = config),
     do: %{config | streams: Enum.reject(streams, &coordinator_stream?/1)}
 
-  @doc "The config the coordinator-only pipeline consumes: the streams kept on the coordinator."
+  @doc "Selects streams sized for a single coordinator."
   @spec for_coordinator(t()) :: t()
   def for_coordinator(%__MODULE__{streams: streams} = config),
     do: %{config | streams: Enum.filter(streams, &coordinator_stream?/1)}
 
   @doc """
-  How many EventWriter pipelines bind a stream's durable: one for a coordinator
-  stream, `workers` for every other stream.
+  Number of consumers to budget for a stream when sizing its durable.
   """
   @spec consumers_per_durable(t(), map()) :: pos_integer()
   def consumers_per_durable(%__MODULE__{} = config, stream) do
@@ -256,10 +235,7 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
-  Loads EventWriter config for the dedicated raw-flow Broadway pipeline.
-
-  Flow subjects use an independent GenStage demand domain, long-poll JetStream
-  pulls, and the dedicated `flows` stream retention stanza.
+  Loads the raw flow stream declarations and JetStream pull settings.
   """
   @spec load_flow() :: t()
   def load_flow do
@@ -325,19 +301,19 @@ defmodule ServiceRadar.EventWriter.Config do
   defdelegate jetstream_stream_name(stream), to: Sizing
 
   @doc """
-  Default pull batch size for the dedicated flow EventWriter pipeline.
+  Default pull batch size for raw flow consumers.
   """
   @spec default_flow_pull_batch_size() :: pos_integer()
   def default_flow_pull_batch_size, do: @default_flow_pull_batch_size
 
   @doc """
-  Default max_ack_pending for the dedicated flow EventWriter pipeline.
+  Default max_ack_pending for raw flow consumers.
   """
   @spec default_flow_max_ack_pending() :: pos_integer()
   def default_flow_max_ack_pending, do: @default_flow_max_ack_pending
 
   @doc """
-  Default long-poll expires (ns) for the dedicated flow EventWriter pipeline.
+  Default long-poll expires (ns) for raw flow consumers.
   """
   @spec default_flow_pull_expires_ns() :: pos_integer()
   def default_flow_pull_expires_ns, do: @default_flow_pull_expires_ns
@@ -392,7 +368,7 @@ defmodule ServiceRadar.EventWriter.Config do
   end
 
   @doc """
-  Checks if the EventWriter is enabled.
+  Checks the Core stream management flag.
   """
   @spec enabled?() :: boolean()
   def enabled? do

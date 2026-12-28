@@ -162,6 +162,16 @@ defmodule ServiceRadar.NATS.DurablePublishTest do
   end
 
   test "concurrent JetStream deduplication logs at info and still enqueues retry" do
+    previous = Logger.get_module_level(DurablePublish)
+    Logger.put_module_level(DurablePublish, :info)
+
+    on_exit(fn ->
+      case previous do
+        [] -> Logger.delete_module_level(DurablePublish)
+        [{DurablePublish, level}] -> Logger.put_module_level(DurablePublish, level)
+      end
+    end)
+
     parent = self()
 
     log =
