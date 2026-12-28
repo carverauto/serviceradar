@@ -43,7 +43,7 @@ direct-to-DB metric writes.
 │ Rust collectors (publish direct)     │               │  ┌─────────┴──────────┐      │ metrics.*     │
 │  flow-collector → flows stream       │───────────────────│ core (Elixir)      │     │ logs.*        │
 │    subjects flows.raw.{netflow,sflow}│                   │  EventWriter       │     │               │
-│  trapd          → logs.snmp          │   NATS         │  │  event_writer      │◀────┤ events.*      │
+│  trapd          → traps.snmp.v1.>    │   NATS         │  │  event_writer      │◀────┤ events.*      │
 │  otel           → otel.traces/metrics│   JetStream    │  │  (Broadway pull    │     │ otel.*        │
 │  log-collector/flowgger → logs.*     │──────┐         │  │   consumers)       │     │ flows.raw.*   │
 └──────────────────────────────────────┘      │         │  │  → BulkInsert      │──── insert_all ────▶ CNPG
@@ -73,7 +73,7 @@ Which opted-in agent metric producers use the durable edge-record lane is in [Da
 | `serviceradar_srql` | Elixir + Rust NIF (`elixir/serviceradar_srql`, `rust/srql`) | SRQL query engine (parse/translate only), Rustler-loaded. |
 | `datasvc` | Elixir/Go (`elixir/datasvc`, `go/pkg/datasvc`) | gRPC service (port 50057) fronting NATS KV + object store. Not on the telemetry hot path. |
 | `flow-collector` | Rust (`rust/flow-collector`) | NetFlow/sFlow collector → publishes to NATS. |
-| `trapd` | Rust (`rust/trapd`) | SNMP trap receiver → publishes `logs.snmp`. |
+| `trapd` | Rust (`rust/trapd`) | SNMP trap receiver publishing zstd-compressed OTLP on `traps.snmp.v1.<partition>.<block>`. |
 | `otel` | Rust (`rust/otel`) | OTLP receiver → publishes traces/metrics/logs to NATS. |
 | `log-collector` / `flowgger` | Rust | Syslog/log ingestion. |
 | `netprobe`, `rperf-client/server`, `bmp-collector`, `powerdns`, anomaly/correlation addons | Rust | Additional probes/collectors and analytics addons. |
@@ -121,8 +121,8 @@ Consumer stream config in `elixir/serviceradar_core/config/runtime.exs:1537-1656
 Producer-side subjects:
 - Gateway metrics: `metrics.{icmp,mtr,rperf,snmp,sweep,sysmon,timeseries}`, and OTLP relay on the status path: `otel.traces.raw`, `logs.otel`, `otel.metrics.raw`, `otel.metrics.derived` (`otlp_relay_publisher.ex:138-141`, `plugin_metrics_publisher.ex:17`). With a current `serviceradar.otlp.relay` grant, core's `Edge.Projectors.OtlpRelay` republishes those same subjects from the edge record. Payload rules are on `OtlpRelayFrame`.
 - flow-collector: `flows.raw.{sflow,netflow,extra}` (`rust/flow-collector/src/config.rs:529-531`, `metrics.rs:219`).
-- trapd: `logs.snmp` (`rust/trapd/src/config.rs:200`, `main.rs:557`).
-- Edge provisioning wildcards: `logs.syslog.>`, `logs.snmp.>`, `events.netflow.>`, `otel.traces.>`, `otel.metrics.>`, `logs.otel`, `events.falco.>` (`provision_collector_worker.ex:188-216`).
+- trapd publishes to `traps.snmp.v1.<partition>.<block>` for the Rust telemetry writer.
+- Edge provisioning wildcards: `logs.normalized.syslog`, `traps.snmp.v1.<partition>.*`, `events.netflow.>`, `otel.traces.>`, `otel.metrics.>`, `logs.otel`, `events.falco.>` (`provision_collector_worker.ex:188-216`).
 - Camera pipeline: `events.ocsf.processed` (`camera/event_ingestor.ex:242`).
 
 Retention: `events` stream file storage, discard=old, 8 GiB / 24h (`runtime.exs:1546-1550`); `metrics` stream 1 GiB / 30 min (`:1605-1609`). Consumer tunables `EVENT_WRITER_*` (batch 100, pull batch 16, max_ack_pending 256, max_deliver 5) at `runtime.exs:1523-1536`.

@@ -49,8 +49,8 @@ func TestNewAccountSigner(t *testing.T) {
 	// Check for expected default mappings (collectors publish to these, NATS maps to namespace-prefixed)
 	expectedMappings := []string{
 		"events.>",
-		"logs.syslog.>",
-		"logs.snmp.>",
+		"logs.normalized.syslog",
+		"traps.snmp.v1.>",
 		"netflow.>",
 		"arancini.updates.>",
 		"otel.>",

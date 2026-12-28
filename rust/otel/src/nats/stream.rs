@@ -22,6 +22,7 @@ use async_nats::jetstream;
 use async_nats::jetstream::stream::StorageType;
 use log::{debug, error, info, warn};
 use serviceradar_cert_policy::nats_stream;
+pub(crate) use serviceradar_cert_policy::nats_stream_limit::OWNER_METADATA_KEY;
 
 use super::NATSConfig;
 
@@ -88,8 +89,6 @@ fn reconcile_subjects(existing_subjects: &[String], required_subjects: &[String]
     reconciled
 }
 
-/// Stream metadata key recording which component owns the stream shape.
-pub(crate) const OWNER_METADATA_KEY: &str = "serviceradar.owner";
 /// Ownership claim value of the otel log-collector.
 pub(crate) const OWNER_OTEL_LOG_COLLECTOR: &str = "otel-log-collector";
 

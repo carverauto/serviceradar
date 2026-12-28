@@ -151,7 +151,6 @@ defmodule ServiceRadar.Observability.ZenRuleSeeder do
   # strip_full_message is included because its earlier JDM nulled the field,
   # which removed nothing.
   @reconcilable_seeded_rules MapSet.new([
-                               {"snmp_severity", "logs.snmp"},
                                {"strip_full_message", "logs.syslog"},
                                {"cef_severity", "logs.syslog"},
                                {"syslog_severity", "logs.syslog"}
@@ -239,17 +238,6 @@ defmodule ServiceRadar.Observability.ZenRuleSeeder do
         name: "passthrough",
         description: "Default (passthrough) for syslog logs.",
         subject: "logs.syslog",
-        template: "passthrough",
-        builder_config: %{},
-        order: 100,
-        stream_name: "events",
-        agent_id: "default-agent",
-        enabled: true
-      },
-      %{
-        name: "passthrough",
-        description: "Default (passthrough) for SNMP logs.",
-        subject: "logs.snmp",
         template: "passthrough",
         builder_config: %{},
         order: 100,
@@ -375,17 +363,6 @@ defmodule ServiceRadar.Observability.ZenRuleSeeder do
         template: "cef_severity",
         builder_config: %{},
         order: 120,
-        stream_name: "events",
-        agent_id: "default-agent",
-        enabled: true
-      },
-      %{
-        name: "snmp_severity",
-        description: "Normalize SNMP trap body, sender IP, and severity fields.",
-        subject: "logs.snmp",
-        template: "snmp_severity",
-        builder_config: %{},
-        order: 110,
         stream_name: "events",
         agent_id: "default-agent",
         enabled: true

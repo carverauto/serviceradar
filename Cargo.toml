@@ -145,6 +145,7 @@ kafka = { version = "0.10", default-features = false }
 lazy_static = "1.4"
 libc = "0.2"
 log = "0.4"
+loom = "0.7.2"
 longshore_s3 = "0.4.0"
 may = { version = "~0.3", default-features = false }
 # Exact-pinned: the patched copy below carries our fixes for this version.

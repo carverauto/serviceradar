@@ -10,10 +10,11 @@
 //!   or fsynced spool persistence, ensuring inform responses follow durability.
 
 use crate::metrics::Metrics;
-use crate::msg_id::{build_otlp_trap_headers, build_trap_headers};
-use crate::spool::{DiskSpool, SpooledBatch, block_index};
+use crate::msg_id::build_trap_headers;
+use crate::spool::{DiskSpool, SpooledBatch};
 use anyhow::Result;
 use futures::stream::{FuturesUnordered, StreamExt};
+use prost::bytes::Bytes;
 use serviceradar_cert_policy::nats::Guard as CertPolicyGuard;
 use snmp_trap::{BatchId, Block};
 use std::collections::HashSet;
@@ -34,9 +35,8 @@ pub struct PendingBatch {
     pub block: Block,
     pub subject: String,
     pub msg_id: String,
-    pub is_otlp: bool,
     pub records: usize,
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
 }
 
 /// Durability outcome reported back to the receive worker for inform tracking.
@@ -54,8 +54,7 @@ pub trait BatchTransport: Send + Sync + 'static {
         &self,
         subject: String,
         msg_id: String,
-        is_otlp: bool,
-        payload: Vec<u8>,
+        payload: Bytes,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
 }
 
@@ -79,8 +78,7 @@ impl BatchTransport for JetStreamTransport {
         &self,
         subject: String,
         msg_id: String,
-        is_otlp: bool,
-        payload: Vec<u8>,
+        payload: Bytes,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
         let js = self.js.clone();
         let policy = self.cert_policy.clone();
@@ -91,12 +89,8 @@ impl BatchTransport for JetStreamTransport {
                     .is_none_or(|guard| guard.ensure_authorized().is_ok()),
                 "NATS peer certificate policy unavailable; trap delivery blocked"
             );
-            let headers = if is_otlp {
-                build_otlp_trap_headers(&msg_id)
-            } else {
-                build_trap_headers(&msg_id)
-            };
-            js.publish_with_headers(subject, headers, payload.into())
+            let headers = build_trap_headers(&msg_id);
+            js.publish_with_headers(subject, headers, payload)
                 .await?
                 .await?;
             Ok(())
@@ -164,12 +158,11 @@ pub async fn run_publisher(
             maybe_batch = rx.recv(), if !rx_closed => {
                 match maybe_batch {
                     Some(pending) => {
-                        let idx = block_index(pending.block);
+                        let idx = pending.block.as_u8();
                         let spooled_form = SpooledBatch {
                             block: pending.block,
                             subject: pending.subject,
                             msg_id: pending.msg_id,
-                            is_otlp: pending.is_otlp,
                             records: pending.records,
                             payload: pending.payload,
                         };
@@ -306,7 +299,6 @@ async fn publish_with_retry(transport: &dyn BatchTransport, batch: &SpooledBatch
             .publish(
                 batch.subject.clone(),
                 batch.msg_id.clone(),
-                batch.is_otlp,
                 batch.payload.clone(),
             )
             .await
@@ -349,8 +341,7 @@ mod tests {
             &self,
             _subject: String,
             msg_id: String,
-            _is_otlp: bool,
-            _payload: Vec<u8>,
+            _payload: Bytes,
         ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
             let should_fail = self.fail.load(Ordering::Relaxed);
             Box::pin(async move {
@@ -400,9 +391,8 @@ mod tests {
             block,
             subject: subject.clone(),
             msg_id: "msg-1".into(),
-            is_otlp: true,
             records: 1,
-            payload: b"first".to_vec(),
+            payload: Bytes::from_static(b"first"),
         })
         .await
         .unwrap();
@@ -411,9 +401,8 @@ mod tests {
             block,
             subject: subject.clone(),
             msg_id: "msg-2".into(),
-            is_otlp: true,
             records: 1,
-            payload: b"second".to_vec(),
+            payload: Bytes::from_static(b"second"),
         })
         .await
         .unwrap();
@@ -433,9 +422,8 @@ mod tests {
             block,
             subject,
             msg_id: "msg-3".into(),
-            is_otlp: true,
             records: 1,
-            payload: b"third".to_vec(),
+            payload: Bytes::from_static(b"third"),
         })
         .await
         .unwrap();
@@ -467,9 +455,8 @@ mod tests {
             block,
             subject: snmp_trap::trap_subject("default", block),
             msg_id: "msg-lost".into(),
-            is_otlp: true,
             records: 1,
-            payload: b"too-big-for-spool".to_vec(),
+            payload: Bytes::from_static(b"too-big-for-spool"),
         })
         .await
         .unwrap();

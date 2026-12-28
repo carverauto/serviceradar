@@ -6,11 +6,11 @@ What exists on `staging` when this is written:
 
 | Collector | Source | Receives | Publishes | Format |
 | --- | --- | --- | --- | --- |
-| Syslog | `rust/flowgger` in `rust/log-collector` | blocking UDP `recv_from`, TCP, TLS | `logs.normalized.syslog`, or `logs.syslog` without a ruleset | OTLP batches; JSON without a ruleset |
+| Syslog | `rust/flowgger` in `rust/log-collector` | UDP, TCP, TLS | `logs.normalized.syslog` | OTLP protobuf |
 | OTLP | `rust/otel` in `rust/log-collector` | gRPC and HTTP | `logs.otel`, `otel.traces.raw`, `otel.metrics.raw` | OTLP protobuf chunks |
-| SNMP traps | `rust/trapd` | tokio UDP | `logs.snmp` | one JSON message per trap |
+| SNMP traps | `rust/trapd` | tokio UDP | `traps.snmp.v1.*.*` | zstd-compressed OTLP protobuf |
 | Flows | `rust/flow-collector` | tokio UDP, IPFIX over TCP/TLS | `flows.raw.*` | protobuf |
-| BMP | `rust/bmp-collector` | TCP | `arancini.updates.*` | JSON |
+| BMP | `rust/bmp-collector` | TCP | `arancini.updates.>`, `arancini.peers.>`, `arancini.routers.>` | binary |
 
 Every collector is Rust. None reads NATS key-value directly: the only reader of
 rule bundles is the log collector, through datasvc gRPC
@@ -18,12 +18,8 @@ rule bundles is the log collector, through datasvc gRPC
 `Session` traits. `rust/zen-normalize` already holds compile, apply, bundle
 parsing and activation, with no transport dependency.
 
-Core runs Zen in one place, `EventWriter.Processors.Logs`, on JSON arriving on
-`logs.syslog`, `logs.snmp`, `logs.otel` and `logs.internal.*`. Protobuf on
-`logs.otel` and everything on `logs.normalized.*` already skip it.
-
-No edge collector bundle has a `[rules]` section, so every edge log collector
-runs in JSON mode.
+Collector output remains binary at startup, with or without configured rules.
+Internal application logs use their own subjects and rule bindings.
 
 ## Goals / Non-Goals
 
@@ -100,42 +96,24 @@ before, but is not deployed anywhere today. Task 2.1 re-verifies it on a real
 leaf with the permissions a managed leaf has, and checks that giving the
 chart's hub a domain does not disturb an existing deployment's streams.
 
-### 4. No ruleset means pass-through, not a JSON fallback
+### 4. Built-in mapping before the first rule bundle
 
-Today a collector without an active ruleset publishes JSON and core normalizes
-it. That fallback is the reason core must keep rules for collector data.
+The collector always publishes OTLP on `logs.normalized.syslog` with the
+schema header. With an active ruleset it applies the rules and sets
+`Sr-Ruleset-Id` to the digest. Without one it uses the built-in mapping and
+omits that header. Both paths preserve transport provenance.
 
-Instead, the collector always publishes the binary batch format on the same
-subject, `logs.normalized.<kind>`, with the schema header. With an active
-ruleset it applies the rules and sets `Sr-Ruleset-Id` to the ruleset digest.
-Without one it applies only the built-in field mapping and sends no
-`Sr-Ruleset-Id` header, so a stored row shows which case it was.
-
-A batch on `logs.normalized.<kind>` without `Sr-Ruleset-Id` is authorized
-built-in-mapping pass-through. EventWriter stores it without rules, records that
-no ruleset was applied, and neither runs Zen on it nor rejects it. The trust
-comes from the NATS publish permission on `logs.normalized.`, which only
-collector identities and the edge leaf that forwards an edge collector's
-batches hold; a missing header is not a claim a sender on another subject can
-make. This
-amends the trust and binary-contract requirements of `accelerate-log-ingestion`.
-
-Consequence: records that arrive before the first ruleset are stored without
-rule effects (for syslog: severity mapping, the WAF and CEF rules, the
-message-stripping rule). This is accepted. The alternative, holding records
-until rules arrive, risks loss on a collector that never reaches its store.
+A batch closes before the digest changes. The Rust telemetry writer accepts
+the collector's normalized columns based on the protected subject and
+schema. The chart maps the log collector certificate to that exact grant.
+Compose uses a separate scoped credential in the platform account.
+This amends the binary contract of `accelerate-log-ingestion`.
 
 ### 5. Core runs no rules on collector data
 
-`EventWriter.Processors.Logs` stops calling Zen for subjects a collector
-produces. It keeps Zen for `logs.internal.*`, which core produces and which has
-no collector to move the rules to.
-
-JSON on `logs.syslog`, `logs.snmp` and `logs.otel` is then stored with the
-built-in mapping and no rules. That keeps an older collector working during an
-upgrade; it does not keep its rules working. The removal is therefore per
-subject: Zen stops for a subject one release after that subject's replacement
-publisher ships, and stays for subjects whose release has not arrived.
+The Rust telemetry writer accepts normalized protobuf on the syslog subject
+and compressed protobuf on the trap subject. Only the collector applies
+syslog rules. Internal application subjects retain their own normalization.
 
 ### 6. Shared crates
 
@@ -162,12 +140,10 @@ Each step ships on its own and is measured before and after.
    later, the collector's datasvc reader and role are removed. Core stops
    writing bundles to datasvc once no consumer reads bundles from datasvc, and
    not before one release after the NATS reader ships.
-2. Pass-through without a ruleset. One release later, core drops Zen for
-   syslog.
+2. Apply the built-in mapping until the first ruleset arrives. Reject
+   retired syslog and trap subjects at the writer.
 3. Extract the publish and rules crates from the log collector.
-4. OTLP logs: rules applied in the collector, including for protobuf. This
-   settles task 3.1a of `accelerate-log-ingestion`. One release later, core
-   drops Zen for `logs.otel`.
+4. Apply configured OTLP log rules in the collector.
 5. Trap daemon: defined by `add-snmp-trap-engine-and-mib-library`. It publishes
    finished records through the publish crate and runs no rules.
 6. BMP collector: binary batches through the publish crate in place of JSON.
@@ -187,10 +163,8 @@ Which crates each collector adopts:
 
 ### 8. Traps need no rules
 
-The seeded trap rule (`snmp_severity`) is field mapping, so the trap daemon does
-not use the rules crate. It builds the finished record itself and uses the receive
-and publish crates. `add-snmp-trap-engine-and-mib-library` defines that record, its
-subject and stream, and the removal of Zen from `logs.snmp`.
+Trapd maps SNMP fields using its MIB catalog. It runs no rules engine.
+`add-snmp-trap-engine-and-mib-library` defines the record and stream.
 
 ## Risks / Trade-offs
 
@@ -201,11 +175,8 @@ subject and stream, and the removal of Zen from `logs.snmp`.
 - **Records before the first ruleset lose rule effects** (decision 4).
   Mitigation: the collector exposes its ruleset status, and the stored row
   shows whether rules ran.
-- **A custom rule on the trap subject stops working.** Mitigation: the upgrade
-  note says so, and the rule editor stops offering that subject when the new
-  trap publisher ships. The seeded trap rules stay until the release that stops
-  Zen on `logs.snmp`, so the previous trap daemon's records are stored as today
-  during the one-release window.
+- **Custom trap rule behavior changes.** Use alert and event promotion rules on
+  the translated fields. The rule editor and seed catalog omit the trap subject.
 - **Zero-copy backends need kernel features and privileges.** They stay
   optional and off by default, as `add-zero-copy-log-receivers` requires.
 - **Three crates is more surface than one collector.** Mitigation: each crate
@@ -221,11 +192,9 @@ subject and stream, and the removal of Zen from `logs.snmp`.
    writing bundles to datasvc once no consumer reads bundles from datasvc, and
    not before one release after the NATS reader ships. Per-rule keys and the
    index are a separate write and are unaffected.
-4. Core's Zen path for a subject is removed one release after the collector
-   that makes it unnecessary.
-
-Rollback at any step is the previous release: bundles are still in both places
-until step 3.
+4. Switch the syslog and trap publishers, broker grants and consumers
+   together. The writer rejects untyped collector payloads immediately.
+   Roll back these components together if needed.
 
 ## Open Questions
 

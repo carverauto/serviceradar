@@ -420,8 +420,7 @@ _INBOX.media-worker
 - user: "CN=serviceradar-log-collector,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     allow:
-      - "logs.syslog"
-      - "logs.normalized.>"
+      - "logs.normalized.syslog"
       - "otel.>"
       - {{ include "serviceradar.otelLogsSubject" . | quote }}
       - "rum.beacons.>"
@@ -438,11 +437,6 @@ _INBOX.media-worker
       - "$JS.FC.KV_{{ $zenRuleBucket }}.>"
   subscribe:
     allow: ["config.rum.policy.updates", "_INBOX.>"]
-- user: "CN=serviceradar-flowgger,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
-  publish:
-    allow: ["logs.syslog", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.>"]
-  subscribe:
-    allow: ["$JS.API.>", "_INBOX.>"]
 - user: "CN=serviceradar-otel,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     allow: ["otel.>", {{ include "serviceradar.otelLogsSubject" . | quote }}, "rum.beacons.>", "metrics.rum.>", "config.rum.policy.snapshot", "$JS.API.>"]
@@ -451,12 +445,8 @@ _INBOX.media-worker
 - user: "CN=serviceradar-trapd,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     allow:
-      - "logs.snmp"
-      - "traps.snmp.v1.{{ $partitionId }}.>"
+      - "traps.snmp.v1.{{ include "serviceradar.trapPartitionToken" $partitionId }}.*"
       - "metrics.trapd.>"
-      - "$JS.API.STREAM.INFO.events"
-      - "$JS.API.STREAM.CREATE.events"
-      - "$JS.API.STREAM.UPDATE.events"
       - "$JS.API.STREAM.INFO.KV_{{ $mibOperatorKvBucket }}"
       - "$JS.API.DIRECT.GET.KV_{{ $mibOperatorKvBucket }}.>"
       - "$JS.API.CONSUMER.CREATE.KV_{{ $mibOperatorKvBucket }}"

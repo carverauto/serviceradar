@@ -38,12 +38,24 @@ impl Batcher {
     /// Adds a framed record received at `now`. Returns the batch this closed,
     /// if any: the open batch when the record does not belong in it, or the
     /// batch the record completed.
-    pub(crate) fn push(
+    #[cfg(test)]
+    pub(crate) fn push(&mut self, record: &[u8], now: Instant) -> Result<Option<Batch>, String> {
+        self.push_bounded(record, now, usize::MAX)
+    }
+
+    pub(crate) fn push_bounded(
         &mut self,
         record: &[u8],
         now: Instant,
-    ) -> Result<Option<Batch>, &'static str> {
+        max_inflight_bytes: usize,
+    ) -> Result<Option<Batch>, String> {
         let (ruleset, request) = frame::decode(record)?;
+        if request.len() > max_inflight_bytes {
+            return Err(format!(
+                "NATS encoded record has {} bytes, exceeding output.nats_max_inflight_bytes={max_inflight_bytes}",
+                request.len()
+            ));
+        }
         let limits = self.limits;
         let belongs = self.open.as_ref().is_none_or(|(open, _)| {
             open.ruleset == ruleset && open.payload.len() + request.len() <= limits.bytes

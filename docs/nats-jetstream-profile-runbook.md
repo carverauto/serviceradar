@@ -397,7 +397,7 @@ only `serviceradar.owner`, so that is the only key to carry over.
 Removing the claim instead of setting it makes the stream unclaimed:
 EventWriter then waits for its grace period (15 minutes by default) before it
 claims and reconciles the stream, so a dedicated owner that starts in that
-window claims it first. Syslog and legacy JSON trap collectors can
+window claims it first. The syslog collector can
 [resize an unclaimed `events` stream](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors)
 without claiming it. To remove the key, write the stream's current config without
 it (with `jq` on your workstation) and apply that config:

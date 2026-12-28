@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use async_nats::HeaderMap;
 use chrono::DateTime;
-use serde::{Deserialize, Serialize};
 use serviceradar_telemetry_writer::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM};
 use serviceradar_telemetry_writer::tables::LOGS_COLUMNS;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -248,15 +247,41 @@ pub async fn spawn_and_connect(
     (proc, client, client_port, leaf_port)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntheticLogBatch {
-    /// Original event timestamp in Unix nanoseconds (preserved by `transform_json_log`).
+    /// Original event timestamp in Unix nanoseconds.
     pub timestamp: i64,
     pub severity_text: String,
     pub severity_number: i32,
     pub service_name: String,
     pub source_ip: String,
     pub body: String,
+}
+
+impl SyntheticLogBatch {
+    pub fn encode(&self) -> Vec<u8> {
+        use super::wire::*;
+        let mut record = Vec::new();
+        encode_fixed64_field(1, self.timestamp as u64, &mut record);
+        encode_varint_field(2, self.severity_number as u64, &mut record);
+        encode_str_field(3, &self.severity_text, &mut record);
+        let mut body = Vec::new();
+        encode_str_field(1, &self.body, &mut body);
+        encode_bytes_field(5, &body, &mut record);
+        for (key, value) in [
+            ("serviceradar.column.service_name", &self.service_name),
+            ("serviceradar.column.source_ip", &self.source_ip),
+        ] {
+            encode_bytes_field(6, &encode_kv_string(key, value), &mut record);
+        }
+        let mut scope = Vec::new();
+        encode_bytes_field(2, &record, &mut scope);
+        let mut resource = Vec::new();
+        encode_bytes_field(2, &scope, &mut resource);
+        let mut request = Vec::new();
+        encode_bytes_field(1, &resource, &mut request);
+        request
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,9 +319,10 @@ pub async fn publish_to_leaf(
 ) {
     let mut headers = HeaderMap::new();
     headers.insert("Nats-Msg-Id", format!("leaf-msg-{seq:04}"));
-    let payload = serde_json::to_vec(batch).unwrap();
+    headers.insert("Sr-Log-Schema", "otlp-normalized-v1");
+    let payload = batch.encode();
     let ack = leaf_js
-        .publish_with_headers("logs.syslog", headers, payload.into())
+        .publish_with_headers("logs.normalized.syslog", headers, payload.into())
         .await
         .unwrap()
         .await

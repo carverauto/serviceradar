@@ -50,7 +50,7 @@ listen = "{input_addr}"
 format = "rfc5424"
 [output]
 type = "debug"
-format = "gelf"
+format = "rfc5424"
 [grpc]
 listen_addr = "{health_addr}"
 mode = "mtls"

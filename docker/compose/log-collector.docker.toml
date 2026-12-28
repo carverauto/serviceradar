@@ -13,22 +13,12 @@ config_file = "/etc/serviceradar/otel.toml"
 [health]
 listen_addr = "0.0.0.0:50044"
 
-# The Zen ruleset core publishes for syslog, read through datasvc.
-#
-# Normalization stays off here. The collector publishes with the shared
-# platform credential, and that credential is denied `logs.normalized.>`
-# (go/pkg/cli/nats_bootstrap.go), so normalized batches would be refused by
-# the broker. Syslog is published as JSON and EventWriter applies the rules.
-# Turn this on once Compose issues the collector a credential that may
-# publish `logs.normalized.>`.
-[rules]
-normalize = false
+# Syslog uses the built-in mapping while the Zen ruleset is loading.
+[rules.nats]
+url = "tls://nats:4222"
+creds_file = "/etc/serviceradar/creds/log-collector.creds"
 
-[rules.datasvc]
-address = "datasvc:50057"
-
-[rules.datasvc.tls]
+[rules.nats.tls]
 cert_file = "/etc/serviceradar/certs/log-collector.pem"
 key_file = "/etc/serviceradar/certs/log-collector-key.pem"
 ca_file = "/etc/serviceradar/certs/root.pem"
-server_name = "datasvc.serviceradar"

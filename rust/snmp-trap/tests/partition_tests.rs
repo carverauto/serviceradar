@@ -75,3 +75,20 @@ fn invalid_tokens_are_rejected() {
         Err(PartitionTokenError::InvalidUtf8)
     );
 }
+
+#[hegel::test]
+fn arbitrary_utf8_names_and_source_blocks_round_trip(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    use std::borrow::Cow;
+    let bytes = tc.draw(gs::binary().min_size(1).max_size(50));
+    let name = String::from_utf8_lossy(&bytes);
+    let ip = Ipv4Addr::from(tc.draw(gs::integers::<u32>()));
+    let subject = trap_subject(&name, Block::of(ip.into()));
+    let partition = parse_trap_subject_partition(&subject).unwrap();
+    assert_eq!(partition, name);
+    assert_eq!(
+        matches!(partition, Cow::Borrowed(_)),
+        !subject.contains('_')
+    );
+    assert!(parse_trap_subject_partition(&format!("{subject}.tail")).is_err());
+}

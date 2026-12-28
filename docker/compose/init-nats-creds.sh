@@ -11,15 +11,8 @@ bootstrap_complete() {
   [ -f "${creds_dir}/system.creds" ] &&
   [ -f "${creds_dir}/platform.creds" ] &&
   [ -f "${creds_dir}/flow-collector.creds" ] &&
-  [ -f "${creds_dir}/nats.conf" ]
-}
-
-legacy_bootstrap_complete() {
-  [ -f "${creds_dir}/operator.jwt" ] &&
-  [ -f "${creds_dir}/system.jwt" ] &&
-  [ -f "${creds_dir}/system_account.pub" ] &&
-  [ -f "${creds_dir}/system.creds" ] &&
-  [ -f "${creds_dir}/platform.creds" ] &&
+  [ -f "${creds_dir}/log-collector.creds" ] &&
+  [ -f "${creds_dir}/trapd.creds" ] &&
   [ -f "${creds_dir}/nats.conf" ]
 }
 
@@ -55,13 +48,8 @@ if bootstrap_complete; then
   exit 0
 fi
 
-if legacy_bootstrap_complete; then
-  echo "Existing NATS credentials predate scoped flow-collector credentials; recreate the Docker NATS credentials and data volumes together." >&2
-  exit 1
-fi
-
 partial_bootstrap=false
-for artifact in operator.jwt system.jwt system_account.pub system.creds platform.creds flow-collector.creds nats.conf; do
+for artifact in operator.jwt system.jwt system_account.pub system.creds platform.creds flow-collector.creds log-collector.creds trapd.creds nats.conf; do
   if [[ -e "${creds_dir}/${artifact}" ]]; then
     partial_bootstrap=true
     break
@@ -72,7 +60,7 @@ if [[ "${partial_bootstrap}" == false ]] && [[ -d "${creds_dir}/jwt" ]] &&
   partial_bootstrap=true
 fi
 if [[ "${partial_bootstrap}" == true ]]; then
-  echo "Detected partial NATS credentials; refusing to rotate account keys and orphan JetStream data. Recreate the Docker NATS credentials and data volumes together." >&2
+  echo "Detected partial NATS credentials; refusing to rotate account keys and orphan JetStream data. Supply the complete bootstrap artifacts, including scoped collector credentials." >&2
   exit 1
 fi
 
@@ -89,7 +77,7 @@ if [[ -f "${seed_dir}/operator.jwt" ]]; then
   fi
   fix_runtime_perms
   if ! bootstrap_complete; then
-    echo "Seed NATS credentials are incomplete; operator, system, platform, flow-collector, and server config artifacts are all required." >&2
+    echo "Seed NATS credentials are incomplete; operator, system, platform, flow-collector, log-collector, trapd, and server config artifacts are all required." >&2
     exit 1
   fi
   exit 0

@@ -18,9 +18,9 @@
 
 ## 3. Pass-through and core
 
-- [ ] 3.1 The collector publishes binary batches on `logs.normalized.<kind>` with the schema header, built-in mapping and no `Sr-Ruleset-Id` when it has no active ruleset. EventWriter stores such a batch without rules, does not reject it, and records that no ruleset was applied. Remove the JSON fallback from the normalized pipeline.
-- [ ] 3.2 Shared test cases cover a record stored with rules and without.
-- [ ] 3.3 One release after 3.1 ships, EventWriter stops evaluating Zen for `logs.syslog`. JSON on that subject is stored with built-in mapping.
+- [x] 3.1 Publish OTLP before and after the first ruleset. Use the built-in mapping and omit `Sr-Ruleset-Id` until a bundle applies.
+- [x] 3.2 Cover rule changes, records without rules, and delivery through JetStream to the Rust telemetry writer.
+- [x] 3.3 Remove collector JSON fallback and writer-side rules on retired collector subjects.
 - [ ] 3.4a Before 3.4, confirm which consumers read rule bundles from datasvc. The survey behind this proposal found the log collector is the only one; verify that it still holds and that every such consumer has moved to the rules bucket.
 - [ ] 3.4 Core stops writing rule bundles to datasvc once no consumer reads bundles from datasvc (3.4a), and not before one release after 1.4 ships. Per-rule keys and the subject index are a separate write and are unaffected.
 

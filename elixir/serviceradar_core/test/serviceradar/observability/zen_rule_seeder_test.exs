@@ -11,7 +11,7 @@ defmodule ServiceRadar.Observability.ZenRuleSeederTest do
 
   @moduletag :integration
 
-  @legacy_snmp_body_expression "(body == 'logs.snmp.processed' or body == '') ? (len(varbinds ?? []) > 0 ? (extract(varbinds[0].value ?? '', '^[^:]+: (.*)$')[1] ?? varbinds[0].value ?? body) : body) : body"
+  @stale_expression "'stale severity'"
 
   setup_all do
     TestSupport.start_core!()
@@ -22,12 +22,12 @@ defmodule ServiceRadar.Observability.ZenRuleSeederTest do
     {:ok, actor: SystemActor.system(:test)}
   end
 
-  test "seed_all refreshes the default snmp rule when the compiled definition is stale", %{
+  test "seed_all refreshes the default syslog rule when the compiled definition is stale", %{
     actor: actor
   } do
     assert :ok = ZenRuleSeeder.seed_all()
-    rule = fetch_snmp_rule!(actor)
-    stale_compiled = replace_body_expression(rule.compiled_jdm, @legacy_snmp_body_expression)
+    rule = fetch_syslog_rule!(actor)
+    stale_compiled = replace_severity_expression(rule.compiled_jdm, @stale_expression)
 
     Repo.query!(
       """
@@ -39,19 +39,19 @@ defmodule ServiceRadar.Observability.ZenRuleSeederTest do
       [Jason.encode!(stale_compiled), Ecto.UUID.dump!(rule.id)]
     )
 
-    assert body_expression(fetch_snmp_rule!(actor).compiled_jdm) == @legacy_snmp_body_expression
+    assert severity_expression(fetch_syslog_rule!(actor).compiled_jdm) == @stale_expression
 
     assert :ok = ZenRuleSeeder.seed_all()
 
-    refreshed = fetch_snmp_rule!(actor)
+    refreshed = fetch_syslog_rule!(actor)
     assert is_nil(refreshed.jdm_definition)
-    assert body_expression(refreshed.compiled_jdm) == bundled_snmp_body_expression()
+    assert severity_expression(refreshed.compiled_jdm) == bundled_syslog_severity_expression()
   end
 
-  test "seed_all preserves user-authored snmp rule overrides", %{actor: actor} do
+  test "seed_all preserves user-authored syslog rule overrides", %{actor: actor} do
     assert :ok = ZenRuleSeeder.seed_all()
-    rule = fetch_snmp_rule!(actor)
-    custom_jdm = replace_body_expression(rule.compiled_jdm, "'custom override'")
+    rule = fetch_syslog_rule!(actor)
+    custom_jdm = replace_severity_expression(rule.compiled_jdm, "'custom override'")
 
     assert {:ok, _updated} =
              rule
@@ -65,47 +65,44 @@ defmodule ServiceRadar.Observability.ZenRuleSeederTest do
 
     assert :ok = ZenRuleSeeder.seed_all()
 
-    refreshed = fetch_snmp_rule!(actor)
+    refreshed = fetch_syslog_rule!(actor)
     assert refreshed.jdm_definition == custom_jdm
-    assert body_expression(refreshed.compiled_jdm) == "'custom override'"
+    assert severity_expression(refreshed.compiled_jdm) == "'custom override'"
   end
 
-  defp fetch_snmp_rule!(actor) do
+  defp fetch_syslog_rule!(actor) do
     query =
       ZenRule
       |> Ash.Query.for_read(:read, %{}, actor: actor)
-      |> Ash.Query.filter(name == "snmp_severity" and subject == "logs.snmp")
+      |> Ash.Query.filter(name == "syslog_severity" and subject == "logs.syslog")
 
     assert {:ok, [rule]} = Ash.read(query, actor: actor)
     rule
   end
 
-  defp bundled_snmp_body_expression do
-    {:ok, compiled} = ServiceRadar.Observability.ZenRuleTemplates.compile(:snmp_severity, %{})
-    body_expression(compiled)
+  defp bundled_syslog_severity_expression do
+    {:ok, compiled} = ServiceRadar.Observability.ZenRuleTemplates.compile(:syslog_severity, %{})
+    severity_expression(compiled)
   end
 
-  defp body_expression(compiled_jdm) do
+  defp severity_expression(compiled_jdm) do
     compiled_jdm
     |> Map.fetch!("nodes")
-    |> Enum.find(&(&1["id"] == "setSeverity"))
+    |> Enum.find(&(&1["id"] == "setSyslogSeverity"))
     |> Map.fetch!("content")
     |> Map.fetch!("expressions")
-    |> Enum.find(&(&1["key"] == "body"))
+    |> Enum.find(&(&1["key"] == "severity_text"))
     |> Map.fetch!("value")
   end
 
-  defp replace_body_expression(compiled_jdm, expression) do
-    replace_body_expression_fallback(compiled_jdm, expression)
-  end
-
-  defp replace_body_expression_fallback(compiled_jdm, expression) do
+  defp replace_severity_expression(compiled_jdm, expression) do
     update_in(compiled_jdm["nodes"], fn nodes ->
       Enum.map(nodes, fn
-        %{"id" => "setSeverity", "content" => %{"expressions" => expressions} = content} = node ->
+        %{"id" => "setSyslogSeverity", "content" => %{"expressions" => expressions} = content} =
+            node ->
           updated_expressions =
             Enum.map(expressions, fn
-              %{"key" => "body"} = expr -> Map.put(expr, "value", expression)
+              %{"key" => "severity_text"} = expr -> Map.put(expr, "value", expression)
               expr -> expr
             end)
 

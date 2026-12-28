@@ -26,13 +26,6 @@ pub struct RulesConfig {
     #[serde(default = "default_rules_subject")]
     pub subject: String,
 
-    /// Whether the collector runs these rules on syslog itself and publishes
-    /// normalized batches, instead of leaving the rules to EventWriter. On
-    /// unless set to `false`; the `LOG_COLLECTOR_NORMALIZE_SYSLOG` environment
-    /// variable overrides it.
-    #[serde(default = "default_true")]
-    pub normalize: bool,
-
     /// The NATS rule bucket. Used whenever it is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nats: Option<NatsRulesConfig>,
@@ -97,30 +90,6 @@ pub struct NatsTlsConfig {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_file: Option<String>,
-}
-
-/// The environment variable that overrides [`RulesConfig::normalize`].
-pub const NORMALIZE_SYSLOG_ENV: &str = "LOG_COLLECTOR_NORMALIZE_SYSLOG";
-
-impl Config {
-    /// Whether syslog is normalized here. `override_value` is the value of
-    /// [`NORMALIZE_SYSLOG_ENV`], if set. Normalizing needs a ruleset to follow.
-    pub fn normalize_syslog(&self, override_value: Option<&str>) -> anyhow::Result<bool> {
-        let normalize = match override_value.map(str::trim) {
-            None | Some("") => self.rules.as_ref().is_some_and(|rules| rules.normalize),
-            Some("true") => true,
-            Some("false") => false,
-            Some(other) => {
-                anyhow::bail!("{NORMALIZE_SYSLOG_ENV} must be true or false, not {other:?}")
-            }
-        };
-        if normalize && self.rules.is_none() {
-            anyhow::bail!(
-                "normalizing syslog needs a [rules] section naming the store to read the ruleset from"
-            );
-        }
-        Ok(normalize)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,7 +164,7 @@ fn default_health_listen() -> String {
     "0.0.0.0:50044".to_string()
 }
 
-/// Configuration for the Flowgger syslog/GELF pipeline.
+/// Configuration for the Flowgger syslog pipeline.
 /// When enabled, Flowgger is started with the referenced TOML config file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowggerInput {
@@ -265,33 +234,6 @@ mod tests {
         assert_eq!(config.otel.config_file, "/etc/serviceradar/otel.toml");
         assert_eq!(config.health.listen_addr, "0.0.0.0:50044");
         assert!(config.rules.is_none());
-    }
-
-    #[test]
-    fn syslog_is_normalized_here_whenever_a_ruleset_is_followed_unless_switched_off() {
-        let rules = |normalize: &str| -> Config {
-            toml::from_str(&format!(
-                "[rules]\n{normalize}\n[rules.datasvc]\naddress = \"datasvc.example.com:50057\"\n"
-            ))
-            .unwrap()
-        };
-        let without_rules: Config = toml::from_str("").unwrap();
-
-        // On with a ruleset to follow, unless the file or the override says no.
-        assert!(rules("").normalize_syslog(None).unwrap());
-        assert!(!rules("normalize = false").normalize_syslog(None).unwrap());
-        assert!(!rules("").normalize_syslog(Some("false")).unwrap());
-        assert!(
-            rules("normalize = false")
-                .normalize_syslog(Some("true"))
-                .unwrap()
-        );
-        // No ruleset to follow: syslog goes to EventWriter as before.
-        assert!(!without_rules.normalize_syslog(None).unwrap());
-
-        // Asking for it without a ruleset to follow, or unclearly, stops the start.
-        assert!(without_rules.normalize_syslog(Some("true")).is_err());
-        assert!(rules("").normalize_syslog(Some("yes")).is_err());
     }
 
     #[test]

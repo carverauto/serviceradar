@@ -1,0 +1,423 @@
+defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
+  @moduledoc false
+
+  alias ServiceRadar.Edge.EdgeSite
+  alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration
+  alias ServiceRadarWebNG.Shell
+
+  def generate_falcosidekick_deploy_script(package) do
+    namespace =
+      get_in(package.config_overrides || %{}, ["namespace"]) || "demo"
+
+    release_name =
+      get_in(package.config_overrides || %{}, ["release_name"]) || "falcosidekick-nats-auth"
+
+    """
+    #!/bin/bash
+    # ServiceRadar Falcosidekick Deploy Script
+    # Package ID: #{package.id}
+    # Generated: #{DateTime.to_iso8601(DateTime.utc_now())}
+    #
+    # Verifies the shared runtime cert secret exists, then deploys/upgrades
+    # Falcosidekick via Helm with the generated values file.
+
+    set -e
+
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    NAMESPACE=#{Shell.literal(namespace)}
+    RELEASE=#{Shell.literal(release_name)}
+    SECRET_NAME="serviceradar-runtime-certs"
+
+    echo "ServiceRadar Falcosidekick Deploy"
+    echo "=================================="
+    echo "Namespace:  $NAMESPACE"
+    echo "Release:    $RELEASE"
+    echo ""
+
+    # Ensure helm repo is available
+    if ! helm repo list 2>/dev/null | grep -q falcosecurity; then
+        echo "Adding falcosecurity Helm repo..."
+        helm repo add falcosecurity https://falcosecurity.github.io/charts
+    fi
+    helm repo update falcosecurity
+
+    # Create namespace if needed
+    kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+
+    if ! kubectl get secret "$SECRET_NAME" --namespace "$NAMESPACE" >/dev/null 2>&1; then
+        echo "Error: required secret $SECRET_NAME was not found in namespace $NAMESPACE."
+        echo "Install or upgrade the ServiceRadar chart in that namespace first so the"
+        echo "shared runtime cert bundle exists before deploying Falcosidekick."
+        exit 1
+    fi
+
+    # Deploy / upgrade Falcosidekick with the generated values
+    echo "Deploying Falcosidekick..."
+    helm upgrade --install "$RELEASE" falcosecurity/falcosidekick \\
+        --namespace "$NAMESPACE" \\
+        -f "$SCRIPT_DIR/falcosidekick.yaml"
+
+    echo ""
+    echo "Waiting for rollout..."
+    kubectl -n "$NAMESPACE" rollout status "deploy/$RELEASE" --timeout=120s
+
+    echo ""
+    echo "Deploy complete!"
+    echo ""
+    echo "Verify:"
+    echo "  kubectl -n $NAMESPACE logs deploy/$RELEASE --tail=20"
+    echo ""
+    echo "Expected output should include:"
+    echo "  Enabled Outputs: [NATS OTLPMetrics]"
+    echo "  NATS - Publish OK"
+    """
+  end
+
+  def generate_update_script(package) do
+    collector_type = to_string(package.collector_type)
+    config_file = Configuration.filename(package)
+
+    """
+    #!/bin/bash
+    # ServiceRadar Collector Update Script
+    # Collector: #{collector_type}
+    # Package ID: #{package.id}
+    # Generated: #{DateTime.to_iso8601(DateTime.utc_now())}
+    #
+    # This script updates credentials, certificates, and configuration for an
+    # already-installed collector service. Install the collector package first.
+
+    set -e
+
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    COLLECTOR_TYPE=#{Shell.literal(collector_type)}
+    SERVICE_NAME=#{Shell.literal("serviceradar-#{collector_type}")}
+    CONFIG_DIR="/etc/serviceradar"
+    CERTS_DIR="$CONFIG_DIR/certs"
+    CREDS_DIR="$CONFIG_DIR/creds"
+
+    echo "ServiceRadar Collector Update"
+    echo "============================="
+    echo "Collector Type: $COLLECTOR_TYPE"
+    echo ""
+
+    # Check if running as root
+    if [ "$EUID" -ne 0 ]; then
+        echo "Error: This script must be run as root (use sudo)"
+        exit 1
+    fi
+
+    # Check if service exists
+    if ! systemctl list-unit-files | grep -q "$SERVICE_NAME"; then
+        echo "Error: Service $SERVICE_NAME not found."
+        echo "Please install the serviceradar-$COLLECTOR_TYPE package first."
+        echo ""
+        echo "On Debian/Ubuntu:"
+        echo "  apt install serviceradar-$COLLECTOR_TYPE"
+        echo ""
+        echo "On RHEL/CentOS:"
+        echo "  dnf install serviceradar-$COLLECTOR_TYPE"
+        exit 1
+    fi
+
+    echo "Stopping $SERVICE_NAME..."
+    systemctl stop "$SERVICE_NAME" || true
+
+    echo "Creating directories..."
+    mkdir -p "$CERTS_DIR" "$CREDS_DIR" "$CONFIG_DIR"
+
+    echo "Installing credentials..."
+    cp "$SCRIPT_DIR/creds/nats.creds" "$CREDS_DIR/"
+    chmod 600 "$CREDS_DIR/nats.creds"
+
+    if [ -f "$SCRIPT_DIR/certs/collector.pem" ] && [ -f "$SCRIPT_DIR/certs/collector-key.pem" ] && [ -f "$SCRIPT_DIR/certs/ca-chain.pem" ]; then
+        echo "Installing certificates..."
+        cp "$SCRIPT_DIR/certs/collector.pem" "$CERTS_DIR/"
+        cp "$SCRIPT_DIR/certs/collector-key.pem" "$CERTS_DIR/"
+        cp "$SCRIPT_DIR/certs/ca-chain.pem" "$CERTS_DIR/"
+        chmod 644 "$CERTS_DIR/collector.pem" "$CERTS_DIR/ca-chain.pem"
+        chmod 600 "$CERTS_DIR/collector-key.pem"
+    fi
+
+    echo "Installing configuration..."
+    cp "$SCRIPT_DIR/config/#{config_file}" "$CONFIG_DIR/"
+    chmod 644 "$CONFIG_DIR/#{config_file}"
+
+    # Set ownership
+    if id -u serviceradar &>/dev/null; then
+        chown -R serviceradar:serviceradar "$CONFIG_DIR"
+    fi
+
+    echo "Starting $SERVICE_NAME..."
+    systemctl start "$SERVICE_NAME"
+
+    echo ""
+    echo "Update complete!"
+    echo ""
+    echo "Check service status:"
+    echo "  systemctl status $SERVICE_NAME"
+    echo ""
+    echo "View logs:"
+    echo "  journalctl -u $SERVICE_NAME -f"
+    """
+  end
+
+  def generate_readme(%{collector_type: :falcosidekick} = package) do
+    namespace =
+      get_in(package.config_overrides || %{}, ["namespace"]) || "demo"
+
+    release_name =
+      get_in(package.config_overrides || %{}, ["release_name"]) || "falcosidekick-nats-auth"
+
+    """
+    # ServiceRadar Falcosidekick Package
+
+    **Collector Type:** falcosidekick
+    **Package ID:** #{package.id}
+    **Site:** #{package.site || "default"}
+    **Created:** #{format_datetime(package.inserted_at)}
+
+    ## Prerequisites
+
+    1. A Kubernetes cluster with `kubectl` and `helm` configured
+    2. Falco installed as a DaemonSet (namespace `falco`)
+    3. The `falcosecurity` Helm repo:
+       ```bash
+       helm repo add falcosecurity https://falcosecurity.github.io/charts
+       helm repo update
+       ```
+
+    ## Quick Start
+
+    Run the deploy script — it verifies `serviceradar-runtime-certs` exists and runs `helm upgrade`:
+
+    ```bash
+    ./deploy.sh
+    ```
+
+    ## Manual Deploy
+
+    ```bash
+    # 1. Confirm the shared runtime cert secret exists
+    kubectl get secret serviceradar-runtime-certs --namespace #{namespace}
+
+    # 2. Deploy Falcosidekick
+    helm upgrade --install #{release_name} falcosecurity/falcosidekick \\
+      --namespace #{namespace} \\
+      -f falcosidekick.yaml
+    ```
+
+    ## Contents
+
+    - `creds/nats.creds` - NATS account credentials (for future .creds auth support)
+    - `falcosidekick.yaml` - Helm values for Falcosidekick
+    - `deploy.sh` - Automated deploy script (checks runtime secret + helm upgrade)
+
+    ## Device Correlation
+
+    The generated `falcosidekick.yaml` adds a `serviceradar.agent_id`
+    templated field from `k8s.node.name` using the `agent-<node-name>`
+    convention. ServiceRadar uses that agent ID to resolve promoted Falco
+    Detection Finding events back to inventory devices. If your agent IDs use a
+    different convention, edit `config.templatedfields.serviceradar.agent_id`
+    before deploying.
+
+    ## Configure Falco to Forward Events
+
+    Falco must have HTTP output enabled and pointed at Falcosidekick:
+
+    ```bash
+    helm upgrade -n falco falco falcosecurity/falco \\
+      --reuse-values \\
+      --set falco.json_output=true \\
+      --set falco.http_output.enabled=true \\
+      --set-string falco.http_output.url=http://#{release_name}.#{namespace}.svc.cluster.local:2801/
+    ```
+
+    ## Verify
+
+    ```bash
+    # Check Falcosidekick logs
+    kubectl -n #{namespace} logs deploy/#{release_name} --tail=20
+
+    # Expected: "Enabled Outputs: [NATS OTLPMetrics]"
+    # Expected: "NATS - Publish OK"
+
+    # Subscribe to Falco events
+    kubectl -n #{namespace} exec deploy/serviceradar-tools -- \\
+      nats --context serviceradar sub 'falco.>'
+    ```
+
+    ## Security Notes
+
+    - Falcosidekick reuses the cluster's `serviceradar-runtime-certs` secret
+    - mTLS authenticates Falcosidekick to the NATS cluster
+    - All messages are scoped to this deployment's account
+    - Events publish to `falco.<priority>.<rule>` subjects
+
+    ## Support
+
+    Documentation: https://docs.serviceradar.cloud
+    Issues: https://github.com/carverauto/serviceradar/issues
+    """
+  end
+
+  def generate_readme(package, tls_key_pem) do
+    collector_type = to_string(package.collector_type)
+    config_file = Configuration.filename(package)
+    cert_contents = readme_cert_contents(package, tls_key_pem)
+
+    port_info =
+      case package.collector_type do
+        :flowgger -> "514 (TCP/UDP)"
+        :trapd -> "162 (UDP)"
+        :netflow -> "2055 (UDP)"
+        :sflow -> "6343 (UDP)"
+        :otel -> "4317 (gRPC), 4318 (HTTP)"
+        _ -> "N/A"
+      end
+
+    edge_site_section = generate_edge_site_section(package)
+
+    """
+    # ServiceRadar Collector Package
+
+    **Collector Type:** #{collector_type}
+    **Package ID:** #{package.id}
+    **Site:** #{package.site || "default"}
+    **Created:** #{format_datetime(package.inserted_at)}
+    #{edge_site_section}
+    ## Prerequisites
+
+    Install the collector package before using this bundle:
+
+    ```bash
+    # Debian/Ubuntu
+    sudo apt install serviceradar-#{collector_type}
+
+    # RHEL/CentOS
+    sudo dnf install serviceradar-#{collector_type}
+    ```
+
+    ## Quick Start
+
+    Prefer the enrollment command from the UI (token required):
+
+    ```bash
+    /usr/local/bin/srctl enroll --core-url <your-serviceradar-url> --token <token>
+    ```
+
+    If you already downloaded this bundle, run the update script:
+
+    ```bash
+    sudo ./update.sh
+    ```
+
+    ## Contents
+
+    - `creds/nats.creds` - NATS account credentials
+    #{cert_contents}- `config/#{config_file}` - Collector configuration
+    - `update.sh` - Update script (copies files, restarts service)
+
+    ## Network Ports
+
+    This collector listens on: #{port_info}
+
+    ## Security Notes
+
+    #{readme_security_notes(tls_key_pem, cert_contents)}
+    ## Troubleshooting
+
+    Check collector status and logs:
+
+    ```bash
+    # Service status
+    systemctl status serviceradar-#{collector_type}
+
+    # View logs
+    journalctl -u serviceradar-#{collector_type} -f
+    ```
+
+    ## Support
+
+    Documentation: https://docs.serviceradar.cloud
+    Issues: https://github.com/carverauto/serviceradar/issues
+    """
+  end
+
+  # create_tarball/4 drops nil entries, so the README lists a cert file only
+  # when that entry is present.
+  defp readme_cert_contents(package, tls_key_pem) do
+    lines =
+      Enum.reject(
+        [
+          bundle_readme_line(package.tls_cert_pem, "- `certs/collector.pem` - TLS certificate"),
+          bundle_readme_line(
+            tls_key_pem,
+            "- `certs/collector-key.pem` - TLS private key (keep secure!)"
+          ),
+          bundle_readme_line(package.ca_chain_pem, "- `certs/ca-chain.pem` - CA certificate chain")
+        ],
+        &is_nil/1
+      )
+
+    case lines do
+      [] -> ""
+      _ -> Enum.join(lines, "\n") <> "\n"
+    end
+  end
+
+  defp bundle_readme_line(nil, _line), do: nil
+  defp bundle_readme_line(_content, line), do: line
+
+  defp readme_security_notes(tls_key_pem, cert_contents) do
+    credential_line =
+      if is_nil(tls_key_pem) do
+        "- NATS credentials should be kept secure (mode 600)"
+      else
+        "- The private key and NATS credentials should be kept secure (mode 600)"
+      end
+
+    lines = [
+      credential_line,
+      "- Credentials authenticate this collector to your NATS account",
+      "- All messages are scoped to this deployment's account"
+    ]
+
+    lines =
+      if cert_contents == "" do
+        lines
+      else
+        lines ++ ["- mTLS ensures encrypted, authenticated communication"]
+      end
+
+    Enum.join(lines, "\n") <> "\n"
+  end
+
+  defp generate_edge_site_section(%{edge_site: %EdgeSite{} = site}) do
+    """
+
+    ## Edge Site Deployment
+
+    This collector connects to a **local NATS leaf server** at your edge site.
+
+    **Edge Site:** #{site.name}
+    **NATS Leaf URL:** #{site.nats_leaf_url || "Not configured"}
+
+    ### Benefits
+
+    - **Low latency**: Messages are delivered locally before forwarding upstream
+    - **WAN resilience**: Local buffering when upstream connection is down
+    - **Simplified networking**: Only the leaf server needs outbound connectivity
+    """
+  end
+
+  defp generate_edge_site_section(_package), do: ""
+
+  defp format_datetime(nil), do: "N/A"
+  defp format_datetime(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+
+  defp format_datetime(%NaiveDateTime{} = dt) do
+    dt |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
+  end
+end

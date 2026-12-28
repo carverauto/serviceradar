@@ -73,29 +73,29 @@ fn bench_normalized_path() {
     record.remote_addr = Some("192.0.2.10".to_owned());
     let record = || copy(&record);
 
-    let json_mode = GelfEncoder::new(&config);
+    let startup = encoder(&config, Arc::new(ActiveRules::new("events", "logs.syslog")));
     let no_rules = encoder(&config, active(&[]));
     let rules = active(&bundled_syslog_rules());
     let bundled = encoder(&config, Arc::clone(&rules));
     // The bundled rules must be doing their work, or the number is of nothing.
-    let before = bundled.gelf(&record()).to_value();
+    let before = bundled.rule_input(&record()).to_value();
     assert!(before.get("full_message").is_some());
     assert_eq!(before.get("severity_text"), None);
     let after = rules
         .current()
         .unwrap()
         .rules
-        .normalize(bundled.gelf(&record()))
+        .normalize(bundled.rule_input(&record()))
         .unwrap()
         .to_value();
     assert_eq!(after.get("full_message"), None);
     assert_eq!(after.get("severity_text"), Some(&json!("INFO")));
 
     let mut criterion = criterion();
-    criterion.bench_function("encode/json_mode", |bench| {
+    criterion.bench_function("encode/protobuf_before_rules", |bench| {
         bench.iter_batched(
             record,
-            |record| partition_remote_addr(json_mode.encode(record).unwrap(), "default"),
+            |record| startup.encode(record).unwrap(),
             BatchSize::SmallInput,
         );
     });

@@ -2,29 +2,14 @@
 
 ## Why
 
-Core still does work that belongs at the collection point. `EventWriter`
-decodes JSON and runs Zen rules for every log record that arrives as JSON
-(`elixir/serviceradar_core/lib/serviceradar/event_writer/processors/logs.ex:202`),
-and several collectors still publish one JSON message per record. That costs
-CPU and allocations twice: once to encode at the collector and once to decode,
-transform and re-encode in core.
+Syslog and traps share the need for efficient delivery over JetStream. A
+collector can map a record when it receives it and send a binary batch to
+the Rust telemetry writer. A ruleset change closes the batch. A missing
+ruleset must never change the wire format.
 
-The log collector already shows the better shape for syslog: it follows the
-ruleset core publishes, applies it itself, and publishes OTLP batches that
-`EventWriter` stores without running rules again. That path became the default
-in #6863. Three things stop it from being the shape of every collector:
-
-- **Rules reach the collector through datasvc gRPC.** An edge collector cannot
-  use that path, and datasvc must not be exposed to the edge. No edge collector
-  bundle carries a ruleset today, so edge syslog is still normalized in core.
-  `openspec/project.md` already plans to phase datasvc out.
-- **The code lives inside one collector.** Receive, rule following and batch
-  publishing are in `rust/flowgger` and `rust/log-collector`. The trap daemon,
-  the flow collector and the BMP collector each have their own socket loop and
-  NATS output.
-- **Core keeps a rules path for collector data.** As long as a collector can
-  fall back to publishing JSON for core to normalize, core has to keep Zen on
-  the ingest path.
+The collectors maintain separate socket loops and publish code. Shared
+libraries can centralize batching, rule distribution and broker limits
+without coupling their protocol decoders.
 
 ## What Changes
 
@@ -47,12 +32,10 @@ in #6863. Three things stop it from being the shape of every collector:
   by collector identities and the edge leaf that forwards an edge collector's
   batches, is what authorizes it. It no longer publishes JSON
   for core to normalize.
-- **Core stops running Zen on collector data.** `EventWriter` stores what
-  collectors publish. Once each subject's overlap release has passed, Zen
-  stays in core only for records core produces itself (`logs.internal.*`).
-  **BREAKING**: a Zen rule authored for the trap subject stops being evaluated
-  in the release after the new trap daemon ships. For each subject, core drops
-  Zen one release after the collector that makes it unnecessary.
+- **The Rust telemetry writer consumes binary batches.** The collector
+  applies syslog rules. The trap engine produces finished records without
+  Zen. **BREAKING** The writer rejects `logs.syslog` and `logs.snmp` payloads.
+  Internal application logs keep their own rules.
 - **Shared Rust crates** hold what every collector needs: receive (portable
   batched sockets, with io_uring and AF_XDP backends where verified), rules
   (fetch, watch, verify, compile, apply) and publish (binary batches into NATS

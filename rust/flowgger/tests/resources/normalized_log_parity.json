@@ -1,6 +1,6 @@
 [
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -22,7 +22,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_remote_addr": "default:2001:db8::10",
       "_syslog_format": "rfc5424",
       "full_message": "<11>1 2030-01-02T03:04:05Z host02.example.com - - - -",
@@ -41,7 +41,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
       "application_name": "app",
@@ -62,7 +62,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
       "application_name": "app",
@@ -83,7 +83,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
       "application_name": "app",
@@ -104,7 +104,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -177,7 +177,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -245,7 +245,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -313,7 +313,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -381,7 +381,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -449,7 +449,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -517,7 +517,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -585,7 +585,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -683,7 +683,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -796,7 +796,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -869,7 +869,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -982,7 +982,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1055,7 +1055,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1077,7 +1077,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1099,7 +1099,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1121,7 +1121,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1143,7 +1143,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1165,7 +1165,7 @@
     "rules": []
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1233,7 +1233,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1301,7 +1301,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1369,7 +1369,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1442,7 +1442,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1535,7 +1535,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1613,7 +1613,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1686,7 +1686,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1754,7 +1754,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",
@@ -1822,7 +1822,7 @@
     ]
   },
   {
-    "gelf": {
+    "rule_input": {
       "_detail": "synthetic",
       "_remote_addr": "default:192.0.2.10",
       "_syslog_format": "rfc5424",

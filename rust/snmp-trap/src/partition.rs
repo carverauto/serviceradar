@@ -7,6 +7,7 @@
 //! encode as `_xx` using lowercase hexadecimal.
 
 use crate::block::Block;
+use std::borrow::Cow;
 use std::fmt;
 
 /// Subject prefix for normalized SNMP trap batches.
@@ -20,6 +21,7 @@ pub enum PartitionTokenError {
     TruncatedEscape,
     InvalidEscape,
     InvalidUtf8,
+    InvalidBlock,
 }
 
 impl fmt::Display for PartitionTokenError {
@@ -29,6 +31,7 @@ impl fmt::Display for PartitionTokenError {
             Self::InvalidByte(byte) => write!(f, "invalid byte 0x{byte:02x} in partition token"),
             Self::TruncatedEscape => f.write_str("truncated escape sequence in partition token"),
             Self::InvalidEscape => f.write_str("invalid escape sequence in partition token"),
+            Self::InvalidBlock => f.write_str("invalid trap block"),
             Self::InvalidUtf8 => f.write_str("decoded partition token is not valid UTF-8"),
         }
     }
@@ -126,10 +129,25 @@ pub fn trap_subject(partition: &str, block: Block) -> String {
 }
 
 /// Extracts and decodes the partition token from a `traps.snmp.v1.<part>.b<NNN>` subject.
-pub fn parse_trap_subject_partition(subject: &str) -> Result<String, PartitionTokenError> {
+///
+/// Ordinary ASCII partition names borrow directly from the subject.
+pub fn parse_trap_subject_partition(subject: &str) -> Result<Cow<'_, str>, PartitionTokenError> {
     let rest = subject
         .strip_prefix(SNMP_TRAPS_SUBJECT_PREFIX)
         .ok_or(PartitionTokenError::Empty)?;
-    let (token, _block) = rest.split_once('.').ok_or(PartitionTokenError::Empty)?;
-    decode_partition_token(token)
+    let (token, block) = rest
+        .split_once('.')
+        .ok_or(PartitionTokenError::InvalidBlock)?;
+    let [b'b', a @ b'0'..=b'9', b @ b'0'..=b'9', c @ b'0'..=b'9'] = *block.as_bytes() else {
+        return Err(PartitionTokenError::InvalidBlock);
+    };
+    let index = usize::from(a - b'0') * 100 + usize::from(b - b'0') * 10 + usize::from(c - b'0');
+    if index >= Block::COUNT {
+        return Err(PartitionTokenError::InvalidBlock);
+    }
+    if !token.is_empty() && token.bytes().all(is_plain_token_byte) {
+        Ok(Cow::Borrowed(token))
+    } else {
+        decode_partition_token(token).map(Cow::Owned)
+    }
 }

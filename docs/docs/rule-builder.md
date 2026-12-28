@@ -20,13 +20,12 @@ syslog, SNMP traps, and OTEL logs before anything is written to CNPG.
 The bundled core-elx rule set has decision groups for these subjects:
 
 - `logs.syslog` - passthrough, strip full_message, CEF severity
-- `logs.snmp` - passthrough, SNMP severity
 - `logs.otel` - passthrough
 - `otel.metrics.raw` - passthrough (raw OTEL metrics)
 
 In the UI you can:
 
-- Choose a subject (`logs.syslog`, `logs.snmp`, or `logs.otel`)
+- Choose a subject (`logs.syslog` or `logs.otel`)
 - Pick a built-in template (passthrough, strip full_message, CEF severity, SNMP severity)
 - Set an order and enable/disable the rule
 

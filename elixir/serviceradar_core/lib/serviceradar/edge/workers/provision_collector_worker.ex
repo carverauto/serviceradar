@@ -25,6 +25,7 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadar.NATS.AccountClient
   alias ServiceRadar.Oban.Router
@@ -187,7 +188,7 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
 
   defp generate_user_credentials(nats_config, package) do
     # Build permissions based on collector type
-    permissions = build_permissions_for_collector(package.collector_type)
+    permissions = build_permissions_for_collector(package)
 
     AccountClient.generate_user_credentials(
       nats_config.account_name,
@@ -198,21 +199,26 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
     )
   end
 
-  defp build_permissions_for_collector(collector_type) do
+  defp build_permissions_for_collector(%{collector_type: collector_type} = package) do
     # Collectors publish to simple subjects without any deployment prefix.
     # NATS account isolation enforces separation without subject rewriting.
 
     case collector_type do
       :flowgger ->
         %{
-          publish_allow: ["logs.syslog.>"],
-          subscribe_allow: []
+          publish_allow: [
+            "logs.normalized.syslog",
+            "$JS.API.STREAM.INFO.events",
+            "$JS.API.STREAM.CREATE.events",
+            "$JS.API.STREAM.UPDATE.events"
+          ],
+          subscribe_allow: ["_INBOX.>"]
         }
 
       :trapd ->
         %{
-          publish_allow: ["logs.snmp.>"],
-          subscribe_allow: []
+          publish_allow: ManagedComponentNatsPermissions.trap_subjects(package.site || "default"),
+          subscribe_allow: ["_INBOX.>"]
         }
 
       :netflow ->

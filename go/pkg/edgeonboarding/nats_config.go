@@ -355,16 +355,16 @@ func GenerateCollectorPermissions(namespace, collectorType string) (publishAllow
 	switch collectorType {
 	case "flowgger":
 		publishAllow = []string{
-			prefix + "logs.syslog.>",
-			prefix + "logs.normalized.>",
+			prefix + "logs.normalized.syslog",
 		}
-		subscribeAllow = []string{}
+		subscribeAllow = []string{"_INBOX.>"}
 
 	case "trapd":
 		publishAllow = []string{
-			prefix + "logs.snmp.>",
+			prefix + "traps.snmp.v1.*.*",
+			prefix + "metrics.trapd.*",
 		}
-		subscribeAllow = []string{}
+		subscribeAllow = []string{"_INBOX.>"}
 
 	case "netflow":
 		publishAllow = []string{

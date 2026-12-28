@@ -37,7 +37,7 @@ Service names then route to that listener. Set any enabled external TCP
 Service's `targetPort` to the same port as well.
 
 TCP syslog is line-framed by default and publishes to the same NATS `events`
-stream and `logs.syslog` subject as UDP through one shared Flowgger output, so
+stream and `logs.normalized.syslog` subject as UDP through one shared Flowgger output, so
 the downstream core-elx pipeline is identical. TCP provides transport delivery
 and backpressure; it does not acknowledge durable storage. UDP remains useful
 for lightweight, fire-and-forget exporters.
@@ -55,7 +55,7 @@ and choose UDP and TCP independently through `ports.syslog.enabled` and
 same Service. Conflicting pinned load balancer addresses fail chart rendering.
 Configure replicas and resources on `logCollector`; the former TCP workload's
 replica, resource and stream-replica settings are ignored. Both transports use
-`logs.syslog`; a different `tcpCollector.subject` is rejected.
+`logs.normalized.syslog`; a different `tcpCollector.subject` is rejected.
 
 Docker Compose publishes both `514/udp` and `514/tcp` from its one
 `log-collector` service. Standalone Flowgger configurations can retain `[input]`
@@ -111,7 +111,7 @@ The log detail view displays it as **Source IP**, SRQL can filter it with
 `source_ip:"10.208.254.4"`, and the original Flowgger `_remote_addr` value is
 also retained in the log attributes for troubleshooting. That field is the
 transport peer address. A `remote_addr` entry in RFC 5424 structured data, or a
-`_remote_addr` GELF extra, cannot replace it, and the collector omits the field
+configured `_remote_addr` field, cannot replace it, and the collector omits the field
 when it has no transport address. If a Kubernetes
 load balancer or Gateway performs source NAT, the observed value may be the
 load balancer or Gateway address rather than the device address. Preserve the
@@ -123,14 +123,14 @@ attribution is required.
 1. `serviceradar-log-collector` accepts syslog over UDP 514 and optional TCP 514 in one process. It follows the Zen ruleset core publishes, applies it to each message, and publishes normalized OTLP batches to the NATS JetStream stream named `events` on the `logs.normalized.syslog` subject.
 2. The Rust `telemetry-writer` consumes that stream and persists the records without
    running the rules again.
-3. Until the collector has received its first ruleset, or when normalization is
-   turned off (`[rules] normalize = false` in the collector configuration or
-   `LOG_COLLECTOR_NORMALIZE_SYSLOG=false`; the Docker Compose collector ships
-   with it off), it publishes each message as GELF on
-   `logs.syslog` instead, and `telemetry-writer` evaluates the Zen rules
-   before persisting it. Only these raw messages can be
-   replayed through changed rules; records on `logs.normalized.syslog` already
-   carry the result of the ruleset that produced them.
+3. Before the first ruleset arrives, the collector applies the built-in
+   mapping. The wire format and subject stay the same. `Sr-Log-Schema` is
+   `otlp-normalized-v1`. `Sr-Ruleset-Id` is present only when a bundle applied.
+   A ruleset change closes the previous batch.
+
+`logs.syslog` is the rule lookup key. The collector cannot publish to that
+subject. The broker grants its identity `logs.normalized.syslog`, and the
+writer rejects records on the retired subject.
 
 For a collector at an edge site, see
 [Size Edge Storage for Outages](./edge-outage-sizing.md) for how long the site can
@@ -158,8 +158,8 @@ templates.
 
 ## Parsing and Routing
 
-- Core-elx now owns normalization before data lands in CNPG. Update the bundled
-  rule files and redeploy core-elx to change default normalization behavior.
+- Core publishes rule bundles to the NATS rule bucket. The collector applies
+  the active bundle before encoding OTLP. New rules apply to future messages.
 - Route noisy facilities (e.g., `local7.debug`) to lower retention tiers by
   adjusting ingestion mappings or by downsampling in CNPG (see the
   [CNPG monitoring guide](./cnpg-monitoring.md) for helper queries).
@@ -169,7 +169,8 @@ templates.
 
 - If running in Kubernetes, confirm throughput via `kubectl logs deploy/serviceradar-log-collector -n <namespace> --since=10m`.
 - If using Gateway API, confirm the route is accepted with `kubectl describe udproute -n <namespace> serviceradar-syslog`.
-- Syslog logs land in the `logs` hypertable (CNPG/Timescale). Filter on `source = 'syslog'`, for example:
+- Query `logs` in the active telemetry backend (StarRocks when enabled,
+  otherwise CNPG) and filter on `source = 'syslog'`.
 
   ```sql
   SELECT timestamp, body

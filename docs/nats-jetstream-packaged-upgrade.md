@@ -1,6 +1,6 @@
 # NATS JetStream sizes on upgraded packaged installs
 
-Before upgrading a syslog or legacy JSON trap collector, follow the
+Before upgrading a syslog collector, follow the
 [events backlog precautions](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors)
 even if you already use a sizing profile.
 

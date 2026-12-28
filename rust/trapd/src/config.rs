@@ -44,29 +44,6 @@ impl TryFrom<String> for SecurityMode {
     }
 }
 
-/// Wire format published by trapd.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum OutputFormat {
-    /// Legacy MIB-enriched JSON on `cfg.subject` (default: `logs.snmp`).
-    #[default]
-    LegacyJson,
-    /// Zstd-compressed OTLP `ExportLogsServiceRequest` on `traps.snmp.v1.<partition>.b<block>`.
-    OtlpV1,
-}
-
-impl OutputFormat {
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "legacy-json" | "legacy_json" | "json" => Ok(Self::LegacyJson),
-            "otlp-v1" | "otlp_v1" | "otlp" => Ok(Self::OtlpV1),
-            other => anyhow::bail!(
-                "unknown output format {other:?}; expected 'legacy-json' or 'otlp-v1'"
-            ),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecurityConfig {
     #[serde(default)]
@@ -108,14 +85,6 @@ impl SecurityConfig {
     }
 }
 
-fn default_stream_name() -> String {
-    "events".to_string()
-}
-
-fn default_stream_replicas() -> usize {
-    1
-}
-
 fn default_state_dir() -> String {
     "/var/lib/serviceradar/trapd".to_string()
 }
@@ -154,11 +123,6 @@ pub struct Config {
     pub nats_url: String,
     #[serde(default)]
     pub nats_domain: Option<String>,
-    #[serde(default = "default_stream_name")]
-    pub stream_name: String,
-    #[serde(default = "default_stream_replicas")]
-    pub stream_replicas: usize,
-    pub subject: String,
     #[serde(default)]
     pub nats_creds_file: Option<String>,
     #[serde(default, alias = "security")]
@@ -169,8 +133,6 @@ pub struct Config {
     pub state_dir: String,
     #[serde(default = "default_partition")]
     pub partition: String,
-    #[serde(default)]
-    pub output_format: OutputFormat,
     #[serde(default)]
     pub shipped_catalog_path: Option<String>,
     #[serde(default)]
@@ -207,11 +169,6 @@ impl Config {
             && !v.trim().is_empty()
         {
             self.partition = v;
-        }
-        if let Ok(v) = std::env::var("TRAPD_OUTPUT_FORMAT")
-            && !v.trim().is_empty()
-        {
-            self.output_format = OutputFormat::parse(&v)?;
         }
         if let Ok(v) = std::env::var("TRAPD_SHIPPED_CATALOG_PATH")
             && !v.trim().is_empty()
@@ -262,15 +219,6 @@ impl Config {
         }
         if self.nats_url.is_empty() {
             anyhow::bail!("nats_url is required");
-        }
-        if self.stream_name.is_empty() {
-            anyhow::bail!("stream_name is required");
-        }
-        if self.stream_replicas == 0 {
-            anyhow::bail!("stream_replicas must be > 0");
-        }
-        if self.subject.is_empty() {
-            anyhow::bail!("subject is required");
         }
         if self.state_dir.trim().is_empty() {
             anyhow::bail!("state_dir cannot be empty");
@@ -371,9 +319,6 @@ pub(crate) fn test_base_config() -> Config {
         listen_addr: "0.0.0.0:162".into(),
         nats_url: "tls://serviceradar-nats:4222".into(),
         nats_domain: None,
-        stream_name: "events".into(),
-        stream_replicas: 1,
-        subject: "logs.snmp".into(),
         nats_creds_file: None,
         nats_security: None,
         grpc_listen_addr: Some("0.0.0.0:50043".into()),
@@ -389,7 +334,6 @@ pub(crate) fn test_base_config() -> Config {
         }),
         state_dir: default_state_dir(),
         partition: default_partition(),
-        output_format: OutputFormat::default(),
         shipped_catalog_path: None,
         operator_object_bucket: None,
         operator_kv_bucket: None,
@@ -412,19 +356,6 @@ mod tests {
     fn mtls_grpc_configuration_validates() {
         let cfg = test_base_config();
         cfg.validate().expect("expected configuration to validate");
-    }
-
-    #[test]
-    fn output_format_parses_both_modes() {
-        assert_eq!(
-            OutputFormat::parse("legacy-json").unwrap(),
-            OutputFormat::LegacyJson
-        );
-        assert_eq!(
-            OutputFormat::parse("otlp-v1").unwrap(),
-            OutputFormat::OtlpV1
-        );
-        assert!(OutputFormat::parse("xml").is_err());
     }
 
     #[test]

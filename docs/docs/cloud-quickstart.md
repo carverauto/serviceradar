@@ -627,7 +627,7 @@ alert.
 
 | Tab | Purpose |
 | --- | --- |
-| **Logs** (`?tab=logs`) | **Zen** log normalization — subjects such as `logs.syslog`, `logs.snmp`, `logs.otel` |
+| **Logs** (`?tab=logs`) | **Zen** log normalization — subjects such as `logs.syslog`, `logs.otel` |
 | **Events** (`?tab=events`) | Promotion rules (logs → OCSF events) |
 | **Alerts** (`?tab=alerts`) | Stateful alert rules (thresholds, `group_by`, cooldown, renotify) |
 

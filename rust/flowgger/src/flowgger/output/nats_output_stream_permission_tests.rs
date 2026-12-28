@@ -19,7 +19,7 @@ authorization {
 }
 "#;
 
-/// Runs an output that publishes to `synthetic.logs` and wants another replica
+/// Runs an output that publishes to `logs.normalized.synthetic` and wants another replica
 /// count than its stream, which stores `stream_subject`, has.
 fn run_output(stream_subject: &str) -> Result<(), String> {
     let runtime = RtBuilder::new_current_thread()
@@ -52,8 +52,11 @@ fn run_output(stream_subject: &str) -> Result<(), String> {
 
 #[test]
 fn refused_update_is_accepted_only_when_the_stream_covers_the_published_subject() {
-    run_output("synthetic.>").expect("a stream that covers the subject is usable as it is");
+    run_output("logs.normalized.>").expect("a stream that covers the subject is usable as it is");
 
     let error = run_output("synthetic.other").unwrap_err();
-    assert!(error.contains(r#"["synthetic.logs"]"#), "{error}");
+    assert!(
+        error.contains(r#"["logs.normalized.synthetic"]"#),
+        "{error}"
+    );
 }

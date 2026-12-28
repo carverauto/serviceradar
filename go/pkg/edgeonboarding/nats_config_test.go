@@ -10,11 +10,12 @@ import (
 func TestFlowggerCollectorMayPublishNormalizedLogs(t *testing.T) {
 	publish, subscribe := GenerateCollectorPermissions("edge01", "flowgger")
 
-	require.ElementsMatch(t, []string{"edge01.logs.syslog.>", "edge01.logs.normalized.>"}, publish)
-	require.Empty(t, subscribe)
+	require.ElementsMatch(t, []string{"edge01.logs.normalized.syslog"}, publish)
+	require.Equal(t, []string{"_INBOX.>"}, subscribe)
 
-	otherPublish, _ := GenerateCollectorPermissions("edge01", "trapd")
-	require.NotContains(t, otherPublish, "edge01.logs.normalized.>")
+	trapPublish, trapSubscribe := GenerateCollectorPermissions("edge01", "trapd")
+	require.ElementsMatch(t, []string{"edge01.traps.snmp.v1.*.*", "edge01.metrics.trapd.*"}, trapPublish)
+	require.Equal(t, []string{"_INBOX.>"}, trapSubscribe)
 }
 
 func TestGenerateNATSConfigMQTTListener(t *testing.T) {

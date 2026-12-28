@@ -75,12 +75,16 @@ bridge thread per worker keeps an idle synchronous queue off the Tokio runtime.
 
 ## Normalized batches
 
-When the embedding log collector normalizes syslog itself (see
-`rust/log-collector/src/config.rs`, on by default), the NATS output publishes
-OTLP batches on the normalized form of `output.nats_subject` (`logs.syslog`
-becomes `logs.normalized.syslog`), one ruleset per batch. Records that arrive
-before a ruleset is active are published one by one on `output.nats_subject`
-as GELF. A batch closes at `output.nats_batch_max_records` records (default
+The NATS output sends OTLP `ExportLogsServiceRequest` batches on
+`logs.normalized.syslog`. This is the default `output.nats_subject`. Each
+message carries `Content-Type: application/x-protobuf`, a `Nats-Msg-Id` and
+`Sr-Log-Schema: otlp-normalized-v1`. While the first rule bundle is loading,
+the built-in mapping supplies the columns and `Sr-Ruleset-Id` is absent.
+Once rules are active, their digest identifies each batch. Changing the
+digest closes the current batch. `output.fields` supplies constant fields to
+rules. The transport supplies `_remote_addr`.
+
+A batch closes at `output.nats_batch_max_records` records (default
 `256`), `output.nats_batch_max_bytes` bytes (default `262144`, capped at
 `output.nats_max_inflight_bytes`) or `output.nats_batch_max_age_ms` after its
 first record (default `100`). All three must be positive integers. A batch is

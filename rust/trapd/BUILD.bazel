@@ -53,10 +53,25 @@ rust_binary(
 rust_test(
     name = "trapd_test",
     crate = ":trapd",
-    data = ["//third_party/binaries:nats_server_linux_amd64"],
     env = {
-        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
     },
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
+    name = "trapd_bench",
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_trap_spool",
+    ],
+    crate = ":trapd",
+    tags = ["benchmark"],
     deps = all_crate_deps(
         cargo_only = True,
         normal_dev = True,

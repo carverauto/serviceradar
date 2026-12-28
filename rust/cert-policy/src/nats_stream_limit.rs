@@ -16,11 +16,16 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 pub const DEFAULT_MAX_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 
 /// A component that manages a stream's configuration claims it under this key.
-const OWNER_METADATA_KEY: &str = "serviceradar.owner";
+pub const OWNER_METADATA_KEY: &str = "serviceradar.owner";
 
 /// `SERVICERADAR_JS_<STREAM>_MAX_BYTES`, with every character of the stream name
 /// that is not alphanumeric replaced by `_`.
 pub fn max_bytes_var(stream: &str) -> String {
+    stream_env_var(stream, "MAX_BYTES")
+}
+
+/// Name of the stream-specific sizing variable for this suffix.
+pub fn stream_env_var(stream: &str, suffix: &str) -> String {
     let stream: String = stream
         .chars()
         .map(|c| match c {
@@ -28,7 +33,7 @@ pub fn max_bytes_var(stream: &str) -> String {
             _ => '_',
         })
         .collect();
-    format!("SERVICERADAR_JS_{stream}_MAX_BYTES")
+    format!("SERVICERADAR_JS_{stream}_{suffix}")
 }
 
 /// The size the operator set for `stream`. An empty variable counts as unset.

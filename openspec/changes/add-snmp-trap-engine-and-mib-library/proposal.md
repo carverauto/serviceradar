@@ -40,19 +40,15 @@ the remaining limitations:
   owns its socket and state, and handling a trap allocates no heap memory after
   start-up. It receives through ordinary batched sockets behind the shared receive
   interface; accelerated backends stay in `add-zero-copy-log-receivers`.
-- **One switch.** Replacing the edge leaf's `>` publish grant with a complete list
-  of forwarded subjects is a separate security change and the first prerequisite.
-  After it, one release switches hub and edge trap daemons to the new subject and
-  format together. Until then every trap daemon publishes as today on `logs.snmp`,
-  and names still appear because rows are translated when they are read.
-- **Bulk writes.** The `serviceradar-telemetry-writer` service of `add-rust-telemetry-writer` stores traps in
-  large loads with their own load share. Until it is released, `EventWriter`
-  stores the trap stream through its existing Logs path. Trap rows need no
-  write-path redaction.
-- **BREAKING:** `attributes.snmp.community` is no longer stored.
-- **BREAKING:** custom Zen rules on `logs.snmp` stop affecting traps as soon as
-  the new trap daemon is deployed. They still apply to traps from older daemons
-  for one release.
+- **One format.** Hub and edge receivers send zstd-compressed OTLP protobuf
+  to the `SNMP_TRAPS` work queue. Core provisions queues, including those on
+  enrolled leaves that have a trap collector. Leaf credentials deny direct
+  trap forwarding. The hub sources the leaf stream across its JetStream domain.
+- **Bulk writes.** The Rust telemetry writer validates the schema, decodes
+  partition names and stores the batches using its reusable buffers.
+- **BREAKING:** trapd has no JSON output or output mode. The trap record omits
+  communities. Trap subjects do not run Zen rules. Use stored log fields for
+  event promotion and alert matching.
 
 ## Capacity target
 

@@ -60,6 +60,11 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
     end
   end
 
+  def for_component(%{component_type: "trapd", partition_id: partition})
+      when is_binary(partition) and partition != "" do
+    %{publish: trap_subjects(partition), subscribe: ["_INBOX.>"]}
+  end
+
   def for_component(%{component_type: type, nats_permissions: permissions})
       when is_map(permissions) do
     if ServiceRadar.Edge.ManagedComponent.infrastructure_type?(type) do
@@ -116,22 +121,28 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
     end
   end
 
+  @doc "One partition token, with the same byte escaping as snmp-trap."
+  def trap_subjects(partition) when is_binary(partition) and partition != "" do
+    token =
+      for <<byte <- partition>>, into: "" do
+        if byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte == ?- do
+          <<byte>>
+        else
+          "_" <> Base.encode16(<<byte>>, case: :lower)
+        end
+      end
+
+    ["traps.snmp.v1.#{token}.*", "metrics.trapd.*"]
+  end
+
   def transport("log-collector"),
     do: %{
-      subjects: [
-        "logs.syslog",
-        "logs.normalized.>",
-        "logs.otel",
-        "otel.traces.>",
-        "otel.metrics.>"
-      ],
+      subjects: ["logs.normalized.syslog", "logs.otel", "otel.traces.>", "otel.metrics.>"],
       stream: "events"
     }
 
   def transport("flow-collector"),
     do: %{subjects: ["flows.raw.netflow", "flows.raw.sflow"], stream: "flows"}
-
-  def transport("trapd"), do: %{subjects: ["logs.snmp"], stream: "events"}
 
   def transport("bmp-collector"),
     do: %{

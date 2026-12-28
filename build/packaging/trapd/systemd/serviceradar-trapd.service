@@ -12,9 +12,6 @@ Environment="KV_CERT_DIR=/etc/serviceradar/certs"
 Environment="KV_CERT_FILE=/etc/serviceradar/certs/trapd.pem"
 Environment="KV_KEY_FILE=/etc/serviceradar/certs/trapd-key.pem"
 Environment="KV_CA_FILE=/etc/serviceradar/certs/root.pem"
-# JetStream stream sizes (shipped by serviceradar-nats). Optional so the
-# service still starts on a host without the NATS package.
-EnvironmentFile=-/etc/serviceradar/jetstream-sizes.env
 EnvironmentFile=-/etc/serviceradar/kv-overrides.env
 ExecStart=/usr/local/bin/serviceradar-trapd --config /etc/serviceradar/trapd.json
 ExecReload=/bin/kill -s HUP $MAINPID

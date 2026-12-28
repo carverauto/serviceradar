@@ -120,7 +120,29 @@ py_test(
 
 py_test(
     name = "nats_static_user_permissions_test",
-    srcs = ["nats_static_user_permissions_test.py"],
+    srcs = [
+        "nats_acl.py",
+        "nats_static_user_permissions_test.py",
+    ],
+    data = [
+        ":chart_files",
+        ":helm_unittest_binary",
+    ],
+    env = {
+        "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
+    },
+    deps = [
+        ":chart_render",
+        "@pyyaml//:yaml",
+    ],
+)
+
+py_test(
+    name = "nats_media_permissions_test",
+    srcs = [
+        "nats_acl.py",
+        "nats_media_permissions_test.py",
+    ],
     data = [
         ":chart_files",
         ":helm_unittest_binary",

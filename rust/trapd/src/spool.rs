@@ -9,6 +9,7 @@
 //! produces a partial batch. Inform response bytes are never spooled.
 
 use anyhow::{Context, Result};
+use prost::bytes::Bytes;
 use snmp_trap::Block;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -17,7 +18,8 @@ use std::path::{Path, PathBuf};
 
 const HEADER_MAGIC: &[u8; 4] = b"SRSP";
 const HEADER_VERSION: u8 = 1;
-/// magic(4) + ver(1) + is_otlp(1) + msg_id_len(2) + subject_len(2) + records(4)
+const OTLP_ZSTD: u8 = 1;
+/// magic(4) + ver(1) + codec(1) + msg_id_len(2) + subject_len(2) + records(4)
 const HEADER_FIXED_BYTES: usize = 14;
 
 /// A batch persisted on disk awaiting replay.
@@ -26,9 +28,8 @@ pub struct SpooledBatch {
     pub block: Block,
     pub subject: String,
     pub msg_id: String,
-    pub is_otlp: bool,
     pub records: usize,
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
 }
 
 const INITIAL_TAIL_SEQ: u64 = 1u64 << 32;
@@ -231,7 +232,7 @@ impl DiskSpool {
         File::open(path)
             .with_context(|| format!("failed to open spooled batch {}", path.display()))?
             .read_to_end(&mut buf)?;
-        let batch = decode_batch(block_idx, &buf)?;
+        let batch = decode_batch(block_idx, buf.into())?;
         Ok(Some((seq, batch)))
     }
 
@@ -257,14 +258,6 @@ impl DiskSpool {
     }
 }
 
-pub fn block_index(block: Block) -> u8 {
-    block
-        .to_string()
-        .strip_prefix('b')
-        .and_then(|s| s.parse::<u8>().ok())
-        .unwrap_or(0)
-}
-
 fn encode_batch(batch: &SpooledBatch) -> Result<Vec<u8>> {
     let msg_id_bytes = batch.msg_id.as_bytes();
     let subject_bytes = batch.subject.as_bytes();
@@ -277,7 +270,7 @@ fn encode_batch(batch: &SpooledBatch) -> Result<Vec<u8>> {
     );
     out.extend_from_slice(HEADER_MAGIC);
     out.push(HEADER_VERSION);
-    out.push(u8::from(batch.is_otlp));
+    out.push(OTLP_ZSTD);
     out.extend_from_slice(&msg_id_len.to_le_bytes());
     out.extend_from_slice(&subject_len.to_le_bytes());
     out.extend_from_slice(&records.to_le_bytes());
@@ -287,7 +280,7 @@ fn encode_batch(batch: &SpooledBatch) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn decode_batch(block_idx: u8, data: &[u8]) -> Result<SpooledBatch> {
+fn decode_batch(block_idx: u8, data: Bytes) -> Result<SpooledBatch> {
     if data.len() < HEADER_FIXED_BYTES {
         anyhow::bail!("spooled batch truncated (header)");
     }
@@ -297,7 +290,7 @@ fn decode_batch(block_idx: u8, data: &[u8]) -> Result<SpooledBatch> {
     if data[4] != HEADER_VERSION {
         anyhow::bail!("unsupported spool format version {}", data[4]);
     }
-    let is_otlp = data[5] != 0;
+    anyhow::ensure!(data[5] == OTLP_ZSTD, "unsupported trap spool codec");
     let msg_id_len = u16::from_le_bytes([data[6], data[7]]) as usize;
     let subject_len = u16::from_le_bytes([data[8], data[9]]) as usize;
     let records = u32::from_le_bytes([data[10], data[11], data[12], data[13]]) as usize;
@@ -310,42 +303,16 @@ fn decode_batch(block_idx: u8, data: &[u8]) -> Result<SpooledBatch> {
     pos += msg_id_len;
     let subject = std::str::from_utf8(&data[pos..pos + subject_len])?.to_string();
     pos += subject_len;
-    let payload = data[pos..].to_vec();
+    let payload = data.slice(pos..);
 
-    let block = block_from_index(block_idx);
+    let block = Block::from_index(block_idx).context("invalid spool block index")?;
     Ok(SpooledBatch {
         block,
         subject,
         msg_id,
-        is_otlp,
         records,
         payload,
     })
-}
-
-pub fn block_from_index(idx: u8) -> Block {
-    // Find a deterministic IPv4 whose block equals `idx`? Better: expose Block only via Display/match.
-    // Since snmp_trap::Block only constructs via Block::of, cache lookup table once.
-    use std::net::{IpAddr, Ipv4Addr};
-    use std::sync::OnceLock;
-    static TABLE: OnceLock<[Block; Block::COUNT]> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let mut found = [None::<Block>; Block::COUNT];
-        let mut remaining = Block::COUNT;
-        let mut n = 0u32;
-        while remaining > 0 {
-            let ip = IpAddr::V4(Ipv4Addr::from(0xc000_0200u32.wrapping_add(n)));
-            let block = Block::of(ip);
-            let i = block_index(block) as usize;
-            if found[i].is_none() {
-                found[i] = Some(block);
-                remaining -= 1;
-            }
-            n += 1;
-        }
-        found.map(Option::unwrap)
-    });
-    table[usize::from(idx).min(Block::COUNT - 1)]
 }
 
 fn sync_dir(dir: &Path) {
@@ -353,6 +320,9 @@ fn sync_dir(dir: &Path) {
         let _ = file.sync_all();
     }
 }
+
+#[cfg(test)]
+mod properties;
 
 #[cfg(test)]
 mod tests {
@@ -364,17 +334,32 @@ mod tests {
             block,
             subject: snmp_trap::trap_subject("site01", block),
             msg_id: msg_id.to_string(),
-            is_otlp: true,
             records: 3,
-            payload: payload.to_vec(),
+            payload: Bytes::copy_from_slice(payload),
         }
+    }
+
+    #[test]
+    fn replay_rejects_an_unknown_codec_and_shares_the_read_buffer() {
+        let original = sample_batch(Block::from_index(3).unwrap(), "batch-1", b"compressed");
+        let mut raw = encode_batch(&original).unwrap();
+        raw[5] = 0;
+        assert!(decode_batch(3, Bytes::copy_from_slice(&raw)).is_err());
+        raw[5] = OTLP_ZSTD;
+        let bytes = Bytes::from(raw);
+        let batch = decode_batch(3, bytes.clone()).unwrap();
+        assert_eq!(batch, original);
+        assert_eq!(
+            batch.payload.as_ptr(),
+            bytes[bytes.len() - batch.payload.len()..].as_ptr()
+        );
     }
 
     #[test]
     fn spool_persists_fifo_and_recovers_after_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let block = Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)));
-        let idx = block_index(block);
+        let idx = block.as_u8();
 
         {
             let mut spool = DiskSpool::open(dir.path(), 1024 * 1024).unwrap();
@@ -393,12 +378,12 @@ mod tests {
 
         let (seq1, b1) = reopened.peek_oldest(idx).unwrap().unwrap();
         assert_eq!(b1.msg_id, "m1");
-        assert_eq!(b1.payload, b"first");
+        assert_eq!(b1.payload.as_ref(), b"first");
         reopened.remove(idx, seq1).unwrap();
 
         let (seq2, b2) = reopened.peek_oldest(idx).unwrap().unwrap();
         assert_eq!(b2.msg_id, "m2");
-        assert_eq!(b2.payload, b"second");
+        assert_eq!(b2.payload.as_ref(), b"second");
         reopened.remove(idx, seq2).unwrap();
 
         assert_eq!(reopened.total_batches(), 0);
@@ -410,7 +395,7 @@ mod tests {
     fn spool_rejects_when_max_bytes_exceeded() {
         let dir = tempfile::tempdir().unwrap();
         let block = Block::of(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20)));
-        let idx = block_index(block);
+        let idx = block.as_u8();
         let mut spool = DiskSpool::open(dir.path(), 64).unwrap();
         let err = spool
             .enqueue(idx, &sample_batch(block, "big", &[0u8; 128]))

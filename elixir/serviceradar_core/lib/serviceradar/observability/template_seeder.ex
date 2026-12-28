@@ -179,16 +179,6 @@ defmodule ServiceRadar.Observability.TemplateSeeder do
       },
       %{
         name: "passthrough",
-        description: "Default (passthrough) for SNMP logs.",
-        subject: "logs.snmp",
-        template: "passthrough",
-        order: 100,
-        stream_name: "events",
-        agent_id: "default-agent",
-        enabled: true
-      },
-      %{
-        name: "passthrough",
         description: "Default (passthrough) for OTEL logs.",
         subject: "logs.otel",
         template: "passthrough",
@@ -294,16 +284,6 @@ defmodule ServiceRadar.Observability.TemplateSeeder do
         subject: "logs.syslog",
         template: "cef_severity",
         order: 120,
-        stream_name: "events",
-        agent_id: "default-agent",
-        enabled: true
-      },
-      %{
-        name: "snmp_severity",
-        description: "Normalize SNMP trap body, sender IP, and severity fields.",
-        subject: "logs.snmp",
-        template: "snmp_severity",
-        order: 110,
         stream_name: "events",
         agent_id: "default-agent",
         enabled: true

@@ -152,13 +152,13 @@ func assertCollectorFollowsBundle(t *testing.T, collector jetstream.JetStream, w
 func assertCollectorOwnsEventsStream(t *testing.T, collector jetstream.JetStream) {
 	t.Helper()
 
-	config := jetstream.StreamConfig{Name: "events", Subjects: []string{"logs.syslog"}, MaxBytes: 1 << 20}
+	config := jetstream.StreamConfig{Name: "events", Subjects: []string{"logs.normalized.syslog"}, MaxBytes: 1 << 20}
 
 	if _, err := collector.CreateStream(t.Context(), config); err != nil {
 		t.Fatalf("collector creates the events stream: %v", err)
 	}
 
-	config.Subjects = append(config.Subjects, "logs.normalized.syslog", "logs.otel", "otel.traces.raw")
+	config.Subjects = append(config.Subjects, "logs.otel", "otel.traces.raw")
 
 	if _, err := collector.UpdateStream(t.Context(), config); err != nil {
 		t.Fatalf("collector updates the events stream: %v", err)

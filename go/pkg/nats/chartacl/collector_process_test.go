@@ -21,8 +21,6 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/binary"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -83,96 +81,35 @@ func TestCollectorProcessUnderChartPermissions(t *testing.T) {
 	events := waitForStream(t, core, "events", collector)
 	received := consume(t, events)
 
-	// No ruleset is published yet, so syslog arrives as the collector read it.
-	collector.sendUntil(t, received, func(msg jetstream.Msg) bool { return msg.Subject() == "logs.syslog" })
+	// The wire format stays the same across the first rule installation.
+	wantBatch := func(digest string) func(jetstream.Msg) bool {
+		return func(msg jetstream.Msg) bool {
+			if msg.Subject() != "logs.normalized.syslog" || msg.Headers().Get("Sr-Ruleset-Id") != digest {
+				return false
+			}
+			data := msg.Data()
+			if msg.Headers().Get("Content-Type") != "application/x-protobuf" ||
+				msg.Headers().Get("Sr-Log-Schema") != "otlp-normalized-v1" ||
+				msg.Headers().Get("Nats-Msg-Id") == "" || len(data) == 0 || data[0] != 0x0a ||
+				!bytes.Contains(data, []byte("line ")) {
+				t.Fatal("expected an OTLP batch with schema, message ID and syslog record")
+			}
+			return true
+		}
+	}
+	collector.sendUntil(t, received, wantBatch(""))
 
 	if _, err := rules.Put(t.Context(), ruleKey, []byte(emptyRuleset)); err != nil {
 		t.Fatalf("core writes a bundle: %v", err)
 	}
 
 	// The bundle reaches the running collector through its watch on the bucket.
-	collector.sendUntil(t, received, func(msg jetstream.Msg) bool {
-		return msg.Subject() == "logs.normalized.syslog" && msg.Headers().Get("Sr-Ruleset-Id") == emptyRulesetDigest
-	})
+	collector.sendUntil(t, received, wantBatch(emptyRulesetDigest))
 
 	collector.sendOTLPLogUntil(t, received, "synthetic-otlp-hybrid-log")
 
 	if lines := refused.all(); len(lines) != 0 {
 		t.Fatalf("the broker refused the collector:\n%s\ncollector output:\n%s", strings.Join(lines, "\n"), collector.output())
-	}
-}
-
-func TestCollectorsCreateStreamsOverHybridTLS(t *testing.T) {
-	const loopbackEphemeralAddr = "127.0.0.1:0"
-
-	for _, service := range []struct {
-		name, binaryEnv, stream string
-	}{
-		{"flow-collector", flowCollectorBinaryEnv, "flows"},
-		{"trapd", trapdBinaryEnv, "events"},
-		{"bmp-collector", bmpCollectorBinaryEnv, "ARANCINI_CAUSAL"},
-	} {
-		t.Run(service.name, func(t *testing.T) {
-			pki := newTestPKI(t)
-			chart := renderChartWith(t, pki,
-				map[string]any{"requireHybridClientKex": true},
-				map[string]any{"flowCollector": map[string]any{"enabled": true}},
-			)
-			srv := startServer(t, chart.conf)
-			core := jetStreamAs(t, pki, srv, coreSubject)
-			if _, err := core.Stream(t.Context(), service.stream); !errors.Is(err, jetstream.ErrStreamNotFound) {
-				t.Fatalf("expected %s to be absent before starting the collector, got %v", service.stream, err)
-			}
-
-			dir := t.TempDir()
-			dn := "CN=serviceradar-" + service.name + ",OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
-			cert, key := pki.issue(t, clientSubject(t, dn), x509.ExtKeyUsageClientAuth)
-			certFile := filepath.Join(dir, "client.pem")
-			keyFile := filepath.Join(dir, "client-key.pem")
-			writeFile(t, certFile, pemBlock("CERTIFICATE", cert.Certificate[0]), 0o644)
-			writeFile(t, keyFile, key, 0o600)
-
-			tls := map[string]any{
-				"ca_file":   filepath.Join(pki.dir, "root.pem"),
-				"cert_file": certFile,
-				"key_file":  keyFile,
-			}
-			config := map[string]any{
-				"nats_url":    "tls://" + srv.Addr().String(),
-				"stream_name": service.stream,
-			}
-			configFile := filepath.Join(dir, "collector.json")
-			args := []string{"--config", configFile}
-			switch service.name {
-			case "flow-collector":
-				config["security"] = map[string]any{"mode": "mtls", "tls": tls}
-				config["stream_max_bytes"] = 1 << 20
-				config["listeners"] = []map[string]string{
-					{"protocol": "sflow", "listen_addr": loopbackEphemeralAddr, "subject": "flows.raw.sflow"},
-				}
-				args = append(args, "--bootstrap-stream")
-			case "trapd":
-				tls["mode"] = "mtls"
-				config["nats_security"] = tls
-				config["listen_addr"] = loopbackEphemeralAddr
-				config["subject"] = "logs.snmp"
-			case "bmp-collector":
-				config["listen_addr"] = loopbackEphemeralAddr
-				config["metrics_addr"] = loopbackEphemeralAddr
-				config["stream_max_bytes"] = 1 << 20
-				config["nats_tls_ca_cert_path"] = tls["ca_file"]
-				config["nats_tls_client_cert_path"] = certFile
-				config["nats_tls_client_key_path"] = keyFile
-			}
-			data, err := json.Marshal(config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeFile(t, configFile, data, 0o600)
-
-			process := startCollectorBinary(t, service.binaryEnv, dir, args...)
-			waitForStream(t, core, service.stream, process)
-		})
 	}
 }
 
@@ -364,11 +301,10 @@ format = "auto"
 
 [output]
 type = "nats"
-format = "gelf"
 framing = "noop"
 partition = "default"
 nats_url = %q
-nats_subject = "logs.syslog"
+nats_subject = "logs.normalized.syslog"
 nats_stream = "events"
 nats_stream_replicas = 1
 nats_timeout = 30000

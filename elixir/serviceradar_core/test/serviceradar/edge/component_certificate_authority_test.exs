@@ -237,7 +237,12 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
 
     components = [
       %{component_id: "example-logs", component_type: "log-collector", edge_site_id: site},
-      %{component_id: "example-trapd", component_type: "trapd", edge_site_id: site}
+      %{
+        component_id: "example-trapd",
+        component_type: "trapd",
+        edge_site_id: site,
+        partition_id: "site.east_*"
+      }
     ]
 
     logs = String.duplicate("d", 64)
@@ -257,9 +262,25 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     trapd_allow = signed_publish_allow(grants[trapd])
 
     assert Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.normalized.syslog"))
-    assert Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.syslog"))
+    refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.syslog"))
+    refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.normalized.other"))
     refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.snmp"))
-    refute Enum.any?(trapd_allow, &nats_subject_allows?(&1, "logs.normalized.syslog"))
+
+    assert Enum.any?(
+             trapd_allow,
+             &nats_subject_allows?(&1, "traps.snmp.v1.site_2eeast_5f_2a.b001")
+           )
+
+    assert Enum.any?(trapd_allow, &nats_subject_allows?(&1, "metrics.trapd.receiver"))
+
+    for subject <- [
+          "traps.snmp.v1.default.b001",
+          "logs.normalized.syslog",
+          "logs.snmp",
+          "$JS.API.STREAM.CREATE.events"
+        ] do
+      refute Enum.any?(trapd_allow, &nats_subject_allows?(&1, subject))
+    end
   end
 
   test "receiver lease and certificate validity have independent strict boundaries", ctx do

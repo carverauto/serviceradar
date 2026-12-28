@@ -1,0 +1,315 @@
+use super::*;
+
+pub(super) struct NATSPublisher {
+    pub(super) cfg: NATSConfig,
+}
+
+impl NATSPublisher {
+    pub(super) async fn connect_once(&self) -> Result<NATSConnection, async_nats::Error> {
+        // Start with default connect options.
+        // The outer worker owns long-lived reconnect policy. Keeping each
+        // async-nats client to one automatic reconnect prevents an abandoned
+        // client from retaining an ambiguous publish indefinitely.
+        let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
+            ConnectOptions::new().max_reconnects(1),
+        );
+
+        if let Some(creds_file) = &self.cfg.creds_file {
+            options = options.credentials_file(creds_file).await?;
+        }
+
+        // Apply CA file if provided, to verify the server's certificate.
+        if let Some(ca_file) = &self.cfg.tls_ca {
+            options = options.add_root_certificates(ca_file.clone());
+        }
+
+        // Apply client certificate and key for mTLS client authentication.
+        if let (Some(cert_file), Some(key_file)) = (&self.cfg.tls_cert, &self.cfg.tls_key) {
+            options = options.add_client_certificate(cert_file.clone(), key_file.clone());
+        }
+
+        // Connect to the server using the constructed options.
+        let (client, cert_policy) = serviceradar_cert_policy::nats::connect(
+            options,
+            &self.cfg.url,
+            self.cfg.cert_policy_file.as_deref(),
+            self.cfg.cert_policy_local_leaf_file.as_deref(),
+            self.cfg.tls_ca.as_deref(),
+            self.cfg.tls_cert.as_deref(),
+            self.cfg.tls_key.as_deref(),
+        )
+        .await?;
+        let builder = ContextBuilder::new()
+            .timeout(self.cfg.timeout)
+            .ack_timeout(self.cfg.timeout);
+        let js = match &self.cfg.domain {
+            Some(domain) => builder.domain(domain.clone()).build(client.clone()),
+            None => builder.build(client.clone()),
+        };
+
+        match nats_stream_limit::ensure_shared_stream(
+            &js,
+            &self.cfg.stream,
+            vec![self.cfg.subject.clone()],
+            self.cfg.stream_replicas,
+            self.cfg.stream_max_bytes,
+        )
+        .await?
+        {
+            StreamSetup::Resized(change) => eprintln!("NATS {change}"),
+            StreamSetup::Unchanged => {}
+            StreamSetup::Warning(error) => eprintln!("NATS {error}"),
+        }
+
+        // Read back the server-normalized stream configuration. A zero value in
+        // a create request becomes the server's configured default duplicate
+        // window, and that actual window defines the safe ACK retry horizon.
+        let stream = js.get_stream(&self.cfg.stream).await?;
+        let duplicate_window = stream.cached_info().config.duplicate_window;
+
+        Ok(NATSConnection {
+            cert_policy,
+            client,
+            js,
+            duplicate_window,
+        })
+    }
+
+    pub(super) async fn connect_with_retry(&self) -> Result<NATSConnection, async_nats::Error> {
+        let mut attempt: u32 = 0;
+        let mut backoff = min(
+            self.cfg.connect_initial_backoff,
+            self.cfg.connect_max_backoff,
+        );
+
+        loop {
+            attempt += 1;
+            match self.connect_once().await {
+                Ok(conn) => return Ok(conn),
+                Err(err) => {
+                    let limit = self.cfg.connect_attempts;
+
+                    if limit != 0 && attempt >= limit {
+                        eprintln!(
+                            "NATS connection attempt {attempt} failed: {err}. Giving up after {limit} attempts."
+                        );
+                        return Err(err);
+                    }
+
+                    eprintln!(
+                        "NATS connection attempt {attempt} failed: {err}. Retrying in {:?}...",
+                        backoff
+                    );
+                    sleep(backoff).await;
+
+                    backoff = next_backoff(backoff, self.cfg.connect_max_backoff);
+                }
+            }
+        }
+    }
+
+    async fn publish_once(
+        &self,
+        js: &jetstream::Context,
+        subject: &str,
+        publish: PublishMessage,
+    ) -> Result<(), PublishFailure> {
+        // Start the dedupe clock before handing the request to async-nats. If
+        // send_publish succeeds, the server could persist the record at any
+        // point after this instant even when its ACK never reaches us.
+        let possible_store_started = Instant::now();
+        let ack: PublishAckFuture =
+            js.send_publish(subject.to_owned(), publish)
+                .await
+                .map_err(|error| PublishFailure {
+                    stage: PublishStage::Send,
+                    error,
+                    possible_store_started: None,
+                })?;
+
+        ack.await.map(|_| ()).map_err(|error| PublishFailure {
+            stage: PublishStage::Acknowledgment,
+            error,
+            possible_store_started: Some(possible_store_started),
+        })
+    }
+
+    pub(super) async fn publish_with_retry(
+        &self,
+        shared: &AsyncMutex<Arc<NATSConnection>>,
+        subject: &str,
+        publish: PublishMessage,
+        message_id: &str,
+        payload_size: usize,
+    ) -> Result<(), String> {
+        let mut connection = shared.lock().await.clone();
+        let mut retry_count = 0_u64;
+        let mut first_possible_store = None;
+        let mut retry_deadline = None;
+        let mut backoff = min(
+            self.cfg.connect_initial_backoff,
+            self.cfg.connect_max_backoff,
+        );
+
+        loop {
+            if let Some(first_store) = first_possible_store {
+                let candidate_deadline = ack_retry_deadline(
+                    first_store,
+                    connection.duplicate_window,
+                    self.cfg.timeout,
+                )
+                .ok_or_else(|| {
+                    format!(
+                        "NATS reconnected for message_id={message_id}, but stream duplicate_window={:?} no longer leaves a safe acknowledgment retry horizon",
+                        connection.duplicate_window
+                    )
+                })?;
+                retry_deadline = Some(match retry_deadline {
+                    Some(existing) => min(existing, candidate_deadline),
+                    None => candidate_deadline,
+                });
+            }
+            if let Some(deadline) = retry_deadline {
+                remaining_retry_budget(deadline, Instant::now()).ok_or_else(|| {
+                    format!(
+                        "NATS acknowledgment retry horizon exhausted for message_id={message_id} subject={} (duplicate_window={:?}); refusing an unsafe duplicate retry",
+                        subject, connection.duplicate_window
+                    )
+                })?;
+            }
+
+            if connection
+                .cert_policy
+                .as_ref()
+                .is_some_and(|guard| guard.ensure_authorized().is_err())
+            {
+                let delay = match retry_deadline {
+                    Some(deadline) => remaining_retry_budget(deadline, Instant::now())
+                        .and_then(|remaining| retry_delay(backoff, remaining))
+                        .ok_or(
+                            "NATS policy reconnect would exceed the acknowledgment retry horizon",
+                        )?,
+                    None => backoff,
+                };
+                sleep(delay).await;
+                connection = self.reconnect(shared, &connection, retry_deadline).await?;
+                continue;
+            }
+            match self
+                .publish_once(&connection.js, subject, publish.clone())
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(failure) if permanent_publish_error(failure.error.kind()) => {
+                    eprintln!(
+                        "Dropping NATS record message_id={message_id} subject={} bytes={payload_size}: permanent {} error: {}",
+                        subject, failure.stage, failure.error
+                    );
+                    return Ok(());
+                }
+                Err(failure) => {
+                    if let Some(possible_store_started) = failure.possible_store_started {
+                        let first_store =
+                            *first_possible_store.get_or_insert(possible_store_started);
+                        let candidate_deadline = ack_retry_deadline(
+                            first_store,
+                            connection.duplicate_window,
+                            self.cfg.timeout,
+                        )
+                        .ok_or_else(|| {
+                            format!(
+                                "NATS {} failed for message_id={message_id} subject={}, but stream duplicate_window={:?} does not leave a safe retry horizon beyond publish timeout {:?}: {}",
+                                failure.stage,
+                                subject,
+                                connection.duplicate_window,
+                                self.cfg.timeout,
+                                failure.error
+                            )
+                        })?;
+                        retry_deadline = Some(match retry_deadline {
+                            Some(existing) => min(existing, candidate_deadline),
+                            None => candidate_deadline,
+                        });
+                    }
+
+                    retry_count = retry_count.saturating_add(1);
+                    let delay = match retry_deadline {
+                        Some(deadline) => {
+                            let remaining = remaining_retry_budget(deadline, Instant::now())
+                                .ok_or_else(|| {
+                                    format!(
+                                        "NATS acknowledgment retry horizon exhausted for message_id={message_id} subject={} after {} error: {}",
+                                        subject, failure.stage, failure.error
+                                    )
+                                })?;
+                            retry_delay(backoff, remaining).ok_or_else(|| {
+                                format!(
+                                    "NATS acknowledgment retry horizon has only {remaining:?} remaining for message_id={message_id} subject={}, less than retry backoff {backoff:?}; refusing an unsafe duplicate retry",
+                                    subject
+                                )
+                            })?
+                        }
+                        None => backoff,
+                    };
+                    eprintln!(
+                        "NATS {} failed for message_id={message_id} subject={} (retry {retry_count}): {}. Reconnecting in {:?}...",
+                        failure.stage, subject, failure.error, delay
+                    );
+
+                    sleep(delay).await;
+                    let new_connection =
+                        self.reconnect(shared, &connection, retry_deadline).await?;
+
+                    connection = new_connection;
+                    backoff = next_backoff(backoff, self.cfg.connect_max_backoff);
+                }
+            }
+        }
+    }
+
+    async fn reconnect(
+        &self,
+        shared: &AsyncMutex<Arc<NATSConnection>>,
+        previous: &Arc<NATSConnection>,
+        deadline: Option<Instant>,
+    ) -> Result<Arc<NATSConnection>, String> {
+        let reconnect = async {
+            let mut current = shared.lock().await;
+            // A different record may already have replaced the failed client.
+            // Reconnect once, while existing ACK futures keep being polled.
+            if Arc::ptr_eq(&current, previous) {
+                *current = Arc::new(self.connect_with_retry().await.map_err(|err| {
+                    format!("NATS reconnect failed while retaining pending records: {err}")
+                })?);
+            }
+            Ok(current.clone())
+        };
+        match deadline {
+            Some(deadline) => {
+                let remaining = remaining_retry_budget(deadline, Instant::now())
+                    .ok_or("NATS acknowledgment retry horizon exhausted before reconnect")?;
+                timeout(remaining, reconnect).await.map_err(|_| {
+                    format!("NATS reconnect exceeded the remaining {remaining:?} acknowledgment retry horizon")
+                })?
+            }
+            // Before a possibly stored attempt, preserve configured reconnect
+            // behavior, including unlimited connection attempts.
+            None => reconnect.await,
+        }
+    }
+
+    pub(super) async fn flush_on_close(&self, connection: &NATSConnection) {
+        match timeout(self.cfg.timeout, connection.client.flush()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                eprintln!("Failed to flush NATS connection while closing output queue: {err}");
+            }
+            Err(_) => {
+                eprintln!(
+                    "NATS flush timed out after {:?} while closing output queue",
+                    self.cfg.timeout
+                );
+            }
+        }
+    }
+}

@@ -221,7 +221,7 @@ fn quarantine_and_default_datasets_emit_structured_logs() {
         // 4. Expected ignored Default subject -> DEBUG (not WARN).
         let res = dispatch_dataset(
             DatasetId::Default,
-            &base_msg("LOGS", "snmp.traps", 100, b"trap"),
+            &base_msg("LOGS", "logs.otel", 100, b"ignored"),
             &ctx,
             &mut arena,
             &mut [],
@@ -297,5 +297,5 @@ fn quarantine_and_default_datasets_emit_structured_logs() {
         captured[3].message,
         "default transform skipped expected ignored subject"
     );
-    assert_eq!(field_val(&captured[3], "subject"), Some("snmp.traps"));
+    assert_eq!(field_val(&captured[3], "subject"), Some("logs.otel"));
 }

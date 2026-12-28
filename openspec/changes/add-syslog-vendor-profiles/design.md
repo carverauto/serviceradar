@@ -73,7 +73,7 @@ that.
     existing log-to-event rules.
   - A visual editor for profiles. The catalog shows the pack; the Zen editor
     shows the compiled rule.
-  - SNMP trap profiles. `logs.snmp` already has its own severity rule.
+  - SNMP trap profiles. `trapd` assigns severity before encoding OTLP.
 
 ## Decisions
 

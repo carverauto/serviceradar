@@ -42,6 +42,10 @@
 //!    stored exactly once with their ORIGINAL event timestamps.
 
 mod cluster;
+mod traps;
+#[allow(dead_code)]
+#[path = "../../fixtures/wire.rs"]
+mod wire;
 
 use std::collections::HashSet;
 use std::fs;
@@ -65,9 +69,9 @@ use serviceradar_telemetry_writer::transforms::{
 use snapshot_client::SnapshotRegistry;
 
 use cluster::{
-    EDGE_DOMAIN, SYNTHETIC_TS_MICROS, SyntheticLogBatch, UNREACHABLE_PORT, expected_timestamp_str,
-    nats_server_bin, publish_to_leaf, spawn_and_connect, start_recording_starrocks,
-    synthetic_batch, write_hub_config, write_leaf_config,
+    EDGE_DOMAIN, SYNTHETIC_TS_MICROS, UNREACHABLE_PORT, expected_timestamp_str, nats_server_bin,
+    publish_to_leaf, spawn_and_connect, start_recording_starrocks, synthetic_batch,
+    write_hub_config, write_leaf_config,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -309,12 +313,17 @@ async fn leaf_to_hub_outage_and_recovery_one_path_no_duplicates() {
             .expect("sourced message must carry Nats-Stream-Source header");
         assert_eq!(leaf_src.stream, "events");
 
-        let batch: SyntheticLogBatch =
-            serde_json::from_slice(&pulled.message.payload).expect("decode synthetic log batch");
+        assert_eq!(pulled.message.subject.as_str(), "logs.normalized.syslog");
         assert_eq!(
-            &batch, expected_batch,
+            pulled.message.payload.as_ref(),
+            expected_batch.encode(),
             "out-of-order or mutated payload at index {i}"
         );
+        let schema = hdr_pairs
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("Sr-Log-Schema"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(schema, Some("otlp-normalized-v1"));
 
         let nats_msg_id = hdr_pairs
             .iter()
@@ -330,7 +339,7 @@ async fn leaf_to_hub_outage_and_recovery_one_path_no_duplicates() {
             ingest_identity: "edge-agent-01",
             ingest_agent_id: "edge-agent-01",
             ingest_partition: "default",
-            log_schema: None,
+            log_schema: schema,
             content_type: None,
             otlp_signal: None,
             leaf_source: Some(leaf_src),

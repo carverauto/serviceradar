@@ -15,7 +15,7 @@ async fn start_output_on_full_store(max_bytes: i64) -> (i64, bool) {
     let js = broker.connect().await;
     for (name, subject, max_bytes) in [
         (FLOWS, "flows.>", 5_000_000),
-        ("SYNTHETIC_LOGS", "synthetic.logs", -1),
+        ("SYNTHETIC_LOGS", "logs.normalized.synthetic", -1),
     ] {
         js.create_stream(StreamConfig {
             name: name.into(),
@@ -34,7 +34,7 @@ async fn start_output_on_full_store(max_bytes: i64) -> (i64, bool) {
         }
     };
     let mut accepted = 0;
-    while publish("synthetic.logs").await {
+    while publish("logs.normalized.synthetic").await {
         accepted += 1;
         assert!(
             accepted < 1_000,
@@ -107,5 +107,10 @@ async fn joining_an_owned_stream_preserves_its_limits_and_replica_count() {
     assert_eq!(stored.max_bytes, 65_536);
     assert_eq!(stored.num_replicas, 1);
     assert!(stored.subjects.iter().any(|s| s == "synthetic.owner"));
-    assert!(stored.subjects.iter().any(|s| s == "synthetic.logs"));
+    assert!(
+        stored
+            .subjects
+            .iter()
+            .any(|s| s == "logs.normalized.synthetic")
+    );
 }

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-pub struct Proc(Child);
+pub struct Proc(pub(crate) Child);
 impl Drop for Proc {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -25,16 +25,18 @@ impl Drop for Proc {
     }
 }
 pub fn nats_server_bin() -> PathBuf {
-    let raw = std::env::var("NATS_SERVER_BIN")
-        .expect("fault_injection tests require NATS_SERVER_BIN to be set");
+    test_binary("NATS_SERVER_BIN")
+}
+
+pub(crate) fn test_binary(name: &str) -> PathBuf {
+    let raw = std::env::var(name).unwrap_or_else(|_| panic!("integration test requires {name}"));
     let direct = Path::new(&raw);
     if direct.exists() {
         return direct.to_path_buf();
     }
-    let rf = runfiles::Runfiles::create()
-        .expect("failed to initialize Bazel runfiles while resolving NATS_SERVER_BIN");
+    let rf = runfiles::Runfiles::create().expect("failed to initialize Bazel runfiles");
     rf.rlocation_from(&raw, "")
-        .unwrap_or_else(|| panic!("failed to resolve NATS_SERVER_BIN='{raw}' via runfiles"))
+        .unwrap_or_else(|| panic!("failed to resolve {name}='{raw}' via runfiles"))
 }
 
 fn read_client_port(ports_dir: &Path, deadline: Instant) -> u16 {

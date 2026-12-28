@@ -38,6 +38,7 @@ serviceradar-telemetry-proto = { path = "../telemetry-proto" }
 sha2 = { workspace = true }
 simdutf8 = { workspace = true }
 snapshot-client = { path = "../snapshot-client" }
+snmp-trap = { path = "../snmp-trap" }
 sonic-rs = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
@@ -51,7 +52,6 @@ criterion = { workspace = true }
 hegeltest = { workspace = true }
 runfiles = { workspace = true }
 snmp-mib = { path = "../snmp-mib" }
-snmp-trap = { path = "../snmp-trap" }
 tempfile = { workspace = true }
 
 [[bench]]

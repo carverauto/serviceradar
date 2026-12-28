@@ -7,7 +7,7 @@ title: Data Pipeline
 ServiceRadar uses two primary data paths:
 
 - Agent ingestion (durable edge records and ephemeral status summaries) via mTLS gRPC to `agent-gateway`
-- Bulk telemetry ingestion via NATS JetStream. EventWriter persists logs, events and the other telemetry datasets in CNPG, or in StarRocks when it is enabled. NetFlow is stored only in StarRocks; see [NetFlow](./netflow.md#flow-storage-and-delivery).
+- Bulk telemetry ingestion via NATS JetStream. The Rust telemetry writer persists logs, events and the other telemetry datasets in CNPG, or in StarRocks when it is enabled. NetFlow is stored only in StarRocks; see [NetFlow](./netflow.md#flow-storage-and-delivery).
 
 This page is intentionally high-level. It focuses on the mental model and the moving parts you will see when debugging.
 
@@ -25,29 +25,28 @@ flowchart LR
 
   NATS["NATS JetStream"]
 
-  Core["serviceradar_core\n(normalize + persist)"]
+  Core["Rust telemetry writer"]
 
   CNPG["CNPG\n(Postgres + Timescale + AGE)"]
 
   Warehouse["StarRocks\n(flows; all telemetry when enabled)"]
 
-  Syslog -->|"logs.syslog"| NATS
-  Trapd -->|"logs.snmp"| NATS
+  Syslog -->|"logs.normalized.syslog"| NATS
+  Trapd -->|"traps.snmp.v1.>"| NATS
   Netflow -->|"flows.raw.>"| NATS
 
-  NATS -->|"logs.{syslog,snmp,otel}"| Core
+  NATS -->|"logs.normalized.syslog, traps.snmp.v1.>, logs.otel"| Core
   NATS -->|"flows.raw.>"| Core
   Core -->|"logs (when StarRocks off)"| CNPG
   Core -->|"flows; logs (when StarRocks on)"| Warehouse
 ```
 
-`serviceradar_core` is the bulk-ingestion writer for these streams. It runs the
-Zen decision rules in-process for log normalization and persists log records
-into CNPG, or into StarRocks instead when it is enabled. Flow batches are Stream
-Loaded to StarRocks and are not written to CNPG; see [NetFlow](./netflow.md#flow-storage-and-delivery). EventWriter's logs
-consumer promotes logs that match an event rule into
-OCSF events as it stores them; there is no separate promotion consumer, so each
-log is promoted once, under an id derived from the JetStream message.
+Syslog arrives as OTLP protobuf. Trapd sends zstd-compressed OTLP protobuf
+to the dedicated `SNMP_TRAPS` work queue. The Rust telemetry writer reads
+both streams and writes logs to StarRocks when enabled or to CNPG otherwise.
+[Flows](./netflow.md#flow-storage-and-delivery) always require StarRocks.
+The writer evaluates log promotion rules once per record using a stable
+identity derived from the JetStream message.
 
 PostgreSQL text and jsonb cannot hold a NUL character (U+0000). The field
 determines what to search for in stored text and JSON.
@@ -55,7 +54,7 @@ determines what to search for in stored text and JSON.
 - **Search for U+FFFD** in log and OCSF event fields, including log attributes,
   except for the JSON text listed below. Use U+FFFD in plain text fields of
   OpenTelemetry traces and metrics, such as service, span and metric names.
-  Alert rules use the same character. EventWriter replaces NUL with U+FFFD
+  Alert rules use the same character. The Rust telemetry writer replaces NUL with U+FFFD
   in keys and values. Keys that become equal in one object collapse to one.
 - **Search for the six characters `\u0000`** in fields encoded as JSON text
   before storage. These include trace attributes, resource attributes and
@@ -77,9 +76,9 @@ the entire value, even when the sender supplied U+FFFD intentionally.
 U+FFFD alone does not trigger redaction under other attribute names.
 
 An event's `raw_data` is the received JSON text. If a decoded key or value
-contains NUL, EventWriter stores the cleaned JSON instead, so spacing and key
+contains NUL, The Rust telemetry writer stores the cleaned JSON instead, so spacing and key
 order can change. A `raw_data` text that the producer sets on the general event
-stream or for PowerDNS is kept with NUL replaced. EventWriter stores a binary
+stream or for PowerDNS is kept with NUL replaced. The Rust telemetry writer stores a binary
 BMP payload as Base64 if it contains NUL or is invalid UTF-8. Events promoted
 from logs and anomaly findings have no `raw_data`.
 

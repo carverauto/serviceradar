@@ -134,14 +134,21 @@ The trap engine SHALL publish traps in batches, keep at most one unacknowledged 
 - **THEN** traps received meanwhile are spooled and are stored in core after it returns
 
 ### Requirement: Trusted trap subject
-The component that stores traps SHALL store a batch on the trap subject `traps.snmp.v1.<partition>.b<block>` without running rules and SHALL refuse a batch without a known schema header. The partition SHALL be one safe subject token that encodes the partition name reversibly. The broker SHALL allow a trap receiver's credential, and an edge leaf's credential, to publish only on its own partition's trap subjects, and SHALL deny `traps.snmp.v1.>` to every other identity with a wildcard publish grant. That component SHALL take a record's partition from the delivered subject, never from a header or the record, and SHALL ignore the `Sr-Agent-Id` and `Sr-Partition` headers on this subject. A record SHALL NOT claim an agent; it MAY name the collector as descriptive text only. Because the broker lets any matching deny win, a leaf that keeps a `>` publish grant cannot be limited to its own partition's trap subjects. A separate security change that replaces that grant with a complete list of the subjects a leaf forwards SHALL land first. Until then the leaf SHALL be denied `traps.snmp.v1.>` and every trap daemon, hub and edge, SHALL publish as today on `logs.snmp`. Hub and edge trap daemons SHALL then switch to this subject together, in one release, and a trap daemon SHALL have one output format.
+Hub and edge trap receivers SHALL publish only zstd-compressed OTLP protobuf
+batches on `traps.snmp.v1.<partition>.b<block>`. The Rust telemetry writer
+SHALL check the `otlp-normalized-v1` schema header, validate the three-digit
+block in 000 through 127, decode the partition token, and store the record
+without Zen. The delivered subject SHALL determine the partition. Neither
+`Sr-Agent-Id` nor `Sr-Partition` SHALL override attribution. The broker SHALL
+scope each deployed receiver to its partition. A leaf link SHALL deny raw
+trap subjects and use the domain-scoped JetStream source instead.
 
 #### Scenario: Another identity publishes
 - **WHEN** any other NATS identity publishes on the trap subject, including one with a wildcard publish grant
 - **THEN** the broker refuses it
 
 #### Scenario: Another partition's subject
-- **WHEN** a trap receiver or an edge leaf publishes on the trap subject of a partition other than its own
+- **WHEN** a trap receiver publishes on another partition's trap subject
 - **THEN** the broker refuses it
 
 #### Scenario: Header names another partition
@@ -156,9 +163,9 @@ The component that stores traps SHALL store a batch on the trap subject `traps.s
 - **WHEN** a batch without a known schema header arrives on the trap subject
 - **THEN** it is refused and counted, and no row is stored
 
-#### Scenario: Older trap daemon
-- **WHEN** a trap daemon that has not been upgraded publishes JSON on `logs.snmp`
-- **THEN** core still stores the trap
+#### Scenario: JSON input
+- **WHEN** JSON arrives on a trap subject
+- **THEN** no log or alert is stored from that message
 
 ### Requirement: Inform acknowledgement
 The trap engine SHALL answer a valid inform only after its batch is stored in the hub's trap stream or synced to a spool on persistent storage. In normal operation it SHALL answer within 500 ms, and SHALL hand the batch to the spool when the broker has not acknowledged it by then. The answer SHALL NOT be larger than the request.
@@ -176,15 +183,17 @@ The trap engine SHALL answer a valid inform only after its batch is stored in th
 - **THEN** one row is stored and the sender receives a response
 
 ### Requirement: SNMP secrets are not stored
-The trap engine and core SHALL NOT store or display SNMP community strings, whether received in the message header or as a varbind. Raw packet bytes SHALL NOT be published, stored or logged. Core SHALL remove them from records published by older trap daemons, and readers SHALL hide them in rows stored earlier.
+The trap engine SHALL omit SNMP community strings in headers and varbinds.
+Raw packets SHALL NOT be published, stored or logged. Readers SHALL hide
+any sensitive values in stored records.
 
 #### Scenario: Trap with a community
 - **WHEN** a v2c trap is received
 - **THEN** no stored log, event or alert contains its community string
 
-#### Scenario: Community from an older trap daemon
-- **WHEN** core receives a JSON trap that contains a community string
-- **THEN** core removes the string before storage
+#### Scenario: Forwarded community
+- **WHEN** the receiver decodes a forwarded `snmpTrapCommunity.0` varbind
+- **THEN** the batch omits its value and any byte representation
 
 ### Requirement: Trap reception is observable
 The trap engine SHALL report received, kernel-dropped, truncated, malformed, unresolved, published, spooled and refused traps, and the requested and granted receive buffer size, through JetStream metrics. The UI SHALL show the address devices must send to and the last trap time of each source, computed from stored traps. The system SHALL raise one event when traps from all sources stop for a configured period, 24 hours by default.

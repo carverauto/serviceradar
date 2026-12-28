@@ -1,14 +1,14 @@
 //! Sans-I/O trap engine worker driving `snmp-trap` -> publisher -> inform acks.
 
-use crate::config::{Config, OutputFormat};
+use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::msg_id::next_msg_id;
 use crate::publisher::{BatchOutcome, PendingBatch};
 use crate::udp::UdpBatchReceiver;
 use snmp_trap::{
-    Answer, Arrival, Batch, Batcher, Block, CollectorInfo, InformTracker, LayeredCatalog, Pdu,
-    TranslatedTrap, Trap, compress_otlp_batch, encode_log_record_entry, translate_trap_with_limit,
-    trap_subject, wrap_scope_logs_request,
+    Answer, Arrival, Batch, Batcher, CollectorInfo, InformTracker, LayeredCatalog, Pdu, Trap,
+    compress_otlp_batch, encode_log_record_entry, translate_trap_with_limit, trap_subject,
+    wrap_scope_logs_request,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -66,7 +66,6 @@ pub fn run_worker(
                 &mut batcher,
                 &mut informs,
                 &mut reply_buf,
-                &publisher_tx,
                 &metrics,
                 &mut record_buf,
             );
@@ -117,7 +116,6 @@ fn process_datagram(
     batcher: &mut Batcher,
     informs: &mut InformTracker,
     reply_buf: &mut Vec<Answer>,
-    publisher_tx: &mpsc::Sender<PendingBatch>,
     metrics: &Metrics,
     record_buf: &mut Vec<u8>,
 ) {
@@ -153,145 +151,16 @@ fn process_datagram(
         .unwrap_or_default()
         .as_nanos() as u64;
 
-    match cfg.output_format {
-        OutputFormat::OtlpV1 => {
-            record_buf.clear();
-            encode_log_record_entry(&translated, observed_ns, observed_ns, collector, record_buf);
-            let batch_id = batcher.push(source.ip(), record_buf, now);
-            if let Pdu::Inform(ref inform) = trap.pdu
-                && !informs.wait_for(batch_id, source, inform)
-            {
-                metrics
-                    .inform_dropped_unanswered
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        OutputFormat::LegacyJson => {
-            let payload = match encode_legacy_json(&translated) {
-                Ok(p) => p,
-                Err(err) => {
-                    log::warn!("failed to encode legacy trap JSON: {err}");
-                    metrics.failed.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-            };
-            // Each legacy JSON message on `logs.snmp` carries one trap object.
-            let batch_id = batcher.push(source.ip(), &[], now);
-            batcher.seal_all();
-            let _ = batcher.next_sealed(now);
-            let pending = PendingBatch {
-                batch_id,
-                block: Block::of(source.ip()),
-                subject: cfg.subject.clone(),
-                msg_id: next_msg_id(),
-                is_otlp: false,
-                records: 1,
-                payload,
-            };
-            if let Pdu::Inform(ref inform) = trap.pdu
-                && !informs.wait_for(batch_id, source, inform)
-            {
-                metrics
-                    .inform_dropped_unanswered
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            if let Err(err) = publisher_tx.blocking_send(pending) {
-                log::error!("publisher channel closed; dropping legacy trap: {err}");
-                metrics.failed.fetch_add(1, Ordering::Relaxed);
-                informs.batch_lost(batch_id);
-            }
-        }
+    record_buf.clear();
+    encode_log_record_entry(&translated, observed_ns, observed_ns, collector, record_buf);
+    let batch_id = batcher.push(source.ip(), record_buf, now);
+    if let Pdu::Inform(ref inform) = trap.pdu
+        && !informs.wait_for(batch_id, source, inform)
+    {
+        metrics
+            .inform_dropped_unanswered
+            .fetch_add(1, Ordering::Relaxed);
     }
-}
-
-pub(crate) fn encode_legacy_json(translated: &TranslatedTrap) -> serde_json::Result<Vec<u8>> {
-    let mut snmp = serde_json::Map::new();
-    snmp.insert("pdu_type".into(), translated.pdu_type.into());
-    let mut trap_meta = serde_json::Map::new();
-    if let Some(oid) = &translated.trap.oid {
-        trap_meta.insert("oid".into(), oid.clone().into());
-    }
-    if let Some(name) = &translated.trap.name {
-        trap_meta.insert("name".into(), name.clone().into());
-    }
-    if let Some(module) = &translated.trap.module {
-        trap_meta.insert("module".into(), module.clone().into());
-    }
-    trap_meta.insert("resolved".into(), translated.trap.resolved.into());
-    trap_meta.insert("severity".into(), translated.trap.severity.name().into());
-    snmp.insert("trap".into(), serde_json::Value::Object(trap_meta));
-
-    if let Some(uptime) = translated.uptime {
-        snmp.insert("uptime".into(), uptime.into());
-    }
-    if let Some(v1) = &translated.v1 {
-        snmp.insert("enterprise".into(), v1.enterprise.clone().into());
-        snmp.insert("agent_address".into(), v1.agent_address.to_string().into());
-        snmp.insert("generic_trap".into(), v1.generic_trap.into());
-        snmp.insert("specific_trap".into(), v1.specific_trap.into());
-    }
-    if let Some(undecoded) = translated.undecoded {
-        snmp.insert("partial".into(), true.into());
-        snmp.insert("undecoded_varbind".into(), undecoded.position.into());
-        snmp.insert("undecoded_bytes".into(), undecoded.bytes_left.into());
-    }
-    if translated.oversized {
-        snmp.insert("oversized".into(), true.into());
-    }
-    if !translated.vars.is_empty() {
-        let vars: serde_json::Map<String, serde_json::Value> = translated
-            .vars
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone().into()))
-            .collect();
-        snmp.insert("vars".into(), serde_json::Value::Object(vars));
-    }
-    let mut catalog = serde_json::Map::new();
-    if let Some(d) = &translated.shipped_digest {
-        catalog.insert("shipped_digest".into(), d.clone().into());
-    }
-    if let Some(d) = &translated.operator_digest {
-        catalog.insert("operator_digest".into(), d.clone().into());
-    }
-    if !catalog.is_empty() {
-        snmp.insert("catalog".into(), serde_json::Value::Object(catalog));
-    }
-
-    let varbinds: Vec<serde_json::Value> = translated
-        .varbinds
-        .iter()
-        .map(|vb| {
-            let mut m = serde_json::Map::new();
-            m.insert("oid".into(), vb.oid.clone().into());
-            m.insert("value".into(), vb.value.clone().into());
-            m.insert("type".into(), vb.value_type.into());
-            if let Some(n) = &vb.name {
-                m.insert("name".into(), n.clone().into());
-            }
-            if let Some(i) = &vb.instance {
-                m.insert("instance".into(), i.clone().into());
-            }
-            if let Some(d) = &vb.display_value {
-                m.insert("display_value".into(), d.clone().into());
-            }
-            if let Some(r) = &vb.raw {
-                m.insert("raw".into(), r.clone().into());
-            }
-            serde_json::Value::Object(m)
-        })
-        .collect();
-
-    serde_json::to_vec(&serde_json::json!({
-        "source": translated.source,
-        "source_ip": translated.source_ip,
-        "version": translated.version,
-        "event_name": translated.event_name,
-        "severity_text": translated.severity_text,
-        "severity_number": translated.severity_number,
-        "body": translated.body,
-        "varbinds": varbinds,
-        "attributes": { "snmp": snmp },
-    }))
 }
 
 fn forward_otlp_batch(
@@ -320,9 +189,8 @@ fn forward_otlp_batch(
         block: batch.block,
         subject: trap_subject(&cfg.partition, batch.block),
         msg_id: next_msg_id(),
-        is_otlp: true,
         records: batch.records,
-        payload: compressed,
+        payload: compressed.into(),
     };
     if let Err(err) = publisher_tx.blocking_send(pending) {
         log::error!("publisher channel closed; dropping batch: {err}");
@@ -352,5 +220,82 @@ fn drain_outcomes(
                 informs.batch_lost(batch_id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{self, trap_v1, trap_v2c, varbind, vendor_oid};
+
+    #[test]
+    fn batches_v1_and_v2c_datagrams_after_a_decode_error() {
+        let cfg = crate::config::test_base_config();
+        let source: SocketAddr = "192.0.2.11:162".parse().unwrap();
+        let catalog = LayeredCatalog::empty();
+        let collector = CollectorInfo {
+            service_name: "trapd",
+            service_version: "test",
+            service_instance: "receiver",
+            scope_name: "traps",
+            scope_version: "1",
+        };
+        let metrics = Metrics::default();
+        let mut batcher = Batcher::new();
+        let mut informs = InformTracker::new();
+        let mut replies = Vec::new();
+        let mut record = Vec::new();
+        let vars = [varbind(&vendor_oid(&[1]), 4, b"link changed")];
+        for packet in [
+            vec![0],
+            trap_v1(&vendor_oid(&[2]), 6, &[3], &vars),
+            trap_v2c(&vars),
+        ] {
+            process_datagram(
+                source,
+                &packet,
+                Duration::ZERO,
+                &cfg,
+                &catalog,
+                &collector,
+                &mut batcher,
+                &mut informs,
+                &mut replies,
+                &metrics,
+                &mut record,
+            );
+        }
+        assert_eq!(metrics.received.load(Ordering::Relaxed), 3);
+        assert_eq!(metrics.malformed.load(Ordering::Relaxed), 1);
+        assert!(replies.is_empty());
+        batcher.seal_all();
+        let batch = batcher.next_sealed(Duration::ZERO).unwrap();
+        assert_eq!(batch.records, 2);
+        assert!(batcher.next_sealed(Duration::ZERO).is_none());
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut request = Vec::new();
+        forward_otlp_batch(
+            batch,
+            &cfg,
+            &collector,
+            &mut request,
+            &tx,
+            &mut informs,
+            &metrics,
+        );
+        let pending = rx.try_recv().unwrap();
+        assert!(pending.subject.starts_with("traps.snmp.v1.default.b"));
+        assert_eq!(pending.records, 2);
+        assert_eq!(&pending.payload[..4], &[0x28, 0xb5, 0x2f, 0xfd]);
+        assert!(
+            request
+                .windows(b"link changed".len())
+                .any(|v| v == b"link changed")
+        );
+        assert!(
+            !request
+                .windows(wire::COMMUNITY.len())
+                .any(|v| v == wire::COMMUNITY)
+        );
     }
 }

@@ -58,21 +58,17 @@ A collector that has no active ruleset SHALL publish records in the binary batch
 - **THEN** it runs as a pass-through collector and reports that it follows no ruleset
 
 ### Requirement: Core runs no rules on collector data
-EventWriter SHALL store a collector binary batch on `logs.normalized.<kind>`, or on the trap subject `traps.snmp.v1.>`, without evaluating Zen rules. For JSON on a collector subject, it SHALL evaluate Zen rules through the release in which that subject's replacement publisher ships and SHALL NOT evaluate them for that subject in later releases; each subject has its own release. Once every collector subject has passed its release, EventWriter SHALL evaluate Zen rules only for records core itself produces.
+The Rust telemetry writer SHALL store OTLP batches on `logs.normalized.syslog` and compressed OTLP batches on `traps.snmp.v1.>` without evaluating Zen rules. It SHALL reject payloads on retired collector subjects.
 
 #### Scenario: A normalized batch arrives
-- **WHEN** EventWriter receives a collector's binary batch on `logs.normalized.<kind>`
+- **WHEN** the telemetry writer receives an OTLP batch on `logs.normalized.syslog` with schema `otlp-normalized-v1`
 - **THEN** it stores the records without running rules
 - **AND** it records the ruleset digest the batch carries, if any
 
-#### Scenario: An older collector publishes JSON in the release its replacement ships
-- **WHEN** EventWriter receives a JSON record on a legacy collector subject in the release in which that subject's replacement publisher ships
-- **THEN** it evaluates Zen on the record with the seeded and configured rules for that subject, as before
-
-#### Scenario: An older collector publishes JSON after the removal release
-- **WHEN** EventWriter receives a JSON record on a legacy collector subject in a release after the one in which that subject's replacement publisher shipped
-- **THEN** it stores the record with the built-in field mapping and no rules
+#### Scenario: A retired subject receives a message
+- **WHEN** a record arrives on `logs.syslog` or `logs.snmp`
+- **THEN** the writer rejects the record without applying rules or storing a log row
 
 #### Scenario: Core's own logs
 - **WHEN** core publishes an internal log record
-- **THEN** EventWriter may apply the rules configured for that internal subject
+- **THEN** the writer may apply the rules configured for that internal subject
