@@ -151,18 +151,10 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
   @doc false
   def assert_no_canonical_consumer_collisions!(streams, consumer_base)
       when is_list(streams) and is_binary(consumer_base) do
-    # Durables are per JetStream stream: entries on different streams may
-    # intentionally share durable_source_name so a pre-existing ACK cursor resumes.
     streams
     |> Enum.group_by(&Sizing.jetstream_stream_name/1)
     |> Enum.each(fn {js_stream, group} ->
-      durables =
-        Enum.map(group, fn stream ->
-          key = Map.get(stream, :durable_source_name) || stream.name
-          Sizing.durable_name(consumer_base, key)
-        end)
-
-      # Private functions
+      durables = Enum.map(group, &Sizing.durable_name(consumer_base, &1.name))
 
       if length(durables) != length(Enum.uniq(durables)) do
         raise ArgumentError,

@@ -6,9 +6,8 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.ConsumerLagReporter
 
-  test "builds one bounded consumer reference per configured stream" do
+  test "polls actual ordered shards and shared consumers without phantom names" do
     config = %Config{
-      enabled: true,
       nats: %{host: "localhost", port: 4222, tls: false},
       consumer_name: "serviceradar-event-writer",
       streams: [
@@ -28,12 +27,17 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
       consumer_lag_poll_interval_ms: 30_000
     }
 
-    assert ConsumerLagReporter.consumer_refs(config) == [
-             %{
-               stream: "metrics",
-               durable: "serviceradar-event-writer-metrics",
-               subject_class: "metrics"
-             },
+    refs = ConsumerLagReporter.consumer_refs(config)
+    {metrics, other} = Enum.split_with(refs, &(&1.stream == "metrics"))
+
+    assert Enum.map(metrics, & &1.durable) ==
+             Enum.map(0..15, fn shard ->
+               "serviceradar-event-writer-metrics-#{ServiceRadar.TelemetryWriter.StateStreamSpec.block_token(shard)}"
+             end)
+
+    assert Enum.all?(metrics, &(&1.subject_class == "metrics"))
+
+    assert other == [
              %{
                stream: "events",
                durable: "serviceradar-event-writer-otel-metrics",
@@ -42,17 +46,15 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
            ]
   end
 
-  test "drain streams poll the legacy durable_source_name" do
+  test "raw flows poll the dedicated flow stream by declaration name" do
     config = %Config{
-      enabled: true,
       nats: %{host: "localhost", port: 4222, tls: false},
       consumer_name: "serviceradar-event-writer",
       streams: [
         %{
-          name: "NETFLOW_RAW_EVENTS_DRAIN",
-          stream_name: "events",
-          subject: "flows.raw.netflow",
-          durable_source_name: "NETFLOW_RAW"
+          name: "NETFLOW_RAW",
+          stream_name: "flows",
+          subject: "flows.raw.netflow"
         }
       ],
       max_ack_pending: 256,
@@ -62,7 +64,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
 
     assert ConsumerLagReporter.consumer_refs(config) == [
              %{
-               stream: "events",
+               stream: "flows",
                durable: "serviceradar-event-writer-netflow-raw",
                subject_class: "flows"
              }
@@ -75,7 +77,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
     consumers = [
       %{stream: "flows", durable: "netflow", subject_class: "flows"},
       %{stream: "flows", durable: "sflow", subject_class: "flows"},
-      %{stream: "events", durable: "netflow-drain", subject_class: "flows"},
+      %{stream: "events", durable: "events-b000", subject_class: "events"},
       %{stream: "events", durable: "otel", subject_class: "otel_metrics"},
       %{stream: "metrics", durable: "metrics", subject_class: "metrics"}
     ]
@@ -87,7 +89,6 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
   # so stream INFO is the only place its depth appears.
   test "stream INFO polling covers every configured edge-record route" do
     config = %Config{
-      enabled: true,
       nats: %{host: "localhost", port: 4222, tls: false},
       consumer_name: "serviceradar-event-writer",
       streams: [
@@ -120,10 +121,10 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
 
   # The events drain reuses the live raw-flow durable name on another stream. A trailing live
   # durable is logged once while its caught-up drain namesake is polled beside it every interval.
-  test "a durable losing messages is logged once although a drain on another stream shares its name" do
+  test "a durable losing messages is logged once when another stream shares its name" do
     durable = "durable-#{System.unique_integer([:positive])}"
     live = %{stream: "flows", durable: durable, subject_class: "flows"}
-    drain = %{stream: "events", durable: durable, subject_class: "flows"}
+    other = %{stream: "events", durable: durable, subject_class: "flows"}
 
     stream_info = %{
       "flows" => %{config: %{}, state: %{first_seq: 151, messages: 50}},
@@ -138,7 +139,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporterTest do
         Enum.reduce(1..3, %ConsumerLagReporter{}, fn _poll, state ->
           state
           |> ConsumerLagReporter.report_consumer(live, trailing, stream_info)
-          |> ConsumerLagReporter.report_consumer(drain, caught_up, stream_info)
+          |> ConsumerLagReporter.report_consumer(other, caught_up, stream_info)
         end)
       end)
 

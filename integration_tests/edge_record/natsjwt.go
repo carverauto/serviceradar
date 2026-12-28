@@ -31,12 +31,8 @@ import (
 
 // natsjwt.go boots a real, embedded, JetStream-enabled nats-server with a
 // minimal decentralized JWT trust chain (one operator, one account, one
-// user), because both AGENT_GATEWAY_NATS_CREDS_FILE
-// (elixir/serviceradar_agent_gateway/config/runtime.exs:446) and
-// EVENT_WRITER_NATS_CREDS_FILE
-// (elixir/serviceradar_core/config/runtime.exs:1646-1654, which RAISES at
-// boot when EVENT_WRITER_ENABLED=true and no creds file is set) require a
-// real .creds file, not a bare unauthenticated connection.
+// user). The gateway, Core and Rust telemetry writer authenticate with the
+// same generated .creds file (see release_env.go and telemetry_writer.go).
 //
 // Deliberately bypasses go/pkg/nats/accounts (the production account
 // provisioning tool): NewAccountSigner's default subject mappings

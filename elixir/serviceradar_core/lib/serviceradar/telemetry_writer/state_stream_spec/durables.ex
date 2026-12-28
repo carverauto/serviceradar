@@ -27,7 +27,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec.Durables do
 
   def ordered_specs(opts), do: ordered_specs(ServiceRadar.EventWriter.Config.load().streams, opts)
 
-  defp ordered_specs(streams, opts) do
+  @doc false
+  def ordered_specs(streams, opts) do
     subjects =
       opts
       |> Keyword.get_lazy(:otlp_subjects, &OtlpLogSubjects.configured/0)

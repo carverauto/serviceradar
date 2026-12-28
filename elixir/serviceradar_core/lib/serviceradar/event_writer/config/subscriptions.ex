@@ -2,7 +2,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
   @moduledoc false
 
   alias ServiceRadar.EventWriter.Config.Flows
-  alias ServiceRadar.EventWriter.Config.Options
   alias ServiceRadar.EventWriter.Config.Streams
   alias ServiceRadar.EventWriter.Config.Validation
 
@@ -141,15 +140,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
     Enum.each(streams, &Validation.assert_valid_event_writer_stream_subject!/1)
     streams
   end
-
-  def tune_events_consumer(%{name: "EVENTS"} = stream) do
-    case Options.load_positive_int("EVENT_WRITER_EVENTS_MAX_ACK_PENDING", nil, nil) do
-      nil -> stream
-      size -> Map.put(stream, :consumer_max_ack_pending, size)
-    end
-  end
-
-  def tune_events_consumer(stream), do: stream
 
   def load_non_flow_streams(config) do
     config

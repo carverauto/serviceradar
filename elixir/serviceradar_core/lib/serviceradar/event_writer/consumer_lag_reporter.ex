@@ -24,6 +24,7 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporter do
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.Telemetry, as: EventWriterTelemetry
   alias ServiceRadar.NATS.Connection
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec.Durables
 
   require Logger
 
@@ -46,16 +47,26 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporter do
   @doc false
   @spec consumer_refs(Config.t()) :: [consumer_ref()]
   def consumer_refs(%Config{} = config) do
-    Enum.map(config.streams, fn stream ->
-      stream_name = Map.get(stream, :stream_name) || stream.name
+    # Resolve the same leased durables as the writer once at startup. An
+    # unsharded name on an ordered stream can report no lag while work backs up.
+    ordered =
+      config.streams
+      |> Durables.ordered_specs([])
+      |> Enum.group_by(& &1.family, & &1.durable_name)
 
-      durable_key = Map.get(stream, :durable_source_name) || stream.name
+    Enum.flat_map(config.streams, fn stream ->
+      names =
+        Map.get_lazy(ordered, String.downcase(stream.name), fn ->
+          [Config.durable_name(config.consumer_name, stream.name)]
+        end)
 
-      %{
-        stream: stream_name,
-        durable: Config.durable_name(config.consumer_name, durable_key),
-        subject_class: EventWriterTelemetry.subject_class(stream.subject)
-      }
+      for name <- names do
+        %{
+          stream: Config.jetstream_stream_name(stream),
+          durable: name,
+          subject_class: EventWriterTelemetry.subject_class(stream.subject)
+        }
+      end
     end)
   end
 
@@ -174,9 +185,8 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporter do
 
   defp retention_info_for_consumer(_consumer, _stream_info), do: nil
 
-  # Logs a durable's loss once when it starts and once when it ends; the gauge carries it in
-  # between. A durable name is unique only within its stream (a drain reuses the live name on
-  # another stream), so the flag is keyed by both. Returns the state with the flag updated.
+  # A durable name is unique only within its stream. Report transitions
+  # independently for each pair, and use the gauge between transitions.
   defp track_expiry(%__MODULE__{expiring: expiring} = state, consumer, expired) do
     key = {consumer.stream, consumer.durable}
     flagged? = MapSet.member?(expiring, key)

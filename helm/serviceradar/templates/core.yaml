@@ -53,7 +53,6 @@
 {{- $observabilityRetention := default (dict) $coreVals.observabilityRetention -}}
 {{- $auditRetention := default (dict) $coreVals.auditHistoryRetention -}}
 {{- $ansibleVals := default (dict) $coreVals.ansible -}}
-{{- $eventWriter := default (dict) $coreVals.eventWriter -}}
 {{- $anomalyConfig := default (dict) $coreVals.anomalyDetectionConfig -}}
 {{- $capacityForecasting := default (dict) $coreVals.capacityForecasting -}}
 {{- $coreResources := default (dict) $coreVals.resources -}}
@@ -533,16 +532,9 @@ spec:
           value: {{ include "serviceradar.otelLogsSubject" . | quote }}
         - name: AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT
           value: {{ include "serviceradar.otelLogsSubject" . | quote }}
-        - name: EVENT_WRITER_ENABLED
-          value: {{ include "serviceradar.boolDefaultTrue" (list $eventWriter "enabled") | eq "true" | quote }}
-        {{- if include "serviceradar.boolDefaultTrue" (list $eventWriter "enabled") | eq "true" }}
-        # Every core replica runs EventWriter workers bound to the shared
-        # JetStream durables. The count sizes each shared durable's
-        # max_ack_pending and splits analytics.starrocks.streamLoad.maxInFlight
-        # across the replicas.
-        - name: EVENT_WRITER_WORKERS
+        # Divide the Core Stream Load limit across Core replicas.
+        - name: SERVICERADAR_CORE_REPLICAS
           value: {{ default 1 $coreVals.replicas | quote }}
-        {{- end }}
         {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
         - name: TELEMETRY_WRITER_ENABLED
           value: "true"
@@ -552,7 +544,7 @@ spec:
           value: {{ default 3 (default (dict) .Values.nats).replicas | quote }}
         {{- end }}
         {{- /* JetStream reservations the chart budget counted (serviceradar.jetstreamBudget):
-             every stream EventWriter creates, the EventWriter fallbacks for the
+             every stream Core creates, the initial limits for the
              collector-owned events, flows and ARANCINI_CAUSAL streams (used until a
              collector claims the stream), and core's threat-intel object store. */}}
         {{- $coreJs := (include "serviceradar.jetstreamBudget" . | fromJson).sizes }}

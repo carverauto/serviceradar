@@ -85,7 +85,8 @@ check_default_render() {
 
   render_env "${rendered}"
 
-  assert_env "${rendered}" "EVENT_WRITER_ENABLED" "true"
+  assert_env "${rendered}" "TELEMETRY_WRITER_ENABLED" "true"
+  assert_env_absent "${rendered}" "EVENT_WRITER_ENABLED"
   assert_env_absent "${rendered}" "ANOMALY_ANALYSIS_CONSUMER_ENABLED"
   assert_env "${rendered}" "SERVICERADAR_ANOMALY_METRIC_CLASS_OVERRIDES_JSON" '{\"cpu\":{\"drift_mode\":\"deseasonalized_only\"},\"disk\":{\"drift_mode\":\"off\"},\"icmp\":{\"drift_mode\":\"off\"},\"interface\":{\"drift_mode\":\"deseasonalized_only\"},\"memory\":{\"drift_mode\":\"deseasonalized_only\"},\"other\":{\"drift_mode\":\"off\"},\"red\":{}}'
   assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECASTING_ENABLED" "true"
@@ -98,7 +99,8 @@ check_legacy_missing_values_render() {
 
   render_env "${rendered}" -f "${legacy_values}"
 
-  assert_env "${rendered}" "EVENT_WRITER_ENABLED" "true"
+  assert_env "${rendered}" "TELEMETRY_WRITER_ENABLED" "true"
+  assert_env_absent "${rendered}" "EVENT_WRITER_ENABLED"
   assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECASTING_ENABLED" "true"
   assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECASTING_MIN_POINTS" "72"
 }
@@ -108,7 +110,8 @@ check_demo_render() {
 
   render_env "${rendered}" -f "${CHART_DIR}/values-demo.yaml"
 
-  assert_env "${rendered}" "EVENT_WRITER_ENABLED" "true"
+  assert_env "${rendered}" "TELEMETRY_WRITER_ENABLED" "true"
+  assert_env_absent "${rendered}" "EVENT_WRITER_ENABLED"
   assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECASTING_ENABLED" "true"
   assert_env "${rendered}" "SERVICERADAR_CAPACITY_FORECASTING_MIN_POINTS" "72"
 }

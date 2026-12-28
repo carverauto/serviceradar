@@ -54,11 +54,9 @@ defmodule ServiceRadar.EventWriter.EdgeRecordStreamCutoverTest do
 
   defp config do
     %Config{
-      enabled: true,
       nats: %{},
       consumer_name: "synthetic-writer",
       max_ack_pending: 32,
-      workers: 1,
       retired_consumers: [],
       streams: []
     }

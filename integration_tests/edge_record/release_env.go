@@ -44,7 +44,7 @@ func fixtureSSLMode(value string) string {
 // AUTO-STARTS :serviceradar_core alongside :serviceradar_agent_gateway in
 // the SAME OS process -- core's own config/runtime.exs runs too, and it
 // unconditionally raises at boot if DATABASE_URL is unset (line ~663) or
-// CLOAK_KEY is unset (line ~501), regardless of EVENT_WRITER_ENABLED. Unlike
+// CLOAK_KEY is unset (line ~501). Unlike
 // serviceradar_core_elx's OWN runtime.exs (which builds a repo URL from
 // piecewise CNPG_HOST/PORT/DATABASE/USERNAME/PASSWORD when DATABASE_URL is
 // absent), serviceradar_core's own runtime.exs has NO such piecewise
@@ -201,13 +201,12 @@ func (c CoreEnvConfig) Env() map[string]string {
 		"CLUSTER_ENABLED":                            "false",
 		"SERVICERADAR_CORE_METRICS_PORT":             fmt.Sprintf("%d", c.MetricsPort),
 		"SERVICERADAR_EDGE_RECORD_CONTRACT_REGISTRY": c.ContractRegistryJSON,
-		"CNPG_HOST":            c.CNPGHost,
-		"CNPG_PORT":            fmt.Sprintf("%d", c.CNPGPort),
-		"CNPG_DATABASE":        c.CNPGDatabase,
-		"CNPG_USERNAME":        c.CNPGUsername,
-		"CNPG_PASSWORD":        c.CNPGPassword,
-		"CNPG_SSL_MODE":        sslMode,
-		"EVENT_WRITER_ENABLED": "false",
+		"CNPG_HOST":     c.CNPGHost,
+		"CNPG_PORT":     fmt.Sprintf("%d", c.CNPGPort),
+		"CNPG_DATABASE": c.CNPGDatabase,
+		"CNPG_USERNAME": c.CNPGUsername,
+		"CNPG_PASSWORD": c.CNPGPassword,
+		"CNPG_SSL_MODE": sslMode,
 		// The snapshot publisher and lease manager use Core's shared connection.
 		"NATS_ENABLED":                        "true",
 		"TELEMETRY_WRITER_ENABLED":            "true",

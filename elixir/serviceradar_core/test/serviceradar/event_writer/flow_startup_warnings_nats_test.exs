@@ -11,9 +11,8 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
   durable is set up, and that raw sFlow and NetFlow messages still reach their
   live durables on `flows`.
 
-  The control case adds the consumers this change removed back into the same
-  config and checks that the same broker produces those warnings. Without it,
-  a passing first test could mean the check is unable to see them.
+  The control declares a subject on the wrong stream and checks that the
+  broker produces the warning, so the absence of warnings is meaningful.
 
   Runs as its own Bazel target (`event_writer_flow_startup_warnings_nats_test`),
   which stages the hermetic nats-server binary under TEST_TMPDIR/external.
@@ -34,7 +33,7 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
   # Invented values: a valid-length cloak key and a database URL that is never
   # connected to.
   @release_env %{
-    "EVENT_WRITER_ENABLED" => "true",
+    "TELEMETRY_WRITER_ENABLED" => "true",
     "NATS_CREDS_FILE" => "/run/serviceradar/creds/core.creds",
     "CLOAK_KEY" => Base.encode64(:binary.copy(<<7>>, 32)),
     "DATABASE_URL" => "ecto://user:pass@localhost/flow_startup_warnings_test",
@@ -43,7 +42,6 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
 
   # The warnings the removed consumers caused, as ConsumerReconciler and
   # JetstreamConsumer print them.
-  @drain_skip "EventWriter skipping best-effort drain consumer"
   @stream_mismatch "Requested stream not matched by subject; using discovered stream"
 
   defmodule QuietHealth do
@@ -105,7 +103,6 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
       IO.puts("---- reconciler startup log (flow/attributed lines) ----")
       log |> flow_lines() |> Enum.each(&IO.puts/1)
 
-      refute log =~ @drain_skip
       refute log =~ @stream_mismatch
       refute log =~ "_EVENTS_DRAIN"
       refute log =~ "ATTRIBUTED_FLOW"
@@ -227,24 +224,16 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
   end
 
   @tag :tmp_dir
-  test "control: the removed drain and ATTRIBUTED_FLOW entries do produce the warnings",
+  test "a subject declared on the wrong stream reports the broker mismatch",
        %{executable: executable, tmp_dir: dir} do
     with_broker(executable, dir, fn port ->
       config = startup_config(port)
-      removed = removed_entries(config.streams)
-      config = %{config | streams: config.streams ++ removed}
+      misplaced = %{name: "CONTROL", stream_name: "events", subject: "flow.attributed.>"}
+      config = %{config | streams: config.streams ++ [misplaced]}
       admin = seed_broker(config)
 
-      {_status, log} = with_log([level: :info], fn -> start_reconciler(config) end)
-      File.write!(Path.join(dir, "reconciler.log"), log)
-      IO.puts("---- control startup log (flow/attributed lines) ----")
-      log |> flow_lines() |> Enum.each(&IO.puts/1)
-
-      assert log =~ @drain_skip
-      assert log =~ "SFLOW_RAW_EVENTS_DRAIN"
-      assert log =~ "NETFLOW_RAW_EVENTS_DRAIN"
-      # The formatter drops the subject metadata. Only ATTRIBUTED_FLOW can print
-      # this line: the first test runs the same config without it and sees none.
+      {status, log} = with_log([level: :info], fn -> start_reconciler(config) end)
+      assert status.ready, inspect(status)
       assert log =~ @stream_mismatch
 
       stop_reconciler()
@@ -293,39 +282,11 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
     admin
   end
 
-  # The entries this change deleted, rebuilt as the base commit declared them.
-  defp removed_entries(streams) do
-    drains =
-      for %{name: name, subject: subject} <- streams, name in ["NETFLOW_RAW", "SFLOW_RAW"] do
-        %{
-          name: "#{name}_EVENTS_DRAIN",
-          stream_name: "events",
-          subject: subject,
-          allow_stream_fallback: false,
-          reconcile_stream_shape: false,
-          ensure_stream: false,
-          best_effort: true,
-          durable_source_name: name,
-          consumer_deliver_policy_if_absent: :new
-        }
-      end
-
-    attributed = %{
-      name: "ATTRIBUTED_FLOW",
-      stream_name: "events",
-      subject: "flow.attributed.>"
-    }
-
-    assert length(drains) == 2
-    drains ++ [attributed]
-  end
-
   defp start_reconciler(config) do
     start_supervised!({ConsumerReconciler, config: config, name: :flow_startup_reconciler})
     await_setup(System.monotonic_time(:millisecond) + 60_000)
   end
 
-  # Ready, or connected with only best-effort failures left (the control case).
   defp await_setup(deadline) do
     status = ConsumerReconciler.status(:flow_startup_reconciler)
 

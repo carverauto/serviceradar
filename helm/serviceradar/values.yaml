@@ -827,19 +827,17 @@ core:
     # Writable emptyDir for GitCatalogSyncWorker repo clones. Catalog metadata
     # is stored in CNPG; clones are recreated after pod replacement.
     catalogBaseDir: "/var/lib/serviceradar/ansible_catalog"
-  # EventWriter persists NATS JetStream records (incl. edge anomaly verdicts on
-  # signals.analytics.predictions.*) into CNPG. On by default so anomaly findings
-  # and alerts surface; set enabled=false only to disable verdict persistence.
+  # Core provisions these JetStream streams for the Rust telemetry writer.
+  # Use telemetryWriter.enabled to control ingestion and coordination together.
   eventWriter:
-    enabled: true
-    # JetStream streams EventWriter creates. Every maxBytes and replicas is
+    # Every maxBytes and replicas is
     # unset so nats.jetstream.profile supplies it (metrics and scan_results at
     # R3; k8s_inventory, analytics_predictions, mtr_results and trivy_reports
     # at R1); set one to override. Rendered into the core environment as
     # SERVICERADAR_JS_<STREAM>_MAX_BYTES and SERVICERADAR_JS_<STREAM>_REPLICAS.
     #
-    # flows and ARANCINI_CAUSAL are EventWriter fallbacks: the size and replicas
-    # EventWriter creates the stream with when flow-collector or bmp-collector
+    # flows and ARANCINI_CAUSAL have initial limits. These are the size and replicas
+    # Core creates the stream with when flow-collector or bmp-collector
     # has not claimed it (1 GiB, R1 in every profile), rendered as
     # SERVICERADAR_JS_<STREAM>_FALLBACK_MAX_BYTES / _FALLBACK_REPLICAS. They are
     # not counted by the budget, which counts both streams at the collector
@@ -2069,7 +2067,6 @@ datasvc:
     storageClassName: ""
 logCollector:
   # IANA timezone assumed for RFC3164 senders that omit their zone (UDP and TCP).
-  # EventWriter falls back to receive time for RFC3164 skew greater than one hour.
   rfc3164Timezone: "UTC"
   replicaCount: 3
   # Shared "events" stream replica count for OTEL/syslog writers.
@@ -2077,7 +2074,7 @@ logCollector:
   # Reserved capacity for the shared "events" stream. Unset:
   # nats.jetstream.profile supplies it (small = 2 GiB). Rendered into the otel
   # config and as SERVICERADAR_JS_EVENTS_MAX_BYTES / _REPLICAS, and into core as
-  # EventWriter's events fallback (SERVICERADAR_JS_EVENTS_FALLBACK_*).
+  # the stream limits Core uses when it owns the events stream.
   # streamMaxBytes: 2147483648
   data:
     enabled: false
@@ -2322,8 +2319,8 @@ trapd:
         targetPort: 162
         protocol: UDP
 # NetFlow/IPFIX/sFlow collector. Requires analytics.starrocks.enabled: flows
-# are stored only in the StarRocks warehouse (EventWriter has no CNPG flow
-# write), so the chart refuses to render the collector without it.
+# are stored only in StarRocks. The chart refuses to render the collector
+# without it.
 flowCollector:
   enabled: false
   replicaCount: 1
@@ -2516,7 +2513,6 @@ bmpCollector:
 
 telemetryWriter:
   # Standalone Rust telemetry writer (openspec add-rust-telemetry-writer).
-  # Enabled by default since the legacy Broadway EventWriter was retired.
   # Runtime flush, batch, concurrency, and bucket settings live in CNPG
   # (TelemetryWriterSettings), not in Helm values.
   enabled: true
@@ -3502,24 +3498,10 @@ analytics:
       secretName: ""
       accessKeyKey: access_key_id
       secretKeyKey: secret_access_key
-    # Warehouse load sizing. Every Stream Load is a transaction plus
-    # object-store writes and later compaction, so a few large loads cost far
-    # less than many small ones. EventWriter flushes a warehouse batch after
-    # maxAgeMs (also the freshness floor for warehouse charts), splits it into
-    # loads of at most maxRows rows and maxBytes encoded bytes, and runs at
-    # most maxInFlight across all datasets and pipelines in the deployment,
-    # including redirects. Every core replica runs EventWriter workers, so each
-    # replica admits max(1, maxInFlight / core.replicas) loads at once; raise
-    # maxInFlight with the replica count to keep per-replica concurrency.
-    # Admission bounds waiting payload bytes and returns overload to JetStream
-    # retry. A batch fills to half of one worker's share of its JetStream
-    # consumer's max_ack_pending (a worker never holds more unacked messages
-    # than that), so a busy stream flushes on size and a quiet one on
-    # maxAgeMs. Each replica flushes its own batches, so a quiet stream can
-    # produce up to one load per replica per maxAgeMs. Starting points for the #4516 benchmark, not
-    # measured optima. Most streams are quiet: at 2s they flushed every 2-3s
-    # with a handful of rows per load, so maxAgeMs is what sets the load rate.
-    # Events flush after at most 3 seconds, so alarms show while they happen.
+    # Stream Load limits for Core. Each Core replica admits a share of
+    # maxInFlight (rounded down, minimum one). Increase maxInFlight with
+    # core.replicas to keep the per-replica concurrency constant. The Rust
+    # telemetry writer manages its own load concurrency.
     streamLoad:
       maxRows: 50000
       maxBytes: 33554432
@@ -3570,7 +3552,6 @@ analytics:
       # is "Frontend root password" in k8s/starrocks/README.md.
       fePasswordSecretName: ""
       fePasswordSecretKey: password
-
 
 # NVR runtime packaging checkpoint. Pool enrollment and local archive
 # publication are not enabled by this workload; private workload-authenticated

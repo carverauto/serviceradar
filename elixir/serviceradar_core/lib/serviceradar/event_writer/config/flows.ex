@@ -60,32 +60,23 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
     }
   end
 
-  # Shared source of truth for extension raw-flow subjects (live only:
-  # the events-stream residual drains are removed).
-  # EVENT_WRITER_FLOW_EXTRA_SUBJECTS is preferred; legacy
-  # EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS is still accepted.
   @doc false
   def extra_flow_subjects do
-    primary =
-      System.get_env("EVENT_WRITER_FLOW_EXTRA_SUBJECTS") ||
-        System.get_env("EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS") ||
-        ""
-
     subjects =
-      primary
+      "EVENT_WRITER_FLOW_EXTRA_SUBJECTS"
+      |> System.get_env("")
       |> String.split(",", trim: true)
       |> Enum.map(&String.trim/1)
       |> Enum.reject(&(&1 == ""))
 
     # Whole-token NATS wildcards (`*` / `>`) are stream-ownership filters only —
-    # EventWriter requires concrete leaves so consumers do not double-ACK or
+    # The writer requires concrete leaves so consumers do not double-ACK or
     # silently miss live coverage. Fail closed rather than drop them quietly.
     wildcards = Enum.filter(subjects, &nats_filter_overlaps_flow_namespace?/1)
 
     if wildcards != [] do
       raise ArgumentError,
-            "EVENT_WRITER_FLOW_EXTRA_SUBJECTS / EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS " <>
-              "reject NATS wildcard filters that intersect " <>
+            "EVENT_WRITER_FLOW_EXTRA_SUBJECTS rejects NATS wildcard filters that intersect " <>
               "flows.raw.> / flow.host-slice.>: #{inspect(wildcards)}. " <>
               "Use concrete subjects (embedded */> in a token are literals)."
     end

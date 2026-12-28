@@ -1,24 +1,17 @@
 defmodule ServiceRadar.Analytics.StarRocks.LoadAdmission do
   @moduledoc """
-  Stream Load admission for one node, shared by every dataset and flow pipeline.
+  Admission control for the Stream Load requests made by Core.
 
-  `max_in_flight` is the deployment-wide limit on complete load operations,
-  including sequential redirects and label reconciliation. Every core replica
-  runs EventWriter workers (`EVENT_WRITER_WORKERS` of them), so each node admits
-  its share, `max(1, div(max_in_flight, workers))`, and the deployment stays
-  within `max_in_flight` unless there are more workers than the limit. Waiting
-  callers retain their own payloads under Broadway backpressure; this server
-  stores only monitored caller references. At most twice `max_in_flight` may
-  wait on a node, with combined encoded bodies bounded by
-  `max_bytes * max_in_flight`: those bounds protect the node's memory, not the
-  warehouse, so they are not divided. Overload or a 60-second wait returns an
-  error to the existing JetStream retry path. There is no independent retry queue.
+  Each Core replica admits its share of the deployment's max_in_flight
+  operations, rounded down with a minimum of one. Waiting callers keep their
+  own payloads. This server bounds both the queue and the combined size of
+  the waiting bodies per node. The Rust telemetry writer manages its own
+  loads independently.
   """
 
   use GenServer
 
   alias ServiceRadar.Analytics.StarRocks.Destination
-  alias ServiceRadar.EventWriter.Config, as: EventWriterConfig
 
   @wait_timeout_ms 60_000
 
@@ -146,7 +139,7 @@ defmodule ServiceRadar.Analytics.StarRocks.LoadAdmission do
 
   @doc """
   This node's share of a deployment-wide `max_in_flight`: an equal split across
-  the worker replicas, never below one load.
+  Core replicas, never below one load.
   """
   @spec node_limit(pos_integer(), pos_integer()) :: pos_integer()
   def node_limit(deployment_limit, workers)
@@ -154,11 +147,18 @@ defmodule ServiceRadar.Analytics.StarRocks.LoadAdmission do
              workers > 0,
       do: max(1, div(deployment_limit, workers))
 
+  defp core_replicas do
+    case Integer.parse(System.get_env("SERVICERADAR_CORE_REPLICAS", "")) do
+      {count, ""} when count > 0 -> count
+      _ -> 1
+    end
+  end
+
   @impl true
   def init(opts) do
     limits = Destination.stream_load_limits()
     deployment_limit = Keyword.get(opts, :max_in_flight, limits[:max_in_flight])
-    workers = Keyword.get_lazy(opts, :workers, &EventWriterConfig.worker_count/0)
+    workers = Keyword.get_lazy(opts, :workers, &core_replicas/0)
 
     {:ok,
      %{

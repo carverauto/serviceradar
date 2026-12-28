@@ -38,7 +38,6 @@ func TestCoreProvidesSnapshotAndLeaseConnection(t *testing.T) {
 		"NATS_URL=" + cfg.NATSURL,
 		"NATS_CREDS_FILE=" + cfg.NATSCredsFile,
 		"TELEMETRY_WRITER_ENABLED=true",
-		"EVENT_WRITER_ENABLED=false",
 	} {
 		if !slices.Contains(env, setting) {
 			t.Errorf("Core release missing %s", setting)

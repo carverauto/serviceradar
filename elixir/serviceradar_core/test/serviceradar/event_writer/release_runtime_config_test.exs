@@ -58,10 +58,10 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
   end
 
   # Same minimal env the file needs to evaluate: a syntactically valid
-  # cloak key and a dummy database URL (never connected), with EventWriter
+  # cloak key and a dummy database URL (never connected), with telemetry coordination
   # enabled as the chart deploys it.
   @base_env %{
-    "EVENT_WRITER_ENABLED" => "true",
+    "TELEMETRY_WRITER_ENABLED" => "true",
     "NATS_CREDS_FILE" => "/run/serviceradar/creds/core.creds",
     "CLOAK_KEY" => Base.encode64(:binary.copy(<<7>>, 32)),
     "DATABASE_URL" => "ecto://user:pass@localhost/release_config_test",
@@ -71,13 +71,12 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
   test "writer-only release supplies Core coordinator connection and shared durable settings" do
     config =
       event_writer_config(%{
-        "EVENT_WRITER_ENABLED" => "false",
         "TELEMETRY_WRITER_ENABLED" => "true",
         "EVENT_WRITER_CONSUMER_NAME" => "example-writer",
         "NATS_URL" => "nats://broker.example.com:4222"
       })
 
-    assert config[:enabled] == false
+    refute Keyword.has_key?(config, :enabled)
     assert config[:consumer_name] == "example-writer"
     assert config[:nats][:host] == "broker.example.com"
     assert config[:nats][:creds_file] == @base_env["NATS_CREDS_FILE"]

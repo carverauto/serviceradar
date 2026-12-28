@@ -3,7 +3,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
 
   alias ServiceRadar.EventWriter.Config, as: EventWriterConfig
 
-  test "prod EventWriter consumes analytics verdicts from the dedicated retention stream" do
+  test "prod Core provisions analytics verdicts from the dedicated retention stream" do
     predictions = Enum.find(read_prod_event_writer_streams(), &(&1.name == "ANALYTICS_PREDICTIONS"))
 
     assert predictions, "missing ANALYTICS_PREDICTIONS EventWriter stream entry"
@@ -28,7 +28,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
   # but the EventWriter consumer creates these streams: a default stream left
   # out here has no stream in a deployment, so every publish to its subject is
   # refused. MTR_RESULTS and SCAN_RESULTS shipped that way.
-  test "prod EventWriter consumes every default EventWriter stream" do
+  test "prod Core provisions every default EventWriter stream" do
     prod_names = MapSet.new(read_prod_event_writer_streams(), & &1.name)
 
     missing =
@@ -39,7 +39,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
     assert missing == [], "release EventWriter stream list is missing #{inspect(missing)}"
   end
 
-  test "prod EventWriter persists ad-hoc scan and MTR results from their own streams" do
+  test "prod telemetry coordination persists ad-hoc scan and MTR results from their own streams" do
     streams = read_prod_event_writer_streams()
 
     assert Enum.find(streams, &(&1.name == "SCAN_RESULTS")) ==
@@ -49,8 +49,8 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
              EventWriterConfig.mtr_results_stream()
   end
 
-  test "prod EventWriter reads every stream size from the environment" do
-    with_env("EVENT_WRITER_ENABLED", "true")
+  test "prod telemetry coordination reads every stream size from the environment" do
+    with_env("TELEMETRY_WRITER_ENABLED", "true")
     with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
     with_env("SERVICERADAR_JS_TRIVY_REPORTS_MAX_BYTES", "123456789")
     with_env("SERVICERADAR_JS_ARANCINI_CAUSAL_FALLBACK_MAX_BYTES", "234567890")
@@ -78,7 +78,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
   end
 
   test "prod boot fails naming an invalid EventWriter stream size variable" do
-    with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("TELEMETRY_WRITER_ENABLED", "true")
     with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
     invalid = [
@@ -95,7 +95,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
     end
   end
 
-  test "prod EventWriter consumes edge records from the stream the gateway publishes to" do
+  test "prod Core provisions edge records from the stream the gateway publishes to" do
     edge_record = Enum.find(read_prod_event_writer_streams(), &(&1.name == "EDGE_RECORD"))
 
     # Without this entry the release never creates the stream, and every gateway
@@ -144,7 +144,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
     refute Map.has_key?(recovery, :consumer_max_deliver)
   end
 
-  test "prod EventWriter Falco consumer targets the provisioned events stream" do
+  test "prod telemetry coordination Falco consumer targets the provisioned events stream" do
     falco = Enum.find(read_prod_event_writer_streams(), &(&1.name == "FALCO"))
 
     assert falco, "missing FALCO EventWriter stream entry"
@@ -157,7 +157,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
   end
 
   defp read_prod_event_writer_streams do
-    with_env("EVENT_WRITER_ENABLED", "true")
+    with_env("TELEMETRY_WRITER_ENABLED", "true")
     with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
     read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter][:streams] || []
@@ -166,8 +166,8 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
   # A default chart install sets only core's NATS_* variables. EventWriter must
   # connect to that server: falling back to localhost leaves the install storing no
   # telemetry at all.
-  test "prod EventWriter uses core's NATS connection when EVENT_WRITER_NATS_URL is unset" do
-    with_env("EVENT_WRITER_ENABLED", "true")
+  test "prod telemetry coordination uses core's NATS connection when EVENT_WRITER_NATS_URL is unset" do
+    with_env("TELEMETRY_WRITER_ENABLED", "true")
     with_env("EVENT_WRITER_NATS_URL", nil)
     with_env("EVENT_WRITER_NATS_TLS", nil)
     with_env("EVENT_WRITER_NATS_SERVER_NAME", nil)
@@ -187,8 +187,8 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
 
   # A writer pointed at a separate server keeps exactly its own settings: it must not
   # inherit core's TLS or credentials, which belong to a different server.
-  test "prod EventWriter keeps its own settings when EVENT_WRITER_NATS_URL is set" do
-    with_env("EVENT_WRITER_ENABLED", "true")
+  test "prod telemetry coordination keeps its own settings when EVENT_WRITER_NATS_URL is set" do
+    with_env("TELEMETRY_WRITER_ENABLED", "true")
     with_env("EVENT_WRITER_NATS_URL", "nats://events.example.internal:4224")
     with_env("EVENT_WRITER_NATS_TLS", nil)
     with_env("EVENT_WRITER_NATS_SERVER_NAME", nil)
@@ -205,30 +205,22 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
     assert nats[:tls] == false
   end
 
-  test "prod EventWriter defaults on when NATS_CREDS_FILE is set and respects explicit false" do
-    with_env("EVENT_WRITER_ENABLED", nil)
+  test "credentials alone never activate stream provisioning" do
     with_env("EVENT_WRITER_NATS_URL", nil)
     with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
-    with_env("NATS_URL", "nats://nats:4222")
-    with_env("NATS_TLS", "true")
-    with_env("NATS_CREDS_FILE", "/etc/serviceradar/creds/platform.creds")
 
-    enabled_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
-    assert enabled_cfg[:enabled] == true
-    assert enabled_cfg[:nats][:creds_file] == "/etc/serviceradar/creds/platform.creds"
+    for flag <- [nil, "false"], creds <- [nil, "/run/serviceradar/creds/core.creds"] do
+      with_env("NATS_CREDS_FILE", creds)
+      with_env("TELEMETRY_WRITER_ENABLED", flag)
+      core = read_prod_config()[:serviceradar_core]
 
-    with_env("EVENT_WRITER_ENABLED", "false")
-    disabled_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
-    assert disabled_cfg == nil
-
-    with_env("EVENT_WRITER_ENABLED", nil)
-    with_env("NATS_CREDS_FILE", nil)
-    no_creds_cfg = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
-    assert no_creds_cfg == nil
+      refute core[ServiceRadar.EventWriter]
+      refute core[:telemetry_writer][:enabled]
+    end
   end
 
-  test "prod EventWriter treats whitespace-only credential paths as unset" do
-    with_env("EVENT_WRITER_ENABLED", nil)
+  test "prod telemetry coordination treats whitespace-only credential paths as unset" do
+    with_env("TELEMETRY_WRITER_ENABLED", "true")
     with_env("EVENT_WRITER_NATS_CREDS_FILE", " ")
 
     for {writer_url, core_creds, expected} <- [
@@ -239,13 +231,18 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
       with_env("EVENT_WRITER_NATS_URL", writer_url)
       with_env("NATS_CREDS_FILE", core_creds)
 
-      config = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
-      assert config[:nats][:creds_file] == expected
-      assert config[:enabled] == if(expected, do: true)
+      if expected do
+        config = read_prod_config()[:serviceradar_core][ServiceRadar.EventWriter]
+        assert config[:nats][:creds_file] == expected
+      else
+        assert_raise RuntimeError, ~r/Telemetry NATS credentials are required/, fn ->
+          read_prod_config()
+        end
+      end
     end
   end
 
-  test "prod runtime and the EventWriter supervisor agree on every EVENT_WRITER_ENABLED spelling" do
+  test "prod runtime and the telemetry writer supervisor agree on every TELEMETRY_WRITER_ENABLED spelling" do
     with_env("EVENT_WRITER_NATS_URL", nil)
     with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
 
@@ -259,24 +256,24 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
           {"off", false},
           {"", false}
         ] do
-      with_env("EVENT_WRITER_ENABLED", flag)
+      with_env("TELEMETRY_WRITER_ENABLED", flag)
       with_env("NATS_CREDS_FILE", "/run/serviceradar/creds/core.creds")
 
       assert Keyword.has_key?(read_prod_config()[:serviceradar_core], ServiceRadar.EventWriter) == enabled?
-      assert EventWriterConfig.enabled?() == enabled?
+      assert ServiceRadar.TelemetryWriter.Supervisor.enabled_from_env?() == enabled?
 
       with_env("NATS_CREDS_FILE", nil)
 
       if enabled? do
-        assert_raise RuntimeError, ~r/EventWriter NATS credentials are required/, fn ->
+        assert_raise RuntimeError, ~r/Telemetry NATS credentials are required/, fn ->
           read_prod_config()
         end
       end
     end
   end
 
-  test "prod boot refuses an explicitly enabled EventWriter without resolved NATS credentials" do
-    with_env("EVENT_WRITER_ENABLED", "true")
+  test "prod boot refuses telemetry coordination without resolved NATS credentials" do
+    with_env("TELEMETRY_WRITER_ENABLED", "true")
     with_env("EVENT_WRITER_NATS_CREDS_FILE", nil)
 
     for {writer_url, core_creds} <- [
@@ -288,7 +285,7 @@ defmodule ServiceRadarCoreElx.ProductionWriterConfigTest do
       with_env("EVENT_WRITER_NATS_URL", writer_url)
       with_env("NATS_CREDS_FILE", core_creds)
 
-      assert_raise RuntimeError, ~r/EventWriter NATS credentials are required/, fn ->
+      assert_raise RuntimeError, ~r/Telemetry NATS credentials are required/, fn ->
         read_prod_config()
       end
     end

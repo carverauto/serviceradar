@@ -17,11 +17,14 @@ Core sets the following limits on JetStream resources.
 
 | Setting | Effect |
 | --- | --- |
-| `EVENT_WRITER_MAX_ACK_PENDING` | Default outstanding delivery window on a source durable |
-| `EVENT_WRITER_EVENTS_MAX_ACK_PENDING` | Override for the EVENTS durable only |
+| `EVENT_WRITER_MAX_ACK_PENDING` | Outstanding deliveries on each shared durable |
 | `EVENT_WRITER_FLOW_MAX_ACK_PENDING` | Override for flow durables |
-| `EVENT_WRITER_ACK_WAIT_SECONDS` | Source acknowledgement deadline used to compute redelivery backoff |
+| `EVENT_WRITER_ACK_WAIT_SECONDS` | Acknowledgement deadline for shared durables |
 | `EVENT_WRITER_CONSUMER_LAG_POLL_INTERVAL_MS` | Consumer lag sampling interval |
+
+The in-flight budget and acknowledgement deadline in Telemetry Writer
+settings govern ordered sources, including EVENTS, LOGS and METRICS.
+Core samples lag on each provisioned shard.
 
 Use `TELEMETRY_WRITER_ENABLED` for the Core integration. The writer and
 Core must agree on the durable prefix (`EVENT_WRITER_CONSUMER_NAME`).

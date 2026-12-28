@@ -3,10 +3,13 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
 
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.NATS.CertificateAuthorizationToken
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
   describe "load/0" do
     test "Core only exposes settings that affect stream provisioning and monitoring" do
       retired = [
+        :enabled,
+        :workers,
         :batch_size,
         :batch_timeout,
         :consumer_max_deliver,
@@ -27,36 +30,32 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       end
     end
 
-    test "the EVENTS ack window can be set without affecting other consumers" do
-      vars = %{
-        "EVENT_WRITER_EVENTS_MAX_ACK_PENDING" => "192"
-      }
-
-      previous = Map.new(vars, fn {name, _} -> {name, System.get_env(name)} end)
+    test "the writer in-flight budget sets the window on every ordered EVENTS shard" do
+      key = "EVENT_WRITER_EVENTS_MAX_ACK_PENDING"
+      previous = System.get_env(key)
 
       on_exit(fn ->
-        Enum.each(previous, fn
-          {name, nil} -> System.delete_env(name)
-          {name, value} -> System.put_env(name, value)
-        end)
+        if previous, do: System.put_env(key, previous), else: System.delete_env(key)
       end)
 
-      original = Config.load().streams
-      System.put_env(vars)
-      streams = Config.load().streams
-      events = Enum.find(streams, &(&1.name == "EVENTS"))
+      System.put_env(key, "192")
 
-      assert events.consumer_max_ack_pending == 192
+      events = Enum.find(Config.load().streams, &(&1.name == "EVENTS"))
+      refute Map.has_key?(events, :consumer_max_ack_pending)
 
-      assert Enum.reject(streams, &(&1.name == "EVENTS")) ==
-               Enum.reject(original, &(&1.name == "EVENTS"))
+      specs =
+        [max_ack_pending: 321]
+        |> StateStreamSpec.ordered_specs()
+        |> Enum.filter(&(&1.family == "events"))
+
+      assert length(specs) == StateStreamSpec.ordered_shard_count()
+      assert Enum.all?(specs, &(&1.max_ack_pending == 321))
     end
 
     test "returns Config struct" do
       config = Config.load()
 
       assert %Config{} = config
-      assert is_boolean(config.enabled)
       assert is_map(config.nats)
       assert is_binary(config.consumer_name)
       assert is_list(config.streams)
@@ -87,9 +86,8 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
         for pipeline <- [config, Config.load_flow()],
             stream <- pipeline.streams,
             into: MapSet.new() do
-          key = Map.get(stream, :durable_source_name) || stream.name
-
-          {Config.jetstream_stream_name(stream), Config.durable_name(pipeline.consumer_name, key)}
+          {Config.jetstream_stream_name(stream),
+           Config.durable_name(pipeline.consumer_name, stream.name)}
         end
 
       for retired <- config.retired_consumers do

@@ -222,28 +222,28 @@ tests:
           content: {name: CNPG_WRITER_SECRET_NAME, value: serviceradar-telemetry-writer-db-credentials}
         documentSelector: {path: kind, value: Job}
 
-  - it: removes the worker budget when Broadway is disabled
+  - it: omits retired Elixir writer settings on Core
     template: templates/core.yaml
     set:
-      core.eventWriter.enabled: false
       telemetryWriter.enabled: true
     asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_WRITER_ENABLED}
+          any: true
+        documentSelector: {path: kind, value: Deployment}
       - notContains:
           path: spec.template.spec.containers[0].env
           content: {name: EVENT_WRITER_WORKERS}
           any: true
         documentSelector: {path: kind, value: Deployment}
 
-  - it: preserves the Broadway replica budget during coexistence
+  - it: enables coordination on replicated Core
     template: templates/core.yaml
     set:
       telemetryWriter.enabled: true
       core.replicas: 3
     asserts:
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: EVENT_WRITER_WORKERS, value: "3"}
-        documentSelector: {path: kind, value: Deployment}
       - contains:
           path: spec.template.spec.containers[0].env
           content:

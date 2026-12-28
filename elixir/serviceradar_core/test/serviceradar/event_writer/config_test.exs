@@ -3,43 +3,6 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
 
   alias ServiceRadar.EventWriter.Config
 
-  describe "enabled?/0" do
-    test "returns false by default" do
-      # Clear any existing env var
-      System.delete_env("EVENT_WRITER_ENABLED")
-
-      refute Config.enabled?()
-    end
-
-    test "returns true when EVENT_WRITER_ENABLED is 'true'" do
-      System.put_env("EVENT_WRITER_ENABLED", "true")
-      on_exit(fn -> System.delete_env("EVENT_WRITER_ENABLED") end)
-
-      assert Config.enabled?()
-    end
-
-    test "returns true when EVENT_WRITER_ENABLED is '1'" do
-      System.put_env("EVENT_WRITER_ENABLED", "1")
-      on_exit(fn -> System.delete_env("EVENT_WRITER_ENABLED") end)
-
-      assert Config.enabled?()
-    end
-
-    test "returns true when EVENT_WRITER_ENABLED is 'yes'" do
-      System.put_env("EVENT_WRITER_ENABLED", "yes")
-      on_exit(fn -> System.delete_env("EVENT_WRITER_ENABLED") end)
-
-      assert Config.enabled?()
-    end
-
-    test "returns false for other values" do
-      System.put_env("EVENT_WRITER_ENABLED", "false")
-      on_exit(fn -> System.delete_env("EVENT_WRITER_ENABLED") end)
-
-      refute Config.enabled?()
-    end
-  end
-
   test "recovery startup preserves dedicated capacity and rejects unsafe stream overrides" do
     original = Application.get_env(:serviceradar_core, ServiceRadar.EventWriter)
 
@@ -355,19 +318,15 @@ defmodule ServiceRadar.EventWriter.ConfigTest do
     end
 
     test "extra_flow_subjects fails closed on symbolic namespace overlap" do
+      name = "EVENT_WRITER_FLOW_EXTRA_SUBJECTS"
+      previous = System.get_env(name)
+
       on_exit(fn ->
-        System.delete_env("EVENT_WRITER_FLOW_EXTRA_SUBJECTS")
-        System.delete_env("EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS")
+        if previous, do: System.put_env(name, previous), else: System.delete_env(name)
       end)
 
-      for env_name <- [
-            "EVENT_WRITER_FLOW_EXTRA_SUBJECTS",
-            "EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS"
-          ],
-          subject <- ["flows.*.vendor", "*.raw.vendor", "flow.*.vendor"] do
-        System.delete_env("EVENT_WRITER_FLOW_EXTRA_SUBJECTS")
-        System.delete_env("EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS")
-        System.put_env(env_name, subject)
+      for subject <- ["flows.*.vendor", "*.raw.vendor", "flow.*.vendor"] do
+        System.put_env(name, subject)
 
         assert_raise ArgumentError, ~r/wildcard filters that intersect/, fn ->
           Config.extra_flow_subjects()

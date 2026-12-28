@@ -129,7 +129,7 @@ defmodule ServiceRadar.HTTP.EgressProxyTest do
   # host it reaches through the pool is in-cluster or configured by the operator.
   @pool_users [
     # Starts the pool.
-    "lib/serviceradar/application.ex",
+    "lib/serviceradar/application/children.ex",
     # Explains why it does not use the pool.
     "lib/serviceradar/http/egress_client.ex",
     # Defines the pool options.
@@ -154,7 +154,7 @@ defmodule ServiceRadar.HTTP.EgressProxyTest do
         |> Enum.map(&Path.relative_to(&1, root))
 
       # Proves the scan read the tree; an empty scan would pass vacuously.
-      assert "lib/serviceradar/application.ex" in users
+      assert "lib/serviceradar/application/children.ex" in users
       assert Enum.sort(users -- @pool_users) == []
     end
   end
