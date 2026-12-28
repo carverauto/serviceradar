@@ -207,9 +207,13 @@ kv:
   trustDomain: ""
   certDir: /etc/serviceradar/certs
 natsCreds:
-  # Inline NATS .creds files for platform/system accounts.
-  # When set, these are stored in the serviceradar-nats-creds Secret.
+  # Automatic generation bootstraps identities only on a fresh install.
+  # Upgrades require the complete serviceradar-nats-creds Secret. If it is
+  # missing or incomplete, restore it or provision missing keys under the
+  # existing identities before retrying. The hook never rotates credentials.
   autoGenerate: true
+  # Supplying any inline credential disables generation. With Core enabled,
+  # supply distinct platform and core credentials, each with its own grants.
   platform: ""
   core: ""
   system: ""

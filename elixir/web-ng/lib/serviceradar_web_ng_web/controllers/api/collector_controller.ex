@@ -152,6 +152,13 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   and the credential separately. The primary configuration alone can omit
   required files. See `ServiceRadarWebNG.Edge.CollectorBundleGenerator` for
   the layout and TLS prerequisites.
+
+  Both download endpoints accept `X-ServiceRadar-Host-Certs` (`complete`,
+  `partial` or `absent`) to check host certificates before consuming the token.
+  Send `X-ServiceRadar-Skip-Overwrite: true` to protect existing certificates
+  when the bundle includes a key. A failed check returns HTTP 412 with
+  `X-ServiceRadar-Preflight-Error` set to `host_certs_required` or `certs_exist`.
+  BMP and Falcosidekick skip this check.
   """
   def download(conn, %{"id" => id}) do
     download_token = conn |> body_param("download_token") |> normalize_download_token()

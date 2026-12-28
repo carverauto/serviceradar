@@ -140,8 +140,7 @@ Generates an RS256 keypair for signing API JWTs and updates `core.json`.
 ## `enroll`
 
 Enrolls an edge agent or collector against core using an onboarding token
-(`edgepkg-v3` or `collectorpkg-v2`). This writes the agent/collector config and
-fetches certificates.
+(`edgepkg-v3` or `collectorpkg-v2`).
 
 ```bash
 srctl enroll -token "<onboarding-token>"
@@ -153,13 +152,26 @@ srctl enroll -token "<onboarding-token>"
 | `-core-url` | Explicit HTTPS Core API base URL. When supplied, it overrides the URL embedded in the signed token; otherwise the embedded URL is used. |
 | `-host-ip` | Override the detected host IP (agent enrollment). |
 | `-config` | Agent config path (default `/etc/serviceradar/agent.json`). |
-| `-config-dir` / `-config-file` | Collector config directory / filename. |
+| `-config-dir` / `-config-file` | Collector destination directory and expected filename. Enrollment installs all configuration files in the bundle. |
 | `-cert-dir` | Certificate directory (default `/etc/serviceradar/certs`). |
 | `-creds-dir` | Collector credentials directory (default `/etc/serviceradar/creds`). |
-| `-force` | Overwrite existing config/certs. |
+| `-force` | Allow replacement of configuration, bundled certificates and keys, and collector NATS credentials. |
 | `-ca-file` | CA bundle for verifying the core API TLS certificate. |
 
-See [Edge Agent Onboarding](./edge-agent-onboarding.md) for the end-to-end flow.
+For native collectors, install the package first and run enrollment as root
+so the `serviceradar` account owns the installed files. The log collector
+package enables both inputs by default. Enrollment replaces `log-collector.toml`
+with a launcher that enables only the selected input and installs its matching
+`flowgger.toml` or `otel.toml`. Review and back up existing files before using
+`--force` to replace package defaults.
+
+If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
+and `ca-chain.pem` in the certificate directory first. For log collectors,
+`srctl` checks for local file conflicts and reports certificate availability
+to the server before redeeming the single-use token. It installs `nats-collector.creds`
+in the credentials directory and sets mode `0600` on it and any bundled private key.
+
+For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 
 ## `edge package` — onboarding package management
 
