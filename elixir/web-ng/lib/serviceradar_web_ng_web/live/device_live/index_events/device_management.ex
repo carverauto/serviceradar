@@ -14,11 +14,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
   require Logger
 
+  def handle_event("open_add_device_modal", _params, %{assigns: %{importing: true}} = socket) do
+    {:noreply, socket}
+  end
+
   def handle_event("open_add_device_modal", _params, socket) do
     if RBAC.can?(socket.assigns.current_scope, "devices.create") do
       {:noreply,
        socket
+       |> unsubscribe_import_progress()
        |> assign_partition_picker()
+       |> assign(:show_import_modal, false)
        |> assign(:show_add_device_modal, true)}
     else
       {:noreply, put_flash(socket, :error, "You are not authorized to add devices")}
@@ -33,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   end
 
   def handle_event("open_import_modal", params, socket) do
-    preset = if Map.get(params, "preset") == "cameras", do: :cameras, else: :devices
+    preset = parse_import_preset(Map.get(params, "preset"))
 
     if RBAC.can?(socket.assigns.current_scope, "devices.import") do
       {:noreply, open_import_modal_assigns(socket, preset)}
@@ -162,14 +168,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     end
   end
 
+  defp parse_import_preset("cameras"), do: :cameras
+  defp parse_import_preset(_preset), do: :devices
+
   defp open_import_modal_assigns(%{assigns: %{importing: true}} = socket, _preset) do
-    assign(socket, :show_import_modal, true)
+    socket
+    |> assign(:show_add_device_modal, false)
+    |> assign(:show_import_modal, true)
   end
 
   defp open_import_modal_assigns(socket, preset) do
     socket
     |> unsubscribe_import_progress()
     |> assign_partition_picker()
+    |> assign(:show_add_device_modal, false)
     |> assign(:show_import_modal, true)
     |> assign(:import_preset, preset)
     |> assign(:import_dry_run, false)

@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
   use ExUnit.Case, async: false
 
   alias Phoenix.LiveView.Socket
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Northbound
@@ -308,6 +309,93 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
                  matching_count_query: counted
                })
              )
+  end
+
+  test "launch_ansible_for_selection navigates only when all selected devices are AWX-managed" do
+    scope = %Scope{user: %{id: "user-1"}, permissions: MapSet.new(["ansible.runs.launch"])}
+
+    awx_row = %{
+      "uid" => "sr:awx-1",
+      "metadata" => %{"awx" => %{"host_id" => 101}},
+      "discovery_sources" => ["awx"]
+    }
+
+    snmp_row = %{"uid" => "sr:snmp-1", "metadata" => %{}, "discovery_sources" => ["snmp"]}
+    devices = [awx_row, snmp_row]
+
+    assert Selection.visible_ansible_ineligible_count(devices, MapSet.new(["sr:awx-1", "sr:offpage-1"])) == 0
+    assert Selection.visible_ansible_ineligible_count(devices, MapSet.new(["sr:awx-1", "sr:snmp-1"])) == 1
+
+    allowed_socket =
+      selection_socket(%{
+        current_scope: scope,
+        devices: devices,
+        selected_devices: MapSet.new(["sr:awx-1"]),
+        flash: %{}
+      })
+
+    assert {:noreply, redirected_socket} =
+             IndexEvents.handle_event("launch_ansible_for_selection", %{}, allowed_socket)
+
+    assert {:live, :redirect, %{to: "/ansible/launch?devices=sr%3Aawx-1"}} = redirected_socket.redirected
+
+    blocked_socket =
+      selection_socket(%{
+        current_scope: scope,
+        devices: devices,
+        selected_devices: MapSet.new(["sr:awx-1", "sr:snmp-1"]),
+        flash: %{}
+      })
+
+    assert {:noreply, rejected_socket} =
+             IndexEvents.handle_event("launch_ansible_for_selection", %{}, blocked_socket)
+
+    assert rejected_socket.redirected == nil
+
+    assert rejected_socket.assigns.flash["error"] ==
+             "Only devices discovered or imported from AWX / Ansible can run playbooks."
+  end
+
+  test "open_add_device_modal and open_import_modal switch cleanly without leaving both open" do
+    scope = %Scope{
+      user: %{id: "user-1"},
+      permissions: MapSet.new(["devices.create", "devices.import"])
+    }
+
+    socket =
+      selection_socket(%{
+        current_scope: scope,
+        show_add_device_modal: false,
+        show_import_modal: false,
+        import_preset: :devices,
+        importing: false,
+        flash: %{}
+      })
+
+    assert {:noreply, add_open} = IndexEvents.handle_event("open_add_device_modal", %{}, socket)
+    assert add_open.assigns.show_add_device_modal
+    refute add_open.assigns.show_import_modal
+
+    assert {:noreply, cameras_open} =
+             IndexEvents.handle_event("open_import_modal", %{"preset" => "cameras"}, add_open)
+
+    refute cameras_open.assigns.show_add_device_modal
+    assert cameras_open.assigns.show_import_modal
+    assert cameras_open.assigns.import_preset == :cameras
+
+    assert {:noreply, back_to_add} =
+             IndexEvents.handle_event("open_add_device_modal", %{}, cameras_open)
+
+    assert back_to_add.assigns.show_add_device_modal
+    refute back_to_add.assigns.show_import_modal
+
+    importing_socket = %{cameras_open | assigns: Map.put(cameras_open.assigns, :importing, true)}
+
+    assert {:noreply, unchanged} =
+             IndexEvents.handle_event("open_add_device_modal", %{}, importing_socket)
+
+    assert unchanged.assigns.show_import_modal
+    refute unchanged.assigns.show_add_device_modal
   end
 
   defp selection_socket(overrides \\ %{}) do

@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexViewTableDisplayNameTest do
 
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.DeviceLive.IndexView.Table
 
   @moduletag :db_free
@@ -101,6 +102,29 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexViewTableDisplayNameTest do
            }) == "—"
   end
 
+  test "omits per-row Ansible launch link even with ansible.runs.launch permission" do
+    scope = %Scope{
+      user: %{id: "user-1", timezone: "Etc/UTC"},
+      permissions: MapSet.new(["ansible.runs.launch"])
+    }
+
+    html =
+      render_table(
+        %{
+          "uid" => "sr:awx-device-1",
+          "hostname" => "awx-host-01.example.net",
+          "ip" => "192.0.2.80",
+          "metadata" => %{"awx" => %{"host_id" => 101}},
+          "discovery_sources" => ["awx"]
+        },
+        scope
+      )
+
+    assert html =~ "awx-host-01.example.net"
+    refute html =~ "/ansible/launch"
+    refute html =~ "hero-play-circle"
+  end
+
   defp render_primary_link_label(row) do
     row
     |> render_table()
@@ -119,7 +143,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexViewTableDisplayNameTest do
     |> String.trim()
   end
 
-  defp render_table(row) do
+  defp render_table(row, current_scope \\ %{user: %{timezone: "Etc/UTC"}}) do
     render_component(&Table.render/1,
       devices: [row],
       selected_devices: MapSet.new(),
@@ -138,7 +162,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexViewTableDisplayNameTest do
       srql: %{query: "in:devices"},
       limit: 20,
       devices_return_path: "/devices",
-      current_scope: %{user: %{timezone: "Etc/UTC"}}
+      current_scope: current_scope
     )
   end
 end

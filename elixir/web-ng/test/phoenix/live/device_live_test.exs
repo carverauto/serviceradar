@@ -588,8 +588,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
         hostname: "canonical-launch-host",
         ip: "192.0.2.62",
         is_available: true,
-        metadata: %{},
-        discovery_sources: ["snmp"],
+        metadata: %{"awx" => %{"host_id" => 101}},
+        discovery_sources: ["awx"],
         first_seen_time: ~U[2100-01-01 00:00:00Z],
         last_seen_time: ~U[2100-01-01 00:00:00Z]
       }

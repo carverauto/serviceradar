@@ -8,6 +8,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkActions do
   alias ServiceRadarWebNG.RBAC
 
   def render(assigns) do
+    ansible_ineligible_count = Map.get(assigns, :ansible_ineligible_count, 0)
+
+    ansible_launch_disabled? =
+      assigns.effective_count == 0 or assigns.select_all_matching or ansible_ineligible_count > 0
+
+    assigns =
+      assigns
+      |> assign(:ansible_ineligible_count, ansible_ineligible_count)
+      |> assign(:ansible_launch_disabled?, ansible_launch_disabled?)
+
     ~H"""
     <!-- Bulk Actions Bar -->
     <div
@@ -46,8 +56,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkActions do
           variant="primary"
           size="sm"
           phx-click="launch_ansible_for_selection"
-          disabled={@effective_count == 0 or @select_all_matching}
-          title={ansible_launch_title(@effective_count, @select_all_matching)}
+          disabled={@ansible_launch_disabled?}
+          title={
+            ansible_launch_title(@effective_count, @select_all_matching, @ansible_ineligible_count)
+          }
         >
           <.icon name="hero-play" class="size-4" /> Run playbook
         </.ui_button>
@@ -104,9 +116,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.BulkActions do
     RBAC.can?(scope, "northbound.actions.launch")
   end
 
-  defp ansible_launch_title(_effective_count, true), do: "Choose specific devices before launching a playbook"
+  defp ansible_launch_title(_effective_count, true, _ineligible_count),
+    do: "Choose specific devices before launching a playbook"
 
-  defp ansible_launch_title(0, false), do: "Select at least one device"
+  defp ansible_launch_title(0, false, _ineligible_count), do: "Select at least one device"
 
-  defp ansible_launch_title(_effective_count, false), do: "Launch a reviewed playbook for selected devices"
+  defp ansible_launch_title(_effective_count, false, count) when count > 0 do
+    "Only devices discovered or imported from AWX / Ansible can run playbooks " <>
+      "(#{count} selected not AWX-managed)"
+  end
+
+  defp ansible_launch_title(_effective_count, false, _ineligible_count),
+    do: "Launch a reviewed playbook for selected devices"
 end

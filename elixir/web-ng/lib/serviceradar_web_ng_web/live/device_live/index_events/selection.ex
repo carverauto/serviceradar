@@ -4,11 +4,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
 
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.Rows, only: [has_any_filter?: 1]
 
+  alias ServiceRadar.Inventory.Device
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.DeviceLive.AnsiblePanelRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.IndexData
   alias ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Helpers
 
+  require Ash.Query
+
   @query_changed "The device list changed since these devices were selected. Select them again."
+  @awx_only_error "Only devices discovered or imported from AWX / Ansible can run playbooks."
+  @awx_verification_failed "Unable to verify selected devices for playbook launch."
 
   def handle_event("toggle_device_select", %{"uid" => uid}, socket) do
     selected = socket.assigns.selected_devices
@@ -78,15 +84,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
             {:noreply, put_flash(socket, :error, message)}
 
           :ok ->
-            case selected_uids(socket) do
-              {:ok, uids} ->
-                device_uids = uids |> Enum.sort() |> Enum.join(",")
+            with {:ok, uids} <- selected_uids(socket),
+                 :ok <- verify_awx_managed_selection(socket, uids) do
+              device_uids = uids |> Enum.sort() |> Enum.join(",")
 
-                {:noreply,
-                 push_navigate(
-                   socket,
-                   to: ~p"/ansible/launch?#{%{devices: device_uids}}"
-                 )}
+              {:noreply,
+               push_navigate(
+                 socket,
+                 to: ~p"/ansible/launch?#{%{devices: device_uids}}"
+               )}
+            else
+              {:error, message} when is_binary(message) ->
+                {:noreply, put_flash(socket, :error, message)}
 
               {:error, reason} ->
                 {:noreply, put_flash(socket, :error, Helpers.format_transaction_error(reason))}
@@ -267,6 +276,82 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.Selection do
     |> assign(:bulk_delete_stop_on_error, false)
     |> assign(:bulk_delete_error_form, Helpers.bulk_error_form())
   end
+
+  @doc false
+  def visible_ansible_ineligible_count(devices, selected_devices) do
+    devices
+    |> visible_devices_by_uid()
+    |> Enum.count(fn {uid, row} ->
+      MapSet.member?(selected_devices, uid) and not AnsiblePanelRuntime.awx_managed?(row)
+    end)
+  end
+
+  defp verify_awx_managed_selection(socket, uids) do
+    visible_by_uid = visible_devices_by_uid(Map.get(socket.assigns, :devices, []))
+
+    {visible_rows, missing_uids} =
+      Enum.reduce(uids, {[], []}, fn uid, {rows, missing} ->
+        case Map.fetch(visible_by_uid, uid) do
+          {:ok, row} -> {[row | rows], missing}
+          :error -> {rows, [uid | missing]}
+        end
+      end)
+
+    cond do
+      not Enum.all?(visible_rows, &AnsiblePanelRuntime.awx_managed?/1) ->
+        {:error, @awx_only_error}
+
+      missing_uids == [] ->
+        :ok
+
+      true ->
+        verify_off_page_awx_devices(socket.assigns.current_scope, missing_uids)
+    end
+  end
+
+  defp verify_off_page_awx_devices(scope, uids) do
+    query =
+      Device
+      |> Ash.Query.for_read(:read, %{include_deleted: false}, scope: scope)
+      |> Ash.Query.filter(uid in ^uids)
+
+    case Ash.read(query, scope: scope, page: [limit: max(length(uids), 1)]) do
+      {:ok, page} ->
+        devices = if is_map(page) and Map.has_key?(page, :results), do: page.results, else: page
+        loaded_by_uid = Map.new(devices, &{&1.uid, &1})
+
+        if Enum.all?(uids, &awx_managed_loaded?(loaded_by_uid, &1)) do
+          :ok
+        else
+          {:error, @awx_only_error}
+        end
+
+      {:error, _reason} ->
+        {:error, @awx_verification_failed}
+    end
+  end
+
+  defp awx_managed_loaded?(loaded_by_uid, uid) do
+    case Map.fetch(loaded_by_uid, uid) do
+      {:ok, device} -> AnsiblePanelRuntime.awx_managed?(device)
+      :error -> false
+    end
+  end
+
+  defp visible_devices_by_uid(devices) when is_list(devices) do
+    Enum.reduce(devices, %{}, fn
+      row, acc when is_map(row) ->
+        case Map.get(row, "uid") || Map.get(row, "id") do
+          uid when is_binary(uid) -> Map.put(acc, uid, row)
+          _ -> acc
+        end
+
+      _row, acc ->
+        acc
+    end)
+  end
+
+  defp visible_devices_by_uid(_devices), do: %{}
 
   defp all_matching_uids(socket) do
     IndexData.get_all_matching_uids(socket.assigns.current_scope, applied_query(socket))
