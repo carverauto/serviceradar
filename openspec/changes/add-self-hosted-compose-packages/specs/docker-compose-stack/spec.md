@@ -36,3 +36,11 @@ The package SHALL provide an upgrade and recovery procedure that preserves proje
 #### Scenario: Restore after a failed migration
 - **WHEN** an upgrade cannot complete after changing the database schema
 - **THEN** the documented recovery restores the previous package with its matching backup and verifies login and the saved record
+
+### Requirement: Native Synology package lifecycle
+The Synology distribution SHALL install through DSM Package Center and delegate the Compose project lifecycle to Container Manager.
+
+#### Scenario: Manual installation and restart
+- **WHEN** an operator installs the SPK on a supported DSM host with Container Manager and starts it
+- **THEN** DSM manages one project and the web login is reachable
+- **AND** stopping the package stops the project and starting it again reuses its data volumes

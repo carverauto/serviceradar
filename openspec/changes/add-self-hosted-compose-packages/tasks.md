@@ -13,3 +13,9 @@
 - [ ] 2.3 Exercise Synology DSM with a persistent shared folder and verify mount permissions.
 - [ ] 2.4 Exercise Proxmox VE in a Linux VM and verify guest reboot and network reachability.
 - [ ] 2.5 On each advertised target, verify login, agent connectivity, retained synthetic inventory and credentials after restart, upgrade and backup restore. Publish the tested matrix and link the guides from the quick start.
+
+## 3. Synology package
+
+- [x] 3.1 Build an SPK from a verified release archive with Container Manager project metadata.
+- [ ] 3.2 Verify installation, start, stop, restart and volume retention on DSM.
+- [ ] 3.3 Validate upgrades and backup restore before claiming platform support.

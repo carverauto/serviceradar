@@ -14,8 +14,8 @@ track each bootstrap, image and volume change independently.
    for each supported architecture before advertising it.
 2. Use Compose on the NAS or in the guest. On Proxmox, allocate persistent
    guest storage and a reachable guest address. Install Docker only inside
-   that guest. Document a CLI path for each target and only advertise GUI
-   import where it preserves relative paths and project identity.
+   that guest. Use the DSM Docker Project worker for Synology. Package Center owns
+   installation and lifecycle. Keep CLI instructions for the other targets.
 3. Keep operator settings separate from shipped files. Check effective
    published ports, including TCP and UDP syslog, before startup. Offer
    alternate web ports without changing container ports. Verify the public
@@ -32,3 +32,13 @@ with a clean environment, then exercise each advertised platform. Record
 minimum tested resources and versions. A rendered model alone cannot prove
 storage permissions, image compatibility or successful login. Never include
 live configuration or credentials in test artifacts.
+
+## Synology Package Center
+
+Package the released Compose files under a single DSM project with an explicit
+Container Manager dependency and an unprivileged package account. Use the
+worker for project creation, start and stop. The initial trial targets fresh
+installs only. Exclude the legacy database migration helper that needs the
+Docker socket. Keep internal services on the project network and publish web
+access only on loopback for the trial. Retain data on named volumes.
+Verify DSM package state, project state and web reachability independently.

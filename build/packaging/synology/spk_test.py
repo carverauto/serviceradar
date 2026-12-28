@@ -1,0 +1,86 @@
+"""Exercise the DSM archive and Container Manager project contract."""
+
+import gzip
+import io
+import json
+import tarfile
+import tomllib
+import unittest
+
+import yaml
+
+from build.packaging.synology import spk
+
+
+class SynologyPackageTest(unittest.TestCase):
+    def setUp(self):
+        self.source = gzip.compress(spk.pack({
+            "serviceradar/docker/compose/flowgger.docker.toml": (
+                b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
+            ),
+            "serviceradar/docker-compose.yml": yaml.safe_dump({"services": {
+                "core-elx": {
+                    "image": "example.invalid/core:v1.15.1",
+                    "environment": ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME}}"],
+                },
+                "web-ng": {"image": "example.invalid/ui:v1.15.1"},
+                "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
+                "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
+                "db-credentials": {"image": "alpine:3.24",
+                                   "depends_on": {"cnpg-migrator": {}}},
+                "dgraph": {"image": "example.invalid/graph:3", "cpus": "2.0", "ports": ["8080:8080"]},
+                "optional": {"profiles": ["optional"]},
+            }}).encode(),
+        }))
+
+    def test_container_manager_owns_one_socket_free_project(self):
+        data = spk.package(self.source, "1.15.1", 1)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            info = archive.extractfile("INFO").read().decode().splitlines()
+            self.assertIn('install_dep_packages="ContainerManager"', info)
+            self.assertIn('version="1.15.1-0001"', info)
+            self.assertTrue(archive.getmember("scripts/start-stop-status").mode & 0o100)
+            privilege = json.load(archive.extractfile("conf/privilege"))
+            self.assertEqual(privilege["defaults"]["run-as"], "package")
+            resources = json.load(archive.extractfile("conf/resource"))
+            project, = resources["docker-project"]["projects"]
+            self.assertFalse(project["build_params"]["build"])
+            payload = archive.extractfile("package.tgz").read()
+        with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as package:
+            compose = yaml.safe_load(package.extractfile(project["path"] + "/compose.yaml"))
+            path = project["path"] + "/docker/compose/flowgger.docker.toml"
+            mount, = compose["services"]["web-ng"]["volumes"]
+            source, target, mode = mount.split(":")
+            self.assertEqual(mode, "ro")
+            self.assertEqual(target, "/app/lib/mdex_native-0.3.6/priv/native/"
+                             "libmdex_native_nif-v0.3.6-nif-2.15-x86_64-unknown-linux-gnu.so")
+            library = package.extractfile("serviceradar/" + source.removeprefix("./"))
+            self.assertEqual(library.read(4), b"\x7fELF")
+            self.assertIn("serviceradar/MDEx-LICENSE.txt", package.getnames())
+            listeners = tomllib.load(package.extractfile(path))
+            for entry in [listeners["input"], *listeners["inputs"]]:
+                self.assertEqual(entry["listen"], "0.0.0.0:1514")
+        services = compose["services"]
+        self.assertEqual(set(services), {"caddy", "web-ng", "core-elx", "db-credentials", "dgraph"})
+        self.assertNotIn("depends_on", services["db-credentials"])
+        self.assertEqual(services["db-credentials"]["user"], "0:0")
+        self.assertEqual(services["core-elx"]["user"], "10001:10001")
+        self.assertEqual(services["core-elx"]["environment"],
+                         ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME:-}}"])
+        self.assertNotIn("ports", services["dgraph"])
+        self.assertNotIn("cpus", services["dgraph"])
+        self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
+
+    def test_other_releases_do_not_receive_a_version_specific_library(self):
+        source = gzip.compress(gzip.decompress(self.source).replace(b"1.15.1", b"2.33.4"))
+        files = spk.project_files(source, "2.33.4")
+        self.assertNotIn("serviceradar/mdex.so", files)
+        self.assertNotIn(b"mdex.so", files["serviceradar/compose.yaml"])
+
+    def test_mislabeled_release_fails(self):
+        with self.assertRaisesRegex(ValueError, "version"):
+            spk.package(self.source, "2.4.0", 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
