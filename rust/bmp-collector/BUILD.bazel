@@ -10,11 +10,15 @@ package(default_visibility = ["//visibility:public"])
 rust_binary(
     name = "serviceradar-bmp-collector",
     srcs = glob(["src/**/*.rs"]),
+    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
     crate_root = "src/main.rs",
     deps = all_crate_deps(
         cargo_only = True,
         normal = True,
-    ) + ["//rust/cert-policy:cert_policy"],
+    ) + [
+        "//rust/cert-policy:cert_policy",
+        "//rust/telemetry-proto:serviceradar_telemetry_proto",
+    ],
 )
 
 # Back-compat alias: docker/images + build/packaging reference
@@ -27,6 +31,10 @@ alias(
 rust_test(
     name = "bmp_collector_test",
     crate = ":serviceradar-bmp-collector",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
+    },
     deps = all_crate_deps(
         cargo_only = True,
         normal_dev = True,
@@ -38,7 +46,8 @@ rust_test(
 rust_test(
     name = "bmp_live_e2e_test",
     size = "small",
-    srcs = ["tests/bmp_live_e2e.rs"],
+    srcs = glob(["tests/bmp_live_e2e/**/*.rs"]),
+    crate_root = "tests/bmp_live_e2e/main.rs",
     data = [
         ":serviceradar-bmp-collector",
         "//third_party/binaries:nats_server_linux_amd64",
@@ -54,6 +63,25 @@ rust_test(
     deps = all_crate_deps(
         cargo_only = True,
         normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/snapshot-client:snapshot_client",
+        "//rust/telemetry-proto:serviceradar_telemetry_proto",
+        "//rust/telemetry-writer:serviceradar_telemetry_writer",
+    ],
+)
+
+rust_test(
+    name = "bmp_encoding_bench",
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_bmp_encoding",
+    ],
+    crate = ":serviceradar-bmp-collector",
+    tags = ["benchmark"],
+    deps = all_crate_deps(
+        cargo_only = True,
         normal_dev = True,
     ),
 )

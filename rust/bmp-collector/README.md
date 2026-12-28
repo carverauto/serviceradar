@@ -19,27 +19,39 @@ A route-monitoring message may contain at most 8,192 combined announced,
 withdrawn, and multiprotocol prefixes, including repeated MP attributes and
 Add-Path inputs. The collector rejects the whole message before materializing
 per-prefix updates. Prefix parsing itself still occurs in the bounded BGP
-message decoder. Valid IPv4/IPv6 announcements and withdrawals retain their
-existing JSON and subject contracts.
+message decoder. Each IPv4 or IPv6 announcement or withdrawal
+carries one unpacked
+Cap'n Proto `Update` frame from Arancini's `update.capnp`. The Rust telemetry
+writer reads the frame directly from the JetStream payload. It writes both
+the routing row and the OCSF event and keeps the path attributes in the
+stored metadata.
+
+The peer and router messages in `proto/writer/telemetry_writer.proto` use
+Unix timestamps in nanoseconds. The writer passes those typed events to Core
+for state projection. All three subject families are binary only. Drain any
+queued JSON records before switching collector and writer together. The writer
+dead-letters JSON on these subjects.
 
 On startup and stream reconciliation, the collector ensures `ARANCINI_CAUSAL`
 covers three subject families (preserving any additional configured or existing
-stream subjects):
+stream subjects).
 
 - Route updates under `subject_prefix` (default `arancini.updates`, wildcard
   `arancini.updates.>`): `<subject_prefix>.<router_ip>.<peer_asn>.<afi>_<safi>`.
-- Peer Up and Peer Down notifications under `peers_subject_prefix` (default
+- Peer Up and Peer Down notifications (`BmpPeerEvent` protobuf) under
+  `peers_subject_prefix` (default
   `arancini.peers`, wildcard `arancini.peers.>`):
   `<peers_subject_prefix>.<router_ip>.<peer_asn>`, carrying `router_addr`,
   `peer_type`, `peer_distinguisher`, `peer_addr`, `peer_bgp_id`, `peer_asn`,
   optional `local_asn` (extracted from the Peer Up sent OPEN when present),
   `state` (`"up"` or `"down"`), optional `reason_code` and `reason` (on Peer
-  Down), `timestamp`, and `connection_id`.
-- Router connection lifecycle events under `routers_subject_prefix` (default
+  Down), `timestamp_ns`, and `connection_id`.
+- Router connection lifecycle events (`BmpRouterEvent` protobuf) under
+  `routers_subject_prefix` (default
   `arancini.routers`, wildcard `arancini.routers.>`):
   `<routers_subject_prefix>.<router_ip>`, carrying `router_addr`, `state`,
   `event`, `connection_id` (a UUID v4 generated per accepted TCP connection),
-  and `timestamp`. A session emits `connected` on BMP Initiation, periodic
+  and `timestamp_ns`. A session emits `connected` on BMP Initiation, periodic
   liveness heartbeats (`state: "connected"`, `event: "heartbeat"`) every
   `router_heartbeat_interval_secs` (default `30`, integer `1..=3600`), and
   `disconnected` on BMP Termination or connection loss after Initiation. Keep

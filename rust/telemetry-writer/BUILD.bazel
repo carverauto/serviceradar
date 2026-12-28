@@ -34,7 +34,7 @@ rust_library(
     ),
     compile_data = [
         "//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs",
-        "//elixir/serviceradar_srql/native/srql_nif:src/arancini.rs",
+        "fixtures/bmp.rs",
     ],
     crate_name = "serviceradar_telemetry_writer",
     crate_root = "src/lib.rs",
@@ -82,19 +82,45 @@ exports_files(["fixtures/oracle/manifest.json"])
 
 rust_test(
     name = "transform_floor_gate",
-    srcs = glob(["benches/transform_floor/**/*.rs"]) + ["fixtures/wire.rs"],
+    srcs = glob(["benches/transform_floor/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/wire.rs",
+    ],
+    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
     crate_root = "benches/transform_floor/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )
 
 rust_test(
+    name = "bmp_transform_bench",
+    srcs = glob(["benches/transform_floor/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/wire.rs",
+    ],
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_bmp_transform",
+    ],
+    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
+    crate_root = "benches/transform_floor/main.rs",
+    tags = ["benchmark"],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
     name = "hotpath_zero_alloc_test",
-    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + ["fixtures/wire.rs", "src/test_nats.rs"],
+    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/wire.rs",
+        "src/test_nats.rs",
+    ],
+    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
+    crate_root = "tests/hotpath_zero_alloc/main.rs",
     data = ["@nats_server_linux_amd64//:nats_server"],
     env = {
         "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
     },
-    crate_root = "tests/hotpath_zero_alloc/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )
 

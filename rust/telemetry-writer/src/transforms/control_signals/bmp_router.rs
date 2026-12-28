@@ -14,38 +14,15 @@
 
 //! BMP router state (`arancini.routers.>`) transform.
 
-use std::borrow::Cow;
-
-use serde::Deserialize;
-use serde_json::Value;
-use serviceradar_telemetry_proto::partition::block_for_key;
-use serviceradar_telemetry_proto::{BmpRouterStateInput, StateFamily, state_input};
-
 use crate::arena::{ScratchArena, TableRowSink};
-use crate::transforms::events::{
-    make_state_input, non_empty_trimmed, parse_value_timestamp_micros,
-};
+use crate::transforms::events::make_state_input;
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
 };
-
-#[derive(Deserialize)]
-struct BmpRouterPayload<'a> {
-    #[serde(borrow, default, alias = "router_addr")]
-    router_ip: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    router_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    connection_id: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    event: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    state: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    collector_id: Option<Cow<'a, str>>,
-    #[serde(default)]
-    timestamp: Option<Value>,
-}
+use prost::Message;
+use serviceradar_telemetry_proto::partition::block_for_key;
+use serviceradar_telemetry_proto::{BmpRouterEvent, BmpRouterStateInput, StateFamily, state_input};
+use std::net::IpAddr;
 
 /// Transforms `arancini.routers.>` into `BmpRouterStateInput` (leased block).
 pub fn transform_bmp_router_state(
@@ -55,49 +32,46 @@ pub fn transform_bmp_router_state(
     _sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    let payload: BmpRouterPayload<'_> = match serde_json::from_slice(msg.payload) {
-        Ok(p) => p,
-        Err(err) => {
+    let event = match BmpRouterEvent::decode(msg.payload) {
+        Ok(event) => event,
+        Err(error) => {
             return Ok(TransformOutcome::DeadLetter {
-                reason: "invalid_json".to_owned(),
-                detail: err.to_string(),
+                reason: "invalid_bmp_wire".into(),
+                detail: error.to_string(),
             });
         }
     };
-    let (Some(router_ip), Some(connection_id), Some(state)) = (
-        non_empty_trimmed(payload.router_ip.as_deref()),
-        non_empty_trimmed(payload.connection_id.as_deref()),
-        non_empty_trimmed(payload.event.as_deref())
-            .or_else(|| non_empty_trimmed(payload.state.as_deref())),
-    ) else {
+    let router_ip = &event.router_addr;
+    if router_ip.parse::<IpAddr>().is_err()
+        || event.connection_id.trim().is_empty()
+        || event.timestamp_ns <= 0
+        || !matches!(
+            (event.event.as_str(), event.state.as_str()),
+            ("connected" | "heartbeat", "connected") | ("disconnected", "disconnected")
+        )
+    {
         return Ok(TransformOutcome::DeadLetter {
-            reason: "invalid_bmp_router_state".to_owned(),
-            detail: "router_ip/router_addr, connection_id, and event/state required".to_owned(),
+            reason: "invalid_bmp_router_state".into(),
+            detail: "invalid router, connection, timestamp or lifecycle state".into(),
         });
-    };
-    let observed_at_us = payload
-        .timestamp
-        .as_ref()
-        .and_then(parse_value_timestamp_micros)
-        .unwrap_or(msg.received_at_us);
-    let router_id = non_empty_trimmed(payload.router_id.as_deref()).unwrap_or(router_ip);
+    }
     let block = u32::from(block_for_key(router_ip));
-
     outputs.state_inputs.push(make_state_input(
         msg,
         StateFamily::BmpRouterState,
-        format!("bmp:rtr:{router_ip}:{connection_id}:{}", msg.stream_seq),
+        format!(
+            "bmp:rtr:{router_ip}:{}:{}",
+            event.connection_id, msg.stream_seq
+        ),
         block,
         state_input::Payload::BmpRouterStateInput(BmpRouterStateInput {
-            router_id: router_id.to_owned(),
-            router_ip: router_ip.to_owned(),
-            state: state.to_owned(),
-            collector_id: non_empty_trimmed(payload.collector_id.as_deref())
-                .unwrap_or("")
-                .to_owned(),
-            observed_at_ns: observed_at_us.saturating_mul(1_000),
+            router_id: router_ip.clone(),
+            router_ip: router_ip.clone(),
+            state: event.event.clone(),
+            collector_id: msg.ingest_agent_id.to_owned(),
+            observed_at_ns: event.timestamp_ns,
             stream_sequence: msg.stream_seq,
-            payload_json: std::str::from_utf8(msg.payload).unwrap_or("{}").to_owned(),
+            event: Some(event),
         }),
     ));
     Ok(TransformOutcome::Stored)

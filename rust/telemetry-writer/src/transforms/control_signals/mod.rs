@@ -28,4 +28,6 @@ pub use trivy_k8s::{transform_k8s_nodes, transform_k8s_public_endpoints, transfo
 #[cfg(test)]
 mod analytics_tests;
 #[cfg(test)]
+mod bmp_tests;
+#[cfg(test)]
 mod tests;

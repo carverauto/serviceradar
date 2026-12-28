@@ -238,30 +238,24 @@ fn collector_route_and_peer_events_preserve_cidr_direction_and_source_time() {
         msg_idx: 0,
     };
     let mut arena = ScratchArena::with_defaults();
-    for (subject, fields, expected) in [
+    use super::bmp_tests::{peer, route};
+    for (subject, payload, expected) in [
         (
             "arancini.updates.router.64496.ipv4",
-            r#""announced":true"#,
+            route(true),
             "route_update",
         ),
         (
             "arancini.updates.router.64496.ipv4",
-            r#""announced":false"#,
+            route(false),
             "route_withdraw",
         ),
-        ("arancini.peers.router.64496", r#""state":"up""#, "peer_up"),
-        (
-            "arancini.peers.router.64496",
-            r#""state":"down""#,
-            "peer_down",
-        ),
+        ("arancini.peers.router.64496", peer("up"), "peer_up"),
+        ("arancini.peers.router.64496", peer("down"), "peer_down"),
     ] {
-        let payload = format!(
-            r#"{{{fields},"prefix_addr":"192.0.2.0","prefix_len":24,"time_bmp_header_ns":"2026-01-02T03:04:05.123456Z","time_received_ns":"2026-01-02T03:04:06Z"}}"#
-        );
         let mut sinks = make_sinks();
         let outcome = transform_analytics_signals(
-            &base_msg(subject, payload.as_bytes()),
+            &base_msg(subject, &payload),
             &ctx,
             &mut arena,
             &mut sinks,
@@ -273,7 +267,11 @@ fn collector_route_and_peer_events_preserve_cidr_direction_and_source_time() {
             serde_json::from_slice(sinks[TableId::BmpRoutingEvents.index()].bytes()).unwrap();
         assert_eq!(row["time"], "2026-01-02 03:04:05.123456");
         assert_eq!(row["event_type"], expected);
-        assert_eq!(row["prefix"], "192.0.2.0/24");
+        if expected.starts_with("route_") {
+            assert_eq!(row["prefix"], "192.0.2.0/24");
+        } else {
+            assert!(row["prefix"].is_null());
+        }
     }
 }
 
@@ -409,11 +407,11 @@ fn bmp_and_siem_events_enrich_src_endpoint_and_device_from_attribution() {
     let mut arena = ScratchArena::with_defaults();
 
     // BMP event: src_endpoint from peer_addr + peer_asn, device from attribution snapshot.
-    let bmp = br#"{"router_addr":"192.0.2.1","peer_addr":"198.51.100.2","peer_asn":64496,"prefix":"203.0.113.0/24","announced":true}"#;
+    let bmp = super::bmp_tests::route(true);
     let mut sinks = make_sinks();
     assert_eq!(
         transform_analytics_signals(
-            &base_msg("arancini.updates.router.64496.ipv4", bmp),
+            &base_msg("arancini.updates.router.64496.ipv4", &bmp),
             &ctx,
             &mut arena,
             &mut sinks,

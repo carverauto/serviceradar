@@ -86,9 +86,9 @@ fn arancini_peers_writes_bmp_event_and_peer_state_input() {
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
-    let payload = br#"{"router_ip":"192.0.2.10","peer_ip":"198.51.100.20","peer_asn":64500,"state":"up","connection_id":"c-1"}"#;
+    let payload = super::bmp_tests::peer("up");
     let res = transform_analytics_signals(
-        &base_msg("arancini.peers.up", payload),
+        &base_msg("arancini.peers.up", &payload),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -243,7 +243,7 @@ fn bmp_negative_or_oversized_asn_is_stored_as_null() {
     let mut out = TransformOutputs::default();
     let payload = br#"{"router_ip":"192.0.2.10","peer_ip":"198.51.100.20","peer_asn":-64500,"local_asn":4294967296,"state":"up"}"#;
     let res = transform_analytics_signals(
-        &base_msg("arancini.peers.up", payload),
+        &base_msg("bmp.events.test", payload),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -259,12 +259,7 @@ fn bmp_negative_or_oversized_asn_is_stored_as_null() {
     .unwrap();
     assert_eq!(row["peer_asn"], Value::Null);
     assert_eq!(row["local_asn"], Value::Null);
-    match &out.state_inputs[0].payload {
-        Some(serviceradar_telemetry_proto::state_input::Payload::BmpPeerSessionInput(p)) => {
-            assert_eq!(p.peer_as, 0);
-        }
-        other => panic!("unexpected state input: {other:?}"),
-    }
+    assert!(out.state_inputs.is_empty());
 }
 
 fn assert_is_uuid_v7_with_ts(id: &str, expected_ts_ms: u64) {
@@ -358,7 +353,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     );
     let mut sinks = make_sinks();
     transform_analytics_signals(
-        &base_msg("arancini.peers.up", p_v7.as_bytes()),
+        &base_msg("bmp.events.test", p_v7.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -376,7 +371,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     let mut sinks1 = make_sinks();
     let mut sinks2 = make_sinks();
     transform_analytics_signals(
-        &base_msg("arancini.peers.up", p_v4.as_bytes()),
+        &base_msg("bmp.events.test", p_v4.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks1,
@@ -384,7 +379,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     )
     .unwrap();
     transform_analytics_signals(
-        &base_msg("arancini.peers.up", p_v4.as_bytes()),
+        &base_msg("bmp.events.test", p_v4.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks2,

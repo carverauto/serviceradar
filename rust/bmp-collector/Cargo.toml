@@ -18,12 +18,15 @@ async-nats = { workspace = true }
 # bgpkit-parser with default features, which re-enabled oneio here regardless.
 bgpkit-parser = { workspace = true, features = ["parser"] }
 bytes = { workspace = true }
+capnp = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 clap = {  workspace = true , features = ["derive"] }
 env_logger = { workspace = true }
 hex ={ workspace = true }
 log ={ workspace = true }
+prost = { workspace = true }
 rustls = { workspace = true }
+serviceradar-telemetry-proto = { path = "../telemetry-proto" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 # TCP keepalive tuning on accepted sessions; tokio exposes no keepalive setter. "all"
@@ -33,4 +36,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+criterion = { workspace = true }
+hegeltest = { workspace = true }
+loom = { workspace = true }
+serviceradar-telemetry-writer = { path = "../telemetry-writer" }
+snapshot-client = { path = "../snapshot-client" }
 tokio = { workspace = true, features = ["test-util"] }

@@ -118,6 +118,7 @@ pub struct ScratchArena {
     pub(crate) app_rules_cache: SnapshotCache<FlowAppRulesSnapshot>,
     pub(crate) network_tries_cache: SnapshotCache<NetworkTriesSnapshot>,
     pub scratch_bytes: Vec<u8>,
+    pub(crate) event_endpoints: Vec<u8>,
     dctx: DCtx<'static>,
 }
 
@@ -138,6 +139,7 @@ impl ScratchArena {
             app_rules_cache: SnapshotCache::default(),
             network_tries_cache: SnapshotCache::default(),
             scratch_bytes: Vec::with_capacity(4096),
+            event_endpoints: Vec::with_capacity(256),
             dctx,
         }
     }
@@ -152,6 +154,7 @@ impl ScratchArena {
     pub fn reset_scratch(&mut self) {
         self.scratch_str.clear();
         self.scratch_bytes.clear();
+        self.event_endpoints.clear();
     }
 
     /// Decompresses a single zstd frame into `self.decompress_buf`.

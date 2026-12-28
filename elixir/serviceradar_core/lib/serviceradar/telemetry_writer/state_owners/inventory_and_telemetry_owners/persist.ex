@@ -12,6 +12,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Projector
   alias ServiceRadar.Observability.MtrGraph
   alias ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.Bmp
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.FencedMetrics
 
   @signals %{"logs" => :logs, "traces" => :traces, "metrics" => :metrics}
@@ -174,11 +175,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   @doc "Projects a BMP router state event."
   @spec bmp_router_state(map()) :: {:ok, non_neg_integer()} | {:error, term()}
   def bmp_router_state(payload) do
-    with {:ok, event} <-
-           payload
-           |> field(:payload_json)
-           |> decode_json()
-           |> Projector.parse_router_event(stream_seq: field(payload, :stream_sequence)) do
+    with {:ok, event} <- Bmp.router(field(payload, :event), field(payload, :stream_sequence)) do
       Projector.project_router_events([event])
     end
   end
@@ -187,11 +184,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   @spec bmp_peer_session(map(), non_neg_integer() | nil) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def bmp_peer_session(payload, stream_seq) do
-    with {:ok, event} <-
-           payload
-           |> field(:payload_json)
-           |> decode_json()
-           |> Projector.parse_peer_event(stream_seq: stream_seq) do
+    with {:ok, event} <- Bmp.peer(field(payload, :event), stream_seq) do
       Projector.project_peer_events([event])
     end
   end

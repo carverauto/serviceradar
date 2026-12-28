@@ -224,7 +224,13 @@ fn state_input_round_trips_all_families() {
                 collector_id: "bmp-1".to_owned(),
                 observed_at_ns: 109,
                 stream_sequence: 77,
-                payload_json: "{}".to_owned(),
+                event: Some(crate::BmpRouterEvent {
+                    router_addr: "192.0.2.40".into(),
+                    state: "connected".into(),
+                    event: "heartbeat".into(),
+                    connection_id: "connection-test".into(),
+                    timestamp_ns: 109,
+                }),
             }),
         ),
         base_state_input(
@@ -236,7 +242,16 @@ fn state_input_round_trips_all_families() {
                 session_state: "established".to_owned(),
                 confidence: "live".to_owned(),
                 observed_at_ns: 110,
-                payload_json: "{}".to_owned(),
+                event: Some(crate::BmpPeerEvent {
+                    router_addr: "192.0.2.40".into(),
+                    peer_addr: "192.0.2.41".into(),
+                    peer_asn: 64498,
+                    local_asn: Some(64500),
+                    reason_code: Some(0),
+                    state: "up".into(),
+                    connection_id: "connection-test".into(),
+                    ..Default::default()
+                }),
             }),
         ),
         base_state_input(
