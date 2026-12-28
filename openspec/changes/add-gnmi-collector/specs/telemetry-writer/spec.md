@@ -10,14 +10,14 @@ The Rust telemetry writer SHALL consume gNMI MetricBatch messages through the ex
 - **AND** the batch emits no SNMP facts or sysmon interface state
 
 #### Scenario: Conflicting or malformed batch
-- **WHEN** the route, block, schema, attribution, profile fields or dimensions conflict, a foreign route claims gNMI, or the body is malformed or JSON
+- **WHEN** the route, block, schema, attribution, profile fields or dimensions conflict or carry an empty or trim-changing interface name, a foreign route claims gNMI, or the body is malformed or JSON
 - **THEN** the writer produces no metric rows or rule outputs for that message and acknowledges the source only after confirmed dead-letter publication
 
 ### Requirement: Native gNMI persistence and replay
 The writer SHALL store gNMI points in timeseries_metrics on StarRocks when enabled and CNPG otherwise, preserving native series, counter, rule and replay semantics.
 
 #### Scenario: Store selection and query
-- **WHEN** two interfaces on the same device report a counter above the double precision integer range
+- **WHEN** two distinct nonempty, trim-invariant interfaces on the same device report a counter above the double precision integer range
 - **THEN** SRQL returns distinct series from the active backend with the exact raw counter metadata, normalized value and device time at store precision
 - **AND** the inactive store receives no telemetry rows
 

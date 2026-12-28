@@ -50,13 +50,13 @@ The collector SHALL use Capabilities and read-only STREAM Subscribe with PROTO, 
 The collector SHALL borrow validated frame spans, resolve structured prefix and relative paths and encode only mapped scalar values directly into pooled serviceradar.metric.v1.MetricBatch protobuf buffers without per-leaf heap allocation in the warmed mapping loop.
 
 #### Scenario: Exact interface series
-- **WHEN** equivalent split and complete paths carry an interface name containing a slash and an in-octets or out-octets value of 9007199254740993
+- **WHEN** equivalent split and complete paths carry a nonempty, trim-invariant interface name containing a slash and an in-octets or out-octets value of 9007199254740993
 - **THEN** each path form produces the same interface attribute and corresponding namespaced metric with exact UINT64 raw value, normalized double, device timestamp in nanoseconds, byte unit and cumulative monotonic 64-bit sum semantics
-- **AND** a different interface yields a distinct series and MTU yields a gauge
+- **AND** a different nonempty, trim-invariant interface yields a distinct series and MTU yields a gauge
 
 #### Scenario: Invalid input and bounded cardinality
-- **WHEN** a frame is malformed or a path, key, timestamp, value or series count violates its limit
-- **THEN** the collector rejects the invalid input with a bounded reason and never truncates keys, manufactures samples or exceeds its memory budget
+- **WHEN** a frame is malformed or a path, key, timestamp, value or series count violates its limit, including an empty or trim-changing interface name
+- **THEN** the collector rejects the invalid input with a bounded reason and never trims, truncates or collapses keys, manufactures samples or exceeds its memory budget
 - **AND** an atomic notification containing an invalid or oversized member emits no partial group
 
 #### Scenario: Delete and coalescing
@@ -81,11 +81,15 @@ The collector SHALL publish single-target binary batches on authorized `metrics.
 - **THEN** the broker denies the operation
 
 ### Requirement: Transport selection by measurement
-The collector SHALL support portable readiness I/O and evaluate a Linux io_uring adapter under the same TLS, gRPC, mapping and PubAck workload before selecting a platform default.
+The collector SHALL use automatic transport selection with portable readiness I/O fallback at runtime, without an operator-facing backend override, and SHALL evaluate a Linux io_uring adapter via explicit selection in the comparison harness under the same TLS, gRPC, mapping and PubAck workload before selecting a platform default.
 
 #### Scenario: Restricted runtime
-- **WHEN** io_uring setup is unavailable
-- **THEN** automatic mode reports portable selection and explicit io_uring mode reports a startup error without requesting extra privileges
+- **WHEN** the collector starts on a runtime where io_uring setup is unavailable
+- **THEN** automatic selection falls back to portable readiness I/O and reports the active backend without requesting extra privileges
+
+#### Scenario: Harness backend reporting
+- **WHEN** the comparison harness runs a paired benchmark selecting portable readiness I/O and Linux io_uring
+- **THEN** each run reports the actual active backend and a run that falls back to portable readiness I/O is never counted as io_uring
 
 #### Scenario: Cancellation with pending I/O
 - **WHEN** a session closes while the kernel still holds an operation

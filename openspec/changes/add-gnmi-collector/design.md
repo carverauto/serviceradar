@@ -97,8 +97,10 @@ alone cannot prove that a path/mode works.
 
 Resolve prefix and relative path structurally. Accept the profile's OpenConfig
 origin or its configured default when omitted. Reject conflicting origins
-or target assertions. Require exactly one bounded interface name key
-independent of how the path is split. Never split a key on slashes.
+or target assertions. Require exactly one nonempty, bounded interface name
+key unchanged by the writer's tag-value trimming, independent of how the
+path is split. Reject empty or trim-changing interface names instead of
+trimming them, and never split a key on slashes.
 Under `/interfaces/interface[name=*]/state` the first mappings are
 
 | Leaf | Metric name | Semantics |
@@ -119,12 +121,16 @@ notification validate and fit the entire group before emitting any of it,
 otherwise reject the group and report a gap. This is a metrics projection
 without device tree reconstruction or cross-row transaction guarantees.
 
-Use fixed names and a stable `interface` point attribute. Bound distinct
+Use fixed names and a stable `interface` point attribute that is nonempty
+and unchanged by the writer's tag-value trimming, enforced identically at
+the shared collector and writer profile validation boundary so distinct
+accepted keys cannot collapse onto the same series key. Bound distinct
 interfaces per target, key bytes and merged tags below the writer's 128-key
-limit. Reject excess series visibly without truncating or collapsing keys.
-Keep timestamps, revisions, worker identity and batch IDs out of dimensions.
-The writer excludes source and producer tags from series identity, so the
-metric namespace matters. Leave unknown interface IDs unset.
+limit. Reject empty, trim-changing or excess keys visibly without trimming,
+truncating or collapsing keys. Keep timestamps, revisions, worker identity
+and batch IDs out of dimensions. The writer excludes source and producer
+tags from series identity, so the metric namespace matters. Leave unknown
+interface IDs unset.
 
 ## 4. Publish with bounded credit
 
@@ -174,10 +180,11 @@ and Core's StateStreamSpec.Durables match the versioned subject. A new
 unversioned deep metrics root would miss legacy filters. In the Rust writer
 validate the physical route before projection. Use the broker-authorized
 subject as authority for partition, collector and device. Verify block,
-schema, source, identity, allowed fields, dimensions and profile semantics.
-Reject conflicts including reserved tags or metadata that could override
-projection. Ignore agent and partition headers for this source. Do not
-trust an alternate subject claiming gNMI. No per-record database lookup.
+schema, source, identity, allowed fields, dimensions (including a nonempty
+`interface` value unchanged by tag-value trimming) and profile semantics.
+Reject conflicts, empty or trim-changing `interface` values, and reserved
+tags or metadata that could override projection. Ignore agent and partition
+headers for this source. Do not trust an alternate subject claiming gNMI. No per-record database lookup.
 The authorization at publish time remains valid for queued replay.
 
 Use transforms/metrics to write timeseries_metrics and evaluate rules.
@@ -199,9 +206,11 @@ Use an owned-buffer transport below rustls and h2. Account for any copies
 needed by AsyncRead rather than assuming a readiness interface lends a
 buffer to the kernel beyond a poll. Exercise short reads, partial writes,
 cancellation races, buffer exhaustion and reconnect. Feature-probe under
-the deployment policy and report the selected adapter. Automatic selection
-can fall back at startup. An explicitly required unavailable backend fails
-clearly. No privileged container or kernel policy changes.
+the deployment policy at startup, use automatic selection with portable
+fallback when io_uring is unavailable, and report the active adapter. Do
+not expose an operator-facing backend override or explicit io_uring startup
+failure mode; keep explicit adapter selection scoped to the comparison
+harness. No privileged container or kernel policy changes.
 
 Longshore's longshore_tls separates handshake setup from caller-buffer record
 processing. longshore_stream drives plain and TLS operations through Io.
@@ -218,11 +227,14 @@ On Linux ARM64, compare identical synthetic TLS streams through real
 JetStream PubAcks with one and multiple cores, few busy and many quiet
 targets, bursts and a throttled broker. Repeat on x86-64 before selecting
 defaults there. Hold core budget, peer, certificates, load, batching and
-broker settings fixed. Use at least five paired runs after warmup. Record
-acknowledged points/core/s, CPU/point, syscalls, allocations and copied
-bytes/point, peak retained memory, p50/p99 receipt-to-PubAck, gaps, retries
-and stored row parity. Separate handshake, transport, mapping and broker
-costs. Require zero steady-state heap allocations in the warmed borrowed
+broker settings fixed. Select the portable and Linux io_uring adapters
+explicitly inside the comparison harness, report the actual active backend
+for every run, and fail or discard any run that falls back to portable
+readiness I/O rather than counting it as io_uring. Use at least five paired
+runs after warmup. Record the active backend, acknowledged points/core/s,
+CPU/point, syscalls, allocations and copied bytes/point, peak retained
+memory, p50/p99 receipt-to-PubAck, gaps, retries and stored row parity.
+Separate handshake, transport, mapping and broker costs. Require zero steady-state heap allocations in the warmed borrowed
 mapping loop with reserved output capacity. Measure the complete path
 separately. Proposed default threshold per platform is at least 10% lower
 median CPU/point at matched throughput with no more than 5% p99 regression,
