@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewTemplate do
     only: [camera_relay_panels: 1]
 
   import ServiceRadarWebNGWeb.TopologyLive.GodViewTemplateComponents,
-    only: [pipeline_telemetry: 1, stream_contract: 1, surface: 1]
+    only: [surface: 1]
 
   def render(assigns) do
     ~H"""
@@ -26,25 +26,6 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewTemplate do
           timezone={@current_scope.user.timezone || "Etc/UTC"}
         />
 
-        <.stream_contract
-          schema_version={@schema_version}
-          stream_state={@stream_state}
-          last_revision={@last_revision}
-          last_generated_at={@last_generated_at}
-          last_bytes={@last_bytes}
-          last_node_count={@last_node_count}
-          last_edge_count={@last_edge_count}
-          last_network_ms={@last_network_ms}
-          last_renderer_mode={@last_renderer_mode}
-          last_zoom_tier={@last_zoom_tier}
-          last_zoom_mode={@last_zoom_mode}
-          last_decode_ms={@last_decode_ms}
-          last_render_ms={@last_render_ms}
-          last_bitmap_metadata={@last_bitmap_metadata}
-          timezone={@current_scope.user.timezone || "Etc/UTC"}
-        />
-
-        <.pipeline_telemetry pipeline_stats={@pipeline_stats} />
         <.camera_relay_panels
           selected_camera_context={@selected_camera_context}
           active_camera_relay_session={@active_camera_relay_session}

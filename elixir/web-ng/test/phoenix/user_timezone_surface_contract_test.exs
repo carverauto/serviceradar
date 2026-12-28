@@ -28,45 +28,19 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
   @canonical "2026-08-30T18:00:00Z"
   @timezone "America/Chicago"
 
-  test "topology template forwards the saved timezone to both rendering boundaries" do
+  test "topology template forwards the saved timezone to the surface boundary" do
     html = render_component(&GodViewTemplate.render/1, god_view_template_assigns())
     document = LazyHTML.from_fragment(html)
 
     surface = LazyHTML.query(document, "#god-view-binary-stream")
-    generated_at = LazyHTML.query(document, "time#god-view-stream-generated-at")
 
     assert LazyHTML.attribute(surface, "data-timezone") == [@timezone]
-    assert LazyHTML.attribute(generated_at, "datetime") == [@canonical]
-    assert LazyHTML.attribute(generated_at, "data-user-time-zone") == [@timezone]
+    assert Enum.empty?(LazyHTML.query(document, "#god-view-stream-generated-at"))
+    refute html =~ "Snapshot Stream Contract"
+    refute html =~ "Pipeline Telemetry"
   end
 
-  test "topology stream contract localizes the generated-at instant" do
-    html =
-      render_component(&GodViewTemplateComponents.stream_contract/1,
-        schema_version: 1,
-        stream_state: :ok,
-        last_revision: 42,
-        last_generated_at: @canonical,
-        last_bytes: 1_024,
-        last_node_count: 2,
-        last_edge_count: 1,
-        last_network_ms: 3.5,
-        last_renderer_mode: "webgl",
-        last_zoom_tier: "near",
-        last_zoom_mode: "local",
-        last_decode_ms: 1.5,
-        last_render_ms: 2.5,
-        last_bitmap_metadata: nil,
-        timezone: @timezone
-      )
-
-    document = LazyHTML.from_fragment(html)
-    time = LazyHTML.query(document, "time#god-view-stream-generated-at[phx-hook='UserTime']")
-
-    assert LazyHTML.attribute(time, "datetime") == [@canonical]
-    assert LazyHTML.attribute(time, "data-user-time-zone") == [@timezone]
-    assert LazyHTML.text(time) == @canonical
-
+  test "topology surface carries the saved timezone" do
     surface_html =
       render_component(&GodViewTemplateComponents.surface/1,
         snapshot_url: "/topology/snapshot/latest",
