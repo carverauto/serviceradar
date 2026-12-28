@@ -19,9 +19,11 @@ package telemetryfields
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	otlp "go.opentelemetry.io/proto/otlp/common/v1"
@@ -70,15 +72,10 @@ func fieldValue(v any, depth int) (*otlp.AnyValue, bool) {
 		field.Value = &otlp.AnyValue_IntValue{IntValue: int64(x)}
 	case int64:
 		field.Value = &otlp.AnyValue_IntValue{IntValue: x}
-	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return nil, false
-		}
-		field.Value = &otlp.AnyValue_DoubleValue{DoubleValue: x}
 	case json.Number:
 		if i, err := x.Int64(); err == nil {
 			field.Value = &otlp.AnyValue_IntValue{IntValue: i}
-		} else if !strings.ContainsAny(x.String(), ".eE") {
+		} else if errors.Is(err, strconv.ErrRange) && !strings.ContainsAny(x.String(), ".eE") {
 			field.Value = &otlp.AnyValue_StringValue{StringValue: x.String()}
 		} else if f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			field.Value = &otlp.AnyValue_DoubleValue{DoubleValue: f}

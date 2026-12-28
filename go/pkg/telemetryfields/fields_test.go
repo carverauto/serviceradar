@@ -19,7 +19,6 @@ package telemetryfields
 import (
 	"bytes"
 	"encoding/json"
-	"math"
 	"testing"
 
 	otlp "go.opentelemetry.io/proto/otlp/common/v1"
@@ -28,7 +27,7 @@ import (
 
 func TestMarshalPreservesScalarKindsAndEmptyValues(t *testing.T) {
 	fields := map[string]any{
-		"nested":  []any{nil, false, "", int64(9_007_199_254_740_993), 1.25, map[string]any{}, []any{}},
+		"nested":  []any{nil, false, "", int64(9_007_199_254_740_993), json.Number("1.25"), map[string]any{}, []any{}},
 		"counter": json.Number("18446744073709551615"),
 	}
 	encoded, ok := Marshal(fields)
@@ -64,7 +63,8 @@ func TestMarshalPreservesScalarKindsAndEmptyValues(t *testing.T) {
 
 func TestMarshalRejectsInvalidOrExcessiveFields(t *testing.T) {
 	for _, x := range []map[string]any{
-		nil, {}, {"": 1}, {"invalid": math.Inf(1)}, {"invalid": math.NaN()},
+		nil, {}, {"": 1}, {"invalid": float64(1.25)},
+		{"invalid": json.Number("Inf")}, {"invalid": json.Number("NaN")}, {"invalid": json.Number("1e309")},
 		{"invalid": "\xff"}, {"invalid": struct{}{}}, {"inner": map[string]any{"": "bad"}},
 		{"invalid": int32(1)}, {"invalid": []string{"a"}},
 		{"invalid": []map[string]any{{"a": 1}}}, {"invalid": map[string]string{"a": "b"}},
