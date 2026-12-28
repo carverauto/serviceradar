@@ -6,7 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.DeviceType
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.Rows
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.Sparkline
-  import ServiceRadarWebNGWeb.DeviceLive.IndexView.Stats, only: [format_stat_number: 1]
+  import ServiceRadarWebNGWeb.DeviceLive.IndexView.Stats, only: [format_exact_count: 1]
   import ServiceRadarWebNGWeb.UIComponents
 
   alias ServiceRadar.Inventory.Identity.Address
@@ -27,7 +27,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
             <div class="text-sm font-semibold text-sr-ink">Matching Devices</div>
             <div class="text-xs text-sr-muted">
               <%= if is_integer(@total_device_count) do %>
-                {format_stat_number(@total_device_count)} total {if @total_device_count == 1,
+                {format_exact_count(@total_device_count)} total {if @total_device_count == 1,
                   do: "result",
                   else: "results"}
               <% else %>

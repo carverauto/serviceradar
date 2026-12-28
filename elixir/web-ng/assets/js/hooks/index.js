@@ -24,6 +24,7 @@ import SRQLInput from "./SRQLInput"
 import SRQLTimeCookie from "./SRQLTimeCookie"
 import NetflowTrafficTooltip from "./charts/NetflowTrafficTooltip"
 import GodViewControlsState from "./god_view/GodViewControlsState"
+import GodViewFullscreen from "./god_view/GodViewFullscreen"
 import TimeseriesChart from "./charts/TimeseriesChart"
 import TimeseriesCombinedChart from "./charts/TimeseriesCombinedChart"
 import FlowSparkline from "./charts/FlowSparkline"
@@ -151,6 +152,7 @@ export default {
   BGPTimeSeriesChart,
   GodViewBinaryStream,
   GodViewControlsState,
+  GodViewFullscreen,
   TimeseriesChart,
   TimeseriesCombinedChart,
   FlowSparkline,

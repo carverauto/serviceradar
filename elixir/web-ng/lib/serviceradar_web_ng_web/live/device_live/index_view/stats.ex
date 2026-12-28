@@ -154,4 +154,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Stats do
   def format_stat_number(n) when is_integer(n), do: Integer.to_string(n)
   def format_stat_number(n) when is_float(n), do: n |> trunc() |> format_stat_number()
   def format_stat_number(_), do: "0"
+
+  @doc """
+  Formats a device count as an exact integer with thousands commas.
+  """
+  def format_exact_count(n) when is_integer(n) and n < 0 do
+    "-" <> format_exact_count(-n)
+  end
+
+  def format_exact_count(n) when is_integer(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/.{3}(?=.)/, "\\0,")
+    |> String.reverse()
+  end
+
+  def format_exact_count(n) when is_float(n), do: n |> trunc() |> format_exact_count()
+  def format_exact_count(_), do: "0"
 end

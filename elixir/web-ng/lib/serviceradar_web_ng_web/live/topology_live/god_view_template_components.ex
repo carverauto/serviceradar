@@ -6,9 +6,38 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewTemplateComponents do
     ~H"""
     <.ui_panel>
       <:header>
-        <div class="text-sm font-semibold">Topology Surface</div>
+        <div class="flex w-full items-center justify-between gap-3">
+          <div class="text-sm font-semibold">Topology Surface</div>
+          <.ui_button
+            id="god-view-fullscreen-toggle"
+            type="button"
+            variant="outline"
+            size="xs"
+            data-god-view-fullscreen-trigger="true"
+            aria-controls="god-view-surface-root"
+            aria-pressed="false"
+            aria-label="Full screen"
+            title="Full screen"
+            class="shrink-0"
+          >
+            <span data-fullscreen-enter class="inline-flex items-center gap-1.5">
+              <.icon name="hero-arrows-pointing-out" class="size-3.5" />
+              <span>Full Screen</span>
+            </span>
+            <span data-fullscreen-exit class="hidden items-center gap-1.5">
+              <.icon name="hero-arrows-pointing-in" class="size-3.5" />
+              <span>Exit Full Screen</span>
+            </span>
+          </.ui_button>
+        </div>
       </:header>
-      <div class="relative" data-god-view-safe-root="true">
+      <div
+        id="god-view-surface-root"
+        phx-hook="GodViewFullscreen"
+        data-fullscreen="false"
+        data-god-view-safe-root="true"
+        class="relative"
+      >
         <div
           id="god-view-binary-stream"
           phx-hook="GodViewBinaryStream"
@@ -76,17 +105,52 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewTemplateComponents do
               <div class="text-[10px] uppercase tracking-wide text-sr-muted">
                 Controls
               </div>
-              <.ui_button
-                type="button"
-                phx-click="toggle_controls_panel"
-                title={if @controls_collapsed, do: "Expand controls", else: "Collapse controls"}
-                size="xs"
-                variant="ghost"
-                class="h-6 min-h-6 px-2"
-              >
-                {if @controls_collapsed, do: "Expand", else: "Collapse"}
-              </.ui_button>
+              <div class="flex items-center gap-1">
+                <.ui_button
+                  id="god-view-fullscreen-controls-toggle"
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  square={true}
+                  data-god-view-fullscreen-trigger="true"
+                  data-fullscreen-visibility="normal-only"
+                  aria-controls="god-view-surface-root"
+                  aria-pressed="false"
+                  aria-label="Full screen"
+                  title="Full screen"
+                  class="inline-flex h-6 min-h-6 w-6 px-0"
+                >
+                  <.icon name="hero-arrows-pointing-out" class="size-3.5" />
+                </.ui_button>
+                <.ui_button
+                  type="button"
+                  phx-click="toggle_controls_panel"
+                  title={if @controls_collapsed, do: "Expand controls", else: "Collapse controls"}
+                  size="xs"
+                  variant="ghost"
+                  class="h-6 min-h-6 px-2"
+                >
+                  {if @controls_collapsed, do: "Expand", else: "Collapse"}
+                </.ui_button>
+              </div>
             </div>
+
+            <.ui_button
+              id="god-view-fullscreen-exit"
+              type="button"
+              size="xs"
+              variant="outline"
+              data-god-view-fullscreen-trigger="true"
+              data-fullscreen-visibility="fullscreen-only"
+              aria-controls="god-view-surface-root"
+              aria-pressed="false"
+              aria-label="Exit full screen"
+              title="Exit full screen (Esc)"
+              class="hidden mt-2 h-7 min-h-7 w-full items-center justify-center gap-1.5"
+            >
+              <.icon name="hero-arrows-pointing-in" class="size-3.5" />
+              <span>Exit Full Screen</span>
+            </.ui_button>
 
             <div :if={@controls_collapsed} class="mt-2 grid grid-cols-3 gap-1">
               <button

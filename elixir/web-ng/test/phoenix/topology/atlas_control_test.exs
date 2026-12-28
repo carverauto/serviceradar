@@ -36,6 +36,36 @@ defmodule ServiceRadarWebNGWeb.Topology.AtlasControlTest do
     end
   end
 
+  test "renders full screen controls targeting the topology surface root without daisyUI classes" do
+    alias ServiceRadarWebNGWeb.TopologyLive.GodView
+    alias ServiceRadarWebNGWeb.TopologyLive.GodViewTemplateComponents
+
+    {:ok, mounted} = GodView.mount(%{}, %{}, %Socket{})
+    socket = Phoenix.Component.assign(mounted, timezone: "Etc/UTC")
+    html = render_component(&GodViewTemplateComponents.surface/1, socket.assigns)
+    doc = LazyHTML.from_fragment(html)
+
+    root = LazyHTML.query(doc, "#god-view-surface-root[data-god-view-safe-root='true']")
+    assert LazyHTML.attribute(root, "phx-hook") == ["GodViewFullscreen"]
+    assert LazyHTML.attribute(root, "data-fullscreen") == ["false"]
+
+    stream = LazyHTML.query(doc, "#god-view-surface-root #god-view-binary-stream")
+    assert LazyHTML.attribute(stream, "phx-update") == ["ignore"]
+
+    for selector <- [
+          "#god-view-fullscreen-toggle",
+          "#god-view-fullscreen-controls-toggle",
+          "#god-view-fullscreen-exit"
+        ] do
+      button = LazyHTML.query(doc, selector)
+      assert LazyHTML.attribute(button, "aria-controls") == ["god-view-surface-root"]
+      assert LazyHTML.attribute(button, "data-god-view-fullscreen-trigger") == ["true"]
+      assert LazyHTML.attribute(button, "aria-pressed") == ["false"]
+      [class_attr] = LazyHTML.attribute(button, "class")
+      refute "btn" in String.split(class_attr)
+    end
+  end
+
   test "rendered Internet Egress / Horizon control defaults off and dispatches its layer toggle" do
     alias ServiceRadarWebNGWeb.TopologyLive.GodView
     alias ServiceRadarWebNGWeb.TopologyLive.GodViewTemplateComponents
