@@ -7,7 +7,8 @@ workflow for a failing disk, a hot power supply, a depleted UPS battery or
 a full storage pool. Profiles already accept scalar GETs and column walks.
 The missing steps are finding supported readings, loading and materializing
 templates into pollable definitions, configuring polling without losing
-interface charts, and understanding the resulting rows on the device.
+interface charts or displacing unrelated targets, and understanding the
+resulting rows on the device.
 
 For example, a storage operator should see the drive name, temperature,
 health and last observation together. Clicking the temperature should open
@@ -20,22 +21,28 @@ of the poll, not a claim that the drive recovered.
   polling agent, last result, freshness, scalar readings and labeled table
   rows. Keep port charts under Interfaces and event notifications under
   Traps.
-- Preserve the fixed-UUID seeding contract for Standard built-in templates
-  while exposing seeded Standard, plugin, user-defined and unseeded vendor
-  browsing templates in an authorized catalog. Materialize vendor browsing
-  entries into validated UUID-backed custom templates (with explicit scalar
-  `.0` GET and indexed table-column WALK modes) or copy OIDs into explicit
-  targets, with no implicit seeding or automatic polling. Allow arbitrary
-  approved numeric OIDs without requiring discovery evidence or a MIB.
+- Preserve the missing-only fixed-UUID seeding contract for Standard and any
+  other explicitly seeded product templates while exposing seeded, plugin,
+  user-defined and unseeded vendor browsing templates in an authorized
+  catalog. Require explicit conversion of unseeded browsing entries into
+  validated UUID-backed custom templates (with explicit scalar `.0` GET and
+  indexed table-column WALK modes) or copied explicit-target OIDs, with no
+  implicit seeding or automatic polling. Allow arbitrary approved numeric
+  OIDs without requiring discovery evidence or a MIB.
 - Establish candidate support and freshness from existing discovery evidence
   and ordinary SNMP polling rather than adding a separate active probe or
   page-load SNMP traffic.
-- Preview and apply monitoring changes through existing SNMP query profiles,
-  new scoped profiles and explicit targets (`SNMPTarget` and
-  `SNMPOIDConfig`). Show source eligibility (including enabled query
-  profiles with no OIDs), shared-profile impact, effective interval,
-  estimated poll cost, conflicts and missing credentials while preserving
-  existing interface polling.
+- Preview and apply monitoring changes through existing SNMP profiles and
+  explicit targets (`SNMPTarget` and `SNMPOIDConfig`), or a new profile only
+  when agent assignment preserves existing coverage. Compute preview by
+  comparing actual effective before-and-after compiled configs per eligible
+  agent (resolving each agent's single profile from its host device and
+  `agent_ids` before target expansion). Report source eligibility (including
+  enabled query profiles with no OIDs), displaced profiles or targets,
+  query-matched count separately from effectively changed targets and
+  unchanged explicit-target overrides, effective interval, estimated poll
+  cost, conflicts and missing credentials while preserving existing
+  interface polling.
 - Expose read, catalog search, vendor template materialization, preview and
   profile or target configuration operations to authorized web, CLI and API
   clients through a shared domain service and authenticated HTTP JSON API.
@@ -71,8 +78,8 @@ deployment or approval of future implementation.
 
 ## Impact
 
-Affects `snmp-checker`, `build-web-ui` and `srql`. Reuses profile
-ownership, explicit targets, Standard template seeding, scoped credentials,
-agent config delivery, SNMP collection, JetStream, the event writer, device
-facts and the active telemetry backend. The first milestone is useful for
-existing observations before any new poll is enabled.
+Affects `snmp-checker`, `build-web-ui` and `srql`. Reuses agent profile
+resolution, target ownership, explicit targets, template seeding, scoped
+credentials, agent config delivery, SNMP collection, JetStream, the event
+writer, device facts and the active telemetry backend. The first milestone
+is useful for existing observations before any new poll is enabled.
