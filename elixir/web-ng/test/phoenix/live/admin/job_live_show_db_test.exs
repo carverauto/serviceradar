@@ -203,12 +203,58 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLiveShowDBTest do
           completed_at: manual_completed
         )
 
+      assert {:ok, cron_job} = JobCatalog.get_job("cron:ServiceRadar.ObjectStore.RetentionWorker")
+      assert DateTime.compare(cron_job.last_run_at, cron_completed) == :eq
+
       assert {:ok, manual_job} = JobCatalog.get_job("manual:object_store_release_retention")
       assert DateTime.compare(manual_job.last_run_at, manual_completed) == :eq
 
       assert [found_run] = JobCatalog.get_recent_runs(manual_job, limit: 10)
       assert found_run.id == manual_run.id
       assert %{total: 1, completed: 1, failed: 0} = JobCatalog.get_aggregated_stats(manual_job, hours: 24)
+    end
+
+    test "count_all_jobs/0 skips oban_jobs queries and list_all_jobs/0 batches metadata lookups" do
+      clear_worker_jobs!(DeviceCleanupWorker)
+
+      insert_oban_job!(
+        worker: DeviceCleanupWorker,
+        queue: "maintenance",
+        state: "available",
+        attempt: 0,
+        max_attempts: 3,
+        inserted_at: DateTime.utc_now(),
+        scheduled_at: DateTime.utc_now()
+      )
+
+      test_pid = self()
+      handler_id = {__MODULE__, :job_catalog_oban_queries, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:service_radar, :repo, :query],
+          fn _event, _measurements, metadata, _config ->
+            if metadata[:source] == "oban_jobs" and self() == test_pid do
+              send(test_pid, {:oban_jobs_query, metadata[:query]})
+            end
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      count = JobCatalog.count_all_jobs()
+      refute_received {:oban_jobs_query, _}
+
+      jobs = JobCatalog.list_all_jobs()
+      assert count == length(jobs)
+
+      oban_queries = drain_oban_queries([])
+      assert length(oban_queries) in 1..3
+
+      assert %{enabled: true, next_run_at: nil} =
+               Enum.find(jobs, &(&1.id == "self:ServiceRadar.Inventory.DeviceCleanupWorker"))
     end
   end
 
@@ -337,6 +383,14 @@ defmodule ServiceRadarWebNGWeb.Admin.JobLiveShowDBTest do
     %Oban.Job{}
     |> Ecto.Changeset.change(changes)
     |> Repo.insert!(prefix: "platform")
+  end
+
+  defp drain_oban_queries(acc) do
+    receive do
+      {:oban_jobs_query, query} -> drain_oban_queries([query | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 
   defp stat_value(html, stat_id) do

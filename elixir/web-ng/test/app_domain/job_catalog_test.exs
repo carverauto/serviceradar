@@ -16,6 +16,7 @@ end
 defmodule ServiceRadarWebNG.JobCatalogTest do
   use ExUnit.Case, async: false
 
+  alias Oban.Plugins.Cron
   alias ServiceRadar.Integrations.ArmisNorthboundRunWorker
   alias ServiceRadar.Inventory.DeviceHostnameRdnsSettings.Scheduler
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
@@ -232,7 +233,7 @@ defmodule ServiceRadarWebNG.JobCatalogTest do
         Oban.Config.new(
           repo: ServiceRadar.Repo,
           plugins: [
-            {Oban.Plugins.Cron,
+            {Cron,
              crontab: [
                {"*/2 * * * *", RefreshTraceSummariesWorker, queue: :maintenance}
              ]}
@@ -276,6 +277,35 @@ defmodule ServiceRadarWebNG.JobCatalogTest do
 
       Application.put_env(:serviceradar_core, Oban, false)
       assert JobCatalog.cron_jobs() == []
+    end
+
+    test "count_all_jobs/0 matches list_all_jobs/0 across enabled and disabled cron configs" do
+      config =
+        Oban.Config.new(
+          repo: ServiceRadar.Repo,
+          plugins: [
+            {Cron,
+             crontab: [
+               {"*/2 * * * *", RefreshTraceSummariesWorker, queue: :maintenance}
+             ]}
+          ]
+        )
+
+      Application.put_env(:serviceradar_core, Oban,
+        repo: ServiceRadar.Repo,
+        plugins: config.plugins
+      )
+
+      enabled_jobs = JobCatalog.list_all_jobs()
+      assert JobCatalog.count_all_jobs() == length(enabled_jobs)
+      assert Enum.any?(enabled_jobs, &(&1.id == "manual:armis_northbound:source-1"))
+      assert Enum.any?(enabled_jobs, &(&1.id == "cron:ServiceRadar.Jobs.RefreshTraceSummariesWorker"))
+
+      Application.put_env(:serviceradar_core, Oban, false)
+
+      disabled_jobs = JobCatalog.list_all_jobs()
+      assert JobCatalog.count_all_jobs() == length(disabled_jobs)
+      assert JobCatalog.count_all_jobs() == length(enabled_jobs) - 1
     end
   end
 end
