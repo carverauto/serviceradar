@@ -41,7 +41,7 @@ ServiceRadar is an Apache-2.0 open-source network management, IT observability, 
 | Devices & inventory | Hosts, host groups, tags, host inventory | Unified inventory (`in:devices`) with **+ Add Device** CSV import, [Network Sweeps](./network-sweeps.md), [NetBox](./netbox.md)/[Armis](./armis.md)/[Proxmox VE](./proxmox.md)/[Kubernetes](./kubernetes-ingestion.md) sync, hierarchical device groups, and [DIRE identity deduplication](./dire-identity-model.md) |
 | Remote collection | Zabbix Proxy (active/passive) and Zabbix Agent / Agent 2 | Distributed Linux agents (`serviceradar-agent`) pushing outbound over mTLS gRPC to `agent-gateway`; host telemetry via [Sysmon Profiles](./sysmon-profiles.md) and [OpenTelemetry](./otel.md) |
 | Discovery | Network discovery rules (ICMP/SNMP/TCP) and active agent autoregistration | Scheduled [Network Sweeps](./network-sweeps.md) (ICMP, TCP SYN, TCP connect, MTR), [Mapper discovery](./discovery.md) (SNMP/LLDP/CDP plus MikroTik RouterOS and UniFi APIs), passive mDNS / host DPI via [`netprobe`](./netprobe.md), and automated agent enrollment |
-| SNMP polling, traps & MIBs | SNMP templates, SNMP walk items, `snmptrapd` + `zabbix_trap_receiver.pl` | [SNMP Profiles](./snmp.md) with SRQL device targeting, built-in and custom OID templates, CNPG-encrypted credential rules, stateless Rust `serviceradar-trapd` (UDP 162), shipped and operator-uploaded MIB catalogs (`/settings/snmp/mibs`), MIB Browser and live SNMP Walk (`/diagnostics/mibs`) |
+| SNMP polling, traps & MIBs | SNMP templates, SNMP walk items, `snmptrapd` + `zabbix_trap_receiver.pl` | [SNMP Profiles](./snmp.md) with SRQL device targeting, built-in and custom OID templates, CNPG-encrypted credential rules, Rust `serviceradar-trapd` (UDP 162), shipped and operator-uploaded MIB catalogs (`/settings/snmp/mibs`), MIB Browser and live SNMP Walk (`/diagnostics/mibs`) |
 | Interfaces & flow telemetry | Network interface LLD templates and calculated rate items | SNMP interface counter polling (auto-upgraded to 64-bit `ifXTable` on v2c/v3) plus native Rust flow collector for NetFlow v5/v9, sFlow, and IPFIX over TLS/TCP backed by StarRocks (`in:flows`, `in:attributed_flows`) -- see [NetFlow](./netflow.md) |
 | Alerts & notifications | Triggers, problem events, trigger actions, media types, escalations, maintenance periods | [Rule Builder](./rule-builder.md) (`/settings/rules`) for Zen log normalization, log promotion, and stateful alert rules; [Anomaly Engine](./anomaly-engine.md) for stateful episode detection; [Notifications](./notifications.md) with escalation policies, schedules, silences, auditable Delivery Log, and native Discord, Slack, email, webhook plus declarative HTTP providers (PagerDuty, Opsgenie, Teams, Mattermost, etc.) |
 | Users, SSO & RBAC | User groups, user roles (User/Admin/Super Admin), host-group permissions, SAML/LDAP | Local accounts, [OIDC SSO](./auth-configuration.md), [Group Permission Mapping](./group-permission-mapping.md), built-in roles (`viewer`, `helpdesk`, `operator`, `admin`), custom role profiles, and scoped device-group grants -- see [Roles & Permissions](./rbac-and-roles.md) |
@@ -116,7 +116,7 @@ Export hosts from Zabbix (`host.get` via JSON-RPC or the UI CSV export) and inge
 
 1. Open **Settings -> Notifications** (`/settings/notifications`) and recreate Zabbix media types as **Channels** (native `slack`, `discord`, `webhook`, `email`, or declarative providers such as `pagerduty`, `opsgenie`, `teams`, and `mattermost`). For self-hosted email, configure SMTP under **Settings -> Mail** first.
 2. Build an **Escalation Policy** (mapping Zabbix action step delays and `if_unacknowledged` rules) and bind it to an enabled **Route**. Alerts that match no route record `no_matching_route` in the **Delivery Log**.
-3. Open **Settings -> Rules** (`/settings/rules`) to review Zen normalization rules (such as `snmp_severity` for `logs.snmp`), add **Log Promotion Rules**, and create **Stateful Alert Rules** with `group_by`, `cooldown_seconds`, and `renotify_seconds`.
+3. Open **Settings -> Rules** (`/settings/rules`) to review syslog normalization and [trap rules](./snmp.md#trap-rules), add **Log Promotion Rules**, and create **Stateful Alert Rules** with `group_by`, `cooldown_seconds`, and `renotify_seconds`.
 4. Recreate Zabbix maintenance periods as **Silences** on `/settings/notifications`.
 
 ### Step 5: Verify parity with SRQL before retiring Zabbix
@@ -134,8 +134,8 @@ in:snmp_metrics time:last_1h sort:timestamp:desc limit:25
 # 3. Verify generic time-series and sysmon host metrics
 in:timeseries_metrics metric_type:"sysmon.cpu" metric_name:"cpu.usage_percent" time:last_1h stats:avg(value) as avg_cpu by device_id
 
-# 4. Verify SNMP trap ingestion (UDP 162 -> serviceradar-trapd -> logs.snmp)
-in:logs service_name:"snmp" time:last_24h sort:timestamp:desc limit:25
+# 4. Verify SNMP trap ingestion
+in:logs service_name:"serviceradar-trapd" time:last_24h sort:timestamp:desc limit:25
 
 # 5. Verify NetFlow/sFlow/IPFIX collection (requires StarRocks enabled)
 in:flows time:last_1h stats:sum(bytes_total) as bytes by src_endpoint_ip sort:bytes:desc limit:10

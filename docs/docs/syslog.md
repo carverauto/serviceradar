@@ -125,7 +125,8 @@ attribution is required.
    running the rules again.
 3. Before the first ruleset arrives, the collector applies the built-in
    mapping. The wire format and subject stay the same. `Sr-Log-Schema` is
-   `otlp-normalized-v1`. `Sr-Ruleset-Id` is present only when a bundle applied.
+   `otlp-normalized-v1`. `Sr-Ruleset-Id` identifies the active bundle,
+   even when rule evaluation fails and the collector uses the built-in mapping.
    A ruleset change closes the previous batch.
 
 `logs.syslog` is the rule lookup key. The collector cannot publish to that

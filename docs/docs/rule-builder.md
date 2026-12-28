@@ -14,8 +14,8 @@ is **Events**, with tabs for log normalization (Zen), event promotion, and alert
 
 ## Log Normalization (Zen)
 
-Zen rules run first in the core-elx ingestion path. They normalize incoming
-syslog, SNMP traps, and OTEL logs before anything is written to CNPG.
+The [syslog collector](./syslog.md#event-pipeline) applies Zen rules before
+publishing to JetStream. For SNMP notifications, see [Trap rules](./snmp.md#trap-rules).
 
 The bundled core-elx rule set has decision groups for these subjects:
 
@@ -26,7 +26,7 @@ The bundled core-elx rule set has decision groups for these subjects:
 In the UI you can:
 
 - Choose a subject (`logs.syslog` or `logs.otel`)
-- Pick a built-in template (passthrough, strip full_message, CEF severity, SNMP severity)
+- Pick a built-in template (passthrough, strip full_message, CEF severity)
 - Set an order and enable/disable the rule
 
 ### Templates
@@ -38,7 +38,7 @@ the specifics before saving.
 ### Distribution Behavior
 
 Rules are managed in the control plane and distributed automatically to the
-components that need them, including the core-elx ingestion pipeline.
+components that need them, including the syslog collector.
 
 In normal operation, you should not need to manipulate NATS keys or internal
 storage directly. Use the UI and confirm effects by watching consumer lag and
