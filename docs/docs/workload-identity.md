@@ -118,8 +118,8 @@ The collector uses the first nonblank setting from `runtime.socket` and
 blank to discover `/var/run/docker.sock` or `/run/docker.sock`.
 
 The collector lists containers with `all=true` and inspects each selected ID.
-Each cycle has a 30-second deadline. Response limits are 8 MiB for the list
-and 1 MiB per inspection, including HTTP headers.
+The inventory pass has a 30-second deadline. Response limits are 8 MiB for
+the list and 1 MiB per inspection, including HTTP headers.
 
 Each identity in the local `latest.json` snapshot includes a container ID and
 name. The collector includes Compose labels only when both project and service
@@ -149,6 +149,58 @@ mount. Keep it out of the base agent, WASM plugins and remote listeners.
 
 For Docker CPU, memory, task and disk readings, see
 [Docker hosts and NAS devices](./sysmon-profiles.md#docker-hosts-and-nas-devices).
+
+### Optional Docker resource metrics
+
+Measure running containers on Docker hosts, including systems that use
+cgroup v1. The collector uses [one-shot stats](https://docs.docker.com/reference/api/engine/version-history/#v141-api-changes)
+from Docker Engine API 1.41 or later. In **Settings > Agents > Add-ons**,
+configure Workload Identity 0.1.14 with the following assignment.
+
+```json
+{
+  "enabled": true,
+  "runtime": {"type": "docker-status"},
+  "collect_docker_metrics": true,
+  "refresh_interval_s": 60
+}
+```
+
+The switch defaults to off and works only in `docker-status` mode. Keep the
+privileged Docker socket on the native collector. The base agent reads files
+from the local spool and publishes workload metrics through sysmon. Enable sysmon and
+leave `collect_cgroups` off on that host. Direct cgroup collection takes
+precedence over the entire Docker snapshot.
+
+After publishing inventory, the collector samples up to the first 128 running
+containers with valid start times. It reads at most four containers at once,
+with a 3-second timeout and a 1 MiB response limit per request. After 10
+seconds it cancels outstanding reads and keeps completed samples in inventory
+order. Stopped containers remain in inventory. Denied or timed-out requests
+leave gaps. The collector waits at least 10 seconds between refreshes.
+
+For partial results, the add-on logs counts only. `timeouts` includes reads
+canceled at the 10-second deadline. `request_or_decode_errors` counts failed
+requests and undecodable replies. `invalid_or_empty` counts decoded replies
+with an invalid time, mismatched ID or no usable measurements. `skipped`
+counts running containers left unqueried because of missing or invalid start
+times, the container limit or the deadline.
+
+The collector writes `resource-metrics.json` (up to 1 MiB) beside `latest.json`.
+CPU time in microseconds and block I/O bytes and operations are cumulative.
+Memory bytes and PID counts are current values. Each sample uses Docker's
+read time. The full container ID and start time identify a restart so rates
+can start from a fresh baseline.
+
+Check for a fresh file in `/var/lib/serviceradar/workload-identity/spool`.
+If you change `spool_dir`, put the full path to `latest.json` in the agent's
+`workload-identity-snapshot.path` configuration file. The companion reader
+ignores snapshots older than five minutes. After a refresh, check for recent
+memory samples in SRQL and match the host and container ID.
+
+```text
+in:timeseries_metrics metric_type:sysmon.workload metric_name:workload.memory.current time:last_15m limit:20
+```
 
 ## Security model
 

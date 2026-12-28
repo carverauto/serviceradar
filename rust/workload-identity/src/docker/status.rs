@@ -1,7 +1,7 @@
 //! Explicit Docker status mode. The daemon owns the socket. Only this narrow
 //! projection crosses the existing workload identity spool boundary.
 
-use super::docker_read;
+use super::{docker_read, stats};
 use crate::{CriContainerLookup, MetadataConfidence, RuntimeSource, WorkloadIdentity};
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
@@ -37,6 +37,7 @@ struct Config {
 #[serde(rename_all = "PascalCase")]
 struct State {
     status: String,
+    started_at: Option<String>,
     health: Option<Health>,
     exit_code: Option<i32>,
 }
@@ -135,6 +136,7 @@ impl ContainerStatus {
 pub struct Collection {
     pub identities: Vec<CriContainerLookup>,
     pub degradation: Option<&'static str>,
+    pub stats: stats::Poll,
 }
 
 /// A failed list or a timeout leaves the last published snapshot intact.
@@ -154,14 +156,18 @@ async fn collect_bounded(socket: &Path, requested: usize) -> Result<Collection> 
         .map_err(|_| anyhow::anyhow!("Docker status list unavailable"))?;
     let mut degradation = (ids.len() > limit).then_some("identity_limit_truncated");
     let mut identities = Vec::with_capacity(ids.len().min(limit));
+    let mut stats = stats::Poll::new(socket);
     let listed = ids.len();
     for item in ids.into_iter().take(limit) {
         ensure!(valid_id(&item.id), "invalid Docker container id");
         let route = format!("/containers/{}/json", item.id);
         let detail: Result<ContainerStatus> = docker_read(socket, &route, MAX_DETAIL_BYTES).await;
-        match detail.and_then(|row| {
+        match detail.and_then(|mut row| {
             ensure!(row.id == item.id, "mismatched Docker container identity");
-            row.into_lookup()
+            let started_at = row.state.started_at.take();
+            let lookup = row.into_lookup()?;
+            stats.track(&lookup, started_at.as_deref());
+            Ok(lookup)
         }) {
             Ok(row) => identities.push(row),
             Err(_) => degradation = Some("docker_status_incomplete"),
@@ -174,6 +180,7 @@ async fn collect_bounded(socket: &Path, requested: usize) -> Result<Collection> 
     Ok(Collection {
         identities,
         degradation,
+        stats,
     })
 }
 

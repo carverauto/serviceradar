@@ -63,3 +63,51 @@ fn allowlisted_status_is_independent_of_other_fields(tc: TestCase) {
     );
     assert_eq!(actual.identity.labels.len(), 2);
 }
+
+#[hegel::test]
+fn docker_metrics_sum_only_matching_operations_without_losing_precision(tc: TestCase) {
+    use serviceradar_workload_identity::docker::stats::ContainerStats;
+    let a = tc.draw(gs::integers::<u64>());
+    let b = tc.draw(gs::integers::<u64>());
+    let memory = tc.draw(gs::integers::<u64>());
+    let nanos = tc.draw(gs::integers::<u64>());
+    let body = json!({
+        "read": "1970-01-01T00:00:02Z",
+        "cpu_stats": {"cpu_usage":{"total_usage":nanos},"system_cpu_usage":a},
+        "memory_stats":{"usage":memory,"limit":b},
+        "blkio_stats": {
+            "io_service_bytes_recursive": [
+                {"op":"Read","value":a}, {"op":"read","value":b},
+                {"op":"Write","value":b}, {"op":"Total","value":a},
+                {"op":"Sync","value":b}
+            ],
+            "io_serviced_recursive":null
+        }
+    });
+    let sample = serde_json::from_value::<ContainerStats>(body).unwrap();
+    let output = serde_json::to_value(sample.readings(&"a".repeat(64), 1).unwrap()).unwrap();
+    let mut expected = json!({"cpu.usage_usec":nanos/1000,"io.wbytes":b});
+    let bytes = u128::from(a) + u128::from(b);
+    if let Ok(total) = u64::try_from(bytes) {
+        expected["io.rbytes"] = json!(total);
+    }
+    assert_eq!(output["counters"], expected);
+    assert_eq!(output["gauges"], json!({"memory.current":memory}));
+}
+
+#[test]
+fn a_different_container_or_an_empty_stopped_response_cannot_publish_zeros() {
+    use serviceradar_workload_identity::docker::stats::ContainerStats;
+    let expected = "a".repeat(64);
+    for (id, read) in [
+        ("b".repeat(64), "1970-01-01T00:00:02Z"),
+        (expected.clone(), "0001-01-01T00:00:00Z"),
+        (expected.clone(), "1970-01-01T00:00:00.999Z"),
+    ] {
+        let sample = serde_json::from_value::<ContainerStats>(json!({
+            "id": id, "read":read, "cpu_stats":{"cpu_usage":{"total_usage":0}}
+        }))
+        .unwrap();
+        assert!(sample.readings(&expected, 1_000_000_000).is_none());
+    }
+}

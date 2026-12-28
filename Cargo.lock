@@ -7342,6 +7342,7 @@ name = "serviceradar-workload-identity"
 version = "0.1.6"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "criterion",
  "hegeltest",

@@ -10,7 +10,7 @@ use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serviceradar_workload_identity::{
     CriContainerLookup, CriEndpoint, CriRuntimeClient, DockerEndpoint, DockerRuntimeClient,
-    discover_cri_endpoint, discover_docker_endpoint, rooted_path,
+    discover_cri_endpoint, discover_docker_endpoint, docker::stats, rooted_path,
 };
 
 const DEFAULT_CONFIG_PATH: &str =
@@ -19,6 +19,8 @@ const DEFAULT_SPOOL_DIR: &str = "/var/lib/serviceradar/workload-identity/spool";
 const DEFAULT_REFRESH_INTERVAL_S: u64 = 60;
 const MIN_REFRESH_INTERVAL_S: u64 = 10;
 const DEFAULT_MAX_IDENTITIES: usize = 50_000;
+const METRICS_FILE: &str = "resource-metrics.json";
+const MAX_METRICS_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -52,6 +54,8 @@ struct Config {
     docker_endpoint: Option<PathBuf>,
     #[serde(default)]
     runtime: Option<RuntimeConfig>,
+    #[serde(default)]
+    collect_docker_metrics: bool,
     #[serde(default = "default_refresh_interval_s")]
     refresh_interval_s: u64,
     #[serde(
@@ -77,6 +81,7 @@ impl Default for Config {
             cri_endpoint: None,
             docker_endpoint: None,
             runtime: None,
+            collect_docker_metrics: false,
             refresh_interval_s: default_refresh_interval_s(),
             spool_dir: default_spool_dir(),
             max_identities: default_max_identities(),
@@ -119,7 +124,14 @@ struct Snapshot {
     cluster_name: Option<String>,
 }
 
+#[derive(Serialize)]
+struct ResourceSnapshot<'a> {
+    observed_at_unix_nano: u128,
+    workloads: Vec<stats::Workload<'a>>,
+}
+
 struct CollectedIdentities {
+    metrics: Option<stats::Poll>,
     endpoint: Option<SnapshotEndpoint>,
     identities: Vec<CriContainerLookup>,
     degradation_reason: Option<String>,
@@ -157,6 +169,14 @@ fn main() -> Result<()> {
 
 #[cfg(unix)]
 async fn collect_once(config: &Config) -> Result<()> {
+    if (!config.enabled
+        || !config.collect_docker_metrics
+        || runtime_kind(config).as_deref() != Some("docker-status"))
+        && let Err(err) = fs::remove_file(config.spool_dir.join(METRICS_FILE))
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("cannot remove stale Docker metrics: {err}");
+    }
     if !config.enabled {
         let snapshot = Snapshot {
             observed_at_unix_nano: now_unix_nano(),
@@ -196,7 +216,24 @@ async fn collect_once(config: &Config) -> Result<()> {
         cluster_name: config.cluster_name.clone(),
     };
 
-    write_snapshot(&config.spool_dir, &snapshot)
+    write_snapshot(&config.spool_dir, &snapshot)?;
+
+    if let Some(poll) = collected.metrics {
+        let report = poll.collect(&snapshot.identities).await;
+        if let Some(diagnostic) = report.diagnostic {
+            eprintln!("{diagnostic}");
+        }
+        let data = serde_json::to_vec(&ResourceSnapshot {
+            observed_at_unix_nano: now_unix_nano(),
+            workloads: report.workloads,
+        })?;
+        anyhow::ensure!(
+            data.len() < MAX_METRICS_BYTES,
+            "oversized Docker metrics snapshot"
+        );
+        publish(&config.spool_dir, METRICS_FILE, &data)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -209,6 +246,7 @@ async fn collect_identities(config: &Config, root: &Path) -> Result<CollectedIde
                 Err(docker_err) => {
                     if let Some(reason) = no_endpoint_snapshot_reason(config, root) {
                         return Ok(CollectedIdentities {
+                            metrics: None,
                             endpoint: None,
                             identities: Vec::new(),
                             degradation_reason: Some(reason.to_owned()),
@@ -244,6 +282,7 @@ async fn collect_cri_identities(config: &Config, root: &Path) -> Result<Collecte
     let identities = client.list_container_identities().await?;
 
     Ok(CollectedIdentities {
+        metrics: None,
         endpoint: Some(SnapshotEndpoint::Cri(endpoint)),
         identities,
         degradation_reason: None,
@@ -264,6 +303,7 @@ async fn collect_docker_identities(config: &Config, root: &Path) -> Result<Colle
     let identities = client.list_container_identities().await?;
 
     Ok(CollectedIdentities {
+        metrics: None,
         endpoint: Some(SnapshotEndpoint::Docker(endpoint)),
         identities,
         degradation_reason: None,
@@ -276,6 +316,7 @@ async fn collect_docker_status(config: &Config, root: &Path) -> Result<Collected
     let socket = resolve_docker_status_socket(config, root)?;
     let result = status::collect(&socket, config.max_identities).await?;
     Ok(CollectedIdentities {
+        metrics: config.collect_docker_metrics.then_some(result.stats),
         // Do not forward the host path or any raw Docker response.
         endpoint: None,
         identities: result.identities,
@@ -358,13 +399,17 @@ fn write_snapshot(spool_dir: &Path, snapshot: &Snapshot) -> Result<()> {
     fs::create_dir_all(spool_dir)
         .with_context(|| format!("create spool dir {}", spool_dir.display()))?;
     let data = serde_json::to_vec_pretty(snapshot)?;
-    let latest = spool_dir.join("latest.json");
-    let tmp = spool_dir.join(format!(".latest.{}.tmp", std::process::id()));
+    publish(spool_dir, "latest.json", &data)
+}
+
+fn publish(spool_dir: &Path, name: &str, data: &[u8]) -> Result<()> {
+    let latest = spool_dir.join(name);
+    let tmp = spool_dir.join(format!(".{name}.{}.tmp", std::process::id()));
 
     {
         let mut file =
             fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-        file.write_all(&data)?;
+        file.write_all(data)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
     }

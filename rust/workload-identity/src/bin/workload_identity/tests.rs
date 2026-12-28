@@ -54,12 +54,47 @@ mod docker_status_tests {
     use serde_json::{Value, json};
     use std::{fs, path::Path};
     use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::UnixListener,
         task::JoinHandle,
     };
 
     fn spawn_docker_status_server(socket_path: &Path, container_id: String) -> JoinHandle<()> {
+        serve(socket_path, move |path| {
+            if path == "/containers/json?all=true" {
+                (200, json!([{ "Id": container_id }]).to_string())
+            } else if path == format!("/containers/{container_id}/json") {
+                (
+                    200,
+                    json!({
+                        "Id": container_id,
+                        "Name": "/example",
+                        "Config": {
+                            "Labels": {
+                                "com.docker.compose.project": "example",
+                                "com.docker.compose.service": "worker",
+                                "example.private": "omit"
+                            }
+                        },
+                        "State": {
+                            "Status": "running",
+                            "ExitCode": 0,
+                            "Health": { "Status": "healthy" }
+                        },
+                        "RestartCount": 1
+                    })
+                    .to_string(),
+                )
+            } else {
+                (404, json!({ "message": "not found" }).to_string())
+            }
+        })
+    }
+
+    fn serve(
+        socket_path: &Path,
+        mut respond: impl FnMut(&str) -> (u16, String) + Send + 'static,
+    ) -> JoinHandle<()> {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent).unwrap();
         }
@@ -70,41 +105,16 @@ mod docker_status_tests {
                     break;
                 };
                 let mut request = String::new();
-                if stream.read_to_string(&mut request).await.is_err() {
-                    continue;
+                let mut reader = BufReader::new(&mut stream);
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
                 }
                 let path = request
                     .lines()
                     .next()
                     .and_then(|line| line.split_whitespace().nth(1))
                     .unwrap_or_default();
-                let (status, body) = if path == "/containers/json?all=true" {
-                    (200, json!([{ "Id": container_id }]).to_string())
-                } else if path == format!("/containers/{container_id}/json") {
-                    (
-                        200,
-                        json!({
-                            "Id": container_id,
-                            "Name": "/example",
-                            "Config": {
-                                "Labels": {
-                                    "com.docker.compose.project": "example",
-                                    "com.docker.compose.service": "worker",
-                                    "example.private": "omit"
-                                }
-                            },
-                            "State": {
-                                "Status": "running",
-                                "ExitCode": 0,
-                                "Health": { "Status": "healthy" }
-                            },
-                            "RestartCount": 1
-                        })
-                        .to_string(),
-                    )
-                } else {
-                    (404, json!({ "message": "not found" }).to_string())
-                };
+                let (status, body) = respond(path);
                 let response = format!(
                     "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
@@ -117,6 +127,141 @@ mod docker_status_tests {
     fn read_snapshot(spool: &Path) -> Value {
         let raw = fs::read_to_string(spool.join("latest.json")).unwrap();
         serde_json::from_str(&raw).unwrap()
+    }
+
+    #[tokio::test]
+    async fn resource_poll_is_opt_in_separate_and_restarts_change_the_anchor() {
+        let root = tempfile::tempdir().unwrap();
+        let spool = tempfile::tempdir().unwrap();
+        let mut cfg: Config = serde_json::from_str(
+            r#"{"runtime":{"type":"docker-status"},"collect_docker_metrics":true}"#,
+        )
+        .unwrap();
+        cfg.root = Some(root.path().to_owned());
+        cfg.spool_dir = spool.path().to_owned();
+        let running = "a".repeat(64);
+        let denied = "b".repeat(64);
+        let stopped = "c".repeat(64);
+        let no_start = "d".repeat(64);
+        let paths = [running.clone(), denied.clone(), stopped, no_start];
+        let (send, mut stats_requests) = tokio::sync::mpsc::unbounded_channel();
+        let mut cycle = 0;
+        let server = serve(&root.path().join("run/docker.sock"), move |path| {
+            if path == "/containers/json?all=true" {
+                cycle += 1;
+                return (
+                    200,
+                    json!(paths.each_ref().map(|id| json!({"Id":id}))).to_string(),
+                );
+            }
+            for (i, id) in paths.iter().enumerate() {
+                if path == format!("/containers/{id}/json") {
+                    let started = format!("1970-01-01T00:00:0{cycle}.000000009Z");
+                    return (
+                        200,
+                        json!({
+                            "Id":id,"Name":"/example",
+                            "State":{"Status":if i==2 {"exited"} else {"running"},
+                                     "StartedAt": if i==3 {"unknown"} else {&started}},
+                            "Config":{"Labels":{"com.docker.compose.project":"stack",
+                                                "com.docker.compose.service":"worker",
+                                                "private":"omit"}}
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+            send.send(path.to_owned()).unwrap();
+            if path == format!("/containers/{}/stats?stream=false&one-shot=true", paths[0]) {
+                return (200, json!({
+                    "read":format!("1970-01-01T00:01:0{cycle}.000000017Z"),
+                    "cpu_stats":{"cpu_usage":{"total_usage":8123, "usage_in_usermode":6999,"usage_in_kernelmode":1124}},
+                    "blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","value":42}],"io_serviced_recursive":[{"op":"Write","value":5}]},
+                    "memory_stats":{"usage":4032},"pids_stats":{"current":3},
+                    "networks":{"omit":{}}
+                }).to_string());
+            }
+            (403, json!({"message":"omit"}).to_string())
+        });
+        let file = spool.path().join("resource-metrics.json");
+        let mut previous = Value::Null;
+        for cycle in [1, 2] {
+            collect_once(&cfg).await.unwrap();
+            let inventory = read_snapshot(spool.path());
+            assert_eq!(inventory["count"], 4);
+            if cycle == 2 {
+                assert_eq!(inventory["identities"], previous);
+            }
+            previous = inventory["identities"].clone();
+            let mut requests: Vec<_> =
+                std::iter::from_fn(|| stats_requests.try_recv().ok()).collect();
+            requests.sort();
+            assert_eq!(
+                requests,
+                [&running, &denied]
+                    .map(|id| format!("/containers/{id}/stats?stream=false&one-shot=true"))
+            );
+            let metrics: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert!(metrics["observed_at_unix_nano"].as_u64().unwrap() > 0);
+            assert_eq!(
+                metrics["workloads"],
+                json!([{
+                    "container_id": running, "container_name":"example",
+                    "compose_project":"stack", "compose_service":"worker",
+                    "reset_anchor": format!("{running}:{cycle}000000009"),
+                    "observed_at_unix_nano": (60 + cycle as u64) * 1_000_000_000 + 17,
+                    "counters": {"cpu.usage_usec":8, "cpu.user_usec":6,"cpu.system_usec":1,"io.rbytes":42,"io.wios":5},
+                    "gauges":{"memory.current":4032,"pids.current":3}
+                }])
+            );
+        }
+        cfg.collect_docker_metrics = false;
+        collect_once(&cfg).await.unwrap();
+        assert!(!file.exists());
+        assert!(stats_requests.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn more_than_128_metrics_targets_keeps_complete_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg: Config = serde_json::from_str(
+            r#"{"runtime":{"type":"docker-status"},"collect_docker_metrics":true}"#,
+        )
+        .unwrap();
+        cfg.root = Some(root.path().to_owned());
+        cfg.spool_dir = root.path().to_owned();
+        let server = serve(&root.path().join("run/docker.sock"), move |path| {
+            if path == "/containers/json?all=true" {
+                let ids: Vec<_> = (1..=130)
+                    .map(|i| json!({"Id":format!("{i:064x}")}))
+                    .collect();
+                return (200, json!(ids).to_string());
+            }
+            let id = path.split('/').nth(2).unwrap();
+            if path.ends_with("/json") {
+                return (
+                    200,
+                    json!({"Id":id,"Name":"/worker",
+                        "State":{"Status":"running","StartedAt":"1970-01-01T00:00:01Z"}
+                    })
+                    .to_string(),
+                );
+            }
+            (
+                200,
+                json!({"id":id,"read":"1970-01-01T00:00:02Z","pids_stats":{"current":1}})
+                    .to_string(),
+            )
+        });
+        collect_once(&cfg).await.unwrap();
+        assert_eq!(read_snapshot(root.path())["count"], 130);
+        let bytes = fs::read(root.path().join("resource-metrics.json")).unwrap();
+        let metrics: Value = serde_json::from_slice(&bytes).unwrap();
+        let workloads = metrics["workloads"].as_array().unwrap();
+        assert_eq!(workloads.len(), 128);
+        assert!(workloads.iter().all(|w| w.get("compose_service").is_none()));
+        server.abort();
     }
 
     #[tokio::test]
