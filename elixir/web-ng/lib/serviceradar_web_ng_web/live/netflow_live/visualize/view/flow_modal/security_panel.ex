@@ -52,11 +52,13 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
   def arin_lookup_card(assigns) do
     ~H"""
     <div>
-      <div class="font-semibold">ARIN ASN lookup</div>
-      <div class="mt-1 text-sr-muted">Click any AS number to load ARIN Whois details.</div>
+      <div class="font-semibold">ASN WHOIS / RDAP lookup</div>
+      <div class="mt-1 text-sr-muted">
+        Click any AS number above to load RIR WHOIS / RDAP details (ARIN, RIPE, APNIC, LACNIC, AFRINIC).
+      </div>
       <div
         :if={is_binary(Map.get(@arin_lookup, :error)) and Map.get(@arin_lookup, :error) != ""}
-        class="mt-2 text-error"
+        class="mt-2 text-rose-600 dark:text-rose-400"
       >
         {Map.get(@arin_lookup, :error)}
       </div>
@@ -64,31 +66,42 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
         <div class="mt-2 rounded-lg border border-sr-line bg-sr-subtle/30 p-2">
           <div class="flex items-center justify-between gap-2">
             <div class="font-mono text-[11px] text-sr-ink/90">
-              {data.handle} {if is_binary(data.name), do: "- #{data.name}", else: ""}
+              {Map.get(data, :handle)} {if is_binary(Map.get(data, :name)),
+                do: "- #{Map.get(data, :name)}",
+                else: ""}
             </div>
             <.ui_badge
-              :if={is_binary(data.source) and data.source != ""}
+              :if={is_binary(Map.get(data, :source)) and Map.get(data, :source) != ""}
               size="xs"
               variant="outline"
             >
-              {data.source}
+              {Map.get(data, :source)}
             </.ui_badge>
           </div>
           <div class="mt-2 max-h-48 overflow-y-auto space-y-1 font-mono text-[11px] text-sr-muted pr-1">
-            <div :if={is_binary(data.org_name) and data.org_name != ""}>
-              org: {data.org_name}
-              <span :if={is_binary(data.org_handle) and data.org_handle != ""}>
-                ({data.org_handle})
+            <div :if={is_binary(Map.get(data, :org_name)) and Map.get(data, :org_name) != ""}>
+              org: {Map.get(data, :org_name)}
+              <span :if={is_binary(Map.get(data, :org_handle)) and Map.get(data, :org_handle) != ""}>
+                ({Map.get(data, :org_handle)})
               </span>
             </div>
-            <div :if={is_binary(data.range) and data.range != ""}>range: {data.range}</div>
-            <div :if={is_binary(data.registration_date) and data.registration_date != ""}>
-              registered: {data.registration_date}
+            <div :if={is_binary(Map.get(data, :country)) and Map.get(data, :country) != ""}>
+              country: {Map.get(data, :country)}
             </div>
-            <div :if={is_binary(data.update_date) and data.update_date != ""}>
-              updated: {data.update_date}
+            <div :if={is_binary(Map.get(data, :range)) and Map.get(data, :range) != ""}>
+              range: {Map.get(data, :range)}
             </div>
-            <div :if={is_binary(data.comment) and data.comment != ""}>comment: {data.comment}</div>
+            <div :if={
+              is_binary(Map.get(data, :registration_date)) and Map.get(data, :registration_date) != ""
+            }>
+              registered: {Map.get(data, :registration_date)}
+            </div>
+            <div :if={is_binary(Map.get(data, :update_date)) and Map.get(data, :update_date) != ""}>
+              updated: {Map.get(data, :update_date)}
+            </div>
+            <div :if={is_binary(Map.get(data, :comment)) and Map.get(data, :comment) != ""}>
+              comment: {Map.get(data, :comment)}
+            </div>
             <.external_ref label="rdap" href={Map.get(data, :rdap_ref)} />
             <.external_ref label="whois" href={Map.get(data, :ref)} />
           </div>

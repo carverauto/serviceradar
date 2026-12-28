@@ -21,12 +21,15 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
         netflow_arin_lookup: %{
           asn: 64_512,
           data: %{
+            source: "RDAP (RIPE)",
             handle: "AS64512",
             name: "EXAMPLE-TRANSIT",
             org_name: "Example Transit LLC",
+            country: "DE",
             range: "64512 - 64512",
             registration_date: "2020-01-15",
             update_date: "2025-06-01",
+            rdap_ref: "https://rdap.example.test/autnum/64512",
             ref: "https://whois.example.test/as64512"
           }
         }
@@ -82,11 +85,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
           "1 indicators",
           "47 unique ports",
           "4.0 MB vs baseline 512.0 KB",
+          "ASN WHOIS / RDAP lookup",
+          "Click any AS number above to load RIR WHOIS / RDAP details (ARIN, RIPE, APNIC, LACNIC, AFRINIC).",
+          "RDAP (RIPE)",
           "AS64512 - EXAMPLE-TRANSIT",
           "org: Example Transit LLC",
+          "country: DE",
           "range: 64512 - 64512",
           "registered: 2020-01-15",
           "updated: 2025-06-01",
+          "https://rdap.example.test/autnum/64512",
           "src-edge.example.test",
           "dst-api.example.test",
           "BGP Routing",
@@ -195,7 +203,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
           mapbox: %{enabled: false, access_token: ""},
           src_rdns: %{status: "error", hostname: "stale.example.test"}
         },
-        netflow_arin_lookup: %{asn: 64_512, error: "ASN not found in ARIN."}
+        netflow_arin_lookup: %{asn: 64_512, error: "ASN not found in ARIN, RIPE, or RDAP registries."}
       })
 
     dialog = LazyHTML.query(udp_doc, "dialog#observability-netflow-details-modal")
@@ -208,7 +216,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
     assert badge_present?(dialog, "sr-ui-badge-ghost", "not flagged")
     assert text =~ "No process context is attached to this flow row."
     assert text =~ "Mapbox is disabled or missing an access token."
-    assert text =~ "ASN not found in ARIN."
+    assert text =~ "ASN not found in ARIN, RIPE, or RDAP registries."
     assert Enum.empty?(LazyHTML.query(dialog, "a[href^='/observability/flows/attributed?']"))
 
     assert filter_button_value(dialog, "src_ip") == ["192.0.2.30"]

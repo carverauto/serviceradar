@@ -5,16 +5,16 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup.Cache do
   @ttl_ms 6 * 60 * 60 * 1000
   @negative_ttl_ms 60 * 1000
 
-  def get(asn) when is_integer(asn) do
+  def get(key) when is_integer(key) or (is_tuple(key) and tuple_size(key) == 2) do
     ensure_table()
     now = System.monotonic_time(:millisecond)
 
-    case :ets.lookup(@table, asn) do
-      [{^asn, expires_at_ms, result}] when is_integer(expires_at_ms) and expires_at_ms > now ->
+    case :ets.lookup(@table, key) do
+      [{^key, expires_at_ms, result}] when is_integer(expires_at_ms) and expires_at_ms > now ->
         {:hit, result}
 
-      [{^asn, _expires_at_ms, _result}] ->
-        _ = :ets.delete(@table, asn)
+      [{^key, _expires_at_ms, _result}] ->
+        _ = :ets.delete(@table, key)
         :miss
 
       _ ->
@@ -24,11 +24,11 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup.Cache do
     _ -> :miss
   end
 
-  def put(asn, result) when is_integer(asn) do
+  def put(key, result) when is_integer(key) or (is_tuple(key) and tuple_size(key) == 2) do
     ensure_table()
     ttl_ms = if match?({:ok, _}, result), do: @ttl_ms, else: @negative_ttl_ms
     expires_at_ms = System.monotonic_time(:millisecond) + ttl_ms
-    _ = :ets.insert(@table, {asn, expires_at_ms, result})
+    _ = :ets.insert(@table, {key, expires_at_ms, result})
     :ok
   rescue
     _ -> :ok

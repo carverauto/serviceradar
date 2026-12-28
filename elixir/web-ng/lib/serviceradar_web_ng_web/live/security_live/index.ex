@@ -5,12 +5,13 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
   alias ServiceRadar.Monitoring.OcsfEvent
   alias ServiceRadar.Observability.TrivyFinding
   alias ServiceRadar.VulnerabilityService
+  alias ServiceRadarWebNGWeb.SecurityLive.FindingSummary
   alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
   require Ash.Query
 
-  @security_overview_query "in:security_findings time:last_7d sort:time:desc limit:25"
-  @critical_severities MapSet.new(["critical", "fatal", "high"])
+  @security_overview_query "in:security_findings log_provider:(trivy,falco,endpoint_inventory,bumblebee) " <>
+                             "time:last_7d sort:time:desc limit:25"
 
   @impl true
   def mount(_params, _session, socket) do
@@ -95,7 +96,10 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
                   title="Scanner findings"
                   description="OCSF Finding rows from Trivy, Bumblebee, Falco, endpoint inventory, and add-on sources."
                   href={
-                    observability_href("in:security_findings time:last_7d sort:time:desc limit:100")
+                    observability_href(
+                      "in:security_findings log_provider:(trivy,falco,endpoint_inventory,bumblebee) " <>
+                        "time:last_7d sort:time:desc limit:100"
+                    )
                   }
                   icon="hero-shield-exclamation"
                 />
@@ -161,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
             />
             <.query_shortcut
               label="Trivy vulnerabilities"
-              query="in:security_findings source:trivy time:last_7d sort:time:desc limit:100"
+              query="in:security_findings log_provider:trivy time:last_7d sort:time:desc limit:100"
             />
             <.query_shortcut
               label="Failed scans"
@@ -235,7 +239,7 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
             No critical or high findings in the latest indexed rows.
           </div>
           <div :if={@overview.recent != []} class="divide-y divide-sr-line">
-            <.recent_security_finding
+            <FindingSummary.finding_card
               :for={finding <- @overview.recent}
               finding={finding}
               timezone={@timezone}
@@ -280,40 +284,6 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
     """
   end
 
-  attr(:finding, :map, required: true)
-  attr(:timezone, :string, required: true)
-
-  defp recent_security_finding(assigns) do
-    ~H"""
-    <.link
-      navigate={~p"/events/#{@finding.event_id}"}
-      class="block min-w-0 px-4 py-3 transition hover:bg-sr-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sr-focus"
-      aria-label={"View event details for #{@finding.title}"}
-    >
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div class="min-w-0">
-          <div class="truncate text-sm font-semibold tracking-tight text-sr-ink">
-            {@finding.title}
-          </div>
-          <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-sr-muted">
-            <span>{@finding.source}</span>
-            <span :if={@finding.resource}>{@finding.resource}</span>
-            <.security_finding_time
-              :if={@finding.time}
-              id={security_finding_time_id(@finding)}
-              value={@finding.time}
-              timezone={@timezone}
-            />
-          </div>
-        </div>
-        <span class={["px-1.5 py-0.5 text-[0.65rem]", severity_badge_class(@finding.severity)]}>
-          {@finding.severity || "Unknown"}
-        </span>
-      </div>
-    </.link>
-    """
-  end
-
   attr :id, :string, required: true
   attr :value, :any, required: true
   attr :timezone, :string, required: true
@@ -328,11 +298,6 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
       fallback="—"
     />
     """
-  end
-
-  defp security_finding_time_id(finding) do
-    identity = finding.event_id || :erlang.phash2(finding)
-    "security-recent-finding-#{identity}-time"
   end
 
   attr(:title, :string, required: true)
@@ -575,35 +540,14 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
   defp load_security_overview(scope) do
     case srql_module().query(@security_overview_query, %{scope: scope}) do
       {:ok, %{"results" => rows}} when is_list(rows) ->
-        build_security_overview(rows)
+        FindingSummary.build_overview(rows, @security_overview_query)
 
       {:ok, %{results: rows}} when is_list(rows) ->
-        build_security_overview(rows)
+        FindingSummary.build_overview(rows, @security_overview_query)
 
       _ ->
         empty_security_overview(:error)
     end
-  end
-
-  defp build_security_overview(rows) when is_list(rows) do
-    critical_high_rows =
-      Enum.filter(rows, &(normalized_severity(&1) in @critical_severities))
-
-    recent =
-      critical_high_rows
-      |> Enum.map(&security_finding_row/1)
-      |> Enum.sort_by(&severity_rank(&1.severity))
-      |> Enum.take(5)
-
-    %{
-      status: :ready,
-      query: @security_overview_query,
-      total: length(rows),
-      critical_high: length(critical_high_rows),
-      severity_counts: count_rows(rows, &severity_label_for_row/1),
-      source_counts: count_rows(rows, &source_label/1),
-      recent: recent
-    }
   end
 
   defp empty_security_overview(status) do
@@ -616,48 +560,6 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
       source_counts: [],
       recent: []
     }
-  end
-
-  defp count_rows(rows, label_fun) do
-    rows
-    |> Enum.map(label_fun)
-    |> Enum.reject(&blank?/1)
-    |> Enum.frequencies()
-    |> Enum.map(fn {label, count} -> %{label: label, count: count} end)
-    |> Enum.sort_by(&{-&1.count, &1.label})
-    |> Enum.take(5)
-  end
-
-  defp security_finding_row(row) do
-    %{
-      event_id: value(row, "id"),
-      title:
-        value(row, "finding_title") || value(row, "message") || value(row, "short_message") ||
-          value(row, "finding_uid") || value(row, "id") || "Security finding",
-      severity: severity_label_for_row(row),
-      source: source_label(row),
-      resource: resource_label(row),
-      time: value(row, "time") || value(row, "event_timestamp")
-    }
-  end
-
-  defp severity_label_for_row(row), do: row |> value("severity") |> severity_label()
-
-  defp normalized_severity(row), do: row |> value("severity") |> normalize_string()
-
-  defp source_label(row) do
-    value(row, "source") ||
-      value(row, "log_provider") ||
-      nested_value(row, ["metadata", "service_radar", "source_type"]) ||
-      "unknown"
-  end
-
-  defp resource_label(row) do
-    nested_value(row, ["metadata", "service_radar", "resource_name"]) ||
-      nested_value(row, ["metadata", "service_radar", "owner_ref"]) ||
-      nested_value(row, ["metadata", "service_radar", "namespace"]) ||
-      nested_value(row, ["device", "name"]) ||
-      nested_value(row, ["device", "uid"])
   end
 
   defp clean_param(value) when is_binary(value) do
@@ -695,36 +597,10 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
   defp value(%{} = row, key), do: Map.get(row, key) || Map.get(row, known_atom_key(key))
   defp value(_, _key), do: nil
 
-  defp nested_value(value, []), do: value
-
-  defp nested_value(%{} = row, [key | rest]) do
-    row
-    |> value(key)
-    |> nested_value(rest)
-  end
-
-  defp nested_value(_row, _path), do: nil
-
-  defp known_atom_key("device"), do: :device
-  defp known_atom_key("event_timestamp"), do: :event_timestamp
-  defp known_atom_key("finding_title"), do: :finding_title
-  defp known_atom_key("finding_uid"), do: :finding_uid
   defp known_atom_key("id"), do: :id
-  defp known_atom_key("log_provider"), do: :log_provider
-  defp known_atom_key("message"), do: :message
   defp known_atom_key("metadata"), do: :metadata
-  defp known_atom_key("name"), do: :name
-  defp known_atom_key("namespace"), do: :namespace
-  defp known_atom_key("owner_ref"), do: :owner_ref
   defp known_atom_key("raw_data"), do: :raw_data
-  defp known_atom_key("resource_name"), do: :resource_name
-  defp known_atom_key("service_radar"), do: :service_radar
   defp known_atom_key("severity"), do: :severity
-  defp known_atom_key("short_message"), do: :short_message
-  defp known_atom_key("source"), do: :source
-  defp known_atom_key("source_type"), do: :source_type
-  defp known_atom_key("time"), do: :time
-  defp known_atom_key("uid"), do: :uid
   defp known_atom_key("unmapped"), do: :unmapped
   defp known_atom_key(_), do: nil
 
@@ -759,9 +635,9 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
   defp detection_evidence(_row), do: %{}
 
   defp detection_diagnostics(row) when is_map(row) do
-    raw = raw_data(row)
-    metadata = value(row, "metadata") || %{}
-    unmapped = value(row, "unmapped") || %{}
+    raw = FindingSummary.decode_json_map(value(row, "raw_data"))
+    metadata = FindingSummary.decode_json_map(value(row, "metadata"))
+    unmapped = FindingSummary.decode_json_map(value(row, "unmapped"))
 
     first_map([
       Map.get(raw, "diagnostics"),
@@ -849,59 +725,12 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
 
   defp first_map(values), do: Enum.find(values, &is_map/1) || %{}
 
-  defp raw_data(row) do
-    case Map.get(row, "raw_data") || Map.get(row, :raw_data) do
-      raw when is_map(raw) ->
-        raw
-
-      raw when is_binary(raw) ->
-        case Jason.decode(raw) do
-          {:ok, decoded} when is_map(decoded) -> decoded
-          _ -> %{}
-        end
-
-      _ ->
-        %{}
-    end
-  end
-
   defp severity_badge(row), do: severity_badge_class(value(row, "severity"))
-  defp severity_badge_class(value), do: value |> severity_label() |> severity_tone()
-
-  defp severity_label(value) do
-    case normalize_string(value) do
-      "critical" -> "Critical"
-      "fatal" -> "Critical"
-      "high" -> "High"
-      "medium" -> "Medium"
-      "low" -> "Low"
-      "informational" -> "Informational"
-      "info" -> "Informational"
-      _ -> "Unknown"
-    end
-  end
-
-  # Severity palette: Critical=red, High=orange (not amber), Medium=amber, Low=green.
-  defp severity_tone("Critical"), do: "sr-sev-critical"
-  defp severity_tone("High"), do: "sr-sev-high"
-  defp severity_tone("Medium"), do: "sr-sev-medium"
-  defp severity_tone("Low"), do: "sr-sev-low"
-  defp severity_tone(_), do: "sr-sev-unknown"
-
-  defp severity_rank("Critical"), do: 0
-  defp severity_rank("Fatal"), do: 0
-  defp severity_rank("High"), do: 1
-  defp severity_rank("Medium"), do: 2
-  defp severity_rank("Low"), do: 3
-  defp severity_rank(_severity), do: 4
+  defp severity_badge_class(value), do: FindingSummary.severity_badge_class(value)
 
   defp metric_tone_class("error"), do: "text-error"
   defp metric_tone_class("info"), do: "text-info"
   defp metric_tone_class(_tone), do: "text-sr-ink"
-
-  defp normalize_string(value) when is_binary(value), do: value |> String.trim() |> String.downcase()
-
-  defp normalize_string(_), do: ""
 
   defp blank?(value), do: is_nil(value) or value == ""
 
