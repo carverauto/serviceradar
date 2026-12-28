@@ -650,6 +650,8 @@ func (p *PushLoop) handleCommand(ctx context.Context, cmd *proto.CommandRequest,
 			p.handleMtrBulkRun(ctx, cmd, sender)
 		case commandTypeNetperfRun:
 			p.handleNetperfRun(ctx, cmd, sender)
+		case commandTypeSNMPWalk:
+			p.handleSNMPWalk(ctx, cmd, sender)
 		case commandTypeAdhocScan:
 			p.handleAdhocScan(ctx, cmd, sender)
 		case commandTypeCameraRelayOpen:

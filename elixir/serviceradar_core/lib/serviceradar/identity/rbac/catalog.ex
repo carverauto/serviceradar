@@ -921,6 +921,15 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           default_roles: @all_roles
         },
         %{
+          key: "snmp.walk.run",
+          section: "settings",
+          resource: "snmp.walk",
+          action: "run",
+          label: "Run SNMP walks",
+          description: "Run on-demand SNMP walks against managed devices",
+          default_roles: @operator_roles
+        },
+        %{
           key: "settings.snmp_mibs.manage",
           section: "settings",
           resource: "settings.snmp_mibs",

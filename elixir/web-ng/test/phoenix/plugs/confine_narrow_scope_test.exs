@@ -77,6 +77,25 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert conn.status == 403
     end
 
+    test "an snmp.walk token reaches only the SNMP walk API endpoints" do
+      id = Ecto.UUID.generate()
+
+      refute run("POST", "/api/v1/snmp/walk", "snmp.walk").halted
+      refute run("GET", "/api/v1/snmp/walk/#{id}", "snmp.walk").halted
+
+      denied_non_uuid = run("GET", "/api/v1/snmp/walk/not-a-uuid", "snmp.walk")
+      assert denied_non_uuid.halted
+      assert denied_non_uuid.status == 403
+
+      denied_other_route = run("GET", "/api/v1/snmp/mibs/status", "snmp.walk")
+      assert denied_other_route.halted
+      assert denied_other_route.status == 403
+
+      denied_other_scope = run("POST", "/api/v1/snmp/walk", "plugin.publish")
+      assert denied_other_scope.halted
+      assert denied_other_scope.status == 403
+    end
+
     test "a mobile token can read device classification but cannot override it" do
       uid = "dev-synthetic-01"
 

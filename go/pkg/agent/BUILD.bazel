@@ -308,6 +308,7 @@ go_library(
         "self_terminate_windows.go",
         "server.go",
         "snmp_service.go",
+        "snmp_walk_handler.go",
         "sweep_config_gateway.go",
         "sweep_edge_producer.go",
         "sweep_host_mac.go",
@@ -599,6 +600,7 @@ go_test(
         # behind a tag, because this is a unit test.
         "snmp_integration_test.go",
         "snmp_service_test.go",
+        "snmp_walk_handler_test.go",
         "sweep_cancel_test.go",
         "sweep_config_gateway_test.go",
         "sweep_config_shared_targets_test.go",

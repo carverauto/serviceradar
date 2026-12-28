@@ -79,6 +79,16 @@ func newSNMPClient(target *Target) (SNMPClient, error) {
 	}, nil
 }
 
+// NewSession validates target and builds an unconnected gosnmp session sharing
+// the collector's SNMPv1/v2c/v3 configuration and protocol contract tables.
+func NewSession(target *Target) (*gosnmp.GoSNMP, error) {
+	if err := validateTarget(target); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTargetConfig, err)
+	}
+
+	return newGoSNMP(target)
+}
+
 // newGoSNMP builds an unconnected gosnmp session for target.
 func newGoSNMP(target *Target) (*gosnmp.GoSNMP, error) {
 	client := &gosnmp.GoSNMP{

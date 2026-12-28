@@ -122,4 +122,97 @@ defmodule ServiceRadarWebNGWeb.SnmpMibsLiveTest do
     assert allowed_html =~ "Activate"
     assert allowed_html =~ "snmp-mib-rollback-btn"
   end
+
+  test "MIB Browser gates Walk Device button on can_walk? and renders translated walk results" do
+    hidden_html =
+      render_component(&Mibs.render/1,
+        flash: %{},
+        current_scope: base_scope(:viewer),
+        can_view?: true,
+        can_manage?: false,
+        can_walk?: false,
+        search_query: "",
+        tree_nodes: [],
+        expanded_oids: MapSet.new(),
+        children_by_parent: %{},
+        search_results: %{objects: [], modules: []},
+        selected_oid: nil,
+        selected_object: nil,
+        catalog_status: nil,
+        error: nil,
+        severity_form: Phoenix.Component.to_form(%{"severity" => "high", "reason" => ""}, as: :severity),
+        allowed_severities: ~w(informational low medium high critical fatal)
+      )
+
+    refute hidden_html =~ "mib-walk-toggle-btn"
+
+    walk_state =
+      Map.merge(ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel.initial_state(), %{
+        open?: true,
+        selected_device: %{
+          uid: "dev-synth-01",
+          hostname: "example-switch-01",
+          ip: "192.0.2.10",
+          partition: "default",
+          credential_configured?: false,
+          snmp_version: nil
+        },
+        show_raw_oids: true,
+        status: :completed,
+        result: %{
+          target_ip: "192.0.2.10",
+          root_oid: "1.3.6.1.2.1.2.2",
+          version: "v2c",
+          duration_ms: 48,
+          truncated: true,
+          varbind_count: 1,
+          varbinds: [
+            %{
+              oid: "1.3.6.1.2.1.2.2.1.8.7",
+              module: "IF-MIB",
+              name: "ifOperStatus",
+              instance: "7",
+              type: "INTEGER",
+              raw_value: "2",
+              display_value: "down (2)",
+              units: nil,
+              resolved: true
+            }
+          ]
+        }
+      })
+
+    shown_html =
+      render_component(&Mibs.render/1,
+        flash: %{},
+        current_scope: base_scope(:operator),
+        can_view?: true,
+        can_manage?: false,
+        can_walk?: true,
+        walk: walk_state,
+        search_query: "",
+        tree_nodes: [],
+        expanded_oids: MapSet.new(),
+        children_by_parent: %{},
+        search_results: %{objects: [], modules: []},
+        selected_oid: "1.3.6.1.2.1.2.2",
+        selected_object: %{oid: "1.3.6.1.2.1.2.2", name: "ifTable"},
+        catalog_status: nil,
+        error: nil,
+        severity_form: Phoenix.Component.to_form(%{"severity" => "high", "reason" => ""}, as: :severity),
+        allowed_severities: ~w(informational low medium high critical fatal)
+      )
+
+    assert shown_html =~ "mib-walk-toggle-btn"
+    assert shown_html =~ "mib-walk-panel"
+    assert shown_html =~ "mib-walk-no-creds-alert"
+    assert shown_html =~ "/settings/snmp"
+    assert shown_html =~ "IF-MIB::ifOperStatus"
+    assert shown_html =~ "down (2)"
+    assert shown_html =~ ".1.3.6.1.2.1.2.2.1.8.7"
+    assert shown_html =~ "Truncated"
+    assert shown_html =~ "48 ms"
+    assert shown_html =~ "mib-walk-copy-json"
+    assert shown_html =~ "mib-walk-export-csv"
+  end
 end

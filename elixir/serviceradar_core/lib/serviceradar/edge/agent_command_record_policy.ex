@@ -57,7 +57,8 @@ defmodule ServiceRadar.Edge.AgentCommandRecordPolicy do
   # or, for UniFi Protect, an alias token in its path; the relay lease token is
   # only meaningful to the agent that receives it.
   @sensitive_keys %{
-    "camera.open_relay" => ~w(source_url lease_token)
+    "camera.open_relay" => ~w(source_url lease_token),
+    "snmp.walk" => ~w(community auth_password priv_password v3_auth)
   }
 
   # Command types whose payload args are validated non-secret launch inputs,

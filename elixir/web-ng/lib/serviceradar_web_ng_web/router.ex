@@ -1024,6 +1024,9 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/snmp/mibs/tree", SnmpMibController, :tree)
     get("/snmp/mibs/search", SnmpMibController, :search)
     get("/snmp/mibs/objects/:oid", SnmpMibController, :show_object)
+
+    # On-demand SNMP walk result read (snmp.walk.run)
+    get("/snmp/walk/:id", SnmpWalkController, :show)
   end
 
   # User-bound operator actions (P0 Batch 1: reject static API keys and read-only scopes)
@@ -1036,6 +1039,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/northbound-actions/launch", NorthboundActionController, :launch)
     post("/diagnostics/mtr", MtrController, :create)
     post("/diagnostics/mtr/bulk", MtrController, :bulk)
+    post("/snmp/walk", SnmpWalkController, :create)
     post("/alerts/bulk/acknowledge", AlertBulkController, :acknowledge)
     post("/alerts/bulk/snooze", AlertBulkController, :snooze)
     post("/alerts/bulk/unsnooze", AlertBulkController, :unsnooze)
