@@ -18,6 +18,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.IdempotencyCache
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners, as: Owners
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.FencedMetrics
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.Persist
   alias ServiceRadar.TelemetryWriter.StateOwners.PromotionAlertOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.Router.Decoder
   alias ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner
@@ -198,6 +200,68 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
     |> maybe_put_opt(:current_lease, lease && Keyword.get(opts, :current_lease))
   end
 
+  def route_snmp_fact_batch(bodies, opts \\ []) when is_list(bodies) do
+    seen_fn = Keyword.get(opts, :idempotency_seen_fn, &IdempotencyCache.seen?/2)
+    record_fn = Keyword.get(opts, :idempotency_record_fn, &IdempotencyCache.record/2)
+    handler_opts = Keyword.get(opts, :handler_opts, [])
+
+    classified = Enum.map(bodies, &classify_snmp_fact_body(&1, seen_fn))
+
+    valid_items =
+      for {:ready, body, key, entries} <- classified, do: {body, key, entries}
+
+    batch_entries = Enum.flat_map(valid_items, fn {_body, _key, entries} -> entries end)
+
+    batch_ok =
+      if batch_entries == [] do
+        true
+      else
+        try do
+          match?({:ok, _}, FencedMetrics.write_snmp_facts(batch_entries, handler_opts))
+        rescue
+          _ -> false
+        end
+      end
+
+    if batch_ok do
+      Enum.each(valid_items, fn {_body, key, _entries} ->
+        record_fn.(:device_snmp_fact, key)
+      end)
+
+      Enum.map(classified, fn
+        {:duplicate, _body} -> true
+        {:ready, _body, _key, _entries} -> true
+        {:error, _body} -> false
+        {:fallback, body} -> match?({:ok, _}, route(body, opts))
+      end)
+    else
+      Enum.map(classified, fn
+        {:duplicate, _body} -> true
+        {:error, _body} -> false
+        {:ready, body, _key, _entries} -> match?({:ok, _}, route(body, opts))
+        {:fallback, body} -> match?({:ok, _}, route(body, opts))
+      end)
+    end
+  end
+
+  defp classify_snmp_fact_body(body, seen_fn) do
+    with {:ok, %{family: :device_snmp_fact, payload: payload} = env} <- decode_state_input(body),
+         {:ok, _} <- validate_contract_version(env),
+         {:ok, key} <- validate_idempotency_key(env),
+         {:ok, _} <- validate_block(env) do
+      if seen_fn.(:device_snmp_fact, key) do
+        {:duplicate, body}
+      else
+        case Persist.snmp_fact_entries(payload) do
+          {:ok, entries} -> {:ready, body, key, entries}
+          {:error, _} -> {:error, body}
+        end
+      end
+    else
+      _ -> {:fallback, body}
+    end
+  end
+
   defp maybe_verify_lease(:commuting, _family, _block, _opts), do: {:ok, nil}
 
   defp maybe_verify_lease(:block_leased, family, block, opts) do
@@ -205,8 +269,13 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
       lease when is_map(lease) ->
         with :ok <- match_lease_family(lease, family),
              :ok <- match_lease_block(lease, block) do
+          verify_block =
+            if get_field(lease, :family_wide) == true,
+              do: get_field(lease, :block) || 0,
+              else: block
+
           lease
-          |> Map.merge(%{family: family, block: block})
+          |> Map.merge(%{family: family, block: verify_block})
           |> BlockLease.verify(opts)
         end
 
@@ -229,10 +298,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.Router do
   end
 
   defp match_lease_block(lease, block) do
-    case get_field(lease, :block) do
-      nil -> :ok
-      ^block -> :ok
-      other -> {:error, {:lease_block_mismatch, %{lease: other, envelope: block}}}
+    case {get_field(lease, :family_wide), get_field(lease, :block)} do
+      {true, lease_block} when lease_block in [nil, 0] and block in @valid_blocks -> :ok
+      {_, nil} -> :ok
+      {_, ^block} -> :ok
+      {_, other} -> {:error, {:lease_block_mismatch, %{lease: other, envelope: block}}}
     end
   end
 

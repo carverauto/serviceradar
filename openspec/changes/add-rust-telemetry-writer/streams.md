@@ -15,17 +15,25 @@ The **writer** column is what `serviceradar-telemetry-writer` does itself. The
 from the state inputs the writer publishes (design D2). "Candidates" are the
 alert candidates of `scale-alert-evaluation-pipeline`.
 
+Edge add-on verdicts on `signals.analytics.predictions.edge.>` carry OTLP
+KeyValueList protobuf. The prediction owner receives the same series key
+and event identity as the producer's attested record. The correlation
+subscriber reads those fields directly on both the ordinary and block-routed
+edge subjects. An update refreshes the same finding and a clear removes it.
+Only collector payloads allow 32 levels of nesting. Ordinary OTLP metric
+attribute identities keep their existing 16-level canonical cutoff.
+
 | Stream or subject | Today's processor | Writer | Core owner |
 |---|---|---|---|
-| `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; promotion `Alert` from the promotion-alert state input, idempotent by fire key (design D6) |
+| `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, OTLP exports on `logs.otel.addon` and `logs.otel.plugin`, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; promotion `Alert` from the promotion-alert state input, idempotent by fire key (design D6) |
 | `metrics.>` | `Metrics` | decode `MetricBatch`, series keys, rows to `timeseries_metrics`; candidates | `device_snmp_facts`, `Interface` host observations |
 | `otel.metrics.>` | `OtelMetrics` | decode, attribute hash v2, rows to `otel_metric_points` and `otel_metrics` (both or neither) | service catalog |
 | `otel.traces.>` | `OtelTraces` | decode, rows to `otel_traces`, honours the trace write gate | service catalog; trace summary refresh request |
 | `flows.raw.*` and configured extras | `Flows` | decode, enrichment from snapshots, rows to `ocsf_network_activity` (StarRocks only; acknowledged unstored without it, as today) | `netflow_interface_cache`, `bgp_routing_info` (made idempotent, task 1.2) |
 | `flows.attribution.observations` | `FlowAttributionObservations` | rows to `flow_process_attribution_observations` (StarRocks only) | none |
 | `events.flow.attribution` | `FlowAttributionUpdates` | versioned partial update of `ocsf_network_activity` (StarRocks only; acknowledged unstored and counted without it) | none |
-| `events.>` | `Events` | decode OCSF, rows to `events`; Horizon projection rows and publishes; candidates | none beyond the candidate path |
-| `pdns.ocsf` | `PowerDNS` | as `events.>` | none |
+| `events.>` | `Events` | decode OCSF (OTLP KeyValueList protobuf on `events.ocsf.collector.v1`), rows to `events`; Horizon projection rows and publishes; candidates | none beyond the candidate path |
+| `pdns.ocsf` | `PowerDNS` | OTLP KeyValueList protobuf, DNS Activity class 4003 only, rows to `events` and candidates | none |
 | `mqtt.events.>` | `AxisMqttEvents` | decode AXIS JSON, attribution, rows to `events`; candidates | none |
 | `falco.logs` | `FalcoEvents` | decomposition, rows to `logs` and `events`; candidates | service catalog |
 | `rum.beacons.>` | `RumBeacons` | rows to `rum_beacons` | none |

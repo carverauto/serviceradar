@@ -203,6 +203,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   """
   @spec device_snmp_fact(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def device_snmp_fact(payload, opts \\ []) do
+    with {:ok, entries} <- snmp_fact_entries(payload) do
+      FencedMetrics.write_snmp_facts(entries, opts)
+    end
+  end
+
+  @doc """
+  Parses a `device_snmp_fact` payload into `{row, source}` entries for
+  `FencedMetrics.write_snmp_facts/2`.
+  """
+  @spec snmp_fact_entries(map()) :: {:ok, [FencedMetrics.snmp_entry()]} | {:error, term()}
+  def snmp_fact_entries(payload) do
     device_uid = blank_to(field(payload, :device_uid), "")
     partition = FencedMetrics.normalize_partition(field(payload, :partition))
     collected_at = ns_time(field(payload, :observed_at_ns))
@@ -210,17 +221,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
     case decode_json_any(field(payload, :facts_json)) do
       facts when is_list(facts) ->
-        write_snmp_entries(facts, device_uid, partition, payload_ip, collected_at, opts)
+        build_snmp_entries(facts, device_uid, partition, payload_ip, collected_at)
 
       %{} = fact ->
-        write_snmp_entries([fact], device_uid, partition, payload_ip, collected_at, opts)
+        build_snmp_entries([fact], device_uid, partition, payload_ip, collected_at)
 
       _ ->
         {:error, {:invalid_facts_json, device_uid}}
     end
   end
 
-  defp write_snmp_entries(facts, device_uid, partition, payload_ip, collected_at, opts) do
+  defp build_snmp_entries(facts, device_uid, partition, payload_ip, collected_at) do
     entries =
       facts
       |> Enum.filter(&is_map/1)
@@ -256,7 +267,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
     if entries == [] do
       {:error, {:missing_oid, device_uid}}
     else
-      FencedMetrics.write_snmp_facts(entries, opts)
+      {:ok, entries}
     end
   end
 

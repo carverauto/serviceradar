@@ -1015,10 +1015,9 @@ Leave a migration that has already been applied on its recorded version.
 Context for the `mix serviceradar.db.migrate` rule in `AGENTS.md`.
 
 - **Bringing a database up to date: `mix serviceradar.db.migrate`, NOT `mix ecto.migrate`.**
-  An empty database is built from the committed baseline
-  (`elixir/serviceradar_core/priv/repo/baseline/`) and the migrations it contains are recorded
-  as applied; only newer ones run. `mix ecto.migrate` replays every migration in the tree
-  instead, which is slow and against a remote instance has failed outright. Pass
+  An empty database follows the [fresh install procedure](docs/database-bootstrap.md#fresh-install).
+  `mix ecto.migrate` replays every migration in the tree, which is slow and has failed
+  outright against a remote instance. Pass
   `--no-baseline` only when you deliberately want the full replay. Service startup has always
   baselined; this task is the same code path (`ServiceRadar.Repo.SchemaBootstrap`).
 
@@ -1039,18 +1038,22 @@ Context for the `mix serviceradar.db.migrate` rule in `AGENTS.md`.
 - **A baseline install must end up where a replayed install ends up: schema, seed rows and
   TimescaleDB policy state.** The covered migrations never run on a fresh install, so the
   baseline carries what they did. Regenerate it only with
-  `DATABASE_URL=<replayed empty database> bazel run //build/schema_baseline:generate` (needs
+  `DATABASE_URL=<replayed empty database> bazel run --config=remote //build/schema_baseline:generate` (needs
   PostgreSQL 18 `pg_dump`/`psql` on PATH, or `PG_DUMP`/`PSQL`). Besides the dump it writes
   hypertable and continuous-aggregate registration, compression settings with compression and
   retention policies, and the rows the migrations seeded, with non-immutable defaults (ids,
   epochs, timestamps) left for each install to generate. It stops when the catalog holds state it
-  does not reproduce. `included_through` is the newest version in that database's ledger, so
-  `mix ecto.migrate --to <version>` on an empty scratch database (create its `platform` schema
-  first, so the ledger lands there) regenerates at a chosen version.
-  `//build/contracts:schema_baseline_freshness_test` fails when a covered migration's seed rows
-  or policies are missing from the baseline, and the bootstrap integration test compares a
-  baseline-created database's policy state with the lane's replayed one. Never seed rows in
-  `SchemaBootstrap`; a seed belongs in a migration, and the next regeneration carries it.
+  does not reproduce. Prepare an empty scratch database by creating its `platform` schema
+  first (`CREATE SCHEMA IF NOT EXISTS platform`, so the migration ledger lands in
+  `platform` instead of `public`) and running `mix serviceradar.db.migrate --no-baseline`.
+  Both platform ledgers must exist, agree, and contain every migration on disk through the
+  newest replayed version. Generate the SQL and metadata together.
+
+  `//build/contracts:schema_baseline_freshness_test` counts migrations outside the snapshot
+  and checks the SQL checksum. The bootstrap integration test compares both ledgers, seed
+  state and TimescaleDB catalog state against an independent replay of the listed versions.
+  Put seeds in migrations so the next regeneration carries them. Never seed rows in
+  `SchemaBootstrap`.
   Databases created before the baseline carried this state are repaired after startup by
   `ServiceRadar.Repo.BaselineInstallRepairWorker`, which applies the current baseline's own
   policy and seed sections where state is missing.

@@ -4,8 +4,6 @@ defmodule ServiceRadar.DeclarativeChecks.VerdictEventWriter do
   (`family: :declarative_check`) to NATS JetStream whenever a `DeclarativeCheckInstance`
   transitions verdict or status and `alert_policy.emit_ocsf_transition` is enabled (`2.4`).
 
-  `EventWriter` persists the event to the active telemetry backend (StarRocks when
-  enabled, CNPG when disabled) and evaluates `StatefulAlertRule` incident promotion.
   Publish failures are logged and swallowed so persisted state transitions never
   roll back on transient NATS errors.
   """

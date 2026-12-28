@@ -66,6 +66,21 @@ defmodule ServiceRadar.NATS.JetstreamConsumer do
   end
 
   @doc """
+  Creates or reconciles the stream for `opts` without creating or modifying any
+  durable consumer. Used when another reconciler owns the stream's consumers.
+  """
+  @spec ensure_stream(connection_ref(), ensure_opts()) ::
+          {:ok, %{stream_name: String.t()}} | {:error, term()}
+  def ensure_stream(connection_ref, opts) do
+    with {:ok, subject} <- fetch_required(opts, :filter_subject),
+         {:ok, stream_name} <- resolve_stream_name(connection_ref, opts, subject),
+         {:ok, stream_name} <-
+           ensure_stream_for_subject(connection_ref, stream_name, subject, opts) do
+      {:ok, %{stream_name: stream_name}}
+    end
+  end
+
+  @doc """
   Finds the durable `ensure_durable/2` would have created, without changing the
   server.
 

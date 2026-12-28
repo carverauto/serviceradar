@@ -1,0 +1,38 @@
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+py_binary(
+    name = "spk",
+    srcs = [
+        "spk.py",
+        "wizard.py",
+    ],
+    data = [
+        "MDEx-LICENSE.txt",
+        "@mdex_native_nif_legacy_cpu//file",
+    ],
+    env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},
+    deps = [
+        "@pyyaml//:yaml",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+py_test(
+    name = "spk_test",
+    size = "small",
+    srcs = [
+        "spk.py",
+        "spk_test.py",
+        "wizard.py",
+    ],
+    data = [
+        "MDEx-LICENSE.txt",
+        "@mdex_native_nif_legacy_cpu//file",
+    ],
+    env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},
+    deps = [
+        "@pyyaml//:yaml",
+        "@rules_python//python/runfiles",
+    ],
+)

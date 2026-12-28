@@ -21,7 +21,8 @@ defmodule ServiceRadar.EventWriter.Config do
         batch_size: 100,
         batch_timeout: 1000
 
-  Omit `:streams` to use `default_streams/0`. The runtime entry points select
+  Omit `:streams` to use `default_streams/0`. See that list for which
+  streams have an in-process Elixir processor. The runtime entry points select
   their profiles through `ServiceRadar.EventWriter.Config.Subscriptions.runtime_streams/1`.
 
   ## Environment Variables

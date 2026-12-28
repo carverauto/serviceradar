@@ -3,9 +3,8 @@ defmodule ServiceRadar.Edge.MetricsBatchProjection do
   Projects `serviceradar.metrics.batch` edge records onto the metrics stream.
 
   The legacy status path hands an agent's `metric.v1.MetricBatch` to the gateway, which attests
-  it and publishes it to `metrics.<family>.<type>.<name>`, where
-  `ServiceRadar.EventWriter.Processors.Metrics` persists it (StarRocks when enabled, CNPG
-  otherwise) and every other `metrics.>` consumer sees it. This projector publishes the batch of
+  it and publishes it to `metrics.<family>.<type>.<name>` for the Rust telemetry writer
+  and other `metrics.>` consumers. This projector publishes the batch of
   a durable record to exactly that subject, so storage, alerting and real-time consumers are
   unchanged and a metric still reaches the database only through JetStream.
 

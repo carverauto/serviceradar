@@ -132,15 +132,12 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         end
 
       leased_routes =
-        for family <- leased, block <- 0..127 do
-          token = "b" <> String.pad_leading(Integer.to_string(block), 3, "0")
-
-          {:leased_block, family, block, "state-v1-#{family}-#{token}",
-           "state.v1.#{family}.#{token}"}
+        for family <- leased do
+          {:leased_block, family, 0, "state-v1-#{family}", "state.v1.#{family}.>"}
         end
 
-      assert length(durables) == 780
-      assert MapSet.size(MapSet.new(durables, & &1.durable_name)) == 780
+      assert length(durables) == 18
+      assert MapSet.size(MapSet.new(durables, & &1.durable_name)) == 18
 
       routes =
         MapSet.new(durables, fn spec ->
@@ -528,18 +525,40 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert :ok = StateStreamReconciler.reconcile(pid)
     end
 
-    test "uses active profile, provisions SNMP_TRAPS per-block durables, and updates max_bytes" do
+    test "uses active profile, collapses ordered durables with legacy pruning, and updates max_bytes" do
       existing =
         Map.new(ServiceRadar.EventWriter.Config.load().streams, fn source ->
           {source.stream_name,
            %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
         end)
 
+      legacy_durables = %{
+        "STATE_V1.state-v1-trivy_report-b000" => %{
+          "filter_subject" => "state.v1.trivy_report.b000"
+        },
+        "STATE_V1.state-v1-trivy_report-b127" => %{
+          "filter_subject" => "state.v1.trivy_report.b127"
+        },
+        "SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b042" => %{
+          "filter_subject" => "traps.snmp.v1.*.b042"
+        },
+        "events.serviceradar-event-writer-logs" => %{"filter_subject" => "logs.>"},
+        "events.serviceradar-event-writer-logs-b016" => %{"filter_subject" => "logs.v1.b016.>"},
+        "events.serviceradar-event-writer-logs-b127" => %{"filter_subject" => "logs.v1.b127.>"},
+        "events.serviceradar-event-writer-falco-b007" => %{
+          "filter_subject" => "falco.logs.v1.b007.>"
+        },
+        "metrics.serviceradar-event-writer-metrics" => %{"filter_subject" => "metrics.>"},
+        "metrics.serviceradar-event-writer-metrics-b099" => %{
+          "filter_subject" => "metrics.v1.b099.>"
+        }
+      }
+
       streams =
         start_supervised!(
           {Agent,
            fn ->
-             %{streams: existing, durables: %{}, updates: []}
+             %{streams: existing, durables: legacy_durables, updates: [], events: []}
            end}
         )
 
@@ -578,6 +597,29 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
             Agent.update(streams, &Map.put(&1, :cutover_value, body))
             {:ok, Jason.encode!(%{"stream" => "KV_serviceradar_cutover", "seq" => 1})}
 
+          "$JS.API.CONSUMER.NAMES." <> stream ->
+            prefix = stream <> "."
+
+            names =
+              streams
+              |> Agent.get(fn st ->
+                for {key, _} <- st.durables,
+                    String.starts_with?(key, prefix),
+                    do: String.replace_prefix(key, prefix, "")
+              end)
+              |> Enum.sort()
+
+            {:ok, Jason.encode!(%{"consumers" => names, "total" => length(names), "offset" => 0})}
+
+          "$JS.API.CONSUMER.DELETE." <> rest ->
+            Agent.update(streams, fn st ->
+              st
+              |> update_in([:durables], &Map.delete(&1, rest))
+              |> update_in([:events], &[{:delete, rest} | &1])
+            end)
+
+            {:ok, Jason.encode!(%{"success" => true})}
+
           "$JS.API.CONSUMER.INFO." <> rest ->
             case Agent.get(streams, & &1.durables[rest]) do
               nil -> {:ok, Jason.encode!(%{error: %{code: 404}})}
@@ -586,7 +628,13 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
           "$JS.API.CONSUMER.DURABLE.CREATE." <> rest ->
             cfg = Jason.decode!(body)["config"]
-            Agent.update(streams, &put_in(&1, [:durables, rest], cfg))
+
+            Agent.update(streams, fn st ->
+              st
+              |> put_in([:durables, rest], cfg)
+              |> update_in([:events], &[{:create, rest} | &1])
+            end)
+
             {:ok, Jason.encode!(%{"name" => cfg["durable_name"]})}
         end
       end
@@ -653,10 +701,46 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "logs.deployed.custom.example" in snapshot["otlp_log_subjects"]
       assert "logs.custom.region.example" in snapshot["otlp_log_subjects"]
       st = Agent.get(streams, & &1)
+      events = Enum.reverse(st.events)
+
+      # Verify WorkQueue migration deletes legacy -bNNN BEFORE creating single family consumer.
+      del_trivy =
+        Enum.find_index(events, &(&1 == {:delete, "STATE_V1.state-v1-trivy_report-b000"}))
+
+      create_trivy = Enum.find_index(events, &(&1 == {:create, "STATE_V1.state-v1-trivy_report"}))
+      assert is_integer(del_trivy) and is_integer(create_trivy) and del_trivy < create_trivy
+
+      del_snmp =
+        Enum.find_index(
+          events,
+          &(&1 == {:delete, "SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b042"})
+        )
+
+      create_snmp =
+        Enum.find_index(
+          events,
+          &(&1 == {:create, "SNMP_TRAPS.serviceradar-event-writer-snmp-traps"})
+        )
+
+      assert is_integer(del_snmp) and is_integer(create_snmp) and del_snmp < create_snmp
+
+      # Verify source-stream unsharded legacy durable is deleted AFTER shard b000 is created.
+      create_logs0 =
+        Enum.find_index(events, &(&1 == {:create, "events.serviceradar-event-writer-logs-b000"}))
+
+      del_logs =
+        Enum.find_index(events, &(&1 == {:delete, "events.serviceradar-event-writer-logs"}))
+
+      assert is_integer(create_logs0) and is_integer(del_logs) and create_logs0 < del_logs
+
+      for obsolete <- Map.keys(legacy_durables) do
+        refute Map.has_key?(st.durables, obsolete),
+               "expected obsolete consumer #{obsolete} deleted"
+      end
 
       for key <- [
             "events.serviceradar-event-writer-logs-b000",
-            "SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b127"
+            "SNMP_TRAPS.serviceradar-event-writer-snmp-traps"
           ] do
         durable = Map.fetch!(st.durables, key)
         assert durable["max_deliver"] == -1
@@ -694,36 +778,54 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         if bucket == "telemetry_block_leases", do: assert(config["max_age"] == 60_000_000_000)
       end
 
+      # Sharded high-volume streams: 16 shards (b000..b015), 8 wire blocks each.
       for {stream, family, subject} <- [
             {"events", "logs", "logs.>"},
             {"events", "events", "events.>"},
+            {"metrics", "metrics", "metrics.>"}
+          ] do
+        prefix = String.replace_suffix(subject, ".>", "")
+        key = "#{stream}.serviceradar-event-writer-#{family}-b000"
+        assert st.durables[key]["max_ack_pending"] == 1_024
+        filters = st.durables[key]["filter_subjects"]
+        assert length(filters) <= 64
+        assert "#{prefix}.v1.b000.>" in filters
+        assert "#{prefix}.v1.b007.>" in filters
+        refute subject in filters
+
+        for shard <- 1..15 do
+          token = String.pad_leading(Integer.to_string(shard), 3, "0")
+          durable = st.durables["#{stream}.serviceradar-event-writer-#{family}-b#{token}"]
+
+          expected =
+            for b <- (shard * 8)..(shard * 8 + 7),
+                do: "#{prefix}.v1.b#{String.pad_leading(Integer.to_string(b), 3, "0")}.>"
+
+          assert durable["filter_subjects"] == expected
+        end
+
+        refute Map.has_key?(st.durables, "#{stream}.serviceradar-event-writer-#{family}-b016")
+      end
+
+      # Single-leased low-volume ordered streams.
+      for {stream, family, subject} <- [
             {"events", "bmp-causal", "bmp.events.>"},
             {"events", "siem-causal", "siem.events.>"},
-            {"metrics", "metrics", "metrics.>"},
             {"analytics_predictions", "analytics-inventory", "signals.analytics.inventory.>"},
             {"analytics_predictions", "analytics-predictions", "signals.analytics.predictions.>"},
             {"trivy_reports", "trivy", "trivy.report.>"},
             {"ARANCINI_CAUSAL", "arancini-causal", "arancini.updates.>"},
             {"ARANCINI_CAUSAL", "arancini-peers", "arancini.peers.>"}
           ] do
-        key = "#{stream}.serviceradar-event-writer-#{family}-b000"
-        assert st.durables[key]["max_ack_pending"] == 1_024
-        prefix = String.replace_suffix(subject, ".>", "")
-        tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
-        filters = st.durables[key]["filter_subjects"]
-        assert "#{prefix}.v1.b000.#{tail}" in filters
-        refute subject in filters
-
-        for block <- 1..127 do
-          token = String.pad_leading(Integer.to_string(block), 3, "0")
-          durable = st.durables["#{stream}.serviceradar-event-writer-#{family}-b#{token}"]
-          assert durable["filter_subject"] == "#{prefix}.v1.b#{token}.#{tail}"
-        end
+        durable = st.durables["#{stream}.serviceradar-event-writer-#{family}"]
+        assert durable["max_ack_pending"] == 1_024
+        assert durable["filter_subject"] == subject
+        refute Map.has_key?(st.durables, "#{stream}.serviceradar-event-writer-#{family}-b000")
       end
 
       for {family, subject} <- [{"pdns-ocsf", "pdns.ocsf"}, {"falco", "falco.logs"}] do
-        durable = st.durables["events.serviceradar-event-writer-#{family}-b000"]
-        assert durable["filter_subjects"] == [subject, "#{subject}.v1.b000.>"]
+        durable = st.durables["events.serviceradar-event-writer-#{family}"]
+        assert durable["filter_subjects"] == [subject, "#{subject}.v1.>"]
         assert "#{subject}.v1.>" in st.streams["events"]["config"]["subjects"]
       end
 
@@ -752,24 +854,26 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
             {"logs.deployed.custom.example", [0]},
             {"logs.custom.region.example", [0]},
             {"logs.v1.b000.example", [0]},
-            {"logs.v1.b017.example", [17]},
-            {"logs.v1.b127.example", [127]}
+            {"logs.v1.b007.example", [0]},
+            {"logs.v1.b008.example", [1]},
+            {"logs.v1.b017.example", [2]},
+            {"logs.v1.b127.example", [15]}
           ] do
         matches =
-          for block <- 0..127,
-              token = String.pad_leading(Integer.to_string(block), 3, "0"),
+          for shard <- 0..15,
+              token = String.pad_leading(Integer.to_string(shard), 3, "0"),
               config = st.durables["events.serviceradar-event-writer-logs-b#{token}"],
               filter <- config["filter_subjects"] || [config["filter_subject"]],
               matches?(String.split(filter, "."), String.split(subject, ".")),
-              do: block
+              do: shard
 
         assert matches == expected
       end
 
       assert st.streams["SNMP_TRAPS"]["config"]["retention"] == "workqueue"
 
-      assert st.durables["SNMP_TRAPS.serviceradar-event-writer-snmp-traps-b000"]["filter_subject"] ==
-               "traps.snmp.v1.*.b000"
+      assert st.durables["SNMP_TRAPS.serviceradar-event-writer-snmp-traps"]["filter_subject"] ==
+               "traps.snmp.v1.>"
 
       logs_key = "events.serviceradar-event-writer-logs-b000"
 

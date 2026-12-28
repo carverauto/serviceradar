@@ -16,7 +16,9 @@
 //! re-exported formatting / OTLP KeyValue helpers.
 
 mod format;
+mod log_fields;
 mod otel_id;
+pub(crate) use log_fields::LogFields;
 mod otlp_kv;
 mod otlp_maps;
 mod otlp_resource;
@@ -26,9 +28,12 @@ pub(crate) use format::{
     push_base64_bytes, push_base64_str, push_canonical_str, push_json_str,
 };
 pub(crate) use otel_id::{normalize_span_id, normalize_trace_id};
-pub(crate) use otlp_kv::{any_value_as_str, read_otlp_kv, write_any_value_body};
+pub(crate) use otlp_kv::{
+    AnyValueField, any_value_as_str, last_any_value, read_otlp_kv, write_any_value_body,
+};
 pub(crate) use otlp_maps::{
-    write_kv_fields_json, write_sorted_kv_fields_canonical, write_sorted_kv_slices_json,
+    write_collector_fields_json, write_kv_fields_json, write_sorted_kv_fields_canonical,
+    write_sorted_kv_slices_json,
 };
 pub(crate) use otlp_resource::{
     ResourceFields, read_string_map_entry, scan_resource_fields, scan_scope_header,

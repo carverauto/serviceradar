@@ -12,6 +12,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   use GenServer
 
+  alias ServiceRadar.Cluster.ClusterStatus
   alias ServiceRadar.NATS.Connection
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
@@ -23,6 +24,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
   @default_interval_ms to_timeout(second: 30)
   @default_initial_delay_ms 1_500
   @max_cas_attempts 3
+  @gc_interval_cycles 10
 
   defstruct [
     :connect_fun,
@@ -32,9 +34,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     :ensure_buckets_fun,
     :fetch_manifest_fun,
     :starrocks_tuning_fun,
+    :coordinator_fun,
+    :gc_fun,
     versions: %{},
     last_bucket_counts: nil,
-    enrichment_cache: %{}
+    enrichment_cache: %{},
+    sync_count: 0,
+    startup_gc_done?: false
   ]
 
   def start_link(opts \\ []) do
@@ -53,6 +59,19 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     connect_fun = Keyword.get(opts, :connect_fun, &Connection.get/0)
     publish_opts = Keyword.get(opts, :publish_opts, [])
 
+    gc_fun =
+      cond do
+        Keyword.has_key?(opts, :gc_fun) ->
+          Keyword.get(opts, :gc_fun)
+
+        real_storage?(publish_opts) ->
+          gc_opts = Keyword.put_new(publish_opts, :connect_fun, connect_fun)
+          fn -> SnapshotPublisher.gc_orphaned_payloads(gc_opts) end
+
+        true ->
+          nil
+      end
+
     state = %__MODULE__{
       connect_fun: connect_fun,
       interval_ms: interval_ms,
@@ -67,7 +86,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
           SnapshotPublisher.fetch_manifest(name, publish_opts)
         end),
       starrocks_tuning_fun:
-        Keyword.get(opts, :starrocks_tuning_fun, &StarRocksTuning.reconcile_settings/1)
+        Keyword.get(opts, :starrocks_tuning_fun, &StarRocksTuning.reconcile_settings/1),
+      coordinator_fun: Keyword.get(opts, :coordinator_fun, &ClusterStatus.coordinator?/0),
+      gc_fun: gc_fun
     }
 
     if sync_on_boot and initial_delay_ms >= 0 do
@@ -85,7 +106,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   @impl true
   def handle_info(:sync, state) do
-    {_result, next_state} = run_sync(state)
+    {_result, next_state} =
+      if state.coordinator_fun.() do
+        run_sync(state)
+      else
+        Logger.debug("SnapshotSyncWorker skipping periodic sync on non-coordinator node")
+        {:ok, state}
+      end
 
     if state.interval_ms > 0 do
       Process.send_after(self(), :sync, state.interval_ms)
@@ -120,6 +147,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
         versions: state.versions,
         enrichment_cache: enrichment_cache,
         published: [],
+        object_store_published?: false,
         errors: []
       }
 
@@ -128,6 +156,15 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
           sync_one(state, name, Map.get(results, name), acc)
         end)
 
+      next_sync_count = state.sync_count + 1
+
+      should_gc? =
+        (not state.startup_gc_done? and acc.errors == []) or
+          acc.object_store_published? or
+          rem(next_sync_count, @gc_interval_cycles) == 0
+
+      startup_gc_done? = maybe_run_gc(state, should_gc?, acc.errors == [])
+
       settings_published? = "settings" in acc.published
       next_bucket_counts = reconcile_starrocks(state, acc.settings, settings_published?)
 
@@ -135,7 +172,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
         state
         | versions: acc.versions,
           last_bucket_counts: next_bucket_counts,
-          enrichment_cache: acc.enrichment_cache
+          enrichment_cache: acc.enrichment_cache,
+          sync_count: next_sync_count,
+          startup_gc_done?: startup_gc_done?
       }
 
       if acc.errors == [] do
@@ -245,20 +284,27 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       )
 
     case SnapshotPublisher.publish_with_revision(name, next_version, payload, opts) do
-      {:ok, _manifest, _new_rev} ->
+      {:ok, manifest, _new_rev} ->
+        object_store? = get_in(manifest, ["storage", "kind"]) == "object_store"
+
         %{
           acc
           | versions: Map.put(acc.versions, name, next_version),
-            published: [name | acc.published]
+            published: [name | acc.published],
+            object_store_published?: acc.object_store_published? or object_store?
         }
 
       {:error, {:cas_conflict, _}} ->
         current = state.fetch_manifest_fun.(name)
+        storage = SnapshotPublisher.storage_for(name, next_version, payload, opts)
 
         with {:ok, %{version: ^next_version, sha256: other}} when other != digest <-
                current do
-          storage = SnapshotPublisher.storage_for(name, next_version, payload, opts)
           SnapshotPublisher.reclaim(name, next_version, storage, opts)
+        end
+
+        if storage["kind"] == "object_store" do
+          invoke_gc(state)
         end
 
         Logger.info("SnapshotSyncWorker manifest CAS conflict; reloading and retrying",
@@ -326,4 +372,46 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       {:error, _} = err -> err
     end
   end
+
+  defp real_storage?(publish_opts) do
+    not Keyword.has_key?(publish_opts, :kv_put) and
+      not Keyword.has_key?(publish_opts, :object_put)
+  end
+
+  defp maybe_run_gc(state, true, cycle_ok?) do
+    case invoke_gc(state) do
+      :ok -> state.startup_gc_done? or cycle_ok?
+      :skipped -> state.startup_gc_done?
+      :error -> state.startup_gc_done?
+    end
+  end
+
+  defp maybe_run_gc(state, false, _cycle_ok?), do: state.startup_gc_done?
+
+  defp invoke_gc(%{gc_fun: gc_fun}) when is_function(gc_fun, 0) do
+    case gc_fun.() do
+      {:ok, %{purged_subjects: purged_subjects, purged_messages: purged_messages}} ->
+        if purged_subjects > 0 do
+          Logger.info("SnapshotSyncWorker purged orphaned object store payloads",
+            purged_subjects: purged_subjects,
+            purged_messages: purged_messages
+          )
+        end
+
+        :ok
+
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("SnapshotSyncWorker orphan GC failed", reason: inspect(reason))
+        :error
+    end
+  catch
+    :exit, reason ->
+      Logger.warning("SnapshotSyncWorker orphan GC exited", reason: inspect(reason))
+      :error
+  end
+
+  defp invoke_gc(_state), do: :skipped
 end

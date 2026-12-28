@@ -47,6 +47,7 @@ uuid = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
+addon-sdk = { path = "../addon-sdk" }
 criterion = { workspace = true }
 hegeltest = { workspace = true }
 runfiles = { workspace = true }
