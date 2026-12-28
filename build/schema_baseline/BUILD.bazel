@@ -11,6 +11,9 @@ package(default_visibility = ["//visibility:public"])
 # database the caller names, not a file in the graph.
 py_binary(
     name = "generate",
-    srcs = ["generate_baseline.py"],
+    srcs = [
+        "baseline_queries.py",
+        "generate_baseline.py",
+    ],
     main = "generate_baseline.py",
 )
