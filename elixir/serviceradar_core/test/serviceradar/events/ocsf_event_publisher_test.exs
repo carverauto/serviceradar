@@ -35,8 +35,9 @@ defmodule ServiceRadar.Events.OcsfEventPublisherTest do
                suppress?: &never_suppress/1
              )
 
-    assert {:ok, _} = Ecto.UUID.cast(event.id)
+    assert <<millis::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(event.id)
     assert %DateTime{} = event.time
+    assert millis == DateTime.to_unix(event.time, :millisecond)
     assert_received {:published, "events.internal.camera", body, opts}
     assert opts[:msg_id] == event.id
     assert opts[:on_published] == :northbound_handlers
@@ -46,7 +47,7 @@ defmodule ServiceRadar.Events.OcsfEventPublisherTest do
     assert body["metadata"] == %{"relay_session_id" => "session-alpha"}
   end
 
-  # EventWriter fills `log_name` and `raw_data` only when the key is absent;
+  # The Rust writer fills `log_name` and `raw_data` only when the key is absent;
   # sending every field keeps a null the producer set as null.
   test "sends every field, unset ones as explicit nulls" do
     {:ok, _event} =

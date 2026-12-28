@@ -28,9 +28,9 @@ defmodule ServiceRadar.Events.OcsfEventPublisherDbTest do
     refute_received :published
   end
 
-  # The test environment hands a publish to the EventWriter processor for its
-  # subject, so this is the whole path: publisher, JetStream contract, stored row.
-  test "an active device's event is published and stored by EventWriter under its id" do
+  # The test publisher sends the actual bytes to the Rust writer and loads
+  # the returned binary COPY batch using this test's sandbox connection.
+  test "an active device's event is stored under the id returned by the publisher" do
     uid = insert_device!(true)
 
     assert {:ok, event} = OcsfEventPublisher.publish(event_attrs(uid), family: :observability)

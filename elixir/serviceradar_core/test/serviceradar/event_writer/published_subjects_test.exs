@@ -1,7 +1,6 @@
 defmodule ServiceRadar.EventWriter.PublishedSubjectsTest do
   @moduledoc """
-  Every subject core publishes stored telemetry on is captured by a stream EventWriter
-  configures. A subject without one fails each publish and then each retry job, and the
+  Each subject Core uses for stored telemetry has a configured JetStream stream. A subject without one fails each publish and then each retry job, and the
   records never arrive.
   """
   use ExUnit.Case, async: true
@@ -15,12 +14,12 @@ defmodule ServiceRadar.EventWriter.PublishedSubjectsTest do
   alias ServiceRadar.FlowAttribution.PassMetrics
   alias ServiceRadar.Inventory.Availability.History
   alias ServiceRadar.Observability.MtrResultPublisher
-  alias ServiceRadar.TestSupport.InlineEventWriterPublisher
+  alias ServiceRadar.TestSupport.InlineTelemetryPublisher
   alias ServiceRadar.WebRTC.RelayMonitor
 
   @moduletag :db_free
 
-  test "core publishes on subjects an EventWriter stream captures" do
+  test "core publishes on subjects a JetStream stream captures" do
     test = self()
 
     capture = fn subject, _body, _opts ->
@@ -52,7 +51,7 @@ defmodule ServiceRadar.EventWriter.PublishedSubjectsTest do
           {RelayMonitor.subject(), "METRICS"},
           {Observations.subject(), "FLOW_ATTRIBUTION_OBSERVATIONS"}
         ] do
-      assert {subject, InlineEventWriterPublisher.stream_name_for(subject)} ==
+      assert {subject, InlineTelemetryPublisher.stream_name_for(subject)} ==
                {subject, {:ok, stream_name}}
     end
   end

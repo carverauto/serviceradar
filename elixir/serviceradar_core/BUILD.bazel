@@ -1150,6 +1150,7 @@ INTEGRATION_RUNTIME_DATA = _TEST_RUNTIME_DATA + glob(
     # tests (ServiceRadar.TestSupport.DgraphScratch), run from its staged
     # ${TEST_TMPDIR} copy. Its ci.binpb runfile is the entry above.
     "//rust/dgraph-topology:dgraph_scratch_cli",
+    "//rust/telemetry-writer:telemetry_row_fixture",
 ]
 
 # Compile-time files needed by the database-free selection loaders. This deliberately omits the
