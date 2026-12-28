@@ -1,7 +1,6 @@
 defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsProcessBatchDBTest do
   use ServiceRadar.DataCase, async: false
 
-  alias Broadway.Message
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.EventWriter.AnomalyEpisodeGuardTables
   alias ServiceRadar.EventWriter.LifecycleAdmissionDrainWorker

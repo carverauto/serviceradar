@@ -520,6 +520,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
         ServiceRadar.FlowAttribution.Correlator,
         ServiceRadar.Edge.AddonRecordsStream,
+        ServiceRadar.Webhooks.RecordConsumer,
         ServiceRadar.Edge.AddonReturns
       ]
     else

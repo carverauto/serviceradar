@@ -25,8 +25,6 @@ HEX_PACKAGES = [
     ("bcrypt_elixir", "bcrypt_elixir", "3.3.2", "471be5151874ae7931911057d1467d908955f93554f7a6cd1b7d804cac8cef53"),
     ("bimap", "bimap", "1.3.0", "bf5a2b078528465aa705f405a5c638becd63e41d280ada41e0f77e6d255a10b4"),
     ("boundary", "boundary", "0.10.4", "8baf6f23987afdb1483033ed0bde75c9c703613c22ed58d5f23bf948f203247c"),
-    ("broadway", "broadway", "1.3.0", "bef3b4c5512d0072917b70239cbecf8f76a2587465a5b7c3e2b9ae18b4bc405b"),
-    ("broadway_dashboard", "broadway_dashboard", "0.5.0", "62d469abfdaa471e564b8095ab23409f397a9a6eb40753c859d5ac28769ee310"),
     ("bunch", "bunch", "1.6.4", "cacbe7437dd5299c9e665011d32127e0ce92b26ab4b9f64ebd2389f57cc7c141"),
     ("bunch_native", "bunch_native", "0.5.2", "23f9e036c34510d8ace14fc47553fd7672e2330e769ab84fe4b54fac80095a4b"),
     ("bunt", "bunt", "1.0.0", "dc5f86aa08a5f6fa6b8096f0735c4e76d54ae5c9fa2c143e5a1fc7c1cd9bb6b5"),

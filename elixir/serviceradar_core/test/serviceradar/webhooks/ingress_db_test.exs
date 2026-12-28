@@ -6,7 +6,6 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
   alias ServiceRadar.Catalog.PackManifest
   alias ServiceRadar.Catalog.Reconciler
   alias ServiceRadar.Edge.AgentGatewaySync
-  alias ServiceRadar.EventWriter.Processors.WebhookRecords
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.AddonPackage
@@ -17,6 +16,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
   alias ServiceRadar.Webhooks.GitHub
   alias ServiceRadar.Webhooks.Ingress
   alias ServiceRadar.Webhooks.Receipt
+  alias ServiceRadar.Webhooks.RecordConsumer
 
   require Ash.Query
 
@@ -394,7 +394,7 @@ defmodule ServiceRadar.Webhooks.IngressDbTest do
     assert unapproved == %{"port" => 9847}
 
     relay = fn agent, record, instance ->
-      WebhookRecords.process_batch([
+      RecordConsumer.process_batch([
         %{
           metadata: %{
             headers: %{"sr-agent-id" => agent, "sr-addon-instance" => instance},

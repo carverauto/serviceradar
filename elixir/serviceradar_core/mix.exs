@@ -136,10 +136,6 @@ defmodule ServiceRadarCore.MixProject do
       {:gnat, "~> 1.15"},
       {:connection, path: "../../third_party/hex_vendored/connection", override: true},
 
-      # Broadway for high-throughput event processing
-      {:broadway, "~> 1.1"},
-      {:broadway_dashboard, "~> 0.4"},
-
       # gRPC client for serviceradar-sync communication
       {:grpc, "~> 1.0"},
       # grpc 1.0 made transport adapters optional and pins the default Gun

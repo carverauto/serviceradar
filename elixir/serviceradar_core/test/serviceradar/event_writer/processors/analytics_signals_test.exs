@@ -1185,13 +1185,13 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
     end
   end
 
-  describe "replay determinism via Broadway causal routing" do
+  describe "replay determinism via causal routing" do
     test "BMP burst replay yields identical normalized causal overlay inputs" do
       burst = bmp_burst_messages()
 
       first_projection =
         burst
-        |> route_broadway_messages()
+        |> route_messages()
         |> parse_causal_rows()
         |> causal_overlay_projection()
 
@@ -1199,7 +1199,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       replay_projection =
         burst
         |> Enum.reverse()
-        |> route_broadway_messages()
+        |> route_messages()
         |> parse_causal_rows()
         |> causal_overlay_projection()
 
@@ -1240,14 +1240,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
 
       first =
         burst
-        |> route_broadway_messages()
+        |> route_messages()
         |> parse_causal_rows()
         |> grouped_projection()
 
       replay =
         burst
         |> Enum.reverse()
-        |> route_broadway_messages()
+        |> route_messages()
         |> parse_causal_rows()
         |> grouped_projection()
 
@@ -2182,12 +2182,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
     )
   end
 
-  defp route_broadway_messages(events) do
+  defp route_messages(events) do
     Enum.map(events, fn event ->
-      %Broadway.Message{
+      %{
         data: event.data,
-        metadata: event.metadata,
-        acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+        metadata: event.metadata
       }
     end)
   end

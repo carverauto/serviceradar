@@ -50,12 +50,6 @@ defmodule ServiceRadar.EventWriter.InternalEventsExcludedTest do
       end
     end
 
-    test "webhook ingestion consumes only the webhook relay version" do
-      stream = Enum.find(Config.default_streams(), &(&1.name == "WEBHOOK_RECORDS"))
-      assert stream.subject == "addons.records.webhook.v1"
-      assert stream.processor == ServiceRadar.EventWriter.Processors.WebhookRecords
-    end
-
     test "stream subjects only match external data patterns" do
       streams = Config.default_streams()
 
@@ -73,7 +67,7 @@ defmodule ServiceRadar.EventWriter.InternalEventsExcludedTest do
         # merged availability history of monitored devices. The recovery stream's
         # routing is asserted by the pipeline test below.
         assert stream.subject =~
-                 ~r/(^addons\.records\.webhook\.v1$|events|logs|otel|netflow|scans|sweep|telemetry|metrics|analytics|falco|trivy|bmp|arancini|siem|pdns|flow|flows|inventory|mtr|rum\.beacons|availability\.transitions|vulnerability\.assessment\.transitions|exposure\.dimensions)/,
+                 ~r/(events|logs|otel|netflow|scans|sweep|telemetry|metrics|analytics|falco|trivy|bmp|arancini|siem|pdns|flow|flows|inventory|mtr|rum\.beacons|availability\.transitions|vulnerability\.assessment\.transitions|exposure\.dimensions)/,
                "Stream #{stream.name} has subject #{stream.subject} which may not be for external data"
       end
     end
