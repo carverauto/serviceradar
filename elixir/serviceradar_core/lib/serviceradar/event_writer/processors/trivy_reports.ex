@@ -60,8 +60,6 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
   The flag defaults to `false`.
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   import Bitwise
 
   alias ServiceRadar.Analytics.StarRocks.Destination
@@ -117,8 +115,6 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
     "info" => :informational,
     "informational" => :informational
   }
-
-  @impl true
   def table_name, do: "logs"
 
   @doc false
@@ -143,7 +139,6 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
     Application.get_env(:serviceradar_core, :trivy_scan_activity_events, false) == true
   end
 
-  @impl true
   def process_batch(messages) do
     entries =
       messages
@@ -244,7 +239,6 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
       {:error, e}
   end
 
-  @impl true
   def parse_message(%{data: _data, metadata: _metadata} = message) do
     case parse_entry(message) do
       %{event_row: event_row} -> event_row

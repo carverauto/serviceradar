@@ -1905,7 +1905,6 @@ if config_env() == :prod do
           name: "EVENTS",
           stream_name: "events",
           subject: "events.>",
-          processor: ServiceRadar.EventWriter.Processors.Events,
           batch_size: 100,
           batch_timeout: 1_000
         },
@@ -1913,7 +1912,6 @@ if config_env() == :prod do
           name: "PDNS_OCSF",
           stream_name: "events",
           subject: "pdns.ocsf",
-          processor: ServiceRadar.EventWriter.Processors.PowerDNS,
           batch_size: 100,
           batch_timeout: 1_000
         },
@@ -1925,7 +1923,6 @@ if config_env() == :prod do
           # working definition rides the shared `events` stream.
           stream_name: "events",
           subject: "falco.logs",
-          processor: ServiceRadar.EventWriter.Processors.FalcoEvents,
           batch_size: 100,
           batch_timeout: 1_000
         },
@@ -1958,7 +1955,6 @@ if config_env() == :prod do
           name: "OTEL_METRICS",
           stream_name: "events",
           subject: "otel.metrics.>",
-          processor: ServiceRadar.EventWriter.Processors.OtelMetrics,
           batch_size: 100,
           batch_timeout: 1_000
         },
@@ -1966,7 +1962,6 @@ if config_env() == :prod do
           name: "OTEL_TRACES",
           stream_name: "events",
           subject: "otel.traces.>",
-          processor: ServiceRadar.EventWriter.Processors.OtelTraces,
           batch_size: 100,
           batch_timeout: 1_000
         },
@@ -1982,7 +1977,6 @@ if config_env() == :prod do
           name: "METRICS",
           stream_name: "metrics",
           subject: "metrics.>",
-          processor: ServiceRadar.EventWriter.Processors.Metrics,
           batch_size: 500,
           batch_timeout: 500,
           stream_retention: "limits",
@@ -2033,7 +2027,6 @@ if config_env() == :prod do
           name: "ARANCINI_ROUTERS",
           stream_name: "ARANCINI_CAUSAL",
           subject: "arancini.routers.>",
-          processor: ServiceRadar.EventWriter.Processors.BmpRouterState,
           batch_size: 100,
           batch_timeout: 1_000
         },

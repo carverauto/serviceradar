@@ -1,6 +1,5 @@
 defmodule ServiceRadar.EventWriter.Processors.WebhookRecords do
   @moduledoc "Checks attested webhook relay records before publishing Events."
-  @behaviour ServiceRadar.EventWriter.Processor
 
   alias Ash.Error.Unknown
   alias ServiceRadar.Actors.SystemActor
@@ -13,11 +12,8 @@ defmodule ServiceRadar.EventWriter.Processors.WebhookRecords do
   require Logger
 
   @actor SystemActor.system(:webhook_edge)
-
-  @impl true
   def table_name, do: "webhook_receipts"
 
-  @impl true
   def process_batch(messages) do
     Enum.reduce_while(messages, {:ok, 0}, fn message, {:ok, count} ->
       case consume(message) do

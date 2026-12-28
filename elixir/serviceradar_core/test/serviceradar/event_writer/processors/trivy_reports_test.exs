@@ -1,7 +1,6 @@
 defmodule ServiceRadar.EventWriter.Processors.TrivyReportsTest do
   use ServiceRadar.DataCase, async: true
 
-  alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.TrivyReports
 
   describe "table_name/0" do
@@ -247,25 +246,6 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReportsTest do
       assert finding_row.class_uid == 2002
       assert finding_row.category_uid == 2
       assert finding_row.status == "Failure"
-    end
-  end
-
-  describe "pipeline routing" do
-    test "routes trivy subjects to trivy batcher" do
-      event = %{
-        data:
-          Jason.encode!(%{
-            "report_kind" => "VulnerabilityReport",
-            "summary" => %{"highCount" => 1}
-          }),
-        metadata: %{subject: "trivy.report.vulnerability"},
-        ack_data: %{}
-      }
-
-      message = Pipeline.transform(event, [])
-      routed = Pipeline.handle_message(:default, message, %{})
-
-      assert routed.batcher == :trivy
     end
   end
 end

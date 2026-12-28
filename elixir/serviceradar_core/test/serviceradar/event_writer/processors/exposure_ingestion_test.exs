@@ -6,7 +6,7 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureIngestionTest do
   alias ServiceRadar.Analytics.StarRocks.LoadSupervisor
   alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.ExposureSnapshotWarehouse
-  alias ServiceRadar.EventWriter.Pipeline
+  alias ServiceRadar.EventWriter.Processors.ExposureDimensions
   alias ServiceRadar.EventWriter.Processors.ExposureTransitions
 
   @moduletag :db_free
@@ -88,12 +88,10 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureIngestionTest do
     message = %Message{
       data: Jason.encode!(newest),
       metadata: %{subject: "vulnerability.assessment.transitions.3"},
-      acknowledger: {Pipeline, :ref, %{}}
+      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
     }
 
-    routed = Pipeline.handle_message(:default, message, %{})
-    assert Pipeline.processor_for_batcher(routed.batcher) == ExposureTransitions
-    task = Task.async(fn -> ingest([routed, encode(older)]) end)
+    task = Task.async(fn -> ingest([message, encode(older)]) end)
 
     assert_receive {:load, facts_http, "/api/serviceradar/exposure_facts/_stream_load", headers,
                     [fact]},
@@ -528,17 +526,10 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureIngestionTest do
     other_version =
       dimension("package", 102, %{"pkgver_ord" => 102, "installed_version" => "2.0"})
 
-    for kind <- ["cve", "package"] do
-      message = %Message{
-        data: Jason.encode!(dimension(kind, 1)),
-        metadata: %{subject: "exposure.dimensions.#{kind}"},
-        acknowledger: {Pipeline, :ref, %{}}
-      }
+    stream = Enum.find(Config.load().streams, &(&1.name == "EXPOSURE_DIMENSIONS"))
+    assert stream.subject == "exposure.dimensions.*"
 
-      assert Pipeline.handle_message(:default, message, %{}).batcher == :exposure_dimensions
-    end
-
-    processor = Pipeline.processor_for_batcher(:exposure_dimensions)
+    processor = ExposureDimensions
     messages = Enum.map([cve, older, cve, package, other_version], &encode/1)
     task = Task.async(fn -> processor.ingest_batch(messages, fn -> :ok end) end)
 
@@ -578,7 +569,7 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureIngestionTest do
   end
 
   test "dimension null clears are explicit and failed or filtered loads fail the batch" do
-    processor = Pipeline.processor_for_batcher(:exposure_dimensions)
+    processor = ExposureDimensions
 
     for kind <- ["cve", "package"], result <- [:commit, :failure, :filtered] do
       task =
@@ -599,7 +590,7 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureIngestionTest do
   end
 
   test "dimension validation rejects incomplete rows and the consumer requires StarRocks" do
-    processor = Pipeline.processor_for_batcher(:exposure_dimensions)
+    processor = ExposureDimensions
 
     for payload <- [
           Map.delete(dimension("cve", 1), "epss_score"),

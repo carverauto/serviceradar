@@ -8,6 +8,8 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
 
   use Supervisor
 
+  alias ServiceRadar.EventWriter.ConsumerReconciler
+
   def start_link(opts \\ []) do
     Supervisor.start_link(__MODULE__, opts)
   end
@@ -19,77 +21,76 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
 
   @spec children() :: [Supervisor.child_spec()]
   def children do
-    Enum.reject(
-      [
-        cluster_health_child(),
-        starrocks_node_memory_child(),
-        state_monitor_child(),
-        ingestion_lease_supervisor_child(),
-        ingestion_supervisor_child(),
-        status_handler_child(),
-        command_result_coordination_supervisor_child(),
-        command_status_handler_child(),
-        health_check_runner_supervisor_child(),
-        health_check_registrar_child(),
-        template_seeder_child(),
-        zen_rule_seeder_child(),
-        zen_rule_sync_child(),
-        rule_seeder_child(),
-        declarative_check_pack_seeder_child(),
-        notification_provider_seeder_child(),
-        notification_template_seeder_child(),
-        job_schedule_seeder_child(),
-        device_cleanup_settings_seeder_child(),
-        device_hostname_rdns_settings_seeder_child(),
-        role_profile_seeder_child(),
-        snmp_template_seeder_child(),
-        snmp_mib_shipped_catalog_seeder_child(),
-        mtr_settings_seeder_child(),
-        anomaly_config_seeder_child(),
-        anomaly_config_runtime_child(),
-        bumblebee_catalog_source_seeder_child(),
-        bumblebee_addon_package_seeder_child(),
-        netprobe_addon_package_seeder_child(),
-        otel_collector_addon_package_seeder_child(),
-        workload_identity_addon_package_seeder_child(),
-        endpoint_inventory_addon_package_seeder_child(),
-        anomaly_addon_profile_seeder_child(),
-        retired_producer_schedule_cleaner_child(),
-        sweep_schedule_reconciler_child(),
-        contract_registry_transition_child(),
-        ip_enrichment_scheduler_child(),
-        geolite_mmdb_scheduler_child(),
-        ipinfo_mmdb_scheduler_child(),
-        netflow_enrichment_dataset_scheduler_child(),
-        netflow_security_scheduler_child(),
-        netflow_cache_scheduler_child(),
-        vulnerability_check_scheduler_child(),
-        exposure_transition_relay_child(),
-        exposure_dimension_relay_child(),
-        device_risk_assessment_scheduler_child(),
-        armis_northbound_scheduler_child(),
-        mtr_baseline_scheduler_child(),
-        mtr_state_trigger_worker_child(),
-        mtr_consensus_worker_child(),
-        topology_state_scheduler_child(),
-        identity_maintenance_scheduler_child(),
-        self_scheduled_job_keeper_child(),
-        ansible_lifecycle_scheduler_child(),
-        ansible_callback_command_recovery_scheduler_child(),
-        ansible_secure_execution_recovery_scheduler_child(),
-        plugin_target_policy_scheduler_child(),
-        bumblebee_catalog_scheduler_child(),
-        cli_auth_scheduler_child(),
-        rum_policy_sync_child(),
-        webrtc_relay_monitor_child(),
-        Supervisor.child_spec(ServiceRadar.Camera.RecordingEventRelay, restart: :permanent),
-        Supervisor.child_spec(ServiceRadar.Audit.AuditEventRelay, restart: :permanent),
-        Supervisor.child_spec(ServiceRadar.Camera.RecordingEventReplay, restart: :permanent),
-        event_writer_child(),
-        horizon_topology_consumer_child()
-      ],
-      &is_nil/1
-    )
+    [
+      cluster_health_child(),
+      starrocks_node_memory_child(),
+      state_monitor_child(),
+      ingestion_lease_supervisor_child(),
+      ingestion_supervisor_child(),
+      status_handler_child(),
+      command_result_coordination_supervisor_child(),
+      command_status_handler_child(),
+      health_check_runner_supervisor_child(),
+      health_check_registrar_child(),
+      template_seeder_child(),
+      zen_rule_seeder_child(),
+      zen_rule_sync_child(),
+      rule_seeder_child(),
+      declarative_check_pack_seeder_child(),
+      notification_provider_seeder_child(),
+      notification_template_seeder_child(),
+      job_schedule_seeder_child(),
+      device_cleanup_settings_seeder_child(),
+      device_hostname_rdns_settings_seeder_child(),
+      role_profile_seeder_child(),
+      snmp_template_seeder_child(),
+      snmp_mib_shipped_catalog_seeder_child(),
+      mtr_settings_seeder_child(),
+      anomaly_config_seeder_child(),
+      anomaly_config_runtime_child(),
+      bumblebee_catalog_source_seeder_child(),
+      bumblebee_addon_package_seeder_child(),
+      netprobe_addon_package_seeder_child(),
+      otel_collector_addon_package_seeder_child(),
+      workload_identity_addon_package_seeder_child(),
+      endpoint_inventory_addon_package_seeder_child(),
+      anomaly_addon_profile_seeder_child(),
+      retired_producer_schedule_cleaner_child(),
+      sweep_schedule_reconciler_child(),
+      contract_registry_transition_child(),
+      ip_enrichment_scheduler_child(),
+      geolite_mmdb_scheduler_child(),
+      ipinfo_mmdb_scheduler_child(),
+      netflow_enrichment_dataset_scheduler_child(),
+      netflow_security_scheduler_child(),
+      netflow_cache_scheduler_child(),
+      vulnerability_check_scheduler_child(),
+      exposure_transition_relay_child(),
+      exposure_dimension_relay_child(),
+      device_risk_assessment_scheduler_child(),
+      armis_northbound_scheduler_child(),
+      mtr_baseline_scheduler_child(),
+      mtr_state_trigger_worker_child(),
+      mtr_consensus_worker_child(),
+      topology_state_scheduler_child(),
+      identity_maintenance_scheduler_child(),
+      self_scheduled_job_keeper_child(),
+      ansible_lifecycle_scheduler_child(),
+      ansible_callback_command_recovery_scheduler_child(),
+      ansible_secure_execution_recovery_scheduler_child(),
+      plugin_target_policy_scheduler_child(),
+      bumblebee_catalog_scheduler_child(),
+      cli_auth_scheduler_child(),
+      rum_policy_sync_child(),
+      webrtc_relay_monitor_child(),
+      Supervisor.child_spec(ServiceRadar.Camera.RecordingEventRelay, restart: :permanent),
+      Supervisor.child_spec(ServiceRadar.Audit.AuditEventRelay, restart: :permanent),
+      Supervisor.child_spec(ServiceRadar.Camera.RecordingEventReplay, restart: :permanent),
+      event_writer_coordinator_children(),
+      horizon_topology_consumer_child()
+    ]
+    |> List.flatten()
+    |> Enum.reject(&is_nil/1)
   end
 
   defp cluster_health_child do
@@ -502,16 +503,27 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
     end
   end
 
-  # Only EventWriter's single-owner duties: every core replica runs the workers
-  # (see ServiceRadar.Application).
+  # Shared JetStream consumer reconciliation, lag reporting, flow correlation,
+  # and add-on record stream duties run on the coordinator for either writer.
   defp writer_enabled? do
-    ServiceRadar.EventWriter.Supervisor.enabled?() or
+    ServiceRadar.EventWriter.Config.enabled?() or
       ServiceRadar.TelemetryWriter.Supervisor.enabled?()
   end
 
-  defp event_writer_child do
+  defp event_writer_coordinator_children do
     if writer_enabled?() do
-      Supervisor.child_spec(ServiceRadar.EventWriter.CoordinatorSupervisor, restart: :permanent)
+      owned = ConsumerReconciler.default_config()
+
+      [
+        {ConsumerReconciler, config: owned},
+        ServiceRadar.Edge.PipelineStats,
+        {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
+        ServiceRadar.FlowAttribution.Correlator,
+        ServiceRadar.Edge.AddonRecordsStream,
+        ServiceRadar.Edge.AddonReturns
+      ]
+    else
+      []
     end
   end
 

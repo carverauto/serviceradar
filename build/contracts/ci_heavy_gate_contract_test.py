@@ -106,7 +106,6 @@ FIXED_EXTERNAL_RESOURCE_PATHS = (
     "test/serviceradar/network_discovery/horizon_egress_prune_dgraph_test.exs",
     "test/serviceradar/network_discovery/mapper_dgraph_projection_test.exs",
     "test/serviceradar/observability/mtr_graph_integration_test.exs",
-    "test/serviceradar/scans/adhoc_scan_nats_e2e_test.exs",
 )
 SERIAL_COMPOSITE_CHECK_SRCS = (
     "test/serviceradar/composite_checks/composite_check_test.exs",
@@ -210,7 +209,6 @@ def ordinary_core_test_sources() -> tuple[str, ...]:
         DATABASE_BOOTSTRAP_SOURCE,
         "test/serviceradar/edge/agent_command_bus_rpc_registry_test.exs",
         "test/serviceradar/observability/stateful_alert_engine/peer_readiness_test.exs",
-        "test/serviceradar/event_writer/shared_durable_nats_test.exs",
         "test/serviceradar/event_writer/flow_startup_warnings_nats_test.exs",
         "test/serviceradar/flow_attribution/observations_nats_test.exs",
         "test/serviceradar/edge/addon_returns_nats_test.exs",

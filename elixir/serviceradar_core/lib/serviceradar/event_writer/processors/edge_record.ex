@@ -78,8 +78,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   `rpc` command the harness uses, can install it.
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   alias OpenTelemetry.Tracer
   alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Dgraph.TransientError
@@ -103,8 +101,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   require Logger
 
   @ash_inputs [Ash.Changeset, Ash.Query, Ash.ActionInput]
-
-  @impl true
   def table_name, do: "event_ledger"
 
   @doc """
@@ -114,7 +110,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   `ServiceRadar.EventWriter.EdgeRecordRefusedError`, so it is dead-lettered at once. `count` is the
   records ingested.
   """
-  @impl true
   def process_batch(messages, batch_opts \\ []) do
     batch_started_monotonic = System.monotonic_time()
 

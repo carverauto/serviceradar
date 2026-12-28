@@ -14,8 +14,6 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
 
   alias ServiceRadar.Analytics.StarRocks
   alias ServiceRadar.Analytics.StarRocks.Rows
-  alias ServiceRadar.EventWriter.Processors.Events
-  alias ServiceRadar.EventWriter.Processors.HorizonProjection
   alias ServiceRadarSRQL.Native
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Mcp.Docs
@@ -33,7 +31,35 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
   @horizon_traces_scope %{permissions: MapSet.new(["observability.traces.view"])}
 
   defp ocsf_row(payload) do
-    Events.parse_message(%{data: Jason.encode!(payload), metadata: %{subject: "events.ocsf.processed"}})
+    {:ok, time, _offset} = DateTime.from_iso8601(payload["time"])
+
+    %{
+      time: time,
+      log_name: payload["log_name"],
+      unmapped: payload["unmapped"]
+    }
+  end
+
+  defp project_bgp_rows(rows) do
+    Enum.map(rows, fn %{time: time, unmapped: u} ->
+      %{
+        time: time,
+        event_id: u["event_id"],
+        kind: u["kind"] || u["event_type"] || "unknown",
+        level: u["level"] || "info",
+        prefix: u["covering_prefix"] || u["observed_prefix"] || u["watched_prefix"] || "",
+        origin_asn: u["origin_asn"] || u["observed_origin_asn"],
+        as_path: u["as_path"] || u["observed_as_path"] || [],
+        rpki_status: u["rpki_status"] || "unknown",
+        caida_leak_inference: u["caida_leak_inference"] || "none",
+        watchlist_id: u["watchlist_id"] || "",
+        client_label: u["label"] || "",
+        pathsense_score: u["pathsense_score"],
+        pathsense_band: u["pathsense_band"] || "",
+        pathsense_model_date: u["pathsense_model_date"] || "",
+        raw_data: u
+      }
+    end)
   end
 
   defp bgp_anomaly_row(id, overrides \\ %{}, time \\ "2026-12-03T16:05:00Z") do
@@ -567,9 +593,9 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
   # ----------------------------------------------------------------------------
 
   describe "Tier 3 — Cross-feature pairwise parity across Projection, SRQL, Catalog, and UI" do
-    test "T3-01: HorizonProjection -> Rows.encode columns match Rust BGP_SPEC SELECT columns" do
-      %{bgp_events: [projected]} =
-        HorizonProjection.build_projections([
+    test "T3-01: projected BGP rows -> Rows.encode columns match Rust BGP_SPEC SELECT columns" do
+      [projected] =
+        project_bgp_rows([
           bgp_anomaly_row("bgp-t3-1", %{
             "pathsense_score" => 0.55,
             "pathsense_band" => "unusual",
@@ -630,7 +656,7 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       assert invalid_sorted["sort_field"] == "time"
 
       # Nullable PathSense fields on minimal OCSF events must not break Catalog enums contract.
-      %{bgp_events: [minimal]} = HorizonProjection.build_projections([bgp_anomaly_row("bgp-min-1")])
+      [minimal] = project_bgp_rows([bgp_anomaly_row("bgp-min-1")])
       string_row = Map.new(minimal, fn {k, v} -> {Atom.to_string(k), v} end)
 
       for {enum_field, allowed} <- Map.get(bgp_meta, "enums", %{}) do
@@ -649,8 +675,8 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       assert Enum.at(col_names, 12) == "pathsense_band"
       assert Enum.at(col_names, 13) == "pathsense_model_date"
 
-      %{bgp_events: [projected]} =
-        HorizonProjection.build_projections([
+      [projected] =
+        project_bgp_rows([
           bgp_anomaly_row("bgp-t3-3", %{
             "pathsense_score" => 0.875,
             "pathsense_band" => "unusual",
@@ -802,7 +828,7 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
         })
       ]
 
-      %{bgp_events: projected} = HorizonProjection.build_projections(ocsf_events)
+      projected = project_bgp_rows(ocsf_events)
       encoded_rows = Rows.encode(:horizon_bgp_events, projected)
 
       ref_encoded = Enum.find(encoded_rows, &(&1["event_id"] == "bgp-e2e-ref"))

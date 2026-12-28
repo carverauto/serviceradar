@@ -1,6 +1,5 @@
 defmodule ServiceRadar.EventWriter.Processors.ExposureSnapshots do
   @moduledoc "Consumes retained start/page/end envelopes; an end marker alone never completes a generation."
-  @behaviour ServiceRadar.EventWriter.Processor
 
   alias ServiceRadar.Analytics.StarRocks.Destination
   alias ServiceRadar.EventWriter.ExposureDelivery
@@ -10,10 +9,8 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureSnapshots do
   alias ServiceRadar.Inventory.ExposureSnapshotFinalizer, as: Finalizer
   alias ServiceRadar.Inventory.ExposureSnapshotState, as: State
 
-  @impl true
   def table_name, do: "exposure_facts"
 
-  @impl true
   def process_batch(messages) do
     if Destination.enabled?() do
       Enum.reduce_while(messages, {:ok, 0}, fn message, {:ok, count} ->

@@ -9,7 +9,6 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.EventWriter.PluginDeviceAttribution
-  alias ServiceRadar.EventWriter.Processors.Events
   alias Serviceradar.Metric.V1.IngestIdentity
   alias Serviceradar.Metric.V1.Metric
   alias Serviceradar.Metric.V1.MetricBatch
@@ -271,9 +270,17 @@ defmodule ServiceRadar.EventWriter.PluginDeviceAttributionTest do
       "metadata" => %{"service_radar" => service_radar}
     }
 
-    Events.parse_message(%{
-      data: Jason.encode!(payload),
-      metadata: %{subject: "events.ocsf.processed"}
-    })
+    %{
+      id: payload["id"],
+      time: ~U[2026-01-01 00:00:00Z],
+      class_uid: payload["class_uid"],
+      category_uid: payload["category_uid"],
+      type_uid: payload["type_uid"],
+      activity_id: payload["activity_id"],
+      severity_id: payload["severity_id"],
+      message: payload["message"],
+      device: payload["device"],
+      metadata: payload["metadata"]
+    }
   end
 end

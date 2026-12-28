@@ -8,10 +8,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
 
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.EventWriter.OCSF
-  alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
-  alias ServiceRadar.EventWriter.Processors.Events
-  alias ServiceRadar.EventWriter.Processors.Metrics
   alias Serviceradar.Metric.V1.IngestIdentity
   alias Serviceradar.Metric.V1.Metric
   alias Serviceradar.Metric.V1.MetricBatch
@@ -249,72 +246,6 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
     assert Enum.any?(history, &(&1.event_type == :recovered))
   end
 
-  # The metrics stream processor is the only production path from a stored
-  # metric point to the engine; a metric rule it never admits cannot fire.
-  test "metric rules evaluate points ingested through the metrics stream", %{actor: actor} do
-    unique = System.unique_integer([:positive])
-    metric_name = "reported_samples_#{unique}"
-    device_ref = "test:device-#{unique}"
-    alert_title = "Device silent #{unique}"
-
-    {:ok, _rule} =
-      StatefulAlertRule
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          name: "device-silent-#{unique}",
-          enabled: true,
-          signal: :metric,
-          match: %{
-            "metric_name" => metric_name,
-            "condition" => %{"comparison" => "lte", "threshold" => 0}
-          },
-          group_by: ["device_ref"],
-          threshold: 3,
-          window_seconds: 600,
-          bucket_seconds: 60,
-          cooldown_seconds: 60,
-          renotify_seconds: 3600,
-          event: %{
-            "log_name" => "alert.test.silent",
-            "message" => "Device {device_ref} is silent"
-          },
-          alert: %{"title" => alert_title, "severity" => "warning"}
-        },
-        actor: actor
-      )
-      |> Ash.create()
-
-    now = DateTime.utc_now()
-
-    point = fn minutes_ago ->
-      metric_message(metric_name, device_ref, 0.0, DateTime.shift(now, minute: -minutes_ago))
-    end
-
-    active_alerts = fn ->
-      Alert
-      |> Ash.Query.for_read(:active, %{}, actor: actor)
-      |> Ash.read!()
-      |> Page.unwrap!()
-      |> Enum.filter(&(&1.title == alert_title))
-    end
-
-    # A redelivered batch rewrites the same stored points; counted again, the
-    # two points would reach the threshold of three.
-    batch = [point.(2), point.(1)]
-    assert {:ok, 2} = Metrics.process_batch(batch)
-    assert {:ok, _count} = Metrics.process_batch(batch)
-    TestSupport.complete_alert_effects!()
-    assert active_alerts.() == []
-
-    assert {:ok, 1} = Metrics.process_batch([point.(0)])
-    TestSupport.complete_alert_effects!()
-
-    assert [alert] = active_alerts.()
-    assert alert.metadata["incident_group_values"] == %{"device_ref" => device_ref}
-    assert alert.metadata["incident_window_count"] == 3
-  end
-
   test "groups endpoint vulnerability findings by OCSF device uid", %{actor: actor} do
     unique = System.unique_integer([:positive])
     device_uid = "sr:endpoint-vuln-device-#{unique}"
@@ -479,20 +410,11 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
       "source_subject" => subject
     }
 
-    broadway_message =
-      Pipeline.transform(
-        %{
-          data: Jason.encode!(payload),
-          metadata: %{subject: subject, received_at: DateTime.utc_now()},
-          ack_data: %{}
-        },
-        []
-      )
-
-    message = Pipeline.handle_message(:default, broadway_message, %{})
-
-    assert message.batcher == :analytics_predictions
-    assert AnalyticsSignals.table_name() == "ocsf_events"
+    message = %Broadway.Message{
+      data: Jason.encode!(payload),
+      metadata: %{subject: subject, received_at: DateTime.utc_now()},
+      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
+    }
 
     row = AnalyticsSignals.parse_message(%{data: message.data, metadata: message.metadata})
 
@@ -1760,147 +1682,6 @@ defmodule ServiceRadar.Observability.StatefulAlertEngineTest do
     # whichever revision happens to be current when a worker runs.
     assert count_alerts.(title_v1) == 1
     assert count_alerts.(title_v2) == 0
-  end
-
-  # JetStream may redeliver a failed webhook batch after a later batch has
-  # already been evaluated. The incident must follow GitHub's source times.
-  test "GitHub terminal outcomes evaluate in source-time order across redelivered batches", %{
-    actor: actor
-  } do
-    unique = System.unique_integer([:positive])
-    alert_title = "GitHub deployment failed #{unique}"
-    {:ok, pack} = ServiceRadar.Catalog.BuiltinPacks.get_pack("github-alerts")
-
-    template =
-      Enum.find(pack.rules, &(&1.normalized["name"] == "github_deployment_status_failure")).normalized
-
-    {:ok, _rule} =
-      StatefulAlertRule
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          name: "github-deployments-#{unique}",
-          enabled: true,
-          signal: :event,
-          match: template["match"],
-          group_by: template["group_by"],
-          threshold: template["threshold"],
-          window_seconds: template["window_seconds"],
-          bucket_seconds: template["bucket_seconds"],
-          cooldown_seconds: template["cooldown_seconds"],
-          renotify_seconds: template["renotify_seconds"],
-          event: template["event"],
-          alert: Map.put(template["alert"], "title", alert_title)
-        },
-        actor: actor
-      )
-      |> Ash.create()
-
-    system = ServiceRadar.Actors.SystemActor.system(:webhook_ordering_test)
-
-    secret =
-      CredentialIntegrationFixtures.secret!(
-        provider: "github-webhook",
-        credential_kind: :opaque,
-        secret_payload: "synthetic-signing-key"
-      )
-
-    endpoint = fn ->
-      Ash.create!(
-        Endpoint,
-        %{
-          name: "synthetic-#{System.unique_integer([:positive])}",
-          enabled: true,
-          credential_id: secret.id,
-          subscriptions: ["deployment_status"],
-          organizations: ["example"]
-        },
-        action: :create,
-        actor: system
-      )
-    end
-
-    now = DateTime.truncate(DateTime.utc_now(), :second)
-
-    delivery = fn ep, state, seconds_ago ->
-      payload = %{
-        "repository" => %{"id" => 4242, "full_name" => "example/widget"},
-        "deployment" => %{"environment" => "blue", "sha" => "def456"},
-        "deployment_status" => %{
-          "state" => state,
-          "created_at" => now |> DateTime.shift(second: -seconds_ago) |> DateTime.to_iso8601()
-        }
-      }
-
-      {:ok, event} = GitHub.normalize(ep, Ecto.UUID.generate(), "deployment_status", payload, now)
-      event
-    end
-
-    evaluate = fn event ->
-      message = %{
-        data: Jason.encode!(event),
-        metadata: %{subject: "events.internal.webhooks.github"}
-      }
-
-      assert {:ok, _} = Events.process_batch([message])
-      TestSupport.complete_alert_effects!()
-
-      %{rows: [[unmapped]]} =
-        Repo.query!("SELECT unmapped FROM platform.ocsf_events WHERE id = $1", [
-          Ecto.UUID.dump!(event.id)
-        ])
-
-      unmapped["log_attributes"]["current"]
-    end
-
-    group_time = fn event ->
-      %{rows: rows} =
-        Repo.query!(
-          "SELECT occurred_at FROM platform.webhook_group_times WHERE endpoint_id=$1 AND group_id=$2",
-          Ingress.group_key(event.unmapped["log_attributes"])
-        )
-
-      List.flatten(rows)
-    end
-
-    # Ingress never recorded these as published, as when JetStream stores an
-    # event but its PubAck times out. Consumption alone must order them: the
-    # failure batch is redelivered after the newer success evaluated.
-    ep = endpoint.()
-    failure = delivery.(ep, "failure", 120)
-    success = delivery.(ep, "success", 60)
-    assert group_time.(success) == []
-    assert evaluate.(success) == "true"
-    assert [stored] = group_time.(success)
-    assert NaiveDateTime.compare(stored, DateTime.to_naive(success.time)) == :eq
-    assert evaluate.(failure) == "false"
-    assert active_alerts_by_title(actor, alert_title) == []
-
-    # A success then a newer failure: the redelivered success cannot resolve it.
-    ep = endpoint.()
-    success = delivery.(ep, "success", 120)
-    failure = delivery.(ep, "failure", 60)
-    assert evaluate.(failure) == "true"
-    assert [open] = active_alerts_by_title(actor, alert_title)
-    assert evaluate.(success) == "false"
-    assert [^open] = active_alerts_by_title(actor, alert_title)
-
-    # The ordinary newer success still resolves the incident.
-    recovery = delivery.(ep, "success", 10)
-    assert evaluate.(recovery) == "true"
-    assert active_alerts_by_title(actor, alert_title) == []
-
-    # Repeated failures further apart than the stock 300 second incident gap
-    # keep the one incident open until a newer success.
-    ep = endpoint.()
-    assert evaluate.(delivery.(ep, "failure", 900)) == "true"
-    assert [open] = active_alerts_by_title(actor, alert_title)
-    assert evaluate.(delivery.(ep, "failure", 30)) == "true"
-    assert [updated] = active_alerts_by_title(actor, alert_title)
-    assert updated.id == open.id
-    assert updated.metadata["incident_occurrence_count"] == 2
-    assert evaluate.(delivery.(ep, "success", 5)) == "true"
-    assert active_alerts_by_title(actor, alert_title) == []
   end
 
   defp active_alerts_by_title(actor, title) do

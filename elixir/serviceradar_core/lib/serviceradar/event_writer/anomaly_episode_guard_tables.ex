@@ -22,7 +22,7 @@ defmodule ServiceRadar.EventWriter.AnomalyEpisodeGuardTables do
 
   def child do
     if ServiceRadar.TelemetryWriter.Supervisor.enabled?() or
-         ServiceRadar.EventWriter.Supervisor.enabled?() do
+         ServiceRadar.EventWriter.Config.enabled?() do
       __MODULE__
     end
   end

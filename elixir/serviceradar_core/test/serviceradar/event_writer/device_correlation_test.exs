@@ -5,7 +5,6 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
   alias ServiceRadar.EventWriter.DeviceCorrelation
   alias ServiceRadar.EventWriter.DeviceCorrelationCache
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
-  alias ServiceRadar.EventWriter.Processors.FalcoEvents
   alias ServiceRadar.EventWriter.Processors.TrivyReports
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Ingestion.RuntimeMetrics
@@ -196,28 +195,11 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     refute_receive {:device_correlation_cache, %{result: :ambiguous_name}}, 50
   end
 
-  test "Falco and Trivy do not synthesize or correlate through agent-<hostname> without agent_id",
+  test "Trivy does not synthesize or correlate through agent-<hostname> without agent_id",
        %{actor: actor, unique: unique} do
     node_name = "no-inferred-#{unique}.example.com"
     device = create_device!(actor, "sr:no-inferred-device-#{unique}")
     create_agent!(actor, "agent-#{node_name}", device.uid)
-
-    falco_row =
-      FalcoEvents.parse_message(%{
-        data:
-          Jason.encode!(%{
-            "output" => "Falco event without agent id",
-            "priority" => "Warning",
-            "rule" => "No Inferred Agent Rule",
-            "time" => "2026-03-03T05:56:49.684779242Z",
-            "hostname" => node_name,
-            "output_fields" => %{"k8s.node.name" => node_name}
-          }),
-        metadata: %{subject: "falco.logs"}
-      })
-
-    assert falco_row.metadata["service_radar"]["agent_id"] == nil
-    assert falco_row.metadata["service_radar"]["device_uid"] == nil
 
     trivy_row =
       TrivyReports.parse_message(%{
@@ -332,43 +314,6 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
 
     assert row.metadata["service_radar"]["device_uid"] == device.uid
     assert row.metadata["service_radar"]["pod_uid"] == pod_uid
-    assert row.device[:uid] == device.uid
-  end
-
-  test "Falco finding normalization uses workload identity by namespace and pod name", %{
-    partition: partition,
-    device: device,
-    agent_id: agent_id,
-    unique: unique
-  } do
-    pod_name = "falco-api-#{unique}"
-
-    insert_workload_identity!(partition,
-      agent_id: agent_id,
-      container_id: "falco-container-#{unique}",
-      pod_namespace: "demo",
-      pod_name: pod_name
-    )
-
-    row =
-      FalcoEvents.parse_message(%{
-        data:
-          Jason.encode!(%{
-            "output" => "Falco event from workload identity",
-            "priority" => "Warning",
-            "rule" => "Workload Identity Correlation",
-            "time" => "2026-03-03T05:56:49.684779242Z",
-            "output_fields" => %{
-              "container.id" => "falco-container-#{unique}",
-              "k8s.ns.name" => "demo",
-              "k8s.pod.name" => pod_name,
-              "service_radar.partition" => partition
-            }
-          }),
-        metadata: %{subject: "falco.logs"}
-      })
-
-    assert row.metadata["service_radar"]["device_uid"] == device.uid
     assert row.device[:uid] == device.uid
   end
 

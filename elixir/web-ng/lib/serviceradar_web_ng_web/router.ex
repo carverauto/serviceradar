@@ -1518,11 +1518,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     live_dashboard("/dashboard",
       on_mount: [{ServiceRadarWebNGWeb.UserAuth, :require_dev_tools_access}],
-      metrics: ServiceRadarWebNGWeb.Telemetry,
-      additional_pages: [
-        # EventWriter runs one pipeline per consumer group; list whichever are running.
-        broadway: BroadwayDashboard
-      ]
+      metrics: ServiceRadarWebNGWeb.Telemetry
     )
 
     forward("/mailbox", Plug.Swoosh.MailboxPreview)

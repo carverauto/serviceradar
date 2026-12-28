@@ -38,7 +38,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
   alias Serviceradar.Edge.V1.SyncPageBatchV1
   alias Serviceradar.Edge.V1.SyncPopulationReportV1
   alias ServiceRadar.EventWriter.EdgeRecordTransientError
-  alias ServiceRadar.EventWriter.Pipeline
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Partition
@@ -363,14 +362,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
             stream_sequence: 1
           }
         },
-        acknowledger:
-          {Pipeline, :ack_ref,
-           %{
-             ack_fun: fn action ->
-               send(test, {:ack_action, action})
-               :ok
-             end
-           }}
+        acknowledger: {Broadway.NoopAcknowledger, nil, nil}
       }
 
       {result, log} = with_log(fn -> EdgeRecord.process_batch([message]) end)
@@ -379,9 +371,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
       assert inspect(transient.reason) =~ "sync_ingest_queue_unavailable"
       refute log =~ "[error]"
       assert ledger_count(frame.record) == 0
-
-      Pipeline.ack(:ack_ref, [], [Message.failed(failed, transient)])
-      assert_received {:ack_action, {:nack, 10_000}}
     end
 
     test "coordinator handoff between receiving a chunk and committing it nacks and redelivers without losing records" do
@@ -441,9 +430,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
       assert inspect(transient.reason) =~ "sync_ingest_queue_unavailable"
       refute first_log =~ "[error]"
       assert ledger_count(frame.record) == 0
-
-      Pipeline.ack(:ack_ref, [], [Message.failed(failed, transient)])
-      assert_received {:ack_action, {:nack, 10_000}}
 
       # Start replacement coordinator queue and redeliver the chunk; all records commit cleanly.
       Application.put_env(:serviceradar_core, :sync_ingestor_coalesce_ms, 20)
@@ -520,9 +506,6 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
 
       refute log =~ "[error]"
       assert ledger_count(frame.record) == 0
-
-      Pipeline.ack(:ack_ref, [], [Message.failed(failed, transient)])
-      assert_received {:ack_action, {:nack, 10_000}}
 
       source =
         IntegrationSource.get_by_id!(source_id, actor: SystemActor.system(:edge_record_test))
@@ -660,14 +643,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordDiscoveryDbTest do
           stream_sequence: stream_sequence
         }
       },
-      acknowledger:
-        {Pipeline, :ack_ref,
-         %{
-           ack_fun: fn action ->
-             send(test_pid, {:ack_action, action})
-             :ok
-           end
-         }}
+      acknowledger: {Broadway.NoopAcknowledger, nil, nil}
     }
   end
 

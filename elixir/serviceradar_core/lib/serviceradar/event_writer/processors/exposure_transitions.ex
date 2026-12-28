@@ -13,8 +13,6 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureTransitions do
   generation remains a separate recovery protocol.
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   alias ServiceRadar.Analytics.StarRocks.Destination
   alias ServiceRadar.EventWriter.ExposureDelivery
   alias ServiceRadar.EventWriter.ExposureLifecycle
@@ -24,11 +22,8 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureTransitions do
                state source_scope severity cvss_score kev exploit_available fix_available
                first_exposed_at resolved_at changed_at)
   @ranks %{"none" => 0, "unknown" => 0, "low" => 1, "medium" => 2, "high" => 3, "critical" => 4}
-
-  @impl true
   def table_name, do: "exposure_facts"
 
-  @impl true
   def process_batch(messages) do
     if Destination.enabled?() do
       ExposureDelivery.run(messages, &ingest_batch/2)

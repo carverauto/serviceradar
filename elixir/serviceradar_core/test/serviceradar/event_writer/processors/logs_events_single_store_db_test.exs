@@ -11,7 +11,6 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
 
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Analytics.StarRocks
-  alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.Logs
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadar.Repo
@@ -22,18 +21,6 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
   alias ServiceRadar.TestSupport.StreamLoadFE
 
   @moduletag :integration
-
-  # The CNPG ocsf_events fields the warehouse row did not carry before
-  # priv/starrocks/0036. Documents load as JSON text.
-  @event_fields %{
-    "actor" => %{"user" => %{"name" => "operator-example"}},
-    "src_endpoint" => %{"ip" => "192.0.2.10", "port" => 51_000},
-    "dst_endpoint" => %{"ip" => "198.51.100.20", "port" => 443},
-    "status_code" => "E-EXAMPLE-01",
-    "status_detail" => "synthetic status detail",
-    "log_version" => "1.7.0",
-    "raw_data" => "synthetic raw payload"
-  }
 
   # The CNPG logs fields the warehouse row did not carry before
   # priv/starrocks/0048. Attributes load as the text CNPG stores.
@@ -151,7 +138,7 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     assert ocsf_shadow.rows == [[0]]
   end
 
-  for dataset <- [:logs, :events] do
+  for dataset <- [:logs] do
     @dataset dataset
 
     test "#{dataset} are loaded into an enabled warehouse and not written to CNPG",
@@ -200,26 +187,6 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     Logs.process_batch([%{data: Jason.encode!(payload), metadata: %{subject: "logs.app"}}])
   end
 
-  defp process(:events, marker) do
-    payload = %{
-      "id" => Ecto.UUID.generate(),
-      "time" => DateTime.to_iso8601(DateTime.utc_now()),
-      "class_uid" => 1008,
-      "category_uid" => 1,
-      "type_uid" => 100_801,
-      "activity_id" => 1,
-      "severity_id" => 1,
-      "message" => marker
-    }
-
-    Events.process_batch([
-      %{
-        data: Jason.encode!(Map.merge(payload, @event_fields)),
-        metadata: %{subject: "events.ocsf.processed"}
-      }
-    ])
-  end
-
   defp assert_carries_cnpg_fields(:logs, row) do
     assert Map.take(row, Map.keys(@log_fields)) == @log_fields
 
@@ -231,23 +198,10 @@ defmodule ServiceRadar.EventWriter.Processors.LogsEventsSingleStoreDBTest do
     assert is_binary(row["created_at"])
   end
 
-  defp assert_carries_cnpg_fields(:events, row) do
-    for {field, expected} <- @event_fields do
-      loaded = if is_map(expected), do: Jason.decode!(row[field] || "null"), else: row[field]
-      assert loaded == expected, "#{field} was not carried: #{inspect(row[field])}"
-    end
-
-    assert is_binary(row["created_at"])
-  end
-
   defp loaded_marker(:logs, row), do: row["body"]
-  defp loaded_marker(:events, row), do: row["message"]
 
   defp cnpg_count(:logs, marker),
     do: count("SELECT count(*) FROM platform.logs WHERE body = $1", marker)
-
-  defp cnpg_count(:events, marker),
-    do: count("SELECT count(*) FROM platform.ocsf_events WHERE message = $1", marker)
 
   defp count(sql, marker) do
     %{rows: [[count]]} = SQL.query!(Repo, sql, [marker])

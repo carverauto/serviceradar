@@ -1,7 +1,6 @@
 defmodule ServiceRadarWebNG.Observability.SignalDisplayTest do
   use ExUnit.Case, async: true
 
-  alias ServiceRadar.EventWriter.Processors.FalcoEvents
   alias ServiceRadar.Plugins.DisplayContract
   alias ServiceRadarWebNG.Observability.SignalDisplay
 
@@ -133,25 +132,15 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplayTest do
   end
 
   test "classifies Falco's producer fallback event time separately from its stored UTC time" do
-    payload = %{
-      "output" => "Unexpected connection to K8s API Server from container",
-      "priority" => "Warning",
-      "rule" => "Contact K8S API Server From Container",
-      "time" => "2026-03-03T05:56:44.079252771Z",
-      "output_fields" => %{"evt.type" => "connect"}
-    }
-
-    row =
-      FalcoEvents.parse_message(%{
-        data: Jason.encode!(payload),
-        metadata: %{subject: "falco.warning.contact_k8s"}
-      })
-
     event = %{
-      "log_provider" => row.log_provider,
-      "log_name" => row.log_name,
-      "time" => DateTime.to_iso8601(row.time),
-      "metadata" => row.metadata
+      "log_provider" => "falco",
+      "log_name" => "falco.warning.contact_k8s",
+      "time" => "2026-03-03T05:56:44.079252Z",
+      "metadata" => %{
+        "service_radar" => %{
+          "observed_time_unix_nano" => 1_772_517_404_079_252_771
+        }
+      }
     }
 
     assert {:ok, widgets} = SignalDisplay.render_record(event)

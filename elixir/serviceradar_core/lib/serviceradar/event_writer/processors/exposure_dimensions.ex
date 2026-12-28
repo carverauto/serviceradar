@@ -4,7 +4,6 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureDimensions do
   Both loads must succeed before acknowledgement. No ordinal allocation or
   CNPG lookup occurs here; the publisher owns identity and descriptive values.
   """
-  @behaviour ServiceRadar.EventWriter.Processor
 
   alias ServiceRadar.Analytics.StarRocks.Destination
   alias ServiceRadar.EventWriter.ExposureDelivery
@@ -12,11 +11,8 @@ defmodule ServiceRadar.EventWriter.Processors.ExposureDimensions do
   @max_bigint 9_223_372_036_854_775_807
   @cve_fields ~w(cve_ord cve_id epss_score transition_seq updated_at)
   @package_fields ~w(pkgver_ord pkg_ord package_identity_key package_name installed_version transition_seq updated_at)
-
-  @impl true
   def table_name, do: "exposure_cve_dim"
 
-  @impl true
   def process_batch(messages) do
     if Destination.enabled?() do
       with {:ok, _} <- decode(messages) do

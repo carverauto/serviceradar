@@ -7,7 +7,6 @@ defmodule ServiceRadar.EventWriter.AxisEventRuleTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.EventWriter.AxisEventRule
-  alias ServiceRadar.EventWriter.Processors.Events
 
   @states_path Path.expand(
                  "../../../../../go/cmd/wasm-plugins/axis/testdata/axis_event_states.json",
@@ -49,30 +48,34 @@ defmodule ServiceRadar.EventWriter.AxisEventRuleTest do
   end
 
   defp store(topic, data, provider \\ "axis-camera") do
-    Events.parse_message(%{
-      data:
-        Jason.encode!(%{
-          "id" => "axis-ws-invented",
-          "time" => "2026-01-01T00:00:00Z",
-          "class_uid" => 1008,
-          "category_uid" => 1,
-          "type_uid" => 100_801,
-          "activity_id" => 1,
-          "severity_id" => 1,
-          "severity" => "Informational",
-          "log_level" => "informational",
-          "message" => "AXIS event: " <> topic,
-          "log_provider" => provider,
-          "log_name" => "vapix_events",
-          "unmapped" => %{
-            "axis_ws_payload" => %{
-              "params" => %{
-                "notification" => %{"topic" => topic, "message" => %{"data" => data}}
-              }
+    classified =
+      AxisEventRule.put_classification(%{
+        "id" => "axis-ws-invented",
+        "time" => "2026-01-01T00:00:00Z",
+        "class_uid" => 1008,
+        "category_uid" => 1,
+        "type_uid" => 100_801,
+        "activity_id" => 1,
+        "severity_id" => 1,
+        "severity" => "Informational",
+        "log_level" => "informational",
+        "message" => "AXIS event: " <> topic,
+        "log_provider" => provider,
+        "log_name" => "vapix_events",
+        "unmapped" => %{
+          "axis_ws_payload" => %{
+            "params" => %{
+              "notification" => %{"topic" => topic, "message" => %{"data" => data}}
             }
           }
-        }),
-      metadata: %{subject: "events.ocsf.processed"}
-    })
+        }
+      })
+
+    %{
+      severity_id: classified["severity_id"],
+      severity: classified["severity"],
+      log_level: classified["log_level"],
+      message: classified["message"]
+    }
   end
 end

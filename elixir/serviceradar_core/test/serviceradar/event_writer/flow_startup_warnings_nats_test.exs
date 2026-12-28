@@ -25,7 +25,6 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
   alias ServiceRadar.Edge.AddonRecordsStream
   alias ServiceRadar.EventWriter.ConsumerReconciler
   alias ServiceRadar.EventWriter.ConsumerSetup
-  alias ServiceRadar.EventWriter.Processors.Flows
 
   @moduletag timeout: 180_000
 
@@ -302,7 +301,6 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
           name: "#{name}_EVENTS_DRAIN",
           stream_name: "events",
           subject: subject,
-          processor: Flows,
           batch_size: 100,
           batch_timeout: 500,
           allow_stream_fallback: false,
@@ -318,7 +316,6 @@ defmodule ServiceRadar.EventWriter.FlowStartupWarningsNatsTest do
       name: "ATTRIBUTED_FLOW",
       stream_name: "events",
       subject: "flow.attributed.>",
-      processor: Flows,
       batch_size: 50,
       batch_timeout: 500
     }

@@ -17,8 +17,6 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
   (`deleted_at` set) so reassigned MetalLB IPs do not linger.
   """
 
-  @behaviour ServiceRadar.EventWriter.Processor
-
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.IngestAttribution
   alias ServiceRadar.Repo
@@ -57,11 +55,8 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     :deleted_by,
     :updated_at
   ]
-
-  @impl true
   def table_name, do: @table
 
-  @impl true
   def process_batch(messages) when is_list(messages) do
     snapshots =
       messages
@@ -84,7 +79,6 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
       {:error, e}
   end
 
-  @impl true
   def parse_message(message), do: parse_snapshot(message)
 
   @doc """
