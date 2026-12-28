@@ -257,7 +257,7 @@ fn nested_object(levels: usize, leaf: Value) -> Value {
     (0..levels).fold(leaf, |acc, idx| json!({ format!("l{idx}"): acc }))
 }
 
-fn nested_leaf<'a>(mut value: &'a Value, levels: usize) -> &'a Value {
+fn nested_leaf(mut value: &Value, levels: usize) -> &Value {
     for idx in (0..levels).rev() {
         value = &value[format!("l{idx}")];
     }
