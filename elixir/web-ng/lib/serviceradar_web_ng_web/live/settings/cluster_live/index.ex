@@ -814,8 +814,7 @@ defmodule ServiceRadarWebNGWeb.Settings.ClusterLive.Index do
 
   # In a single deployment, all jobs are visible (no filtering needed)
   defp load_job_counts(_scope) do
-    total = length(JobCatalog.list_all_jobs())
-    %{total: total}
+    %{total: JobCatalog.count_all_jobs()}
   end
 
   defp load_initial_gateways_cache do

@@ -43,6 +43,8 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
                                   "BlobRetentionWorker"
                                 ])
 
+  @active_states ["available", "scheduled", "executing", "retryable"]
+
   @type job_entry :: %{
           id: String.t(),
           name: String.t(),
@@ -66,7 +68,41 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   """
   @spec list_all_jobs() :: [job_entry()]
   def list_all_jobs do
-    cron_jobs() ++ ash_oban_jobs() ++ self_scheduling_jobs() ++ manual_jobs()
+    cron = build_cron_jobs()
+    ash_oban = build_ash_oban_jobs()
+    self_scheduling = build_self_scheduling_jobs()
+    retention = build_retention_jobs()
+    armis = armis_northbound_jobs()
+
+    last_runs =
+      (cron ++ ash_oban ++ self_scheduling)
+      |> unfiltered_worker_strs()
+      |> fetch_last_runs()
+
+    self_state =
+      self_scheduling
+      |> unfiltered_worker_strs()
+      |> fetch_self_scheduling_state()
+
+    retention_last_runs = fetch_filtered_last_runs(retention)
+
+    Enum.map(cron, &attach_last_run(&1, last_runs)) ++
+      Enum.map(ash_oban, &attach_last_run(&1, last_runs)) ++
+      Enum.map(self_scheduling, fn job ->
+        job
+        |> attach_last_run(last_runs)
+        |> attach_self_scheduling_state(self_state)
+      end) ++
+      Enum.map(retention, &attach_filtered_last_run(&1, retention_last_runs)) ++
+      armis
+  end
+
+  @doc """
+  Count all jobs across all catalog sources without querying Oban job history.
+  """
+  @spec count_all_jobs() :: non_neg_integer()
+  def count_all_jobs do
+    cron_job_count() + ash_oban_job_count() + length(self_scheduling_workers()) + manual_job_count()
   end
 
   @doc """
@@ -173,6 +209,12 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   """
   @spec cron_jobs() :: [job_entry()]
   def cron_jobs do
+    jobs = build_cron_jobs()
+    last_runs = jobs |> unfiltered_worker_strs() |> fetch_last_runs()
+    Enum.map(jobs, &attach_last_run(&1, last_runs))
+  end
+
+  defp build_cron_jobs do
     case get_cron_config() do
       nil ->
         []
@@ -192,7 +234,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
             worker: worker,
             resource: nil,
             action: nil,
-            last_run_at: get_last_run(worker),
+            last_run_at: nil,
             next_run_at: next_run_at(cron_expr),
             args_filter: nil,
             integration_source_id: nil
@@ -201,12 +243,31 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
     end
   end
 
+  defp cron_job_count do
+    case get_cron_config() do
+      nil -> 0
+      crontab -> length(crontab)
+    end
+  end
+
   @doc """
   List jobs configured via AshOban triggers on resources.
   """
   @spec ash_oban_jobs() :: [job_entry()]
   def ash_oban_jobs do
+    jobs = build_ash_oban_jobs()
+    last_runs = jobs |> unfiltered_worker_strs() |> fetch_last_runs()
+    Enum.map(jobs, &attach_last_run(&1, last_runs))
+  end
+
+  defp build_ash_oban_jobs do
     Enum.flat_map(ash_oban_resources(), &resource_triggers/1)
+  end
+
+  defp ash_oban_job_count do
+    Enum.reduce(ash_oban_resources(), 0, fn resource, acc ->
+      acc + length(safe_oban_triggers(resource))
+    end)
   end
 
   @doc """
@@ -214,7 +275,13 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   """
   @spec manual_jobs() :: [job_entry()]
   def manual_jobs do
-    retention_jobs() ++ armis_northbound_jobs()
+    retention = build_retention_jobs()
+    filtered_last_runs = fetch_filtered_last_runs(retention)
+    Enum.map(retention, &attach_filtered_last_run(&1, filtered_last_runs)) ++ armis_northbound_jobs()
+  end
+
+  defp manual_job_count do
+    length(build_retention_jobs()) + length(list_armis_sources())
   end
 
   @doc """
@@ -225,6 +292,19 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   """
   @spec self_scheduling_jobs() :: [job_entry()]
   def self_scheduling_jobs do
+    jobs = build_self_scheduling_jobs()
+    worker_strs = unfiltered_worker_strs(jobs)
+    last_runs = fetch_last_runs(worker_strs)
+    self_state = fetch_self_scheduling_state(worker_strs)
+
+    Enum.map(jobs, fn job ->
+      job
+      |> attach_last_run(last_runs)
+      |> attach_self_scheduling_state(self_state)
+    end)
+  end
+
+  defp build_self_scheduling_jobs do
     Enum.map(self_scheduling_workers(), fn worker ->
       %{
         id: "self:#{inspect(worker)}",
@@ -233,12 +313,12 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         source: :self_scheduling,
         cron: self_schedule_hint(worker),
         queue: worker_queue(worker),
-        enabled: worker_seeded?(worker),
+        enabled: false,
         worker: worker,
         resource: nil,
         action: nil,
-        last_run_at: get_last_run(worker),
-        next_run_at: next_scheduled_at(worker),
+        last_run_at: nil,
+        next_run_at: nil,
         args_filter: nil,
         integration_source_id: nil
       }
@@ -258,8 +338,12 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
 
   defp resource_triggers(resource) do
     resource
-    |> AshOban.Info.oban_triggers()
+    |> safe_oban_triggers()
     |> Enum.map(&trigger_entry(resource, &1))
+  end
+
+  defp safe_oban_triggers(resource) do
+    AshOban.Info.oban_triggers(resource)
   rescue
     _ -> []
   end
@@ -279,7 +363,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
       scheduler: trigger.scheduler_module_name || trigger.scheduler,
       resource: resource,
       action: trigger.action,
-      last_run_at: if(worker, do: get_last_run(worker)),
+      last_run_at: nil,
       next_run_at: next_run_at(trigger.scheduler_cron),
       args_filter: nil,
       integration_source_id: nil
@@ -727,7 +811,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
 
   defp resource_description(_), do: "Executes scheduled actions for Ash resources"
 
-  defp retention_jobs do
+  defp build_retention_jobs do
     [
       %{
         id: "manual:object_store_release_retention",
@@ -740,7 +824,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         worker: ObjectStoreRetentionWorker,
         resource: nil,
         action: nil,
-        last_run_at: get_last_run(ObjectStoreRetentionWorker, %{"manual" => true}),
+        last_run_at: nil,
         next_run_at: nil,
         args_filter: %{"manual" => true},
         integration_source_id: nil
@@ -756,7 +840,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         worker: @plugin_blob_retention_worker,
         resource: nil,
         action: nil,
-        last_run_at: get_last_run(@plugin_blob_retention_worker, %{"manual" => true}),
+        last_run_at: nil,
         next_run_at: nil,
         args_filter: %{"manual" => true},
         integration_source_id: nil
@@ -772,7 +856,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
         worker: @dashboard_package_retention_worker,
         resource: nil,
         action: nil,
-        last_run_at: get_last_run(@dashboard_package_retention_worker, %{"manual" => true}),
+        last_run_at: nil,
         next_run_at: nil,
         args_filter: %{"manual" => true},
         integration_source_id: nil
@@ -781,12 +865,16 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   end
 
   defp armis_northbound_jobs do
+    Enum.map(list_armis_sources(), &armis_northbound_job/1)
+  end
+
+  defp list_armis_sources do
     actor = SystemActor.system(:job_catalog)
 
     integration_source_module()
     |> apply(:list_by_type, [:armis, [actor: actor]])
     |> case do
-      {:ok, sources} when is_list(sources) -> Enum.map(sources, &armis_northbound_job/1)
+      {:ok, sources} when is_list(sources) -> sources
       _ -> []
     end
   rescue
@@ -812,58 +900,116 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
     }
   end
 
-  # Get last run time for a worker
-  defp get_last_run(worker, args_filter \\ nil) when is_atom(worker) do
-    import Ecto.Query
-
-    worker_str = Worker.to_string(worker)
-
-    try do
-      Oban.Job
-      |> where([j], j.worker == ^worker_str)
-      |> where([j], j.state == "completed")
-      |> maybe_filter_args(args_filter)
-      |> order_by([j], desc: j.completed_at)
-      |> limit(1)
-      |> select([j], j.completed_at)
-      |> ServiceRadar.Repo.one(prefix: oban_prefix())
-    rescue
-      _ -> nil
-    end
+  defp unfiltered_worker_strs(jobs) do
+    jobs
+    |> Enum.flat_map(fn
+      %{worker: worker} when is_atom(worker) and not is_nil(worker) -> [Worker.to_string(worker)]
+      _ -> []
+    end)
+    |> Enum.uniq()
   end
 
-  defp next_scheduled_at(worker) when is_atom(worker) do
-    import Ecto.Query
-
-    worker_str = Worker.to_string(worker)
-
-    try do
-      Oban.Job
-      |> where([j], j.worker == ^worker_str)
-      |> where([j], j.state == "scheduled")
-      |> order_by([j], asc: j.scheduled_at)
-      |> limit(1)
-      |> select([j], j.scheduled_at)
-      |> ServiceRadar.Repo.one(prefix: oban_prefix())
-    rescue
-      _ -> nil
-    end
+  defp attach_last_run(%{worker: worker} = job, last_runs) when is_atom(worker) and not is_nil(worker) do
+    %{job | last_run_at: Map.get(last_runs, Worker.to_string(worker))}
   end
 
-  defp worker_seeded?(worker) when is_atom(worker) do
-    import Ecto.Query
+  defp attach_last_run(job, _last_runs), do: job
 
+  defp attach_self_scheduling_state(%{worker: worker} = job, self_state) when is_atom(worker) and not is_nil(worker) do
     worker_str = Worker.to_string(worker)
 
-    try do
+    %{
+      job
+      | enabled: Map.has_key?(self_state, worker_str),
+        next_run_at: Map.get(self_state, worker_str)
+    }
+  end
+
+  defp attach_self_scheduling_state(job, _self_state), do: job
+
+  defp attach_filtered_last_run(%{worker: worker, args_filter: args_filter} = job, filtered_last_runs)
+       when is_atom(worker) and not is_nil(worker) and is_map(args_filter) and args_filter != %{} do
+    %{job | last_run_at: Map.get(filtered_last_runs, {Worker.to_string(worker), args_filter})}
+  end
+
+  defp attach_filtered_last_run(job, _filtered_last_runs), do: job
+
+  defp fetch_last_runs([]), do: %{}
+
+  defp fetch_last_runs(worker_strs) do
+    import Ecto.Query
+
+    unique_workers = Enum.uniq(worker_strs)
+
+    Oban.Job
+    |> where([j], j.worker in ^unique_workers)
+    |> where([j], j.state == "completed")
+    |> group_by([j], j.worker)
+    |> select([j], {j.worker, max(j.completed_at)})
+    |> ServiceRadar.Repo.all(prefix: oban_prefix())
+    |> Map.new()
+  rescue
+    _ -> %{}
+  end
+
+  defp fetch_filtered_last_runs(jobs) do
+    jobs
+    |> Enum.reduce(%{}, &group_worker_by_args_filter/2)
+    |> Enum.reduce(%{}, &fetch_args_filter_last_runs/2)
+  end
+
+  defp group_worker_by_args_filter(%{worker: worker, args_filter: args_filter}, acc)
+       when is_atom(worker) and not is_nil(worker) and is_map(args_filter) and args_filter != %{} do
+    worker_str = Worker.to_string(worker)
+    Map.update(acc, args_filter, [worker_str], &[worker_str | &1])
+  end
+
+  defp group_worker_by_args_filter(_job, acc), do: acc
+
+  defp fetch_args_filter_last_runs({args_filter, worker_strs}, acc) do
+    import Ecto.Query
+
+    unique_workers = Enum.uniq(worker_strs)
+
+    results =
+      try do
+        Oban.Job
+        |> where([j], j.worker in ^unique_workers)
+        |> where([j], j.state == "completed")
+        |> maybe_filter_args(args_filter)
+        |> group_by([j], j.worker)
+        |> select([j], {j.worker, max(j.completed_at)})
+        |> ServiceRadar.Repo.all(prefix: oban_prefix())
+      rescue
+        _ -> []
+      end
+
+    Enum.reduce(results, acc, fn {worker_str, completed_at}, map ->
+      Map.put(map, {worker_str, args_filter}, completed_at)
+    end)
+  end
+
+  defp fetch_self_scheduling_state([]), do: %{}
+
+  defp fetch_self_scheduling_state(worker_strs) do
+    import Ecto.Query
+
+    unique_workers = Enum.uniq(worker_strs)
+
+    rows =
       Oban.Job
-      |> where([j], j.worker == ^worker_str)
-      |> where([j], j.state in ["available", "scheduled", "executing", "retryable"])
-      |> limit(1)
-      |> ServiceRadar.Repo.exists?(prefix: oban_prefix())
-    rescue
-      _ -> false
-    end
+      |> where([j], j.worker in ^unique_workers)
+      |> where([j], j.state in ^@active_states)
+      |> group_by([j], [j.worker, j.state])
+      |> select([j], {j.worker, j.state, min(j.scheduled_at)})
+      |> ServiceRadar.Repo.all(prefix: oban_prefix())
+
+    Enum.reduce(rows, %{}, fn {worker, state, min_scheduled_at}, acc ->
+      next_at = if state == "scheduled", do: min_scheduled_at
+      Map.update(acc, worker, next_at, fn existing -> existing || next_at end)
+    end)
+  rescue
+    _ -> %{}
   end
 
   defp oban_prefix do
