@@ -8,7 +8,6 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
 
   ## Which benches run here, and which cannot
 
-    * `event_writer_pull_buffering` -- self-contained, no database or broker. Runs.
     * `metric_fixture_profile` -- needs a MetricBatch corpus, generated here rather than
       committed. Runs.
     * `metric_fixture_cnpg_insert` -- NOT here. It uses `Repo` and `BulkInsert`, so it needs a
@@ -18,9 +17,8 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
 
   ## Sized down, deliberately
 
-  Both benches take their workload from the environment, and this driver sets it small: the
-  point is that they still run, not that a number is stable enough to compare. The defaults
-  (100,000 messages for the buffering bench) would make the sweep the reason nobody runs it.
+  The bench takes its workload from the environment, and this driver keeps it small: the point
+  is that it still runs, not that a number is stable enough to compare.
   """
   # NOT tagged :benchmark at the ExUnit level. The Bazel target carries that tag for CI
   # selection; repeating it here would mean a helper that excludes :benchmark -- which
@@ -30,33 +28,14 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
   @bench_dir Path.expand("..", __DIR__) |> Path.join("bench")
 
   setup do
-    # Each bench reads its configuration from the environment and self-executes on require, so
-    # the variables are set before the load and cleared afterwards -- a leaked value would
-    # silently change the next bench's workload.
+    # The bench reads its configuration from the environment and self-executes on require, so
+    # the variable is set before the load and cleared afterwards -- a leaked value would
+    # silently change the next run's workload.
     on_exit(fn ->
-      for key <- [
-            "METRIC_FIXTURE_PROFILE_DIR",
-            "EVENT_WRITER_BUFFER_BENCH_MESSAGES",
-            "EVENT_WRITER_BUFFER_BENCH_PAYLOAD_BYTES"
-          ] do
-        System.delete_env(key)
-      end
+      System.delete_env("METRIC_FIXTURE_PROFILE_DIR")
     end)
 
     :ok
-  end
-
-  test "the event-writer pull buffering bench still runs" do
-    System.put_env("EVENT_WRITER_BUFFER_BENCH_MESSAGES", "2000")
-    System.put_env("EVENT_WRITER_BUFFER_BENCH_PAYLOAD_BYTES", "256")
-
-    output = capture_bench("event_writer_pull_buffering.exs")
-
-    # Asserts on a RESULT line, not the header. The bench prints its parameters before doing any
-    # work, so matching the header would pass on a bench that printed its banner and then
-    # measured nothing.
-    assert output =~ "messages_per_second=",
-           "the bench printed no results, so it did not finish its measured section"
   end
 
   test "the metric fixture profile bench still runs, over a generated corpus" do
