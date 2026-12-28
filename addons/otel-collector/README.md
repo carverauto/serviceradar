@@ -67,8 +67,9 @@ ack watermark / relay-id sequence.
 ## Spool usage events (alerting)
 
 The add-on advertises `native-telemetry:v1` and reports spool pressure as
-OCSF events over the SDK telemetry stream (`AddonService.StreamTelemetry`),
-which the agent forwards into the platform's `events.ocsf` pipeline.
+OCSF events over the SDK telemetry stream (`AddonService.StreamTelemetry`).
+See [Plugin and native add-on telemetry](../../docs/docs/data-pipeline.md#plugin-and-native-add-on-telemetry)
+for how Core routes these events.
 
 Events are emitted on **state transitions only** plus a 5-minute heartbeat
 while elevated (sampled every 30 s, with hysteresis — no per-sample spam):

@@ -468,8 +468,15 @@ impl CoreWorker {
             .filter_map(|(batch, settings)| batch.flush_at(settings));
         let saturated = self.pending_pubs.is_saturated();
         let pulls = self.bindings.iter().filter_map(|b| {
-            if saturated { return None; }
-            b.session.as_ref()?.next_wake(now)
+            if saturated {
+                return None;
+            }
+            let session_wake = b.session.as_ref().and_then(|s| s.next_wake(now));
+            let backoff_wake = b.next_pull_at.filter(|&at| at > now);
+            match (session_wake, backoff_wake) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
         });
         flushes.chain(pulls).fold(wait, |wait, at| wait.min(at.saturating_duration_since(now)))
     }

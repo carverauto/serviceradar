@@ -13,6 +13,8 @@ import (
 	"github.com/carverauto/serviceradar/proto"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	"github.com/stretchr/testify/require"
+	otlp "go.opentelemetry.io/proto/otlp/common/v1"
+	gproto "google.golang.org/protobuf/proto"
 )
 
 const bumblebeeSpoolTestAgentID = "agent-1"
@@ -159,10 +161,10 @@ func TestBumblebeeSpoolServiceAddonTelemetryEmitsScanAndFindingEvents(t *testing
 	}
 
 	scanEvent := decodeTelemetryPayload(t, batch.Records[0])
-	if scanEvent["class_uid"] != float64(6007) || scanEvent["category_uid"] != float64(6) {
+	if scanEvent["class_uid"] != int64(6007) || scanEvent["category_uid"] != int64(6) {
 		t.Fatalf("scan event class/category = %#v/%#v, want 6007/6", scanEvent["class_uid"], scanEvent["category_uid"])
 	}
-	if scanEvent["activity_id"] != float64(2) || scanEvent["activity_name"] != "Completed" {
+	if scanEvent["activity_id"] != int64(2) || scanEvent["activity_name"] != "Completed" {
 		t.Fatalf("scan event activity = %#v/%#v, want 2/Completed", scanEvent["activity_id"], scanEvent["activity_name"])
 	}
 	assertTelemetrySchemaRef(t, batch.Records[0], "ocsf.scan_activity")
@@ -173,13 +175,13 @@ func TestBumblebeeSpoolServiceAddonTelemetryEmitsScanAndFindingEvents(t *testing
 	assertServiceRadarMetadata(t, scanEvent, "scan_activity", "sr:device-1")
 
 	findingEvent := decodeTelemetryPayload(t, batch.Records[1])
-	if findingEvent["class_uid"] != float64(2007) || findingEvent["category_uid"] != float64(2) {
+	if findingEvent["class_uid"] != int64(2007) || findingEvent["category_uid"] != int64(2) {
 		t.Fatalf("finding event class/category = %#v/%#v, want 2007/2", findingEvent["class_uid"], findingEvent["category_uid"])
 	}
-	if findingEvent["activity_id"] != float64(1) || findingEvent["activity_name"] != "Create" {
+	if findingEvent["activity_id"] != int64(1) || findingEvent["activity_name"] != "Create" {
 		t.Fatalf("finding event activity = %#v/%#v, want 1/Create", findingEvent["activity_id"], findingEvent["activity_name"])
 	}
-	if findingEvent["severity_id"] != float64(4) || findingEvent["severity"] != "High" {
+	if findingEvent["severity_id"] != int64(4) || findingEvent["severity"] != "High" {
 		t.Fatalf("finding event severity = %#v/%#v, want 4/High", findingEvent["severity_id"], findingEvent["severity"])
 	}
 	assertTelemetrySchemaRef(t, batch.Records[1], "ocsf.application_security_posture_finding")
@@ -190,12 +192,30 @@ func TestBumblebeeSpoolServiceAddonTelemetryEmitsScanAndFindingEvents(t *testing
 func decodeTelemetryPayload(t *testing.T, record *addonpb.TelemetryRecord) map[string]any {
 	t.Helper()
 
-	var payload map[string]any
-	if err := json.Unmarshal(record.Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
+	require.Equal(t, fieldsCodec, record.Metadata[fieldsCodecKey])
+	require.False(t, json.Valid(record.Payload))
+	var fields otlp.KeyValueList
+	require.NoError(t, gproto.Unmarshal(record.Payload, &fields))
+	result := bumblebeeTestFields(&fields)
+	require.Equal(t, record.EventTimeUnixNano, result["time"])
+	return result
+}
 
-	return payload
+func bumblebeeTestFields(fields *otlp.KeyValueList) map[string]any {
+	out := make(map[string]any)
+	for _, item := range fields.GetValues() {
+		switch value := item.Value.GetValue().(type) {
+		case *otlp.AnyValue_StringValue:
+			out[item.Key] = value.StringValue
+		case *otlp.AnyValue_IntValue:
+			out[item.Key] = value.IntValue
+		case *otlp.AnyValue_KvlistValue:
+			out[item.Key] = bumblebeeTestFields(value.KvlistValue)
+		default:
+			out[item.Key] = value
+		}
+	}
+	return out
 }
 
 func assertTelemetrySchemaRef(t *testing.T, record *addonpb.TelemetryRecord, schemaID string) {

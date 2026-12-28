@@ -22,11 +22,12 @@ state or rows it does not reproduce.
 - **THEN** that hypertable SHALL have the same compression settings and policy jobs as on a
   replayed database
 
-#### Scenario: A baseline missing covered state fails the freshness check
+#### Scenario: A baseline missing covered state fails the replay comparison
 - **GIVEN** a covered migration inserts literal rows into a table, or configures compression or
   retention
 - **AND** the baseline does not carry that state
-- **WHEN** the baseline freshness check runs
+- **WHEN** the bootstrap integration test compares persisted state against an independent
+  replay of the versions listed in baseline metadata
 - **THEN** it SHALL fail and name the table and migration
 - **AND** it SHALL state how to regenerate the baseline
 

@@ -58,7 +58,7 @@ async fn captured_demo_metric_corpus_replays_without_critical_or_unbounded_score
                     batch
                         .records
                         .into_iter()
-                        .map(|record| serde_json::from_slice::<serde_json::Value>(&record.payload))
+                        .map(|record| addon_sdk::ocsf::decode(&record.payload))
                         .collect::<Result<Vec<_>, _>>()
                         .expect("telemetry payload is JSON"),
                 ),

@@ -1441,6 +1441,7 @@ jobs:
             "SHA256SUMS"
             "SHA256SUMS.sigstore.json"
             "docs-bundle-${VERSION}.tar"
+            "serviceradar-compose-${VERSION}.tar.gz"
           )
           if [[ "${MACOS_RESULT}" == "success" ]]; then
             required_assets+=(
@@ -1472,7 +1473,8 @@ jobs:
             [.assets[]? | select(.size > 0) | .name] as $names
             | $names[]
             | select(test("^serviceradar-.*\\.(deb|rpm|pkg|msi)$")
-                     or test("^(serviceradar-agent|terraform-provider-serviceradar)_.*_linux_[a-z0-9]+\\.tar\\.gz$"))
+                     or test("^(serviceradar-agent|terraform-provider-serviceradar)_.*_linux_[a-z0-9]+\\.tar\\.gz$")
+                     or test("^serviceradar-compose-.*\\.tar\\.gz$"))
             | select(. as $name | ($names | index($name + ".sha256")) == null)
           ' <<<"${response}")
           if [[ -n "${unchecked}" ]]; then

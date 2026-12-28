@@ -168,6 +168,13 @@ a `TopologyProjectionWorker` job on the `topology_projection` Oban queue
 unavailable Dgraph therefore delays the graph instead of timing the mapper
 result out.
 
+Indexed Sysmon host interfaces use the same projection. After Core commits
+an interface write, it queues the projection for the device that received
+the write. The device's **Interfaces** tab can therefore show the interface
+before Dgraph links it to the host. Stale or coalesced observations and
+rolled-back writes queue no job. Sysmon can update the MAC of a host-owned
+interface when an adapter is replaced, but preserves a MAC supplied by Mapper.
+
 Topology views read the graph, so they trail the CNPG interface and evidence
 tables by the job's queue wait plus its run time. One device's interfaces are
 written in one Dgraph request, and that device's links in two (endpoints, then

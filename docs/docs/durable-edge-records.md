@@ -36,12 +36,10 @@ is republished to, which ingestor stores it) are in
   holds writes nothing.
 - **Restarts do not lose data.** The agent spool is on disk, the edge-record
   streams are file-backed and replicated, and every hand-off of an accepted
-  record between them is acknowledged only after the next stage holds it (the
-  exception is the OTel log and OCSF republish described under
-  [EventWriter projects the record](#4-eventwriter-projects-the-record)). An agent, gateway, NATS or core
-  restart therefore leads to a redelivery, not a gap. The primary stream keeps
-  a record until EventWriter acknowledges it; when its backlog fills, new
-  records wait in the agent spool.
+  record between them is acknowledged only after the next stage holds it.
+  After an agent, gateway, NATS or core restart, unacknowledged records are
+  redelivered. The primary stream keeps a record until EventWriter acknowledges
+  it. When its backlog fills, new records wait in the agent spool.
 - **Loss is counted, never silent.** Where data cannot be carried (a producer
   queue overflowing while it waits for a grant, a record the gateway rejects
   permanently, a projection that keeps failing) it is counted, quarantined or
@@ -255,22 +253,19 @@ that transaction.
 A projector whose destination is a JetStream subject (metrics, OTel, logs, flow
 attribution) republishes the record's payload there before the transaction,
 only for a fresh primary delivery, so existing consumers on those subjects
-(storage, alerting, anomaly detection) keep receiving it. Metric payloads,
-flow-attribution splits (while attribution is enabled) and OTLP relay chunks
-wait for the PubAck and carry a
-`Nats-Msg-Id` that a redelivery of the same record reproduces, so JetStream
-drops the repeat within its duplicate window. The id differs by projector:
-metrics use the edge record's event id; metric payloads in a telemetry batch
-use a UUID hashed from the event id and the payload index; flow attribution
-uses `<event uuid>:<split index>`; and the OTLP relay uses each inner
-`TelemetryRecord`'s `event_id`, or `<edge event uuid>:<index>` when that is
-empty. Look up a duplicate by the id its projector sets, not only by the edge
-record's event id.
+(storage, alerting, anomaly detection) keep receiving it. For metrics, telemetry
+batch publications, enabled flow attribution and OTLP relay chunks, the
+projector waits for a JetStream PubAck. Redelivery reproduces the same
+`Nats-Msg-Id`, so JetStream drops repeats within its duplicate window.
+Use the projector's message id when investigating duplicates.
 
-OTel log and OCSF payloads in a telemetry batch (including edge anomaly
-verdicts) are the exception: they go out as a plain NATS publish, with no
-PubAck wait and no `Nats-Msg-Id`. A redelivery after a failed ledger commit
-publishes them again, and consumers on those subjects see a second copy.
+- Standalone metrics use the edge record's event id.
+- Telemetry batch metrics, external topology, OCSF events (including edge
+  anomaly verdicts) and single OTel logs use a UUID hashed from the edge
+  event id and the record's original zero-based index in the batch.
+- Flow attribution uses `<event uuid>:<split index>`.
+- OTLP relay uses each inner `TelemetryRecord`'s `event_id`, falling back to
+  `<edge event uuid>:<index>` when empty.
 
 Telemetry storage follows the platform rule: StarRocks when it is enabled,
 CNPG otherwise; flows and flow attribution are stored only in StarRocks.

@@ -89,6 +89,21 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDgraphProjectionTest do
     assert edge.link_key != ""
   end
 
+  test "Sysmon observations use the mapper projection to link the interface to its host" do
+    ctx = TestSupport.HostInterfaceObservation.prepare()
+    assert {:ok, %{result: 1}} = TestSupport.HostInterfaceObservation.observe(ctx, 0)
+    assert [job] = TestSupport.HostInterfaceObservation.pending(ctx.device)
+    assert :ok = TopologyProjectionWorker.perform(job)
+    device = ctx.device
+    key = TopologyGraph.Utils.interface_id(device, "eth0", 7)
+
+    assert {:ok, [iface]} = Dgraph.query_interfaces_by_key([key])
+    assert iface["iface.key"] == key
+    assert iface["iface.name"] == "eth0"
+    assert iface["iface.if_index"] == 7
+    assert [%{"device.id" => ^device}] = iface["~device.interfaces"]
+  end
+
   test "wireguard ingest projects a canonical logical edge" do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
     purge_topology_rows(["sr:it-dg-wg-a"])

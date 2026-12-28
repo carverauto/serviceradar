@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use jetstream_pull::PullCapacity;
 
 use super::budget::{
-    PullBudgetUsage, binding_is_eligible, build_bindings, idle_pull_caps, pull_grant_for_binding,
+    PullBudgetUsage, binding_is_eligible, build_bindings, busy_pull_caps, idle_pull_caps,
+    pull_grant_for_binding,
 };
 use crate::tables::DatasetId;
 use crate::worker::routing::DEFAULT_CONSUMER_BASE;
@@ -235,6 +236,129 @@ fn hundreds_of_idle_bindings_leave_full_batch_capacity_for_busy_bindings() {
     );
     assert_eq!(busy_msgs, max_msgs);
     assert_eq!(busy_bytes, max_bytes);
+}
+
+#[test]
+fn concurrent_busy_bindings_share_worker_budget_without_starvation() {
+    let worker_msgs = 256usize;
+    let worker_bytes = 32 << 20;
+    let max_msgs = 256usize;
+    let max_bytes = 8 << 20;
+
+    // 4 busy bindings (e.g. arancini-causal + metrics + events + logs) + 10 idle bindings.
+    let mut others = PullBudgetUsage {
+        reservation_shares: 13,
+        busy_shares: 3,
+        pending_pull_messages: 10,
+        pending_pull_bytes: 10 * 64 * 1024,
+        ..Default::default()
+    };
+
+    // First busy binding gets 1/4 of the worker budget (64 msgs), not all 246 free slots.
+    let mut usage_a = others;
+    let (cap_m, cap_b) = busy_pull_caps(worker_msgs, worker_bytes, &mut usage_a, max_msgs, max_bytes);
+    let (grant_a, bytes_a) = pull_grant_for_binding(
+        worker_msgs, worker_bytes, usage_a, cap_m, cap_b, 0, 0,
+    );
+    assert_eq!(grant_a, 64);
+    assert_eq!(bytes_a, 8 << 20);
+
+    // While those 64 messages remain held in-flight awaiting flush, the same binding cannot
+    // take another pull and starve the remaining 3 busy bindings.
+    let mut usage_a_again = others;
+    usage_a_again.in_flight_messages += grant_a;
+    usage_a_again.in_flight_bytes += 64 * 1024;
+    let (cap_m, cap_b) =
+        busy_pull_caps(worker_msgs, worker_bytes, &mut usage_a_again, max_msgs, max_bytes);
+    let (grant_a_again, _) = pull_grant_for_binding(
+        worker_msgs,
+        worker_bytes,
+        usage_a_again,
+        cap_m,
+        cap_b,
+        grant_a,
+        64 * 1024,
+    );
+    assert_eq!(grant_a_again, 0);
+
+    // Each of the other 3 busy bindings still receives a fair concurrent grant.
+    others.in_flight_messages += grant_a;
+    others.in_flight_bytes += 64 * 1024;
+    for expected in [64usize, 64, 54] {
+        let mut u = others;
+        let (cap_m, cap_b) = busy_pull_caps(worker_msgs, worker_bytes, &mut u, max_msgs, max_bytes);
+        let (grant, _) = pull_grant_for_binding(worker_msgs, worker_bytes, u, cap_m, cap_b, 0, 0);
+        assert_eq!(grant, expected);
+        others.pending_pull_messages += grant;
+    }
+
+    // When only a single binding is busy, it reclaims the full per-binding cap.
+    let mut solo = PullBudgetUsage {
+        reservation_shares: 13,
+        busy_shares: 0,
+        ..Default::default()
+    };
+    let (cap_m, cap_b) = busy_pull_caps(worker_msgs, worker_bytes, &mut solo, max_msgs, max_bytes);
+    assert_eq!(
+        pull_grant_for_binding(worker_msgs, worker_bytes, solo, cap_m, cap_b, 0, 0),
+        (max_msgs, max_bytes)
+    );
+}
+
+#[test]
+fn zero_pending_deliveries_stay_busy_until_idle_and_terminated_pulls_back_off() {
+    use jetstream_pull::PullSettlementReason::{ServerNoMessages, ServerTerminated};
+
+    let binding = *crate::worker::routing::BINDINGS
+        .iter()
+        .find(|b| b.dataset == DatasetId::EdgeRecord)
+        .unwrap();
+    let mut state = super::budget::BindingState::new(
+        binding,
+        "serviceradar-event-writer-edge-record".into(),
+        Some(0),
+    );
+    let t0 = Instant::now();
+    assert!(!state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+
+    // Redelivery with pending=0 marks the binding active so the next pull upgrades
+    // out of single-message idle probe caps.
+    state.observe_delivery(0, t0);
+    assert!(state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+
+    // A true idle settlement drops it back to idle probe caps.
+    state.apply_settlement(&ServerNoMessages, 0, t0 + Duration::from_secs(1));
+    assert!(!state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+
+    // Immediate 409 ServerTerminated applies capped exponential backoff instead of spinning.
+    state.apply_settlement(
+        &ServerTerminated("Consumer is Waiting".into()),
+        0,
+        t0 + Duration::from_secs(2),
+    );
+    let first_wake = state.next_pull_at.expect("backoff scheduled");
+    assert_eq!(first_wake - (t0 + Duration::from_secs(2)), Duration::from_millis(250));
+
+    state.apply_settlement(
+        &ServerTerminated("Consumer is Waiting".into()),
+        0,
+        first_wake,
+    );
+    let second_wake = state.next_pull_at.expect("second backoff scheduled");
+    assert_eq!(second_wake - first_wake, Duration::from_millis(500));
+
+    // A subsequent delivery clears backoff and restores busy batching.
+    state.observe_delivery(0, second_wake);
+    assert!(state.is_busy());
+    assert_eq!(state.next_pull_at, None);
+    state.apply_settlement(&ServerTerminated("transient".into()), 0, second_wake);
+    assert_eq!(
+        state.next_pull_at.unwrap() - second_wake,
+        Duration::from_millis(250)
+    );
 }
 
 #[tokio::test]

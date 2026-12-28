@@ -11,7 +11,7 @@ metadata:
 ## Database migration command
 
 - **Bringing a database up to date: `mix serviceradar.db.migrate`, NOT `mix ecto.migrate`.**
-  An empty database is built from the committed baseline and only newer migrations run;
+  An empty database uses the [baseline bootstrap](../../../docs/docs/database-bootstrap.md#fresh-install).
   `mix ecto.migrate` replays every migration in the tree instead, which is slow and has
   failed outright against a remote instance. Pass `--no-baseline` only when you deliberately
   want the full replay. **The baseline does not work on a database that already carries

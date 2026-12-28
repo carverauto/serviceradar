@@ -1,6 +1,6 @@
 defmodule ServiceRadar.NetworkDiscovery.TopologyProjectionWorker do
   @moduledoc """
-  Projects committed mapper interface and topology evidence into the Dgraph
+  Projects committed interface state and mapper topology links into the Dgraph
   topology graph outside the result-ingestion lane.
 
   `MapperResultsIngestor` commits the authoritative CNPG rows inside its lane

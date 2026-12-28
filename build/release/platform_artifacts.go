@@ -105,7 +105,14 @@ func prepareReleaseArtifacts(ctx *publishContext) error {
 	if err != nil {
 		return err
 	}
-	ctx.packages = append(ctx.packages, docsBundle)
+	composePath, err := ctx.resolver.resolve("docker/compose/serviceradar-compose.tar.gz")
+	if err != nil {
+		return fmt.Errorf("missing Compose release archive: %w", err)
+	}
+	ctx.packages = append(ctx.packages, docsBundle, uploadAsset{
+		sourcePath: composePath,
+		uploadName: "serviceradar-compose-" + ctx.releaseVersion + ".tar.gz",
+	})
 	for _, platform := range []struct{ arch, runfile string }{
 		{defaultAgentRuntimeArch, defaultAgentRuntimeRunfile},
 		{linuxARM64, arm64AgentRuntimeRunfile},

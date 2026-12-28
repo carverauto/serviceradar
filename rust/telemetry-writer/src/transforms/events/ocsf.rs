@@ -106,17 +106,26 @@ pub fn transform_events(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
-    if !is_json_object(msg.payload) {
-        return Ok(TransformOutcome::DeadLetter {
-            reason: "invalid_json".to_owned(),
-            detail: "OCSF event payload must be a JSON object".to_owned(),
-        });
-    }
-    let Ok(json) = simdutf8::basic::from_utf8(msg.payload) else {
-        return Ok(TransformOutcome::DeadLetter {
-            reason: "invalid_json".to_owned(),
-            detail: "Invalid UTF-8".to_owned(),
-        });
+    let json = if super::collector::binary_event(dataset, msg.subject) {
+        let Some(fields) = super::collector::project(msg.payload, &mut arena.collector_fields)
+        else {
+            return Ok(super::collector::invalid());
+        };
+        fields
+    } else {
+        if !is_json_object(msg.payload) {
+            return Ok(TransformOutcome::DeadLetter {
+                reason: "invalid_json".to_owned(),
+                detail: "OCSF event payload must be a JSON object".to_owned(),
+            });
+        }
+        let Ok(json) = simdutf8::basic::from_utf8(msg.payload) else {
+            return Ok(TransformOutcome::DeadLetter {
+                reason: "invalid_json".to_owned(),
+                detail: "Invalid UTF-8".to_owned(),
+            });
+        };
+        json
     };
     if !arena.event_record.decode(json) {
         return Ok(TransformOutcome::DeadLetter {
