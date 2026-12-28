@@ -1441,6 +1441,7 @@ jobs:
             "SHA256SUMS"
             "SHA256SUMS.sigstore.json"
             "docs-bundle-${VERSION}.tar"
+            "serviceradar-compose-${VERSION}.tar.gz"
           )
           if [[ "${MACOS_RESULT}" == "success" ]]; then
             required_assets+=(

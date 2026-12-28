@@ -1,5 +1,6 @@
 """Expose compose assets to Bazel targets."""
 
+load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_test.bzl", "py_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -34,5 +35,66 @@ py_test(
     size = "small",
     srcs = ["turn_relay_compose_test.py"],
     data = ["//:docker-compose.yml"],
+    deps = ["@pyyaml//:yaml"],
+)
+
+py_binary(
+    name = "release_archive_builder",
+    srcs = ["release_archive.py"],
+    main = "release_archive.py",
+    deps = ["@pyyaml//:yaml"],
+)
+
+# Explicit inputs keep local seeds, credentials, rules and logs out of releases.
+genrule(
+    name = "release_archive",
+    srcs = [
+        "Caddyfile",
+        "agent.mtls.json",
+        "bmp-collector.docker.json",
+        "bootstrap-admin.sh",
+        "bootstrap-cnpg-app-db.sh",
+        "bootstrap-db-credentials.sh",
+        "check-cnpg-major-version.sh",
+        "datasvc.mtls.json",
+        "fix-cert-permissions.sh",
+        "flow-collector.docker.json",
+        "flowgger.docker.toml",
+        "generate-certs.sh",
+        "init-nats-creds.sh",
+        "log-collector.docker.toml",
+        "migrate-cnpg-pg16-to-pg18.sh",
+        "nats.docker.conf",
+        "otel.docker.toml",
+        "pg_hba.conf",
+        "pg_ident.conf",
+        "profiles/large.env",
+        "profiles/medium.env",
+        "profiles/small.env",
+        "ssl_dist.core.conf",
+        "ssl_dist.gateway.conf",
+        "ssl_dist.web.conf",
+        "trapd.docker.json",
+        "self-hosted.md",
+        "//:VERSION",
+        "//:docker-compose.yml",
+    ],
+    outs = ["serviceradar-compose.tar.gz"],
+    cmd = "$(execpath :release_archive_builder) $@",
+    tools = [":release_archive_builder"],
+)
+
+py_test(
+    name = "release_archive_test",
+    size = "small",
+    srcs = ["release_archive_test.py"],
+    args = [
+        "$(rootpath :release_archive)",
+        "$(rootpath //:VERSION)",
+    ],
+    data = [
+        ":release_archive",
+        "//:VERSION",
+    ],
     deps = ["@pyyaml//:yaml"],
 )

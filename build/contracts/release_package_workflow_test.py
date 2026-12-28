@@ -317,6 +317,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         self.assertEqual(step["env"]["MACOS_RESULT"], "${{ needs.macos.result }}")
         installables = (
             "serviceradar-agent_9.8.7_amd64.deb", "serviceradar-agent_9.8.7_arm64.deb",
+            "serviceradar-compose-9.8.7.tar.gz",
             "serviceradar-agent_9.8.7_linux_amd64.tar.gz",
             "serviceradar-agent_9.8.7_linux_arm64.tar.gz",
             "terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz",
@@ -350,6 +351,8 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("failure", without("SHA256SUMS"), missing),
             ("failure", without("SHA256SUMS.sigstore.json"), missing),
             ("failure", without("docs-bundle-9.8.7.tar"), missing),
+            ("failure", without("serviceradar-compose-9.8.7.tar.gz"), missing),
+            ("failure", without("serviceradar-compose-9.8.7.tar.gz.sha256"), unchecked),
             ("failure", without("serviceradar-agent_9.8.7_amd64.deb.sha256"), unchecked),
             ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz"), missing),
             ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz.sha256"), unchecked),
