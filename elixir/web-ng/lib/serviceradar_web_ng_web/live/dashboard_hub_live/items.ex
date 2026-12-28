@@ -25,8 +25,11 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   @doc "Loads a catalog level or search results for the hub."
   @spec load(term(), map()) :: {:ok, map()} | {:error, term()}
   def load(scope, %{filters: [_ | _] = filters, page: page}) do
-    context = preference_context(scope)
-    result = Catalog.search(scope, filters, page)
+    %{context: context, result: result} =
+      Catalog.parallel(
+        context: fn -> preference_context(scope) end,
+        result: fn -> Catalog.search(scope, filters, page) end
+      )
 
     {:ok,
      %{
@@ -41,30 +44,117 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   end
 
   def load(scope, %{folder_id: folder_id, page: page}) do
-    with {:ok, level} <- Catalog.level(scope, folder_id, page: page) do
-      context = preference_context(scope)
-      root? = is_nil(folder_id)
-      editable = editable(scope, level.folders.entries, level.authored.entries, level.packages.entries)
-      favorites = if root?, do: favorites(scope, context, page), else: %{items: [], more?: false}
-
-      {:ok,
-       %{
-         mode: :level,
-         folder: level.folder,
-         breadcrumbs: level.breadcrumbs,
-         folders: Enum.map(level.folders.entries, &folder_item(&1, editable, [])),
-         authored: Enum.map(level.authored.entries, &authored_item(&1, context, editable: editable)),
-         packages: Enum.map(level.packages.entries, &package_item(&1, context, editable: editable)),
-         templates: Enum.map(level.templates.entries, &authored_item(&1, context, at_folder: folder_id)),
-         more?:
-           level.folders.more? or level.authored.more? or level.packages.more? or level.templates.more? or
-             favorites.more?,
-         favorites: favorites.items,
-         default_item: if(root?, do: default_item(scope, context)),
-         system_default_missing?: root? and system_default_missing?(scope)
-       }}
+    if is_nil(folder_id) or uuid?(folder_id) do
+      load_level(scope, folder_id, page)
+    else
+      {:error, :not_found}
     end
   end
+
+  defp load_level(scope, folder_id, page) do
+    root? = is_nil(folder_id)
+    default_target = default_target(scope)
+
+    level_task = Catalog.async_safe(fn -> Catalog.level(scope, folder_id, page: page) end)
+
+    sibling_tasks =
+      scope
+      |> level_sibling_entries(root?, default_target)
+      |> Enum.map(fn {key, fun} -> {key, Catalog.async_safe(fun)} end)
+
+    sibling_task_list = Enum.map(sibling_tasks, fn {_k, task} -> task end)
+
+    level_result =
+      try do
+        Catalog.unwrap_outcome!(Task.await(level_task, :infinity))
+      catch
+        kind, reason ->
+          Catalog.shutdown_tasks(sibling_task_list)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+
+    case level_result do
+      {:ok, level} ->
+        siblings = Catalog.await_named(sibling_tasks)
+        {:ok, build_level_view(scope, folder_id, page, root?, default_target, level, siblings)}
+
+      {:error, _reason} = error ->
+        Catalog.shutdown_tasks(sibling_task_list)
+        error
+    end
+  end
+
+  defp level_sibling_entries(scope, root?, default_target) do
+    base = [favorite_keys: fn -> favorite_keys(scope) end]
+
+    if root? do
+      defaults = [
+        configured_default: fn -> configured_default_instance(scope) end,
+        system_default: fn -> load_target_raw(scope, {:package, @system_default_slug}) end
+      ]
+
+      personal =
+        if default_target && default_target != {:package, @system_default_slug} do
+          [personal_default: fn -> load_target_raw(scope, default_target) end]
+        else
+          []
+        end
+
+      base ++ defaults ++ personal
+    else
+      base
+    end
+  end
+
+  defp build_level_view(scope, folder_id, page, root?, default_target, level, siblings) do
+    context = %{favorites: siblings.favorite_keys, default_target: default_target}
+
+    wave2_tasks =
+      editable_tasks(scope, level.folders.entries, level.authored.entries, level.packages.entries) ++
+        if(root? and MapSet.size(context.favorites) > 0,
+          do: [favorites: fn -> favorites(scope, context, page) end],
+          else: []
+        )
+
+    wave2 = Catalog.parallel(wave2_tasks)
+
+    editable = %{
+      folder: Map.get(wave2, :editable_folder, MapSet.new()),
+      authored: Map.get(wave2, :editable_authored, MapSet.new()),
+      package: Map.get(wave2, :editable_package, MapSet.new())
+    }
+
+    favorites = Map.get(wave2, :favorites, %{items: [], more?: false})
+
+    default_item =
+      if root? do
+        resolve_default_item(
+          context,
+          Map.get(siblings, :personal_default),
+          siblings.configured_default,
+          siblings.system_default
+        )
+      end
+
+    %{
+      mode: :level,
+      folder: level.folder,
+      breadcrumbs: level.breadcrumbs,
+      folders: Enum.map(level.folders.entries, &folder_item(&1, editable, [])),
+      authored: Enum.map(level.authored.entries, &authored_item(&1, context, editable: editable)),
+      packages: Enum.map(level.packages.entries, &package_item(&1, context, editable: editable)),
+      templates: Enum.map(level.templates.entries, &authored_item(&1, context, at_folder: folder_id)),
+      more?:
+        level.folders.more? or level.authored.more? or level.packages.more? or level.templates.more? or
+          favorites.more?,
+      favorites: favorites.items,
+      default_item: default_item,
+      system_default_missing?: root? and siblings.system_default == :error
+    }
+  end
+
+  defp uuid?(folder_id) when is_binary(folder_id), do: match?({:ok, _}, Ecto.UUID.cast(folder_id))
+  defp uuid?(_folder_id), do: false
 
   @doc """
   The catalog search constraints an `in:dashboards` SRQL query names: one
@@ -100,12 +190,15 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
     end
   end
 
-  defp editable(scope, folders, authored, packages) do
-    %{
-      folder: Catalog.editable_ids(scope, :folder, folders),
-      authored: Catalog.editable_ids(scope, :authored, authored),
-      package: Catalog.editable_ids(scope, :package, packages)
-    }
+  defp editable_tasks(scope, folders, authored, packages) do
+    for {key, kind, entries} <- [
+          {:editable_folder, :folder, folders},
+          {:editable_authored, :authored, authored},
+          {:editable_package, :package, packages}
+        ],
+        entries != [] do
+      {key, fn -> Catalog.editable_ids(scope, kind, entries) end}
+    end
   end
 
   defp editable?(nil, _kind, _id), do: false
@@ -153,14 +246,20 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
     Catalog.favorites(scope, authored_ids, slugs, page)
   end
 
-  defp default_item(scope, context) do
-    personal = if context.default_target, do: target_item(scope, context, homepage(context.default_target))
+  defp resolve_default_item(context, personal_result, configured_instance, system_result) do
+    personal =
+      case context.default_target do
+        nil -> nil
+        {:package, @system_default_slug} -> format_target_item(system_result, context)
+        _other -> format_target_item(personal_result, context)
+      end
 
-    personal || configured_default_item(scope, context) ||
-      target_item(scope, context, homepage({:package, @system_default_slug}))
+    personal ||
+      (configured_instance && package_item(configured_instance, context)) ||
+      format_target_item(system_result, context)
   end
 
-  defp configured_default_item(scope, context) do
+  defp configured_default_instance(scope) do
     configured =
       DashboardInstance
       |> Ash.Query.for_read(:enabled)
@@ -170,25 +269,21 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
       |> Ash.Query.limit(1)
 
     case read_list(scope, configured) do
-      [instance] -> package_item(instance, context)
+      [instance] -> instance
       [] -> nil
     end
   end
 
-  defp target_item(scope, context, homepage) do
-    case Homepage.load_target(homepage, scope: scope) do
-      {:ok, {:authored, dashboard}} -> authored_item(dashboard, context)
-      {:ok, {:package, instance}} -> package_item(instance, context)
-      :error -> nil
-    end
+  defp load_target_raw(scope, target) do
+    Homepage.load_target(homepage(target), scope: scope)
   end
+
+  defp format_target_item({:ok, {:authored, dashboard}}, context), do: authored_item(dashboard, context)
+  defp format_target_item({:ok, {:package, instance}}, context), do: package_item(instance, context)
+  defp format_target_item(_other, _context), do: nil
 
   defp homepage({type, id}) do
     %{"kind" => "dashboard", "target_type" => Atom.to_string(type), "target_id" => id}
-  end
-
-  defp system_default_missing?(scope) do
-    Homepage.load_target(homepage({:package, @system_default_slug}), scope: scope) == :error
   end
 
   defp read_list(scope, query) do
