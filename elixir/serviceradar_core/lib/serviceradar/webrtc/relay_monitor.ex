@@ -5,7 +5,8 @@ defmodule ServiceRadar.WebRTC.RelayMonitor do
   The relays are open to the internet and hold no NATS credentials, so core asks them.
   Every 30 seconds this process resolves the configured name, reads each relay's status
   and publishes one batch per relay to JetStream on `metrics.timeseries.webrtc.relay.status`.
-  EventWriter stores the batch and evaluates the rules of `RelayMonitor.AlertRules`.
+  The Rust telemetry writer stores the batch and emits candidates for matching
+  `RelayMonitor.AlertRules`. Core handles durable incident transitions separately.
   `RelayMonitor.Samples` describes the metrics.
 
   It runs under `ServiceRadar.Cluster.CoordinatorChildren`, so on one core node at a time.

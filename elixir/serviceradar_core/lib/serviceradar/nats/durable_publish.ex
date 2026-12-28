@@ -132,8 +132,8 @@ defmodule ServiceRadar.NATS.DurablePublish do
   @doc """
   The module that performs the acknowledged publish: `JetStreamPublish`,
   unless `:internal_telemetry_publisher` names another module with the same
-  `publish/3` contract. The test environment configures one that hands the
-  message straight to the EventWriter processor for its subject.
+  `publish/3` contract. For test routing, see
+  `ServiceRadar.TestSupport.InlineTelemetryPublisher`.
   """
   @spec publisher() :: module()
   def publisher,
