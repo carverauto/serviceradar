@@ -899,7 +899,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
                         threshold_skipped={
                           invalid_percentage?(
                             metric_raw_name(metric),
-                            config_value(MetricThresholdForm.threshold_config(@settings, metric), :threshold_type)
+                            config_value(
+                              MetricThresholdForm.threshold_config(@settings, metric),
+                              :threshold_type
+                            )
                           )
                         }
                       />
