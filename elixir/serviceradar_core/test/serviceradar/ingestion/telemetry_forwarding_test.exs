@@ -484,13 +484,16 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
                  value:
                    {:kvlist_value,
                     %KeyValueList{
-                      values: [%KeyValue{key: "packet", value: %AnyValue{value: {:bytes_value, ^raw}}}]
+                      values: [
+                        %KeyValue{key: "packet", value: %AnyValue{value: {:bytes_value, ^raw}}}
+                      ]
                     }}
                }
              } = Enum.find(event_kvs, &(&1.key == "unmapped"))
 
       assert_receive {:published, "signals.analytics.predictions.edge." <> _, encoded_verdict}
       %KeyValueList{values: verdict_kvs} = KeyValueList.decode(encoded_verdict)
+
       %KeyValue{value: %AnyValue{value: {:kvlist_value, %KeyValueList{values: anomaly_kvs}}}} =
         Enum.find(verdict_kvs, &(&1.key == "anomaly"))
 
@@ -564,7 +567,10 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
 
     assert %ExportLogsServiceRequest{
              resource_logs: [
-               %{resource: resource, scope_logs: [%{scope: empty_scope, log_records: [fallback_log]}]}
+               %{
+                 resource: resource,
+                 scope_logs: [%{scope: empty_scope, log_records: [fallback_log]}]
+               }
              ]
            } = ExportLogsServiceRequest.decode(alias_bytes)
 
@@ -593,7 +599,9 @@ defmodule ServiceRadar.Ingestion.TelemetryForwardingTest do
     end
 
     assert {:ok, _} = TelemetryFields.decode(TelemetryFields.encode!(nested.(32)))
-    assert {:error, :invalid_field_list} = TelemetryFields.decode(TelemetryFields.encode!(nested.(33)))
+
+    assert {:error, :invalid_field_list} =
+             TelemetryFields.decode(TelemetryFields.encode!(nested.(33)))
   end
 
   def stub_publish(subject, payload, pid) when is_pid(pid) do

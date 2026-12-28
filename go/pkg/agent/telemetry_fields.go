@@ -40,10 +40,9 @@ const (
 // splitting and spool identity assignment. The plugin SDK hands the host
 // structured objects. Native producers can supply an encoded KeyValueList.
 func encodeTelemetryFields(r *addonpb.TelemetryRecord) bool {
-	switch r.GetPayloadKind() {
-	case addonpb.TelemetryPayloadKind_TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
-		addonpb.TelemetryPayloadKind_TELEMETRY_PAYLOAD_KIND_OTEL_LOG:
-	default:
+	kind := r.GetPayloadKind()
+	if kind != addonpb.TelemetryPayloadKind_TELEMETRY_PAYLOAD_KIND_OCSF_EVENT &&
+		kind != addonpb.TelemetryPayloadKind_TELEMETRY_PAYLOAD_KIND_OTEL_LOG {
 		return true
 	}
 	switch r.GetMetadata()[fieldsCodecKey] {

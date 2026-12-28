@@ -48,7 +48,7 @@ func TestTelemetryFieldsOnTheEdgeRecord(t *testing.T) {
 		require.Nil(t, parts[0].Value)
 		require.IsType(t, &otlp.AnyValue_IntValue{}, parts[1].Value)
 		require.True(t, parts[2].GetBoolValue())
-		require.Equal(t, 1.25, parts[3].GetDoubleValue())
+		require.InDelta(t, 1.25, parts[3].GetDoubleValue(), 0)
 		require.Equal(t, "-9223372036854775809", parts[4].GetStringValue())
 		require.Equal(t, "18446744073709551617", parts[5].GetStringValue())
 		again, _ := stampTelemetryBatch(item)
