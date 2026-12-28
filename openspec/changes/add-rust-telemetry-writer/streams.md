@@ -15,6 +15,10 @@ The **writer** column is what `serviceradar-telemetry-writer` does itself. The
 from the state inputs the writer publishes (design D2). "Candidates" are the
 alert candidates of `scale-alert-evaluation-pipeline`.
 
+Edge add-on verdicts on `signals.analytics.predictions.edge.>` carry OTLP
+KeyValueList protobuf. The prediction owner receives the same series key
+and event identity as the producer's attested record.
+
 | Stream or subject | Today's processor | Writer | Core owner |
 |---|---|---|---|
 | `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, OTLP exports on `logs.otel.addon` and `logs.otel.plugin`, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; promotion `Alert` from the promotion-alert state input, idempotent by fire key (design D6) |
@@ -39,7 +43,7 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 | `inventory.k8s.nodes` | `K8sNodes` | decode and validate | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
 | `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | decode and validate | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
 | `bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`, `siem.events.>` | `AnalyticsSignals` | decode (JSON, Cap'n Proto), rows to `bmp_routing_events` and `events`; candidates | `bmp_peer_sessions`, causal transition decisions |
-| `signals.analytics.predictions.>` | `AnalyticsSignals` | decode (OTLP KeyValueList protobuf on `signals.analytics.predictions.edge.>`), rows to `events` after the owner commits | `anomaly_episodes`, `anomaly_transitions`, lifecycle `ocsf_events` rows (protocol task 0.6) |
+| `signals.analytics.predictions.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | `anomaly_episodes`, `anomaly_transitions`, lifecycle `ocsf_events` rows (protocol task 0.6) |
 | `signals.analytics.inventory.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | lifecycle `ocsf_events` rows, finding version fence |
 | `arancini.routers.>` | `BmpRouterState` | decode and validate | `bmp_router_connections`, `bmp_peer_sessions` |
 | `telemetry.edge-record.v1.bulk.>`, `-audit.`, `-recovery.v1` | `EdgeRecord` | envelope checks, contract decode, bulk contracts stored in the same pass (design D12) | slots, ledger, recovery control, 12 state-bearing projectors |
