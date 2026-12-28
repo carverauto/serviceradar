@@ -36,6 +36,7 @@ message K8sPublicEndpointsSnapshotV1 {
   string content_hash = 5;
   repeated K8sPublicEndpointV1 endpoints = 6;
   repeated K8sCorrelationHintV1 correlation_hints = 7;
+  optional uint32 endpoint_count = 8;
 }
 
 // K8sPublicEndpointV1 mirrors k8sinventory.Endpoint in

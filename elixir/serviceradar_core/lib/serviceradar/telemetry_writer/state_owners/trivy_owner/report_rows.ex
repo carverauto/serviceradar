@@ -4,14 +4,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
   rows for one `TrivyReportInput`, using the same columns, conflict targets and
   finding fingerprint as `ServiceRadar.EventWriter.Processors.TrivyReports`.
 
-  `report_json` is the raw Trivy sidecar payload; `report_key` is the report
+  `report_fields` contains OTLP protobuf fields. `report_key` is the report
   UUID the Rust writer derived for it. `last_promoted_digest` is never written
   here: it advances only after the transition is published and alerted.
   """
 
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.DeviceCorrelation
+  alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.OCSF
+  alias ServiceRadar.Ingestion.TelemetryFields
 
   @finding_severity_map %{
     "critical" => 5,
@@ -106,10 +108,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
   `FOR UPDATE`).
   """
   @spec upsert(map(), module()) ::
-          {:ok, %{previous_promoted_digest: String.t() | nil}} | {:error, term()}
+          {:ok, %{previous_promoted_digest: String.t() | nil, report: map()}} | {:error, term()}
   def upsert(input, repo \\ ServiceRadar.Repo) do
     with {:ok, report_uuid} <- cast_uuid(get(input, :report_key)),
-         {:ok, payload} <- decode_report(get(input, :report_json)) do
+         {:ok, payload} <- TelemetryFields.decode(get(input, :report_fields)) do
+      payload = FieldParser.replace_nul(payload)
       observed_at = observed_at(get(input, :observed_at_ns))
       report = report_row(input, payload, report_uuid, observed_at)
       findings = finding_rows(input, payload, report_uuid, observed_at)
@@ -129,7 +132,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
           returning: false
         )
 
-        %{previous_promoted_digest: previous}
+        %{previous_promoted_digest: previous, report: payload}
       end)
     end
   end
@@ -417,15 +420,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
       "#{String.downcase(observation_id)}:log"
     )
   end
-
-  defp decode_report(json) when is_binary(json) do
-    case Jason.decode(json) do
-      {:ok, payload} when is_map(payload) -> {:ok, payload}
-      _ -> {:error, :invalid_trivy_report_json}
-    end
-  end
-
-  defp decode_report(_), do: {:error, :invalid_trivy_report_json}
 
   defp cast_uuid(value) do
     case Ecto.UUID.cast(value || "") do

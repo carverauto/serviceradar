@@ -64,7 +64,7 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReportsTest do
       }
 
       message = %{
-        data: Jason.encode!(payload),
+        data: payload,
         metadata: %{subject: "trivy.report.vulnerability"}
       }
 
@@ -139,7 +139,7 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReportsTest do
       }
 
       message = %{
-        data: Jason.encode!(payload),
+        data: payload,
         metadata: %{subject: "trivy.report.vulnerability"}
       }
 
@@ -180,7 +180,7 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReportsTest do
       }
 
       message = %{
-        data: Jason.encode!(payload),
+        data: payload,
         metadata: %{subject: "trivy.report.vulnerability"}
       }
 
@@ -223,7 +223,7 @@ defmodule ServiceRadar.EventWriter.Processors.TrivyReportsTest do
       }
 
       message = %{
-        data: Jason.encode!(payload),
+        data: payload,
         metadata: %{subject: "trivy.report.vulnerability"}
       }
 

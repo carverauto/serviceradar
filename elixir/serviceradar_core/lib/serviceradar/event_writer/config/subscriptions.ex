@@ -42,7 +42,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
         name: "TRIVY",
         stream_name: "trivy_reports",
         subject: "trivy.report.>",
-        processor: ServiceRadar.EventWriter.Processors.TrivyReports,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -52,7 +51,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
         # Must overlap stream subjects from k8s-inventory publisher
         # (inventory.k8s.public_endpoints[+.>] — not the broader inventory.k8s.>).
         subject: "inventory.k8s.public_endpoints",
-        processor: ServiceRadar.EventWriter.Processors.K8sPublicEndpoints,
         # Full-cluster snapshots; process one message at a time.
         batch_size: 1,
         batch_timeout: 2_000,

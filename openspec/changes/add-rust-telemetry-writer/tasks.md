@@ -57,6 +57,9 @@ Each family merges only when it passes W1 and W2.
 - [ ] 5.6 RUM beacons, availability transitions, MTR and ad hoc scan results. Generic `telemetry.*` is retired and unprovisioned. Task 5.2 covers its replacement, `metrics.>`.
 - [ ] 5.7 Exposure transitions, dimensions and snapshots, per the protocol of 0.6.
 - [ ] 5.8 Trivy, Kubernetes inventory, BMP, Arancini, SIEM and analytics signals.
+  - [x] Publish typed Kubernetes snapshots and OTLP field lists for Trivy on JetStream.
+  - [x] Validate binary inputs in Rust and reuse their bytes in the state handoff.
+  - [x] Verify publisher, writer and owner parity, empty snapshots and malformed frames.
 - [ ] 5.9 Edge records: envelope checks, bulk contracts stored in one pass, ledger inputs, dead letter, per the protocol of 0.6.
 - [ ] 5.10 Quarantine and unmatched subjects.
 

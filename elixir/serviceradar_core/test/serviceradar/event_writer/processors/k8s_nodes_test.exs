@@ -5,7 +5,7 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodesTest do
 
   defp message(payload) do
     %{
-      data: Jason.encode!(payload),
+      data: payload,
       metadata: %{subject: "inventory.k8s.nodes"}
     }
   end

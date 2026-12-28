@@ -43,6 +43,10 @@
         {
           "contract_bundle_sha256": "7bfdd4eafe70992d061fab5e67dc1ee624d30397aedb7ad54f09808ea8c7790a",
           "projection_revision": 1
+        },
+        {
+          "contract_bundle_sha256": "e2c4a5767912663752f396596e84741976475f2eb60474a1cffbfe1adf6b14d2",
+          "projection_revision": 2
         }
       ]
     },
@@ -243,5 +247,5 @@
       ]
     }
   ],
-  "registry_snapshot_sha256": "4d7c0f394a15b0f15c838c3546289c419868e3e11e2e15e31a64d6d06afeca89"
+  "registry_snapshot_sha256": "7fd128a2ccee037b5048552fa2a19f2681eb7682c8bfa28313d916d6a39d265d"
 }

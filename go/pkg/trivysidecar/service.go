@@ -2,7 +2,6 @@ package trivysidecar
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -168,7 +167,7 @@ func (s *Service) processReport(ctx context.Context, reportKind ReportKind, repo
 
 	s.enrichPodCorrelation(ctx, &envelope)
 
-	payload, err := json.Marshal(envelope)
+	payload, err := encodeReport(envelope)
 	if err != nil {
 		return fmt.Errorf("marshal envelope: %w", err)
 	}
