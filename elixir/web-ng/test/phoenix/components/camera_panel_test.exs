@@ -23,11 +23,9 @@ defmodule ServiceRadarWebNGWeb.Components.CameraPanelTest do
 
   defp render_panel(camera_summary, camera_preview_tiles, recording_ids \\ []) do
     render_component(&CameraPanel.render/1, %{
-      dashboard: %{
-        camera_summary: camera_summary,
-        camera_preview_tiles: camera_preview_tiles,
-        camera_recording_ids: MapSet.new(recording_ids)
-      }
+      camera_summary: camera_summary,
+      camera_preview_tiles: camera_preview_tiles,
+      camera_recording_ids: MapSet.new(recording_ids)
     })
   end
 

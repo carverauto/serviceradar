@@ -30,7 +30,8 @@ defmodule ServiceRadarWebNGWeb.AlertEvaluationModeUITest do
 
     prepared_html =
       render_component(&AlertsPanel.render/1,
-        dashboard: Data.empty(),
+        alert_feed: Data.empty().alert_feed,
+        alert_evaluation_mode: Data.empty().alert_evaluation_mode,
         timezone: "Etc/UTC"
       )
 
@@ -46,7 +47,8 @@ defmodule ServiceRadarWebNGWeb.AlertEvaluationModeUITest do
 
     active_html =
       render_component(&AlertsPanel.render/1,
-        dashboard: Data.empty(),
+        alert_feed: Data.empty().alert_feed,
+        alert_evaluation_mode: Data.empty().alert_evaluation_mode,
         timezone: "Etc/UTC"
       )
 
@@ -71,7 +73,8 @@ defmodule ServiceRadarWebNGWeb.AlertEvaluationModeUITest do
 
     draining_html =
       render_component(&AlertsPanel.render/1,
-        dashboard: Map.put(Data.empty(), :alert_feed, [retained_alert]),
+        alert_feed: [retained_alert],
+        alert_evaluation_mode: Data.empty().alert_evaluation_mode,
         timezone: "Etc/UTC"
       )
 
@@ -90,7 +93,8 @@ defmodule ServiceRadarWebNGWeb.AlertEvaluationModeUITest do
 
     active_html =
       render_component(&AlertsPanel.render/1,
-        dashboard: Map.put(Data.empty(), :alert_feed, [retained_alert]),
+        alert_feed: [retained_alert],
+        alert_evaluation_mode: Data.empty().alert_evaluation_mode,
         timezone: "Etc/UTC"
       )
 

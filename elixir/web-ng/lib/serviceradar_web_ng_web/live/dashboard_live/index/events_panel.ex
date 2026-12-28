@@ -10,18 +10,14 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.EventsPanel do
 
   @event_layers [:low, :medium, :high, :critical]
 
-  attr(:dashboard, :map, required: true)
+  attr(:security_trend, :list, default: [])
+  attr(:security_trend_max, :any, default: 0)
+  attr(:time_window_label, :string, default: "")
   attr(:embedded, :boolean, default: false)
   attr(:timezone, :string, default: "Etc/UTC")
 
-  def render(%{dashboard: dashboard} = assigns) do
-    assigns =
-      assigns
-      |> Map.merge(dashboard)
-      |> Map.put_new(:security_trend, [])
-      |> Map.put_new(:security_trend_max, 0)
-      |> Map.put_new(:time_window_label, "")
-      |> put_range_buckets()
+  def render(assigns) do
+    assigns = put_range_buckets(assigns)
 
     ~H"""
     <Common.panel :if={!@embedded} title="Events Over Time">
@@ -197,7 +193,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.EventsPanel do
         _ -> nil
       end
 
-    Map.put(assigns, :range_buckets_json, range_buckets_json)
+    assign(assigns, :range_buckets_json, range_buckets_json)
   end
 
   defp event_trend_renderable?(points, max_total)

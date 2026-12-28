@@ -165,24 +165,22 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
     html =
       render_component(&ThreatPanel.render/1,
         timezone: @timezone,
-        dashboard: %{
-          threat_intel_summary: %{
-            imported_indicators: 2,
-            source_objects: 1,
-            matched_ips: 2,
-            indicator_matches: 2,
-            max_severity: 5,
-            latest_provider: "alienvault_otx",
-            latest_source: "alienvault_otx",
-            latest_status: "ok",
-            latest_message: "sync complete",
-            latest_success_at: ~U[2026-08-30 18:00:00Z],
-            latest_attempt_at: nil,
-            recent_matches: [
-              threat_match("198.51.100.1"),
-              threat_match("198.51.100.2")
-            ]
-          }
+        threat_intel_summary: %{
+          imported_indicators: 2,
+          source_objects: 1,
+          matched_ips: 2,
+          indicator_matches: 2,
+          max_severity: 5,
+          latest_provider: "alienvault_otx",
+          latest_source: "alienvault_otx",
+          latest_status: "ok",
+          latest_message: "sync complete",
+          latest_success_at: ~U[2026-08-30 18:00:00Z],
+          latest_attempt_at: nil,
+          recent_matches: [
+            threat_match("198.51.100.1"),
+            threat_match("198.51.100.2")
+          ]
         }
       )
 
@@ -503,7 +501,9 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
 
     render_events = fn rows ->
       render_component(&EventsPanel.render/1,
-        dashboard: %{security_trend: rows, security_trend_max: 4, time_window_label: "24h"},
+        security_trend: rows,
+        security_trend_max: 4,
+        time_window_label: "24h",
         embedded: true,
         timezone: @timezone
       )

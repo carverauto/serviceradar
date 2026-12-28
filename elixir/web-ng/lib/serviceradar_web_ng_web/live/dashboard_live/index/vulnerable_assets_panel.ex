@@ -5,16 +5,15 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.VulnerableAssetsPanel do
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
   alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
-  attr(:dashboard, :map, required: true)
+  attr(:vulnerable_assets, :list, default: [])
+  attr(:vulnerability_service, :any, default: nil)
 
-  def render(%{dashboard: dashboard} = assigns) do
+  def render(assigns) do
     assigns =
-      assigns
-      |> Map.merge(dashboard)
-      |> Map.put(:vulnerable_assets, dashboard[:vulnerable_assets] || [])
-      |> Map.put(
+      assign(
+        assigns,
         :vulnerability_service,
-        dashboard[:vulnerability_service] || VulnerabilityCheckComponents.pending()
+        assigns.vulnerability_service || VulnerabilityCheckComponents.pending()
       )
 
     ~H"""

@@ -4,15 +4,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.MetricsPanel do
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
 
-  attr(:dashboard, :map, required: true)
+  attr(:observability_metrics, :list, default: [])
   attr(:embedded, :boolean, default: false)
 
-  def render(%{dashboard: dashboard} = assigns) do
-    assigns =
-      assigns
-      |> Map.merge(dashboard)
-      |> Map.put_new(:observability_metrics, [])
-
+  def render(assigns) do
     ~H"""
     <Common.panel :if={!@embedded} title="Observability Metrics">
       <.metrics_grid observability_metrics={@observability_metrics} />

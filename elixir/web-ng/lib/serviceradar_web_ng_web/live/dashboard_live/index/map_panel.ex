@@ -6,17 +6,22 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.MapPanel do
   alias ServiceRadarWebNGWeb.DashboardLive.Window
   alias ServiceRadarWebNGWeb.DashboardLive.WindowRefresh
 
-  attr(:dashboard, :map, required: true)
+  attr(:map_view, :string, default: "netflow")
+  attr(:dashboard_package_instances, :list, default: [])
+  attr(:window_requests, :map, default: %{})
+  attr(:netflow_window, :string, default: "last_15m")
+  attr(:window_errors, :map, default: %{})
+  attr(:mtr_overlays_error, :string, default: nil)
+  attr(:traffic_links_window_label, :string, default: "")
+  attr(:topology_links_json, :string, default: "[]")
+  attr(:traffic_links_json, :string, default: "[]")
+  attr(:mtr_overlays_json, :string, default: "[]")
+  attr(:topology_links, :list, default: [])
+  attr(:traffic_links, :list, default: [])
+  attr(:netflow_state, :atom, default: :loading)
+  attr(:map_stats, :list, default: [])
 
-  def render(%{dashboard: dashboard} = assigns) do
-    assigns =
-      assigns
-      |> Map.merge(dashboard)
-      |> Map.put_new(:netflow_window, "last_15m")
-      |> Map.put_new(:window_errors, %{})
-      |> Map.put_new(:window_requests, %{})
-      |> Map.put_new(:mtr_overlays_error, nil)
-
+  def render(assigns) do
     ~H"""
     <Common.panel title={map_panel_title(@map_view)} class="sr-ops-map-panel">
       <:actions>
@@ -138,8 +143,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.MapPanel do
           class="sr-ops-map-empty"
           data-testid="traffic-map-empty"
         >
-          <p>{map_empty_title(@map_view, @module_states.netflow, @traffic_links)}</p>
-          <span>{map_empty_detail(@map_view, @module_states.netflow, @traffic_links)}</span>
+          <p>{map_empty_title(@map_view, @netflow_state, @traffic_links)}</p>
+          <span>{map_empty_detail(@map_view, @netflow_state, @traffic_links)}</span>
         </div>
       </div>
 

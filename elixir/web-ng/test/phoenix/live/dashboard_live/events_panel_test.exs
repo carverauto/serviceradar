@@ -260,11 +260,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.EventsPanelTest do
   defp render_events(security_trend, security_trend_max \\ 10) do
     (&EventsPanel.render/1)
     |> render_component(
-      dashboard: %{
-        security_trend: security_trend,
-        security_trend_max: security_trend_max,
-        time_window_label: "24h"
-      },
+      security_trend: security_trend,
+      security_trend_max: security_trend_max,
+      time_window_label: "24h",
       embedded: true,
       timezone: "America/Chicago"
     )

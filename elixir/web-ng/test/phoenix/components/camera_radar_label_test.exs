@@ -55,13 +55,13 @@ defmodule ServiceRadarWebNGWeb.Components.CameraRadarLabelTest do
       %{id: "camera-inventory", sensor_kind: :camera, label: "Gate camera", status: "available"}
     ]
 
-    dashboard = %{
+    assigns = [
       camera_summary: %{total: 3, online: 3, offline: 0, recording: 0, tiles: tiles},
       camera_preview_tiles: [preview],
       camera_recording_ids: MapSet.new()
-    }
+    ]
 
-    assert radar_labels(&CameraPanel.render/1, dashboard: dashboard) == 2
+    assert radar_labels(&CameraPanel.render/1, assigns) == 2
   end
 
   test "the recording policies label a radar, read with the policy or from the camera list" do
