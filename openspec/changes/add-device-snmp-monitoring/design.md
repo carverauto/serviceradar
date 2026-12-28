@@ -91,13 +91,11 @@ operates in two stages:
    explicit targets with OIDs plus query-matched devices BEFORE
    `merge_targets/2` deduplication (`TargetLimit.count_targets/2`) and
    refuses the entire profile if the count exceeds `snmp_max_targets`.
-   Otherwise the compiler expands explicit `SNMPTarget` rows and
-   query-matched devices, merges them with `merge_targets/2` (explicit
-   target supersedes query target on the same normalized host), shards
-   endpoint ownership across the pool of eligible agents resolving that same
-   profile (`target_ownership`), and resolves credentials via
-   `CredentialResolver` (device override, then credential rule, then target
-   or profile credential).
+   Otherwise the compiler determines endpoint ownership across eligible
+   agents resolving that profile (`target_ownership`). It builds explicit
+   and query targets for the agent, resolving credentials through
+   `CredentialResolver`, then calls `merge_targets/2`. An explicit target
+   takes precedence over a query target on the same normalized host.
 
 **Reconciliation with `distribute-snmp-targets-across-agents`**: Before
 implementation, reconcile this design with

@@ -54,4 +54,5 @@ ServiceRadar SHALL preview and apply device SNMP monitoring changes through exis
 - **WHEN** a caller without profile management permission submits a mutation, an authorized operator saves a valid change, or an operator rolls back newly created versus pre-existing resources
 - **THEN** unauthorized requests are rejected without modifying configuration or disclosing credentials
 - **AND** accepted changes trigger standard config invalidation and record the actor, device and profile, template or target changes in the audit trail without secret material
-- **AND** rolling back a newly created explicit target or profile removes or disables that resource so the original polling source resumes (whereas rolling back edits to a pre-existing profile or target reverts only the added templates or OIDs) while keeping facts and history readable
+- **AND** rollback removes a newly created explicit target, disables or removes a newly created profile, or reverts only the templates or OIDs added to a pre-existing resource
+- **AND** the original polling source resumes and facts and history remain readable
