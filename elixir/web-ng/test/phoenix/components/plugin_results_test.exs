@@ -67,6 +67,33 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
            ]
   end
 
+  test "renders release notes without loading a native Markdown library" do
+    assert :code.which(MDExNative.Native) == :non_existing
+
+    content = """
+    ~~old~~
+    <https://example.org/notes>
+
+    - [x] ready
+    - [ ] pending
+
+    | Name | State |
+    | ---- | ----- |
+    | Agent | Ready |
+    """
+
+    document =
+      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+
+    assert LazyHTML.text(LazyHTML.query(document, "del")) == "old"
+    assert LazyHTML.attribute(LazyHTML.query(document, "a"), "href") == ["https://example.org/notes"]
+    assert LazyHTML.text(LazyHTML.query(document, "p")) == "oldhttps://example.org/notes"
+    assert [_] = Enum.to_list(LazyHTML.query(document, "p br"))
+    assert [_] = Enum.to_list(LazyHTML.query(document, "input[disabled][checked]"))
+    assert [_] = Enum.to_list(LazyHTML.query(document, "input[disabled]:not([checked])"))
+    assert LazyHTML.text(LazyHTML.query(document, "table tbody td:last-child")) == "Ready"
+  end
+
   test "escapes raw HTML in Markdown content" do
     content = """
     <script>alert(1)</script>

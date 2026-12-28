@@ -3,8 +3,9 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
 
   use Phoenix.Component
 
-  import Phoenix.HTML, only: [raw: 1]
   import ServiceRadarWebNGWeb.UIComponents
+
+  alias Phoenix.HTML.Safe
 
   require Logger
 
@@ -201,96 +202,66 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
   attr :content, :string, required: true
 
   @doc "Renders Markdown using the same HTML and URL safety policy as plugin results."
-  # The HTML is MDEx output with raw HTML escaped and unsafe URLs dropped, then
-  # filtered again by the allowlist below.
-  # sobelow_skip ["XSS.Raw"]
   def markdown(assigns) do
-    assigns = assign(assigns, :html, markdown_to_html(assigns.content))
+    assigns = assign(assigns, :html, markdown_to_html(to_string(assigns.content || "")))
 
     ~H"""
     <div class="prose prose-sm max-w-none">
-      {raw(@html)}
+      {@html}
     </div>
     """
   end
 
+  @containers ~w(p h1 h2 h3 h4 h5 h6 blockquote ul ol li em strong del code table thead tbody tr th td)
+
   defp markdown_to_html(content) do
-    content = to_string(content || "")
+    # Keep raw HTML literal. Parsing a verbatim block loses the original
+    # attribute quoting. Protect ampersands first so code preserves entities.
+    source = content |> String.replace("&", "&amp;") |> String.replace(~r/<(?!https?:\/\/|mailto:)/i, "&lt;")
 
-    opts = [
-      extension: [
-        autolink: true,
-        strikethrough: true,
-        table: true,
-        tasklist: true
-      ],
-      render: [hardbreaks: true, escape: true, unsafe: false]
-    ]
-
-    case MDEx.to_html(content, opts) do
-      {:ok, html} -> sanitize_rendered_markdown(html)
-      {:error, _reason} -> content |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+    case EarmarkParser.as_ast(source, breaks: true, gfm_tables: true) do
+      {:ok, nodes, _} -> {:safe, Enum.map(nodes, &render_node/1)}
+      {:error, _, _} -> Phoenix.HTML.html_escape(content)
     end
   end
 
-  defp sanitize_rendered_markdown(html) when is_binary(html) do
-    html =
-      Regex.replace(~r/<[a-z][a-z0-9]*\b(?:[^>"']|"[^"]*"|'[^']*')*>/i, html, fn tag ->
-        Regex.replace(
-          ~r/\s+([a-z][a-z0-9_-]*)\s*=\s*("[^"]*"|'[^']*')/i,
-          tag,
-          fn attribute, name, _value ->
-            case String.downcase(name) do
-              "href" -> sanitize_href_attributes(attribute)
-              "src" -> sanitize_src_attributes(attribute)
-              "on" <> _event -> ""
-              _ -> attribute
-            end
-          end
-        )
-      end)
+  defp literal(text), do: text |> String.replace("&lt;", "<") |> String.replace("&amp;", "&")
 
-    strip_dangerous_tags(html)
+  defp render_node(text) when is_binary(text), do: Safe.to_iodata(literal(text))
+
+  defp render_node({"pre", _, [{"code", _, lines, _}], _}) do
+    ["<pre><code>", Enum.map(lines, &render_node/1), "\n</code></pre>"]
   end
 
-  defp sanitize_href_attributes(html) do
-    Regex.replace(~r/href\s*=\s*(\"[^\"]*\"|'[^']*')/i, html, fn _full, quoted ->
-      url = unquote_attr(quoted)
-
-      cond do
-        String.trim(url) == "" -> ~s(href="#")
-        safe_markdown_url?(url) -> "href=#{quoted}"
-        true -> ~s(href="#")
-      end
-    end)
+  defp render_node({"li", _, [<<"[", mark, "] ", rest::binary>> | tail], _}) when mark in [?x, ?X, ?\s] do
+    checked = if mark == ?\s, do: "", else: " checked"
+    [~s(<li><input type="checkbox" disabled), checked, "> ", Enum.map([rest | tail], &render_node/1), "</li>"]
   end
 
-  defp sanitize_src_attributes(html) do
-    Regex.replace(~r/src\s*=\s*(\"[^\"]*\"|'[^']*')/i, html, fn _full, quoted ->
-      url = unquote_attr(quoted)
-
-      if safe_markdown_url?(url) do
-        "src=#{quoted}"
-      else
-        ~s(src="")
-      end
-    end)
+  defp render_node({tag, _, children, _}) when tag in @containers do
+    ["<", tag, ">", Enum.map(children, &render_node/1), "</", tag, ">"]
   end
 
-  defp strip_dangerous_tags(html) do
-    html
-    |> then(&Regex.replace(~r/<\s*script\b[^>]*>.*?<\s*\/\s*script\s*>/is, &1, "", []))
-    |> then(&Regex.replace(~r/<\s*iframe\b[^>]*>.*?<\s*\/\s*iframe\s*>/is, &1, "", []))
+  defp render_node({tag, _, _, _}) when tag in ["hr", "br"], do: ["<", tag, ">"]
+
+  defp render_node({"a", attrs, children, _}) do
+    ["<a", link_attributes(attrs, "href", "#"), ">", Enum.map(children, &render_node/1), "</a>"]
   end
 
-  defp unquote_attr(value) when is_binary(value) do
-    value
-    |> String.trim()
-    |> String.trim_leading("'")
-    |> String.trim_leading("\"")
-    |> String.trim_trailing("'")
-    |> String.trim_trailing("\"")
-    |> String.trim()
+  defp render_node({"img", attrs, _, _}), do: ["<img", link_attributes(attrs, "src", ""), ">"]
+  defp render_node({_, _, children, _}), do: Enum.map(children, &render_node/1)
+
+  defp link_attributes(attrs, key, fallback) do
+    attrs = Map.new(attrs)
+    url = literal(Map.get(attrs, key, ""))
+    url = if String.trim(url) != "" and safe_markdown_url?(url), do: url, else: fallback
+
+    attrs
+    |> Map.take(if key == "href", do: ["title"], else: ["title", "alt"])
+    |> Map.new(fn {name, text} -> {name, literal(text)} end)
+    |> Map.put(key, url)
+    |> Phoenix.HTML.attributes_escape()
+    |> Safe.to_iodata()
   end
 
   defp safe_markdown_url?(url) when is_binary(url) do

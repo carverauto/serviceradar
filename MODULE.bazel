@@ -2437,30 +2437,6 @@ filegroup(
     ],
 )
 
-# Precompiled Rustler NIFs, pinned so no Mix action has to reach the network for one.
-#
-# rustler_precompiled downloads these itself from GitHub during `mix compile`, keyed on the
-# target triple. Even with the triple now correct (see _target_triple_env in
-# //build:mix_app.bzl) that is still a network fetch from inside a supposedly hermetic
-# action. Pinning them here makes the artefact a declared input with a verified checksum;
-# //third_party/precompiled_nifs stages the right one per target platform, and
-# RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH points the library at it.
-#
-# The sha256s are upstream's own, published in mdex_native's
-# checksum-Elixir.MDExNative.Native.exs. Bump both together with the mdex version.
-[
-    http_file(
-        name = "mdex_native_nif_" + arch,
-        downloaded_file_path = "libmdex_native_nif-v0.3.6-nif-2.15-" + arch + "-unknown-linux-gnu.so.tar.gz",
-        sha256 = sha,
-        urls = ["https://github.com/leandrocp/mdex_native/releases/download/v0.3.6/libmdex_native_nif-v0.3.6-nif-2.15-" + arch + "-unknown-linux-gnu.so.tar.gz"],
-    )
-    for arch, sha in [
-        ("x86_64", "60292ab57790a0976b084411ca5a60137471906a974ec8d96e71ede9a979d937"),
-        ("aarch64", "8563fc2cf2a1ab5b3c6b7f118f77ff6cb90416c2db602a363e21e36a38e4d528"),
-    ]
-]
-
 # The arm64 half of the Membrane precompiled set above.
 #
 # These were long believed not to exist -- //openspec called core_elx unfixable because of

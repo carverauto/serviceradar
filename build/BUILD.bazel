@@ -226,7 +226,6 @@ mix_payloads(
     elixir_make_nifs = ["//third_party/precompiled_nifs:elixir_make_nifs"],
     elixir_make_nifs_target = ["//third_party/precompiled_nifs:elixir_make_nifs_target"],
     openssl_sysroot = "//third_party/openssl:sysroot_tar",
-    precompiled_nifs = ["//third_party/precompiled_nifs:precompiled_nifs"],
     precompiled_os_deps = ["//third_party/membrane:precompiled_os_deps"],
 )
 
