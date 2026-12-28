@@ -582,4 +582,225 @@ fn event_candidates_honor_inline_max_bytes_populate_read_fields_and_defer() {
     }
 }
 
+#[test]
+fn axis_ws_event_applies_topic_classification_and_state() {
+    let cases = [
+        (
+            "axis-camera",
+            "tns1:VideoSource/Tampering",
+            serde_json::json!({"tampering": true}),
+            4,
+            "High",
+            "high",
+            "AXIS event: tns1:VideoSource/Tampering (active)",
+        ),
+        (
+            "axis-camera",
+            "tns1:VideoSource/Tampering",
+            serde_json::json!({"tampering": "false"}),
+            1,
+            "Informational",
+            "informational",
+            "AXIS event: tns1:VideoSource/Tampering (cleared)",
+        ),
+        (
+            "axis-camera",
+            "tns1:RuleEngine/CellMotionDetector/Motion",
+            serde_json::json!({}),
+            2,
+            "Low",
+            "low",
+            "AXIS event: tns1:RuleEngine/CellMotionDetector/Motion",
+        ),
+        (
+            "axis-camera",
+            "tns1:VideoSource/Tampering",
+            serde_json::json!({"active": null, "triggered": 0}),
+            1,
+            "Informational",
+            "informational",
+            "AXIS event: tns1:VideoSource/Tampering (cleared)",
+        ),
+        (
+            "other-provider",
+            "tns1:VideoSource/Tampering",
+            serde_json::json!({"tampering": true}),
+            3,
+            "Medium",
+            "medium",
+            "original message",
+        ),
+    ];
+
+    for (provider, topic, data, exp_sev_id, exp_sev, exp_level, exp_msg) in cases {
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": "evt-axis-ws",
+            "time": "2026-01-02T03:04:05Z",
+            "class_uid": 1008,
+            "category_uid": 1,
+            "type_uid": 100801,
+            "activity_id": 1,
+            "severity_id": 3,
+            "severity": "Medium",
+            "log_level": "medium",
+            "message": "original message",
+            "log_provider": provider,
+            "unmapped": {
+                "axis_ws_payload": {
+                    "params": {
+                        "notification": {
+                            "topic": topic,
+                            "message": { "data": data }
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let (res, row) = run(DatasetId::Events, "events.axis", &payload);
+        assert_eq!(res, TransformOutcome::Stored);
+        let row = row.unwrap();
+        assert_eq!(row["severity_id"], exp_sev_id);
+        assert_eq!(row["severity"], exp_sev);
+        assert_eq!(row["log_level"], exp_level);
+        assert_eq!(row["message"], exp_msg);
+    }
+}
+
+#[test]
+fn axis_mqtt_emits_metadata_envelope_and_falls_back_to_device_attribution_ip() {
+    let reg = SnapshotRegistry::new();
+    apply_test_snapshot(
+        &reg,
+        "axis_mqtt",
+        br#"{"mqtt_devices":[{"client_id":"00005E005399","device_uid":"sr:cam-mac-99"}]}"#,
+    );
+    apply_test_snapshot(
+        &reg,
+        "device_attribution",
+        br#"{"addresses":[{"partition":"default","ip":"192.0.2.77","confirmed":true,"device_uid":"sr:cam-ip-77"}]}"#,
+    );
+    let ctx = ctx_for(&reg);
+    let mut arena = ScratchArena::with_defaults();
+
+    // MAC match in axis_mqtt snapshot wins and metadata envelope matches Elixir.
+    let p_mac = br#"{"topic":"tns1:Device/IO/Port","timestamp":"2026-01-02T03:04:05Z","mac":"00:00:5e:00:53:99","ip":"192.0.2.77","message":{"data":{"state":"1"}}}"#;
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+    let msg = base_msg("mqtt.events.axis.site01.cam99.io", p_mac);
+    assert_eq!(
+        transform_axis_mqtt(&msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap(),
+        TransformOutcome::Stored
+    );
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+    assert_eq!(json_col(&row, "device")["uid"], "sr:cam-mac-99");
+    let meta = json_col(&row, "metadata");
+    assert_eq!(meta["version"], "1.7.0");
+    assert_eq!(
+        meta["product"],
+        serde_json::json!({"vendor_name": "AXIS", "name": "AXIS OS MQTT"})
+    );
+    assert_eq!(
+        meta["logged_time"],
+        chrono::DateTime::from_timestamp_micros(msg.received_at_us)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    );
+
+    // No axis_mqtt match -> falls back to device_attribution confirmed IP.
+    let p_ip = br#"{"topic":"tns1:Device/IO/Port","timestamp":"2026-01-02T03:04:05Z","ip":"192.0.2.77","message":{"data":{"state":"1"}}}"#;
+    let mut sinks = make_sinks();
+    assert_eq!(
+        transform_axis_mqtt(
+            &base_msg("mqtt.events.axis.site01.cam77.io", p_ip),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+    assert_eq!(json_col(&row, "device")["uid"], "sr:cam-ip-77");
+
+    // Neither snapshot matches -> keeps axis:<id> fallback.
+    let p_none = br#"{"topic":"tns1:Device/IO/Port","serial":"cam-unmapped","ip":"203.0.113.9","message":{"data":{"state":"1"}}}"#;
+    let mut sinks = make_sinks();
+    assert_eq!(
+        transform_axis_mqtt(
+            &base_msg("mqtt.events.axis.site01.cam00.io", p_none),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+    assert_eq!(json_col(&row, "device")["uid"], "axis:cam-unmapped");
+}
+
+#[test]
+fn falco_extracts_agent_id_and_src_endpoint() {
+    let p1 = br#"{"rule":"Net connect","priority":"Warning","time":"2026-01-02T03:04:05Z","output_fields":{"service_radar.agent_id":"agent-lab-01","fd.sip":"192.0.2.44"}}"#;
+    let (res, row) = run(DatasetId::Falco, "falco.logs", p1);
+    assert_eq!(res, TransformOutcome::Stored);
+    let row = row.unwrap();
+    assert_eq!(row["src_endpoint_ip"], "192.0.2.44");
+    assert_eq!(
+        json_col(&row, "src_endpoint"),
+        serde_json::json!({"ip": "192.0.2.44"})
+    );
+    assert_eq!(json_col(&row, "unmapped")["falco_agent_id"], "agent-lab-01");
+
+    let p2 = br#"{"rule":"Host alert","priority":"Warning","agent_id":"agent-lab-02","device_ip":"198.51.100.12","time":"2026-01-02T03:04:05Z"}"#;
+    let (res, row) = run(DatasetId::Falco, "falco.logs", p2);
+    assert_eq!(res, TransformOutcome::Stored);
+    let row = row.unwrap();
+    assert_eq!(row["src_endpoint_ip"], "198.51.100.12");
+    assert_eq!(
+        json_col(&row, "src_endpoint"),
+        serde_json::json!({"ip": "198.51.100.12"})
+    );
+    assert_eq!(json_col(&row, "unmapped")["falco_agent_id"], "agent-lab-02");
+
+    // Existing falco_agent_id is preserved as-is without duplicate JSON keys.
+    let p3 = br#"{"rule":"Existing","priority":"Warning","falco_agent_id":"agent-existing","agent_id":"agent-other","time":"2026-01-02T03:04:05Z"}"#;
+    let reg = SnapshotRegistry::new();
+    let ctx = ctx_for(&reg);
+    let mut arena = ScratchArena::with_defaults();
+    let mut sinks = make_sinks();
+    let res = transform_falco(
+        &base_msg("falco.logs", p3),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut TransformOutputs::default(),
+    )
+    .unwrap();
+    assert_eq!(res, TransformOutcome::Stored);
+    let raw_bytes = sink_for(&mut sinks, TableId::Events).unwrap().bytes();
+    let raw_row = std::str::from_utf8(raw_bytes).unwrap();
+    // Appears once inside `raw_data` (escaped) and once inside `unmapped` (not twice).
+    let unmapped_idx = raw_row.find("\"unmapped\":").unwrap();
+    let unmapped_slice = &raw_row[unmapped_idx
+        ..raw_row[unmapped_idx..]
+            .find('}')
+            .map(|i| unmapped_idx + i + 1)
+            .unwrap()];
+    assert_eq!(unmapped_slice.matches("falco_agent_id").count(), 1);
+    let row: Value = serde_json::from_slice(raw_bytes).unwrap();
+    assert_eq!(
+        json_col(&row, "unmapped")["falco_agent_id"],
+        "agent-existing"
+    );
+    assert!(row["src_endpoint_ip"].is_null());
+    assert_eq!(json_col(&row, "src_endpoint"), serde_json::json!({}));
+}
+
 mod inventory;

@@ -17,10 +17,12 @@
 //! `siem.events.>`, `signals.analytics.*`).
 
 mod bmp_analytics;
+mod bmp_router;
 mod trivy_k8s;
 mod trivy_severity;
 
-pub use bmp_analytics::{transform_analytics_signals, transform_bmp_router_state};
+pub use bmp_analytics::transform_analytics_signals;
+pub use bmp_router::transform_bmp_router_state;
 pub use trivy_k8s::{transform_k8s_nodes, transform_k8s_public_endpoints, transform_trivy};
 
 #[cfg(test)]

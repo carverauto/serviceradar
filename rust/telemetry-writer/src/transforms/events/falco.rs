@@ -69,6 +69,12 @@ struct FalcoPayload<'a> {
     hostname: Option<Cow<'a, str>>,
     #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
     source: Option<Cow<'a, str>>,
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
+    agent_id: Option<Cow<'a, str>>,
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
+    source_ip: Option<Cow<'a, str>>,
+    #[serde(borrow, default, deserialize_with = "super::lazy_json::optional_text")]
+    device_ip: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     tags: Option<Vec<Cow<'a, str>>>,
     #[serde(borrow, default)]
@@ -150,6 +156,18 @@ pub fn transform_falco(
     let mut container_name_lv = None;
     let mut proc_name_lv = None;
     let mut user_name_lv = None;
+    let mut sr_agent_id_lv = None;
+    let mut srr_agent_id_lv = None;
+    let mut agent_id_lv = None;
+    let mut fd_sip_lv = None;
+    let mut evt_arg_sip_lv = None;
+    let mut sr_device_ip_lv = None;
+    let mut sr_source_ip_lv = None;
+    let mut srr_device_ip_lv = None;
+    let mut srr_source_ip_lv = None;
+    let mut host_ip_lv = None;
+    let mut evt_host_ip_lv = None;
+    let mut out_source_ip_lv = None;
     if output_fields_lv.is_some() {
         for entry in sonic_rs::to_object_iter(output_fields_raw) {
             let Ok((k, v)) = entry else { break };
@@ -164,6 +182,18 @@ pub fn transform_falco(
                 "container.name" => container_name_lv = Some(v),
                 "proc.name" => proc_name_lv = Some(v),
                 "user.name" => user_name_lv = Some(v),
+                "service_radar.agent_id" => sr_agent_id_lv = Some(v),
+                "serviceradar.agent_id" => srr_agent_id_lv = Some(v),
+                "agent_id" => agent_id_lv = Some(v),
+                "fd.sip" => fd_sip_lv = Some(v),
+                "evt.arg.sip" => evt_arg_sip_lv = Some(v),
+                "service_radar.device_ip" => sr_device_ip_lv = Some(v),
+                "service_radar.source_ip" => sr_source_ip_lv = Some(v),
+                "serviceradar.device_ip" => srr_device_ip_lv = Some(v),
+                "serviceradar.source_ip" => srr_source_ip_lv = Some(v),
+                "host.ip" => host_ip_lv = Some(v),
+                "evt.host.ip" => evt_host_ip_lv = Some(v),
+                "source_ip" => out_source_ip_lv = Some(v),
                 _ => {}
             }
         }
@@ -218,6 +248,21 @@ pub fn transform_falco(
     let container_name = lazy_non_empty_str(container_name_lv.as_ref());
     let proc_name = lazy_non_empty_str(proc_name_lv.as_ref());
     let user_name = lazy_non_empty_str(user_name_lv.as_ref());
+    let falco_agent_id = non_empty_trimmed(payload.agent_id.as_deref())
+        .or_else(|| lazy_non_empty_str(sr_agent_id_lv.as_ref()))
+        .or_else(|| lazy_non_empty_str(srr_agent_id_lv.as_ref()))
+        .or_else(|| lazy_non_empty_str(agent_id_lv.as_ref()));
+    let src_endpoint_ip = lazy_non_empty_str(fd_sip_lv.as_ref())
+        .or_else(|| lazy_non_empty_str(evt_arg_sip_lv.as_ref()))
+        .or_else(|| non_empty_trimmed(payload.source_ip.as_deref()))
+        .or_else(|| lazy_non_empty_str(out_source_ip_lv.as_ref()))
+        .or_else(|| lazy_non_empty_str(sr_source_ip_lv.as_ref()))
+        .or_else(|| lazy_non_empty_str(srr_source_ip_lv.as_ref()))
+        .or_else(|| non_empty_trimmed(payload.device_ip.as_deref()))
+        .or_else(|| lazy_non_empty_str(sr_device_ip_lv.as_ref()))
+        .or_else(|| lazy_non_empty_str(srr_device_ip_lv.as_ref()))
+        .or_else(|| lazy_non_empty_str(host_ip_lv.as_ref()))
+        .or_else(|| lazy_non_empty_str(evt_host_ip_lv.as_ref()));
 
     let hostname = payload_hostname
         .or(k8s_node_name)
@@ -338,8 +383,20 @@ pub fn transform_falco(
     let raw_utf8 = normalize_raw_utf8(msg.payload);
     let raw_clean = nul::replace_json_nul_cow(raw_utf8.as_ref());
     // The payload is a sonic-validated JSON object, so its text is the `unmapped` document.
-    let unmapped_clean =
-        nul::replace_json_nul_cow(std::str::from_utf8(msg.payload).unwrap_or("{}"));
+    let raw_payload_str = std::str::from_utf8(msg.payload).unwrap_or("{}");
+    let unmapped_with_agent = inject_falco_agent_id(raw_payload_str, falco_agent_id);
+    let unmapped_clean = nul::replace_json_nul_cow(unmapped_with_agent.as_ref());
+    let src_ip_clean = nul::replace_nul_opt(src_endpoint_ip);
+    let src_endpoint_json = match src_ip_clean.as_deref() {
+        Some(ip) => {
+            let mut s = String::with_capacity(ip.len() + 12);
+            s.push_str(r#"{"ip":"#);
+            push_json_str(&mut s, ip);
+            s.push('}');
+            Cow::Owned(s)
+        }
+        None => Cow::Borrowed("{}"),
+    };
     let event_meta_clean = nul::replace_json_nul_cow(&event_meta_json);
     let device_clean = nul::replace_json_nul_cow(&device_json);
     let observables_clean = nul::replace_json_nul_cow(&observables);
@@ -354,7 +411,7 @@ pub fn transform_falco(
         severity_id,
         severity: Some(severity_name(severity_id)),
         source: Some("falco"),
-        src_endpoint_ip: None,
+        src_endpoint_ip: src_ip_clean.as_deref(),
         firewall_rule_name: None,
         source_type: Some("falco"),
         message: Some(message_clean.as_ref()),
@@ -374,7 +431,7 @@ pub fn transform_falco(
         status_detail: None,
         log_version: Some("1.0"),
         actor_json: actor_clean.as_ref(),
-        src_endpoint_json: "{}",
+        src_endpoint_json: src_endpoint_json.as_ref(),
         dst_endpoint_json: "{}",
         raw_data: Some(raw_clean.as_ref()),
         created_at_us: msg.received_at_us,
@@ -399,4 +456,33 @@ pub fn transform_falco(
     match_row(ctx, &event_row, event_uuid_str, outputs);
 
     Ok(TransformOutcome::Stored)
+}
+
+fn inject_falco_agent_id<'a>(raw_json: &'a str, falco_agent_id: Option<&str>) -> Cow<'a, str> {
+    let Some(agent_id) = falco_agent_id else {
+        return Cow::Borrowed(raw_json);
+    };
+    let trimmed = raw_json.trim_end();
+    let Some(prefix) = trimmed.strip_suffix('}') else {
+        return Cow::Borrowed(raw_json);
+    };
+    if sonic_rs::to_object_iter(raw_json)
+        .filter_map(Result::ok)
+        .any(|(k, _)| k.as_ref() == "falco_agent_id")
+    {
+        return Cow::Borrowed(raw_json);
+    }
+    let has_fields = prefix
+        .trim_start()
+        .strip_prefix('{')
+        .is_some_and(|inner| !inner.trim().is_empty());
+    let mut out = String::with_capacity(trimmed.len() + agent_id.len() + 24);
+    out.push_str(prefix);
+    if has_fields {
+        out.push(',');
+    }
+    out.push_str(r#""falco_agent_id":"#);
+    push_json_str(&mut out, agent_id);
+    out.push('}');
+    Cow::Owned(out)
 }

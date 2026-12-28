@@ -377,3 +377,116 @@ fn inventory_uuid_fence_survives_reopen_and_replay() {
         assert_eq!(inv(&out).finding_id, expected);
     }
 }
+
+fn json_col(row: &serde_json::Value, key: &str) -> serde_json::Value {
+    match &row[key] {
+        serde_json::Value::String(s) => serde_json::from_str(s).unwrap(),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn bmp_and_siem_events_enrich_src_endpoint_and_device_from_attribution() {
+    let reg = SnapshotRegistry::new();
+    let snap = br#"{"addresses":[{"partition":"default","ip":"192.0.2.1","confirmed":true,"device_uid":"sr:router-01"}]}"#;
+    let manifest = snapshot_client::SnapshotManifest {
+        name: "device_attribution".to_owned(),
+        version: 1,
+        sha256: snapshot_client::sha256_hex(snap),
+        published_at_ns: 1_750_000_000_000_000_000,
+        storage: snapshot_client::SnapshotStorage::Kv {
+            bucket: "TEST".to_owned(),
+            key: "device_attribution".to_owned(),
+        },
+    };
+    reg.apply_snapshot_bytes(&manifest, snap).unwrap();
+
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
+    let mut arena = ScratchArena::with_defaults();
+
+    // BMP event: src_endpoint from peer_addr + peer_asn, device from attribution snapshot.
+    let bmp = br#"{"router_addr":"192.0.2.1","peer_addr":"198.51.100.2","peer_asn":64496,"prefix":"203.0.113.0/24","announced":true}"#;
+    let mut sinks = make_sinks();
+    assert_eq!(
+        transform_analytics_signals(
+            &base_msg("arancini.updates.router.64496.ipv4", bmp),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    let row: serde_json::Value =
+        serde_json::from_slice(sinks[TableId::Events.index()].bytes()).unwrap();
+    assert_eq!(row["src_endpoint_ip"], "198.51.100.2");
+    assert_eq!(
+        json_col(&row, "src_endpoint"),
+        serde_json::json!({"ip": "198.51.100.2", "asn": 64496})
+    );
+    assert_eq!(
+        json_col(&row, "device"),
+        serde_json::json!({"uid": "sr:router-01"})
+    );
+
+    // SIEM event: source_ip + peerAsn string, no device attribution match.
+    let siem = br#"{"source_ip":"203.0.113.5","peerAsn":"64512","message":"alert"}"#;
+    let mut sinks = make_sinks();
+    assert_eq!(
+        transform_analytics_signals(
+            &base_msg("siem.events.ids", siem),
+            &ctx,
+            &mut arena,
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap(),
+        TransformOutcome::Stored
+    );
+    let row: serde_json::Value =
+        serde_json::from_slice(sinks[TableId::Events.index()].bytes()).unwrap();
+    assert_eq!(row["src_endpoint_ip"], "203.0.113.5");
+    assert_eq!(
+        json_col(&row, "src_endpoint"),
+        serde_json::json!({"ip": "203.0.113.5", "asn": 64512})
+    );
+    assert_eq!(json_col(&row, "device"), serde_json::json!({}));
+
+    // Explicit device_id overrides snapshot lookup; absent fields yield "{}".
+    let explicit = br#"{"device_id":"sr:explicit","router_addr":"192.0.2.1"}"#;
+    let mut sinks = make_sinks();
+    transform_analytics_signals(
+        &base_msg("bmp.events.test", explicit),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut TransformOutputs::default(),
+    )
+    .unwrap();
+    let row: serde_json::Value =
+        serde_json::from_slice(sinks[TableId::Events.index()].bytes()).unwrap();
+    assert_eq!(
+        json_col(&row, "device"),
+        serde_json::json!({"uid": "sr:explicit"})
+    );
+
+    let empty = br#"{"message":"bare siem event"}"#;
+    let mut sinks = make_sinks();
+    transform_analytics_signals(
+        &base_msg("siem.events.bare", empty),
+        &ctx,
+        &mut arena,
+        &mut sinks,
+        &mut TransformOutputs::default(),
+    )
+    .unwrap();
+    let row: serde_json::Value =
+        serde_json::from_slice(sinks[TableId::Events.index()].bytes()).unwrap();
+    assert_eq!(json_col(&row, "src_endpoint"), serde_json::json!({}));
+    assert_eq!(json_col(&row, "device"), serde_json::json!({}));
+}

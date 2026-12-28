@@ -69,6 +69,66 @@ pub(crate) fn dead_letter_identity(payload: &[u8]) -> Option<(String, u32, Strin
     ))
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct QuarantineSummary {
+    pub(crate) event_id: Option<String>,
+    pub(crate) origin_principal_id: Option<String>,
+    pub(crate) record_sha256: String,
+    pub(crate) production_issuer_key_id: Option<String>,
+    pub(crate) reason: Option<String>,
+}
+
+/// Extracts operator-visible provenance fields from a quarantined edge record
+/// (protobuf `EdgeRecordV1` or JSON quarantine envelope) without failing.
+pub(crate) fn quarantine_summary(payload: &[u8]) -> QuarantineSummary {
+    let digest = sha256_hex(payload);
+    let record_sha256 = std::str::from_utf8(&digest).unwrap_or_default().to_owned();
+    let err_reason = match decode_edge_record(payload) {
+        Ok(record) => {
+            let event_id =
+                (!record.event_id.is_empty()).then(|| format_bytes_uuid_or_hex(record.event_id));
+            let origin_principal_id = (!record.origin_principal_id.is_empty())
+                .then(|| String::from_utf8_lossy(record.origin_principal_id).into_owned());
+            let production_issuer_key_id = (!record.production_issuer_key_id.is_empty())
+                .then(|| hex::encode(record.production_issuer_key_id));
+            return QuarantineSummary {
+                event_id,
+                origin_principal_id,
+                record_sha256,
+                production_issuer_key_id,
+                reason: None,
+            };
+        }
+        Err(err) => Some(err.to_owned()),
+    };
+    if payload
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|&b| b == b'{')
+        && let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(payload)
+    {
+        let get_str = |key: &str| {
+            map.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        return QuarantineSummary {
+            event_id: get_str("event_id"),
+            origin_principal_id: get_str("origin_principal_id"),
+            record_sha256: get_str("record_sha256").unwrap_or(record_sha256),
+            production_issuer_key_id: get_str("production_issuer_key_id"),
+            reason: get_str("reason").or(err_reason),
+        };
+    }
+    QuarantineSummary {
+        record_sha256,
+        reason: err_reason,
+        ..Default::default()
+    }
+}
+
 pub(super) const RECOVERY_SUBJECT: &str = "telemetry.edge-record-recovery.v1";
 pub(super) const AUDIT_SUBJECT_PREFIX: &str = "telemetry.edge-record-audit.";
 const COMPRESSION_NONE: u64 = 1;
