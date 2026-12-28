@@ -4,6 +4,7 @@
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -242,13 +243,7 @@ class NatsCredsDistributionTest(unittest.TestCase):
 
         installed = posted["body"]["data"]
         self.assertIsNone(run_nats_creds_generator(script, existing_secret={"data": installed}))
-        for omitted in installed:
-            with self.subTest(phase="install", omitted=omitted):
-                partial = {k: v for k, v in installed.items() if k != omitted}
-                run_nats_creds_generator(
-                    script, existing_secret={"data": partial}, rejection=f"missing {omitted}"
-                )
-
+        self.check_incomplete_secret(script, installed, "install")
         for status in (403, 503):
             with self.subTest(phase="install", status=status):
                 run_nats_creds_generator(
@@ -287,17 +282,25 @@ class NatsCredsDistributionTest(unittest.TestCase):
         self.assertIsNone(
             run_nats_creds_generator(upgrade_script, existing_secret={"data": installed})
         )
-        for omitted in installed:
-            with self.subTest(phase="upgrade", omitted=omitted):
-                partial = {k: v for k, v in installed.items() if k != omitted}
-                run_nats_creds_generator(
-                    upgrade_script, existing_secret={"data": partial}, rejection=f"missing {omitted}"
-                )
+        self.check_incomplete_secret(upgrade_script, installed, "upgrade")
         for status in (403, 503):
             with self.subTest(phase="upgrade", status=status):
                 run_nats_creds_generator(
                     upgrade_script, existing_secret=None, status=status, rejection=f"HTTP {status}"
                 )
+
+    def check_incomplete_secret(self, script, installed, phase):
+        for key in installed:
+            for bad_value in (None, "", 7):
+                with self.subTest(phase=phase, key=key, value=bad_value):
+                    data = installed.copy()
+                    if bad_value is None:
+                        del data[key]
+                    else:
+                        data[key] = bad_value
+                    run_nats_creds_generator(
+                        script, existing_secret={"data": data}, rejection=f"missing {key}"
+                    )
 
     def test_manual_credentials_are_separate_for_core_and_platform(self):
         manual = render_document(
@@ -374,31 +377,13 @@ def run_nats_creds_generator(script, *, existing_secret, status=None, rejection=
         )
         curl_stub.chmod(0o755)
 
-        jq_stub = bin_dir / "jq"
-        jq_stub.write_text(
-            f"#!{sys.executable}\n"
-            "import json, sys\n"
-            "args = sys.argv[1:]\n"
-            "if '-e' in args:\n"
-            "    key = args[args.index('--arg') + 2]\n"
-            "    doc = json.loads(open(args[-1]).read())\n"
-            "    sys.exit(0 if doc.get('data', {}).get(key) else 1)\n"
-            "vals = {}\n"
-            "i = 0\n"
-            "while i < len(args):\n"
-            "    if args[i] == '--arg':\n"
-            "        vals[args[i + 1]] = args[i + 2]; i += 3\n"
-            "    elif args[i] == '--argjson':\n"
-            "        vals[args[i + 1]] = json.loads(args[i + 2]); i += 3\n"
-            "    else:\n"
-            "        i += 1\n"
-            "if 'data' in vals:\n"
-            "    out = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': vals['name'], 'namespace': vals['namespace']}, 'type': 'Opaque', 'data': vals['data']['data']}\n"
-            "else:\n"
-            "    out = {'data': {'operator.seed': vals['operator_seed'], 'system.creds': vals['system_creds'], 'platform.creds': vals['platform_creds'], 'core.creds': vals['core_creds'], 'system_account.pub': vals['system_pub']}}\n"
-            "print(json.dumps(out))\n"
-        )
-        jq_stub.chmod(0o755)
+        # Run the chart's jq expressions, including the existing-Secret guard.
+        jq = os.environ.get("SERVICERADAR_LINUX_JQ") if sys.platform == "linux" else None
+        if not jq:
+            jq = shutil.which("jq")
+        if not jq or not os.access(jq, os.X_OK):
+            raise FileNotFoundError("the collector hook test requires jq")
+        (bin_dir / "jq").symlink_to(Path(jq).resolve())
 
         rewritten = script.replace(
             'SERVICEACCOUNT="/var/run/secrets/kubernetes.io/serviceaccount"',

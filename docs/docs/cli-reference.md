@@ -165,10 +165,18 @@ with a launcher that enables only the selected input and installs its matching
 `flowgger.toml` or `otel.toml`. Review and back up existing files before using
 `--force` to replace package defaults.
 
+If you specify `--config-file`, use the filename in the signed token or its
+`log-collector.toml` launcher. For example, an OTEL package accepts `otel.toml`
+and `log-collector.toml`. Selecting `flowgger.toml` fails before sending the
+token, even with `--force`.
+
 If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
-and `ca-chain.pem` in the certificate directory first. For log collectors,
-`srctl` checks for local file conflicts and reports certificate availability
-to the server before redeeming the single-use token. It installs `nats-collector.creds`
+and `ca-chain.pem` in the certificate directory first. Both `srctl` and the
+update command in Settings report whether those files are present and nonempty
+before the server redeems the single-use token. If a required file is missing
+or empty, provision it and retry with the same token.
+
+`srctl` also checks for local file conflicts. It installs `nats-collector.creds`
 in the credentials directory and sets mode `0600` on it and any bundled private key.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).

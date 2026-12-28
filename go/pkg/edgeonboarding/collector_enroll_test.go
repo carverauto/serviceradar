@@ -70,7 +70,7 @@ func TestEnrollCollectorSendsSignedTokenAndInstallsAllConfigs(t *testing.T) {
 	}))
 	defer server.Close()
 
-	token := signedCollectorToken(t, server.URL, "flowgger-pkg", "raw-secret-only")
+	token := signedCollectorToken(t, server.URL, "flowgger-pkg", "raw-secret-only", "flowgger.toml")
 	err := EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
 		Token:      token,
 		ConfigDir:  configDir,
@@ -139,7 +139,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 	t.Run("preserves single-use token when host certs are missing or partial under force", func(t *testing.T) {
 		server, consumed := newSingleUseCollectorServer(t, certFreeBundle, false)
-		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret")
+		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret", "otel.toml")
 
 		dir := t.TempDir()
 		configDir := filepath.Join(dir, "config")
@@ -179,7 +179,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 	t.Run("preserves single-use token when bundled certs conflict under skip-overwrite", func(t *testing.T) {
 		server, consumed := newSingleUseCollectorServer(t, bundledCertsBundle, true)
-		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret")
+		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret", "otel.toml")
 
 		dir := t.TempDir()
 		configDir := filepath.Join(dir, "config")
@@ -211,7 +211,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 	t.Run("accepts cert-free bundle when host certs are provisioned", func(t *testing.T) {
 		server, consumed := newSingleUseCollectorServer(t, certFreeBundle, false)
-		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret")
+		token := signedCollectorToken(t, server.URL, "otel-pkg", "otel-secret", "otel.toml")
 
 		dir := t.TempDir()
 		configDir := filepath.Join(dir, "config")
@@ -264,7 +264,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "collector-key.pem"), []byte("host-key\n"), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "ca-chain.pem"), []byte("host-ca\n"), 0o644))
 
-		partialToken := signedCollectorToken(t, partialServer.URL, "otel-pkg", "otel-secret")
+		partialToken := signedCollectorToken(t, partialServer.URL, "otel-pkg", "otel-secret", "otel.toml")
 		err := EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
 			Token:      partialToken,
 			ConfigDir:  configDir,
@@ -325,7 +325,7 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	}))
 	defer server.Close()
 
-	token := signedCollectorToken(t, server.URL, "collector-pkg", "collector-secret")
+	token := signedCollectorToken(t, server.URL, "collector-pkg", "collector-secret", "collector.toml")
 	expectedToken = token
 	err := EnrollCollectorFromToken(context.Background(), CollectorEnrollOptions{
 		Token:      token,
@@ -346,13 +346,13 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 }
 
 func TestParseCollectorTokenRequiresHTTPS(t *testing.T) {
-	token := signedCollectorToken(t, "http://demo.serviceradar.cloud", "pkg-1", "secret")
+	token := signedCollectorToken(t, "http://demo.serviceradar.cloud", "pkg-1", "secret", "")
 	_, err := parseCollectorToken(token, "")
 	require.ErrorIs(t, err, ErrCoreAPIURLMustUseHTTPS)
 }
 
 func TestParseCollectorTokenExplicitBaseURLOverridesEmbeddedURL(t *testing.T) {
-	token := signedCollectorToken(t, "https://stale.example.com", "pkg-1", "secret")
+	token := signedCollectorToken(t, "https://stale.example.com", "pkg-1", "secret", "")
 	payload, err := parseCollectorToken(token, "https://current.example.com/")
 	require.NoError(t, err)
 	require.Equal(t, "https://current.example.com", payload.BaseURL)
@@ -369,7 +369,7 @@ func TestParseCollectorTokenRejectsUnsignedFormats(t *testing.T) {
 	require.ErrorIs(t, err, ErrCollectorTokenInvalid)
 }
 
-func signedCollectorToken(t *testing.T, baseURL, packageID, secret string) string {
+func signedCollectorToken(t *testing.T, baseURL, packageID, secret, config string) string {
 	t.Helper()
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 
@@ -377,12 +377,7 @@ func signedCollectorToken(t *testing.T, baseURL, packageID, secret string) strin
 	require.NoError(t, err)
 
 	privateKey := ed25519.NewKeyFromSeed(seed)
-	payload := map[string]any{
-		"u": baseURL,
-		"p": packageID,
-		"t": secret,
-	}
-
+	payload := collectorTokenPayload{BaseURL: baseURL, PackageID: packageID, Secret: secret, ConfigFile: config}
 	data, err := json.Marshal(payload)
 	require.NoError(t, err)
 

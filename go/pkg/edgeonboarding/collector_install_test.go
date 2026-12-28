@@ -2,9 +2,6 @@ package edgeonboarding
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,16 +14,7 @@ import (
 
 func signedInstallToken(t *testing.T, baseURL, config string) string {
 	t.Helper()
-	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
-	seed, err := base64.StdEncoding.DecodeString(testOnboardingTokenPrivateKey)
-	require.NoError(t, err)
-	data, err := json.Marshal(collectorTokenPayload{
-		BaseURL: baseURL, PackageID: "collector-unit", Secret: "fixture-only", ConfigFile: config,
-	})
-	require.NoError(t, err)
-	signature := ed25519.Sign(ed25519.NewKeyFromSeed(seed), data)
-	encode := base64.RawURLEncoding.EncodeToString
-	return collectorTokenV2Prefix + encode(data) + onboardingTokenSignatureSep + encode(signature)
+	return signedCollectorToken(t, baseURL, "collector-unit", "fixture-only", config)
 }
 
 func TestCollectorPreflightPreservesOneTimeTokenAndPackagedSettings(t *testing.T) {
@@ -104,4 +92,69 @@ func TestPreflightDoesNotRedeemTokenOverExistingCredentials(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrCollectorCredsExist)
 	require.False(t, called.Load())
+}
+
+func TestCollectorConfigOverrideRequiresSignedTargetBeforeRedemption(t *testing.T) {
+	for _, tt := range []struct{ signed, override string }{
+		{"otel.toml", "flowgger.toml"},
+		{"flowgger.toml", "otel.toml"},
+		{"trapd.json", "log-collector.toml"},
+		{"otel.toml", "../otel.toml"},
+		{"", "flowgger.toml"},
+	} {
+		for _, skip := range []bool{false, true} {
+			mode := "force"
+			if skip {
+				mode = "skip"
+			}
+			t.Run(tt.signed+"/"+tt.override+"/"+mode, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					w.WriteHeader(http.StatusGone)
+				}))
+				defer server.Close()
+				dir := t.TempDir()
+				err := EnrollCollectorFromToken(t.Context(), CollectorEnrollOptions{
+					Token: signedInstallToken(t, server.URL, tt.signed), HTTPClient: server.Client(),
+					ConfigDir: dir, CredsDir: dir, CertsDir: dir, ConfigFile: tt.override, SkipOverwrite: skip,
+				})
+				require.Zero(t, requests.Load(), "invalid override attempted to spend the one-use token")
+				require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+				files, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				require.Empty(t, files)
+			})
+		}
+	}
+}
+
+func TestCollectorOverrideAcceptsSignedPrimaryOrLauncher(t *testing.T) {
+	for _, primary := range []string{"flowgger.toml", "otel.toml"} {
+		for _, override := range []string{primary, "log-collector.toml"} {
+			t.Run(primary+"/"+override, func(t *testing.T) {
+				dir := t.TempDir()
+				bundle := buildCollectorTarball(t, map[string]string{
+					"config/" + primary:         "selected-input",
+					"config/log-collector.toml": "selected-launcher",
+					"certs/collector.pem":       "example-cert",
+					"certs/collector-key.pem":   "example-key",
+					"certs/ca-chain.pem":        "example-ca",
+					"creds/nats.creds":          "example-creds",
+				})
+				server, consumed := newSingleUseCollectorServer(t, bundle, true)
+				opts := CollectorEnrollOptions{
+					Token: signedInstallToken(t, server.URL, primary), HTTPClient: server.Client(),
+					ConfigDir: dir, CredsDir: dir, CertsDir: dir, ConfigFile: override, SkipOverwrite: true,
+				}
+				require.NoError(t, EnrollCollectorFromToken(t.Context(), opts))
+				require.True(t, consumed.Load())
+				for name, want := range map[string]string{primary: "selected-input", "log-collector.toml": "selected-launcher"} {
+					data, err := os.ReadFile(filepath.Join(dir, name))
+					require.NoError(t, err)
+					require.Equal(t, want, string(data))
+				}
+			})
+		}
+	}
 }

@@ -15,7 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -72,9 +72,13 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 	configDir := defaultIfEmpty(opts.ConfigDir, "/etc/serviceradar")
 	collectorCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
 
-	// Resolve local conflicts before redeeming a single-use bundle token.
+	// --force can replace a file, but it cannot change which input the token installs.
+	expected, err := expectedCollectorConfigs(payload.ConfigFile, opts.ConfigFile)
+	if err != nil {
+		return err
+	}
 	if opts.SkipOverwrite {
-		if err := checkCollectorDestinations(configDir, collectorCredsPath, expectedCollectorConfigs(payload.ConfigFile, opts.ConfigFile)); err != nil {
+		if err := checkCollectorDestinations(configDir, collectorCredsPath, expected); err != nil {
 			return err
 		}
 	}
@@ -110,9 +114,7 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 	credsSrc := filepath.Join(rootDir, "creds")
 	configSrc := filepath.Join(rootDir, "config")
 
-	preferredConfig := defaultIfEmpty(opts.ConfigFile, strings.TrimSpace(payload.ConfigFile))
-
-	configNames, err := collectCollectorConfigs(configSrc, preferredConfig)
+	configNames, err := collectCollectorConfigs(configSrc, expected)
 	if err != nil {
 		return err
 	}
@@ -352,7 +354,7 @@ func findBundleRoot(dir string) (string, error) {
 	return "", ErrCollectorBundleIncomplete
 }
 
-func collectCollectorConfigs(configDir, preferred string) ([]string, error) {
+func collectCollectorConfigs(configDir string, expected []string) ([]string, error) {
 	entries, err := os.ReadDir(configDir)
 	if err != nil {
 		return nil, ErrCollectorBundleIncomplete
@@ -369,17 +371,8 @@ func collectCollectorConfigs(configDir, preferred string) ([]string, error) {
 		return nil, ErrCollectorBundleIncomplete
 	}
 
-	sort.Strings(files)
-
-	if preferred != "" {
-		found := false
-		for _, name := range files {
-			if name == preferred {
-				found = true
-				break
-			}
-		}
-		if !found {
+	for _, name := range expected {
+		if !slices.Contains(files, name) {
 			return nil, ErrCollectorBundleIncomplete
 		}
 	}

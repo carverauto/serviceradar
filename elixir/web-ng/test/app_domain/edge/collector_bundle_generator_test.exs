@@ -377,7 +377,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
   end
 
   describe "update_command/3" do
-    defp run_download(package, command) do
+    defp run_download(package, command, files \\ []) do
       {:ok, tarball} =
         CollectorBundleGenerator.create_tarball(package, sample_nats_creds(), nil,
           nats_url: "nats://nats.example.org:4222"
@@ -389,15 +389,29 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
                String.ends_with?(to_string(name), "/creds/nats.creds") and Bitwise.band(mode, 0o777) == 0o600
              end)
 
-      run_update_command(command, tarball, token: "runtime-signed-token")
+      run_update_command(command, tarball, token: "runtime-signed-token", certificate_files: files)
     end
 
     defp assert_updater_started(status, output, exec_lines) do
-      assert exec_lines == ["sudo ./update.sh"]
+      assert ["sudo sh -c " <> _, "sudo ./update.sh"] = exec_lines
       assert output =~ "ServiceRadar Collector Update"
       assert output =~ "Collector Type: log-collector"
       assert status == 1, output
       assert output =~ "must be run as root" or output =~ "Service serviceradar-log-collector not found"
+    end
+
+    test "reports host certificate state before requesting a one-use bundle" do
+      package = sample_flowgger_package()
+      command = CollectorBundleGenerator.update_command(package, "", base_url: "https://collector.example.org")
+      certs = [{"collector.pem", "cert"}, {"ca-chain.pem", "ca"}]
+      empty = [{"collector-key.pem", ""} | certs]
+      complete = [{"collector-key.pem", "key"} | certs]
+
+      for {files, state} <- [{[], "absent"}, {certs, "partial"}, {empty, "partial"}, {complete, "complete"}] do
+        {_, _, args, _} = run_download(package, command, files)
+        assert "x-serviceradar-host-certs: #{state}" in args
+        refute Enum.any?(args, &String.starts_with?(&1, "x-serviceradar-skip-overwrite"))
+      end
     end
 
     test "uses the public collector bundle path for standard collectors" do
@@ -445,6 +459,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       assert List.last(curl_args) ==
                "https://demo.serviceradar.cloud/api/collectors/#{package.id}/bundle"
 
+      refute Enum.any?(curl_args, &String.starts_with?(&1, "x-serviceradar-host-certs"))
       assert status == 0, output
       assert output =~ "ServiceRadar Falcosidekick Deploy"
       assert Enum.any?(exec_lines, &String.starts_with?(&1, "helm upgrade --install "))

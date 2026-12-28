@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -28,19 +29,21 @@ func collectorCertNames() []string {
 
 // The signed configuration filename identifies the native input. Both log
 // inputs also ship the launcher that selects which one the service runs.
-func expectedCollectorConfigs(signed, override string) []string {
+func expectedCollectorConfigs(signed, override string) ([]string, error) {
 	var names []string
-	for _, filename := range []string{signed, override} {
-		filename = strings.TrimSpace(filename)
-		if filename == "" {
-			continue
+	if signed != "" {
+		if !filepath.IsLocal(signed) || filepath.Base(signed) != signed || signed == "." {
+			return nil, ErrCollectorBundleIncomplete
 		}
-		names = append(names, filename)
-		if filename == "flowgger.toml" || filename == "otel.toml" {
+		names = append(names, signed)
+		if signed == "flowgger.toml" || signed == "otel.toml" {
 			names = append(names, "log-collector.toml")
 		}
 	}
-	return names
+	if name := strings.TrimSpace(override); name != "" && !slices.Contains(names, name) {
+		return nil, fmt.Errorf("%w: --config-file must name the signed input or its launcher", ErrCollectorBundleIncomplete)
+	}
+	return names, nil
 }
 
 func checkCollectorDestinations(configDir, credsPath string, names []string) error {
@@ -108,74 +111,21 @@ func collectorPreflightError(resp *http.Response, certsDir string) error {
 	}
 }
 
-type collectorFileOwner struct {
-	uid, gid int
-	assign   bool
-}
-
-func collectorOwner(certsDir, credsDir, configDir string) (collectorFileOwner, error) {
+func collectorOwner(certsDir, credsDir, configDir string) (fileOwner, error) {
 	if os.Geteuid() != 0 {
-		return collectorFileOwner{}, nil
+		return fileOwner{}, nil
 	}
 	uid, gid, found, err := lookupUserIDs("serviceradar")
 	if err != nil {
-		return collectorFileOwner{}, fmt.Errorf("look up collector service user: %w", err)
+		return fileOwner{}, fmt.Errorf("look up collector service user: %w", err)
 	}
 	// A custom destination may be a staging tree with no system account.
 	if !found && (filepath.Clean(certsDir) == "/etc/serviceradar/certs" ||
 		filepath.Clean(credsDir) == "/etc/serviceradar/creds" ||
 		filepath.Clean(configDir) == "/etc/serviceradar") {
-		return collectorFileOwner{}, errCollectorServiceUser
+		return fileOwner{}, errCollectorServiceUser
 	}
-	return collectorFileOwner{uid: uid, gid: gid, assign: found}, nil
-}
-
-func (owner collectorFileOwner) writeFile(dest string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(dest)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create dir %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if owner.assign {
-		if err := os.Lchown(tmpName, owner.uid, owner.gid); err != nil {
-			return fmt.Errorf("assign collector service ownership to %s: %w", dest, err)
-		}
-	}
-	if err := os.Chmod(tmpName, mode); err != nil {
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := os.Rename(tmpName, dest); err != nil {
-		return fmt.Errorf("rename temp file: %w", err)
-	}
-	return nil
-}
-
-func (owner collectorFileOwner) copyFile(src, dest string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", src, err)
-	}
-	if err := owner.writeFile(dest, data, mode); err != nil {
-		return fmt.Errorf("write %s: %w", dest, err)
-	}
-	return nil
+	return fileOwner{uid: uid, gid: gid, assign: found}, nil
 }
 
 func validateCollectorCertificates(certsSrc, certsDir string) (bool, error) {

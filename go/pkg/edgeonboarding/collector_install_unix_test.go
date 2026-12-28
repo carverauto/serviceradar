@@ -16,7 +16,7 @@ func TestCollectorServiceCanReadPrivateAssetsAfterEnrollment(t *testing.T) {
 	if uid == 0 {
 		uid, gid = 65534, 65534
 	}
-	owner := collectorFileOwner{assign: true, uid: uid, gid: gid}
+	owner := fileOwner{assign: true, uid: uid, gid: gid}
 	dir := t.TempDir()
 	source := filepath.Join(dir, "input")
 	require.NoError(t, os.WriteFile(source, []byte("synthetic-material"), 0o600))

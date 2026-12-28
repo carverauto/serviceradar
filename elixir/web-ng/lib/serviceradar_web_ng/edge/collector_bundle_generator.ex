@@ -174,9 +174,25 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
 
     String.trim("""
     SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
-    curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" #{Shell.literal(bundle_url)} | tar xzf - && \\
+    SR_CERTS=$(sudo sh -c #{Shell.literal(host_certificate_check())}) && \\
+    curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" \\
+      -H "x-serviceradar-host-certs: ${SR_CERTS}" #{Shell.literal(bundle_url)} | tar xzf - && \\
     cd collector-package-#{short_id(package.id)} && \\
     sudo ./update.sh
+    """)
+  end
+
+  # Check as the updater's user so restricted certificate directories are visible.
+  defp host_certificate_check do
+    String.trim("""
+    state=absent; ready=0; \
+    for name in collector.pem collector-key.pem ca-chain.pem; do \
+    file="/etc/serviceradar/certs/$name"; \
+    if [ -e "$file" ] || [ -L "$file" ]; then state=partial; fi; \
+    if [ -f "$file" ] && [ -s "$file" ]; then ready=$((ready + 1)); fi; \
+    done; \
+    if [ "$ready" -eq 3 ]; then state=complete; fi; \
+    echo "$state"
     """)
   end
 

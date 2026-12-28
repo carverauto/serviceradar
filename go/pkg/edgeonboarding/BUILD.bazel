@@ -4,9 +4,12 @@ go_library(
     name = "edgeonboarding",
     srcs = [
         "agent_enroll.go",
+        "agent_enroll_assets.go",
+        "agent_enroll_config.go",
         "bundle_request.go",
         "collector_enroll.go",
         "collector_install.go",
+        "enrollment_files.go",
         "host_trust.go",
         "host_trust_unix.go",
         "host_trust_windows.go",

@@ -198,6 +198,11 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     File.write!(curl_log, "")
     File.write!(exec_log, "")
 
+    certs = Path.join(root, "certs")
+    File.mkdir_p!(certs)
+    for {name, body} <- Keyword.get(opts, :certificate_files, []), do: File.write!(Path.join(certs, name), body)
+    command = String.replace(command, "/etc/serviceradar/certs", certs)
+
     File.write!(archive, tarball)
     stub_deployment_tools(bin, exec_log, true)
     # Stop the real updater at its service preflight, even under a root test runner.
