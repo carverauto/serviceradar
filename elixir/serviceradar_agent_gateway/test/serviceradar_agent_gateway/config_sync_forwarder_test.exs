@@ -5,6 +5,7 @@ defmodule ServiceRadarAgentGateway.ConfigSyncForwarderTest do
 
   alias ServiceRadarAgentGateway.ClusterProcessLocator
   alias ServiceRadarAgentGateway.ConfigSyncForwarder
+  alias ServiceRadarAgentGateway.CoreNodeForwarder
   alias ServiceRadarAgentGateway.DistributionTestHelpers
 
   setup do
@@ -205,6 +206,53 @@ defmodule ServiceRadarAgentGateway.ConfigSyncForwarderTest do
     assert Task.await(joiner)
     assert capable_log == ""
     assert_receive {:refreshed_sweep_leases, ^capable_node, "agent-rolling-upgraded", ^test_pid}, 1_000
+  end
+
+  test "gateway RPCs distribute across all connected core replicas instead of pinning the coordinator" do
+    DistributionTestHelpers.start!(:"core_lb_rpc_#{System.unique_integer([:positive])}")
+
+    if !Process.whereis(ClusterProcessLocator) do
+      start_supervised!(ClusterProcessLocator)
+    end
+
+    basename = "lb_core_#{System.unique_integer([:positive])}"
+    previous_basename = Application.get_env(:serviceradar_agent_gateway, :cluster_core_node_basename)
+    Application.put_env(:serviceradar_agent_gateway, :cluster_core_node_basename, basename)
+
+    on_exit(fn ->
+      restore_env(:serviceradar_agent_gateway, :cluster_core_node_basename, previous_basename)
+    end)
+
+    coordinator_node =
+      start_core_peer!(:lb_coordinator_peer, "#{basename}_coord", """
+      {:ok, pid} = Agent.start(fn -> :ok end, name: ServiceRadar.ClusterHealth)
+      :persistent_term.put(:cluster_health_pid, pid)
+
+      defmodule ServiceRadar.Edge.AgentGatewaySync do
+        def lb_probe, do: node()
+      end
+      """)
+
+    worker_node =
+      start_core_peer!(:lb_worker_peer, basename, """
+      defmodule ServiceRadar.Edge.AgentGatewaySync do
+        def lb_probe, do: node()
+      end
+      """)
+
+    assert Node.connect(coordinator_node) == true
+    assert Node.connect(worker_node) == true
+    assert coordinator_node in ClusterProcessLocator.nodes(ServiceRadar.ClusterHealth)
+
+    handled_nodes =
+      for _ <- 1..4 do
+        assert {:ok, target} =
+                 CoreNodeForwarder.call(ServiceRadar.Edge.AgentGatewaySync, :lb_probe, [], timeout: 2_000)
+
+        target
+      end
+
+    assert MapSet.new(handled_nodes) == MapSet.new([coordinator_node, worker_node])
   end
 
   # Boots a peer VM running `code` without connecting it to this node.

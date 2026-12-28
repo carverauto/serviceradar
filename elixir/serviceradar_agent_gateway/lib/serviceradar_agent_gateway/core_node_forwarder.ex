@@ -38,7 +38,34 @@ defmodule ServiceRadarAgentGateway.CoreNodeForwarder do
   def core_nodes do
     coordinators = ClusterProcessLocator.nodes(ServiceRadar.ClusterHealth)
     named = Enum.filter(Node.list(), &core_node?/1)
-    Enum.uniq(coordinators ++ named)
+
+    (named ++ coordinators)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> rotate_nodes()
+  end
+
+  defp rotate_nodes([]), do: []
+  defp rotate_nodes([_single] = nodes), do: nodes
+
+  defp rotate_nodes(nodes) when is_list(nodes) do
+    offset = rem(next_rotation_index() - 1, length(nodes))
+    Enum.drop(nodes, offset) ++ Enum.take(nodes, offset)
+  end
+
+  defp next_rotation_index do
+    counter =
+      case :persistent_term.get({__MODULE__, :rotation_counter}, nil) do
+        nil ->
+          ref = :atomics.new(1, signed: false)
+          :persistent_term.put({__MODULE__, :rotation_counter}, ref)
+          ref
+
+        ref ->
+          ref
+      end
+
+    :atomics.add_get(counter, 1, 1)
   end
 
   def resolve_core_node(service_label, resolver) when is_function(resolver, 0) do
