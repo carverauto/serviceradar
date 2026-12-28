@@ -4,13 +4,13 @@ mod encoding;
 
 #[allow(dead_code)]
 mod update_capnp {
-    include!("../../../elixir/serviceradar_srql/native/srql_nif/schemas/update_capnp.rs");
+    include!("../../telemetry-proto/schemas/update_capnp.rs");
 }
 mod metrics;
 mod model;
 mod publisher;
 
-use crate::bmp::{BmpMessageOutcome, NormalizedMemoryStore, PeerScopedState};
+use crate::bmp::{BmpMessageOutcome, Session};
 use crate::config::Config;
 use crate::publisher::{BmpEventSender, Publisher};
 use anyhow::{Context, Result};
@@ -18,13 +18,14 @@ use bytes::Bytes;
 use chrono::Utc;
 use clap::Parser;
 use log::{debug, error, info, warn};
+#[cfg(test)]
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::time::{Duration, Instant, MissedTickBehavior, interval_at, timeout, timeout_at};
 
 const BMP_COMMON_HEADER_LEN: usize = 6;
@@ -160,70 +161,43 @@ where
     S: BmpEventSender + Clone + 'static,
 {
     let connection_id = Arc::new(uuid::Uuid::new_v4().to_string());
-    let state = PeerScopedState::<NormalizedMemoryStore>::new();
-    let initiated = Arc::new(AtomicBool::new(false));
-    let terminated = Arc::new(AtomicBool::new(false));
-    let heartbeat_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> =
-        Arc::new(Mutex::new(None));
-
-    let session_result = read_session(
-        reader,
-        socket,
-        max_frame_size,
-        frame_timeout,
-        idle_timeout,
-        |mut bytes| {
-            let sender = sender.clone();
-            let state = state.clone();
-            let connection_id = Arc::clone(&connection_id);
-            let initiated = Arc::clone(&initiated);
-            let terminated = Arc::clone(&terminated);
-            let heartbeat_task = Arc::clone(&heartbeat_task);
-            async move {
-                let outcome = bmp::process_bmp_message::<NormalizedMemoryStore, S>(
-                    Some(state),
-                    sender.clone(),
-                    socket,
-                    &connection_id,
-                    &mut bytes,
-                )
+    let mut session = Session::new();
+    let mut initiated = false;
+    let mut terminated = false;
+    let mut heartbeat_task = None;
+    let mut frames =
+        SessionFrames::new(reader, socket, max_frame_size, frame_timeout, idle_timeout);
+    let session_result: Result<()> = async {
+        while let Some(mut bytes) = frames.next().await? {
+            let outcome = session
+                .process(sender.clone(), socket, &connection_id, &mut bytes)
                 .await
                 .with_context(|| format!("{socket}: failed processing BMP message"))?;
-
-                match outcome {
-                    BmpMessageOutcome::Initiated => {
-                        if !initiated.swap(true, Ordering::AcqRel) {
-                            let handle = spawn_router_heartbeat(
-                                sender,
-                                socket,
-                                Arc::clone(&connection_id),
-                                heartbeat_interval,
-                            );
-                            *heartbeat_task.lock().await = Some(handle);
-                        }
-                    }
-                    BmpMessageOutcome::Terminated => {
-                        terminated.store(true, Ordering::Release);
-                        if let Some(handle) = heartbeat_task.lock().await.take() {
-                            handle.abort();
-                            let _ = handle.await;
-                        }
-                    }
-                    BmpMessageOutcome::Continue => {}
+            match outcome {
+                BmpMessageOutcome::Initiated if !initiated => {
+                    initiated = true;
+                    heartbeat_task = Some(spawn_router_heartbeat(
+                        sender.clone(),
+                        socket,
+                        Arc::clone(&connection_id),
+                        heartbeat_interval,
+                    ));
                 }
-
-                Ok(())
+                BmpMessageOutcome::Terminated => {
+                    terminated = true;
+                    break;
+                }
+                _ => {}
             }
-        },
-    )
+        }
+        Ok(())
+    }
     .await;
-
-    if let Some(handle) = heartbeat_task.lock().await.take() {
+    if let Some(handle) = heartbeat_task {
         handle.abort();
         let _ = handle.await;
     }
-
-    if initiated.load(Ordering::Acquire) && !terminated.load(Ordering::Acquire) {
+    if initiated && !terminated {
         let disconnected =
             model::router_disconnected_payload(socket.ip(), &connection_id, Utc::now());
         if let Err(err) = sender.send_router_event(socket.ip(), disconnected).await {
@@ -260,50 +234,77 @@ where
 /// first complete message must be an Initiation that arrives within `frame_timeout` of
 /// connecting; a connection that never speaks BMP cannot hold a session slot. Later
 /// waits are idle waits.
-async fn read_session<R, F, Fut>(
-    reader: &mut R,
+struct SessionFrames<'a, R> {
+    reader: &'a mut R,
     socket: std::net::SocketAddr,
     max_frame_size: usize,
     frame_timeout: Duration,
     idle_timeout: Option<Duration>,
-    mut on_frame: F,
-) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    F: FnMut(Bytes) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    let mut next = match timeout(
-        frame_timeout,
-        read_frame(reader, max_frame_size, frame_timeout, None),
-    )
-    .await
-    {
-        Ok(next) => next?,
-        Err(_) => {
-            metrics::READ_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            anyhow::bail!("no complete BMP message within {frame_timeout:?} of connecting");
+    first: bool,
+}
+impl<'a, R: AsyncRead + Unpin> SessionFrames<'a, R> {
+    fn new(
+        reader: &'a mut R,
+        socket: std::net::SocketAddr,
+        max_frame_size: usize,
+        frame_timeout: Duration,
+        idle_timeout: Option<Duration>,
+    ) -> Self {
+        Self {
+            reader,
+            socket,
+            max_frame_size,
+            frame_timeout,
+            idle_timeout,
+            first: true,
         }
-    };
-    if let NextFrame::Frame(bytes) = &next
-        && bytes[5] != BMP_INITIATION_MESSAGE_TYPE
-    {
-        warn!(
-            "BMP session {socket} sent message type {} before Initiation; closing session",
-            bytes[5]
-        );
-        return Ok(());
     }
-    loop {
+
+    async fn next(&mut self) -> Result<Option<Bytes>> {
+        let first = std::mem::take(&mut self.first);
+        let next = if first {
+            match timeout(
+                self.frame_timeout,
+                read_frame(self.reader, self.max_frame_size, self.frame_timeout, None),
+            )
+            .await
+            {
+                Ok(next) => next?,
+                Err(_) => {
+                    metrics::READ_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    anyhow::bail!(
+                        "no complete BMP message within {:?} of connecting",
+                        self.frame_timeout
+                    );
+                }
+            }
+        } else {
+            read_frame(
+                self.reader,
+                self.max_frame_size,
+                self.frame_timeout,
+                self.idle_timeout,
+            )
+            .await?
+        };
         match next {
-            NextFrame::Frame(bytes) => on_frame(bytes).await?,
-            NextFrame::Closed => return Ok(()),
+            NextFrame::Frame(bytes) if first && bytes[5] != BMP_INITIATION_MESSAGE_TYPE => {
+                warn!(
+                    "BMP session {} sent message type {} before Initiation; closing session",
+                    self.socket, bytes[5]
+                );
+                Ok(None)
+            }
+            NextFrame::Frame(bytes) => Ok(Some(bytes)),
+            NextFrame::Closed => Ok(None),
             NextFrame::Idle(idle) => {
-                info!("BMP session {socket} sent nothing for {idle:?}; closing idle session");
-                return Ok(());
+                info!(
+                    "BMP session {} sent nothing for {idle:?}; closing idle session",
+                    self.socket
+                );
+                Ok(None)
             }
         }
-        next = read_frame(reader, max_frame_size, frame_timeout, idle_timeout).await?;
     }
 }
 

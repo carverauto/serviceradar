@@ -68,7 +68,7 @@ fn mp_attribute(kind: u8, count: usize) -> Vec<u8> {
 
 #[derive(Clone)]
 struct TestSink {
-    updates: tokio::sync::mpsc::Sender<crate::model::RouteUpdate>,
+    updates: tokio::sync::mpsc::Sender<Update>,
     peers: tokio::sync::mpsc::Sender<(std::net::IpAddr, crate::model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::Sender<(std::net::IpAddr, crate::model::RouterEventPayload)>,
     order: tokio::sync::mpsc::UnboundedSender<String>,
@@ -77,12 +77,12 @@ struct TestSink {
 impl BmpEventSender for TestSink {
     fn send_route_update<'a>(
         &'a self,
-        route: crate::model::RouteUpdate,
+        route: Update,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
-            let kind = if route.update.synthetic {
+            let kind = if route.synthetic {
                 "update:synthetic_withdraw"
-            } else if route.update.announced {
+            } else if route.announced {
                 "update:announce"
             } else {
                 "update:withdraw"
@@ -130,7 +130,7 @@ impl BmpEventSender for TestSink {
 }
 
 struct TestReceivers {
-    updates: tokio::sync::mpsc::Receiver<crate::model::RouteUpdate>,
+    updates: tokio::sync::mpsc::Receiver<Update>,
     peers: tokio::sync::mpsc::Receiver<(std::net::IpAddr, crate::model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::Receiver<(std::net::IpAddr, crate::model::RouterEventPayload)>,
     order: tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -236,6 +236,26 @@ fn peer_up_frame(
     Bytes::from(frame)
 }
 
+fn add_path_peer_up() -> Bytes {
+    fn open(asn: u16, id: u8, mode: u8) -> Vec<u8> {
+        let mut msg = bgp_open_bytes(asn, None, [192, 0, 2, id]);
+        let capabilities = [2, 10, 69, 8, 0, 1, 1, mode, 0, 2, 1, mode];
+        msg[28] = capabilities.len() as u8;
+        msg.extend_from_slice(&capabilities);
+        let len = msg.len() as u16;
+        msg[16..18].copy_from_slice(&len.to_be_bytes());
+        msg
+    }
+    peer_up_frame(
+        0,
+        0,
+        [192, 0, 2, 2],
+        64512,
+        &open(64500, 1, 1),
+        &open(64512, 2, 2),
+    )
+}
+
 fn peer_down_frame(
     peer_type: u8,
     distinguisher: u64,
@@ -259,82 +279,7 @@ fn peer_down_frame(
     Bytes::from(frame)
 }
 
-#[tokio::test]
-async fn rejects_combined_nlri_before_sending_and_preserves_valid_controls() {
-    use arancini_lib::state_store::memory::MemoryStore;
-    let socket = "192.0.2.1:11019".parse().unwrap();
-    let prefix = [24, 192, 0, 2];
-    let (tx, mut rx_all) = test_sink(8193);
-    let rx = &mut rx_all.updates;
-    let mut exact = route_frame(&prefix.repeat(8192), &[], &[]);
-    process_bmp_message::<MemoryStore, _>(None, tx.clone(), socket, "conn-test", &mut exact)
-        .await
-        .unwrap();
-    for _ in 0..8192 {
-        let route = rx.try_recv().unwrap();
-        assert_eq!(route.path_id, None);
-        assert!(route.update.announced);
-        assert_eq!(route.update.prefix_len, 24);
-        assert_eq!(
-            route.update.prefix_addr,
-            "::ffff:192.0.2.0".parse::<std::net::IpAddr>().unwrap()
-        );
-    }
-    assert!(rx.try_recv().is_err());
-    let mut path_prefixes = Vec::new();
-    for ordinal in 0..8193u32 {
-        let id = ordinal | 0xf000_0000;
-        path_prefixes.extend_from_slice(&id.to_be_bytes());
-        path_prefixes.push(0); // Synthetic default route with Add-Path.
-    }
-    let mut duplicate_mp = mp_attribute(14, 4096);
-    duplicate_mp.extend_from_slice(&mp_attribute(15, 4097));
-    let oversized = [
-        route_frame(&prefix.repeat(8193), &[], &[]),
-        route_frame(&prefix.repeat(4096), &prefix.repeat(4097), &[]),
-        route_frame(&[], &[], &duplicate_mp),
-        route_frame(
-            &[],
-            &[],
-            &[mp_attribute(14, 4096), mp_attribute(14, 4097)].concat(),
-        ),
-        route_frame(&path_prefixes, &[], &[]),
-        route_frame(&[], &[], &mp_attribute_with_nlri(0x90, 14, &path_prefixes)),
-        route_frame(&[], &[], &mp_attribute_with_nlri(0x90, 15, &path_prefixes)),
-    ];
-    for mut frame in oversized {
-        let error = process_bmp_message::<MemoryStore, _>(
-            None,
-            tx.clone(),
-            socket,
-            "conn-test",
-            &mut frame,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            error.to_string().contains("prefix count"),
-            "wrong rejection: {error:#}"
-        );
-        assert!(
-            rx.try_recv().is_err(),
-            "oversized message partially published"
-        );
-    }
-    let mut mp = mp_attribute(14, 1);
-    mp.extend_from_slice(&mp_attribute(15, 1));
-    let mut valid = route_frame(&prefix, &prefix, &mp);
-    process_bmp_message::<MemoryStore, _>(None, tx, socket, "conn-test", &mut valid)
-        .await
-        .unwrap();
-    let mut directions = Vec::new();
-    for _ in 0..4 {
-        directions.push(rx.try_recv().unwrap().update.announced);
-    }
-    assert_eq!(directions, [true, false, true, false]);
-    assert!(rx.try_recv().is_err());
-}
-
+mod limits;
 mod withdrawals;
 
 #[test]
@@ -347,26 +292,32 @@ fn rejects_truncated_nlri_in_both_modes() {
         route_frame(&[], &[], &mp_attribute_with_nlri(0xd0, 14, &[128, 0x20, 1])),
         route_frame(&[], &[], &mp_attribute_with_nlri(0xd0, 15, &[128, 0x20, 1])),
     ] {
-        let error = decode_bmp_message(&mut bytes).expect_err("no complete path or prefix");
+        let mut with_id = RouteSession::default();
+        decode_bmp_message(&mut with_id, &mut add_path_peer_up()).unwrap();
+        let error =
+            decode_bmp_message(&mut with_id, &mut bytes.clone()).expect_err("no complete path");
+        assert!(format!("{error:#}").contains("NLRI"), "{error:#}");
+        let error = decode_bmp_message(&mut RouteSession::default(), &mut bytes)
+            .expect_err("no complete prefix");
         assert!(format!("{error:#}").contains("NLRI"), "{error:#}");
     }
 }
 
 #[hegel::test]
-fn retries_route_monitoring_with_add_path(tc: hegel::TestCase) {
+fn decodes_negotiated_add_path(tc: hegel::TestCase) {
     use hegel::generators as gs;
 
+    let mut session = RouteSession::default();
+    decode_bmp_message(&mut session, &mut add_path_peer_up()).unwrap();
     let announce = tc.draw(gs::booleans());
-    let multiprotocol = tc.draw(gs::booleans());
-    if multiprotocol {
-        // First octet >= 0x81 cannot describe a plain IPv6 prefix length (max 128).
-        let id = tc.draw(gs::integers::<u32>()) | 0x8100_0000;
+    let id = tc.draw(gs::integers::<u32>());
+    if tc.draw(gs::booleans()) {
         let flags = if tc.draw(gs::booleans()) { 0xd0 } else { 0x90 };
         let kind = if announce { 14 } else { 15 };
         let mut nlri = id.to_be_bytes().to_vec();
         nlri.extend_from_slice(&[32, 0x20, 1, 0xd, 0xb8]);
         let mut frame = route_frame(&[], &[], &mp_attribute_with_nlri(flags, kind, &nlri));
-        let decoded = decode_bmp_message(&mut frame).unwrap();
+        let decoded = decode_bmp_message(&mut session, &mut frame).unwrap();
         let BmpMessageBody::RouteMonitoring(monitor) = decoded.message_body else {
             panic!("expected route monitoring");
         };
@@ -374,7 +325,10 @@ fn retries_route_monitoring_with_add_path(tc: hegel::TestCase) {
             panic!("expected BGP update");
         };
         let nlri = if announce {
-            update.attributes.get_reachable_nlri().expect("MP_REACH_NLRI")
+            update
+                .attributes
+                .get_reachable_nlri()
+                .expect("MP_REACH_NLRI")
         } else {
             update
                 .attributes
@@ -388,8 +342,6 @@ fn retries_route_monitoring_with_add_path(tc: hegel::TestCase) {
         return;
     }
 
-    // The first octet cannot describe a plain IPv4 prefix length.
-    let id = tc.draw(gs::integers::<u32>()) | 0x8000_0000;
     let mut nlri = id.to_be_bytes().to_vec();
     nlri.extend_from_slice(&[24, 203, 0, 113]);
     let mut frame = if announce {
@@ -397,7 +349,7 @@ fn retries_route_monitoring_with_add_path(tc: hegel::TestCase) {
     } else {
         route_frame(&[], &nlri, &[])
     };
-    let decoded = decode_bmp_message(&mut frame).unwrap();
+    let decoded = decode_bmp_message(&mut session, &mut frame).unwrap();
     let BmpMessageBody::RouteMonitoring(monitor) = decoded.message_body else {
         panic!("expected route monitoring");
     };
@@ -424,7 +376,7 @@ fn recovers_the_second_peer_open_when_its_length_exceeds_the_frame() {
     let overrun = u16::try_from(remote.len() + 2).unwrap();
     remote[16..18].copy_from_slice(&overrun.to_be_bytes());
     let mut frame = peer_up_frame(0, 0, peer, 64_513, &local, &remote);
-    let decoded = decode_bmp_message(&mut frame).unwrap();
+    let decoded = decode_bmp_message(&mut RouteSession::default(), &mut frame).unwrap();
     let BmpMessageBody::PeerUpNotification(up) = decoded.message_body else {
         panic!("expected a peer up notification");
     };

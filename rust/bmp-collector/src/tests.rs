@@ -107,10 +107,9 @@ async fn silent_new_connection_closes_at_the_frame_deadline_and_releases_its_slo
     let connected = Instant::now();
     let session = tokio::spawn(async move {
         let _permit = permit;
-        let result = read_session(&mut rx, peer, 256, FRAME_TIMEOUT, None, |_| async {
-            Ok(())
-        })
-        .await;
+        let result = SessionFrames::new(&mut rx, peer, 256, FRAME_TIMEOUT, None)
+            .next()
+            .await;
         (result, Instant::now())
     });
     let (result, closed_at) = within(
@@ -132,11 +131,11 @@ async fn established_session_outlives_frame_deadline_and_dispatches_the_next_mes
     tx.write_all(&initiation_frame()).await.unwrap();
     let (frames_tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
     let session = tokio::spawn(async move {
-        read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, None, |bytes| {
+        let mut reader = SessionFrames::new(&mut rx, peer, 1024, FRAME_TIMEOUT, None);
+        while let Some(bytes) = reader.next().await? {
             frames_tx.send(bytes).unwrap();
-            async { Ok(()) }
-        })
-        .await
+        }
+        Ok::<(), anyhow::Error>(())
     });
     let initiation = within(FRAME_TIMEOUT, "dispatching the Initiation", frames.recv()).await;
     assert_eq!(&initiation.unwrap()[..], &initiation_frame()[..]);
@@ -168,18 +167,14 @@ async fn session_that_does_not_start_with_initiation_closes_before_dispatch() {
     let peer = "192.0.2.1:179".parse().unwrap();
     tx.write_all(&bmp_frame(1, &[0; 46])).await.unwrap();
     tx.write_all(&initiation_frame()).await.unwrap();
-    let mut dispatched = 0;
     let result = within(
         FRAME_TIMEOUT * 2,
         "closing a session that did not start with Initiation",
-        read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, None, |_| {
-            dispatched += 1;
-            async { Ok(()) }
-        }),
+        SessionFrames::new(&mut rx, peer, 1024, FRAME_TIMEOUT, None).next(),
     )
     .await;
     assert!(result.is_ok(), "{result:?}");
-    assert_eq!(dispatched, 0);
+    assert!(result.unwrap().is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -205,18 +200,14 @@ async fn established_session_closes_without_error_at_the_configured_idle_timeout
     let idle = Duration::from_secs(600);
     tx.write_all(&initiation_frame()).await.unwrap();
     let connected = Instant::now();
-    let mut dispatched = 0;
-    let result = within(
-        idle * 2,
-        "closing an idle established session",
-        read_session(&mut rx, peer, 1024, FRAME_TIMEOUT, Some(idle), |_| {
-            dispatched += 1;
-            async { Ok(()) }
-        }),
-    )
+    let result = within(idle * 2, "closing an idle established session", async {
+        let mut reader = SessionFrames::new(&mut rx, peer, 1024, FRAME_TIMEOUT, Some(idle));
+        assert!(reader.next().await?.is_some());
+        reader.next().await
+    })
     .await;
     assert!(result.is_ok(), "{result:?}");
-    assert_eq!(dispatched, 1);
+    assert!(result.unwrap().is_none());
     assert_eq!(connected.elapsed(), idle);
     drop(tx);
 }

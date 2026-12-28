@@ -20,6 +20,9 @@ fn update(
         router_port: 11_019,
         peer_addr,
         peer_bgp_id: Ipv4Addr::new(192, 0, 2, 1),
+        peer_type: 0,
+        peer_distinguisher: 0,
+        path_id: None,
         peer_asn: 64_512,
         prefix_addr,
         prefix_len: 24,
@@ -101,22 +104,18 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
     a.mp_unreach_afi = draw_u16();
     a.mp_unreach_safi = draw_u8();
 
-    let path_id = draw_u32();
-    let route = RouteUpdate {
-        update: event.clone(),
-        path_id,
-    };
-
-    let bytes = encode(&route).unwrap();
+    event.path_id = draw_u32();
+    event.peer_type = tc.draw(gs::integers::<u8>());
+    event.peer_distinguisher = tc.draw(gs::integers::<u64>());
+    let bytes = encode(&event).unwrap();
     let mut remaining = bytes.as_ref();
     let reader =
         capnp::serialize::read_message_from_flat_slice(&mut remaining, Default::default()).unwrap();
     let r = reader.get_root::<update::Reader>().unwrap();
     assert!(remaining.is_empty());
-    let debug_text = format!("{r:?}");
-    assert!(debug_text.contains("pathId = "));
-    assert!(debug_text.contains("hasPathId = "));
-    assert_eq!(r.get_has_path_id().then(|| r.get_path_id()), route.path_id);
+    assert_eq!(r.get_has_path_id().then(|| r.get_path_id()), event.path_id);
+    assert_eq!(r.get_peer_type(), event.peer_type);
+    assert_eq!(r.get_peer_distinguisher(), event.peer_distinguisher);
     assert_eq!(r.get_time_received_ns(), 1_750_000_000_123_456_789);
     assert_eq!(
         r.get_time_bmp_header_ns(),
@@ -232,27 +231,21 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
 fn oversized_path_uses_extra_segments_and_bad_timestamps_do_not_wrap() {
     let mut event = fixture(true);
     Arc::make_mut(&mut event.attrs).as_path = vec![64496; 1024];
-    let bytes = encode(&RouteUpdate {
-        update: event.clone(),
-        path_id: Some(0xf000_0001),
-    })
-    .unwrap();
+    event.path_id = Some(0xf000_0001);
+    let bytes = encode(&event).unwrap();
     let reader =
         capnp::serialize::read_message_from_flat_slice(&mut bytes.as_ref(), Default::default())
             .unwrap();
     let root = reader.get_root::<update::Reader>().unwrap();
-    assert_eq!(root.get_has_path_id().then(|| root.get_path_id()), Some(0xf000_0001));
+    assert_eq!(
+        root.get_has_path_id().then(|| root.get_path_id()),
+        Some(0xf000_0001)
+    );
     let path = root.get_as_path().unwrap();
     assert_eq!(path.len(), 1024);
     assert_eq!(path.get(1023), 64496);
     event.time_received_ns = chrono::DateTime::from_timestamp_nanos(-1);
-    assert!(
-        encode(&RouteUpdate {
-            update: event,
-            path_id: None,
-        })
-        .is_err()
-    );
+    assert!(encode(&event).is_err());
 }
 
 #[test]
@@ -274,10 +267,7 @@ fn bench_bmp_encoding() {
         attrs.as_path = vec![64496; size];
         attrs.communities = vec![(64496, 18); 4];
         attrs.large_communities = vec![(64496, 1, 2); 2];
-        let route = RouteUpdate {
-            update: event,
-            path_id: None,
-        };
+        let route = event;
         let payload = encode(&route).unwrap();
         println!("path={size} frame_bytes={}", payload.len());
         criterion.bench_function(&format!("bmp/encode/{size}"), |b| {

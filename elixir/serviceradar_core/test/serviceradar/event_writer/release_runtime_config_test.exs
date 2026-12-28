@@ -83,7 +83,75 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     assert config[:nats][:creds_file] == @base_env["NATS_CREDS_FILE"]
   end
 
-  defp event_writer_config(overrides \\ %{}) do
+  @shared_subscription_prefix [
+    {"EVENTS", "events", "events.>"},
+    {"PDNS_OCSF", "events", "pdns.ocsf"},
+    {"FALCO", "events", "falco.logs"},
+    {"TRIVY", "trivy_reports", "trivy.report.>"},
+    {"K8S_INVENTORY", "k8s_inventory", "inventory.k8s.public_endpoints"},
+    {"K8S_NODES", "k8s_inventory", "inventory.k8s.nodes"},
+    {"OTEL_METRICS", "events", "otel.metrics.>"},
+    {"OTEL_TRACES", "events", "otel.traces.>"},
+    {"LOGS", "events", "logs.>"},
+    {"METRICS", "metrics", "metrics.>"},
+    {"SCAN_RESULTS", "scan_results", "scans.results.>"},
+    {"MTR_RESULTS", "mtr_results", "mtr.results.>"},
+    {"MQTT_EVENTS", "MQTT_EVENTS", "mqtt.events.>"},
+    {"AVAILABILITY_TRANSITIONS", "events", "availability.transitions.>"},
+    {"RUM_BEACONS", "events", "rum.beacons.>"},
+    {"EXPOSURE_TRANSITIONS", nil, "vulnerability.assessment.transitions.>"},
+    {"EXPOSURE_DIMENSIONS", nil, "exposure.dimensions.*"},
+    {"EXPOSURE_RECOVERY", nil, "exposure.>"},
+    {"ARANCINI_CAUSAL", "ARANCINI_CAUSAL", "arancini.updates.>"},
+    {"ARANCINI_PEERS", "ARANCINI_CAUSAL", "arancini.peers.>"},
+    {"ARANCINI_ROUTERS", "ARANCINI_CAUSAL", "arancini.routers.>"},
+    {"SIEM_CAUSAL", "events", "siem.events.>"},
+    {"ANALYTICS_PREDICTIONS", "analytics_predictions", "signals.analytics.predictions.>"},
+    {"ANALYTICS_INVENTORY", "analytics_predictions", "signals.analytics.inventory.>"},
+    {"EDGE_RECORD", "TELEMETRY_EDGE_RECORD_V1_BULK", "telemetry.edge-record.v1.bulk.>"},
+    {"EDGE_RECORD_AUDIT", "TELEMETRY_EDGE_RECORD_AUDIT_V1_BULK",
+     "telemetry.edge-record-audit.v1.bulk.>"},
+    {"EDGE_RECORD_SECURITY_QUARANTINE", "TELEMETRY_EDGE_RECORD_SECURITY_QUARANTINE_V1_BULK",
+     "telemetry.edge-record-security-quarantine.v1.bulk.>"}
+  ]
+
+  @edge_record_dlq {"EDGE_RECORD_DLQ", "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK",
+                    "telemetry.edge-record-dlq.v1.bulk.>"}
+  @edge_record_recovery {"EDGE_RECORD_RECOVERY", "TELEMETRY_EDGE_RECORD_RECOVERY_V1",
+                         "telemetry.edge-record-recovery.v1"}
+
+  test "runtime configs and defaults preserve ordered subscriptions and metrics delivery limits" do
+    defaults = ServiceRadar.EventWriter.Config.default_streams()
+
+    assert subscription_identities(defaults) ==
+             @shared_subscription_prefix ++ [@edge_record_dlq, @edge_record_recovery]
+
+    assert %{
+             consumer_pull_batch_size: 64,
+             consumer_max_deliver: 5,
+             stream_duplicate_window: 120_000_000_000
+           } =
+             Enum.find(defaults, &(&1.name == "METRICS"))
+
+    expected_runtime = @shared_subscription_prefix ++ [@edge_record_recovery, @edge_record_dlq]
+
+    for {path, limit} <- [{"config/runtime.exs", 5}, {@runtime_config, -1}] do
+      streams = event_writer_config(%{}, path)[:streams]
+
+      assert subscription_identities(streams) == expected_runtime
+
+      assert [%{consumer_pull_batch_size: 4, consumer_max_deliver: ^limit} = metrics] =
+               Enum.filter(streams, &(&1.name == "METRICS"))
+
+      refute Map.has_key?(metrics, :stream_duplicate_window)
+    end
+  end
+
+  defp subscription_identities(streams) do
+    Enum.map(streams, &{&1.name, Map.get(&1, :stream_name), &1.subject})
+  end
+
+  defp event_writer_config(overrides \\ %{}, path \\ @runtime_config) do
     env = Map.merge(@base_env, overrides)
     previous = Map.new(env, fn {key, _value} -> {key, System.get_env(key)} end)
 
@@ -96,7 +164,7 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
       end)
     end)
 
-    Config.Reader.read!(@runtime_config, env: :prod)[:serviceradar_core][
+    Config.Reader.read!(path, env: :prod)[:serviceradar_core][
       ServiceRadar.EventWriter
     ]
   end

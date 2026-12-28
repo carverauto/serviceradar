@@ -29,9 +29,16 @@ The BMP collector SHALL maintain stable subject and event mappings for replay.
 - **AND** the Rust writer SHALL forward the typed transition and stream sequence to the corresponding Core state owner
 
 #### Scenario: Add-Path decoding
-- **WHEN** the first decode reports malformed NLRI in an otherwise readable update
-- **THEN** the collector SHALL retry with path identifiers and apply the combined prefix bound to the result
-- **AND** when both decodes fail the collector SHALL reject the frame without emitting partial routes
+- **WHEN** a route arrives for a peer after Peer Up
+- **THEN** the collector SHALL decode path identifiers only for negotiated address families in that direction
+- **AND** distinguish path ID zero from an absent ID, even when both encodings could parse
+- **AND** clear negotiation for that peer on Peer Down and for the session on disconnect
+
+#### Scenario: Combined update validation
+- **WHEN** an update contains classic or multiprotocol announcements and withdrawals
+- **THEN** the collector SHALL reject malformed or oversized input before dispatching any route
+- **AND** an announcement SHALL supersede a simultaneous withdrawal for the same peer, family, prefix and path ID
+- **AND** withdrawals of other known routes SHALL retain their own identities
 
 ### Requirement: BMP Ingest Backpressure and Ack Safety
 The BMP collector SHALL apply bounded backpressure and publish-ack handling so burst ingress does not silently drop events.

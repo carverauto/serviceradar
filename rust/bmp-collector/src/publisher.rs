@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::encoding;
-use crate::model::{PeerEventPayload, RouteUpdate, RouterEventPayload};
+use crate::model::{PeerEventPayload, RouterEventPayload};
 use async_nats::{Subject, jetstream};
 use bytes::Bytes;
 use log::{debug, warn};
@@ -27,7 +27,7 @@ use tokio::time::timeout;
 pub trait BmpEventSender: Send + Sync + 'static {
     fn send_route_update<'a>(
         &'a self,
-        update: crate::model::RouteUpdate,
+        update: Update,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
     fn send_peer_event<'a>(
@@ -114,10 +114,9 @@ impl Publisher {
         })
     }
 
-    async fn publish_update(&self, route: &RouteUpdate) -> Result<()> {
-        let update = &route.update;
+    async fn publish_update(&self, update: &Update) -> Result<()> {
         let subject = subject_for_update(&self.config.subject_prefix, update);
-        let payload = encoding::encode(route)?;
+        let payload = encoding::encode(update)?;
         let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
@@ -126,7 +125,7 @@ impl Publisher {
             update.peer_addr,
             update.prefix_addr,
             update.prefix_len,
-            route.path_id,
+            update.path_id,
             subject
         );
         Ok(())
@@ -298,7 +297,7 @@ fn path_exists(path: &str) -> bool {
 impl BmpEventSender for Publisher {
     fn send_route_update<'a>(
         &'a self,
-        update: RouteUpdate,
+        update: Update,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move { self.publish_update(&update).await })
     }
@@ -330,18 +329,7 @@ fn stream_missing(err: &anyhow::Error) -> bool {
 
 fn subject_for_update(base_subject: &str, update: &Update) -> String {
     let mut subject = subject_for_peer_event(base_subject, update.router_addr, update.peer_asn);
-    let (afi, safi) = if update.announced {
-        (update.attrs.mp_reach_afi, update.attrs.mp_reach_safi)
-    } else {
-        (update.attrs.mp_unreach_afi, update.attrs.mp_unreach_safi)
-    };
-
-    let afi = afi.unwrap_or(match update.prefix_addr {
-        IpAddr::V4(_) => 1u16,
-        IpAddr::V6(_) => 2u16,
-    });
-    let safi = safi.unwrap_or(1u8);
-
+    let (afi, safi) = update.address_family();
     write!(subject, ".{afi}_{safi}").expect("write subject");
     subject
 }

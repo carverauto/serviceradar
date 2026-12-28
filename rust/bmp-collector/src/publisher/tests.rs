@@ -59,23 +59,23 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         js: jetstream::new(client),
         budget: Arc::new(Mutex::new(PublishBudget::default())),
     };
-    let route = RouteUpdate {
-        update: Update {
-            time_received_ns: chrono::DateTime::from_timestamp(1_893_456_000, 0).unwrap(),
-            time_bmp_header_ns: chrono::DateTime::from_timestamp(1_893_456_000, 0).unwrap(),
-            router_addr: "192.0.2.1".parse().unwrap(),
-            router_port: 11019,
-            peer_addr: "192.0.2.2".parse().unwrap(),
-            peer_bgp_id: "192.0.2.2".parse().unwrap(),
-            peer_asn: 64512,
-            is_post_policy: false,
-            is_adj_rib_out: false,
-            synthetic: false,
-            prefix_addr: "192.0.2.0".parse().unwrap(),
-            prefix_len: 24,
-            announced: true,
-            attrs: Arc::new(arancini_lib::update::UpdateAttributes::default()),
-        },
+    let route = Update {
+        peer_type: 0,
+        peer_distinguisher: 0,
+        time_received_ns: chrono::DateTime::from_timestamp(1_893_456_000, 0).unwrap(),
+        time_bmp_header_ns: chrono::DateTime::from_timestamp(1_893_456_000, 0).unwrap(),
+        router_addr: "192.0.2.1".parse().unwrap(),
+        router_port: 11019,
+        peer_addr: "192.0.2.2".parse().unwrap(),
+        peer_bgp_id: "192.0.2.2".parse().unwrap(),
+        peer_asn: 64512,
+        is_post_policy: false,
+        is_adj_rib_out: false,
+        synthetic: false,
+        prefix_addr: "192.0.2.0".parse().unwrap(),
+        prefix_len: 24,
+        announced: true,
+        attrs: Arc::new(arancini_lib::update::UpdateAttributes::default()),
         path_id: None,
     };
     publisher.send_route_update(route.clone()).await.unwrap();
@@ -90,7 +90,11 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         "clone bypassed the message budget"
     );
     publisher.budget.lock().unwrap().since -= Duration::from_secs(1);
-    publisher.clone().send_route_update(route.clone()).await.unwrap();
+    publisher
+        .clone()
+        .send_route_update(route.clone())
+        .await
+        .unwrap();
     let mut byte_config = (*config).clone();
     byte_config.publish_messages_per_second = 10;
     byte_config.publish_bytes_per_second = encoding::encode(&route).unwrap().len() as u64;
@@ -100,7 +104,10 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         js: publisher.js.clone(),
         budget: Arc::new(Mutex::new(PublishBudget::default())),
     };
-    bytes_publisher.send_route_update(route.clone()).await.unwrap();
+    bytes_publisher
+        .send_route_update(route.clone())
+        .await
+        .unwrap();
     bytes_publisher.budget.lock().unwrap().since = Instant::now();
     assert!(
         tokio::time::timeout(
@@ -112,7 +119,11 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         "clone bypassed the byte budget"
     );
     bytes_publisher.budget.lock().unwrap().since -= Duration::from_secs(1);
-    bytes_publisher.clone().send_route_update(route).await.unwrap();
+    bytes_publisher
+        .clone()
+        .send_route_update(route)
+        .await
+        .unwrap();
     server.abort();
 }
 

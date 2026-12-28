@@ -42,6 +42,22 @@ pub(super) fn per_peer_header_bytes(
     peer
 }
 
+/// Only IPv6 unicast negotiates ADD-PATH. IPv4 NLRI remains untagged.
+pub(super) fn v6_add_path_open(
+    header_asn: u16,
+    four_byte_asn: Option<u32>,
+    bgp_id: [u8; 4],
+    mode: u8,
+) -> Vec<u8> {
+    let mut msg = bgp_open_bytes(header_asn, four_byte_asn, bgp_id);
+    let opt = [2, 6, 69, 4, 0, 2, 1, mode];
+    msg[28] += opt.len() as u8;
+    msg.extend_from_slice(&opt);
+    let len = msg.len() as u16;
+    msg[16..18].copy_from_slice(&len.to_be_bytes());
+    msg
+}
+
 pub(super) fn bgp_open_bytes(
     header_asn: u16,
     four_byte_asn: Option<u32>,

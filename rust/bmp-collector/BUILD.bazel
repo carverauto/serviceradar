@@ -10,7 +10,7 @@ package(default_visibility = ["//visibility:public"])
 rust_binary(
     name = "serviceradar-bmp-collector",
     srcs = glob(["src/**/*.rs"]),
-    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
     crate_root = "src/main.rs",
     deps = all_crate_deps(
         cargo_only = True,

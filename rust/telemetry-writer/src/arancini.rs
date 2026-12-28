@@ -24,8 +24,15 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
     let update = frame.get_root::<update::Reader>()?;
     let router = ip(update.get_router_addr()?)?;
     let peer = ip(update.get_peer_addr()?)?;
-    let prefix = ip(update.get_prefix_addr()?)?;
     let prefix_len = update.get_prefix_len();
+    // Arancini encodes IPv4 as IPv4-mapped IPv6 with the original 0..32
+    // length. A longer prefix in that address range is native IPv6.
+    let prefix = match update.get_prefix_addr()? {
+        bytes if bytes.len() == 16 && prefix_len > 32 => {
+            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(bytes)?))
+        }
+        bytes => ip(bytes)?,
+    };
     ensure!(
         prefix_len <= if prefix.is_ipv4() { 32 } else { 128 },
         "invalid prefix length"
@@ -52,7 +59,7 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
 
     metadata.clear();
     let mut serializer = serde_json::Serializer::new(metadata);
-    let mut row = serializer.serialize_struct("Route", 15)?;
+    let mut row = serializer.serialize_struct("Route", 17)?;
     row.serialize_field("time_received_ns", &received)?;
     row.serialize_field("time_bmp_header_ns", &bmp_header)?;
     row.serialize_field("router_addr", &route.router)?;
@@ -60,6 +67,8 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
     row.serialize_field("peer_addr", &route.peer)?;
     row.serialize_field("peer_bgp_id", &Ipv4Addr::from(update.get_peer_bgp_id()))?;
     row.serialize_field("peer_asn", &route.asn)?;
+    row.serialize_field("peer_type", &update.get_peer_type())?;
+    row.serialize_field("peer_distinguisher", &update.get_peer_distinguisher())?;
     row.serialize_field("prefix_addr", &route.prefix)?;
     row.serialize_field("prefix_len", &route.prefix_len)?;
     row.serialize_field(

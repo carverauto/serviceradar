@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone)]
 struct SessionTestSink {
-    updates: tokio::sync::mpsc::UnboundedSender<model::RouteUpdate>,
+    updates: tokio::sync::mpsc::UnboundedSender<arancini_lib::update::Update>,
     peers: tokio::sync::mpsc::UnboundedSender<(std::net::IpAddr, model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::UnboundedSender<(std::net::IpAddr, model::RouterEventPayload)>,
 }
@@ -10,7 +10,7 @@ struct SessionTestSink {
 impl BmpEventSender for SessionTestSink {
     fn send_route_update<'a>(
         &'a self,
-        update: model::RouteUpdate,
+        update: arancini_lib::update::Update,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
             self.updates
@@ -45,7 +45,7 @@ impl BmpEventSender for SessionTestSink {
 }
 
 struct SessionTestReceivers {
-    _updates: tokio::sync::mpsc::UnboundedReceiver<model::RouteUpdate>,
+    _updates: tokio::sync::mpsc::UnboundedReceiver<arancini_lib::update::Update>,
     _peers: tokio::sync::mpsc::UnboundedReceiver<(std::net::IpAddr, model::PeerEventPayload)>,
     routers: tokio::sync::mpsc::UnboundedReceiver<(std::net::IpAddr, model::RouterEventPayload)>,
 }

@@ -214,7 +214,29 @@ defmodule ServiceRadar.Observability.DataRetentionRuntimeConfigTest do
     assert worker[:otel_metrics_hourly_stats_retention_days] == 90
   end
 
-  defp worker_config(overrides) do
+  test "the Core app and release honor OCSF retention and chunk settings" do
+    unset = %{
+      "SERVICERADAR_OCSF_EVENTS_RETENTION_DAYS" => nil,
+      "SERVICERADAR_OCSF_EVENTS_CHUNK_INTERVAL_HOURS" => nil
+    }
+
+    env = %{
+      "SERVICERADAR_OCSF_EVENTS_RETENTION_DAYS" => "19",
+      "SERVICERADAR_OCSF_EVENTS_CHUNK_INTERVAL_HOURS" => "8"
+    }
+
+    for path <- ["config/runtime.exs", @runtime_config] do
+      defaults = worker_config(unset, path)
+      assert defaults[:ocsf_events_retention_days] == 14
+      assert defaults[:ocsf_events_chunk_interval_hours] == 6
+
+      worker = worker_config(env, path)
+      assert worker[:ocsf_events_retention_days] == 19
+      assert worker[:ocsf_events_chunk_interval_hours] == 8
+    end
+  end
+
+  defp worker_config(overrides, path \\ @runtime_config) do
     environment = Map.merge(@base_env, overrides)
     previous = Map.new(environment, fn {key, _value} -> {key, System.get_env(key)} end)
 
@@ -230,6 +252,6 @@ defmodule ServiceRadar.Observability.DataRetentionRuntimeConfigTest do
       end)
     end)
 
-    Config.Reader.read!(@runtime_config, env: :prod)[:serviceradar_core][DataRetentionWorker]
+    Config.Reader.read!(path, env: :prod)[:serviceradar_core][DataRetentionWorker]
   end
 end

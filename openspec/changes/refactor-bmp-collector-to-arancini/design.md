@@ -7,10 +7,12 @@ one place. Both Cargo and Bazel resolve its revision from the workspace lock.
 ## Decisions
 
 - Receive BMP v3 frames over TCP. Bound frame size, elapsed read time,
-  connection count and the combined number of prefixes per update. Retry
-  Add-Path when the parser reports malformed classic or multiprotocol NLRI,
-  including warnings that would otherwise drop prefixes into raw attributes.
-  A second malformed result fails the frame before dispatch.
+  connection count and the combined number of prefixes per update.
+  Derive Add-Path from both OPEN messages on Peer Up for each peer,
+  direction and address family. Clear negotiation on Peer Down or
+  disconnect. Decode unnegotiated families without path IDs. Reject
+  malformed or repeated MP carriers before dispatch. A simultaneous
+  announcement supersedes a withdrawal only for the same route and path.
 - Use one `ARANCINI_CAUSAL` stream. The subject selects the decoder. Route
   announcements and withdrawals both use `arancini.updates.>`. A standard,
   unpacked Cap'n Proto `Update` carries direction, optional Add-Path ID,

@@ -22,10 +22,8 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
     )
     .await;
 
-    // -------------------------------------------------------------------------
     // Session 1: Initiation -> Heartbeat -> Peer Up -> Announce -> Re-announce
     // -> Untracked/Explicit/Duplicate Withdraw -> Peer Down -> Termination
-    // -------------------------------------------------------------------------
     let mut tcp1 = connect_bmp_listener(bmp_port).await;
     tcp1.write_all(&initiation_frame())
         .await
@@ -78,8 +76,8 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
     // Send Peer Up (RD peer type=1, distinguisher=0x0000_fc00_0000_0064, peer_ip=192.0.2.2,
     // peer_asn=64512, sent_open with AS_TRANS=23456 + 4-octet local ASN 4200000001).
     let distinguisher = 0x0000_fc00_0000_0064u64;
-    let sent_open = bgp_open_bytes(23_456, Some(4_200_000_001), [192, 0, 2, 1]);
-    let recv_open = bgp_open_bytes(64_512, None, [192, 0, 2, 2]);
+    let sent_open = v6_add_path_open(23_456, Some(4_200_000_001), [192, 0, 2, 1], 1);
+    let recv_open = v6_add_path_open(64_512, None, [192, 0, 2, 2], 2);
     tcp1.write_all(&peer_up_frame(
         1,
         distinguisher,
@@ -296,6 +294,10 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
         9,
         "expected exactly 9 updates (re-announce kept, untracked/duplicate withdraws suppressed, Add-Path distinct, 2 synthetic withdraws): {update_events:#?}"
     );
+    for route in &update_events {
+        assert_eq!(route.payload["peer_type"], 1);
+        assert_eq!(route.payload["peer_distinguisher"], distinguisher);
+    }
     assert_eq!(update_events[0].payload["prefix_addr"], "198.51.100.0");
     assert_eq!(update_events[0].payload["announced"], true);
     assert_eq!(update_events[0].payload["synthetic"], false);
@@ -337,14 +339,16 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
     assert_eq!(update_events[6].payload["synthetic"], false);
     assert_eq!(update_events[6].payload["path_id"], u64::from(v6_path_a));
 
-    let synth_withdraw = update_events[7];
+    // Routes on different families may be withdrawn in either order.
+    let mut withdrawn = [update_events[7], update_events[8]];
+    withdrawn.sort_by_key(|route| route.payload["path_id"].is_number());
+    let [synth_withdraw, synth_withdraw_v6] = withdrawn;
     assert_eq!(synth_withdraw.payload["prefix_addr"], "198.51.100.0");
     assert_eq!(synth_withdraw.payload["prefix_len"], 24);
     assert_eq!(synth_withdraw.payload["announced"], false);
     assert_eq!(synth_withdraw.payload["synthetic"], true);
     assert!(synth_withdraw.payload["path_id"].is_null());
 
-    let synth_withdraw_v6 = update_events[8];
     assert_eq!(synth_withdraw_v6.payload["prefix_addr"], "2001:db8:1::");
     assert_eq!(synth_withdraw_v6.payload["prefix_len"], 48);
     assert_eq!(synth_withdraw_v6.payload["announced"], false);
@@ -353,7 +357,7 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
 
     // Crucial ordering regression: Peer Down MUST land in JetStream BEFORE synthetic withdraws.
     assert!(
-        peer_down.seq < synth_withdraw.seq && synth_withdraw.seq < synth_withdraw_v6.seq,
+        peer_down.seq < synth_withdraw.seq && peer_down.seq < synth_withdraw_v6.seq,
         "Peer Down (seq={}) must precede synthetic withdraws (seq={}, {})",
         peer_down.seq,
         synth_withdraw.seq,
@@ -403,9 +407,7 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
         disconnected_events[0].seq, disconnected_events[0].subject, disconnected_events[0].payload
     );
 
-    // -------------------------------------------------------------------------
     // Session 2: Abrupt TCP connection loss emits disconnected with a NEW connection_id
-    // -------------------------------------------------------------------------
     let next_seq = phase_recs_settled.last().map(|m| m.seq + 1).unwrap_or(1);
     let mut tcp2 = connect_bmp_listener(bmp_port).await;
     tcp2.write_all(&initiation_frame())
@@ -462,9 +464,7 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
         s2_connected.seq, s2_disconnected.seq, conn_id_1, conn_id_2
     );
 
-    // -------------------------------------------------------------------------
     // Adversarial boundary: Non-Initiation first frame rejected with zero events
-    // -------------------------------------------------------------------------
     let next_seq = s2_all.last().map(|m| m.seq + 1).unwrap_or(1);
     let mut bad_tcp = connect_bmp_listener(bmp_port).await;
     bad_tcp

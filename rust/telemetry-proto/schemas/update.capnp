@@ -46,6 +46,8 @@ struct Update {
     hasMpUnreachSafi    @40 :Bool;
     pathId              @41 :UInt32;
     hasPathId           @42 :Bool;
+    peerType            @43 :UInt8;
+    peerDistinguisher   @44 :UInt64;
 }
 
 struct Community {

@@ -33,7 +33,7 @@ rust_library(
         exclude = ["src/main.rs"],
     ),
     compile_data = [
-        "//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs",
+        "//rust/telemetry-proto:schemas/update_capnp.rs",
         "fixtures/bmp.rs",
     ],
     crate_name = "serviceradar_telemetry_writer",
@@ -86,7 +86,7 @@ rust_test(
         "fixtures/bmp.rs",
         "fixtures/wire.rs",
     ],
-    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
     crate_root = "benches/transform_floor/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )
@@ -102,7 +102,7 @@ rust_test(
         "--nocapture",
         "bench_bmp_transform",
     ],
-    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
     crate_root = "benches/transform_floor/main.rs",
     tags = ["benchmark"],
     deps = _INTEGRATION_TEST_DEPS,
@@ -115,7 +115,7 @@ rust_test(
         "fixtures/wire.rs",
         "src/test_nats.rs",
     ],
-    compile_data = ["//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs"],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
     crate_root = "tests/hotpath_zero_alloc/main.rs",
     data = ["@nats_server_linux_amd64//:nats_server"],
     env = {

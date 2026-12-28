@@ -137,6 +137,8 @@ fn route_preserves_zero_vs_absent_attributes_and_zero_header_timestamp() {
     update.set_peer_asn(64496);
     update.set_prefix_addr(&[203, 0, 113, 0]);
     update.set_prefix_len(24);
+    update.set_peer_type(1);
+    update.set_peer_distinguisher(0x1234_5678_9abc_def0);
     update.set_path_id(0);
     update.set_has_path_id(true);
     update.set_announced(true);
@@ -176,6 +178,8 @@ fn route_preserves_zero_vs_absent_attributes_and_zero_header_timestamp() {
         assert_eq!(doc["time_bmp_header_ns"], "1970-01-01T00:00:00Z");
         assert_eq!(doc["time_received_ns"], "2026-01-02T03:04:06.123456Z");
         assert_eq!(doc["path_id"], 0);
+        assert_eq!(doc["peer_type"], 1);
+        assert_eq!(doc["peer_distinguisher"], 0x1234_5678_9abc_def0u64);
         let attrs = &doc["attrs"];
         assert!(attrs["next_hop"].is_null());
         for present_zero in [
@@ -205,7 +209,10 @@ fn route_preserves_zero_vs_absent_attributes_and_zero_header_timestamp() {
     assert_eq!(outcome, TransformOutcome::Stored);
     let bmp: Value = serde_json::from_slice(sinks[0].bytes()).unwrap();
     assert_eq!(bmp["time"], "2025-06-15 15:06:40.000000");
-    assert_eq!(bmp["metadata"]["time_bmp_header_ns"], "1970-01-01T00:00:00Z");
+    assert_eq!(
+        bmp["metadata"]["time_bmp_header_ns"],
+        "1970-01-01T00:00:00Z"
+    );
     assert_eq!(bmp["metadata"]["time_received_ns"], "1970-01-01T00:00:00Z");
     assert!(bmp["metadata"]["path_id"].is_null());
 
@@ -272,6 +279,27 @@ fn peer_and_router_state_keep_the_typed_event_and_fences() {
     assert_eq!(input.stream_sequence, 42);
     assert_eq!(input.state, "heartbeat");
     assert!(sinks.iter().all(|sink| sink.row_count() == 0));
+}
+
+#[test]
+fn mapped_ipv6_route_is_distinct_from_an_ipv4_prefix() {
+    for (len, expected) in [(24, "192.0.2.0/24"), (120, "::ffff:192.0.2.0/120")] {
+        let mut msg = capnp::message::Builder::new_default();
+        let mut u = msg.init_root::<crate::update_capnp::update::Builder>();
+        u.set_router_addr(&[192, 0, 2, 1]);
+        u.set_peer_addr(&[192, 0, 2, 2]);
+        u.set_prefix_addr(
+            &std::net::Ipv4Addr::new(192, 0, 2, 0)
+                .to_ipv6_mapped()
+                .octets(),
+        );
+        u.set_prefix_len(len);
+        let bytes = capnp::serialize::write_message_to_words(&msg);
+        let (outcome, _, sinks) = run("arancini.updates.router.64496.ip", &bytes);
+        assert_eq!(outcome, TransformOutcome::Stored);
+        let row: Value = serde_json::from_slice(sinks[0].bytes()).unwrap();
+        assert_eq!(row["prefix"], expected);
+    }
 }
 
 #[test]

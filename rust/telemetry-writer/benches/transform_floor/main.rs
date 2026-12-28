@@ -29,7 +29,7 @@
 mod bmp_fixture;
 mod payloads;
 #[allow(dead_code)]
-#[path = "../../../../elixir/serviceradar_srql/native/srql_nif/schemas/update_capnp.rs"]
+#[path = "../../../telemetry-proto/schemas/update_capnp.rs"]
 mod update_capnp;
 
 use std::hint::black_box;

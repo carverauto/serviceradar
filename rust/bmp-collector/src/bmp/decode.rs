@@ -1,18 +1,24 @@
 use anyhow::{Context, Result};
+use arancini_lib::session::RouteSession;
 use bgpkit_parser::bgp::messages::parse_bgp_message;
 use bgpkit_parser::bmp::messages::{
     BmpMessage, BmpMessageBody, BmpMsgType, PeerUpNotification, PeerUpNotificationTlv,
-    PeerUpTlvType, RouteMonitoring, parse_bmp_common_header, parse_initiation_message,
-    parse_peer_down_notification, parse_per_peer_header, parse_route_mirroring, parse_stats_report,
-    parse_termination_message,
+    PeerUpTlvType, parse_bmp_common_header, parse_per_peer_header,
 };
-use bgpkit_parser::error::BgpValidationWarning;
-use bgpkit_parser::models::{Afi, Asn, AsnLength, AttrType, BgpMessage, BgpOpenMessage};
+use bgpkit_parser::models::{Afi, Asn, AsnLength, BgpMessage, BgpOpenMessage};
 use bytes::Bytes;
 use log::debug;
 use std::net::Ipv4Addr;
 
-pub(super) fn decode_bmp_message(bytes: &mut Bytes) -> Result<BmpMessage> {
+pub(super) fn decode_bmp_message(
+    session: &mut RouteSession,
+    bytes: &mut Bytes,
+) -> Result<BmpMessage> {
+    // Use the shared decoder for all routes. Only BMP v3 Peer Up has
+    // collector-specific recovery for a truncated OPEN capability block.
+    if bytes.first() != Some(&3) || bytes.get(5) != Some(&(BmpMsgType::PeerUpNotification as u8)) {
+        return session.decode(bytes);
+    }
     let common_header = parse_bmp_common_header(bytes)?;
     let msg_len = common_header.msg_len as usize;
     if msg_len < 6 {
@@ -28,129 +34,15 @@ pub(super) fn decode_bmp_message(bytes: &mut Bytes) -> Result<BmpMessage> {
     }
     let mut content = bytes.split_to(content_length);
 
-    match common_header.msg_type {
-        BmpMsgType::RouteMonitoring => {
-            let per_peer_header = parse_per_peer_header(&mut content)?;
-            let msg = parse_route_monitoring_with_add_path_retry(
-                &mut content,
-                &per_peer_header.asn_length(),
-            )?;
-            Ok(BmpMessage {
-                common_header,
-                per_peer_header: Some(per_peer_header),
-                message_body: BmpMessageBody::RouteMonitoring(msg),
-            })
-        }
-        BmpMsgType::RouteMirroringMessage => {
-            let per_peer_header = parse_per_peer_header(&mut content)?;
-            let msg = parse_route_mirroring(
-                &mut content,
-                &per_peer_header.asn_length(),
-                Some(&per_peer_header.peer_type),
-            )?;
-            Ok(BmpMessage {
-                common_header,
-                per_peer_header: Some(per_peer_header),
-                message_body: BmpMessageBody::RouteMirroring(msg),
-            })
-        }
-        BmpMsgType::StatisticsReport => {
-            let per_peer_header = parse_per_peer_header(&mut content)?;
-            let msg = parse_stats_report(&mut content)?;
-            Ok(BmpMessage {
-                common_header,
-                per_peer_header: Some(per_peer_header),
-                message_body: BmpMessageBody::StatsReport(msg),
-            })
-        }
-        BmpMsgType::PeerDownNotification => {
-            let per_peer_header = parse_per_peer_header(&mut content)?;
-            let msg = parse_peer_down_notification(&mut content)?;
-            Ok(BmpMessage {
-                common_header,
-                per_peer_header: Some(per_peer_header),
-                message_body: BmpMessageBody::PeerDownNotification(msg),
-            })
-        }
-        BmpMsgType::PeerUpNotification => {
-            let per_peer_header = parse_per_peer_header(&mut content)?;
-            let msg = parse_peer_up_notification_lenient(
-                &mut content,
-                &per_peer_header.afi(),
-                &per_peer_header.asn_length(),
-            )?;
-            Ok(BmpMessage {
-                common_header,
-                per_peer_header: Some(per_peer_header),
-                message_body: BmpMessageBody::PeerUpNotification(msg),
-            })
-        }
-        BmpMsgType::InitiationMessage => {
-            let msg = parse_initiation_message(&mut content)?;
-            Ok(BmpMessage {
-                common_header,
-                per_peer_header: None,
-                message_body: BmpMessageBody::InitiationMessage(msg),
-            })
-        }
-        BmpMsgType::TerminationMessage => {
-            let msg = parse_termination_message(&mut content)?;
-            Ok(BmpMessage {
-                common_header,
-                per_peer_header: None,
-                message_body: BmpMessageBody::TerminationMessage(msg),
-            })
-        }
-    }
-}
-
-fn parse_route_monitoring_with_add_path_retry(
-    data: &mut Bytes,
-    asn_len: &bgpkit_parser::models::AsnLength,
-) -> Result<RouteMonitoring> {
-    let attempt = |add_path| -> Result<_> {
-        let mut cursor = data.clone();
-        let message = parse_bgp_message(&mut cursor, add_path, asn_len)?;
-        if has_malformed_nlri(&message) {
-            anyhow::bail!("malformed route-monitoring NLRI");
-        }
-        Ok((cursor, message))
+    let header = parse_per_peer_header(&mut content)?;
+    let up = parse_peer_up_notification_lenient(&mut content, &header.afi(), &header.asn_length())?;
+    let message = BmpMessage {
+        common_header,
+        per_peer_header: Some(header),
+        message_body: BmpMessageBody::PeerUpNotification(up),
     };
-
-    let (remaining, bgp_message) = attempt(false).or_else(|primary| {
-        attempt(true).with_context(|| {
-            format!("route-monitoring Add-Path retry failed after initial parse error: {primary}")
-        })
-    })?;
-    *data = remaining;
-    Ok(RouteMonitoring {
-        bgp_message,
-        tlvs: Vec::new(),
-    })
-}
-
-fn has_malformed_nlri(message: &BgpMessage) -> bool {
-    let BgpMessage::Update(update) = message else {
-        return false;
-    };
-    update
-        .attributes
-        .validation_warnings()
-        .iter()
-        .any(|warning| {
-            matches!(
-                warning,
-                BgpValidationWarning::MalformedNlri { .. }
-                    | BgpValidationWarning::OptionalAttributeError {
-                        attr_type: AttrType::MP_REACHABLE_NLRI | AttrType::MP_UNREACHABLE_NLRI,
-                        ..
-                    }
-                    | BgpValidationWarning::PartialAttributeError {
-                        attr_type: AttrType::MP_REACHABLE_NLRI | AttrType::MP_UNREACHABLE_NLRI,
-                        ..
-                    }
-            )
-        })
+    session.observe(&message);
+    Ok(message)
 }
 
 fn parse_peer_up_notification_lenient(
