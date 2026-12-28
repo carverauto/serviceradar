@@ -58,6 +58,9 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
     event.peer_asn = tc.draw(gs::integers::<u32>());
     event.is_adj_rib_out = tc.draw(gs::booleans());
     event.is_post_policy = tc.draw(gs::booleans());
+    if tc.draw(gs::booleans()) {
+        event.time_bmp_header_ns = chrono::DateTime::<Utc>::from_timestamp_nanos(0);
+    }
     let a = Arc::make_mut(&mut event.attrs);
     a.origin = "igp".into();
     a.as_path = tc.draw(gs::vecs(gs::integers::<u32>()).max_size(256));
@@ -66,9 +69,37 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
     a.communities = vec![(event.peer_asn, tag)];
     a.extended_communities = vec![(1, 2, tc.draw(gs::binary().min_size(6).max_size(6)))];
     a.large_communities = vec![(event.peer_asn, 99, 17)];
+    a.atomic_aggregate = tc.draw(gs::booleans());
     if tc.draw(gs::booleans()) {
         a.next_hop = None;
+    } else if tc.draw(gs::booleans()) {
+        a.next_hop = Some(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
     }
+    let draw_u32 = || match tc.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
+        0 => None,
+        1 => Some(0),
+        _ => Some(tc.draw(gs::integers::<u32>())),
+    };
+    let draw_u16 = || match tc.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
+        0 => None,
+        1 => Some(0),
+        _ => Some(tc.draw(gs::integers::<u16>())),
+    };
+    let draw_u8 = || match tc.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
+        0 => None,
+        1 => Some(0),
+        _ => Some(tc.draw(gs::integers::<u8>())),
+    };
+    a.multi_exit_discriminator = draw_u32();
+    a.local_preference = draw_u32();
+    a.only_to_customer = draw_u32();
+    a.aggregator_asn = draw_u32();
+    a.aggregator_bgp_id = draw_u32();
+    a.originator_id = draw_u32();
+    a.mp_reach_afi = draw_u16();
+    a.mp_reach_safi = draw_u8();
+    a.mp_unreach_afi = draw_u16();
+    a.mp_unreach_safi = draw_u8();
 
     let bytes = encode(&event).unwrap();
     let mut remaining = bytes.as_ref();
@@ -76,13 +107,18 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
         capnp::serialize::read_message_from_flat_slice(&mut remaining, Default::default()).unwrap();
     let r = reader.get_root::<update::Reader>().unwrap();
     assert!(remaining.is_empty());
+    assert!(!format!("{r:?}").is_empty());
     assert_eq!(r.get_time_received_ns(), 1_750_000_000_123_456_789);
-    assert_eq!(r.get_time_bmp_header_ns(), 1_750_000_000_000_000_001);
+    assert_eq!(
+        r.get_time_bmp_header_ns(),
+        event.time_bmp_header_ns.timestamp_nanos_opt().unwrap() as u64
+    );
     assert_eq!(r.get_peer_asn(), event.peer_asn);
     assert_eq!(r.get_is_adj_rib_out(), event.is_adj_rib_out);
     assert_eq!(r.get_is_post_policy(), event.is_post_policy);
     assert_eq!(r.get_announced(), event.announced);
     assert_eq!(r.get_synthetic(), event.synthetic);
+    assert_eq!(r.get_atomic_aggregate(), event.attrs.atomic_aggregate);
     let read_ip = |bytes: &[u8]| {
         IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(bytes).unwrap())).to_canonical()
     };
@@ -99,12 +135,56 @@ fn frame_preserves_routing_attributes_and_address_families(tc: TestCase) {
         event.prefix_addr.to_canonical()
     );
     assert_eq!(r.get_prefix_len(), event.prefix_len);
+    let decoded_next_hop = match r.get_next_hop().unwrap() {
+        [] => None,
+        bytes => Some(read_ip(bytes)),
+    };
     assert_eq!(
-        read_ip(r.get_next_hop().unwrap()),
-        event
-            .attrs
-            .next_hop
-            .unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+        decoded_next_hop,
+        event.attrs.next_hop.map(|ip| ip.to_canonical())
+    );
+    assert_eq!(
+        r.get_has_multi_exit_disc().then(|| r.get_multi_exit_disc()),
+        event.attrs.multi_exit_discriminator
+    );
+    assert_eq!(
+        r.get_has_local_preference()
+            .then(|| r.get_local_preference()),
+        event.attrs.local_preference
+    );
+    assert_eq!(
+        r.get_has_only_to_customer()
+            .then(|| r.get_only_to_customer()),
+        event.attrs.only_to_customer
+    );
+    assert_eq!(
+        r.get_has_aggregator_asn().then(|| r.get_aggregator_asn()),
+        event.attrs.aggregator_asn
+    );
+    assert_eq!(
+        r.get_has_aggregator_bgp_id()
+            .then(|| r.get_aggregator_bgp_id()),
+        event.attrs.aggregator_bgp_id
+    );
+    assert_eq!(
+        r.get_has_originator_id().then(|| r.get_originator_id()),
+        event.attrs.originator_id
+    );
+    assert_eq!(
+        r.get_has_mp_reach_afi().then(|| r.get_mp_reach_afi()),
+        event.attrs.mp_reach_afi
+    );
+    assert_eq!(
+        r.get_has_mp_reach_safi().then(|| r.get_mp_reach_safi()),
+        event.attrs.mp_reach_safi
+    );
+    assert_eq!(
+        r.get_has_mp_unreach_afi().then(|| r.get_mp_unreach_afi()),
+        event.attrs.mp_unreach_afi
+    );
+    assert_eq!(
+        r.get_has_mp_unreach_safi().then(|| r.get_mp_unreach_safi()),
+        event.attrs.mp_unreach_safi
     );
     assert!(
         r.get_as_path()

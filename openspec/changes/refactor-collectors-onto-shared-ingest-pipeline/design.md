@@ -171,9 +171,11 @@ Each step ships on its own and is measured before and after.
 5. Trap daemon: defined by `add-snmp-trap-engine-and-mib-library`. It publishes
    finished records through the publish crate and runs no rules.
 6. BMP collector: preserve the Arancini subject partition and publish each route
-   update as the unpacked `Update` from `update.capnp`. The upstream bridge and
-   our checked-in schema agree, so the Rust telemetry writer can borrow fields
-   directly from each message. Peer and router lifecycle events have no such
+   update as the unpacked `Update` from `update.capnp` (with backwards-compatible
+   optional-attribute presence flags appended at `@31..@40`), so the Rust
+   telemetry writer can borrow fields directly from each message while preserving
+   optional attribute presence and original BMP header timestamps. Peer and router
+   lifecycle events have no such
    schema. Use `BmpPeerEvent` and `BmpRouterEvent` protobuf messages and carry the
    typed event in the corresponding state input through to the Core projector.
    Acknowledge only after the normal row and state handoffs. Preserve the

@@ -14,7 +14,7 @@ pub(crate) struct Route {
     pub asn: u32,
     pub prefix: IpAddr,
     pub prefix_len: u8,
-    pub observed_at_us: i64,
+    pub observed_at_us: Option<i64>,
     pub announced: bool,
 }
 
@@ -31,10 +31,14 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
         "invalid prefix length"
     );
 
-    let received = timestamp(update.get_time_received_ns())?;
-    let observed = match update.get_time_bmp_header_ns() {
-        0 => received,
-        ns => timestamp(ns)?,
+    let received_ns = update.get_time_received_ns();
+    let header_ns = update.get_time_bmp_header_ns();
+    let received = timestamp(received_ns)?;
+    let bmp_header = timestamp(header_ns)?;
+    let observed_at_us = match (header_ns, received_ns) {
+        (0, 0) => None,
+        (0, _) => Some(received.timestamp_micros()),
+        (_, _) => Some(bmp_header.timestamp_micros()),
     };
     let route = Route {
         router,
@@ -42,7 +46,7 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
         asn: update.get_peer_asn(),
         prefix,
         prefix_len,
-        observed_at_us: observed.timestamp_micros(),
+        observed_at_us,
         announced: update.get_announced(),
     };
 
@@ -50,7 +54,7 @@ pub(crate) fn decode(mut bytes: &[u8], metadata: &mut Vec<u8>) -> Result<Route> 
     let mut serializer = serde_json::Serializer::new(metadata);
     let mut row = serializer.serialize_struct("Route", 14)?;
     row.serialize_field("time_received_ns", &received)?;
-    row.serialize_field("time_bmp_header_ns", &observed)?;
+    row.serialize_field("time_bmp_header_ns", &bmp_header)?;
     row.serialize_field("router_addr", &route.router)?;
     row.serialize_field("router_port", &update.get_router_port())?;
     row.serialize_field("peer_addr", &route.peer)?;
@@ -121,19 +125,36 @@ impl Serialize for Attributes<'_> {
         let clusters = a.get_cluster_list().map_err(S::Error::custom)?;
         let next_hop = match a.get_next_hop().map_err(S::Error::custom)? {
             [] => None,
-            bytes if bytes == Ipv6Addr::UNSPECIFIED.octets() => None,
             bytes => Some(ip(bytes).map_err(S::Error::custom)?),
         };
         let mut attrs = serializer.serialize_struct("Attributes", 18)?;
         attrs.serialize_field("origin", origin)?;
         attrs.serialize_field("as_path", &List(|| path.iter()))?;
         attrs.serialize_field("next_hop", &next_hop)?;
-        attrs.serialize_field("multi_exit_discriminator", &a.get_multi_exit_disc())?;
-        attrs.serialize_field("local_preference", &a.get_local_preference())?;
-        attrs.serialize_field("only_to_customer", &a.get_only_to_customer())?;
+        attrs.serialize_field(
+            "multi_exit_discriminator",
+            &a.get_has_multi_exit_disc().then(|| a.get_multi_exit_disc()),
+        )?;
+        attrs.serialize_field(
+            "local_preference",
+            &a.get_has_local_preference()
+                .then(|| a.get_local_preference()),
+        )?;
+        attrs.serialize_field(
+            "only_to_customer",
+            &a.get_has_only_to_customer()
+                .then(|| a.get_only_to_customer()),
+        )?;
         attrs.serialize_field("atomic_aggregate", &a.get_atomic_aggregate())?;
-        attrs.serialize_field("aggregator_asn", &a.get_aggregator_asn())?;
-        attrs.serialize_field("aggregator_bgp_id", &a.get_aggregator_bgp_id())?;
+        attrs.serialize_field(
+            "aggregator_asn",
+            &a.get_has_aggregator_asn().then(|| a.get_aggregator_asn()),
+        )?;
+        attrs.serialize_field(
+            "aggregator_bgp_id",
+            &a.get_has_aggregator_bgp_id()
+                .then(|| a.get_aggregator_bgp_id()),
+        )?;
         attrs.serialize_field(
             "communities",
             &List(|| communities.iter().map(|c| (c.get_asn(), c.get_value()))),
@@ -154,12 +175,27 @@ impl Serialize for Attributes<'_> {
                 })
             }),
         )?;
-        attrs.serialize_field("originator_id", &a.get_originator_id())?;
+        attrs.serialize_field(
+            "originator_id",
+            &a.get_has_originator_id().then(|| a.get_originator_id()),
+        )?;
         attrs.serialize_field("cluster_list", &List(|| clusters.iter()))?;
-        attrs.serialize_field("mp_reach_afi", &a.get_mp_reach_afi())?;
-        attrs.serialize_field("mp_reach_safi", &a.get_mp_reach_safi())?;
-        attrs.serialize_field("mp_unreach_afi", &a.get_mp_unreach_afi())?;
-        attrs.serialize_field("mp_unreach_safi", &a.get_mp_unreach_safi())?;
+        attrs.serialize_field(
+            "mp_reach_afi",
+            &a.get_has_mp_reach_afi().then(|| a.get_mp_reach_afi()),
+        )?;
+        attrs.serialize_field(
+            "mp_reach_safi",
+            &a.get_has_mp_reach_safi().then(|| a.get_mp_reach_safi()),
+        )?;
+        attrs.serialize_field(
+            "mp_unreach_afi",
+            &a.get_has_mp_unreach_afi().then(|| a.get_mp_unreach_afi()),
+        )?;
+        attrs.serialize_field(
+            "mp_unreach_safi",
+            &a.get_has_mp_unreach_safi().then(|| a.get_mp_unreach_safi()),
+        )?;
         attrs.end()
     }
 }

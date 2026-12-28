@@ -63,7 +63,7 @@ fn run(subject: &str, payload: &[u8]) -> (TransformOutcome, TransformOutputs, Ve
         .into_iter()
         .map(|id| TableRowSink::new(id, SinkFormat::StarRocksNdJson, 4096, 16))
         .collect::<Vec<_>>();
-    let transform = if subject.starts_with("arancini.routers.") {
+    let transform = if subject == "arancini.routers" || subject.starts_with("arancini.routers.") {
         transform_bmp_router_state
     } else {
         transform_analytics_signals
@@ -109,9 +109,100 @@ fn unaligned_message_preserves_attributes_and_reuses_the_event_id() {
             serde_json::json!([[64497, 25, 26]])
         );
         assert_eq!(attrs["local_preference"], 150);
+        for absent in [
+            "multi_exit_discriminator",
+            "only_to_customer",
+            "aggregator_asn",
+            "aggregator_bgp_id",
+            "originator_id",
+            "mp_reach_afi",
+            "mp_reach_safi",
+            "mp_unreach_afi",
+            "mp_unreach_safi",
+        ] {
+            assert!(attrs[absent].is_null(), "expected {absent} to be null");
+        }
         bmp
     };
     assert_eq!(read()["id"], read()["id"]);
+}
+
+#[test]
+fn route_preserves_zero_vs_absent_attributes_and_zero_header_timestamp() {
+    let mut message = capnp::message::Builder::new_default();
+    let mut update = message.init_root::<crate::update_capnp::update::Builder>();
+    update.set_router_addr(&[192, 0, 2, 1]);
+    update.set_peer_addr(&[198, 51, 100, 2]);
+    update.set_peer_asn(64496);
+    update.set_prefix_addr(&[203, 0, 113, 0]);
+    update.set_prefix_len(24);
+    update.set_announced(true);
+    update.set_time_bmp_header_ns(0);
+    update.set_time_received_ns(observed_ns() as u64 + 1_000_000_000);
+    update.set_multi_exit_disc(0);
+    update.set_has_multi_exit_disc(true);
+    update.set_local_preference(0);
+    update.set_has_local_preference(true);
+    update.set_only_to_customer(0);
+    update.set_has_only_to_customer(true);
+    update.set_aggregator_asn(0);
+    update.set_has_aggregator_asn(true);
+    update.set_aggregator_bgp_id(0);
+    update.set_has_aggregator_bgp_id(true);
+    update.set_originator_id(0);
+    update.set_has_originator_id(true);
+    update.set_mp_reach_afi(0);
+    update.set_has_mp_reach_afi(true);
+    update.set_mp_reach_safi(0);
+    update.set_has_mp_reach_safi(true);
+    update.set_mp_unreach_afi(0);
+    update.set_has_mp_unreach_afi(true);
+    update.set_mp_unreach_safi(0);
+    update.set_has_mp_unreach_safi(true);
+    let payload = capnp::serialize::write_message_to_words(&message);
+
+    let (outcome, outputs, sinks) = run("arancini.updates.router.64496.ipv4", &payload);
+    assert_eq!(outcome, TransformOutcome::Stored);
+    assert!(outputs.state_inputs.is_empty());
+    let bmp: Value = serde_json::from_slice(sinks[0].bytes()).unwrap();
+    let event: Value = serde_json::from_slice(sinks[1].bytes()).unwrap();
+
+    assert_eq!(bmp["time"], "2026-01-02 03:04:06.123456");
+    assert_eq!(event["time"], "2026-01-02 03:04:06.123456");
+    for doc in [&bmp["metadata"], &event["metadata"], &event["unmapped"]] {
+        assert_eq!(doc["time_bmp_header_ns"], "1970-01-01T00:00:00Z");
+        assert_eq!(doc["time_received_ns"], "2026-01-02T03:04:06.123456Z");
+        let attrs = &doc["attrs"];
+        assert!(attrs["next_hop"].is_null());
+        for present_zero in [
+            "multi_exit_discriminator",
+            "local_preference",
+            "only_to_customer",
+            "aggregator_asn",
+            "aggregator_bgp_id",
+            "originator_id",
+            "mp_reach_afi",
+            "mp_reach_safi",
+            "mp_unreach_afi",
+            "mp_unreach_safi",
+        ] {
+            assert_eq!(attrs[present_zero], 0, "{present_zero}");
+        }
+    }
+
+    let mut zero_both = capnp::message::Builder::new_default();
+    let mut u = zero_both.init_root::<crate::update_capnp::update::Builder>();
+    u.set_router_addr(&[192, 0, 2, 1]);
+    u.set_peer_addr(&[198, 51, 100, 2]);
+    u.set_prefix_addr(&[203, 0, 113, 0]);
+    u.set_prefix_len(24);
+    let zero_payload = capnp::serialize::write_message_to_words(&zero_both);
+    let (outcome, _, sinks) = run("arancini.updates.router.64496.ipv4", &zero_payload);
+    assert_eq!(outcome, TransformOutcome::Stored);
+    let bmp: Value = serde_json::from_slice(sinks[0].bytes()).unwrap();
+    assert_eq!(bmp["time"], "2025-06-15 15:06:40.000000");
+    assert_eq!(bmp["metadata"]["time_bmp_header_ns"], "1970-01-01T00:00:00Z");
+    assert_eq!(bmp["metadata"]["time_received_ns"], "1970-01-01T00:00:00Z");
 }
 
 #[test]
@@ -147,12 +238,28 @@ fn peer_and_router_state_keep_the_typed_event_and_fences() {
 #[test]
 fn invalid_or_json_messages_do_not_produce_rows_or_state() {
     let valid = route(true);
+    let valid_peer = peer("up");
+    let valid_router = BmpRouterEvent {
+        router_addr: "192.0.2.1".into(),
+        state: "connected".into(),
+        event: "connected".into(),
+        timestamp_ns: observed_ns(),
+        connection_id: "link-example".into(),
+    }
+    .encode_to_vec();
     let mut trailing = valid.clone();
     trailing.extend_from_slice(&[0; 8]);
     let json = br#"{"router_addr":"192.0.2.1","peer_addr":"198.51.100.2","peer_asn":64496,"state":"up","connection_id":"example"}"#;
     for (subject, bytes) in [
         ("arancini.updates", json.as_slice()),
         ("arancini.peers", json.as_slice()),
+        ("arancini.routers", json.as_slice()),
+        ("arancini.updates", valid.as_slice()),
+        ("arancini.updates.", valid.as_slice()),
+        ("arancini.peers", valid_peer.as_slice()),
+        ("arancini.peers.", valid_peer.as_slice()),
+        ("arancini.routers", valid_router.as_slice()),
+        ("arancini.routers.", valid_router.as_slice()),
         ("arancini.updates.router.64496.ipv4", json.as_slice()),
         ("arancini.peers.router.64496", json.as_slice()),
         ("arancini.routers.router", json.as_slice()),

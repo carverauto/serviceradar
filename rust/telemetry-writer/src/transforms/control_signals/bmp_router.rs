@@ -32,6 +32,16 @@ pub fn transform_bmp_router_state(
     _sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
+    if msg
+        .subject
+        .strip_prefix("arancini.routers.")
+        .is_none_or(str::is_empty)
+    {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "invalid_bmp_wire".into(),
+            detail: "unexpected Arancini subject".into(),
+        });
+    }
     let event = match BmpRouterEvent::decode(msg.payload) {
         Ok(event) => event,
         Err(error) => {

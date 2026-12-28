@@ -27,6 +27,7 @@ pub(crate) fn route(announced: bool) -> Vec<u8> {
     update.set_is_adj_rib_out(true);
     update.set_origin("igp");
     update.set_local_preference(150);
+    update.set_has_local_preference(true);
     let mut path = update.reborrow().init_as_path(2);
     path.set(0, 64496);
     path.set(1, 64497);

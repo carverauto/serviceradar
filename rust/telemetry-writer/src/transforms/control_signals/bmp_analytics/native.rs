@@ -13,18 +13,26 @@ pub(super) fn transform(
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     let mut session = None;
-    let fields =
-        if msg.subject == "arancini.updates" || msg.subject.starts_with("arancini.updates.") {
-            decode_route(
-                msg.payload,
-                &mut arena.scratch_str,
-                &mut arena.scratch_bytes,
-            )
-        } else if msg.subject == "arancini.peers" || msg.subject.starts_with("arancini.peers.") {
-            decode_peer(msg, &mut arena.scratch_bytes, &mut session)
-        } else {
-            Err(anyhow::anyhow!("unexpected Arancini subject"))
-        };
+    let fields = if msg
+        .subject
+        .strip_prefix("arancini.updates.")
+        .is_some_and(|suffix| !suffix.is_empty())
+    {
+        decode_route(
+            msg.payload,
+            msg.received_at_us,
+            &mut arena.scratch_str,
+            &mut arena.scratch_bytes,
+        )
+    } else if msg
+        .subject
+        .strip_prefix("arancini.peers.")
+        .is_some_and(|suffix| !suffix.is_empty())
+    {
+        decode_peer(msg, &mut arena.scratch_bytes, &mut session)
+    } else {
+        Err(anyhow::anyhow!("unexpected Arancini subject"))
+    };
     let fields = match fields {
         Ok(fields) => fields,
         Err(error) => {
@@ -105,6 +113,7 @@ struct Fields<'a> {
 
 fn decode_route<'a>(
     bytes: &[u8],
+    received_at_us: i64,
     text: &'a mut String,
     metadata: &'a mut Vec<u8>,
 ) -> anyhow::Result<Fields<'a>> {
@@ -127,7 +136,7 @@ fn decode_route<'a>(
         } else {
             "route_withdraw"
         },
-        observed_at_us: route.observed_at_us,
+        observed_at_us: route.observed_at_us.unwrap_or(received_at_us),
     })
 }
 

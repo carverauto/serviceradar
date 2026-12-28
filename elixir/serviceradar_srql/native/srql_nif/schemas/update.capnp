@@ -33,6 +33,17 @@ struct Update {
     mpReachSafi         @28 :UInt8;
     mpUnreachAfi        @29 :UInt16;
     mpUnreachSafi       @30 :UInt8;
+
+    hasMultiExitDisc    @31 :Bool;
+    hasLocalPreference  @32 :Bool;
+    hasOnlyToCustomer   @33 :Bool;
+    hasAggregatorAsn    @34 :Bool;
+    hasAggregatorBgpId  @35 :Bool;
+    hasOriginatorId     @36 :Bool;
+    hasMpReachAfi       @37 :Bool;
+    hasMpReachSafi      @38 :Bool;
+    hasMpUnreachAfi     @39 :Bool;
+    hasMpUnreachSafi    @40 :Bool;
 }
 
 struct Community {

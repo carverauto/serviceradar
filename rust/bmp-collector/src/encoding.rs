@@ -7,7 +7,7 @@ use arancini_lib::update::Update;
 use bytes::Bytes;
 use capnp::message::{Builder, ScratchSpaceHeapAllocator};
 use capnp::{Word, serialize};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 
 #[cfg(test)]
 mod tests;
@@ -53,15 +53,30 @@ pub fn encode(update: &Update) -> Result<Bytes> {
     for (i, &asn) in a.as_path.iter().enumerate() {
         path.set(i as u32, asn);
     }
-    route.set_next_hop(&address(
-        a.next_hop.unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
-    ));
-    route.set_multi_exit_disc(a.multi_exit_discriminator.unwrap_or_default());
-    route.set_local_preference(a.local_preference.unwrap_or_default());
-    route.set_only_to_customer(a.only_to_customer.unwrap_or_default());
+    if let Some(next_hop) = a.next_hop {
+        route.set_next_hop(&address(next_hop));
+    }
+    if let Some(med) = a.multi_exit_discriminator {
+        route.set_multi_exit_disc(med);
+        route.set_has_multi_exit_disc(true);
+    }
+    if let Some(lp) = a.local_preference {
+        route.set_local_preference(lp);
+        route.set_has_local_preference(true);
+    }
+    if let Some(otc) = a.only_to_customer {
+        route.set_only_to_customer(otc);
+        route.set_has_only_to_customer(true);
+    }
     route.set_atomic_aggregate(a.atomic_aggregate);
-    route.set_aggregator_asn(a.aggregator_asn.unwrap_or_default());
-    route.set_aggregator_bgp_id(a.aggregator_bgp_id.unwrap_or_default());
+    if let Some(asn) = a.aggregator_asn {
+        route.set_aggregator_asn(asn);
+        route.set_has_aggregator_asn(true);
+    }
+    if let Some(bgp_id) = a.aggregator_bgp_id {
+        route.set_aggregator_bgp_id(bgp_id);
+        route.set_has_aggregator_bgp_id(true);
+    }
 
     let mut communities = route
         .reborrow()
@@ -89,17 +104,32 @@ pub fn encode(update: &Update) -> Result<Bytes> {
         c.set_local_data_part1(first);
         c.set_local_data_part2(second);
     }
-    route.set_originator_id(a.originator_id.unwrap_or_default());
+    if let Some(originator_id) = a.originator_id {
+        route.set_originator_id(originator_id);
+        route.set_has_originator_id(true);
+    }
     let mut clusters = route
         .reborrow()
         .init_cluster_list(a.cluster_list.len().try_into()?);
     for (i, &id) in a.cluster_list.iter().enumerate() {
         clusters.set(i as u32, id);
     }
-    route.set_mp_reach_afi(a.mp_reach_afi.unwrap_or_default());
-    route.set_mp_reach_safi(a.mp_reach_safi.unwrap_or_default());
-    route.set_mp_unreach_afi(a.mp_unreach_afi.unwrap_or_default());
-    route.set_mp_unreach_safi(a.mp_unreach_safi.unwrap_or_default());
+    if let Some(afi) = a.mp_reach_afi {
+        route.set_mp_reach_afi(afi);
+        route.set_has_mp_reach_afi(true);
+    }
+    if let Some(safi) = a.mp_reach_safi {
+        route.set_mp_reach_safi(safi);
+        route.set_has_mp_reach_safi(true);
+    }
+    if let Some(afi) = a.mp_unreach_afi {
+        route.set_mp_unreach_afi(afi);
+        route.set_has_mp_unreach_afi(true);
+    }
+    if let Some(safi) = a.mp_unreach_safi {
+        route.set_mp_unreach_safi(safi);
+        route.set_has_mp_unreach_safi(true);
+    }
 
     Ok(Bytes::from(serialize::write_message_to_words(&message)))
 }
