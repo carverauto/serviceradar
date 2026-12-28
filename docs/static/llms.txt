@@ -1,0 +1,58 @@
+# ServiceRadar
+
+> ServiceRadar is a self-hosted, Apache-2.0 open-source network management, IT observability, security analytics, and camera VMS/NVR platform built in Elixir, Rust, and Go. It gives infrastructure and distributed edge teams SNMP monitoring, packet-level visibility, telemetry ingestion, topology mapping, and durable edge collection in one stack without per-sensor or per-camera licensing fees.
+
+## Start Here
+
+- [Introduction](https://docs.serviceradar.cloud/docs/intro): Overview of ServiceRadar's self-hosted and cloud platform for network management, SNMP, observability, security analytics, passive DPI, and camera VMS/NVR.
+- [Self-hosted Quickstart](https://docs.serviceradar.cloud/docs/quickstart): Install ServiceRadar with Docker Compose or Helm, retrieve your admin password, ingest your first telemetry, and verify data with SRQL.
+- [Cloud Quickstart](https://docs.serviceradar.cloud/docs/cloud-quickstart): Hosted SaaS runbook from a provisioned environment to agents, SSO, collectors, security feeds, and day-2 operations.
+- [Architecture](https://docs.serviceradar.cloud/docs/architecture): System components, data flow, and storage architecture across agents, gateways, core, web UI, NATS JetStream, CloudNativePG, Dgraph, and optional StarRocks.
+- [Navigating the Web UI](https://docs.serviceradar.cloud/docs/web-ui-overview): Tour of the operator console for monitoring, topology, alerts, cameras, and SRQL queries.
+
+## Migrate from Other NMS
+
+- [Migrate from PRTG](https://docs.serviceradar.cloud/docs/migrate-from-prtg): Technical migration guide from Paessler PRTG covering concept mapping, feature gaps, deployment, CSV import, SNMP setup, alerting, and SRQL checks.
+- [Migrate from LibreNMS](https://docs.serviceradar.cloud/docs/migrate-from-librenms): Technical migration guide from LibreNMS covering concept mapping, feature gaps, deployment, device import, SNMP/MIB parity, and SRQL verification.
+- [Migrate from Zabbix](https://docs.serviceradar.cloud/docs/migrate-from-zabbix): Technical migration guide from Zabbix mapping hosts, templates, items, proxies, triggers, and actions, with gaps, credentials, and SRQL verification queries.
+
+## Deploy
+
+- [Docker Compose](https://docs.serviceradar.cloud/docs/docker-setup): Single-node Docker Compose setup, TLS generation, environment configuration, and Apple Silicon notes.
+- [Kubernetes (Helm)](https://docs.serviceradar.cloud/docs/helm-configuration): Helm OCI chart deployment and configuration for Kubernetes clusters.
+- [Edge Agent Onboarding](https://docs.serviceradar.cloud/docs/edge-agent-onboarding): Enroll remote agents with signed grants and mTLS into an edge site or cluster.
+- [Authentication](https://docs.serviceradar.cloud/docs/auth-configuration): Configure local accounts and OIDC SSO authentication in the Web UI.
+- [Roles & Permissions](https://docs.serviceradar.cloud/docs/rbac-and-roles): Role-based access control (RBAC) model for operators, API clients, and narrow scopes.
+- [Credential Management](https://docs.serviceradar.cloud/docs/credentials): Unified encrypted credential storage in CloudNativePG and scoped credential rules for integrations and devices.
+
+## Telemetry, Discovery & Protocols
+
+- [SNMP Ingest Guide](https://docs.serviceradar.cloud/docs/snmp): SNMPv1/v2c/v3 polling, MIB-translated trap ingestion, MIB Browser, and live SNMP walk diagnostics.
+- [Network Sweeps](https://docs.serviceradar.cloud/docs/network-sweeps): Scheduled ICMP/TCP sweeps against device inventories and CIDR targets.
+- [Discovery Guide](https://docs.serviceradar.cloud/docs/discovery): Mapper SNMP/LLDP/CDP discovery and Sync integration with external inventory sources.
+- [Host Network Visibility](https://docs.serviceradar.cloud/docs/netprobe): Privileged Rust eBPF/TC/AF_XDP add-on for process-to-flow attribution, passive DPI, and fingerprinting.
+- [NetFlow Ingest Guide](https://docs.serviceradar.cloud/docs/netflow): High-throughput NetFlow, sFlow, and IPFIX ingestion into StarRocks (required for flow analytics).
+- [BGP Routing Visibility](https://docs.serviceradar.cloud/docs/bgp-routing): BGP AS path and community visibility extracted from NetFlow/IPFIX exports and routing collectors.
+- [Syslog Ingest Guide](https://docs.serviceradar.cloud/docs/syslog): RFC 3164/5424 and ClearPass log collection through log-collector into NATS JetStream.
+- [OpenTelemetry](https://docs.serviceradar.cloud/docs/otel): OTLP gRPC/HTTP ingestion for traces, logs, and metrics.
+- [Camera Recording & NVR](https://docs.serviceradar.cloud/docs/camera-recording): Edge IP camera onboarding, continuous recording with serviceradar-nvr, S3 archiving, and live WebRTC/WebSocket playback.
+- [Network Topology](https://docs.serviceradar.cloud/docs/network-topology): ServiceRadar Atlas high-density topology map backed by Dgraph, deck.gl, and Apache Arrow.
+
+## Query, Alerts & APIs
+
+- [SRQL Tutorial](https://docs.serviceradar.cloud/docs/srql-tutorial): Hands-on introduction to querying devices, metrics, logs, traces, events, and flows with SRQL.
+- [SRQL Reference](https://docs.serviceradar.cloud/docs/srql-language-reference): Language reference for SRQL entities, filters, operators, and aggregations.
+- [SRQL Cookbook](https://docs.serviceradar.cloud/docs/srql-cookbook): Task-oriented, copy-paste SRQL query recipes.
+- [Rule Builder](https://docs.serviceradar.cloud/docs/rule-builder): Unified UI for managing log, event, and alert rules.
+- [Notifications](https://docs.serviceradar.cloud/docs/notifications): Alert routing, escalation policies, delivery logs, and notification providers.
+- [API Reference](https://docs.serviceradar.cloud/docs/api-reference): JSON HTTP API reference served by ServiceRadar web-ng.
+- [MCP Integration](https://docs.serviceradar.cloud/docs/mcp-integration): Model Context Protocol endpoint at /mcp for read-only tools and documentation search.
+- [Wasm Plugins](https://docs.serviceradar.cloud/docs/wasm-plugins): Sandboxed WebAssembly plugin runtime (wazero) for custom checks and integrations.
+- [Dashboard SDK](https://docs.serviceradar.cloud/docs/dashboard-sdk): React-first SDK for custom browser-module dashboards backed by Arrow SRQL data frames.
+
+## Licensing & Hosted Cloud
+
+- License: Apache-2.0 open source with no per-sensor or per-camera licensing fees.
+- [GitHub Repository](https://github.com/carverauto/serviceradar): Source code, issue tracker, and releases.
+- [Hosted ServiceRadar Cloud](https://serviceradar.cloud/solutions/hosted-serviceradar-cloud): Managed SaaS option and commercial details.
+- [Request a Demo](https://serviceradar.cloud/request-demo): Schedule a demo with Carver Automation.
