@@ -69,7 +69,7 @@ impl<T> SnapshotCache<T> {
     }
 }
 
-pub(crate) use formatters::{datetime_bytes, decimal_bytes};
+pub(crate) use formatters::{datetime_bytes, decimal_bytes, for_each_json_fragment};
 pub use formatters::{
     write_bool, write_csv_field, write_datetime_micros, write_f64, write_i64,
     write_json_escaped_str, write_json_raw_single_line, write_u64, write_uuid_lower,

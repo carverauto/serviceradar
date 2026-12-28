@@ -218,49 +218,7 @@ pub(crate) fn looks_like_json(data: &[u8]) -> bool {
 /// Writes a JSON-escaped string directly into a reusable `String`.
 #[inline]
 pub(crate) fn push_json_str(dst: &mut String, value: &str) {
-    dst.push('"');
-    let bytes = value.as_bytes();
-    if !bytes.iter().any(|&b| b == b'"' || b == b'\\' || b < 0x20) {
-        dst.push_str(value);
-        dst.push('"');
-        return;
-    }
-    let mut start = 0usize;
-    let mut hex = [0u8; 2];
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc = match b {
-            b'"' => Some("\\\""),
-            b'\\' => Some("\\\\"),
-            0x08 => Some("\\b"),
-            0x0c => Some("\\f"),
-            b'\n' => Some("\\n"),
-            b'\r' => Some("\\r"),
-            b'\t' => Some("\\t"),
-            0x00..=0x1f => {
-                encode_hex_lower(&[b], &mut hex);
-                if i > start {
-                    dst.push_str(&value[start..i]);
-                }
-                dst.push_str("\\u00");
-                dst.push(hex[0] as char);
-                dst.push(hex[1] as char);
-                start = i + 1;
-                continue;
-            }
-            _ => None,
-        };
-        if let Some(rep) = esc {
-            if i > start {
-                dst.push_str(&value[start..i]);
-            }
-            dst.push_str(rep);
-            start = i + 1;
-        }
-    }
-    if start < bytes.len() {
-        dst.push_str(&value[start..]);
-    }
-    dst.push('"');
+    crate::arena::for_each_json_fragment(value, |part| dst.push_str(part));
 }
 
 /// Writes canonical-bytes-escaped string (escapes ONLY `\` and `"`).

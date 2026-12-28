@@ -15,7 +15,10 @@
 //! Repeated OTLP `KeyValue` field serializers (unsorted JSON, sorted stable
 //! JSON, and canonical v2 bytes) using stack storage up to [`MAX_STACK_KV`].
 
-use super::otlp_kv::{DisplayMode, read_otlp_kv, write_any_value_canonical, write_any_value_json};
+use super::otlp_kv::{
+    AnyValueField, DisplayMode, read_otlp_kv, write_any_value_canonical, write_any_value_json,
+    write_field_json,
+};
 use super::{
     MAX_STACK_KV, WIRE_LEN_DELIM, WireError, WireReader, push_canonical_str, push_json_str,
 };
@@ -57,6 +60,48 @@ pub(super) fn write_kv_fields_mode(
     depth: u8,
     mode: DisplayMode,
 ) -> Result<usize, WireError> {
+    let mut noop = |_, _, _, _| {};
+    visit_map(
+        parent_bytes,
+        field_num,
+        (skip_prefix, extra_str),
+        dst,
+        depth,
+        mode,
+        (None, &mut noop),
+    )
+}
+
+/// Visit strictly ordered collector fields during the raw_data write.
+/// Spans index the output buffer, so nested columns need no copy.
+pub(crate) fn project_collector_fields<'a>(
+    bytes: &'a [u8],
+    dst: &mut String,
+    mut visit: impl FnMut(Option<&'a str>, &'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
+) -> Result<usize, WireError> {
+    visit_map(
+        bytes,
+        1,
+        (None, None),
+        dst,
+        0,
+        DisplayMode::Collector,
+        (None, &mut visit),
+    )
+}
+
+pub(super) fn visit_map<'a, F>(
+    parent_bytes: &'a [u8],
+    field_num: u32,
+    (skip_prefix, extra_str): (Option<&str>, Option<(&str, &str)>),
+    dst: &mut String,
+    depth: u8,
+    mode: DisplayMode,
+    (parent, visit): (Option<&'a str>, &mut F),
+) -> Result<usize, WireError>
+where
+    F: FnMut(Option<&'a str>, &'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
+{
     let mut r = WireReader::new(parent_bytes);
     let mut count = 0usize;
     let mut prev_key: Option<&str> = None;
@@ -67,7 +112,9 @@ pub(super) fn write_kv_fields_mode(
             let (k, v) = read_otlp_kv(kv_bytes)?;
             if mode == DisplayMode::Collector {
                 if k.is_empty() || prev_key.is_some_and(|prev| k <= prev) {
-                    return Err(WireError::new("duplicate, empty, or unsorted collector field"));
+                    return Err(WireError::new(
+                        "duplicate, empty, or unsorted collector field",
+                    ));
                 }
                 prev_key = Some(k);
             } else if k.is_empty() {
@@ -88,10 +135,16 @@ pub(super) fn write_kv_fields_mode(
             }
             push_json_str(dst, k);
             dst.push(':');
-            match v {
-                Some(vb) => write_any_value_json(vb, dst, depth, mode)?,
-                None => dst.push_str("null"),
-            }
+            let start = dst.len();
+            let child_parent = (depth == 0 && mode == DisplayMode::Collector).then_some(k);
+            let field = match v {
+                Some(vb) => write_field_json(vb, dst, depth, mode, child_parent, visit)?,
+                None => {
+                    dst.push_str("null");
+                    None
+                }
+            };
+            visit(parent, k, field, start..dst.len());
             count += 1;
         } else {
             r.skip(wt)?;

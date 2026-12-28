@@ -232,37 +232,38 @@ pub fn write_json_raw_single_line(out: &mut BytesMut, raw_json: &str) -> Result<
 /// Fast-paths clean strings with no quotes, backslashes, or ASCII control bytes.
 #[inline]
 pub fn write_json_escaped_str(out: &mut BytesMut, value: &str) {
+    for_each_json_fragment(value, |part| out.extend_from_slice(part.as_bytes()));
+}
+
+/// The wire projection and database sinks share one escape table and SIMD scan.
+#[inline]
+pub(crate) fn for_each_json_fragment(value: &str, mut append: impl FnMut(&str)) {
     let bytes = value.as_bytes();
-    out.extend_from_slice(b"\"");
-    let mut start = 0usize;
-    let mut uni = *b"\\u0000";
+    append("\"");
+    let mut start = 0;
     while let Some(i) = simd_scan::first_match_json(bytes, start) {
         if i > start {
-            out.extend_from_slice(&bytes[start..i]);
+            append(&value[start..i]);
         }
-        let b = bytes[i];
-        let rep: &[u8] = match b {
-            b'"' => b"\\\"",
-            b'\\' => b"\\\\",
-            0x08 => b"\\b",
-            0x0c => b"\\f",
-            b'\n' => b"\\n",
-            b'\r' => b"\\r",
-            b'\t' => b"\\t",
-            0x00..=0x1f => {
-                let mut hex = [0u8; 2];
-                encode_hex_lower(&[b], &mut hex);
-                uni[4] = hex[0];
-                uni[5] = hex[1];
-                &uni
+        let mut unicode = *b"\\u0000";
+        append(match bytes[i] {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            b @ 0x00..=0x1f => {
+                encode_hex_lower(&[b], &mut unicode[4..]);
+                std::str::from_utf8(&unicode).expect("ASCII escape")
             }
             _ => unreachable!(),
-        };
-        out.extend_from_slice(rep);
+        });
         start = i + 1;
     }
     if start < bytes.len() {
-        out.extend_from_slice(&bytes[start..]);
+        append(&value[start..]);
     }
-    out.extend_from_slice(b"\"");
+    append("\"");
 }
