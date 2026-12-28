@@ -130,7 +130,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
                         ]}
                       />
                     </.ui_button>
-                  <% settings_unread -> %>
+                  <% not @can_edit and settings_unread -> %>
                     <span id={iface_uid && "interface-metrics-unavailable-#{iface_uid}"}>
                       <.icon
                         name="hero-exclamation-triangle"

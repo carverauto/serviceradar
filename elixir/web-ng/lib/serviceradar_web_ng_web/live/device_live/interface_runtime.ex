@@ -7,9 +7,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsQueue
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundInterfaceRuntime
 
-  @metrics_flush_delay_ms 150
   @settings_denied "You do not have permission to update interface settings."
   @settings_unread "Interface settings could not be loaded. Reload the page to change metrics."
 
@@ -65,13 +65,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   def open_bulk_edit(socket) do
-    if RBAC.can?(socket.assigns.current_scope, "devices.update") do
+    with_update(socket, fn socket ->
       socket
       |> assign(:show_interfaces_bulk_edit, true)
       |> assign(:interfaces_bulk_edit_sources, InterfaceData.metric_sources(socket.assigns.network_interfaces))
-    else
-      put_flash(socket, :error, @settings_denied)
-    end
+    end)
   end
 
   def close_bulk_edit(socket) do
@@ -81,21 +79,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   def apply_bulk_edit(socket, params, srql_module) do
-    cond do
-      not RBAC.can?(socket.assigns.current_scope, "devices.update") ->
-        socket
-        |> assign(:show_interfaces_bulk_edit, false)
-        |> put_flash(:error, @settings_denied)
-
-      params["action"] in ["enable_metrics", "disable_metrics"] and
-          InterfaceData.settings_unread?(socket.assigns.network_interfaces) ->
+    with_update(socket, fn socket ->
+      if params["action"] in ["enable_metrics", "disable_metrics"] and
+           InterfaceData.settings_unread?(socket.assigns.network_interfaces) do
         socket
         |> assign(:show_interfaces_bulk_edit, false)
         |> put_flash(:error, @settings_unread)
-
-      true ->
+      else
         save_bulk_edit(socket, params, srql_module)
-    end
+      end
+    end)
   end
 
   defp save_bulk_edit(socket, params, srql_module) do
@@ -203,139 +196,75 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   end
 
   def toggle_metrics(socket, uid, _srql_module) when is_binary(uid) do
-    if RBAC.can?(socket.assigns.current_scope, "devices.update") do
-      toggle_listed_metrics(socket, uid)
-    else
-      put_flash(socket, :error, @settings_denied)
-    end
-  end
-
-  defp toggle_listed_metrics(socket, uid) do
-    interfaces = socket.assigns.network_interfaces
-
-    case InterfaceData.metric_sources(interfaces) do
-      %{^uid => source} ->
-        enable? = not MapSet.member?(socket.assigns.metrics_enabled_interfaces, uid)
-
-        cond do
-          InterfaceData.settings_unread?(interfaces) ->
-            put_flash(socket, :error, @settings_unread)
-
-          not MapSet.member?(InterfaceData.metrics_editable_uids(interfaces, enable?), uid) ->
-            put_flash(socket, :error, InterfaceData.discovery_guidance())
-
-          true ->
-            queue_metrics_toggle(socket, uid, source, enable?)
-        end
-
-      _ ->
-        put_flash(socket, :error, "This interface is no longer listed. Reload the page and try again.")
-    end
-  end
-
-  defp queue_metrics_toggle(socket, uid, source, enable?) do
-    enabled = socket.assigns.metrics_enabled_interfaces
-    pending = Map.get(socket.assigns, :interface_metrics_pending, %{})
-    pending = Map.put(pending, uid, {enable?, source})
-
-    enabled =
-      if enable? do
-        MapSet.put(enabled, uid)
-      else
-        MapSet.delete(enabled, uid)
-      end
-
-    socket
-    |> assign(:metrics_enabled_interfaces, enabled)
-    |> assign(:interface_metrics_pending, pending)
-    |> assign(:interface_metrics_busy, true)
-    |> put_interface_metrics_flag(uid, enable?)
-    |> schedule_metrics_flush()
+    with_update(socket, &InterfaceMetricsQueue.toggle(&1, uid))
   end
 
   def flush_interface_metrics(socket, token, srql_module) do
-    if Map.get(socket.assigns, :interface_metrics_flush_token) == token do
-      pending = Map.get(socket.assigns, :interface_metrics_pending, %{})
-      rows = for {uid, {enable?, source}} <- pending, do: {uid, enable?, source}
+    pending = Map.get(socket.assigns, :interface_metrics_pending, %{})
 
-      count =
-        if rows == [] do
-          0
-        else
-          InterfaceData.persist_metrics_rows(
-            socket.assigns.current_scope,
-            socket.assigns.device_uid,
-            rows
-          )
-        end
-
-      socket =
+    cond do
+      not is_reference(token) or Map.get(socket.assigns, :interface_metrics_flush_token) != token ->
         socket
-        |> assign(:interface_metrics_pending, %{})
-        |> assign(:interface_metrics_flush_token, nil)
-        |> assign(:interface_metrics_flush_timer, nil)
-        |> assign(:interface_metrics_busy, false)
-        |> clear_interface_metrics_flags(rows)
 
-      cond do
-        rows == [] ->
-          socket
+      map_size(pending) == 0 ->
+        InterfaceMetricsQueue.clear(socket)
 
-        count == 0 ->
-          socket
-          |> reload_settings_and_metrics(srql_module)
-          |> put_flash(
-            :error,
-            "Failed to update metrics collection. Reload the page, or open the interface to change its metrics."
-          )
-
-        true ->
-          socket
-          |> reload_settings_and_metrics(srql_module)
-          |> put_flash(:info, metrics_saved_message(rows, count))
-      end
-    else
-      socket
+      true ->
+        with_update(socket, &save_metrics(&1, pending, srql_module))
     end
   end
 
-  defp schedule_metrics_flush(socket) do
-    case Map.get(socket.assigns, :interface_metrics_flush_timer) do
-      timer when is_reference(timer) -> Process.cancel_timer(timer)
-      _ -> :ok
-    end
+  defp save_metrics(socket, pending, srql_module) do
+    rows = for {uid, {enable?, source}} <- pending, do: {uid, enable?, source}
+    count = InterfaceData.persist_metrics_rows(socket.assigns.current_scope, socket.assigns.device_uid, rows)
 
-    token = make_ref()
-
-    timer =
-      Process.send_after(self(), {:flush_interface_metrics, token}, @metrics_flush_delay_ms)
-
-    socket
-    |> assign(:interface_metrics_flush_token, token)
-    |> assign(:interface_metrics_flush_timer, timer)
-  end
-
-  defp put_interface_metrics_flag(socket, uid, enable?) do
+    # Clear optimistic flags before reloading so a rejected update for an
+    # interface with no settings row cannot leave collection looking enabled.
     interfaces =
-      socket.assigns
-      |> Map.get(:network_interfaces, [])
-      |> Enum.map(fn iface ->
-        if Map.get(iface, "interface_uid") == uid do
-          Map.put(iface, "metrics_enabled", enable?)
-        else
-          iface
-        end
+      Enum.map(socket.assigns.network_interfaces, fn row ->
+        if Map.has_key?(pending, row["interface_uid"]), do: Map.put(row, "metrics_enabled", false), else: row
       end)
 
-    assign(socket, :network_interfaces, interfaces)
+    socket =
+      socket
+      |> assign(:network_interfaces, interfaces)
+      |> InterfaceMetricsQueue.clear()
+      |> reload_settings_and_metrics(srql_module)
+
+    if count == 0 do
+      put_flash(
+        socket,
+        :error,
+        "Failed to update metrics collection. Reload the page, or open the interface to change its metrics."
+      )
+    else
+      put_flash(socket, :info, metrics_saved_message(rows, count))
+    end
   end
 
-  # An interface without a settings row is off, so a rejected toggle must not keep
-  # its optimistic flag. Reloading the settings restores every saved state.
-  defp clear_interface_metrics_flags(socket, rows) do
-    Enum.reduce(rows, socket, fn {uid, _enable?, _source}, socket ->
-      put_interface_metrics_flag(socket, uid, false)
-    end)
+  defp with_update(socket, action) do
+    # Reload the user and permissions together, including the new read-only
+    # scope when an editor was downgraded while the page was open.
+    case RBAC.authorize_current(socket.assigns.current_scope, []) do
+      {:ok, current} ->
+        socket = assign(socket, :current_scope, current)
+        if RBAC.can?(current, "devices.update"), do: action.(socket), else: deny_update(socket)
+
+      {:error, :permission_revoked} ->
+        scope = socket.assigns.current_scope
+        restricted = if scope, do: %{scope | permissions: MapSet.new()}
+
+        socket
+        |> assign(:current_scope, restricted)
+        |> deny_update()
+    end
+  end
+
+  defp deny_update(socket) do
+    socket
+    |> InterfaceMetricsQueue.discard()
+    |> assign(:show_interfaces_bulk_edit, false)
+    |> put_flash(:error, @settings_denied)
   end
 
   defp metrics_saved_message([{_uid, true, _source}], _count), do: "Interface metrics enabled"
@@ -345,13 +274,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   defp metrics_saved_message(_rows, count), do: "#{count} interface metric change(s) saved"
 
   def enable_favorited_metrics(socket, srql_module) do
+    with_update(socket, &save_favorited_metrics(&1, srql_module))
+  end
+
+  defp save_favorited_metrics(socket, srql_module) do
     favorited = socket.assigns.favorited_interfaces
     interfaces = socket.assigns.network_interfaces
 
     cond do
-      not RBAC.can?(socket.assigns.current_scope, "devices.update") ->
-        put_flash(socket, :error, @settings_denied)
-
       InterfaceData.settings_unread?(interfaces) ->
         put_flash(socket, :error, @settings_unread)
 
