@@ -22,7 +22,7 @@ Device Details SHALL show authorized device SNMP readings, their polling source 
 - **AND** it retains last observation times and offers only actions permitted to the viewer
 
 ### Requirement: Configure device monitoring from Device Details
-Device Details SHALL use shared authenticated JSON-backed operations for catalog browsing, vendor template materialization, before-and-after per-agent preview and guarded profile or target configuration with the same RBAC permissions, validation and audit as other clients.
+Device Details SHALL use shared authenticated JSON-backed operations for catalog browsing, custom template creation and vendor template materialization, before-and-after per-agent preview and guarded profile or target configuration (without in-place editing of existing shared templates) with the same RBAC permissions, validation and audit as other clients.
 
 #### Scenario: First setup and source eligibility
 - **WHEN** an operator with profile management permission opens the SNMP tab for an unconfigured device, a device under an enabled query profile with empty template input (`No OIDs`), or a profile blocked by conflicting template OIDs
@@ -32,5 +32,5 @@ Device Details SHALL use shared authenticated JSON-backed operations for catalog
 
 #### Scenario: Read-only user
 - **WHEN** a viewer without profile management permission inspects readings
-- **THEN** authorized values and freshness remain visible without template materialization or configuration controls
+- **THEN** authorized values and freshness remain visible without custom template creation, materialization or configuration controls
 - **AND** corresponding API mutations are denied

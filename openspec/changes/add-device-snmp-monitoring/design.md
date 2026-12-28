@@ -109,10 +109,10 @@ compiler/placement model rather than assuming one fixed assignment rule,
 they remain accurate both under today's compiler and after placement lands.
 
 Resolve the monitored device's canonical UID and management or polling host
-before preview. Require profile management permission to materialize
-templates or mutate profiles and targets, and device read scope to view
-status, candidates and readings. Never return credential bytes or secret
-material.
+before preview. Require profile management permission to create or
+materialize custom templates or mutate profiles and targets, and device read
+scope to view status, candidates and readings. Never return credential bytes
+or secret material.
 
 Use only existing `SNMPProfile`, `SNMPOIDTemplate`, `SNMPTarget` and
 `SNMPOIDConfig` resources. Do not introduce a persistent per-device overlay
@@ -136,7 +136,13 @@ and merge rules so preview and compilation always agree:
   surface this refusal and apply MUST reject any explicit-target or profile
   mutation that would exceed target limits or cause loss of existing
   coverage (such as unpolled devices, whole-profile refusals, displaced
-  targets or newly `uncovered` targets under placement).
+  targets or newly `uncovered` targets under placement). This device-scoped
+  workflow MUST NOT edit existing `SNMPOIDTemplate` records in place
+  (modifying a template shared by multiple profiles can remove interface
+  OIDs from another profile outside the device-scoped guard and rollback
+  model); instead it only creates new validated UUID-backed custom
+  templates (including materialized vendor entries) and attaches them
+  through guarded profile updates or copies OIDs into explicit targets.
 - **Default to the existing effective profile or explicit target when a new
   profile cannot preserve coverage**: Under today's agent-host compiler, a
   newly created higher-priority profile matching only a remote device (such
@@ -243,14 +249,18 @@ invalidation (`DependencyNotifier`) and audit paths.
 Add authenticated device-scoped operations under `/api/devices/:uid/snmp`
 (and reuse shared SNMP template, profile and target domain services) for
 reading device SNMP status and facts, searching catalog candidates,
-materializing an unseeded vendor browsing entry into a validated UUID-backed
-custom template, previewing before-and-after effective per-agent compiled
-impact and applying profile, template or explicit-target updates. Follow
-existing API conventions for methods, pagination and error responses.
-Enforce the same scope, RBAC permissions, narrow-scope registration where
-applicable, validation and audit trail in domain services for web, CLI and
-API clients. Return only authorized observations. Record actor, device and
-profile, template or target changes without secret material.
+creating a validated UUID-backed custom template (from an unseeded vendor
+browsing entry or custom numeric OIDs), previewing before-and-after
+effective per-agent compiled impact and applying guarded profile or
+explicit-target updates. Do not expose in-place editing of existing shared
+templates through this workflow; template additions from Device Details
+create a new custom template and attach it through a guarded profile update,
+while fleet template editing remains at `/settings/snmp`. Follow existing
+API conventions for methods, pagination and error responses. Enforce the
+same scope, RBAC permissions, narrow-scope registration where applicable,
+validation and audit trail in domain services for web, CLI and API clients.
+Return only authorized observations. Record actor, device, custom template
+creation and profile or target changes without secret material.
 
 Expose current facts through `in:snmp_facts` and indexed series through
 `in:snmp_metrics`. Include canonical device, instance and base OID, full
@@ -289,11 +299,15 @@ the setup created a new resource or modified a pre-existing one:
   profile.
 - **Pre-existing `SNMPProfile` or pre-existing explicit `SNMPTarget`**:
   Revert only the newly added `oid_template_ids` or `SNMPOIDConfig` rows so
-  pre-existing polling definitions stay intact.
+  pre-existing polling definitions stay intact. Because this workflow never
+  edits existing `SNMPOIDTemplate` records in place, detaching a newly
+  created or newly attached template ID from the profile restores the
+  previous polling configuration without altering shared templates.
 
 In every rollback case, let standard `DependencyNotifier` config
 invalidation recompile affected agents and keep existing `device_snmp_facts`
 and telemetry history readable. No new alert engine, no persistent
-per-device overlay, no separate active diagnostic probe, no implicit vendor
-seeding or automatic vendor polling, no arbitrary MIB downloads and no
-automatic addition of every table row to a dashboard.
+per-device overlay, no separate active diagnostic probe, no in-place
+shared-template editing, no implicit vendor seeding or automatic vendor
+polling, no arbitrary MIB downloads and no automatic addition of every table
+row to a dashboard.

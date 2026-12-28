@@ -16,7 +16,7 @@ ServiceRadar SHALL preserve missing-only fixed-UUID seeding for Standard and any
 - **AND** a valid custom numeric OID remains selectable for a custom template or explicit target even when no discovery evidence or MIB exists
 
 ### Requirement: Device SNMP configuration preserves existing polling
-ServiceRadar SHALL preview and apply device SNMP monitoring changes through existing SNMP profiles, UUID-backed templates and explicit targets by comparing actual effective before-and-after compiled configs per eligible agent under the active profile-resolution, target-placement or ownership, target-limit or capacity, merge and credential-resolution rules, rejecting any profile or explicit-target mutation that would exceed target limits or lose existing coverage, through a shared authorized domain service and HTTP JSON API.
+ServiceRadar SHALL preview and apply device SNMP monitoring changes through guarded SNMP profile and explicit-target mutations (creating and attaching validated UUID-backed templates without in-place editing of existing shared templates) by comparing actual effective before-and-after compiled configs per eligible agent under the active profile-resolution, target-placement or ownership, target-limit or capacity, merge and credential-resolution rules, rejecting any profile or explicit-target mutation that would exceed target limits or lose existing coverage, through a shared authorized domain service and HTTP JSON API.
 
 #### Scenario: Explicit target preserves interface polling on a shared query profile
 - **GIVEN** two devices are selected by the same enabled query profile under the active assignment model with interface polling and spare target-limit or capacity headroom
@@ -59,6 +59,6 @@ ServiceRadar SHALL preview and apply device SNMP monitoring changes through exis
 #### Scenario: Rollback restores original source and mutations are RBAC-checked and audited
 - **WHEN** a caller without profile management permission submits a mutation, an authorized operator saves a valid change, or an operator rolls back newly created versus pre-existing resources
 - **THEN** unauthorized requests are rejected without modifying configuration or disclosing credentials
-- **AND** accepted changes trigger standard config invalidation and record the actor, device and profile, template or target changes in the audit trail without secret material
-- **AND** rollback removes a newly created explicit target, disables or removes a newly created profile, or reverts only the templates or OIDs added to a pre-existing resource
+- **AND** accepted changes trigger standard config invalidation and record the actor, device, custom template creation and profile or target changes in the audit trail without secret material
+- **AND** rollback removes a newly created explicit target, disables or removes a newly created profile, or reverts only the template attachments or OIDs added to a pre-existing profile or target without mutating shared templates
 - **AND** the original polling source resumes and facts and history remain readable

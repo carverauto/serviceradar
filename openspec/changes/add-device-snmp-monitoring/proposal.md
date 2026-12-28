@@ -48,9 +48,11 @@ of the poll, not a claim that the drive recovered.
   separately from effectively changed targets and unchanged explicit-target
   overrides, effective interval, estimated poll cost, conflicts and missing
   credentials while preserving existing interface polling.
-- Expose read, catalog search, vendor template materialization, preview and
-  profile or target configuration operations to authorized web, CLI and API
-  clients through a shared domain service and authenticated HTTP JSON API.
+- Expose read, catalog search, custom template creation (including vendor
+  template materialization), preview and guarded profile or explicit-target
+  configuration operations to authorized web, CLI and API clients through a
+  shared domain service and authenticated HTTP JSON API, without in-place
+  editing of existing shared templates.
   Extend SRQL for current facts (`in:snmp_facts`) and indexed history
   (`in:snmp_metrics`), and link numeric readings directly to their history.
 - Prove the workflow with a scalar, a multi-row table, a composite index,
@@ -64,8 +66,9 @@ This covers any SNMP-capable device and references
 [#8111](https://github.com/carverauto/serviceradar/issues/8111) as related
 use cases only (this change does not close either issue). It requires
 neither a host add-on nor a vendor plugin. It changes no poll defaults,
-adds no parallel poller, adds no persistent per-device overlay or separate
-active diagnostic probe, and needs no database of vendor-specific tables.
+adds no parallel poller, adds no persistent per-device overlay, separate
+active diagnostic probe or in-place shared-template editing, and needs no
+database of vendor-specific tables.
 
 The pending [environmental metrics proposal](../add-device-environmental-snmp-metrics/proposal.md)
 covers discovery of a curated sensor list; consume that evidence when
