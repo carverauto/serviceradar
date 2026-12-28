@@ -691,9 +691,9 @@ transport address is stored as `logs.source_ip` and shown in the log detail
 view; the address may be a load balancer or Gateway address if Kubernetes
 source NAT is enabled.
 
-Structured vendor fields are normalized downstream by the Zen pipeline. Add or
-adjust vendor normalization rules there rather than assuming a CEF or LEEF
-payload will be parsed into fields by Flowgger.
+To extract vendor fields from CEF or LEEF payloads, configure
+[syslog Zen rules](./syslog.md#zen-rules). Flowgger's header parser does
+not extract those fields automatically.
 
 ### Integration with External Systems
 

@@ -329,7 +329,6 @@ defmodule ServiceRadarWebNGWeb.Settings.ZenRuleEditorLive do
                   />
                   <datalist id="zen-subjects">
                     <option value="logs.syslog" />
-                    <option value="logs.snmp" />
                     <option value="logs.otel" />
                     <option value="otel.metrics.raw" />
                     <option value="logs.internal.health" />
@@ -429,23 +428,13 @@ defmodule ServiceRadarWebNGWeb.Settings.ZenRuleEditorLive do
   end
 
   defp normalize_params(_form, params, _action) do
-    normalize_integer(params, "order")
-  end
-
-  defp normalize_integer(params, key) do
-    case Map.get(params, key) do
+    case Map.get(params, "order") do
       "" ->
-        Map.delete(params, key)
-
-      nil ->
-        params
-
-      value when is_integer(value) ->
-        params
+        Map.delete(params, "order")
 
       value when is_binary(value) ->
         case Integer.parse(value) do
-          {int, _} -> Map.put(params, key, int)
+          {int, _} -> Map.put(params, "order", int)
           :error -> params
         end
 
@@ -466,23 +455,17 @@ defmodule ServiceRadarWebNGWeb.Settings.ZenRuleEditorLive do
   end
 
   defp default_jdm_definition do
-    %{
-      "nodes" => [
+    nodes =
+      for {id, x} <- [{"input", 100}, {"output", 600}] do
         %{
-          "id" => "input",
-          "type" => "inputNode",
-          "position" => %{"x" => 100, "y" => 200},
-          "name" => "Input"
-        },
-        %{
-          "id" => "output",
-          "type" => "outputNode",
-          "position" => %{"x" => 600, "y" => 200},
-          "name" => "Output"
+          "id" => id,
+          "type" => id <> "Node",
+          "position" => %{"x" => x, "y" => 200},
+          "name" => String.capitalize(id)
         }
-      ],
-      "edges" => []
-    }
+      end
+
+    %{"nodes" => nodes, "edges" => []}
   end
 
   defp managed_pack_zen_rule?(rule) when is_map(rule) do

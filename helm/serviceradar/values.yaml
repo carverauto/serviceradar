@@ -211,6 +211,7 @@ natsCreds:
   # When set, these are stored in the serviceradar-nats-creds Secret.
   autoGenerate: true
   platform: ""
+  core: ""
   system: ""
   operator: ""
 # Partition identity for this ServiceRadar deployment (B-5 sub-issue 2).
@@ -2256,7 +2257,7 @@ logCollector:
     listen: "0.0.0.0:514"
     format: "auto"
     framing: "line"
-    subject: "logs.syslog"
+    subject: "logs.normalized.syslog"
     # Match listen's port with service.ports.syslog.targetPort (numeric).
     # Match external Service targetPort too when exposing a custom listener.
     # Compatibility Service selecting only pods with the TCP listener.
@@ -2292,10 +2293,12 @@ logCollector:
         cpu: "500m"
 trapd:
   replicaCount: 3
-  # trapd publishes into the shared "events" stream (or SNMP_TRAPS when outputFormat is otlp-v1).
-  streamReplicas: 3
+  # Traps use the Core-managed SNMP_TRAPS stream and compressed OTLP protobuf.
   stateDir: "/var/lib/serviceradar/trapd"
-  outputFormat: "legacy-json"
+  # Use a dedicated, writable PVC to preserve the spool across pod replacement.
+  # A named claim requires one replica and uses Recreate to prevent two writers.
+  # Empty uses per-pod temporary storage.
+  existingClaim: ""
   shippedCatalogPath: "/usr/share/serviceradar/mibs/catalog.bin"
   mibOperatorKvBucket: "serviceradar-snmp-mibs"
   mibOperatorObjectBucket: "serviceradar-snmp-mibs-operator"
@@ -2466,7 +2469,6 @@ bmpCollector:
     streamDiscardPolicy: "new"
     natsUrl: ""
     natsDomain: ""
-    natsCredsFile: ""
     natsTlsRequired: true
     natsTlsFirst: false
     natsTlsCaCertPath: "/etc/serviceradar/certs/root.pem"

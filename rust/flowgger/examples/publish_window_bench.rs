@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const STREAM: &str = "SYNTHETIC_BENCH";
-const SUBJECT: &str = "synthetic.bench";
+const SUBJECT: &str = "logs.normalized.syslog";
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -80,7 +80,7 @@ framing = "line"
 
 [output]
 type = "nats"
-format = "gelf"
+nats_batch_max_records = 1
 framing = "noop"
 nats_url = "nats://127.0.0.1:{nats_port}"
 nats_stream = "{STREAM}"

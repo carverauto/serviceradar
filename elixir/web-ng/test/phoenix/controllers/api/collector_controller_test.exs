@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.CollectorBundleHelpers
   alias ServiceRadarWebNG.Edge.EnrollmentToken
 
   @moduletag :web_ng_shared_fixture_db
@@ -29,6 +30,8 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
   defmodule BrokenCollectorBundleGenerator do
     @moduledoc false
+    def bundle_files(_, _, _, _), do: {:error, %{secret: "collector-bundle-secret"}}
+
     def create_tarball(_package, _creds, _tls_key, _opts \\ []), do: {:error, %{secret: "collector-bundle-secret"}}
   end
 
@@ -179,20 +182,44 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       assert Enum.any?(file_names, &String.ends_with?(&1, "/README.md"))
       refute Enum.any?(file_names, &String.contains?(&1, "/certs/"))
 
-      values_yaml = find_file(file_map, "falcosidekick.yaml")
-      deploy_script = find_file(file_map, "deploy.sh")
+      CollectorBundleHelpers.assert_falcosidekick_runtime_certs_values(find_file(file_map, "falcosidekick.yaml"))
 
-      assert values_yaml =~ "secretName: serviceradar-runtime-certs"
-      assert values_yaml =~ "- key: root.pem"
-      assert values_yaml =~ "- key: falcosidekick.pem"
-      assert values_yaml =~ "- key: falcosidekick-key.pem"
-      assert values_yaml =~ "/etc/serviceradar/certs/root.pem"
-      assert deploy_script =~ ~s(SECRET_NAME="serviceradar-runtime-certs")
-      refute deploy_script =~ "kubectl create secret generic"
-      refute values_yaml =~ "serviceradar-falcosidekick-certs"
-      refute values_yaml =~ "root-key.pem"
-      refute values_yaml =~ "jwt-secret"
-      refute values_yaml =~ "api-key"
+      {missing_status, _out, missing_cmds, _bundle} =
+        CollectorBundleHelpers.run_falcosidekick_deploy(file_map, secret_present: false)
+
+      assert missing_status != 0
+      assert "kubectl get secret serviceradar-runtime-certs --namespace demo" in missing_cmds
+      refute Enum.any?(missing_cmds, &String.starts_with?(&1, "helm upgrade"))
+
+      {ok_status, _out, ok_cmds, bundle} =
+        CollectorBundleHelpers.run_falcosidekick_deploy(file_map, secret_present: true)
+
+      assert ok_status == 0
+      assert "kubectl get secret serviceradar-runtime-certs --namespace demo" in ok_cmds
+
+      assert "helm upgrade --install falcosidekick-nats-auth falcosecurity/falcosidekick --namespace demo -f #{Path.join(bundle, "falcosidekick.yaml")}" in ok_cmds
+
+      refute Enum.any?(ok_cmds, &String.starts_with?(&1, "kubectl create secret"))
+    end
+
+    test "returns 410 and keeps package ready when signed token expiry has passed", %{conn: _conn} do
+      {package, token} = create_ready_collector_package(:flowgger, %{token_expiry_hours: -1})
+
+      json_conn =
+        post(build_conn(), ~p"/api/admin/collectors/#{package.id}/download", %{"download_token" => token})
+
+      assert json_response(json_conn, 410) == %{"error" => "download token expired"}
+
+      bundle_conn =
+        build_conn()
+        |> put_req_header("x-serviceradar-download-token", token)
+        |> post(~p"/api/collectors/#{package.id}/bundle", %{})
+
+      assert json_response(bundle_conn, 410) == %{"error" => "download token expired"}
+
+      retained = Ash.get!(CollectorPackage, package.id, actor: system_actor())
+      assert retained.status == :ready
+      assert retained.download_token_hash == package.download_token_hash
     end
 
     test "rejects bundle download when collector capability is disabled", %{conn: _conn} do
@@ -248,26 +275,96 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
       assert json_response(conn, 500)["error"] == "bundle creation failed"
       refute conn.resp_body =~ "collector-bundle-secret"
+
+      failed = post(build_conn(), ~p"/api/admin/collectors/#{package.id}/download", %{"download_token" => token})
+      assert json_response(failed, 500)["error"] == "bundle creation failed"
+      refute failed.resp_body =~ "collector-bundle-secret"
+      retained = Ash.get!(CollectorPackage, package.id, actor: system_actor())
+      assert retained.status == :ready
+      assert retained.download_token_hash == package.download_token_hash
     end
   end
 
   describe "POST /api/admin/collectors/:id/download install script" do
-    test "returns a shell-literal-safe install script", %{conn: _conn} do
+    test "installs both log-collector configs without executing site or hostname metadata", %{conn: _conn} do
+      unique = System.unique_integer([:positive])
+      site_marker = Path.join(System.tmp_dir!(), "site-pwned-#{unique}")
+      host_marker = Path.join(System.tmp_dir!(), "host-pwned-#{unique}")
+      on_exit(fn -> File.rm_rf(site_marker) && File.rm_rf(host_marker) end)
+
       {package, token} =
         create_ready_collector_package(:flowgger, %{
-          site: "$(touch /tmp/site-pwned)",
-          hostname: "$(touch /tmp/host-pwned)"
+          site: "$(touch #{site_marker})",
+          hostname: "$(touch #{host_marker})"
         })
 
       conn =
         post(build_conn(), ~p"/api/admin/collectors/#{package.id}/download", %{"download_token" => token})
 
-      install_script = json_response(conn, 200)["install_script"]
+      body = json_response(conn, 200)
 
-      assert install_script =~ "SITE='$(touch /tmp/site-pwned)'"
-      assert install_script =~ "HOSTNAME='$(touch /tmp/host-pwned)'"
-      refute install_script =~ ~s|SITE="$(touch /tmp/site-pwned)"|
-      refute install_script =~ ~s|HOSTNAME="$(touch /tmp/host-pwned)"|
+      assert {:ok, installed} =
+               CollectorBundleHelpers.install_files(body["files"], service: "serviceradar-log-collector")
+
+      refute File.exists?(site_marker)
+      refute File.exists?(host_marker)
+
+      flowgger = installed |> Path.join("flowgger.toml") |> File.read!() |> CollectorBundleHelpers.parse_toml!()
+      launcher = installed |> Path.join("log-collector.toml") |> File.read!() |> CollectorBundleHelpers.parse_toml!()
+
+      assert flowgger["output"]["nats_subject"] == "logs.normalized.syslog"
+      assert launcher["flowgger"]["enabled"] == true
+      assert launcher["otel"]["enabled"] == false
+
+      log = File.read!(Path.join(installed, "systemctl.log"))
+      assert log =~ "stop serviceradar-log-collector"
+      assert log =~ "start serviceradar-log-collector"
+    end
+
+    for {type, filename} <- [
+          flowgger: "flowgger.toml",
+          otel: "otel.toml",
+          netflow: "flow-collector.json",
+          sflow: "flow-collector.json",
+          trapd: "trapd.json",
+          falcosidekick: "falcosidekick.yaml"
+        ] do
+      test "delivers the complete #{type} bundle once", %{conn: conn} do
+        type = unquote(type)
+        name = unquote(filename)
+        falco? = type == :falcosidekick
+        {package, token} = create_ready_collector_package(type, %{tls: not falco?})
+        route = ~p"/api/admin/collectors/#{package.id}/download"
+        response = post(conn, route, %{"download_token" => token})
+        assert get_resp_header(response, "cache-control") == ["private, no-store"]
+        body = json_response(response, 200)
+        files = body["files"]
+        config = if falco?, do: name, else: "config/#{name}"
+        installer = if falco?, do: "deploy.sh", else: "update.sh"
+
+        assert body["package"]["id"] == package.id
+        assert body["collector_config_filename"] == name
+        assert body["collector_config"] == Map.fetch!(files, config)
+        assert body["install_script"] == Map.fetch!(files, installer)
+        assert body["nats_creds_file"] == sample_nats_creds()
+        assert files["creds/nats.creds"] == sample_nats_creds()
+
+        if type in [:flowgger, :otel] do
+          launcher = CollectorBundleHelpers.parse_toml!(files["config/log-collector.toml"])
+          assert launcher[to_string(type)]["enabled"]
+        end
+
+        if falco? do
+          refute Map.has_key?(files, "certs/collector-key.pem")
+        else
+          assert files["certs/collector-key.pem"] == sample_tls_key()
+          assert files["certs/collector.pem"] == sample_tls_cert()
+          assert files["certs/ca-chain.pem"] == sample_ca_chain()
+        end
+
+        replay = post(build_conn(), route, %{"download_token" => token})
+        assert json_response(replay, 409) == %{"error" => "package is not ready for download"}
+      end
     end
   end
 
@@ -287,7 +384,13 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       |> Ash.Changeset.for_create(:create, attrs, actor: system_actor())
       |> Ash.create!(actor: system_actor())
 
-    {:ok, {token, token_hash, _secret}} = EnrollmentToken.generate(to_string(package.id))
+    token_opts =
+      case Map.fetch(overrides, :token_expiry_hours) do
+        {:ok, hours} -> [expiry_hours: hours]
+        :error -> []
+      end
+
+    {:ok, {token, token_hash, _secret}} = EnrollmentToken.generate(to_string(package.id), token_opts)
 
     provisioning_package =
       package
@@ -353,35 +456,35 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
   end
 
   defp sample_nats_creds do
-    """
+    String.trim_trailing("""
     -----BEGIN NATS USER JWT-----
     dGVzdC11c2VyLWp3dA==
     ------END NATS USER JWT------
-    """
+    """)
   end
 
   defp sample_tls_cert do
-    """
+    String.trim_trailing("""
     -----BEGIN CERTIFICATE-----
     dGVzdC10bHMtY2VydA==
     -----END CERTIFICATE-----
-    """
+    """)
   end
 
   defp sample_tls_key do
-    """
+    String.trim_trailing("""
     -----BEGIN PRIVATE KEY-----
     dGVzdC10bHMta2V5
     -----END PRIVATE KEY-----
-    """
+    """)
   end
 
   defp sample_ca_chain do
-    """
+    String.trim_trailing("""
     -----BEGIN CERTIFICATE-----
     dGVzdC1jYS1jaGFpbg==
     -----END CERTIFICATE-----
-    """
+    """)
   end
 
   defp sample_user_public_key(unique) do

@@ -985,7 +985,7 @@ core:
     # Set bounds per EVENTS worker. Each warehouse batch can use half the acknowledgement window.
     EVENT_WRITER_EVENTS_PULL_BATCH_SIZE: "64"
     EVENT_WRITER_EVENTS_MAX_ACK_PENDING: "1024"
-    EVENT_WRITER_NATS_CREDS_FILE: "/etc/serviceradar/creds/platform.creds"
+    EVENT_WRITER_NATS_CREDS_FILE: "/etc/serviceradar/creds/core.creds"
     EVENT_WRITER_NATS_URL: "tls://serviceradar-nats.demo.svc.cluster.local:4222"
     EVENT_WRITER_NATS_TLS: "true"
     # Keep last-known topology visible in demo when external mapper agents are
@@ -1185,7 +1185,7 @@ observability:
 
 trapd:
   replicaCount: 3
-  # trapd writes into the shared 3x events stream.
+  # Core manages SNMP_TRAPS independently of this legacy streamReplicas value.
   streamReplicas: 3
   externalService:
     enabled: true

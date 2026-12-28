@@ -68,7 +68,7 @@ patch_log_collector_configs() {
     if [ -n "${FLOWGGER_NATS_SUBJECT:-}" ]; then
         replace_line \
             "$flowgger_config_path" \
-            'nats_subject = "logs.syslog"' \
+            'nats_subject = "logs.normalized.syslog"' \
             "nats_subject = \"${FLOWGGER_NATS_SUBJECT}\""
     fi
 

@@ -62,9 +62,8 @@ coroutines = ["may", "tls"]
 default = ["syslog", "tls", "gelf" ]
 redis-input = ["redis"]
 kafka-output = ["kafka"]
-# The NATS output also normalizes at the collector, which needs the Zen rules,
-# the GELF field mapping and OTLP encoding.
-nats-output = ["async-nats", "gelf", "dep:base64", "dep:prost", "dep:serviceradar-zen-normalize"]
+# Zen expressions operate on in-memory values. Only OTLP crosses NATS.
+nats-output = ["async-nats", "serde_json", "dep:base64", "dep:prost", "dep:serviceradar-zen-normalize"]
 tls = ["dep:rustls", "dep:rustls-pemfile"]
 gelf = ["serde", "serde_json"]
 ltsv = []

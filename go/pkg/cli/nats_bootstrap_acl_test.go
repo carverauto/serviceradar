@@ -187,6 +187,7 @@ func TestGeneratePlatformAccount_AllowsPluginObjectStoreSubjects(t *testing.T) {
 	}
 
 	claims := decodeUserClaims(t, credsContent)
+	assertNoLeafTrapProvisioning(t, claims)
 	for _, required := range []string{
 		"$O.serviceradar_plugins.>",
 		"$JS.FC.OBJ_serviceradar_plugins.>",
@@ -298,6 +299,7 @@ func TestGeneratePartitionCoreCreds_ExcludesAttributedFlowReadback(t *testing.T)
 	}
 
 	claims := decodeUserClaims(t, creds.CredsFileContent)
+	assertCoreTrapProvisioning(t, claims)
 
 	pubAllow := claims.Pub.Allow
 
@@ -402,4 +404,33 @@ func containsString(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+func assertCoreTrapProvisioning(t *testing.T, claims *jwt.UserClaims) {
+	t.Helper()
+	want := []string{"$JS.*.API.STREAM.INFO.SNMP_TRAPS", "$JS.*.API.STREAM.CREATE.SNMP_TRAPS"}
+	for _, subject := range want {
+		if !containsString(claims.Pub.Allow, subject) || containsString(claims.Sub.Allow, subject) {
+			t.Errorf("core needs publish-only access to %q", subject)
+		}
+	}
+	for _, subject := range claims.Pub.Allow {
+		if strings.HasPrefix(subject, "$JS.*.") && !containsString(want, subject) {
+			t.Errorf("unexpected leaf management grant %q", subject)
+		}
+	}
+}
+
+func assertNoLeafTrapProvisioning(t *testing.T, claims *jwt.UserClaims) {
+	t.Helper()
+	for _, subject := range claims.Pub.Allow {
+		if strings.HasPrefix(subject, "$JS.*.") {
+			t.Errorf("non-core identity must not publish leaf domain subject %q", subject)
+		}
+	}
+	for _, subject := range claims.Sub.Allow {
+		if strings.HasPrefix(subject, "$JS.*.") {
+			t.Errorf("non-core identity must not subscribe to leaf domain subject %q", subject)
+		}
+	}
 }

@@ -132,3 +132,57 @@ async fn refused_update_is_accepted_only_when_the_stream_covers_every_required_s
         .to_string();
     assert!(error.contains(r#"["otel.metrics.>"]"#), "{error}");
 }
+
+#[tokio::test]
+async fn concurrent_owner_and_collector_preserve_both_subjects_and_the_owner_limit() {
+    use serviceradar_cert_policy::nats_stream_limit::ensure_shared_stream;
+
+    let broker = Broker::start();
+    let config = NATSConfig {
+        stream: "SHARED".to_string(),
+        subject: "synthetic.otel".to_string(),
+        logs_subject: Some("synthetic.logs".to_string()),
+        max_bytes: 1_048_576,
+        stream_replicas: 1,
+        ..NATSConfig::default()
+    };
+    broker
+        .create_stream("SHARED", &["synthetic.existing"])
+        .await;
+    let client = ConnectOptions::with_user_and_password("owner".into(), "synthetic".into())
+        .connect(&broker.url)
+        .await
+        .unwrap();
+    let js = jetstream::new(client);
+
+    // Start both read-modify-write operations in the same executor turn.
+    let (owner, collector) = tokio::join!(
+        ensure_stream(&js, &config),
+        ensure_shared_stream(
+            &js,
+            "SHARED",
+            vec!["synthetic.syslog".into()],
+            1,
+            Some(4096)
+        )
+    );
+    owner.unwrap();
+    collector.unwrap();
+    let stream = js.get_stream("SHARED").await.unwrap();
+    let stored = &stream.cached_info().config;
+    assert_eq!(stored.metadata["serviceradar.owner"], "otel-log-collector");
+    assert_eq!(stored.max_bytes, 1_048_576);
+    for subject in [
+        "synthetic.existing",
+        "synthetic.logs",
+        "synthetic.syslog",
+        "synthetic.otel.traces.>",
+        "synthetic.otel.metrics.>",
+    ] {
+        assert!(
+            stored.subjects.iter().any(|s| s == subject),
+            "missing {subject} in {:?}",
+            stored.subjects
+        );
+    }
+}

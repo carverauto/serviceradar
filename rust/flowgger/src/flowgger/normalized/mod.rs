@@ -1,21 +1,7 @@
-//! Syslog normalized at the collector and published as OTLP log batches.
-//!
-//! In this mode a record is run through the Zen ruleset core publishes, turned
-//! into the OTLP log record EventWriter stores ([`row`]), and published in
-//! batches on `logs.normalized.<kind>`, where EventWriter stores it without
-//! running the rules again. The JSON mode publishes each record as GELF on
-//! `logs.<kind>` and leaves the rules to EventWriter.
-//!
-//! The collector never waits for a ruleset. Until the first one arrives a
-//! record is published as JSON mode would publish it, so EventWriter applies
-//! the rules; a ruleset once active stays active, so this only happens after
-//! a start while datasvc cannot be reached.
-//!
-//! The encoder runs on the input threads and emits one [`frame`] per record:
-//! the digest of the ruleset that normalized it, then a complete
-//! `ExportLogsServiceRequest` holding that one record. Serialized protobuf
-//! messages concatenate into their merge, so the NATS output builds a batch by
-//! appending the frames' requests ([`batch`]) and never decodes one.
+//! Syslog crosses JetStream in OTLP protobuf batches. Input workers encode
+//! each record once, tagged with the digest of the rules that ran. The
+//! output groups records by digest without decoding their protobuf bodies.
+//! A missing ruleset leaves the digest empty and uses the built-in mapping.
 
 pub(crate) mod batch;
 pub(crate) mod frame;
@@ -23,13 +9,11 @@ mod otlp;
 mod row;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::flowgger::config::Config;
-use crate::flowgger::encoder::{Encoder, GelfEncoder};
-use crate::flowgger::output::partition_remote_addr;
+use crate::flowgger::encoder::Encoder;
 use crate::flowgger::record::{Record, SDValue};
-use prost::Message;
 use serviceradar_zen_normalize::{ActiveRules, Variable, float, number};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,17 +31,10 @@ pub struct Normalization {
     pub rules: Arc<ActiveRules>,
 }
 
-impl Normalization {
-    /// The subject normalized batches of `subject` are published on:
-    /// `logs.syslog` becomes `logs.normalized.syslog`.
-    pub fn subject(subject: &str) -> Result<String, String> {
-        match subject.strip_prefix("logs.") {
-            Some(kind) if !kind.is_empty() && !kind.starts_with("normalized.") => {
-                Ok(format!("logs.normalized.{kind}"))
-            }
-            _ => Err(format!(
-                "output.nats_subject {subject:?} has no normalized form; expected logs.<kind>"
-            )),
+impl Default for Normalization {
+    fn default() -> Self {
+        Self {
+            rules: Arc::new(ActiveRules::new("events", "logs.syslog")),
         }
     }
 }
@@ -66,7 +43,6 @@ impl Normalization {
 #[derive(Clone)]
 pub(crate) struct NormalizedEncoder {
     rules: Arc<ActiveRules>,
-    json_mode: GelfEncoder,
     partition: String,
     extra: Vec<(String, String)>,
     clock: fn() -> u64,
@@ -74,18 +50,18 @@ pub(crate) struct NormalizedEncoder {
 
 impl NormalizedEncoder {
     pub(crate) fn new(config: &Config, normalization: &Normalization) -> Self {
-        let extra = match config.lookup("output.gelf_extra") {
+        let extra = match config.lookup("output.fields") {
             None => Vec::new(),
             Some(extra) => extra
                 .as_table()
-                .expect("output.gelf_extra must be a list of key/value pairs")
+                .expect("output.fields must be a list of key/value pairs")
                 .iter()
                 .map(|(key, value)| {
                     (
                         key.to_owned(),
                         value
                             .as_str()
-                            .expect("output.gelf_extra values must be strings")
+                            .expect("output.fields values must be strings")
                             .to_owned(),
                     )
                 })
@@ -99,16 +75,33 @@ impl NormalizedEncoder {
             .to_owned();
         Self {
             rules: Arc::clone(&normalization.rules),
-            json_mode: GelfEncoder::new(config),
             partition,
             extra,
             clock: unix_nanos_now,
         }
     }
 
-    /// The record as the JSON mode publishes it: the GELF fields, with the
-    /// sender address under its partition.
-    fn gelf(&self, record: &Record) -> Variable {
+    fn builtin(&self, record: Record, received: u64) -> otlp::ResourceLogs {
+        // No operator mapping is needed in the common startup path.
+        // Transfer the decoder's owned strings directly to the OTLP record.
+        if self.extra.is_empty() && row::has_typed_fields(&record) {
+            return row::unruled(record, &self.partition, received);
+        }
+        let serde_json::Value::Object(fields) = self.rule_input(&record).to_value() else {
+            unreachable!("rule_input always returns an object")
+        };
+        row::resource_logs(&fields, self.transport_addr(&record), received)
+    }
+
+    fn transport_addr<'a>(&'a self, record: &'a Record) -> Option<(&'a str, &'a str)> {
+        record
+            .remote_addr
+            .as_deref()
+            .map(|addr| (self.partition.as_str(), addr))
+    }
+
+    /// Build the in-memory fields that operator-authored Zen rules read.
+    fn rule_input(&self, record: &Record) -> Variable {
         let fields = Variable::empty_object();
         let Variable::Object(map) = &fields else {
             unreachable!("an empty object is an object")
@@ -152,7 +145,14 @@ impl NormalizedEncoder {
                     SDValue::U64(value) => number(*value),
                     SDValue::Null => Variable::Null,
                 };
-                map.insert(Variable::key(name), value);
+                // RFC 5424 structured data is namespaced. Preserve the
+                // same separation when a decoder supplies an unprefixed key.
+                let name = if name.starts_with('_') {
+                    Variable::key(name)
+                } else {
+                    Variable::key(&format!("_{name}"))
+                };
+                map.insert(name, value);
             }
         }
         for (name, value) in &self.extra {
@@ -175,31 +175,34 @@ impl NormalizedEncoder {
 
 impl Encoder for NormalizedEncoder {
     fn encode(&self, record: Record) -> Result<Vec<u8>, &'static str> {
-        let Some(bundle) = self.rules.current() else {
-            let published = partition_remote_addr(self.json_mode.encode(record)?, &self.partition);
-            return frame::encode("", &published);
-        };
         let received = (self.clock)();
-        // A record the rules cannot evaluate, or turn into something that is
-        // not an object, is stored as it arrived. EventWriter does the same.
-        let normalized = match bundle.rules.normalize(self.gelf(&record)) {
-            Ok(normalized) => normalized.to_value(),
-            Err(error) => {
-                report_rule_failure(&error);
-                serde_json::Value::Null
+        let current = self.rules.current();
+        let digest = current
+            .as_deref()
+            .map_or("", |bundle| bundle.digest.as_str());
+        let resource = if let Some(bundle) = current.as_ref()
+            && !bundle.rules.is_empty()
+        {
+            let input = self.rule_input(&record);
+            match bundle.rules.normalize(input) {
+                Ok(result) => match result.to_value() {
+                    serde_json::Value::Object(fields) => {
+                        row::resource_logs(&fields, self.transport_addr(&record), received)
+                    }
+                    _ => self.builtin(record, received),
+                },
+                Err(error) => {
+                    report_rule_failure(&error);
+                    self.builtin(record, received)
+                }
             }
-        };
-        let normalized = match normalized {
-            serde_json::Value::Object(fields) => fields,
-            _ => match self.gelf(&record).to_value() {
-                serde_json::Value::Object(fields) => fields,
-                _ => return Err("A syslog record did not encode as an object"),
-            },
+        } else {
+            self.builtin(record, received)
         };
         let request = otlp::ExportLogsServiceRequest {
-            resource_logs: vec![row::resource_logs(&normalized, received)],
+            resource_logs: vec![resource],
         };
-        frame::encode(&bundle.digest, &request.encode_to_vec())
+        frame::encode(digest, &request)
     }
 }
 

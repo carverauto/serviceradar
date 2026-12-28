@@ -121,7 +121,7 @@ const DEFAULT_INPUT_FORMAT: &str = "auto";
 const DEFAULT_INPUT_TYPE: &str = "syslog-tls";
 /// The address UDP and TCP inputs bind when `listen` is omitted.
 pub const DEFAULT_SYSLOG_LISTEN: &str = "0.0.0.0:514";
-const DEFAULT_OUTPUT_FORMAT: &str = "gelf";
+const DEFAULT_OUTPUT_FORMAT: &str = "rfc5424";
 const DEFAULT_OUTPUT_FRAMING: &str = "noop";
 #[cfg(feature = "kafka-output")]
 const DEFAULT_OUTPUT_TYPE: &str = "kafka";
@@ -129,278 +129,12 @@ const DEFAULT_OUTPUT_TYPE: &str = "kafka";
 const DEFAULT_OUTPUT_TYPE: &str = "tls";
 const DEFAULT_QUEUE_SIZE: usize = 10_000_000;
 
-#[cfg(feature = "coroutines")]
-fn get_input_tlsco(config: &Config) -> Box<dyn Input> {
-    Box::new(TlsCoInput::new(&config)) as Box<dyn Input>
-}
-
-#[cfg(not(feature = "coroutines"))]
-fn get_input_tlsco(_config: &Config) -> ! {
-    panic!("Support for coroutines is not compiled in")
-}
-
-#[cfg(feature = "coroutines")]
-fn get_input_tcpco(config: &Config) -> Box<dyn Input> {
-    Box::new(TcpCoInput::new(&config)) as Box<dyn Input>
-}
-
-#[cfg(not(feature = "coroutines"))]
-fn get_input_tcpco(_config: &Config) -> ! {
-    panic!("Support for coroutines is not compiled in")
-}
-
-#[cfg(feature = "redis-input")]
-fn get_input_redis(config: &Config) -> Box<dyn Input> {
-    Box::new(RedisInput::new(&config)) as Box<dyn Input>
-}
-
-#[cfg(not(feature = "redis-input"))]
-fn get_input_redis(_config: &Config) -> ! {
-    panic!("Support for redis is not compiled in")
-}
-
-#[cfg(feature = "tls")]
-fn get_input_tls(config: &Config) -> Box<dyn Input> {
-    Box::new(TlsInput::new(config)) as Box<dyn Input>
-}
-
-#[cfg(not(feature = "tls"))]
-fn get_input_tls(_config: &Config) -> ! {
-    panic!("Support for tls is not compiled in")
-}
-
-#[cfg(feature = "syslog")]
-fn get_input_tcp(config: &Config) -> Box<dyn Input> {
-    Box::new(TcpInput::new(config)) as Box<dyn Input>
-}
-
-#[cfg(not(feature = "syslog"))]
-fn get_input_tcp(_config: &Config) -> ! {
-    panic!("Support for syslog is not compiled in")
-}
-
-#[cfg(feature = "syslog")]
-fn get_input_udp(config: &Config) -> Box<dyn Input> {
-    Box::new(UdpInput::new(config)) as Box<dyn Input>
-}
-
-#[cfg(not(feature = "syslog"))]
-fn get_input_udp(_config: &Config) -> ! {
-    panic!("Support for syslog is not compiled in")
-}
-
-#[cfg(feature = "file")]
-fn get_input_file(config: &Config) -> Box<dyn Input> {
-    Box::new(FileInput::new(&config)) as Box<dyn Input>
-}
-
-#[cfg(not(feature = "file"))]
-fn get_input_file(_config: &Config) -> ! {
-    panic!("Support for file is not compiled in")
-}
-
-fn get_input(input_type: &str, config: &Config) -> Box<dyn Input> {
-    match input_type {
-        "redis" => get_input_redis(config),
-        "stdin" => Box::new(StdinInput::new(config)) as Box<dyn Input>,
-        "tcp" | "syslog-tcp" => get_input_tcp(config),
-        "tcp_co" | "tcpco" | "syslog-tcp_co" | "syslog-tcpco" => get_input_tcpco(config),
-        "tls" | "syslog-tls" => get_input_tls(config),
-        "tls_co" | "tlsco" | "syslog-tls_co" | "syslog-tlsco" => get_input_tlsco(config),
-        "udp" => get_input_udp(config),
-        "file" => get_input_file(config),
-        _ => panic!("Invalid input type: {}", input_type),
-    }
-}
-
-#[cfg(feature = "kafka-output")]
-fn get_output_kafka(config: &Config) -> Box<dyn Output> {
-    Box::new(KafkaOutput::new(config)) as Box<dyn Output>
-}
-
-#[cfg(not(feature = "kafka-output"))]
-fn get_output_kafka(_config: &Config) -> ! {
-    panic!("Support for Kafka hasn't been compiled in")
-}
-
-#[cfg(all(feature = "file", not(test)))]
-fn get_output_file(config: &Config) -> Box<dyn Output> {
-    Box::new(FileOutput::new(config)) as Box<dyn Output>
-}
-
-#[cfg(all(not(feature = "file"), not(test)))]
-fn get_output_file(_config: &Config) -> ! {
-    panic!("Support for file hasn't been compiled in")
-}
-
+mod factory;
 #[cfg(all(feature = "file", test))]
-pub fn get_output_file(config: &Config) -> Box<dyn Output> {
-    Box::new(FileOutput::new(config)) as Box<dyn Output>
-}
-
-#[cfg(all(not(feature = "file"), test))]
-pub fn get_output_file(_config: &Config) -> ! {
-    panic!("Support for file hasn't been compiled in")
-}
-
-#[cfg(feature = "tls")]
-fn get_output_tls(config: &Config) -> Box<dyn Output> {
-    Box::new(TlsOutput::new(config)) as Box<dyn Output>
-}
-
-#[cfg(not(feature = "tls"))]
-fn get_output_tls(_config: &Config) -> ! {
-    panic!("Support for tls hasn't been compiled in")
-}
-
-fn get_output(
-    output_type: &str,
-    config: &Config,
-    normalization: Option<&Normalization>,
-) -> Box<dyn Output> {
-    if let Some(normalization) = normalization {
-        assert_eq!(
-            output_type, "nats",
-            "Syslog normalized at the collector is published to NATS; output.type must be \"nats\""
-        );
-        return normalized_output(config, normalization);
-    }
-    match output_type {
-        "stdout" | "debug" => Box::new(DebugOutput::new(config)) as Box<dyn Output>,
-        "kafka" => get_output_kafka(config),
-        "nats" => {
-            #[cfg(feature = "nats-output")]
-            {
-                Box::new(output::NATSOutput::new(config)) as Box<dyn Output>
-            }
-            #[cfg(not(feature = "nats-output"))]
-            {
-                panic!("Support for NATS output hasn't been compiled in")
-            }
-        }
-        "tls" | "syslog-tls" => get_output_tls(config),
-        "file" => get_output_file(config),
-        _ => panic!("Invalid output type: {}", output_type),
-    }
-}
-
-#[cfg(feature = "capnp-recompile")]
-fn get_capnp_encoder(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(CapnpEncoder::new(config)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(not(feature = "capnp-recompile"))]
-fn get_capnp_encoder(_config: &Config) -> ! {
-    panic!("Support for CapNProto hasn't been compiled in")
-}
-
-#[cfg(feature = "gelf")]
-fn get_gelf_encoder(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(GelfEncoder::new(config)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(not(feature = "gelf"))]
-fn get_gelf_encoder(_config: &Config) -> ! {
-    panic!("Support for Gelf hasn't been compiled in")
-}
-
-#[cfg(feature = "gelf")]
-fn get_gelf_decoder(config: &Config) -> Box<dyn Decoder + Send> {
-    Box::new(GelfDecoder::new(config)) as Box<dyn Decoder + Send>
-}
-
-#[cfg(not(feature = "gelf"))]
-fn get_gelf_decoder(_config: &Config) -> ! {
-    panic!("Support for Gelf hasn't been compiled in")
-}
-
-#[cfg(feature = "ltsv")]
-fn get_ltvs_encoder(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(LTSVEncoder::new(config)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(not(feature = "ltsv"))]
-fn get_ltvs_encoder(_config: &Config) -> ! {
-    panic!("Support for Gelf hasn't been compiled in")
-}
-
-#[cfg(feature = "ltsv")]
-fn get_ltvs_decoder(config: &Config) -> Box<dyn Decoder + Send> {
-    Box::new(LTSVDecoder::new(config)) as Box<dyn Decoder + Send>
-}
-
-#[cfg(not(feature = "ltsv"))]
-fn get_ltvs_decoder(_config: &Config) -> ! {
-    panic!("Support for Gelf hasn't been compiled in")
-}
-
-#[cfg(feature = "rfc5424")]
-fn get_decoder_rfc5424(config: &Config) -> Box<dyn Decoder + Send> {
-    Box::new(RFC5424Decoder::new(config)) as Box<dyn Decoder + Send>
-}
-
-#[cfg(all(feature = "rfc3164", feature = "rfc5424"))]
-fn get_decoder_auto(config: &Config) -> Box<dyn Decoder + Send> {
-    Box::new(AutoDecoder::new(config)) as Box<dyn Decoder + Send>
-}
-
-#[cfg(not(all(feature = "rfc3164", feature = "rfc5424")))]
-fn get_decoder_auto(_config: &Config) -> ! {
-    panic!("Support for auto syslog decoding requires rfc3164 and rfc5424")
-}
-
-#[cfg(feature = "rfc5424")]
-fn get_encoder_rfc5424(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(RFC5424Encoder::new(config)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(feature = "passthrough")]
-fn get_encoder_passthrough(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(PassthroughEncoder::new(config)) as Box<dyn Encoder + Send>
-}
-
+pub use factory::get_output_file;
+use factory::*;
 #[cfg(all(feature = "rfc3164", test))]
-pub fn get_decoder_rfc3164(config: &Config) -> Box<dyn Decoder + Send> {
-    Box::new(RFC3164Decoder::new(config)) as Box<dyn Decoder + Send>
-}
-#[cfg(all(feature = "rfc3164", test))]
-pub fn get_encoder_rfc3164(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(RFC3164Encoder::new(config)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(all(feature = "rfc3164", not(test)))]
-fn get_decoder_rfc3164(config: &Config) -> Box<dyn Decoder + Send> {
-    Box::new(RFC3164Decoder::new(config)) as Box<dyn Decoder + Send>
-}
-#[cfg(all(feature = "rfc3164", not(test)))]
-fn get_encoder_rfc3164(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(RFC3164Encoder::new(config)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(not(feature = "rfc5424"))]
-fn get_decoder_rfc5424(_config: &Config) -> ! {
-    panic!("Support for rfc5424 hasn't been compiled in")
-}
-
-#[cfg(not(feature = "rfc3164"))]
-fn get_decoder_rfc3164(_config: &Config) -> ! {
-    panic!("Support for rfc3164 hasn't been compiled in")
-}
-
-#[cfg(not(feature = "rfc3164"))]
-fn get_encoder_rfc3164(_config: &Config) -> ! {
-    panic!("Support for rfc3164 hasn't been compiled in")
-}
-
-#[cfg(not(feature = "rfc3164"))]
-fn get_encoder_rfc5424(_config: &Config) -> ! {
-    panic!("Support for rfc3164 hasn't been compiled in")
-}
-
-#[cfg(not(feature = "passthrough"))]
-fn get_encoder_passthrough(_config: &Config) -> ! {
-    panic!("Support for passthrough hasn't been compiled in")
-}
+pub use factory::{get_decoder_rfc3164, get_encoder_rfc3164};
 
 /// Validate that the time format used are in
 /// conform to https://docs.rs/time/0.3.7/time/format_description/index.html
@@ -462,10 +196,8 @@ pub fn start_pipeline(config_toml: &str) {
     start_with_grpc(parse_embedded_config(config_toml), false, None);
 }
 
-/// [`start_pipeline`], with records normalized here and published as OTLP
-/// batches on the normalized form of `output.nats_subject`. Until a ruleset
-/// is active, records are published as GELF on `output.nats_subject`.
-/// `output.format` is not used.
+/// Start the OTLP syslog publisher with a live ruleset. The default
+/// mapping handles records received before the first ruleset arrives.
 #[cfg(feature = "nats-output")]
 pub fn start_normalized_pipeline(config_toml: &str, normalization: Normalization) {
     start_with_grpc(
@@ -476,18 +208,8 @@ pub fn start_normalized_pipeline(config_toml: &str, normalization: Normalization
 }
 
 #[cfg(feature = "nats-output")]
-fn normalized_output(config: &Config, _normalization: &Normalization) -> Box<dyn Output> {
-    Box::new(output::NATSOutput::normalized(config)) as Box<dyn Output>
-}
-
-#[cfg(feature = "nats-output")]
 fn normalized_encoder(config: &Config, normalization: &Normalization) -> Box<dyn Encoder + Send> {
     Box::new(normalized::NormalizedEncoder::new(config, normalization)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(not(feature = "nats-output"))]
-fn normalized_output(_config: &Config, normalization: &Normalization) -> Box<dyn Output> {
-    match *normalization {}
 }
 
 #[cfg(not(feature = "nats-output"))]
@@ -503,14 +225,22 @@ pub fn health_tls_config(
 }
 
 fn start_with_grpc(config: Config, grpc_enabled: bool, normalization: Option<Normalization>) {
-    let listeners = configured_listeners(&config, normalization.as_ref());
     let output_format = output_format(&config);
     let output_type = config
         .lookup("output.type")
         .map_or(DEFAULT_OUTPUT_TYPE, |x| {
             x.as_str().expect("output.type must be a string")
         });
-    let output = get_output(output_type, &config, normalization.as_ref());
+    #[cfg(feature = "nats-output")]
+    let normalization = match output_type {
+        "nats" => Some(normalization.unwrap_or_default()),
+        _ if normalization.is_some() => {
+            panic!("Syslog rule evaluation requires output.type = nats")
+        }
+        _ => None,
+    };
+    let listeners = configured_listeners(&config, normalization.as_ref());
+    let output = get_output(output_type, &config);
     let output_framing = match config.lookup("output.framing") {
         Some(framing) => framing.as_str().expect("output.framing must be a string"),
         None => match (output_format, output_type) {

@@ -13,18 +13,19 @@ Use this page to choose those limits from the number of devices and the longest
 outage you want to survive.
 
 :::warning
-Messages stored during an outage are not sent to ServiceRadar automatically yet.
-Current releases keep them on the leaf, and only messages received after the
-connection returns arrive in ServiceRadar. Automatic delivery is tracked in
-[issue #7836](https://github.com/carverauto/serviceradar/issues/7836). The limits
-on this page decide what is still on the leaf to deliver.
+For an enrolled leaf with a unique JetStream domain and a configured hub
+source, the hub copies the backlog when the connection returns. Verify that
+the hub stream lists the leaf as a source and that its lag falls after
+reconnect. A local acknowledgement alone does not guarantee delivery. The
+hub cannot recover messages that expired or were evicted on the leaf first.
 :::
 
 ## What the leaf stores
 
 | Stream | Data | Default limits | When the stream is full |
 |---|---|---|---|
-| `events` | Syslog, SNMP traps, OpenTelemetry | 2 GiB and 30 minutes if OpenTelemetry is enabled; none for a new stream without it | Oldest messages are deleted |
+| `events` | Syslog, OpenTelemetry | 2 GiB by default. OpenTelemetry also sets a 30-minute age limit | Oldest messages are deleted |
+| `SNMP_TRAPS` | Compressed SNMP notifications | 256 MiB on a provisioned leaf, no age limit | New batches are refused and trapd spools locally |
 | `flows` | NetFlow, sFlow, IPFIX | 3 GiB with `jetstream-sizes.env`, otherwise 1 GiB or 10 GiB (see Step 3); 6 hours, or 2 hours if the collector package was installed first | Oldest records are deleted |
 | `ARANCINI_CAUSAL` | BMP routing updates | 2 GiB with the packaged environment file, otherwise 10 GiB; 24 hours | New updates are refused |
 
@@ -36,15 +37,11 @@ Three things to know before you plan:
 
 - **The first limit reached wins.** Raising the size does nothing if the age limit
   is still 30 minutes, and the other way round.
-- **`events` is shared.** Busy OpenTelemetry traces or metrics can push out syslog
-  and traps. Add them up when you size it.
-- **Without OpenTelemetry, a new `events` stream has no limit of its own.** When
-  only the syslog or trap collector writes to it, it keeps growing until the store
-  is full, also while the site is connected, and then blocks the other streams
-  too. A stream that already has limits from an earlier OpenTelemetry collector
-  keeps them after OpenTelemetry is turned off, and drops old messages at those
-  limits, so a larger store does not help it. Step 3 explains how to set limits
-  in both cases.
+- **The events stream is shared.** Include syslog and OpenTelemetry in the same budget.
+- **Check the stream owner.** The syslog collector sets the size only on an
+  unclaimed stream. Without an override it keeps any positive size, or sets
+  2 GiB on a new or unlimited stream. It preserves age limits and owner-managed
+  sizes. Core provisions the separate trap queue for enrolled trap collectors.
 
 ## What leaf storage does not cover
 
@@ -60,7 +57,7 @@ Three things to know before you plan:
 
 ## Step 1: Estimate how much the site stores
 
-### Syslog and traps
+### Syslog
 
 This table assumes that a device sends one message every 10 seconds on average
 and that a stored message takes 500 bytes.
@@ -172,6 +169,10 @@ SERVICERADAR_JS_FLOWS_MAX_BYTES=18000000000
 SERVICERADAR_JS_ARANCINI_CAUSAL_MAX_BYTES=2147483648
 ```
 
+For syslog, use the same size on every host sharing
+the stream. An empty variable counts as unset. Any other value must be a
+positive integer in bytes. Whitespace alone fails startup.
+
 **Ages** go in each collector's own configuration, in seconds. Four days is
 345600.
 
@@ -180,15 +181,27 @@ SERVICERADAR_JS_ARANCINI_CAUSAL_MAX_BYTES=2147483648
 | `events` | `/etc/serviceradar/otel.toml`, in `[nats]` | `max_age_secs = 345600` |
 | `flows` | `/etc/serviceradar/flow-collector.json` | `"stream_max_age_secs": 345600` |
 
-Only OpenTelemetry sets `events` limits at startup. Set `enabled = true` under
-`[otel]` in `/etc/serviceradar/log-collector.toml`. At a trap-only site, read the
-[backlog warning](#after-a-reinstall) before installing the managed OpenTelemetry
-log collector against the same leaf. Then set the limits in its files.
+Only OpenTelemetry sets the `events` age limit at startup. Set `enabled = true` under
+`[otel]` in `/etc/serviceradar/log-collector.toml`.
 
 Leave the BMP age at 24 hours. That stream refuses new updates when it is full
 and closes the router's BMP session, so a longer age makes that more likely.
 
-Restart the collectors you changed, and the BMP collector at sites that use it:
+### Before upgrading or restarting collectors
+
+Check the backlog. Applying a size below the stored bytes
+immediately evicts the oldest messages. This includes the first start after
+an upgrade from an unlimited stream. If you need that backlog, let it drain
+or set a larger size that fits the store before upgrading.
+
+Use the generated `log-collector.toml` with its matching `flowgger.toml`
+or `otel.toml`. A syslog collector on a leaf reads the rule bucket in
+the `hub` domain and publishes OTLP protobuf on `logs.normalized.syslog`
+to its local `events` stream. The receiver keeps applying its last rules
+during a hub outage. Restarting it during that outage clears those rules
+from memory. Built-in field mapping continues until the rules return.
+
+Restart the collectors you changed. Include the BMP collector at sites that use it.
 
 ```bash
 sudo systemctl restart serviceradar-log-collector
@@ -223,15 +236,21 @@ sudo sh -c 'grep -oE "\"(max_bytes|max_age)\":-?[0-9]+" /var/lib/nats/jetstream/
 0 means no limit; four days is 345600000000000.
 
 If the values are not the ones you set, look in the collectors' log files for
-errors. The files also hold older lines, so look at the newest ones:
+errors or warnings. The files also hold older lines, so look at the newest ones:
 
 ```bash
-sudo sh -c 'grep -iE "insufficient|failed to update stream" /var/log/serviceradar/log-collector*.log /var/log/serviceradar/flow-collector*.log /var/log/serviceradar/bmp-collector*.log 2>/dev/null'
+sudo sh -c 'grep -iE "insufficient|failed to update stream|keeps max_bytes=|configuration is managed elsewhere" /var/log/serviceradar/log-collector*.log /var/log/serviceradar/flow-collector*.log /var/log/serviceradar/bmp-collector*.log 2>/dev/null'
 ```
 
 - `insufficient storage resources available` means the stream sizes do not fit in
   the leaf store. Raise `max_file_store`, or lower a stream size.
 - `insufficient resources` means the leaf store is full and new messages are being
   refused. Raise `max_file_store`.
+- `configuration is managed elsewhere` means the collector verified that the
+  existing stream covers its subjects and continued without resizing it.
+- `keeps max_bytes=` means a syslog collector could not resize an
+  existing unclaimed stream and left its previous limit in place. Check the
+  reason on the same line, then check `SERVICERADAR_JS_EVENTS_MAX_BYTES`,
+  `max_file_store`, or the collector's JetStream permissions.
 
 Check free disk space again after a week of normal use.

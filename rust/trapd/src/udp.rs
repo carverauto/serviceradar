@@ -34,13 +34,8 @@ pub struct UdpBatchReceiver {
 impl UdpBatchReceiver {
     /// Binds a UDP socket at `addr`, requests `desired_rcvbuf` bytes, and
     /// records the granted size in `metrics`.
-    pub fn bind(
-        addr: SocketAddr,
-        desired_rcvbuf: usize,
-        reuse_port: bool,
-        metrics: &Arc<Metrics>,
-    ) -> Result<Self> {
-        let socket = bind_socket(addr, reuse_port)
+    pub fn bind(addr: SocketAddr, desired_rcvbuf: usize, metrics: &Arc<Metrics>) -> Result<Self> {
+        let socket = UdpSocket::bind(addr)
             .with_context(|| format!("failed to bind UDP trap socket on {addr}"))?;
         socket.set_read_timeout(Some(Duration::from_millis(20)))?;
 
@@ -230,108 +225,6 @@ impl UdpBatchReceiver {
             let _ = self.last_raw_drops;
         }
     }
-}
-
-fn bind_socket(addr: SocketAddr, reuse_port: bool) -> io::Result<UdpSocket> {
-    if !reuse_port {
-        return UdpSocket::bind(addr);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::fd::FromRawFd;
-        let domain = match addr {
-            SocketAddr::V4(_) => libc::AF_INET,
-            SocketAddr::V6(_) => libc::AF_INET6,
-        };
-        #[cfg(target_os = "linux")]
-        let sock_type = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
-        #[cfg(not(target_os = "linux"))]
-        let sock_type = libc::SOCK_DGRAM;
-        let fd = unsafe { libc::socket(domain, sock_type, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        #[cfg(not(target_os = "linux"))]
-        unsafe {
-            let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        }
-        let socket = unsafe { UdpSocket::from_raw_fd(fd) };
-        let one: libc::c_int = 1;
-        unsafe {
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_REUSEADDR,
-                (&one as *const libc::c_int).cast(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            );
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_REUSEPORT,
-                (&one as *const libc::c_int).cast(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            );
-        }
-        bind_raw(fd, addr)?;
-        Ok(socket)
-    }
-    #[cfg(not(unix))]
-    {
-        UdpSocket::bind(addr)
-    }
-}
-
-#[cfg(unix)]
-fn bind_raw(fd: libc::c_int, addr: SocketAddr) -> io::Result<()> {
-    match addr {
-        SocketAddr::V4(v4) => {
-            let sin = libc::sockaddr_in {
-                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-                sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
-                sin_family: libc::AF_INET as libc::sa_family_t,
-                sin_port: v4.port().to_be(),
-                sin_addr: libc::in_addr {
-                    s_addr: u32::from_ne_bytes(v4.ip().octets()),
-                },
-                sin_zero: [0; 8],
-            };
-            let rc = unsafe {
-                libc::bind(
-                    fd,
-                    (&sin as *const libc::sockaddr_in).cast(),
-                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                )
-            };
-            if rc < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        SocketAddr::V6(v6) => {
-            let sin6 = libc::sockaddr_in6 {
-                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-                sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
-                sin6_family: libc::AF_INET6 as libc::sa_family_t,
-                sin6_port: v6.port().to_be(),
-                sin6_flowinfo: v6.flowinfo(),
-                sin6_addr: libc::in6_addr {
-                    s6_addr: v6.ip().octets(),
-                },
-                sin6_scope_id: v6.scope_id(),
-            };
-            let rc = unsafe {
-                libc::bind(
-                    fd,
-                    (&sin6 as *const libc::sockaddr_in6).cast(),
-                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                )
-            };
-            if rc < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-    }
-    Ok(())
 }
 
 fn configure_rcvbuf(socket: &UdpSocket, desired: usize) -> usize {

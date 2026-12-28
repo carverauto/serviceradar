@@ -55,17 +55,15 @@ change is made on the hub side, and the leaf host is not touched.
 - Affected code: a new leaf reader, `StableId`,
   `RetryLimit` and the BMP session projector in `serviceradar_core`;
   `ManagedComponentNatsPermissions` and `ManagedCertificateAuthorization`;
-  `CollectorBundleGenerator`; flowgger and trapd stream limits and the trapd
-  systemd unit; the CLI's `mergeManagedConfiguration`; core's NATS grants in the
+  `CollectorBundleGenerator`; Flowgger stream limits; the CLI's `mergeManagedConfiguration`; core's NATS grants in the
   Helm chart; the edge site page.
 - Related changes:
   - `add-rust-telemetry-writer`: the writer replaces EventWriter and must read
     leaves the same way. Task 7.3 adds the gate cases there.
-  - `add-snmp-trap-engine-and-mib-library`: this change delivers its grant
-    prerequisite and does not change its design. Today's edge `trapd` publishes
-    `logs.snmp` to the leaf's `events` stream and is read like any other leaf
-    message. Only the future `SNMP_TRAPS` engine, after that change's task 6.14,
-    waits for the hub's acknowledgement.
+  - `add-snmp-trap-engine-and-mib-library`: edge `trapd` publishes compressed
+    OTLP to `traps.snmp.v1.<partition>.<block>`. The local `SNMP_TRAPS` queue
+    accepts those batches during an outage. The hub sources the queue after
+    reconnect. Its acknowledgement releases the leaf copy.
   - `add-hosted-edge-leaf-connectivity`: this change delivers its open task 4.3
     for managed leaves.
   - `add-token-edge-leaf-onboarding`: this change owns the leaf's hub grant; that

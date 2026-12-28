@@ -15,7 +15,7 @@ defmodule ServiceRadar.Observability.Zen.RuleBundleTest do
     assert RuleBundle.digest("events", "logs.syslog", []) == @empty_digest
 
     refute RuleBundle.digest("events", "logs.syslog", [@second, @first]) == @two_rule_digest
-    refute RuleBundle.digest("events", "logs.snmp", [@first, @second]) == @two_rule_digest
+    refute RuleBundle.digest("events", "logs.otel", [@first, @second]) == @two_rule_digest
   end
 
   test "the document carries each rule as JDM text under the digest of its content" do

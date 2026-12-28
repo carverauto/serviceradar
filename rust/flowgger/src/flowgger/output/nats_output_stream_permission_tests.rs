@@ -1,7 +1,6 @@
 //! Startup against a broker that does not let the output change the stream.
 
 use super::*;
-use std::ffi::OsStr;
 
 /// The owner may do anything; everyone else may not create or update a stream.
 const PERMISSIONS: &str = r#"
@@ -20,7 +19,7 @@ authorization {
 }
 "#;
 
-/// Runs an output that publishes to `synthetic.logs` and wants another replica
+/// Runs an output that publishes to `logs.normalized.syslog` and wants another replica
 /// count than its stream, which stores `stream_subject`, has.
 fn run_output(stream_subject: &str) -> Result<(), String> {
     let runtime = RtBuilder::new_current_thread()
@@ -28,10 +27,7 @@ fn run_output(stream_subject: &str) -> Result<(), String> {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let permissions = directory.path().join("nats.conf");
-        std::fs::write(&permissions, PERMISSIONS).unwrap();
-        let mut broker = Broker::start_with(&[OsStr::new("-c"), permissions.as_os_str()]);
+        let mut broker = Broker::start_with_store::<&str>(5_000_000_000, PERMISSIONS, &[]);
         broker
             .connect_with(|| {
                 ConnectOptions::with_user_and_password("owner".into(), "synthetic".into())
@@ -56,8 +52,8 @@ fn run_output(stream_subject: &str) -> Result<(), String> {
 
 #[test]
 fn refused_update_is_accepted_only_when_the_stream_covers_the_published_subject() {
-    run_output("synthetic.>").expect("a stream that covers the subject is usable as it is");
+    run_output("logs.normalized.>").expect("a stream that covers the subject is usable as it is");
 
     let error = run_output("synthetic.other").unwrap_err();
-    assert!(error.contains(r#"["synthetic.logs"]"#), "{error}");
+    assert!(error.contains(r#"["logs.normalized.syslog"]"#), "{error}");
 }

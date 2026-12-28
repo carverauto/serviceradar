@@ -102,10 +102,10 @@ func NewAccountSigner(operator *Operator) *AccountSigner {
 			{From: "events.>", To: "{{namespace}}.events.>"},
 
 			// Flowgger (syslog collector)
-			{From: "logs.syslog.>", To: "{{namespace}}.logs.syslog.>"},
+			{From: "logs.normalized.syslog", To: "{{namespace}}.logs.normalized.syslog"},
 
 			// Trapd (SNMP trap receiver)
-			{From: "logs.snmp.>", To: "{{namespace}}.logs.snmp.>"},
+			{From: "traps.snmp.v1.>", To: "{{namespace}}.traps.snmp.v1.>"},
 
 			// NetFlow/sFlow/IPFIX collector
 			{From: "netflow.>", To: "{{namespace}}.netflow.>"},

@@ -1,9 +1,7 @@
 {
   "listen_addr": "0.0.0.0:162",
   "nats_url": "tls://nats:4222",
-  "nats_creds_file": "/etc/serviceradar/creds/platform.creds",
-  "stream_name": "events",
-  "subject": "logs.snmp",
+  "nats_creds_file": "/etc/serviceradar/creds/trapd.creds",
   "nats_security": {
     "cert_file": "/etc/serviceradar/certs/trapd.pem",
     "key_file": "/etc/serviceradar/certs/trapd-key.pem",

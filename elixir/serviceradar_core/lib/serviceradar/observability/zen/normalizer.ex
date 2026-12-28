@@ -17,7 +17,6 @@ defmodule ServiceRadar.Observability.Zen.Normalizer do
       "syslog_severity",
       "cef_severity"
     ],
-    "logs.snmp" => ["passthrough", "snmp_severity"],
     "logs.otel" => ["passthrough"],
     "logs.internal.health" => ["passthrough"],
     "logs.internal.jobs" => ["passthrough"],

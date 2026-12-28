@@ -13,13 +13,13 @@ tests:
           path: metadata.name
           value: serviceradar-trapd-external
 
-  - it: defaults to legacy-json output and shipped MIB catalog path
+  - it: uses the shipped MIB catalog without a wire format override
     asserts:
-      - contains:
+      - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: TRAPD_OUTPUT_FORMAT
-            value: legacy-json
+          any: true
         documentSelector:
           path: kind
           value: Deployment
@@ -41,7 +41,6 @@ tests:
   - it: mounts writable trapd state directory and wires engine env vars
     set:
       partitionId: site01
-      trapd.outputFormat: otlp-v1
       trapd.shippedCatalogPath: /usr/share/serviceradar/mibs/catalog.bin
     asserts:
       - contains:
@@ -57,6 +56,14 @@ tests:
           content:
             name: trapd-state
             mountPath: /var/lib/serviceradar/trapd
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_SPOOL_PERSISTENT
+            value: "false"
         documentSelector:
           path: kind
           value: Deployment
@@ -79,16 +86,43 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TRAPD_OUTPUT_FORMAT
-            value: otlp-v1
-        documentSelector:
-          path: kind
-          value: Deployment
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
             name: TRAPD_SHIPPED_CATALOG_PATH
             value: /usr/share/serviceradar/mibs/catalog.bin
         documentSelector:
           path: kind
           value: Deployment
+  - it: keeps the spool on its dedicated claim across pod replacement
+    set:
+      trapd.existingClaim: example-trap-spool
+      trapd.replicaCount: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRAPD_SPOOL_PERSISTENT
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: trapd-state
+            persistentVolumeClaim:
+              claimName: example-trap-spool
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+        documentSelector:
+          path: kind
+          value: Deployment
+  - it: refuses a shared spool for multiple receivers
+    set:
+      trapd.existingClaim: example-trap-spool
+      trapd.replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorMessage: trapd.existingClaim requires trapd.replicaCount=1 so only one receiver owns the spool

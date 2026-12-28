@@ -30,9 +30,6 @@ import (
 	"time"
 )
 
-// Sentinel errors for per-agent / per-partition credential generation. These
-// satisfy err113 by giving callers stable wrap targets to inspect with
-// errors.Is rather than matching dynamic error strings.
 func runNatsBootstrapVerify(cfg *CmdConfig) error {
 	configPath := cfg.NATSConfigPath
 	if configPath == "" {

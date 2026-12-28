@@ -58,7 +58,7 @@ serviceradar-datasvc: gRPC API for the NATS JetStream Data (KV/Object Store) ser
 serviceradar-otel: lightweight OTEL processor, receives OTEL logs, traces, and metrics, puts messages on the NATS JetStream message bus for processing by consumers.
 serviceradar-zen: GoRules/zenEngine based stateless rule engine -- used to transform syslog messages and other events, transformed messages are emitted as OTEL logs or OCSF events and placed into a new NATS JetStream stream to be processed by database consumers.
 serviceradar-db-event-writer: NATS JetStream consumer, processes messages off of the message queues and inserts data in batches into the CNPG database. Scales horizontally due to use of subscription queue groups in NATS JetStream.
-serviceradar-flowgger: SYSLOG/Gelf receiver, receives messages and places them on NATS JetStream stream for processing by serviceradar-zen.
+serviceradar-flowgger: Syslog/GELF receiver. See the [syslog pipeline](../docs/syslog.md#event-pipeline).
 serviceradar-agent (Netperf): Active network performance testing runs embedded in serviceradar-agent using mTLS on TCP/5199 with Ed25519-signed NetperfPermitV1 tokens and HMAC-SHA256 over UDP/5199, publishing metrics through the durable edge-record pipeline. (Standalone serviceradar-rperf and serviceradar-rperf-checker are retired.)
 serviceradar-agent (SNMP): Periodically polls SNMP OIDs via the embedded collector, forwarding data through the agent/gateway system to Core for storage.
 serviceradar-srql: ServiceRadar Query Language (SRQL) is our API and SQL translator that provides an intuitive key-based query language for retrieving data from the database. Used to create composable dashboards in web-ui.

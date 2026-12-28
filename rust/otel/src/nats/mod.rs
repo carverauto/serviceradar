@@ -93,24 +93,7 @@ pub const ENV_MAX_BYTES_SUFFIX: &str = "MAX_BYTES";
 /// Suffix of the environment variable that overrides a stream's replica count.
 pub const ENV_REPLICAS_SUFFIX: &str = "REPLICAS";
 
-/// Name of the environment variable that overrides a size of `stream`:
-/// `SERVICERADAR_JS_<STREAM>_<SUFFIX>`, where `<STREAM>` is the stream name
-/// upper-cased with every non-alphanumeric character replaced by `_`. For the
-/// default `events` stream this yields `SERVICERADAR_JS_EVENTS_MAX_BYTES` and
-/// `SERVICERADAR_JS_EVENTS_REPLICAS`.
-pub fn stream_env_var(stream: &str, suffix: &str) -> String {
-    let stream: String = stream
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("SERVICERADAR_JS_{stream}_{suffix}")
-}
+pub use serviceradar_cert_policy::nats_stream_limit::stream_env_var;
 
 /// Reads an environment variable for [`NATSConfig::apply_env_overrides`].
 ///

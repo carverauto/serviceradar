@@ -89,7 +89,6 @@ JetStream sizing values
 - The shared `events` stream is created and reconciled by multiple services. The important knobs are:
   - `logCollector.streamReplicas`
   - `logCollector.streamMaxBytes` (profile default: 2 GiB in `small`)
-  - `trapd.streamReplicas`
 - Dedicated **`flows`** stream (owned by flow-collector; isolated from logs/OTEL on `events`):
   - `flowCollector.config.stream_name` (default `flows`)
   - `flowCollector.config.stream_replicas`

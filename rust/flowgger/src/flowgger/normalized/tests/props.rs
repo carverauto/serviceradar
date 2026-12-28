@@ -46,7 +46,7 @@ fn structured_data(tc: &TestCase) -> StructuredData {
     }
 }
 
-fn any_record(tc: &TestCase) -> Record {
+pub(super) fn any_record(tc: &TestCase) -> Record {
     let elements = tc.draw(gs::optional(gs::integers::<usize>().max_value(3)));
     Record {
         ts: tc.draw(finite()),
@@ -99,26 +99,29 @@ pub(super) fn copy(record: &Record) -> Record {
     }
 }
 
-/// The JSON text of `value`, read back: both sides of a comparison then pass
-/// through the same number parser.
-fn as_published(value: &Value) -> Value {
-    serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap()
-}
-
-/// Custom rules read any field, so for every record a decoder can produce the
-/// collector's rules get exactly the record JSON mode publishes.
+/// A missing ruleset still yields exactly one OTLP record. Only the
+/// configured transport address can identify the source.
 #[hegel::test]
-fn the_rules_see_what_json_mode_publishes_for_any_record(tc: TestCase) {
-    let config = Config::from_string(
-        "[output]\npartition = \"default\"\n[output.gelf_extra]\nsite = \"SITE01\"\n",
-    )
-    .unwrap();
-    let record = any_record(&tc);
-    let encoder = encoder(&config, active(&[]));
-
+fn startup_retains_the_sender_and_body(tc: TestCase) {
+    let mut record = any_record(&tc);
+    let text = record.msg.take().unwrap_or_else(|| "-".to_owned());
+    let expected = text.replace('\0', "\u{fffd}");
+    record.msg = Some(text);
+    record.remote_addr = Some("2001:db8::7".to_owned());
+    let encoder = encoder(
+        &config(),
+        Arc::new(ActiveRules::new("events", "logs.syslog")),
+    );
+    let (digest, request) = decode(&encoder.encode(record).unwrap());
+    assert_eq!(digest, "");
+    let row = only_record(&request);
     assert_eq!(
-        as_published(&encoder.gelf(&record).to_value()),
-        gelf_mode(&config, copy(&record))
+        attribute(row, "serviceradar.column.source_ip"),
+        Some(&otlp::any_value::Value::String("2001:db8::7".into()))
+    );
+    assert_eq!(
+        row.body.as_ref().unwrap().value.as_ref(),
+        Some(&otlp::any_value::Value::String(expected))
     );
 }
 
@@ -131,7 +134,7 @@ fn framed_record(ruleset: &str, body: &str) -> Vec<u8> {
 /// records, and a batch exceeds a limit only by being one oversized record.
 #[hegel::test]
 fn batches_keep_every_record_in_order_within_their_limits(tc: TestCase) {
-    const RULESETS: [&str; 3] = ["sha256:a", "sha256:b", "sha256:c"];
+    const RULESETS: [&str; 4] = ["", "sha256:a", "sha256:b", "sha256:c"];
     let limits = Limits {
         records: tc.draw(gs::integers::<usize>().min_value(1).max_value(8)),
         bytes: tc.draw(gs::integers::<usize>().min_value(1).max_value(200)),
@@ -254,7 +257,7 @@ fn any_object_a_rule_returns_maps_to_one_record(tc: TestCase) {
     let received = tc.draw(gs::integers::<u64>());
 
     let request = otlp::ExportLogsServiceRequest {
-        resource_logs: vec![row::resource_logs(&normalized, received)],
+        resource_logs: vec![row::resource_logs(&normalized, None, received)],
     };
     let decoded =
         otlp::ExportLogsServiceRequest::decode(request.encode_to_vec().as_slice()).unwrap();
@@ -313,7 +316,7 @@ fn the_stored_time_is_the_senders_unless_its_clock_is_wrong(tc: TestCase) {
         normalized.insert("_syslog_format".to_owned(), json!(format));
     }
     let received = u64::try_from(received_seconds).unwrap() * 1_000_000_000 + received_nanos;
-    let resource = row::resource_logs(&normalized, received);
+    let resource = row::resource_logs(&normalized, None, received);
     let request = otlp::ExportLogsServiceRequest {
         resource_logs: vec![resource],
     };
@@ -459,7 +462,7 @@ fn write_parity_corpus(tc: TestCase) {
         .unwrap();
     let (_, request) = frame::decode(&frame).unwrap();
     let case = json!({
-        "gelf": gelf_mode(&config, record),
+        "rule_input": encoder(&config,active(&[])).rule_input(&record).to_value(),
         "otlp": base64::engine::general_purpose::STANDARD.encode(request),
         "received_unix_nano": received,
         "rules": rules,

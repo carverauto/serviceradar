@@ -647,18 +647,7 @@ data:
             user: "CN=serviceradar-log-collector,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
             permissions: {
               publish: {
-                allow: ["logs.syslog", "otel.>", "logs.otel", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.>"]
-              }
-              subscribe: {
-                allow: ["$JS.API.>", "_INBOX.>"]
-              }
-            }
-          },
-          {
-            user: "CN=serviceradar-flowgger,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
-            permissions: {
-              publish: {
-                allow: ["logs.syslog", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.>"]
+                allow: ["logs.normalized.syslog", "otel.>", "logs.otel", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.>"]
               }
               subscribe: {
                 allow: ["$JS.API.>", "_INBOX.>"]
@@ -680,10 +669,10 @@ data:
             user: "CN=serviceradar-trapd,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
             permissions: {
               publish: {
-                allow: ["logs.snmp", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.>"]
+                allow: ["traps.snmp.v1.{{ include "serviceradar.trapPartitionToken" (coalesce .Values.partitionId $agentVals.partitionId "default") }}.*", "metrics.trapd.*"]
               }
               subscribe: {
-                allow: ["$JS.API.>", "_INBOX.>"]
+                allow: ["_INBOX.>"]
               }
             }
           },
@@ -796,12 +785,6 @@ data:
       {
         "listen_addr": "0.0.0.0:162",
         "nats_url": "tls://serviceradar-nats.{{ $ns }}.svc.cluster.local:4222",
-      {{ if .Values.natsCreds.platform }}
-        "nats_creds_file": "/etc/serviceradar/creds/platform.creds",
-      {{ end }}
-        "stream_name": "events",
-        "stream_replicas": {{ include "serviceradar.jetstreamEffectiveReplicas" (dict "root" . "value" (default 1 .Values.trapd.streamReplicas) "what" "trapd.streamReplicas") }},
-        "subject": "logs.snmp",
         "nats_security": {
           "mode": "mtls",
           "cert_dir": "/etc/serviceradar/certs",

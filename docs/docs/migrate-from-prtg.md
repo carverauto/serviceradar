@@ -120,7 +120,7 @@ Run ServiceRadar alerts in parallel with PRTG while tuning thresholds.
 
 1. Open **Settings -> Notifications** (`/settings/notifications`) and create channels under **Channels** for your destinations (native `slack`, `discord`, `webhook`, or `email`, or declarative providers such as `pagerduty`, `opsgenie`, and `teams`). Configure SMTP under **Settings -> Mail** first if using email on a self-hosted instance.
 2. Create an escalation policy and at least one enabled route under **Routes and Escalation**. Remember that an alert without a matching route records `no_matching_route` in the **Delivery Log**.
-3. Open **Settings -> Rules** (`/settings/rules`) to review Zen normalization rules (including `snmp_severity` on `logs.snmp`), define **Log Promotion Rules** to convert matching traps/syslog into OCSF events, and add **Stateful Alert Rules** with `group_by`, `cooldown_seconds`, and `renotify_seconds` matching your PRTG trigger cadence.
+3. Open **Settings -> Rules** (`/settings/rules`) to review syslog normalization and [trap rules](./snmp.md#trap-rules), define **Log Promotion Rules** to convert matching traps/syslog into OCSF events, and add **Stateful Alert Rules** with `group_by`, `cooldown_seconds`, and `renotify_seconds` matching your PRTG trigger cadence.
 4. Configure maintenance windows as **Silences** on `/settings/notifications` and route schedules as **Schedules**.
 
 ### Step 5: Verify parity with SRQL before retiring PRTG
@@ -137,7 +137,7 @@ in:snmp_metrics time:last_1h sort:timestamp:desc limit:25
 in:timeseries_metrics metric_type:"snmp" time:last_1h stats:count() as samples by metric_name
 
 # 3. Verify SNMP trap ingestion and MIB normalization
-in:logs service_name:"snmp" time:last_24h sort:timestamp:desc limit:25
+in:logs service_name:"serviceradar-trapd" time:last_24h sort:timestamp:desc limit:25
 
 # 4. Verify NetFlow/sFlow/IPFIX collection (requires StarRocks enabled)
 in:flows time:last_1h stats:sum(bytes_total) as bytes by src_endpoint_ip sort:bytes:desc limit:10

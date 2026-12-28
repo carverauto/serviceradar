@@ -1,7 +1,7 @@
 [package]
 name = "serviceradar-log-collector"
 version = "0.1.0"
-description = "Unified log collector for ServiceRadar — syslog/GELF (via Flowgger) and OpenTelemetry gRPC"
+description = "Unified log collector for ServiceRadar — syslog (via Flowgger) and OpenTelemetry gRPC"
 edition = "2024"
 
 [[bin]]
@@ -41,5 +41,5 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 default = ["syslog", "otel"]
-syslog = ["flowgger/syslog", "flowgger/tls", "flowgger/gelf", "flowgger/nats-output"]
+syslog = ["flowgger/syslog", "flowgger/tls", "flowgger/nats-output"]
 otel = ["dep:otel"]

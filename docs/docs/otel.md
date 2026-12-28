@@ -452,7 +452,7 @@ telemetry retention" in the Helm chart README).
 | `otel_trace_summaries` | Root span, `span_count`, `error_count`, `duration_ms`, and `service_set`. Maintained by an incremental worker | 3 days |
 | `otel_metrics` | Span-derived performance samples from `otel.metrics.derived` protobuf MetricBatch payloads (spans slower than 100 ms are flagged `is_slow`) | 30 days |
 | `otel_metric_points` | OTLP metric data points: Sums, Gauges, Histograms, keyed by `(timestamp, metric_name, service_name, attributes_hash)`. Exponential histograms and summaries are counted in pipeline accounting but not yet decoded (spec'd follow-up) | 30 days |
-| `logs` | OTLP logs and syslog/GELF, with `trace_id`/`span_id` when the SDK provides them | 30 days |
+| `logs` | OTLP logs and syslog, with `trace_id`/`span_id` when the SDK provides them | 30 days |
 | `otel_service_catalog` | One row per `service.name` with a last-seen time per signal. Feeds the observability service filter; kept best-effort by EventWriter after logs, traces and metrics persist, and pruned daily | 30 days since last seen |
 
 CNPG stores one summary row per trace. ServiceRadar detects the StarRocks
@@ -550,7 +550,7 @@ WHERE t.service_name = 'checkout'
 ## Collector internals (for operators)
 
 - The OTEL collector is not a standalone service: it runs embedded in
-  `serviceradar-log-collector`, which supervises a flowgger (syslog/GELF) input and the
+  `serviceradar-log-collector`, which supervises a flowgger (syslog) input and the
   OTEL input from one deployment. The `[otel]` block in `log-collector.toml` enables it
   and points at `otel.toml`; a unified health server listens on `:50044`.
 - Telemetry is published to NATS JetStream stream `events`: raw spans on

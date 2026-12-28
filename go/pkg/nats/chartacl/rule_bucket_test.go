@@ -18,20 +18,27 @@ package chartacl
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 )
 
 const (
+	composeNatsConfEnv  = "SERVICERADAR_COMPOSE_NATS_CONF"
 	datasvcSubject      = "CN=serviceradar-datasvc,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
 	logCollectorSubject = "CN=serviceradar-log-collector,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
 
-	ruleBucket    = "serviceradar-zen-rules"
-	datasvcBucket = "serviceradar-datasvc"
-	ruleKey       = "zen/rulesets/events/logs.syslog.json"
+	hubJetStreamDomain = "hub"
+	ruleBucket         = "serviceradar-zen-rules"
+	datasvcBucket      = "serviceradar-datasvc"
+	ruleKey            = "zen/rulesets/events/logs.syslog.json"
 )
 
 // TestChartRuleBucketPermissions checks the Zen rule bucket grants on the
@@ -45,6 +52,10 @@ func TestChartRuleBucketPermissions(t *testing.T) {
 	pki := newTestPKI(t)
 	rendered := renderChart(t, pki, nil)
 	srv := startServer(t, rendered.conf)
+
+	if got := srv.JetStreamConfig().Domain; got != hubJetStreamDomain {
+		t.Fatalf("chart broker JetStream domain = %q, want %q", got, hubJetStreamDomain)
+	}
 
 	core := jetStreamAs(t, pki, srv, coreSubject)
 	rules, err := core.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{
@@ -93,11 +104,99 @@ func TestChartRuleBucketPermissions(t *testing.T) {
 	assertCollectorFollowsBundle(t, collector, rules)
 	assertCollectorOwnsEventsStream(t, collector)
 
+	hubTools, err := jetstream.NewWithDomain(pki.connect(t, srv, toolsSubject, nil), hubJetStreamDomain)
+	if err != nil {
+		t.Fatalf("tools hub-domain JetStream context: %v", err)
+	}
+	hubBucket, err := hubTools.KeyValue(t.Context(), ruleBucket)
+	if err != nil {
+		t.Fatalf("open rule bucket via %q domain: %v", hubJetStreamDomain, err)
+	}
+	hubEntry, err := hubBucket.Get(t.Context(), ruleKey)
+	if err != nil {
+		t.Fatalf("read rule key via %q domain: %v", hubJetStreamDomain, err)
+	}
+	if string(hubEntry.Value()) != `{"digest":"sha256:next"}` {
+		t.Fatalf("hub domain read %q", hubEntry.Value())
+	}
+
 	if len(denied.all()) != 0 {
 		t.Fatalf("the collector's own work was denied: %v", denied.all())
 	}
 
 	assertCollectorDenied(t, collector, denied)
+}
+
+func TestComposeNATSConfigServesHubDomain(t *testing.T) {
+	pki := newTestPKI(t)
+	work := t.TempDir()
+	credsDir := filepath.Join(work, "creds")
+	dataDir := filepath.Join(work, "data")
+	if err := os.MkdirAll(credsDir, 0o755); err != nil {
+		t.Fatalf("mkdir creds dir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "jwt"), 0o755); err != nil {
+		t.Fatalf("mkdir jwt dir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "jetstream"), 0o755); err != nil {
+		t.Fatalf("mkdir jetstream dir: %v", err)
+	}
+
+	opKey, err := nkeys.CreateOperator()
+	if err != nil {
+		t.Fatalf("create synthetic operator key: %v", err)
+	}
+	opPub, err := opKey.PublicKey()
+	if err != nil {
+		t.Fatalf("operator public key: %v", err)
+	}
+	sysKey, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatalf("create synthetic system account key: %v", err)
+	}
+	sysPub, err := sysKey.PublicKey()
+	if err != nil {
+		t.Fatalf("system account public key: %v", err)
+	}
+	sysJWT, err := jwt.NewAccountClaims(sysPub).Encode(opKey)
+	if err != nil {
+		t.Fatalf("encode system account jwt: %v", err)
+	}
+	writeFile(t, filepath.Join(dataDir, "jwt", sysPub+".jwt"), []byte(sysJWT), 0o644)
+
+	opClaims := jwt.NewOperatorClaims(opPub)
+	opClaims.SystemAccount = sysPub
+	opJWT, err := opClaims.Encode(opKey)
+	if err != nil {
+		t.Fatalf("encode operator jwt: %v", err)
+	}
+	writeFile(t, filepath.Join(credsDir, "operator.jwt"), []byte(opJWT), 0o644)
+
+	rawConf, err := os.ReadFile(runfile(t, composeNatsConfEnv))
+	if err != nil {
+		t.Fatalf("read compose nats config: %v", err)
+	}
+	rewritten := strings.NewReplacer(
+		"/etc/serviceradar/certs", pki.dir,
+		"/etc/serviceradar/creds", credsDir,
+		"/data", dataDir,
+	).Replace(string(rawConf))
+	confPath := filepath.Join(work, "nats.docker.conf")
+	writeFile(t, confPath, []byte(rewritten), 0o644)
+
+	t.Setenv("SERVICERADAR_NATS_MAX_FILE_STORE", "1G")
+	opts, err := server.ProcessConfigFile(confPath)
+	if err != nil {
+		t.Fatalf("process compose nats config: %v", err)
+	}
+	srv := startServerWithOptions(t, opts)
+
+	if !srv.JetStreamEnabled() {
+		t.Fatal("compose broker did not enable JetStream")
+	}
+	if got := srv.JetStreamConfig().Domain; got != hubJetStreamDomain {
+		t.Fatalf("compose broker JetStream domain = %q, want %q", got, hubJetStreamDomain)
+	}
 }
 
 func jetStreamAs(t *testing.T, pki *testPKI, srv *server.Server, dn string) jetstream.JetStream {
@@ -152,13 +251,13 @@ func assertCollectorFollowsBundle(t *testing.T, collector jetstream.JetStream, w
 func assertCollectorOwnsEventsStream(t *testing.T, collector jetstream.JetStream) {
 	t.Helper()
 
-	config := jetstream.StreamConfig{Name: "events", Subjects: []string{"logs.syslog"}, MaxBytes: 1 << 20}
+	config := jetstream.StreamConfig{Name: "events", Subjects: []string{"logs.normalized.syslog"}, MaxBytes: 1 << 20}
 
 	if _, err := collector.CreateStream(t.Context(), config); err != nil {
 		t.Fatalf("collector creates the events stream: %v", err)
 	}
 
-	config.Subjects = append(config.Subjects, "logs.normalized.syslog", "logs.otel", "otel.traces.raw")
+	config.Subjects = append(config.Subjects, "logs.otel", "otel.traces.raw")
 
 	if _, err := collector.UpdateStream(t.Context(), config); err != nil {
 		t.Fatalf("collector updates the events stream: %v", err)
@@ -209,5 +308,21 @@ func assertCollectorDenied(t *testing.T, collector jetstream.JetStream, denied *
 		if !denied.waitFor(attempt.subject, 5*time.Second) {
 			t.Errorf("expected a permissions violation for %s, got %v", attempt.subject, denied.all())
 		}
+	}
+}
+
+// A Core request must reach the leaf API via the hub. An observer on the
+// hub stands in for the leaf so missing grants fail before any API response.
+func TestChartCoreProvisionsOnlyTrapStreamOnLeafDomains(t *testing.T) {
+	pki := newTestPKI(t)
+	srv := startServer(t, renderChart(t, pki, nil).conf)
+	const api = "$JS.edge_example.API.STREAM."
+	requests := []string{api + "INFO.SNMP_TRAPS", api + "CREATE.SNMP_TRAPS"}
+	assertPublishes(t, srv, pki, identityPublishes{
+		name: "core", dn: coreSubject, allowed: requests,
+		denied: []string{api + "DELETE.SNMP_TRAPS", api + "UPDATE.SNMP_TRAPS", api + "CREATE.events", api + "INFO.events"},
+	})
+	for _, dn := range []string{webNgSubject, logCollectorSubject} {
+		assertPublishes(t, srv, pki, identityPublishes{name: dn, dn: dn, denied: requests})
 	}
 }

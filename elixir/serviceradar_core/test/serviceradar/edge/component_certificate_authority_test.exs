@@ -139,6 +139,11 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
       })
 
     assert "$JS.#{domain}.API.>" in perms.publish
+    assert "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules" in perms.publish
+    assert "$JS.hub.API.DIRECT.GET.KV_serviceradar-zen-rules.>" in perms.publish
+    assert "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules" in perms.publish
+    assert "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules.>" in perms.publish
+    assert "$JS.hub.API.CONSUMER.DELETE.KV_serviceradar-zen-rules.>" in perms.publish
     assert "$JS.S.>" in perms.publish
     assert "$JSC.R.>" in perms.publish
     assert "$JS.FC.>" in perms.publish
@@ -146,6 +151,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     assert "_INBOX.>" in perms.publish
     assert "serviceradar.control.>" in perms.publish
     assert "$JS.#{domain}.API.>" in perms.subscribe
+    assert "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules" in perms.subscribe
     assert "$JS.S.>" in perms.subscribe
     assert "$JSC.R.>" in perms.subscribe
     assert "$JS.FC.>" in perms.subscribe
@@ -154,6 +160,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     refute ">" in perms.publish
     refute ">" in perms.subscribe
     refute "$JS.API.>" in perms.publish
+    refute "$JS.hub.API.>" in perms.publish
 
     for subject <- ManagedComponentNatsPermissions.raw_telemetry_subjects() do
       assert subject in perms.publish_deny
@@ -237,7 +244,12 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
 
     components = [
       %{component_id: "example-logs", component_type: "log-collector", edge_site_id: site},
-      %{component_id: "example-trapd", component_type: "trapd", edge_site_id: site}
+      %{
+        component_id: "example-trapd",
+        component_type: "trapd",
+        edge_site_id: site,
+        partition_id: "site.east_*"
+      }
     ]
 
     logs = String.duplicate("d", 64)
@@ -257,9 +269,45 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     trapd_allow = signed_publish_allow(grants[trapd])
 
     assert Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.normalized.syslog"))
-    assert Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.syslog"))
+    refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.syslog"))
+    refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.normalized.other"))
     refute Enum.any?(logs_allow, &nats_subject_allows?(&1, "logs.snmp"))
-    refute Enum.any?(trapd_allow, &nats_subject_allows?(&1, "logs.normalized.syslog"))
+
+    for subject <- [
+          "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules",
+          "$JS.hub.API.DIRECT.GET.KV_serviceradar-zen-rules.$KV.serviceradar-zen-rules.zen.rulesets",
+          "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules",
+          "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules.watcher",
+          "$JS.hub.API.CONSUMER.DELETE.KV_serviceradar-zen-rules.watcher",
+          "$JS.FC.KV_serviceradar-zen-rules.reply"
+        ] do
+      assert Enum.any?(logs_allow, &nats_subject_allows?(&1, subject)), subject
+    end
+
+    for denied <- [
+          "$JS.hub.API.STREAM.INFO.events",
+          "$JS.hub.API.STREAM.INFO.KV_serviceradar-datasvc",
+          "$JS.hub.API.STREAM.PURGE.KV_serviceradar-zen-rules",
+          "$KV.serviceradar-zen-rules.zen"
+        ] do
+      refute Enum.any?(logs_allow, &nats_subject_allows?(&1, denied)), denied
+    end
+
+    assert Enum.any?(
+             trapd_allow,
+             &nats_subject_allows?(&1, "traps.snmp.v1.site_2eeast_5f_2a.b001")
+           )
+
+    assert Enum.any?(trapd_allow, &nats_subject_allows?(&1, "metrics.trapd.receiver"))
+
+    for subject <- [
+          "traps.snmp.v1.default.b001",
+          "logs.normalized.syslog",
+          "logs.snmp",
+          "$JS.API.STREAM.CREATE.events"
+        ] do
+      refute Enum.any?(trapd_allow, &nats_subject_allows?(&1, subject))
+    end
   end
 
   test "receiver lease and certificate validity have independent strict boundaries", ctx do

@@ -449,14 +449,7 @@ pub fn dispatch_dataset(
     }
 }
 
-const EXPECTED_IGNORED_SUBJECTS: &[&str] = &[
-    "logs.syslog",
-    "logs.snmp",
-    "logs.otel",
-    "events.syslog",
-    "events.snmp",
-    "snmp.traps",
-];
+const EXPECTED_IGNORED_SUBJECTS: &[&str] = &["logs.otel"];
 
 #[inline]
 fn is_expected_ignored_subject(subject: &str) -> bool {

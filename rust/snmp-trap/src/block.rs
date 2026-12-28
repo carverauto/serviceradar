@@ -30,6 +30,19 @@ impl Block {
         Self((hash % VIRTUAL_PARTITIONS / PARTITIONS_PER_BLOCK) as u8)
     }
 
+    /// Restore a block from a persisted spool directory.
+    pub const fn from_index(index: u8) -> Option<Self> {
+        if (index as usize) < Self::COUNT {
+            Some(Self(index))
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self.0
+    }
+
     pub(crate) fn index(self) -> usize {
         usize::from(self.0)
     }

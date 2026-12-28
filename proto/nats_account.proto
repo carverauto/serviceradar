@@ -71,8 +71,8 @@ message AccountLimits {
 
 // SubjectMapping defines how subjects are transformed for namespace isolation.
 message SubjectMapping {
-  string from = 1;  // Source subject pattern (e.g., "logs.snmp")
-  string to = 2;    // Destination subject pattern (e.g., "{{namespace}}.logs.snmp")
+  string from = 1;  // Source subject pattern (e.g., "traps.snmp.v1.>")
+  string to = 2;    // Destination subject pattern (e.g., "{{namespace}}.traps.snmp.v1.>")
 }
 
 // StreamExport defines a stream export subject for cross-account consumption.

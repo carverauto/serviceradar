@@ -27,9 +27,6 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/nats/accounts"
 )
 
-// Sentinel errors for per-agent / per-partition credential generation. These
-// satisfy err113 by giving callers stable wrap targets to inspect with
-// errors.Is rather than matching dynamic error strings.
 // natsBootstrapPaths holds all file paths generated during bootstrap.
 type natsBootstrapPaths struct {
 	outputDir                  string
@@ -40,7 +37,11 @@ type natsBootstrapPaths struct {
 	systemAccountPublicKeyPath string
 	systemCredsPath            string
 	platformCredsPath          string
+	coreCredsPath              string
 	flowCollectorCredsPath     string
+	logCollectorCredsPath      string
+	trapdCredsPath             string
+	bmpCollectorCredsPath      string
 	platformAccountPublicKey   string
 }
 
@@ -199,13 +200,8 @@ func writePlatformAccountFiles(cfg *CmdConfig, paths *natsBootstrapPaths, result
 		return fmt.Errorf("write platform.creds: %w", err)
 	}
 
-	flowCollectorCreds, err := generateFlowCollectorCreds(platformAccount, platformResult.AccountSeed)
-	if err != nil {
-		return fmt.Errorf("generate flow collector creds: %w", err)
-	}
-	paths.flowCollectorCredsPath = filepath.Join(paths.outputDir, "flow-collector.creds")
-	if err := os.WriteFile(paths.flowCollectorCredsPath, []byte(flowCollectorCreds.CredsFileContent), 0600); err != nil {
-		return fmt.Errorf("write flow-collector.creds: %w", err)
+	if err := writeCollectorCredentials(platformAccount, platformResult.AccountSeed, paths); err != nil {
+		return err
 	}
 
 	platformJWTPath := filepath.Join(paths.jwtDir, platformResult.AccountPublicKey+".jwt")
@@ -267,7 +263,11 @@ func outputNATSBootstrapJSON(result *natsBootstrapAPIResponse, paths *natsBootst
 		"system_account_public_key_path": paths.systemAccountPublicKeyPath,
 		"system_creds_path":              paths.systemCredsPath,
 		"platform_creds_path":            paths.platformCredsPath,
+		"core_creds_path":                paths.coreCredsPath,
 		"flow_collector_creds_path":      paths.flowCollectorCredsPath,
+		"log_collector_creds_path":       paths.logCollectorCredsPath,
+		"trapd_creds_path":               paths.trapdCredsPath,
+		"bmp_collector_creds_path":       paths.bmpCollectorCredsPath,
 		"platform_account_public_key":    paths.platformAccountPublicKey,
 	}
 	if result.OperatorSeed != "" {
@@ -303,6 +303,9 @@ func outputNATSBootstrapText(result *natsBootstrapAPIResponse, paths *natsBootst
 	}
 	if paths.platformCredsPath != "" {
 		fmt.Printf("Platform Creds         : %s\n", paths.platformCredsPath)
+	}
+	if paths.coreCredsPath != "" {
+		fmt.Printf("Core Creds             : %s\n", paths.coreCredsPath)
 	}
 	if paths.platformAccountPublicKey != "" {
 		fmt.Printf("Platform Account Key   : %s\n", paths.platformAccountPublicKey)

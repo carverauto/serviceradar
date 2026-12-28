@@ -18,6 +18,7 @@ package accounts
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -61,15 +62,42 @@ func GenerateUserCredentials(
 	permissions *UserPermissions,
 	expirationSeconds int64,
 ) (*UserCredentials, error) {
-	// Parse account seed to get key pair for signing
-	accountKP, err := nkeys.FromSeed([]byte(accountSeed))
+	return GenerateUserCredentialsWithSigningKey(
+		namespace,
+		"",
+		accountSeed,
+		userName,
+		credType,
+		permissions,
+		expirationSeconds,
+	)
+}
+
+// GenerateUserCredentialsWithSigningKey creates NATS credentials for a user in
+// an existing account identified by accountPublicKey, signed by signingKeySeed
+// (which may be either the account's primary key or one of its registered
+// signing keys). When accountPublicKey is empty, it is derived from
+// signingKeySeed.
+func GenerateUserCredentialsWithSigningKey(
+	namespace string,
+	accountPublicKey string,
+	signingKeySeed string,
+	userName string,
+	credType UserCredentialType,
+	permissions *UserPermissions,
+	expirationSeconds int64,
+) (*UserCredentials, error) {
+	signingKP, err := nkeys.FromSeed([]byte(signingKeySeed))
 	if err != nil {
 		return nil, fmt.Errorf("invalid account seed: %w", err)
 	}
 
-	accountPublicKey, err := accountKP.PublicKey()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get account public key: %w", err)
+	accountPublicKey = strings.TrimSpace(accountPublicKey)
+	if accountPublicKey == "" {
+		accountPublicKey, err = signingKP.PublicKey()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get account public key: %w", err)
+		}
 	}
 
 	// Generate user key pair
@@ -106,8 +134,8 @@ func GenerateUserCredentials(
 		claims.Expires = expiresAt.Unix()
 	}
 
-	// Sign the user claims with the account key
-	userJWT, err := claims.Encode(accountKP)
+	// Sign the user claims with the account or signing key
+	userJWT, err := claims.Encode(signingKP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign user claims: %w", err)
 	}
@@ -133,6 +161,15 @@ func validateUserPermissions(
 	}
 
 	for _, subject := range custom.PublishAllow {
+		// Core provisions SNMP_TRAPS on leaf domains. Keep these API
+		// requests publish-only, with no access to other stream operations.
+		if credType == CredentialTypeService && (subject == "$JS.*.API.STREAM.INFO.SNMP_TRAPS" ||
+			subject == "$JS.*.API.STREAM.CREATE.SNMP_TRAPS") {
+			continue
+		}
+		if credType == CredentialTypeCollector && allowedCollectorPublishSystemSubject(subject) {
+			continue
+		}
 		if !userSubjectWithinApprovedScope(namespace, credType, subject) {
 			return fmt.Errorf("%w: publish subject %q", ErrSubjectOutOfScope, subject)
 		}
@@ -154,6 +191,77 @@ func validateUserPermissions(
 	}
 
 	return nil
+}
+
+func allowedCollectorPublishSystemSubject(subject string) bool {
+	if subject == "$JS.FC.KV_serviceradar-zen-rules.>" {
+		return true
+	}
+
+	domain, op, ok := splitJetStreamAPISubject(subject)
+	if !ok {
+		return false
+	}
+
+	if domain == "" || isEdgeJetStreamDomain(domain) {
+		switch op {
+		case "STREAM.INFO.events",
+			"STREAM.CREATE.events",
+			"STREAM.UPDATE.events",
+			"STREAM.INFO.flows",
+			"STREAM.CREATE.flows",
+			"STREAM.UPDATE.flows":
+			return true
+		}
+	}
+
+	if domain == "" || domain == "hub" {
+		switch op {
+		case "STREAM.INFO.KV_serviceradar-zen-rules",
+			"DIRECT.GET.KV_serviceradar-zen-rules.>",
+			"CONSUMER.CREATE.KV_serviceradar-zen-rules",
+			"CONSUMER.CREATE.KV_serviceradar-zen-rules.>",
+			"CONSUMER.DELETE.KV_serviceradar-zen-rules.>":
+			return true
+		}
+	}
+
+	return false
+}
+
+func splitJetStreamAPISubject(subject string) (string, string, bool) {
+	if rest, found := strings.CutPrefix(subject, "$JS.API."); found && rest != "" {
+		return "", rest, true
+	}
+	rest, found := strings.CutPrefix(subject, "$JS.")
+	if !found {
+		return "", "", false
+	}
+	domain, op, found := strings.Cut(rest, ".API.")
+	if !found || domain == "" || op == "" {
+		return "", "", false
+	}
+	return domain, op, true
+}
+
+func isEdgeJetStreamDomain(domain string) bool {
+	id, ok := strings.CutPrefix(domain, "edge_")
+	if !ok || id == "" {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '_',
+			r == '-':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // applyUserPermissions sets permissions on user claims based on credential type.

@@ -24,9 +24,6 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/nats/accounts"
 )
 
-// Sentinel errors for per-agent / per-partition credential generation. These
-// satisfy err113 by giving callers stable wrap targets to inspect with
-// errors.Is rather than matching dynamic error strings.
 func generateSystemCreds(systemAccountSeed string, userName string) (string, error) {
 	if strings.TrimSpace(systemAccountSeed) == "" {
 		return "", errSystemAccountSeedReq
@@ -96,7 +93,7 @@ func generatePlatformAccount(
 
 	// Subject-scoping model (B-5): the platform-services credential is the
 	// shared core/admin identity used by ServiceRadar control-plane
-	// components, gateway, datasvc, and non-flow collectors in Compose and
+	// components, gateway, datasvc, and other control-plane services in Compose and
 	// local NATS bootstrap installs. It needs broad read access on flow.>
 	// and flows.raw.> and publish/subscribe access on canonical platform
 	// telemetry, event, KV, and object-store subjects. This credential must
@@ -107,6 +104,28 @@ func generatePlatformAccount(
 	// Per-agent credentials (per-host flow-collector JWTs) should be issued
 	// with GenerateAgentFlowCollectorCreds, which scopes publish to a
 	// single flow.host-slice.<agent_id> subject.
+	permissions := platformUserPermissions()
+
+	if userName == "" {
+		userName = defaultPlatformUser
+	}
+
+	creds, err := accounts.GenerateUserCredentials(
+		accountName,
+		account.AccountSeed,
+		userName,
+		accounts.CredentialTypeService,
+		permissions,
+		0,
+	)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return account, creds.CredsFileContent, nil
+}
+
+func platformUserPermissions(extraPublish ...string) *accounts.UserPermissions {
 	platformSubjects := []string{
 		"flow.attributed.>",
 		"flow.raw.>",
@@ -157,7 +176,7 @@ func generatePlatformAccount(
 		"$O.serviceradar_threat_intel.>",
 		"_INBOX.>",
 	}
-	permissions := &accounts.UserPermissions{
+	return &accounts.UserPermissions{
 		PublishAllow: slices.Concat(platformSubjects, []string{
 			// Large-object PUTs reply to JetStream flow-control.
 			"$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>",
@@ -166,31 +185,29 @@ func generatePlatformAccount(
 			"$JS.FC.OBJ_serviceradar-objects.>",
 			"$JS.FC.OBJ_serviceradar_fieldsurvey.>",
 			"$JS.FC.OBJ_serviceradar_threat_intel.>",
-		}),
+		}, extraPublish),
 		PublishDeny:    []string{"$SYS.>", "logs.normalized.>"},
-		SubscribeAllow: slices.Concat(platformSubjects, []string{"flow.host-slice.>"}),
+		SubscribeAllow: slices.Concat(platformSubjects, []string{"flow.host-slice.>", "traps.snmp.v1.>"}),
 		SubscribeDeny:  []string{"$SYS.>"},
 		AllowResponses: true,
 		MaxResponses:   1000,
 	}
+}
 
-	if userName == "" {
-		userName = defaultPlatformUser
-	}
-
-	creds, err := accounts.GenerateUserCredentials(
-		accountName,
-		account.AccountSeed,
-		userName,
+func generateCoreCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
+	permissions := platformUserPermissions(
+		"$JS.*.API.STREAM.INFO.SNMP_TRAPS",
+		"$JS.*.API.STREAM.CREATE.SNMP_TRAPS",
+	)
+	return accounts.GenerateUserCredentialsWithSigningKey(
+		account,
+		accountPublicKey,
+		signingKeySeed,
+		"core",
 		accounts.CredentialTypeService,
 		permissions,
 		0,
 	)
-	if err != nil {
-		return nil, "", err
-	}
-
-	return account, creds.CredsFileContent, nil
 }
 
 // GenerateAgentFlowCollectorCreds issues a NATS user JWT scoped to a single
@@ -245,27 +262,7 @@ func GenerateAgentFlowCollectorCreds(
 }
 
 func generateFlowCollectorCreds(accountName string, accountSeed string) (*accounts.UserCredentials, error) {
-	permissions := &accounts.UserPermissions{
-		PublishAllow: append([]string{
-			"flow.host-slice.>",
-			"flow.raw.>",
-			"flows.raw.>",
-		}, flowCollectorStreamPermissions()...),
-		PublishDeny:    []string{"$SYS.>", "flow.attributed.>"},
-		SubscribeAllow: []string{"_INBOX.>", "config.flow-collector.>"},
-		SubscribeDeny:  []string{"$SYS.>", "flow.host-slice.>", "flow.attributed.>"},
-		AllowResponses: true,
-		MaxResponses:   16,
-	}
-
-	return accounts.GenerateUserCredentials(
-		accountName,
-		accountSeed,
-		"flow-collector",
-		accounts.CredentialTypeService,
-		permissions,
-		0,
-	)
+	return generateFlowCollectorCredsWithKey(accountName, "", accountSeed)
 }
 
 func flowCollectorStreamPermissions() []string {
@@ -328,6 +325,8 @@ func GeneratePartitionCoreCreds(
 			"events.>",
 			"config.>",
 			"$JS.API.>",
+			"$JS.*.API.STREAM.INFO.SNMP_TRAPS",
+			"$JS.*.API.STREAM.CREATE.SNMP_TRAPS",
 			"$JS.ACK.>",
 			"_INBOX.>",
 		},

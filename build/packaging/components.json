@@ -256,7 +256,7 @@
         "serviceradar-cli"
       ]
     },
-    "description": "ServiceRadar Unified Log Collector (syslog/GELF + OpenTelemetry)",
+    "description": "ServiceRadar Unified Log Collector (syslog + OpenTelemetry)",
     "maintainer": "Carver Automation Corporation <support@carverauto.dev>",
     "name": "log-collector",
     "package_name": "serviceradar-log-collector",

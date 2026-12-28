@@ -360,7 +360,6 @@ The control-plane and ingest workers above rely on shared JetStream durable cons
 | `logCollector.rfc3164Timezone` | Assumed IANA time zone for RFC3164 messages without a zone, shared by UDP and TCP collectors | `UTC` |
 | `logCollector.streamReplicas` | Replica count for the shared `events` stream | `3` |
 | `logCollector.streamMaxBytes` | Max bytes for the shared `events` stream | unset (profile supplies it; 2 GiB in `small`) |
-| `trapd.streamReplicas` | Replica count for SNMP trap writers on `events` | `3` |
 | `bmpCollector.config.streamReplicas` | Replica count for the dedicated `ARANCINI_CAUSAL` stream | `1` |
 | `bmpCollector.config.streamMaxBytes` | Max bytes for the dedicated BMP stream | unset (profile supplies it; 2 GiB in `small`) |
 
@@ -806,8 +805,7 @@ messages), or a zoned timestamp (RFC5424 and other formats with a zone) more
 than 24 hours ahead of it or more than 30 days behind it. The comparison uses
 whole seconds. The parsed timestamp is retained as
 `_syslog_original_timestamp` in log attributes, with
-`_syslog_timestamp_fallback=true`. EventWriter and the collector's normalized
-output apply the same limits. Existing stored rows are not rewritten.
+`_syslog_timestamp_fallback=true`. The collector applies these limits before publication. Existing stored rows are not rewritten.
 
 ### Unified syslog collector
 
@@ -820,8 +818,10 @@ For a custom TCP listen port, set the same numeric port in
 Service names then route to that listener. Set any enabled external TCP
 Service's `targetPort` to the same port as well.
 
-Both syslog transports publish through the same output to `logs.syslog` on
-`events`. A different `tcpCollector.subject` fails rendering.
+Both syslog transports publish OTLP batches to `logs.normalized.syslog` on
+`events`. A different `tcpCollector.subject` fails rendering. The collector
+uses its own client certificate for publishing and for the Zen rule bucket.
+The first messages use the built-in mapping until rules arrive.
 
 Use `logCollector.replicaCount` and `logCollector.resources` for the unified
 workload. The legacy TCP-specific replica count, resources and stream replicas

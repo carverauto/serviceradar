@@ -37,8 +37,8 @@ use json_zen::transform_json_log;
 use otlp::{transform_otlp_logs, transform_snmp_traps};
 
 pub(super) const NORMALIZED_SUBJECT_PREFIX: &str = "logs.normalized.";
-pub(super) const SNMP_TRAPS_SUBJECT_PREFIX: &str = "traps.snmp.v1.";
-pub(super) const NORMALIZED_LOG_SCHEMA: &str = "otlp-normalized-v1";
+pub(super) use snmp_trap::OTLP_NORMALIZED_SCHEMA as NORMALIZED_LOG_SCHEMA;
+pub(super) use snmp_trap::SNMP_TRAPS_SUBJECT_PREFIX;
 pub(super) const COLLECTOR_COLUMN_PREFIX: &str = "serviceradar.column.";
 
 // ---------------------------------------------------------------------------
@@ -92,9 +92,6 @@ pub fn transform(
             None,
         );
     }
-    if wire::looks_like_json(msg.payload) {
-        return transform_json_log(msg, ctx, arena, sinks, outputs);
-    }
     fn tail(name: &str) -> Option<&str> {
         match crate::worker::routing::partition(name) {
             Some(("logs", tail)) => Some(tail),
@@ -102,6 +99,15 @@ pub fn transform(
         }
     }
     let suffix = tail(subject);
+    if matches!(
+        suffix.and_then(|s| s.split('.').next()),
+        Some("snmp" | "syslog")
+    ) {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "unsupported_log_subject".to_owned(),
+            detail: "use the dedicated trap or normalized syslog subject".to_owned(),
+        });
+    }
     let configured = suffix == Some("otel")
         || msg.otlp_signal == Some("logs")
         || msg
@@ -114,6 +120,9 @@ pub fn transform(
                 .iter()
                 .any(|s| s == subject || (suffix.is_some() && tail(s) == suffix))
         });
+    if !configured && wire::looks_like_json(msg.payload) {
+        return transform_json_log(msg, ctx, arena, sinks, outputs);
+    }
     if !configured {
         return Ok(TransformOutcome::DeadLetter {
             reason: "non_json_log_payload".to_owned(),

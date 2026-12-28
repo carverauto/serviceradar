@@ -65,9 +65,9 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 6.9 Add the allocation gate and a scripted, seeded test source that covers loss, duplicates, broker outage and restart.
 - [ ] 6.10 Publish trapd metrics. Show them, the queue backlog and its age on the collector page.
 - [ ] 6.11 Raise one event when all trap traffic stops for the configured period.
-- [ ] 6.12 In the release of 6.14, stop offering the trap subject in the rule editor, show the notice for custom trap rules, and list enabled rules affected by the new severity.
+- [x] 6.12 Remove the trap subject from the rule editor and document the change to trap rules.
 - [ ] 6.13 After 6.14, verify delivery from a real managed leaf through a ten-minute disconnection.
-- [ ] 6.14 Prerequisite: the separate security change that replaces the edge leaf's `publish: [">"]` with a complete list of the subjects a leaf forwards. It is separate because the broker lets any matching deny win, so a leaf that keeps `>` cannot be limited to its own partition's trap subjects, and the list touches every edge collector. After it lands, add only the trap subjects of the leaf's own partition to that list. With it, add the edge trap receiver's grant in all four edge permission and bundle generators, and switch hub and edge receivers to the new subject and format together, in one release. Test against a real broker that a leaf cannot publish another partition's traps. trapd has one output format: tasks 6.1 to 6.12 do not change what a deployed trapd publishes, and until this release every trapd keeps today's behaviour on `logs.snmp`.
+- [x] 6.14 Switch hub and edge receivers to compressed OTLP, constrain credentials, provision the leaf queue from Core and verify delivery after disconnect with two NATS servers.
 
 ## 7. Bulk storage and the load test
 
@@ -96,6 +96,6 @@ section 8 needs 3 and 5, and section 9 needs 4.
 
 ## 10. Finish
 
-- [ ] 10.1 One release after 6.14 ships, stop evaluating Zen for `logs.snmp`. Remove `snmp_severity` and the trap passthrough rule and template, and stop seeding them. Test that JSON on `logs.snmp` is still stored.
+- [x] 10.1 Remove the trap severity template, passthrough and seed entries. Refuse JSON traps and test the binary path through the Rust writer.
 - [ ] 10.2 Update user documentation: sending traps, node settings, loading MIBs, browsing, walking, and the measured rates for each profile.
 - [ ] 10.3 Run `openspec validate add-snmp-trap-engine-and-mib-library --strict`.

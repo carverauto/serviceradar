@@ -2,10 +2,9 @@
 
 ## Context
 
-Traps take this path today: `trapd` parses one datagram, publishes one JSON
-message on `logs.snmp`, and waits for the acknowledgement. `EventWriter` decodes
-the JSON, runs the seeded `snmp_severity` Zen rule through a NIF, and writes a
-log row to StarRocks or CNPG.
+Trapd decodes datagrams and publishes compressed batches to `SNMP_TRAPS`.
+The Rust telemetry writer consumes this queue and stores the translated
+records in StarRocks or CNPG. Core provisions streams and consumers.
 
 Related changes:
 
@@ -262,23 +261,14 @@ Rules for the backend:
   has no delivery limit and backs off, so a store outage delays traps and never ends
   them.
 - **Trust.** The writer requires the `otlp-normalized-v1` schema header on this
-  subject, never reads JSON there and never runs Zen. The NATS credential of a trap
-  receiver, and of an edge leaf, may publish only to its own partition's trap
-  subjects, so the broker enforces the partition. Every other identity with a
-  wildcard publish grant is denied `traps.snmp.v1.>`. The writer reads the partition
-  from the delivered subject, never from a header or the record, and ignores
-  `Sr-Agent-Id` and `Sr-Partition` on this subject. No agent is claimed: the record
-  names the collector only as descriptive text, not as an identity. Today the leaf
-  may publish to `>`. The broker lets any matching deny win, so a leaf that keeps
-  `>` cannot be limited to its own partition's trap subjects. Replacing `>` with a
-  complete list of the subjects a leaf forwards is a separate security change with
-  its own proposal, because it touches every edge collector. That leaf permission
-  change is therefore the first prerequisite of the switch. Tasks 6.1 to 6.12 land
-  without changing what a deployed trapd publishes. Task 6.14 then switches hub and
-  edge receivers together, in one release, and no binary has two output formats.
-  Until then every trapd keeps today's behaviour on `logs.snmp`, the leaf is denied
-  `traps.snmp.v1.>`, and names still appear because rows are translated when they
-  are read.
+  subject, never reads JSON there and never runs Zen. Receiver credentials are
+  scoped to the assigned partition. The leaf link denies raw telemetry. Core
+  creates a finite queue on a trap-enabled leaf through its JetStream domain,
+  and the hub sources that queue. A disconnected site retains its source.
+  Queue creation does not require stream management grants on the receiver.
+  The writer decodes the partition token from the subject and checks the
+  block before resolving a confirmed IP. Headers cannot override the partition
+  or claim an agent identity.
 - **Order.** The publisher keeps at most one unacknowledged batch per partition and
   block, and runs blocks in parallel. A block with spooled batches publishes those
   first, oldest first, and new batches of that block join the end of its spool.
@@ -446,17 +436,16 @@ children on demand.
 
 ## Migration
 
-1. Community strings are removed from trapd, core and the seeded rule first.
-2. After the leaf permission change, one release switches hub and edge trap
-   daemons to their own subject (task 6.14). Core keeps reading `logs.snmp`, so a
-   trap daemon that has not been upgraded still delivers.
-3. In that release, the rule editor stops offering `logs.snmp` and
-   shows a notice for each custom trap rule.
-4. One release later, core stops evaluating Zen for `logs.snmp` and stores older JSON
-   with the built-in mapping. The seeded `snmp_severity` rule and the trap passthrough
-   rule and template are removed.
-5. Stored rows are not rewritten. They are translated when read, and community strings
-   in them are hidden until retention removes them.
+1. Core manages the hub work queue and one single-replica, compact queue per
+   enrolled trap site. A pre-existing leaf reservation is preserved.
+2. Hub and edge trap receivers publish only compressed protobuf. Configuration
+   and permissions contain no selector for an alternate encoding.
+3. The rule editor and default rule catalog exclude traps. The Rust writer
+   rejects JSON trap subjects. Stored rows remain unchanged and readers
+   continue to hide sensitive data.
+4. On Kubernetes, a dedicated PVC preserves the spool across pod replacement.
+   A single receiver owns the claim. A temporary volume survives container
+   restarts only while its pod exists.
 
 ## Assumption
 

@@ -188,7 +188,7 @@ docker compose up -d
 |----------|--------------|-------|
 | **SNMPv1/v2c/v3** | Full | Bulk operations, MIB parsing |
 | **Syslog (RFC 3164/5424)** | Full | TCP/UDP, TLS encryption |
-| **SNMP Traps** | Full | v1/v2c/v3 trap reception |
+| **SNMP Traps** | Full | [Trap reception](../docs/snmp.md#trap-processing-pipeline) |
 | **NetFlow/IPFIX** | Native collectors | Dedicated netflow/bmp collectors with stream processing |
 | **Cisco CDP/LLDP** | Full | Auto-discovery, topology mapping |
 
@@ -197,13 +197,13 @@ docker compose up -d
 ```
 External Sources → serviceradar-otel (OTLP collector) → NATS JetStream → CNPG DB
                 ↓
-Syslog/GELF    → serviceradar-flowgger → NATS JetStream → serviceradar-zen (rules) → CNPG DB
+Syslog/GELF    -> serviceradar-flowgger (rules) -> NATS JetStream -> Rust telemetry writer
 ```
 
 ServiceRadar provides its own:
 - **serviceradar-otel**: Lightweight OTEL collector for traces, logs, and metrics (OTLP protocol)
 - **serviceradar-flowgger**: High-performance syslog/GELF receiver
-- Both forward to NATS JetStream for processing and storage in CNPG/Timescale
+- See the [data pipeline](../docs/data-pipeline.md) for storage options.
 
 **Dedicated deployment architecture:**
 - RBAC with deployment-scoped queries

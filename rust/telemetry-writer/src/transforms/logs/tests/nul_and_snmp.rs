@@ -2,23 +2,11 @@ use std::borrow::Cow;
 
 use serde_json::{Value, json};
 use serviceradar_telemetry_proto::state_input;
-use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::tables::DatasetId;
 use crate::transforms::events::transform_events;
 use crate::transforms::logs::nul;
-
-fn zen_bundle_digest(stream: &str, subject: &str, key: &str, jdm: &str) -> String {
-    const SCHEMA: &str = "serviceradar.zen.ruleset.v1";
-    let mut hash = Sha256::new();
-    for s in [SCHEMA, stream, subject, key, jdm] {
-        hash.update(s.len().to_string().as_bytes());
-        hash.update(b":");
-        hash.update(s.as_bytes());
-    }
-    format!("sha256:{}", hex::encode(hash.finalize()))
-}
 
 #[test]
 fn nul_helpers_borrow_clean_inputs_and_replace_nul_otherwise() {
@@ -176,141 +164,6 @@ fn ocsf_event_replaces_nul_in_text_json_and_default_raw_data() {
 }
 
 #[test]
-fn trapd_json_payload_with_partial_decode_and_varbinds_preserves_all_fields() {
-    let varbind_empty = json!({
-        "oid": "1.3.6.1.2.1.31.1.1.1.18.7",
-        "value": "OCTET STRING: ",
-        "type": "OCTET STRING"
-    });
-    let varbind_bin = json!({
-        "oid": "1.3.6.1.2.1.2.2.1.6.7",
-        "value": "OCTET STRING: 0x02005e100001",
-        "type": "OCTET STRING",
-        "raw": "02005e100001"
-    });
-    let payload = serde_json::to_vec(&json!({
-        "source": "192.0.2.10:50162",
-        "source_ip": "192.0.2.10",
-        "version": "V1",
-        "body": "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.10: 0x02005e100001",
-        "varbinds": [varbind_empty, varbind_bin],
-        "attributes": {
-            "snmp": {
-                "pdu_type": "trap-v1",
-                "trap": {"oid": "1.3.6.1.6.3.1.1.5.3"},
-                "uptime": 4242,
-                "enterprise": "1.3.6.1.4.1.99999.7",
-                "agent_address": "192.0.2.7",
-                "generic_trap": 2,
-                "specific_trap": 0,
-                "partial": true,
-                "undecoded_varbind": 3,
-                "undecoded_bytes": 40
-            }
-        }
-    }))
-    .unwrap();
-
-    // Without zen_bundle: trapd metadata and partial-decode flags are preserved verbatim.
-    let mut sinks_plain = ndjson_sinks();
-    assert_eq!(
-        run(&msg("logs.snmp", &payload), &mut sinks_plain),
-        TransformOutcome::Stored
-    );
-    let snmp_plain = &rows(&sinks_plain, TableId::Logs)[0]["attributes"]["snmp"];
-    assert_eq!(snmp_plain["pdu_type"], "trap-v1");
-    assert_eq!(snmp_plain["trap"]["oid"], "1.3.6.1.6.3.1.1.5.3");
-    assert_eq!(snmp_plain["uptime"], 4242);
-    assert_eq!(snmp_plain["partial"], true);
-    assert_eq!(snmp_plain["undecoded_varbind"], 3);
-    assert_eq!(snmp_plain["undecoded_bytes"], 40);
-    assert!(snmp_plain.get("community").is_none());
-
-    // With snmp_severity zen_bundle: varbinds (including raw hex), trap_oid, and detail are
-    // projected beside all trapd metadata and partial-decode fields.
-    let snmp_jdm = serde_json::to_string(&json!({
-        "nodes": [
-            {"id": "inputNode", "type": "inputNode", "name": "Request", "position": {"x": 80, "y": 150}},
-            {
-                "id": "setSeverity",
-                "type": "expressionNode",
-                "name": "Set SNMP Severity",
-                "position": {"x": 300, "y": 150},
-                "content": {
-                    "expressions": [
-                        {"id": "exprSnmpSource", "key": "attributes.snmp.source", "value": "source"},
-                        {"id": "exprSnmpVersion", "key": "attributes.snmp.version", "value": "version"},
-                        {"id": "exprSnmpVarbinds", "key": "attributes.snmp.varbinds", "value": "varbinds"},
-                        {"id": "exprTrapOid", "key": "attributes.snmp.trap_oid", "value": "raw = attributes.snmp.trap.oid ?? (filter(varbinds ?? [], #.oid == '1.3.6.1.6.3.1.1.4.1.0' or #.oid == '.1.3.6.1.6.3.1.1.4.1.0')[0] ?? {}).value ?? ''; extract(raw, '^[^:]+:\\s*(.+)$')[1] ?? raw"},
-                        {"id": "exprDetail", "key": "attributes.snmp.detail", "value": "raw = (filter(varbinds ?? [], #.oid != '1.3.6.1.2.1.1.3.0' and #.oid != '.1.3.6.1.2.1.1.3.0' and #.oid != '1.3.6.1.6.3.1.1.4.1.0' and #.oid != '.1.3.6.1.6.3.1.1.4.1.0' and #.oid != '1.3.6.1.6.3.18.1.4.0' and #.oid != '.1.3.6.1.6.3.18.1.4.0' and not matches(#.value ?? '', '^(TIMETICKS|COUNTER32|COUNTER64|INTEGER|UNSIGNED32|BOOLEAN|NULL)\\b') and not matches(trim(#.value ?? ''), '^\\d+$') and not matches(trim(#.value ?? ''), '^(OCTET STRING:)?$'))[0] ?? {}).value ?? ''; extract(raw, '^[^:]+:\\s*(.+)$')[1] ?? raw"},
-                        {"id": "expr2", "key": "source", "value": "'snmp'"},
-                        {"id": "expr3", "key": "service_name", "value": "'snmp'"}
-                    ]
-                }
-            },
-            {"id": "outputNode", "type": "outputNode", "name": "Response", "position": {"x": 560, "y": 150}}
-        ],
-        "edges": [
-            {"id": "e1", "sourceId": "inputNode", "targetId": "setSeverity", "type": "edge"},
-            {"id": "e2", "sourceId": "setSeverity", "targetId": "outputNode", "type": "edge"},
-            {"id": "e3", "sourceId": "inputNode", "targetId": "outputNode", "type": "edge"}
-        ]
-    }))
-    .unwrap();
-    let digest = zen_bundle_digest("TEST", "logs.snmp", "snmp_severity", &snmp_jdm);
-    let bundle = serde_json::to_vec(&json!({
-        "bundles": [{
-            "schema": "serviceradar.zen.ruleset.v1",
-            "stream_name": "TEST",
-            "subject": "logs.snmp",
-            "rules": [{"key": "snmp_severity", "jdm": snmp_jdm}],
-            "digest": digest
-        }]
-    }))
-    .unwrap();
-    let reg = SnapshotRegistry::new();
-    apply_test_snapshot(&reg, "zen_bundle", &bundle);
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
-    let mut sinks = ndjson_sinks();
-    assert_eq!(
-        transform(
-            &msg("logs.snmp", &payload),
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut TransformOutputs::default()
-        )
-        .unwrap(),
-        TransformOutcome::Stored
-    );
-    let row = &rows(&sinks, TableId::Logs)[0];
-    assert_eq!(row["source"], "snmp");
-    assert_eq!(row["service_name"], "snmp");
-    assert_eq!(row["source_ip"], "192.0.2.10");
-    let snmp = &row["attributes"]["snmp"];
-    assert_eq!(snmp["source"], "192.0.2.10:50162");
-    assert_eq!(snmp["version"], "V1");
-    assert_eq!(snmp["trap_oid"], "1.3.6.1.6.3.1.1.5.3");
-    assert_eq!(snmp["detail"], "0x02005e100001");
-    assert_eq!(snmp["varbinds"], json!([varbind_empty, varbind_bin]));
-    assert_eq!(snmp["pdu_type"], "trap-v1");
-    assert_eq!(snmp["trap"]["oid"], "1.3.6.1.6.3.1.1.5.3");
-    assert_eq!(snmp["uptime"], 4242);
-    assert_eq!(snmp["enterprise"], "1.3.6.1.4.1.99999.7");
-    assert_eq!(snmp["agent_address"], "192.0.2.7");
-    assert_eq!(snmp["generic_trap"], 2);
-    assert_eq!(snmp["specific_trap"], 0);
-    assert_eq!(snmp["partial"], true);
-    assert_eq!(snmp["undecoded_varbind"], 3);
-    assert_eq!(snmp["undecoded_bytes"], 40);
-    assert!(snmp.get("community").is_none());
-}
-
-#[test]
 fn snmp_trap_engine_otlp_zstd_batch_round_trips_through_telemetry_writer() {
     use snmp_mib::{Catalog, Definition, Kind, Severity, write_catalog};
     use snmp_trap::{
@@ -352,44 +205,7 @@ fn snmp_trap_engine_otlp_zstd_batch_round_trips_through_telemetry_writer() {
     let shipped = Arc::new(Catalog::from_bytes(&shipped_bytes).unwrap());
     let catalog = LayeredCatalog::with_digests(Some((shipped, shipped_digest.clone())), None);
 
-    // Build a synthetic SNMPv2c linkDown trap carrying snmpTrapCommunity (must be withheld).
-    let mut vb_list = Vec::new();
-    let elem = |tag: u8, content: &[u8]| -> Vec<u8> {
-        let mut out = vec![tag];
-        if content.len() < 128 {
-            out.push(content.len() as u8);
-        } else {
-            out.push(0x81);
-            out.push(content.len() as u8);
-        }
-        out.extend_from_slice(content);
-        out
-    };
-    let vb = |oid: &[u8], tag: u8, val: &[u8]| -> Vec<u8> {
-        let mut inner = elem(0x06, oid);
-        inner.extend_from_slice(&elem(tag, val));
-        elem(0x30, &inner)
-    };
-    vb_list.extend_from_slice(&vb(&[0x2b, 6, 1, 2, 1, 1, 3, 0], 0x43, &[0x10, 0x92]));
-    vb_list.extend_from_slice(&vb(
-        &[0x2b, 6, 1, 6, 3, 1, 1, 4, 1, 0],
-        0x06,
-        &[0x2b, 6, 1, 6, 3, 1, 1, 5, 3],
-    ));
-    vb_list.extend_from_slice(&vb(&[0x2b, 6, 1, 6, 3, 18, 1, 4, 0], 0x04, b"secret-comm"));
-    vb_list.extend_from_slice(&vb(&[0x2b, 6, 1, 2, 1, 31, 1, 1, 1, 1, 7], 0x04, b"eth7"));
-    vb_list.extend_from_slice(&vb(&[0x2b, 6, 1, 2, 1, 2, 2, 1, 8, 7], 0x02, &[2]));
-    let mut pdu = Vec::new();
-    pdu.extend_from_slice(&elem(0x02, &[1]));
-    pdu.extend_from_slice(&elem(0x02, &[0]));
-    pdu.extend_from_slice(&elem(0x02, &[0]));
-    pdu.extend_from_slice(&elem(0x30, &vb_list));
-    let mut msg_inner = Vec::new();
-    msg_inner.extend_from_slice(&elem(0x02, &[1]));
-    msg_inner.extend_from_slice(&elem(0x04, b"hdr-secret"));
-    msg_inner.extend_from_slice(&elem(0xa7, &pdu));
-    let datagram = elem(0x30, &msg_inner);
-
+    let datagram = super::collector_e2e::link_down();
     let decoded = Trap::decode(&datagram).unwrap();
     let source: SocketAddr = "192.0.2.10:50162".parse().unwrap();
     let translated = translate_trap(&decoded, source, datagram.len(), &catalog);
@@ -461,20 +277,20 @@ fn snmp_trap_engine_otlp_zstd_batch_round_trips_through_telemetry_writer() {
 }
 
 #[test]
-fn json_snmp_trap_attributes_confirmed_ip_only() {
+fn snmp_trap_attributes_require_a_confirmed_ip_in_the_decoded_partition() {
     use snapshot_client::{ConfirmedAddressEntry, RawDeviceAttributionSnapshot};
 
     let reg = SnapshotRegistry::new();
     let attr_bytes = serde_json::to_vec(&RawDeviceAttributionSnapshot {
         addresses: vec![
             ConfirmedAddressEntry {
-                partition: "site01".to_owned(),
+                partition: "site.east".to_owned(),
                 ip: "192.0.2.10".to_owned(),
                 device_uid: "sr:11111111-2222-3333-4444-555555555555".to_owned(),
                 confirmed: true,
             },
             ConfirmedAddressEntry {
-                partition: "site01".to_owned(),
+                partition: "site.east".to_owned(),
                 ip: "192.0.2.11".to_owned(),
                 device_uid: "sr:22222222-3333-4444-5555-666666666666".to_owned(),
                 confirmed: false,
@@ -491,81 +307,102 @@ fn json_snmp_trap_attributes_confirmed_ip_only() {
         msg_idx: 0,
     };
 
-    // Confirmed IP on logs.snmp gets attributes.device_uid.
-    let confirmed_payload = serde_json::to_vec(&json!({
-        "source": "192.0.2.10:50162",
-        "source_ip": "192.0.2.10",
-        "body": "linkDown from 192.0.2.10",
-        "attributes": {"snmp": {"pdu_type": "trap-v2", "partition": "site01"}}
-    }))
-    .unwrap();
-    let mut sinks = ndjson_sinks();
-    assert_eq!(
-        transform(
-            &msg("logs.snmp", &confirmed_payload),
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut TransformOutputs::default(),
-        )
-        .unwrap(),
-        TransformOutcome::Stored
-    );
-    assert_eq!(
-        rows(&sinks, TableId::Logs)[0]["attributes"]["device_uid"],
-        "sr:11111111-2222-3333-4444-555555555555"
-    );
+    for (subject, ip, expected) in [
+        (
+            "traps.snmp.v1.site_2eeast.b003",
+            "192.0.2.10",
+            Some("sr:11111111-2222-3333-4444-555555555555"),
+        ),
+        ("traps.snmp.v1.site_2eeast.b003", "192.0.2.11", None),
+        ("traps.snmp.v1.west.b003", "192.0.2.10", None),
+    ] {
+        let mut record = Vec::new();
+        pb::fixed64(1, 1_700_000_000_000_000_000, &mut record);
+        pb::bytes(
+            6,
+            &pb::kv_str("serviceradar.column.source_ip", ip),
+            &mut record,
+        );
+        let req = swapped_order_request(&record);
+        let compressed = zstd::encode_all(req.as_slice(), 1).unwrap();
+        let mut m = msg(subject, &compressed);
+        m.log_schema = Some("otlp-normalized-v1");
+        let mut sinks = ndjson_sinks();
+        assert_eq!(
+            transform(
+                &m,
+                &ctx,
+                &mut ScratchArena::with_defaults(),
+                &mut sinks,
+                &mut TransformOutputs::default()
+            )
+            .unwrap(),
+            TransformOutcome::Stored
+        );
+        let row = &rows(&sinks, TableId::Logs)[0];
+        assert_eq!(row["source_ip"], ip);
+        assert_eq!(
+            row["attributes"]["device_uid"].as_str(),
+            expected,
+            "{subject}: {ip}"
+        );
+    }
+}
 
-    // Unconfirmed IP on logs.snmp does NOT get attributes.device_uid.
-    let unconfirmed_payload = serde_json::to_vec(&json!({
-        "source": "192.0.2.11:50162",
-        "source_ip": "192.0.2.11",
-        "body": "linkDown from 192.0.2.11",
-        "attributes": {"snmp": {"pdu_type": "trap-v2", "partition": "site01"}}
-    }))
-    .unwrap();
-    let mut sinks = ndjson_sinks();
-    assert_eq!(
-        transform(
-            &msg("logs.snmp", &unconfirmed_payload),
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut TransformOutputs::default(),
-        )
-        .unwrap(),
-        TransformOutcome::Stored
-    );
-    assert!(
-        rows(&sinks, TableId::Logs)[0]["attributes"]
-            .get("device_uid")
-            .is_none()
-    );
+#[test]
+fn malformed_trap_subjects_cannot_attribute_rows() {
+    let compressed = zstd::encode_all(swapped_order_request(&[]).as_slice(), 1).unwrap();
+    for subject in [
+        "traps.snmp.v1.east",
+        "traps.snmp.v1.east.b007.extra",
+        "traps.snmp.v1.east.b128",
+        "traps.snmp.v1._zz.b000",
+        "traps.snmp.v1.east.b+01",
+    ] {
+        let mut m = msg(subject, &compressed);
+        m.log_schema = Some("otlp-normalized-v1");
+        let mut sinks = ndjson_sinks();
+        assert!(
+            matches!(run(&m,&mut sinks), TransformOutcome::DeadLetter {ref reason, ..} if reason == "invalid_snmp_trap_subject"),
+            "{subject}"
+        );
+        assert!(rows(&sinks, TableId::Logs).is_empty());
+    }
+}
 
-    // Non-SNMP JSON log with the same confirmed IP is unchanged.
-    let syslog_payload = serde_json::to_vec(&json!({
-        "source": "syslog",
-        "source_ip": "192.0.2.10",
-        "body": "sshd login ok"
-    }))
-    .unwrap();
-    let mut m = msg("logs.auth.sshd", &syslog_payload);
-    m.ingest_partition = "site01";
-    let mut sinks = ndjson_sinks();
-    assert_eq!(
-        transform(
-            &m,
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut TransformOutputs::default(),
-        )
-        .unwrap(),
-        TransformOutcome::Stored
-    );
-    assert!(
-        rows(&sinks, TableId::Logs)[0]["attributes"]
-            .get("device_uid")
-            .is_none()
-    );
+#[test]
+fn retired_collector_subjects_do_not_reach_the_generic_log_processor() {
+    for subject in [
+        "logs.snmp",
+        "logs.snmp.example",
+        "logs.v1.b001.snmp",
+        "logs.syslog",
+        "logs.syslog.processed",
+        "logs.v1.b010.syslog",
+    ] {
+        let mut sinks = ndjson_sinks();
+        let message = msg(subject, br#"{"body":"synthetic"}"#);
+        assert!(
+            matches!(run(&message, &mut sinks),TransformOutcome::DeadLetter {ref reason,..} if reason=="unsupported_log_subject"),
+            "{subject}"
+        );
+        assert!(rows(&sinks, TableId::Logs).is_empty());
+    }
+}
+
+#[test]
+fn collector_subjects_require_binary_payloads() {
+    for subject in ["logs.normalized.syslog", "logs.otel"] {
+        let mut sinks = ndjson_sinks();
+        let mut message = msg(subject, br#"{"body":"synthetic"}"#);
+        message.log_schema = Some("otlp-normalized-v1");
+        assert!(
+            matches!(
+                run(&message, &mut sinks),
+                TransformOutcome::DeadLetter { .. }
+            ),
+            "{subject}"
+        );
+        assert!(rows(&sinks, TableId::Logs).is_empty());
+    }
 }

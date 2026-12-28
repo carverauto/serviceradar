@@ -38,6 +38,22 @@ py_test(
     deps = ["@pyyaml//:yaml"],
 )
 
+py_test(
+    name = "collector_credentials_test",
+    size = "small",
+    srcs = ["collector_credentials_test.py"],
+    data = [
+        "bmp-collector.docker.json",
+        "flow-collector.docker.json",
+        "flowgger.docker.toml",
+        "log-collector.docker.toml",
+        "otel.docker.toml",
+        "trapd.docker.json",
+        "//:docker-compose.yml",
+    ],
+    deps = ["@pyyaml//:yaml"],
+)
+
 py_binary(
     name = "release_archive_builder",
     srcs = ["release_archive.py"],

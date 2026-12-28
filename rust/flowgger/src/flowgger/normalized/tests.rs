@@ -1,10 +1,9 @@
 use super::batch::{Batch, Batcher, Limits};
 use super::*;
 use crate::flowgger::decoder::{AutoDecoder, Decoder};
-use crate::flowgger::encoder::GelfEncoder;
-use crate::flowgger::output::partition_remote_addr;
 use crate::flowgger::record::StructuredData;
 use base64::Engine;
+use prost::Message;
 use serde_json::{Value, json};
 use serviceradar_zen_normalize::{BUNDLE_SCHEMA, BundleError, REMOVE_FIELDS, RuleBundle};
 use std::cell::Cell;
@@ -13,6 +12,7 @@ use tokio::time::Instant;
 
 mod bench;
 mod props;
+mod provenance;
 
 thread_local! {
     static RECEIVED: Cell<u64> = const { Cell::new(0) };
@@ -58,12 +58,6 @@ fn encoder(config: &Config, rules: Arc<ActiveRules>) -> NormalizedEncoder {
         clock: || RECEIVED.get(),
         ..NormalizedEncoder::new(config, &Normalization { rules })
     }
-}
-
-fn gelf_mode(config: &Config, record: Record) -> Value {
-    let published =
-        partition_remote_addr(GelfEncoder::new(config).encode(record).unwrap(), "default");
-    serde_json::from_slice(&published).unwrap()
 }
 
 /// A rule that returns the listed fields.
@@ -125,29 +119,34 @@ fn record() -> Record {
     }
 }
 
-// Custom rules read fields no stored column uses, so the record the collector
-// hands its rules must be the whole record JSON mode publishes for
-// EventWriter's rules, not only the fields the mapping reads.
 #[test]
-fn the_rules_see_the_record_json_mode_publishes() {
-    let config = Config::from_string(
-        "[output]\npartition = \"default\"\n[output.gelf_extra]\nsite = \"SITE01\"\n_flag = \"extra wins\"\n",
-    )
-    .unwrap();
-    let encoder = encoder(&config, active(&[]));
-
-    assert_eq!(
-        encoder.gelf(&record()).to_value(),
-        gelf_mode(&config, record())
-    );
-
-    let unaddressed = || Record {
+fn rules_receive_all_fields_but_cannot_override_the_transport_address() {
+    let cfg=Config::from_string("[output]\npartition = \"default\"\n[output.fields]\nsite = \"SITE01\"\n_flag = \"extra wins\"\n").unwrap();
+    let encoder = encoder(&cfg, active(&[]));
+    let mut input = record();
+    input.sd.as_mut().unwrap()[0].pairs.push((
+        "short_message".to_string(),
+        SDValue::String("shadow".to_string()),
+    ));
+    let fields = encoder.rule_input(&input).to_value();
+    assert_eq!(fields["_short_message"], "shadow");
+    assert_eq!(fields["_remote_addr"], "default:192.0.2.10");
+    assert_eq!(fields["application_name"], "app");
+    assert_eq!(fields["short_message"], "-");
+    assert_eq!(fields["site"], "SITE01");
+    assert_eq!(fields["_flag"], "extra wins");
+    assert_eq!(fields["_text"], "later wins");
+    assert_eq!(fields["level"], 5);
+    let unaddressed = Record {
         remote_addr: None,
         ..record()
     };
-    assert_eq!(
-        encoder.gelf(&unaddressed()).to_value(),
-        gelf_mode(&config, unaddressed())
+    assert!(
+        encoder
+            .rule_input(&unaddressed)
+            .to_value()
+            .get("_remote_addr")
+            .is_none()
     );
 }
 
@@ -263,36 +262,38 @@ fn a_record_carries_no_ingest_metadata_of_its_own() {
     );
 }
 
-// A collector that starts while datasvc is unreachable has no ruleset. It
-// still takes syslog, and hands EventWriter what JSON mode would have.
+// A slow ruleset fetch cannot postpone ingestion or change the wire format.
 #[test]
-fn before_any_ruleset_a_record_is_what_json_mode_publishes() {
+fn before_any_ruleset_records_are_protobuf_without_a_ruleset_id() {
     let config = config();
     let rules = Arc::new(ActiveRules::new("events", "logs.syslog"));
     let encoder = encoder(&config, Arc::clone(&rules));
 
     let frame = encoder.encode(record()).unwrap();
-    let (ruleset, published) = frame::decode(&frame).unwrap();
+    let (ruleset, first) = decode(&frame);
     assert_eq!(ruleset, "");
+    let log = only_record(&first);
+    assert_eq!(log.severity_number, 9);
     assert_eq!(
-        serde_json::from_slice::<Value>(published).unwrap(),
-        gelf_mode(&config, record())
+        attribute(log, "serviceradar.column.service_name"),
+        Some(&otlp::any_value::Value::String("app".into()))
+    );
+    assert_eq!(
+        attribute(log, "serviceradar.column.source_ip"),
+        Some(&otlp::any_value::Value::String("192.0.2.10".into()))
     );
 
     // The ruleset arrives; the same encoder normalizes from the next record.
     rules.offer(&bundle(&[])).unwrap();
-    let (ruleset, _) = decode(&encoder.encode(record()).unwrap());
+    let (ruleset, next) = decode(&encoder.encode(record()).unwrap());
+    assert_eq!(first, next);
     assert_eq!(ruleset, rules.current().unwrap().digest);
 }
 
-// Each case is a syslog line as it arrives, the rules core has published, the
-// record JSON mode publishes for it and the batch this mode publishes for it.
-// EventWriter's suite runs the same file: it stores `gelf` through its own
-// rules and `otlp` as received, and requires the two rows to agree
-// (normalized_log_parity_test.exs). `otlp` is this encoder's output, so a
-// change here that alters it must be regenerated and pass that suite.
+// Shared fixtures compare the in-memory rule input and encoded OTLP
+// batch with the reference implementation of the column mapping.
 #[test]
-fn shared_cases_encode_to_the_batches_eventwriter_was_checked_against() {
+fn shared_cases_pin_the_rule_input_and_otlp_batch() {
     let path = crate::flowgger::config::test::fixture_path("normalized_log_parity.json");
     let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(!cases.is_empty());
@@ -327,12 +328,14 @@ fn shared_cases_encode_to_the_batches_eventwriter_was_checked_against() {
             .unwrap();
         let (_, request) = frame::decode(&frame).unwrap();
         let otlp = json!(base64::engine::general_purpose::STANDARD.encode(request));
-        let gelf = gelf_mode(&config, arrive(&case));
-        if otlp != case["otlp"] || gelf != case["gelf"] {
+        let rule_input = encoder(&config, active(&[]))
+            .rule_input(&arrive(&case))
+            .to_value();
+        if otlp != case["otlp"] || rule_input != case["rule_input"] {
             stale.push(case["name"].clone());
         }
         case["otlp"] = otlp;
-        case["gelf"] = gelf;
+        case["rule_input"] = rule_input;
         regenerated.push(case);
     }
 
@@ -344,7 +347,7 @@ fn shared_cases_encode_to_the_batches_eventwriter_was_checked_against() {
     );
 }
 
-fn framed(ruleset: &str, records: &[&str]) -> Vec<Vec<u8>> {
+pub(crate) fn framed(ruleset: &str, records: &[&str]) -> Vec<Vec<u8>> {
     records
         .iter()
         .map(|body| {
@@ -362,12 +365,12 @@ fn framed(ruleset: &str, records: &[&str]) -> Vec<Vec<u8>> {
                     }],
                 }],
             };
-            frame::encode(ruleset, &request.encode_to_vec()).unwrap()
+            frame::encode(ruleset, &request).unwrap()
         })
         .collect()
 }
 
-fn bodies(batch: &Batch) -> Vec<String> {
+pub(crate) fn bodies(batch: &Batch) -> Vec<String> {
     otlp::ExportLogsServiceRequest::decode(batch.payload.as_slice())
         .unwrap()
         .resource_logs
@@ -464,7 +467,8 @@ fn a_batch_closes_on_bytes_and_on_the_age_of_its_first_record() {
 }
 
 // A rule that cannot be evaluated must not lose the record or stop the
-// collector: EventWriter stores such a record as it arrived.
+// collector: EventWriter stores such a record as it arrived while keeping the
+// active bundle digest.
 #[test]
 fn a_record_its_rules_cannot_evaluate_is_encoded_as_it_arrived() {
     let config = config();
@@ -476,10 +480,13 @@ fn a_record_its_rules_cannot_evaluate_is_encoded_as_it_arrived() {
             sets(&[(REMOVE_FIELDS, "'not a list'")]),
         ),
     ]);
+    let expected_digest = broken.current().unwrap().digest.clone();
+    assert!(!expected_digest.is_empty());
 
-    let (_, with_broken_rule) = decode(&encoder(&config, broken).encode(record()).unwrap());
+    let (digest, with_broken_rule) = decode(&encoder(&config, broken).encode(record()).unwrap());
     let (_, without_rules) = decode(&encoder(&config, active(&[])).encode(record()).unwrap());
 
+    assert_eq!(digest, expected_digest);
     assert_eq!(with_broken_rule, without_rules);
     assert_eq!(attribute(only_record(&with_broken_rule), "rule"), None);
 }

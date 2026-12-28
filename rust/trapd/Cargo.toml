@@ -16,7 +16,6 @@ snmp-mib = { path = "../snmp-mib" }
 snmp-trap = { path = "../snmp-trap" }
 env_logger = { workspace = true }
 futures = { workspace = true }
-hex = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
 prost = { workspace = true }
@@ -31,6 +30,10 @@ tonic-prost = { workspace = true }
 tonic-reflection = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+criterion = { workspace = true }
+hegeltest = { workspace = true }
+loom = { workspace = true }
 tempfile = { workspace = true }
 
 [build-dependencies]

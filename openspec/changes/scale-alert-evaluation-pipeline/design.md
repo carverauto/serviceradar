@@ -584,9 +584,9 @@ Findings and changes, keyed to `capacity.md` S1-S5 and S13:
   stream it still binds them, so a v1 publish is stored and acknowledged
   there and that stored message is its only copy. Release-N versions of
   every component that creates or updates `events` or `metrics`
-  (EventWriter, Zen, the OTEL collector, flowgger and trapd) never create
-  or update either old stream; the unbind below is the only update either
-  receives, and nothing puts an old subject back. The old streams keep being
+  never create or update either old stream. The unbind below is the only
+  update either receives, and nothing puts an old subject back.
+  The old streams keep being
   consumed through their existing durables, v1 subjects included: by
   pre-cutover replicas while they run, then by new replicas after the
   cutover marker, before they read the replacements, so each source keeps

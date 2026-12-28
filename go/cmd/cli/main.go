@@ -131,6 +131,8 @@ func dispatchCommand(cfg *cli.CmdConfig) error {
 		return cli.RunNatsBootstrap(cfg)
 	case "nats-account-limits":
 		return cli.RunNatsAccountLimits(cfg)
+	case "nats-collector-creds":
+		return cli.RunNatsCollectorCreds(cfg)
 	case "admin":
 		return dispatchAdminCommand(cfg)
 	case "auth":

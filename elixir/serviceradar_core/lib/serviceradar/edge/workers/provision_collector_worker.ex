@@ -25,6 +25,7 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadar.NATS.AccountClient
   alias ServiceRadar.Oban.Router
@@ -187,7 +188,7 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
 
   defp generate_user_credentials(nats_config, package) do
     # Build permissions based on collector type
-    permissions = build_permissions_for_collector(package.collector_type)
+    permissions = ManagedComponentNatsPermissions.for_package(package)
 
     AccountClient.generate_user_credentials(
       nats_config.account_name,
@@ -196,53 +197,6 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
       :collector,
       permissions: permissions
     )
-  end
-
-  defp build_permissions_for_collector(collector_type) do
-    # Collectors publish to simple subjects without any deployment prefix.
-    # NATS account isolation enforces separation without subject rewriting.
-
-    case collector_type do
-      :flowgger ->
-        %{
-          publish_allow: ["logs.syslog.>"],
-          subscribe_allow: []
-        }
-
-      :trapd ->
-        %{
-          publish_allow: ["logs.snmp.>"],
-          subscribe_allow: []
-        }
-
-      :netflow ->
-        %{
-          publish_allow: ["netflow.>", "events.netflow.>"],
-          subscribe_allow: []
-        }
-
-      :otel ->
-        %{
-          publish_allow: [
-            "otel.traces.>",
-            "otel.metrics.>",
-            "logs.otel"
-          ],
-          subscribe_allow: []
-        }
-
-      :falcosidekick ->
-        %{
-          publish_allow: ["events.falco.>"],
-          subscribe_allow: []
-        }
-
-      _ ->
-        %{
-          publish_allow: ["events.>"],
-          subscribe_allow: []
-        }
-    end
   end
 
   defp persist_credentials(package, user_creds) do

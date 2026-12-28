@@ -113,9 +113,9 @@ fn udp_and_tcp_use_independent_codecs_and_one_output() {
          [[inputs]]\ntype = 'tcp'\nlisten = '{listen}'\nformat = 'gelf'\nframing = 'nul'\n{}",
         output_config()
     );
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     drop((reserved_tcp, reserved_udp));
     let mut pipeline = Pipeline::start(&config);
-    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     pipeline.wait_until(|output| {
         sender.send_to(UDP_MESSAGE, listen).unwrap();
         has_message(output, "udp-synthetic")
@@ -141,9 +141,9 @@ fn primary_udp_without_additional_inputs_still_delivers() {
         "[input]\nqueuesize = 8\ntype = 'udp'\nlisten = '{listen}'\nformat = 'rfc5424'\n{}",
         output_config()
     );
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     drop(reserved);
     let mut pipeline = Pipeline::start(&config);
-    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     pipeline.wait_until(|output| {
         sender.send_to(UDP_MESSAGE, listen).unwrap();
         has_message(output, "udp-synthetic")

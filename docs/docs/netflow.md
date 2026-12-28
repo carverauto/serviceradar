@@ -273,7 +273,7 @@ The flow collector reads a single JSON file (`/etc/serviceradar/flow-collector.j
 ```json
 {
   "nats_url": "nats://nats:4222",
-  "nats_creds_file": "/etc/serviceradar/creds/platform.creds",
+  "nats_creds_file": "/etc/serviceradar/creds/flow-collector.creds",
   "stream_name": "flows",
   "stream_subjects": ["flows.raw.netflow", "flows.raw.sflow"],
   "stream_max_bytes": 10737418240,

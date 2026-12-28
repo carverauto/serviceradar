@@ -53,6 +53,25 @@ rust_binary(
 rust_test(
     name = "trapd_test",
     crate = ":trapd",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
+    },
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
+    name = "trapd_bench",
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_trap_spool",
+    ],
+    crate = ":trapd",
+    tags = ["benchmark"],
     deps = all_crate_deps(
         cargo_only = True,
         normal_dev = True,

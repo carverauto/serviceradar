@@ -22,6 +22,7 @@ defmodule ServiceRadar.EventWriter.LeafSources do
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsLeafServer
   alias ServiceRadar.NATS.JetstreamConsumer
+  alias ServiceRadar.TelemetryWriter.TrapLeafStream
 
   require Ash.Query
   require Logger
@@ -141,7 +142,8 @@ defmodule ServiceRadar.EventWriter.LeafSources do
         |> Ash.read(actor: actor)
         |> case do
           {:ok, servers} ->
-            {:ok, Enum.map(servers, &%{edge_site_id: &1.edge_site_id, status: &1.status})}
+            sites = Enum.map(servers, &%{edge_site_id: &1.edge_site_id, status: &1.status})
+            {:ok, TrapLeafStream.tag_sites(sites, actor)}
 
           {:error, reason} ->
             {:error, reason}
@@ -160,6 +162,7 @@ defmodule ServiceRadar.EventWriter.LeafSources do
         prune_stream(lag_state, stream_name, [])
 
       {:ok, config, stored, statuses} ->
+        if stream_name == "SNMP_TRAPS", do: TrapLeafStream.ensure_queues(request, edge_sites)
         leaf_sources = build_leaf_sources(stream_name, edge_sites)
         desired = merge_sources(Map.get(config, "sources"), leaf_sources)
         payload = Map.put(config, "sources", desired)

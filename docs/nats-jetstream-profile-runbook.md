@@ -396,8 +396,10 @@ only `serviceradar.owner`, so that is the only key to carry over.
 
 Removing the claim instead of setting it makes the stream unclaimed:
 EventWriter then waits for its grace period (15 minutes by default) before it
-claims and reconciles the stream, so a collector that starts in that window
-claims it first. To remove the key, write the stream's current config without
+claims and reconciles the stream, so a dedicated owner that starts in that
+window claims it first. The syslog collector can
+[resize an unclaimed `events` stream](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors)
+without claiming it. To remove the key, write the stream's current config without
 it (with `jq` on your workstation) and apply that config:
 
 ```
@@ -406,4 +408,4 @@ kubectl -n <ns> exec deploy/serviceradar-tools -- nats stream info ARANCINI_CAUS
 kubectl -n <ns> exec -i deploy/serviceradar-tools -- nats stream edit ARANCINI_CAUSAL --config /dev/stdin -f < stream.json
 ```
 
-Until either change takes effect, the stream keeps the collector's reservation.
+Until either change takes effect, `ARANCINI_CAUSAL` keeps the BMP collector's reservation.

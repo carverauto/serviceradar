@@ -40,7 +40,7 @@ ServiceRadar is an Apache-2.0 open-source network management, IT observability, 
 | --- | --- | --- |
 | Devices & inventory | MySQL device table, device groups, `lnms device:add`, NetBox/API scripts | Unified inventory (`in:devices`) with **+ Add Device** CSV import, [Network Sweeps](./network-sweeps.md), [NetBox](./netbox.md)/[Armis](./armis.md)/[Proxmox VE](./proxmox.md)/[Kubernetes](./kubernetes-ingestion.md) sync, hierarchical device groups, and [DIRE identity deduplication](./dire-identity-model.md) |
 | Discovery & polling | Poller groups, `poller-wrapper.py`, discovery modules (xDP, ARP, BGP, OS) | Distributed Linux agents (`serviceradar-agent`) pushing outbound over mTLS gRPC; scheduled [Network Sweeps](./network-sweeps.md) and [Mapper discovery](./discovery.md) (SNMP/LLDP/CDP plus MikroTik RouterOS and UniFi APIs); passive mDNS / host DPI via [`netprobe`](./netprobe.md) |
-| SNMP polling, traps & MIBs | Per-OS PHP/YAML discovery definitions, `snmptrapd` integration, bundled MIB tree | [SNMP Profiles](./snmp.md) with SRQL targeting, built-in and custom OID templates, CNPG-encrypted credential rules, stateless Rust `serviceradar-trapd` (UDP 162), shipped and uploaded MIB catalogs (`/settings/snmp/mibs`), MIB Browser and live SNMP Walk (`/diagnostics/mibs`) |
+| SNMP polling, traps & MIBs | Per-OS PHP/YAML discovery definitions, `snmptrapd` integration, bundled MIB tree | [SNMP Profiles](./snmp.md) with SRQL targeting, built-in and custom OID templates, CNPG-encrypted credential rules, Rust `serviceradar-trapd` (UDP 162), shipped and uploaded MIB catalogs (`/settings/snmp/mibs`), MIB Browser and live SNMP Walk (`/diagnostics/mibs`) |
 | Interfaces & flow telemetry | RRDtool / InfluxDB interface graphs, `ports` table, optional NfSen companion | SNMP interface counter polling (auto-upgraded to 64-bit `ifXTable` on v2c/v3) plus native Rust flow collector for NetFlow v5/v9, sFlow, and IPFIX over TLS/TCP stored in StarRocks (`in:flows`, `in:attributed_flows`) and [BGP/BMP routing visibility](./bgp-routing.md) |
 | Alerts & notifications | SQL-backed alert rule builder, PHP/Blade alert templates, alert transports | [Rule Builder](./rule-builder.md) (`/settings/rules`) for Zen log normalization, log promotion, and stateful alert rules; [Anomaly Engine](./anomaly-engine.md) for stateful episode detection; [Notifications](./notifications.md) with escalation policies, schedules, silences, Delivery Log, and Discord, Slack, email, webhook, plus declarative HTTP providers (PagerDuty, Opsgenie, Mattermost, Teams, Rocket.Chat, Telegram, ntfy, Gotify) |
 | Users, SSO & RBAC | Local auth, LDAP/AD/SAML/SSO, normal/global-read/admin levels, device-group permissions | Local accounts, [OIDC SSO](./auth-configuration.md), [Group Permission Mapping](./group-permission-mapping.md), built-in roles (`viewer`, `helpdesk`, `operator`, `admin`), custom role profiles, and scoped device-group grants -- see [Roles & Permissions](./rbac-and-roles.md) |
@@ -115,7 +115,7 @@ Export your LibreNMS device inventory via `/api/v0/devices` (or `SELECT hostname
 
 1. Open **Settings -> Notifications** (`/settings/notifications`) and recreate your LibreNMS alert transports as **Channels** (native `slack`, `discord`, `webhook`, `email`, or declarative providers such as `pagerduty`, `opsgenie`, `mattermost`, `teams`, `telegram`, `ntfy`, and `gotify`). Configure SMTP under **Settings -> Mail** for self-hosted email alerts.
 2. Add an escalation policy and an enabled route under **Routes and Escalation** so fired alerts are delivered rather than recorded as `no_matching_route` in the **Delivery Log**.
-3. Open **Settings -> Rules** (`/settings/rules`) to inspect Zen rules for `logs.snmp` (`snmp_severity`) and `logs.syslog`, create **Log Promotion Rules** for trap/syslog alerts, and recreate LibreNMS port/device/threshold rules as **Stateful Alert Rules**.
+3. Open **Settings -> Rules** (`/settings/rules`) to review syslog normalization and [trap rules](./snmp.md#trap-rules), create **Log Promotion Rules** for trap/syslog alerts, and recreate LibreNMS port/device/threshold rules as **Stateful Alert Rules**.
 4. Configure maintenance windows as **Silences** on `/settings/notifications`.
 
 ### Step 5: Verify parity with SRQL before retiring LibreNMS
@@ -131,8 +131,8 @@ in:devices ip:192.0.2.0/24 sort:hostname:asc limit:50
 in:snmp_metrics time:last_1h sort:timestamp:desc limit:25
 in:timeseries_metrics metric_type:"snmp" time:last_1h stats:count() as samples by metric_name
 
-# 3. Verify SNMP trap ingestion (UDP 162 -> serviceradar-trapd -> logs.snmp)
-in:logs service_name:"snmp" time:last_24h sort:timestamp:desc limit:25
+# 3. Verify SNMP trap ingestion
+in:logs service_name:"serviceradar-trapd" time:last_24h sort:timestamp:desc limit:25
 
 # 4. Verify NetFlow/sFlow/IPFIX collection (requires StarRocks enabled)
 in:flows time:last_1h stats:sum(bytes_total) as bytes by src_endpoint_ip sort:bytes:desc limit:10

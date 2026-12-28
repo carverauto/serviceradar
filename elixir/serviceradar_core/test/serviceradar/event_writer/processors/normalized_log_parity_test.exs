@@ -1,20 +1,15 @@
 defmodule ServiceRadar.EventWriter.Processors.NormalizedLogParityTest do
   @moduledoc """
-  A syslog record must be stored the same whichever side ran its Zen rules.
-
-  Each shared case holds the record the log collector publishes in JSON mode
-  (`gelf`), for EventWriter to normalize, and the batch it publishes for the
-  same syslog line when it normalizes the record itself (`otlp`). The
-  collector's tests keep both current with its encoders
-  (rust/flowgger/src/flowgger/normalized/tests.rs).
-
-  The hand-picked cases are in a shared file. The generated ones come from the
-  collector's own test binary, which this suite runs: the property covers two
-  languages, so the collector generates and encodes, and EventWriter compares.
+  Compare the collector's OTLP batches with the reference column mapping
+  applied directly to the same rule inputs. Only OTLP crosses the broker.
+  Shared examples and Hegel-generated cases exercise the two implementations.
   """
 
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.EventWriter.FieldParser
+  alias ServiceRadar.EventWriter.IngestAttribution
+  alias ServiceRadar.EventWriter.Processors.LogDecoder
   alias ServiceRadar.EventWriter.Processors.Logs
   alias ServiceRadar.Observability.Zen.Normalizer
 
@@ -46,12 +41,12 @@ defmodule ServiceRadar.EventWriter.Processors.NormalizedLogParityTest do
     {:ok, cases: @cases |> File.read!() |> Jason.decode!()}
   end
 
-  test "both paths store the same row for every shared case", %{cases: cases} do
+  test "OTLP matches the reference row for every shared case", %{cases: cases} do
     assert cases != []
 
     for %{"name" => name} = shared <- cases do
       assert {name, comparable(collector_normalized_row(shared))} ==
-               {name, comparable(json_row(shared))}
+               {name, comparable(reference_row(shared))}
     end
   end
 
@@ -60,7 +55,7 @@ defmodule ServiceRadar.EventWriter.Processors.NormalizedLogParityTest do
   # failure prints one case of each kind; add it to the shared file to keep it.
   # The Bazel target bounds the time.
   @tag timeout: :infinity
-  test "both paths store the same row for generated records and rule outputs" do
+  test "OTLP matches the reference row for generated records and rule outputs" do
     wanted = String.to_integer(System.get_env("PARITY_CORPUS_CASES", "300"))
     cases = generated_cases(wanted)
     assert length(cases) >= wanted
@@ -68,9 +63,9 @@ defmodule ServiceRadar.EventWriter.Processors.NormalizedLogParityTest do
     disagreements =
       for shared <- cases,
           collector = shared |> collector_normalized_rows() |> Enum.map(&comparable/1),
-          json = shared |> json_rows() |> Enum.map(&comparable/1),
-          collector != json do
-        {differing_columns(collector, json), shared, collector, json}
+          reference = shared |> reference_rows() |> Enum.map(&comparable/1),
+          collector != reference do
+        {differing_columns(collector, reference), shared, collector, reference}
       end
 
     assert disagreements == [],
@@ -112,22 +107,22 @@ defmodule ServiceRadar.EventWriter.Processors.NormalizedLogParityTest do
     refute Enum.any?(Map.keys(row.attributes), &String.starts_with?(&1, "serviceradar.column."))
   end
 
-  defp differing_columns([collector], [json]) do
-    for column <- Map.keys(collector), collector[column] != json[column], do: column
+  defp differing_columns([collector], [reference]) do
+    for column <- Map.keys(collector), collector[column] != reference[column], do: column
   end
 
-  defp differing_columns(collector, json), do: {:rows, length(collector), length(json)}
+  defp differing_columns(collector, reference), do: {:rows, length(collector), length(reference)}
 
-  defp describe({columns, shared, collector, json}) do
+  defp describe({columns, shared, collector, reference}) do
     stored =
       case columns do
         {:rows, _, _} ->
-          ["collector: #{inspect(collector)}", "json: #{inspect(json)}"]
+          ["collector: #{inspect(collector)}", "reference: #{inspect(reference)}"]
 
         columns ->
           for column <- columns do
             "#{column}: collector #{inspect(hd(collector)[column])}, " <>
-              "json #{inspect(hd(json)[column])}"
+              "reference #{inspect(hd(reference)[column])}"
           end
       end
 
@@ -159,7 +154,7 @@ defmodule ServiceRadar.EventWriter.Processors.NormalizedLogParityTest do
     corpus |> File.stream!() |> Enum.map(&Jason.decode!/1)
   end
 
-  defp json_rows(shared), do: shared |> json_row() |> List.wrap()
+  defp reference_rows(shared), do: shared |> reference_row() |> List.wrap()
 
   defp collector_normalized_rows(shared) do
     Logs.parse_message(%{
@@ -168,14 +163,24 @@ defmodule ServiceRadar.EventWriter.Processors.NormalizedLogParityTest do
     })
   end
 
-  defp json_row(shared) do
+  defp reference_row(shared) do
     Process.put(@rules, Enum.map(shared["rules"], &{&1["key"], Jason.encode!(&1["jdm"])}))
     Normalizer.invalidate_subject("logs.syslog")
 
-    Logs.parse_message(%{
-      data: Jason.encode!(shared["gelf"]),
-      metadata: %{subject: "logs.syslog", received_at: received_at(shared)}
-    })
+    input = shared["rule_input"]
+
+    fields =
+      case Normalizer.normalize_json("logs.syslog", input) do
+        {:ok, fields} when is_map(fields) -> fields
+        _ -> input
+      end
+
+    metadata = %{subject: "logs.normalized.syslog", received_at: received_at(shared)}
+
+    fields
+    |> LogDecoder.row_from_fields(metadata)
+    |> IngestAttribution.attach(IngestAttribution.from_metadata(metadata))
+    |> FieldParser.replace_row_nul()
   end
 
   # EventWriter reads the batch a day after the collector received the line:

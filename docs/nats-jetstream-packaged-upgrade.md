@@ -1,15 +1,25 @@
 # NATS JetStream sizes on upgraded packaged installs
 
-This applies to deb/rpm installs of `serviceradar-nats` that were installed
-before JetStream sizing profiles and are now being upgraded. Fresh installs
-already have the change below and need nothing.
+Before upgrading a syslog collector, follow the
+[events backlog precautions](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors)
+even if you already use a sizing profile.
+
+The NATS configuration edit below applies only to deb/rpm installations of
+`serviceradar-nats` that predate JetStream sizing profiles.
+
+If you run a hub with managed leaves, check the JetStream domain on the hub
+before installing the collector bundles. The packaged hub configuration
+(`nats-cloud.conf`), Helm and Compose use `hub`. Keep each leaf's own domain.
+Collectors on a leaf address the hub domain only for syslog rule reads.
+Follow the [edge outage guidance](docs/edge-outage-sizing.md) before
+restarting a collector with a backlog.
 
 ## What changed
 
 The `serviceradar-nats` package now ships `/etc/serviceradar/jetstream-sizes.env`
 with the `small` sizing profile. `serviceradar-nats.service` loads it with
 `EnvironmentFile=`, and so do the datasvc, log-collector, flow-collector,
-bmp-collector, core-elx and web-ng units. It sets every JetStream stream size
+bmp-collector, trapd and core-elx units. It sets every JetStream stream size
 and `SERVICERADAR_NATS_MAX_FILE_STORE` (`36G` for `small`).
 
 A fresh install's `/etc/nats/nats-server.conf` reads the NATS file-store
@@ -67,11 +77,12 @@ ceiling cannot place every stream. Replace that one line.
 
    ```
    sudo systemctl restart serviceradar-nats
-   sudo systemctl restart serviceradar-datasvc serviceradar-core-elx serviceradar-web-ng
+   sudo systemctl restart serviceradar-datasvc serviceradar-core-elx
    ```
 
-   Also restart `serviceradar-log-collector`, `serviceradar-flow-collector` and
-   `serviceradar-bmp-collector` where they are installed.
+   Also restart `serviceradar-log-collector`, `serviceradar-flow-collector`,
+   `serviceradar-bmp-collector` and `serviceradar-trapd` where they are
+   installed.
 
 The host needs at least `max_file_store` of free disk under `/var/lib/nats`:
 the value is a reservation ceiling, not an allocation.

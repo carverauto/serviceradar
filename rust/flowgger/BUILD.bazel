@@ -44,7 +44,6 @@ rust_library(
     name = "flowgger_lib",
     srcs = glob(["src/**/*.rs"]),
     crate_features = [
-        "gelf",
         "nats-output",
         "passthrough",
         "rfc3164",

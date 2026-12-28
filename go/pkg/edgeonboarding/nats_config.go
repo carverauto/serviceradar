@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 	"text/template"
 )
 
@@ -32,6 +33,8 @@ var (
 	ErrMQTTTLSRequired = errors.New("MQTT TLS is required unless MQTTAllowInsecurePlaintext is explicitly enabled")
 	// ErrMQTTRequiresJetStream is returned when MQTT is enabled without JetStream.
 	ErrMQTTRequiresJetStream = errors.New("MQTT listener requires JetStream to be enabled")
+	// ErrPartitionRequired is returned when a partition-scoped collector permission grant is requested without a partition.
+	ErrPartitionRequired = errors.New("partition is required for trapd permissions")
 )
 
 // NATSServerConfig contains parameters for generating nats-server configuration.
@@ -348,23 +351,49 @@ type CollectorCredsConfig struct {
 	ConfigContent string
 }
 
+// EncodeTrapPartitionToken encodes a partition name into a single NATS-safe
+// subject token matching rust/snmp-trap, Elixir ManagedComponentNatsPermissions,
+// and Helm serviceradar.trapPartitionToken.
+func EncodeTrapPartitionToken(partition string) string {
+	const hex = "0123456789abcdef"
+	var out strings.Builder
+	out.Grow(len(partition))
+	for i := range len(partition) {
+		b := partition[i]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' {
+			out.WriteByte(b)
+		} else {
+			out.WriteByte('_')
+			out.WriteByte(hex[b>>4])
+			out.WriteByte(hex[b&0x0f])
+		}
+	}
+	return out.String()
+}
+
 // GenerateCollectorPermissions returns NATS permissions for a specific collector type.
-func GenerateCollectorPermissions(namespace, collectorType string) (publishAllow, subscribeAllow []string) {
+// For trapd, partition is required and is encoded so the credential can publish
+// only to its assigned partition's blocks.
+func GenerateCollectorPermissions(namespace, collectorType, partition string) (publishAllow, subscribeAllow []string, err error) {
 	prefix := namespace + "."
 
 	switch collectorType {
 	case "flowgger":
 		publishAllow = []string{
-			prefix + "logs.syslog.>",
-			prefix + "logs.normalized.>",
+			prefix + "logs.normalized.syslog",
 		}
-		subscribeAllow = []string{}
+		subscribeAllow = []string{"_INBOX.>"}
 
 	case "trapd":
-		publishAllow = []string{
-			prefix + "logs.snmp.>",
+		if strings.TrimSpace(partition) == "" {
+			return nil, nil, ErrPartitionRequired
 		}
-		subscribeAllow = []string{}
+		token := EncodeTrapPartitionToken(partition)
+		publishAllow = []string{
+			prefix + "traps.snmp.v1." + token + ".*",
+			prefix + "metrics.trapd.*",
+		}
+		subscribeAllow = []string{"_INBOX.>"}
 
 	case "netflow":
 		publishAllow = []string{
@@ -389,5 +418,5 @@ func GenerateCollectorPermissions(namespace, collectorType string) (publishAllow
 		subscribeAllow = []string{}
 	}
 
-	return publishAllow, subscribeAllow
+	return publishAllow, subscribeAllow, nil
 }

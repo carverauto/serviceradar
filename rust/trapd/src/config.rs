@@ -44,29 +44,6 @@ impl TryFrom<String> for SecurityMode {
     }
 }
 
-/// Wire format published by trapd.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum OutputFormat {
-    /// Legacy MIB-enriched JSON on `cfg.subject` (default: `logs.snmp`).
-    #[default]
-    LegacyJson,
-    /// Zstd-compressed OTLP `ExportLogsServiceRequest` on `traps.snmp.v1.<partition>.b<block>`.
-    OtlpV1,
-}
-
-impl OutputFormat {
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "legacy-json" | "legacy_json" | "json" => Ok(Self::LegacyJson),
-            "otlp-v1" | "otlp_v1" | "otlp" => Ok(Self::OtlpV1),
-            other => anyhow::bail!(
-                "unknown output format {other:?}; expected 'legacy-json' or 'otlp-v1'"
-            ),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecurityConfig {
     #[serde(default)]
@@ -108,14 +85,6 @@ impl SecurityConfig {
     }
 }
 
-fn default_stream_name() -> String {
-    "events".to_string()
-}
-
-fn default_stream_replicas() -> usize {
-    1
-}
-
 fn default_state_dir() -> String {
     "/var/lib/serviceradar/trapd".to_string()
 }
@@ -154,11 +123,6 @@ pub struct Config {
     pub nats_url: String,
     #[serde(default)]
     pub nats_domain: Option<String>,
-    #[serde(default = "default_stream_name")]
-    pub stream_name: String,
-    #[serde(default = "default_stream_replicas")]
-    pub stream_replicas: usize,
-    pub subject: String,
     #[serde(default)]
     pub nats_creds_file: Option<String>,
     #[serde(default, alias = "security")]
@@ -169,8 +133,6 @@ pub struct Config {
     pub state_dir: String,
     #[serde(default = "default_partition")]
     pub partition: String,
-    #[serde(default)]
-    pub output_format: OutputFormat,
     #[serde(default)]
     pub shipped_catalog_path: Option<String>,
     #[serde(default)]
@@ -187,6 +149,9 @@ pub struct Config {
     pub rcvbuf_bytes: usize,
     #[serde(default = "default_spool_max_bytes")]
     pub spool_max_bytes: u64,
+    /// Only a spool that survives receiver replacement can authorize an inform reply.
+    #[serde(default)]
+    pub spool_persistent: bool,
     #[serde(default = "default_zstd_level")]
     pub zstd_level: i32,
     #[serde(default = "default_oversized_limit")]
@@ -207,11 +172,6 @@ impl Config {
             && !v.trim().is_empty()
         {
             self.partition = v;
-        }
-        if let Ok(v) = std::env::var("TRAPD_OUTPUT_FORMAT")
-            && !v.trim().is_empty()
-        {
-            self.output_format = OutputFormat::parse(&v)?;
         }
         if let Ok(v) = std::env::var("TRAPD_SHIPPED_CATALOG_PATH")
             && !v.trim().is_empty()
@@ -248,6 +208,9 @@ impl Config {
         {
             self.rcvbuf_bytes = v.trim().parse()?;
         }
+        if let Ok(v) = std::env::var("TRAPD_SPOOL_PERSISTENT") {
+            self.spool_persistent = v.trim().parse()?;
+        }
         if let Ok(v) = std::env::var("TRAPD_SPOOL_MAX_BYTES")
             && !v.trim().is_empty()
         {
@@ -263,23 +226,14 @@ impl Config {
         if self.nats_url.is_empty() {
             anyhow::bail!("nats_url is required");
         }
-        if self.stream_name.is_empty() {
-            anyhow::bail!("stream_name is required");
-        }
-        if self.stream_replicas == 0 {
-            anyhow::bail!("stream_replicas must be > 0");
-        }
-        if self.subject.is_empty() {
-            anyhow::bail!("subject is required");
-        }
         if self.state_dir.trim().is_empty() {
             anyhow::bail!("state_dir cannot be empty");
         }
         if self.partition.is_empty() {
             anyhow::bail!("partition cannot be empty");
         }
-        if self.workers == 0 {
-            anyhow::bail!("workers must be > 0");
+        if self.workers != 1 {
+            anyhow::bail!("workers must be 1 until receive sockets enforce source affinity");
         }
         if let Some(creds_file) = &self.nats_creds_file
             && creds_file.trim().is_empty()
@@ -371,9 +325,6 @@ pub(crate) fn test_base_config() -> Config {
         listen_addr: "0.0.0.0:162".into(),
         nats_url: "tls://serviceradar-nats:4222".into(),
         nats_domain: None,
-        stream_name: "events".into(),
-        stream_replicas: 1,
-        subject: "logs.snmp".into(),
         nats_creds_file: None,
         nats_security: None,
         grpc_listen_addr: Some("0.0.0.0:50043".into()),
@@ -389,7 +340,6 @@ pub(crate) fn test_base_config() -> Config {
         }),
         state_dir: default_state_dir(),
         partition: default_partition(),
-        output_format: OutputFormat::default(),
         shipped_catalog_path: None,
         operator_object_bucket: None,
         operator_kv_bucket: None,
@@ -398,6 +348,7 @@ pub(crate) fn test_base_config() -> Config {
         workers: default_workers(),
         rcvbuf_bytes: default_rcvbuf_bytes(),
         spool_max_bytes: default_spool_max_bytes(),
+        spool_persistent: false,
         zstd_level: default_zstd_level(),
         oversized_limit: default_oversized_limit(),
         metrics_interval_secs: default_metrics_interval_secs(),
@@ -409,22 +360,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mtls_grpc_configuration_validates() {
-        let cfg = test_base_config();
-        cfg.validate().expect("expected configuration to validate");
+    fn rejects_worker_counts_that_cannot_preserve_inform_ownership() {
+        let mut cfg = test_base_config();
+        assert!(!cfg.spool_persistent);
+        for workers in [0, 2, 128] {
+            cfg.workers = workers;
+            let error = cfg.validate().unwrap_err();
+            assert!(error.to_string().contains("workers must be 1"));
+        }
     }
 
     #[test]
-    fn output_format_parses_both_modes() {
-        assert_eq!(
-            OutputFormat::parse("legacy-json").unwrap(),
-            OutputFormat::LegacyJson
-        );
-        assert_eq!(
-            OutputFormat::parse("otlp-v1").unwrap(),
-            OutputFormat::OtlpV1
-        );
-        assert!(OutputFormat::parse("xml").is_err());
+    fn mtls_grpc_configuration_validates() {
+        let cfg = test_base_config();
+        cfg.validate().expect("expected configuration to validate");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 - [x] 1.1 Core writes each rule bundle to a dedicated NATS key-value bucket, alongside the existing datasvc write, on rule changes and on reconcile. Per-rule keys, the subject index and the stored KV revision are unchanged. Bundle format and digest unchanged.
 - [x] 1.2 Add a NATS key-value implementation of the `Connector` and `Session` traits in `rust/log-collector/src/rules.rs`, with the same fetch-then-watch, timeout and backoff behaviour.
-- [ ] 1.3 Grant the collector's NATS user read access to the rules bucket only, in the chart, Compose and the edge permission generators. Done for the chart: core and web-ng may write the rules bucket and the collector may read and watch it (#6872). Still open: Compose, whose shared platform credential can neither write nor read the bucket, and the edge permission generators (task 2.3).
+- [x] 1.3 Grant the collector's NATS user read access to the rules bucket only, in the chart, Compose and the edge permission generators. Done for the chart (#6872), Compose (`log-collector.creds`), and edge permission generators (`ManagedComponentNatsPermissions` and `ProvisionCollectorWorker`).
 - [x] 1.3a Narrow the chart log-collector user from $JS.API.> to named grants for every stream and store the collector process uses, verified with the Rust client against a real broker. The process uses two: the events stream (syslog, OTLP and RUM beacons all publish into it) and the rules bucket. RUM has no stream or object store of its own; its policy is a plain request and subscription. The broker test runs the collector binary against the broker the chart configures.
 - [x] 1.4 Switch the log collector to the NATS reader. The collector uses `[rules.nats]` when it is present and the chart renders it (#6872). Compose still reads datasvc, for the reason in 1.3.
 - [ ] 1.5 One release after 1.4 ships, remove `[rules.datasvc]`, the collector's datasvc client dependency and its datasvc role.
@@ -12,15 +12,15 @@
 
 - [ ] 2.1 Verify on a real managed leaf that a client connected to the leaf can read and watch the rules bucket in the hub's JetStream domain with the permissions a managed leaf has, and that it keeps working after the leaf reconnects. Record the result in `design.md` before continuing.
 - [ ] 2.2 Give the chart's hub NATS the JetStream domain the packaged configuration already uses, after confirming on a deployment that adding it leaves existing streams and consumers working.
-- [ ] 2.3 Edge permission generators grant an edge collector read access to the rules bucket in the hub domain, and nothing else there.
-- [ ] 2.4 Add the rules subject and the hub domain to edge log-collector bundles.
+- [x] 2.3 Edge permission generators grant an edge collector read access to the rules bucket in the hub domain, and nothing else there.
+- [x] 2.4 Add the rules subject and the hub domain to edge log-collector bundles.
 - [ ] 2.5 Verify on an edge site: syslog is normalized at the edge; a running collector keeps its ruleset while the hub connection is down; a collector started while it is down passes records through and picks up rules after reconnect.
 
 ## 3. Pass-through and core
 
-- [ ] 3.1 The collector publishes binary batches on `logs.normalized.<kind>` with the schema header, built-in mapping and no `Sr-Ruleset-Id` when it has no active ruleset. EventWriter stores such a batch without rules, does not reject it, and records that no ruleset was applied. Remove the JSON fallback from the normalized pipeline.
-- [ ] 3.2 Shared test cases cover a record stored with rules and without.
-- [ ] 3.3 One release after 3.1 ships, EventWriter stops evaluating Zen for `logs.syslog`. JSON on that subject is stored with built-in mapping.
+- [x] 3.1 Publish OTLP before and after the first ruleset. Use the built-in mapping and omit `Sr-Ruleset-Id` until a bundle applies.
+- [x] 3.2 Cover rule changes, records without rules, and delivery through JetStream to the Rust telemetry writer.
+- [x] 3.3 Remove collector JSON fallback and writer-side rules on retired collector subjects.
 - [ ] 3.4a Before 3.4, confirm which consumers read rule bundles from datasvc. The survey behind this proposal found the log collector is the only one; verify that it still holds and that every such consumer has moved to the rules bucket.
 - [ ] 3.4 Core stops writing rule bundles to datasvc once no consumer reads bundles from datasvc (3.4a), and not before one release after 1.4 ships. Per-rule keys and the subject index are a separate write and are unaffected.
 

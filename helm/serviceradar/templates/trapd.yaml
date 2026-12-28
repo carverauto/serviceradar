@@ -5,12 +5,19 @@
      so it would resurrect anything explicitly disabled. */ -}}
 {{- $gate8 := default (dict) .Values.trapd -}}
 {{- if or (not (hasKey $gate8 "enabled")) $gate8.enabled }}
+{{- if and $gate8.existingClaim (ne (int (default 1 $gate8.replicaCount)) 1) }}
+{{- fail "trapd.existingClaim requires trapd.replicaCount=1 so only one receiver owns the spool" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: serviceradar-trapd
 spec:
   replicas: {{ .Values.trapd.replicaCount | default 1 }}
+  {{- if $gate8.existingClaim }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       app: serviceradar-trapd
@@ -47,11 +54,6 @@ spec:
         - name: cert-data
           mountPath: /etc/serviceradar/certs
           readOnly: true
-        {{- if or .Values.natsCreds.platform .Values.natsCreds.system }}
-        - name: nats-creds
-          mountPath: /etc/serviceradar/creds
-          readOnly: true
-        {{- end }}
         - name: trapd-state
           mountPath: {{ .Values.trapd.stateDir | default "/var/lib/serviceradar/trapd" | quote }}
         env:
@@ -66,10 +68,10 @@ spec:
           value: "4222"
         - name: TRAPD_STATE_DIR
           value: {{ .Values.trapd.stateDir | default "/var/lib/serviceradar/trapd" | quote }}
+        - name: TRAPD_SPOOL_PERSISTENT
+          value: {{ ternary "true" "false" (not (empty $gate8.existingClaim)) | quote }}
         - name: TRAPD_PARTITION
           value: {{ coalesce .Values.partitionId (default (dict) .Values.agent).partitionId "default" | quote }}
-        - name: TRAPD_OUTPUT_FORMAT
-          value: {{ .Values.trapd.outputFormat | default "legacy-json" | quote }}
         {{- if .Values.trapd.shippedCatalogPath }}
         - name: TRAPD_SHIPPED_CATALOG_PATH
           value: {{ .Values.trapd.shippedCatalogPath | quote }}
@@ -105,13 +107,13 @@ spec:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
           items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "trapd.pem" "trapd-key.pem") | indent 12 }}
-      {{- if or .Values.natsCreds.platform .Values.natsCreds.system }}
-      - name: nats-creds
-        secret:
-          name: serviceradar-nats-creds
-      {{- end }}
       - name: trapd-state
+        {{- if $gate8.existingClaim }}
+        persistentVolumeClaim:
+          claimName: {{ $gate8.existingClaim | quote }}
+        {{- else }}
         emptyDir: {}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

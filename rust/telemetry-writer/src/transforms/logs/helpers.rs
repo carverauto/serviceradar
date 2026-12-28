@@ -26,12 +26,6 @@ use crate::transforms::ids::{
 
 use super::wire;
 
-const RFC3164_TOLERANCE_SECS: i64 = 3_600;
-const SYSLOG_AHEAD_SECS: i64 = 24 * 3_600;
-const SYSLOG_BEHIND_SECS: i64 = 30 * 24 * 3_600;
-const RFC3339_FIRST_SEC: i64 = -62_167_219_200;
-const RFC3339_LAST_SEC: i64 = 253_402_300_799;
-
 #[inline]
 pub(super) fn source_kind(subject: &str) -> Option<&str> {
     let s = subject.trim();
@@ -183,10 +177,7 @@ fn json_unix_nanos(val: &Value, fallback: i64) -> i64 {
     }
 }
 
-pub(super) fn json_sender_time(
-    obj: &Map<String, Value>,
-    received_ns: i64,
-) -> (i64, Vec<(String, Value)>) {
+pub(super) fn json_sender_time(obj: &Map<String, Value>, received_ns: i64) -> i64 {
     let raw = obj
         .get("timestamp")
         .or_else(|| obj.get("time_unix_nano"))
@@ -194,28 +185,10 @@ pub(super) fn json_sender_time(
         .or_else(|| obj.get("observed_time_unix_nano"))
         .or_else(|| obj.get("observedTimeUnixNano"));
     let sender_ns = raw.map_or(received_ns, |v| json_unix_nanos(v, received_ns));
-    let sender_sec = sender_ns.div_euclid(1_000_000_000);
-    let recv_sec = received_ns.div_euclid(1_000_000_000);
-    let ahead = sender_sec - recv_sec;
-    let syslog_fmt = obj.get("_syslog_format").and_then(Value::as_str);
-    let implausible = match syslog_fmt {
-        Some("rfc3164") => ahead.abs() > RFC3164_TOLERANCE_SECS,
-        Some(_) => !(-SYSLOG_BEHIND_SECS..=SYSLOG_AHEAD_SECS).contains(&ahead),
-        None => false,
-    };
-    if sender_ns >= 0 && !implausible {
-        (sender_ns, Vec::new())
+    if sender_ns < 0 {
+        received_ns
     } else {
-        let mut extra = vec![("_syslog_timestamp_fallback".to_owned(), Value::Bool(true))];
-        if (RFC3339_FIRST_SEC..=RFC3339_LAST_SEC).contains(&sender_sec)
-            && let Some(dt) = DateTime::<Utc>::from_timestamp(sender_sec, 0)
-        {
-            extra.push((
-                "_syslog_original_timestamp".to_owned(),
-                Value::String(dt.to_rfc3339()),
-            ));
-        }
-        (received_ns, extra)
+        sender_ns
     }
 }
 

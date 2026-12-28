@@ -3,6 +3,9 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   alias ServiceRadar.NATS.MqttClientPermissions
 
+  @hub_jetstream_domain "hub"
+  @zen_rule_bucket "serviceradar-zen-rules"
+
   @raw_telemetry_subjects [
     "logs.>",
     "otel.>",
@@ -32,15 +35,16 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       id ->
         js_api = "$JS.#{jetstream_domain(id)}.API.>"
 
-        allow = [
-          js_api,
-          "$JS.S.>",
-          "$JSC.R.>",
-          "$JS.FC.>",
-          "$JS.ACK.>",
-          "_INBOX.>",
-          "serviceradar.control.>"
-        ]
+        allow =
+          [
+            js_api,
+            "$JS.S.>",
+            "$JSC.R.>",
+            "$JS.FC.>",
+            "$JS.ACK.>",
+            "_INBOX.>",
+            "serviceradar.control.>"
+          ] ++ rule_bucket_api_subjects("$JS.#{@hub_jetstream_domain}.API")
 
         %{
           publish: allow,
@@ -60,6 +64,11 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
     end
   end
 
+  def for_component(%{component_type: "trapd", partition_id: partition})
+      when is_binary(partition) and partition != "" do
+    %{publish: trap_subjects(partition), subscribe: ["_INBOX.>"]}
+  end
+
   def for_component(%{component_type: type, nats_permissions: permissions})
       when is_map(permissions) do
     if ServiceRadar.Edge.ManagedComponent.infrastructure_type?(type) do
@@ -77,26 +86,85 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
         nil
 
       %{subjects: subjects, stream: stream} ->
-        apis =
-          case edge_site_id(component) do
-            nil -> ["$JS.API"]
-            id -> ["$JS.#{jetstream_domain(id)}.API"]
-          end
+        requests = stream_requests(component, stream)
 
-        requests =
-          for api <- apis,
-              action <- ["INFO", "CREATE", "UPDATE"],
-              do: "#{api}.STREAM.#{action}.#{stream}"
+        rules_grants =
+          if component.component_type == "log-collector", do: rule_requests(component), else: []
 
-        requests =
-          if stream == "flows" do
-            Enum.map(apis, &"#{&1}.STREAM.INFO.events") ++ requests
-          else
-            requests
-          end
-
-        %{publish: subjects ++ requests ++ ["$JS.ACK.>", "_INBOX.>"], subscribe: ["_INBOX.>"]}
+        %{
+          publish: subjects ++ requests ++ rules_grants ++ ["$JS.ACK.>", "_INBOX.>"],
+          subscribe: ["_INBOX.>"]
+        }
     end
+  end
+
+  # Downloaded packages enable a single input. Keep their publish scope to
+  # that input while sharing stream-management subjects with managed hosts.
+  @doc "NATS grants for one downloadable collector package."
+  def for_package(%{collector_type: :flowgger} = package) do
+    grants(
+      ["logs.normalized.syslog"] ++ stream_requests(package, "events") ++ rule_requests(package)
+    )
+  end
+
+  def for_package(%{collector_type: :otel} = package) do
+    grants(["otel.traces.>", "otel.metrics.>", "logs.otel"] ++ stream_requests(package, "events"))
+  end
+
+  def for_package(%{collector_type: type} = package) when type in [:netflow, :sflow] do
+    grants(["flows.raw.#{type}"] ++ stream_requests(package, "flows"))
+  end
+
+  def for_package(%{collector_type: :trapd, site: site}),
+    do: grants(trap_subjects(site || "default"))
+
+  def for_package(%{collector_type: :falcosidekick}),
+    do: %{publish_allow: ["events.falco.>"], subscribe_allow: []}
+
+  defp grants(subjects), do: %{publish_allow: subjects, subscribe_allow: ["_INBOX.>"]}
+
+  defp stream_requests(component, stream) do
+    api =
+      case edge_site_id(component) do
+        nil -> "$JS.API"
+        id -> "$JS.#{jetstream_domain(id)}.API"
+      end
+
+    requests = for action <- ["INFO", "CREATE", "UPDATE"], do: "#{api}.STREAM.#{action}.#{stream}"
+
+    if stream == "flows", do: ["#{api}.STREAM.INFO.events" | requests], else: requests
+  end
+
+  defp rule_requests(component) do
+    if edge_site_id(component),
+      do: rule_bucket_read_subjects("$JS.#{@hub_jetstream_domain}.API"),
+      else: rule_bucket_read_subjects("$JS.API")
+  end
+
+  @doc "JetStream domain name of the hub broker for cross-leaf rule reads."
+  @spec hub_jetstream_domain() :: String.t()
+  def hub_jetstream_domain, do: @hub_jetstream_domain
+
+  @doc "Dedicated NATS KV bucket name carrying compiled Zen rule bundles."
+  @spec zen_rule_bucket() :: String.t()
+  def zen_rule_bucket, do: @zen_rule_bucket
+
+  @doc "Read-only JetStream API and flow-control subjects for the Zen rule bucket."
+  @spec rule_bucket_read_subjects(String.t()) :: [String.t()]
+  def rule_bucket_read_subjects(api_prefix) when is_binary(api_prefix) do
+    rule_bucket_api_subjects(api_prefix) ++ ["$JS.FC.KV_#{@zen_rule_bucket}.>"]
+  end
+
+  defp rule_bucket_api_subjects(api_prefix) do
+    stream = "KV_#{@zen_rule_bucket}"
+
+    [
+      "#{api_prefix}.STREAM.INFO.#{stream}",
+      "#{api_prefix}.DIRECT.GET.#{stream}.>",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}.>",
+      "#{api_prefix}.CONSUMER.DELETE.#{stream}.>"
+    ]
   end
 
   @doc "Stable JetStream domain for one edge site's independent persistence store."
@@ -116,22 +184,28 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
     end
   end
 
+  @doc "One partition token, with the same byte escaping as snmp-trap."
+  def trap_subjects(partition) when is_binary(partition) and partition != "" do
+    token =
+      for <<byte <- partition>>, into: "" do
+        if byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte == ?- do
+          <<byte>>
+        else
+          "_" <> Base.encode16(<<byte>>, case: :lower)
+        end
+      end
+
+    ["traps.snmp.v1.#{token}.*", "metrics.trapd.*"]
+  end
+
   def transport("log-collector"),
     do: %{
-      subjects: [
-        "logs.syslog",
-        "logs.normalized.>",
-        "logs.otel",
-        "otel.traces.>",
-        "otel.metrics.>"
-      ],
+      subjects: ["logs.normalized.syslog", "logs.otel", "otel.traces.>", "otel.metrics.>"],
       stream: "events"
     }
 
   def transport("flow-collector"),
     do: %{subjects: ["flows.raw.netflow", "flows.raw.sflow"], stream: "flows"}
-
-  def transport("trapd"), do: %{subjects: ["logs.snmp"], stream: "events"}
 
   def transport("bmp-collector"),
     do: %{

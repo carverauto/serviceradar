@@ -14,8 +14,8 @@
 {{- if and $tcpEnabled (or (not (regexMatch "^[0-9]+$" (toString $tcpTargetPort))) (lt (int $tcpTargetPort) 1) (gt (int $tcpTargetPort) 65535)) -}}
 {{- fail "logCollector.tcpCollector.service.ports.syslog.targetPort must be a numeric listener port between 1 and 65535" -}}
 {{- end -}}
-{{- if and (hasKey $tcpCollector "subject") (ne $tcpCollector.subject "logs.syslog") -}}
-{{- fail "logCollector.tcpCollector.subject must be logs.syslog for the shared output" -}}
+{{- if and (hasKey $tcpCollector "subject") (ne $tcpCollector.subject "logs.normalized.syslog") -}}
+{{- fail "logCollector.tcpCollector.subject must be logs.normalized.syslog for the shared output" -}}
 {{- end -}}
 {{- $externalSyslog := include "serviceradar.logCollectorExternalSyslog" . | fromJson -}}
 {{- $logCollectorProbes := .Values.logCollector.probes | default dict -}}
@@ -52,25 +52,11 @@ data:
     # (core writes it while datasvc is deployed).
     [rules.nats]
     url = "tls://serviceradar-nats.{{ .Release.Namespace }}.svc.cluster.local:4222"
-{{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}
-    creds_file = "/etc/serviceradar/creds/platform.creds"
-{{- end }}
 
     [rules.nats.tls]
     cert_file = "/etc/serviceradar/certs/log-collector.pem"
     key_file = "/etc/serviceradar/certs/log-collector-key.pem"
     ca_file = "/etc/serviceradar/certs/root.pem"
-
-    # The same ruleset through datasvc, for a collector without [rules.nats]
-    # support. Ignored while [rules.nats] is present; removed in a later release.
-    [rules.datasvc]
-    address = {{ default (printf "serviceradar-datasvc.%s.svc.cluster.local:50057" .Release.Namespace) .Values.kv.address | quote }}
-
-    [rules.datasvc.tls]
-    cert_file = "/etc/serviceradar/certs/log-collector.pem"
-    key_file = "/etc/serviceradar/certs/log-collector-key.pem"
-    ca_file = "/etc/serviceradar/certs/root.pem"
-    server_name = "datasvc.serviceradar"
 {{- end }}
 
   flowgger.toml: |
@@ -90,11 +76,10 @@ data:
 {{- end }}
     [output]
     type = "nats"
-    format = "gelf"
     framing = "noop"
     partition = "default"
     nats_url = "tls://serviceradar-nats.{{ .Release.Namespace }}.svc.cluster.local:4222"
-    nats_subject = "logs.syslog"
+    nats_subject = "logs.normalized.syslog"
     nats_stream = "events"
     nats_stream_replicas = {{ $eventsJs.replicas }}
     nats_timeout = 30000
@@ -105,9 +90,6 @@ data:
     nats_tls_cert = "/etc/serviceradar/certs/log-collector.pem"
     nats_tls_key = "/etc/serviceradar/certs/log-collector-key.pem"
     nats_tls_skip_verify = false
-{{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}
-    nats_creds_file = "/etc/serviceradar/creds/platform.creds"
-{{- end }}
 
     # gRPC health is handled by the log-collector unified health server.
     # Flowgger's built-in gRPC server is not needed here.
@@ -159,9 +141,6 @@ data:
     max_bytes = {{ $eventsJs.maxBytes }}
     max_age_secs = 1800
     stream_replicas = {{ $eventsJs.replicas }}
-{{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}
-    creds_file = "/etc/serviceradar/creds/platform.creds"
-{{- end }}
 
     [nats.tls]
     cert_file = "/etc/serviceradar/certs/log-collector.pem"
@@ -256,27 +235,6 @@ spec:
         - name: cert-data
           mountPath: /etc/serviceradar/certs
           readOnly: true
-      {{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}
-      - name: wait-for-nats-creds
-        image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
-        {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
-        command: ["/bin/sh", "-ec"]
-        args:
-        - |
-          i=0
-          until [ -f /etc/serviceradar/creds/platform.creds ]; do
-            i=$((i+1))
-            if [ "${i}" -ge 90 ]; then
-              echo "Timed out waiting for /etc/serviceradar/creds/platform.creds" >&2
-              exit 1
-            fi
-            sleep 2
-          done
-        volumeMounts:
-        - name: nats-creds
-          mountPath: /etc/serviceradar/creds
-          readOnly: true
-      {{- end }}
       containers:
       - name: log-collector
         image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-log-collector" "service" "logCollector") }}
@@ -330,11 +288,6 @@ spec:
         - name: cert-data
           mountPath: /etc/serviceradar/certs
           readOnly: true
-        {{- if or .Values.natsCreds.platform .Values.natsCreds.system .Values.natsCreds.autoGenerate }}
-        - name: nats-creds
-          mountPath: /etc/serviceradar/creds
-          readOnly: true
-        {{- end }}
         {{- if $otlpAuth.enabled }}
         - name: otlp-ingest-auth
           mountPath: /etc/serviceradar/ingest-auth
@@ -353,11 +306,6 @@ spec:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
           items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "log-collector.pem" "log-collector-key.pem") | indent 12 }}
-      {{- if or .Values.natsCreds.platform .Values.natsCreds.system .Values.natsCreds.autoGenerate }}
-      - name: nats-creds
-        secret:
-          secretName: serviceradar-nats-creds
-      {{- end }}
       {{- if $otlpAuth.enabled }}
       - name: otlp-ingest-auth
         secret:

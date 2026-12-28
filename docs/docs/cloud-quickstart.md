@@ -627,7 +627,7 @@ alert.
 
 | Tab | Purpose |
 | --- | --- |
-| **Logs** (`?tab=logs`) | **Zen** log normalization — subjects such as `logs.syslog`, `logs.snmp`, `logs.otel` |
+| **Logs** (`?tab=logs`) | **Zen** log normalization — subjects such as `logs.syslog`, `logs.otel` |
 | **Events** (`?tab=events`) | Promotion rules (logs → OCSF events) |
 | **Alerts** (`?tab=alerts`) | Stateful alert rules (thresholds, `group_by`, cooldown, renotify) |
 
@@ -635,7 +635,7 @@ alert.
 
 1. Open **Logs** tab → create or edit a Zen rule (`/settings/rules/zen/new` or
    `/settings/rules/zen/<id>`).
-2. Start from a built-in template (passthrough, CEF severity, SNMP severity, …).
+2. Start from a [built-in template](./rule-builder.md#templates).
 3. Set order; leave disabled while drafting; enable when validation looks good.
 
 The visual editor supports canvas and raw JSON. See [Rule Builder](./rule-builder.md).

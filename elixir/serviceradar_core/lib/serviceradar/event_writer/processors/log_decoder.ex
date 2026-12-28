@@ -1,0 +1,492 @@
+defmodule ServiceRadar.EventWriter.Processors.LogDecoder do
+  @moduledoc false
+
+  alias Opentelemetry.Proto.Collector.Logs.V1.ExportLogsServiceRequest
+  alias Opentelemetry.Proto.Common.V1.AnyValue
+  alias Opentelemetry.Proto.Common.V1.ArrayValue
+  alias Opentelemetry.Proto.Common.V1.InstrumentationScope
+  alias Opentelemetry.Proto.Common.V1.KeyValue
+  alias Opentelemetry.Proto.Common.V1.KeyValueList
+  alias Opentelemetry.Proto.Logs.V1.LogRecord
+  alias Opentelemetry.Proto.Logs.V1.ResourceLogs
+  alias Opentelemetry.Proto.Logs.V1.ScopeLogs
+  alias Opentelemetry.Proto.Logs.V1.SeverityNumber
+  alias ServiceRadar.EventWriter.FieldParser
+  alias ServiceRadar.EventWriter.IngestAttribution
+  alias ServiceRadar.EventWriter.IngestMetadata
+  alias ServiceRadar.EventWriter.LogRow
+  alias ServiceRadar.EventWriter.OtelId
+  alias ServiceRadar.Observability.Zen.Normalizer, as: ZenNormalizer
+
+  require Logger
+
+  def decode(data, metadata) do
+    case metadata[:subject] do
+      "logs.syslog" -> nil
+      "logs.syslog." <> _ -> nil
+      "logs.otel" -> parse_protobuf_log(data, metadata)
+      "logs.otel." <> _ -> parse_protobuf_log(data, metadata)
+      "logs.snmp" -> nil
+      "logs.snmp." <> _ -> nil
+      "logs.normalized." <> _ -> parse_normalized_log(data, metadata)
+      _ -> parse_log_payload(Jason.decode(data), data, metadata)
+    end
+  end
+
+  # Subjects under `logs.normalized.` carry OTLP log batches a log collector
+  # has already run through its Zen rules. The broker lets only the log
+  # collector, and an edge leaf carrying an edge collector's batches, publish
+  # there, so these batches are stored without running the rules again. A
+  # JSON body is never read from these subjects, and a batch in a schema this
+  # release does not know is refused instead of being guessed at.
+  @normalized_subject_prefix "logs.normalized."
+  @normalized_schema "otlp-normalized-v1"
+
+  defp normalized_subject?(subject) when is_binary(subject),
+    do: String.starts_with?(subject, @normalized_subject_prefix)
+
+  defp normalized_subject?(_subject), do: false
+
+  defp parse_normalized_log(data, metadata) do
+    case IngestAttribution.header(metadata, "sr-log-schema") do
+      @normalized_schema ->
+        parse_protobuf_log(data, metadata)
+
+      schema ->
+        Logger.warning("Refusing normalized log batch with unsupported schema",
+          subject: metadata[:subject],
+          schema: schema
+        )
+
+        nil
+    end
+  end
+
+  defp parse_log_payload({:ok, json}, _data, metadata) do
+    json
+    |> normalize_json_log(metadata)
+    |> row_from_fields(metadata)
+  end
+
+  defp parse_log_payload({:error, _}, data, metadata) do
+    if protobuf_subject?(metadata[:subject]) do
+      parse_protobuf_log(data, metadata)
+    else
+      Logger.debug("Refusing non-JSON log on a JSON log subject",
+        subject: metadata[:subject]
+      )
+
+      nil
+    end
+  end
+
+  # Custom OTLP subjects can also live outside the logs hierarchy.
+  defp protobuf_subject?(subject) when is_binary(subject),
+    do: not String.starts_with?(subject, "logs.")
+
+  defp protobuf_subject?(_subject), do: true
+
+  defp normalize_json_log(json, metadata) when is_map(json) do
+    case ZenNormalizer.normalize_json(metadata[:subject], json) do
+      {:ok, normalized} when is_map(normalized) -> normalized
+      _ -> json
+    end
+  end
+
+  defp normalize_json_log(json, _metadata), do: json
+
+  @doc "Projects normalized fields onto the shared log columns."
+  def row_from_fields(json, metadata) when is_map(json) do
+    trace_id = OtelId.normalize_trace_id(FieldParser.get_field(json, "trace_id", "traceId"))
+    columns = LogRow.columns(json, metadata[:received_at], trace_id)
+
+    Map.merge(columns, %{
+      id: generated_uuid(),
+      trace_id: trace_id,
+      span_id: OtelId.normalize_span_id(FieldParser.get_field(json, "span_id", "spanId")),
+      body: extract_body(json),
+      source: columns.source || source_kind(metadata[:subject]),
+      attributes: attach_ingest_metadata(columns.attributes, metadata),
+      created_at: DateTime.utc_now()
+    })
+  end
+
+  def row_from_fields(_json, _metadata), do: nil
+
+  # The sender address of an OTLP record, from the first attribute that holds one.
+  defp normalize_source_ip(attributes) when is_map(attributes) do
+    Enum.find_value(
+      [
+        FieldParser.get_field(attributes, "source_ip", "sourceIp"),
+        attributes["_remote_addr"],
+        attributes["source"]
+      ],
+      &LogRow.address/1
+    )
+  end
+
+  defp normalize_source_ip(_attributes), do: nil
+
+  defp parse_protobuf_log(data, metadata) do
+    case decode_export_logs(data) do
+      {:ok, %ExportLogsServiceRequest{} = request} ->
+        parse_export_logs(request, metadata)
+
+      {:error, reason} ->
+        Logger.debug("Failed to decode OTLP logs protobuf: #{inspect(reason)}")
+        nil
+    end
+  end
+
+  defp decode_export_logs(data) do
+    {:ok, ExportLogsServiceRequest.decode(data)}
+  rescue
+    error -> {:error, error}
+  end
+
+  defp parse_export_logs(%ExportLogsServiceRequest{resource_logs: resource_logs}, metadata) do
+    Enum.flat_map(resource_logs, &parse_resource_logs(&1, metadata))
+  end
+
+  defp parse_resource_logs(%ResourceLogs{resource: resource, scope_logs: scope_logs}, metadata) do
+    resource_attributes = key_values_to_map(resource && resource.attributes)
+
+    service_name =
+      resource_attributes["service.name"] || resource_attributes["service_name"]
+
+    service_version =
+      resource_attributes["service.version"] || resource_attributes["service_version"]
+
+    service_instance =
+      resource_attributes["service.instance.id"] || resource_attributes["service_instance"]
+
+    Enum.flat_map(scope_logs, fn scope_log ->
+      parse_scope_logs(
+        scope_log,
+        service_name,
+        service_version,
+        service_instance,
+        resource_attributes,
+        metadata
+      )
+    end)
+  end
+
+  defp parse_resource_logs(_, _metadata), do: []
+
+  defp parse_scope_logs(
+         %ScopeLogs{scope: scope, log_records: log_records},
+         service_name,
+         service_version,
+         service_instance,
+         resource_attributes,
+         metadata
+       ) do
+    {scope_name, scope_version} = parse_scope(scope)
+    scope_attributes = protobuf_scope_attributes(scope)
+    normalized? = normalized_subject?(metadata[:subject])
+
+    Enum.flat_map(log_records, fn log_record ->
+      {columns, record_attributes} =
+        collector_columns(key_values_to_map(log_record.attributes), normalized?)
+
+      log_attributes = attach_ingest_metadata(record_attributes, metadata)
+      log_id = generated_uuid()
+      source = source_kind(metadata[:subject])
+      {severity_text, severity_number} = protobuf_log_severity(log_record)
+      trace_id = OtelId.normalize_trace_id(log_record.trace_id)
+
+      [
+        collector_row(columns, log_record, %{
+          id: log_id,
+          timestamp: parse_otel_timestamp(log_record),
+          observed_timestamp: protobuf_observed_timestamp(log_record) || metadata[:received_at],
+          trace_id: trace_id,
+          span_id: OtelId.normalize_span_id(log_record.span_id),
+          trace_flags: protobuf_trace_flags(log_record, trace_id),
+          severity_text: severity_text,
+          severity_number: severity_number,
+          body: any_value_to_body(log_record.body),
+          event_name: protobuf_event_name(log_record),
+          source: source,
+          source_ip: normalize_source_ip(record_attributes),
+          service_name: service_name,
+          service_version: service_version,
+          service_instance: service_instance,
+          scope_name: scope_name,
+          scope_version: scope_version,
+          scope_attributes: scope_attributes,
+          attributes: log_attributes,
+          resource_attributes: resource_attributes,
+          created_at: DateTime.utc_now()
+        })
+      ]
+    end)
+  end
+
+  defp parse_scope_logs(
+         _,
+         _service_name,
+         _service_version,
+         _service_instance,
+         _resource_attributes,
+         _metadata
+       ), do: []
+
+  # The log collector made the JSON path's column decisions when it normalized
+  # the record (rust/flowgger/src/flowgger/normalized/row.rs), so its batches
+  # state those columns and nothing is derived here. proto3 cannot carry an
+  # absent string or number, so empty and zero mean absent. Only the collector
+  # can publish these batches, so no sender can set a column this way.
+  @collector_column_prefix "serviceradar.column."
+
+  defp collector_columns(attributes, false), do: {nil, attributes}
+
+  defp collector_columns(attributes, true) do
+    {columns, attributes} =
+      Map.split_with(attributes, fn {key, _value} ->
+        String.starts_with?(key, @collector_column_prefix)
+      end)
+
+    {Map.new(columns, fn {key, value} ->
+       {String.replace_prefix(key, @collector_column_prefix, ""), value}
+     end), attributes}
+  end
+
+  defp collector_row(nil, _log_record, row), do: row
+
+  defp collector_row(columns, %LogRecord{} = log_record, row) do
+    %LogRecord{
+      severity_number: severity,
+      severity_text: text,
+      time_unix_nano: time,
+      observed_time_unix_nano: observed
+    } = log_record
+
+    severity_number = if is_atom(severity), do: SeverityNumber.value(severity), else: severity
+
+    %{
+      row
+      | timestamp: unix_nanos_timestamp(time),
+        observed_timestamp: unix_nanos_timestamp(observed),
+        source: columns["source"] || row.source,
+        source_ip: columns["source_ip"],
+        service_name: columns["service_name"],
+        service_version: columns["service_version"],
+        service_instance: columns["service_instance"],
+        severity_text: present(text),
+        severity_number: present(severity_number),
+        trace_flags: present(row.trace_flags),
+        scope_name: present(row.scope_name),
+        scope_version: present(row.scope_version)
+    }
+  end
+
+  # Microseconds are what both telemetry stores keep of a time.
+  defp unix_nanos_timestamp(nanos) when is_integer(nanos) and nanos >= 0,
+    do: DateTime.from_unix!(div(nanos, 1_000), :microsecond)
+
+  defp present(value) when value in ["", 0], do: nil
+  defp present(value), do: value
+
+  # Normalizes OTLP protobuf severity. The protobuf decoder yields SeverityNumber
+  # enum atoms (which would otherwise persist as NULL numbers), and OTel SDKs emit
+  # the raw enum name (e.g. "SEVERITY_NUMBER_WARN") or no text at all -- in those
+  # cases derive the canonical TRACE/DEBUG/INFO/WARN/ERROR/FATAL text from the
+  # 1..24 numeric range. Explicit text from other producers (Go agent lowercase,
+  # syslog) is preserved verbatim.
+  defp protobuf_log_severity(%LogRecord{severity_number: severity, severity_text: text}) do
+    number = if is_atom(severity), do: SeverityNumber.value(severity), else: severity
+    enum_text = if is_atom(severity), do: Atom.to_string(severity)
+
+    if number in 1..24 and text in [nil, "", enum_text] do
+      {Enum.at(~w(TRACE DEBUG INFO WARN ERROR FATAL), div(number - 1, 4)), number}
+    else
+      {text, number}
+    end
+  end
+
+  defp parse_scope(%InstrumentationScope{name: name, version: version}), do: {name, version}
+  defp parse_scope(_), do: {nil, nil}
+
+  defp protobuf_scope_attributes(%InstrumentationScope{attributes: attributes}),
+    do: key_values_to_map(attributes)
+
+  defp protobuf_scope_attributes(_), do: %{}
+
+  defp protobuf_observed_timestamp(%LogRecord{observed_time_unix_nano: observed})
+       when is_integer(observed) and observed > 0, do: unix_nanos_timestamp(observed)
+
+  defp protobuf_observed_timestamp(_), do: nil
+
+  # OTLP carries the W3C trace flags in the low byte of `flags`. proto3 cannot
+  # tell an unset field from zero, so flags are recorded only with a trace.
+  defp protobuf_trace_flags(_log_record, nil), do: nil
+
+  defp protobuf_trace_flags(%LogRecord{flags: flags}, _trace_id) when is_integer(flags),
+    do: Bitwise.band(flags, 0xFF)
+
+  defp protobuf_trace_flags(_log_record, _trace_id), do: nil
+
+  defp protobuf_event_name(%LogRecord{event_name: name}) when is_binary(name) and name != "",
+    do: name
+
+  defp protobuf_event_name(_), do: nil
+
+  defp parse_otel_timestamp(%LogRecord{time_unix_nano: time, observed_time_unix_nano: observed}) do
+    cond do
+      is_integer(time) and time > 0 -> unix_nanos_timestamp(time)
+      is_integer(observed) and observed > 0 -> unix_nanos_timestamp(observed)
+      true -> DateTime.utc_now()
+    end
+  end
+
+  defp extract_body(json) do
+    cond do
+      is_binary(json["body"]) ->
+        json["body"]
+
+      is_map(json["body"]) or is_list(json["body"]) ->
+        FieldParser.encode_json(json["body"])
+
+      is_binary(json["message"]) ->
+        json["message"]
+
+      is_binary(json["msg"]) ->
+        json["msg"]
+
+      is_binary(json["short_message"]) ->
+        json["short_message"]
+
+      true ->
+        nil
+    end
+  end
+
+  defp attach_ingest_metadata(attributes, metadata) when is_map(attributes) do
+    attributes
+    |> IngestMetadata.put(build_ingest_metadata(metadata))
+    |> prune_empty_metadata()
+  end
+
+  defp attach_ingest_metadata(attributes, _metadata), do: attributes || %{}
+
+  defp build_ingest_metadata(metadata) do
+    %{}
+    |> maybe_put_ingest(:subject, metadata[:subject])
+    |> maybe_put_ingest(:reply_to, metadata[:reply_to])
+    |> maybe_put_ingest(:received_at, iso8601(metadata[:received_at]))
+    |> maybe_put_ingest(:source_kind, source_kind(metadata[:subject]))
+    |> maybe_put_ingest(:ruleset_id, normalized_ruleset_id(metadata))
+  end
+
+  # The digest of the rule bundle the collector normalized the batch with.
+  defp normalized_ruleset_id(metadata) do
+    with true <- normalized_subject?(metadata[:subject]),
+         ruleset_id when ruleset_id != "" <- IngestAttribution.header(metadata, "sr-ruleset-id") do
+      ruleset_id
+    else
+      _ -> nil
+    end
+  end
+
+  defp maybe_put_ingest(map, _key, nil), do: map
+  defp maybe_put_ingest(map, key, value), do: Map.put(map, to_string(key), value)
+
+  defp iso8601(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+  defp iso8601(_), do: nil
+
+  defp source_kind(subject) when is_binary(subject) do
+    subject
+    |> String.trim()
+    |> String.split(".", parts: 4)
+    |> case do
+      # `logs.normalized.syslog` is syslog, normalized by the collector.
+      ["logs", "normalized", source | _] when source != "" -> source
+      ["logs", source | _] when source != "" -> source
+      _ -> nil
+    end
+  end
+
+  defp source_kind(_), do: nil
+
+  defp key_values_to_map(values) when is_list(values) do
+    Enum.reduce(values, %{}, fn
+      %KeyValue{key: key, value: value}, acc when is_binary(key) and key != "" ->
+        Map.put(acc, key, any_value_to_term(value))
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp key_values_to_map(_), do: %{}
+
+  defp any_value_to_body(%AnyValue{} = value) do
+    case any_value_to_term(value) do
+      nil ->
+        nil
+
+      body when is_binary(body) ->
+        body
+
+      body when is_map(body) or is_list(body) ->
+        FieldParser.encode_json(body) || inspect(body)
+
+      body ->
+        case Jason.encode(body) do
+          {:ok, encoded} -> encoded
+          _ -> inspect(body)
+        end
+    end
+  end
+
+  defp any_value_to_body(_), do: nil
+
+  defp any_value_to_term(%AnyValue{value: {:string_value, value}}), do: value
+  defp any_value_to_term(%AnyValue{value: {:bool_value, value}}), do: value
+  defp any_value_to_term(%AnyValue{value: {:int_value, value}}), do: value
+  defp any_value_to_term(%AnyValue{value: {:double_value, value}}), do: value
+
+  defp any_value_to_term(%AnyValue{value: {:bytes_value, value}}) when is_binary(value),
+    do: Base.encode64(value)
+
+  defp any_value_to_term(%AnyValue{value: {:array_value, %ArrayValue{values: values}}}) do
+    Enum.map(values, &any_value_to_term/1)
+  end
+
+  defp any_value_to_term(%AnyValue{value: {:kvlist_value, %KeyValueList{values: values}}}) do
+    key_values_to_map(values)
+  end
+
+  defp any_value_to_term(_), do: nil
+
+  defp prune_empty_metadata(%{} = map) do
+    Enum.reduce(map, %{}, fn {key, value}, acc ->
+      value = prune_empty_metadata(value)
+
+      if empty_metadata_value?(value) do
+        acc
+      else
+        Map.put(acc, key, value)
+      end
+    end)
+  end
+
+  defp prune_empty_metadata(list) when is_list(list) do
+    list
+    |> Enum.map(&prune_empty_metadata/1)
+    |> Enum.reject(&empty_metadata_value?/1)
+  end
+
+  defp prune_empty_metadata(value), do: value
+
+  defp empty_metadata_value?(nil), do: true
+  defp empty_metadata_value?(%{} = map), do: map_size(map) == 0
+  defp empty_metadata_value?([]), do: true
+  defp empty_metadata_value?(_value), do: false
+
+  defp generated_uuid do
+    Ecto.UUID.dump!(Ecto.UUID.generate())
+  end
+end

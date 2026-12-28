@@ -3,33 +3,11 @@ defmodule ServiceRadar.Observability.ZenRuleTemplatesTest do
 
   alias ServiceRadar.Observability.ZenRuleTemplates
 
-  test "snmp severity template uses supported fallback expression syntax" do
-    assert {:ok, compiled} = ZenRuleTemplates.compile(:snmp_severity, %{})
+  test "trap severity is assigned by trapd and has no default JSON rule" do
+    refute ServiceRadar.Observability.ZenRuleSupport.valid_subject?("logs.snmp")
 
-    expressions =
-      compiled
-      |> Map.fetch!("nodes")
-      |> Enum.find(&(&1["id"] == "setSeverity"))
-      |> Map.fetch!("content")
-      |> Map.fetch!("expressions")
-
-    expression = fn key ->
-      expressions
-      |> Enum.find(&(&1["key"] == key))
-      |> Map.fetch!("value")
-    end
-
-    # De-clobbered: leave severity untouched when no SNMP severity is present so
-    # downstream PRI/level mapping is not overwritten with 'Unknown'.
-    assert expression.("severity") == "severity"
-    assert expression.("source") == "'snmp'"
-    assert expression.("service_name") == "'snmp'"
-    assert expression.("source_ip") =~ "extract(source"
-    assert expression.("attributes.snmp.trap_oid") =~ "1.3.6.1.6.3.1.1.4.1.0"
-    assert expression.("body") =~ "SNMP trap "
-    refute expression.("body") == "body"
-
-    refute String.contains?(expression.("severity"), "coalesce(")
+    assert {:error, "unsupported Zen rule template"} =
+             ZenRuleTemplates.compile(:snmp_severity, %{})
   end
 
   test "coraza WAF template writes the generic security signal shape" do

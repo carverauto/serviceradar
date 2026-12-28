@@ -78,6 +78,7 @@ enum State {
 }
 
 struct Waiting {
+    arrived: Duration,
     key: Key,
     answer: Answer,
 }
@@ -110,7 +111,13 @@ impl InformTracker {
     /// Holds the answer to a new inform until this batch, which holds its record,
     /// is stored. Returns whether the inform will be answered; it is not when the
     /// tracker is full.
-    pub fn wait_for(&mut self, batch: BatchId, source: SocketAddr, inform: &Inform<'_>) -> bool {
+    pub fn wait_for(
+        &mut self,
+        batch: BatchId,
+        source: SocketAddr,
+        inform: &Inform<'_>,
+        arrived: Duration,
+    ) -> bool {
         let answer = Answer::new(source, inform);
         if self.held_bytes + answer.bytes.len() > Self::MAX_HELD_BYTES {
             return false;
@@ -121,11 +128,18 @@ impl InformTracker {
         let key = self.key(source, inform);
         self.held_bytes += answer.bytes.len();
         self.known.insert(key, State::Waiting);
-        self.waiting
-            .entry(batch)
-            .or_default()
-            .push(Waiting { key, answer });
+        self.waiting.entry(batch).or_default().push(Waiting {
+            arrived,
+            key,
+            answer,
+        });
         true
+    }
+
+    /// The first inform in a batch sets the deadline for storage. Duplicate
+    /// arrivals and subsequent informs must not restart its timer.
+    pub fn first_waiting_at(&self, batch: BatchId) -> Option<Duration> {
+        Some(self.waiting.get(&batch)?.first()?.arrived)
     }
 
     /// The batch is durable: stored by the hub or synced to a persistent spool.

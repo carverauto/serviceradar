@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Parsed TOML/JSON contracts for chart-rendered collector configurations."""
+
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from chart_render import render_document
+
+
+def render_log_collector_config(values=None, *, namespace="serviceradar-test"):
+    doc = render_document(
+        "templates/log-collector.yaml",
+        values or {},
+        namespace=namespace,
+        kind="ConfigMap",
+        name="serviceradar-log-collector-config",
+    )
+    data = doc["data"]
+    return (
+        tomllib.loads(data["log-collector.toml"]),
+        tomllib.loads(data["flowgger.toml"]),
+        tomllib.loads(data["otel.toml"]),
+    )
+
+
+def render_serviceradar_config(values=None, *, namespace="serviceradar-test"):
+    doc = render_document(
+        "templates/serviceradar-config.yaml",
+        values or {},
+        namespace=namespace,
+        kind="ConfigMap",
+    )
+    return doc["data"]
+
+
+class LogCollectorConfigTest(unittest.TestCase):
+    def test_default_syslog_listeners_output_and_rule_bucket_auth(self):
+        launcher, flowgger, _otel = render_log_collector_config(namespace="sr-logs")
+
+        self.assertTrue(launcher["flowgger"]["enabled"])
+        self.assertTrue(launcher["otel"]["enabled"])
+        self.assertEqual(
+            launcher["rules"]["nats"]["url"],
+            "tls://serviceradar-nats.sr-logs.svc.cluster.local:4222",
+        )
+        self.assertEqual(
+            launcher["rules"]["nats"]["tls"],
+            {
+                "cert_file": "/etc/serviceradar/certs/log-collector.pem",
+                "key_file": "/etc/serviceradar/certs/log-collector-key.pem",
+                "ca_file": "/etc/serviceradar/certs/root.pem",
+            },
+        )
+
+        self.assertEqual(flowgger["input"]["type"], "udp")
+        self.assertEqual(flowgger["input"]["rfc3164_timezone"], "UTC")
+        self.assertEqual(
+            flowgger["inputs"],
+            [
+                {
+                    "type": "tcp",
+                    "listen": "0.0.0.0:514",
+                    "format": "auto",
+                    "framing": "line",
+                }
+            ],
+        )
+
+        output = flowgger["output"]
+        self.assertEqual(output["nats_subject"], "logs.normalized.syslog")
+        self.assertEqual(output["nats_stream"], "events")
+        self.assertEqual(output["nats_connect_attempts"], 10)
+        self.assertEqual(output["nats_connect_initial_backoff_ms"], 500)
+        self.assertEqual(output["nats_connect_max_backoff_ms"], 30000)
+        self.assertNotIn("format", output)
+        self.assertNotIn("nats_creds_file", output)
+
+    def test_follows_no_ruleset_when_kv_is_disabled(self):
+        launcher, _flowgger, _otel = render_log_collector_config({"kv.enabled": False})
+        self.assertNotIn("rules", launcher)
+
+    def test_applies_timezone_tcp_codec_and_listen_overrides(self):
+        _launcher, flowgger, _otel = render_log_collector_config(
+            {
+                "logCollector.rfc3164Timezone": "America/New_York",
+                "logCollector.tcpCollector.format": "rfc5424",
+                "logCollector.tcpCollector.framing": "syslen",
+                "logCollector.tcpCollector.listen": "0.0.0.0:1514",
+            }
+        )
+        self.assertEqual(flowgger["input"]["rfc3164_timezone"], "America/New_York")
+        self.assertEqual(
+            flowgger["inputs"],
+            [
+                {
+                    "type": "tcp",
+                    "listen": "0.0.0.0:1514",
+                    "format": "rfc5424",
+                    "framing": "syslen",
+                }
+            ],
+        )
+
+    def test_disabling_tcp_removes_tcp_inputs_without_removing_udp(self):
+        _launcher, flowgger, _otel = render_log_collector_config(
+            {"logCollector.tcpCollector.enabled": False}
+        )
+        self.assertEqual(flowgger["input"]["type"], "udp")
+        self.assertNotIn("inputs", flowgger)
+
+
+class TrapdAndReplicaCapConfigTest(unittest.TestCase):
+    def test_trapd_config_omits_retired_stream_and_format_selectors(self):
+        trapd = json.loads(render_serviceradar_config()["trapd.json"])
+        for retired in ("stream_replicas", "stream_name", "subject", "output_format"):
+            self.assertNotIn(retired, trapd)
+
+    def test_replica_counts_in_rendered_configs_follow_nats_server_count(self):
+        starrocks = {
+            "analytics.starrocks.enabled": True,
+            "analytics.starrocks.catalog.fePasswordSecretName": "sr-fe-password",
+        }
+        for nats_replicas, expected in ((1, 1), (3, 3)):
+            with self.subTest(nats_replicas=nats_replicas):
+                base = {**starrocks, "nats.replicas": nats_replicas}
+
+                datasvc = json.loads(render_serviceradar_config(base)["datasvc.json"])
+                self.assertEqual(datasvc["jetstream_replicas"], expected)
+
+                _launcher, flowgger, otel = render_log_collector_config(base)
+                self.assertEqual(otel["nats"]["stream_replicas"], expected)
+                self.assertEqual(flowgger["output"]["nats_stream_replicas"], expected)
+
+                flow_doc = render_document(
+                    "templates/flow-collector.yaml",
+                    {**base, "flowCollector.enabled": True},
+                    namespace="serviceradar-test",
+                    kind="ConfigMap",
+                )
+                flow_cfg = json.loads(flow_doc["data"]["flow-collector.json"])
+                self.assertEqual(flow_cfg["stream_replicas"], expected)
+
+                bmp_doc = render_document(
+                    "templates/bmp-collector.yaml",
+                    {
+                        **base,
+                        "bmpCollector.enabled": True,
+                        "bmpCollector.config.streamReplicas": 3,
+                    },
+                    namespace="serviceradar-test",
+                    kind="ConfigMap",
+                )
+                bmp_cfg = json.loads(bmp_doc["data"]["config.json"])
+                self.assertEqual(bmp_cfg["stream_replicas"], expected)
+
+
+class NatsCredsDistributionTest(unittest.TestCase):
+    def test_core_and_web_ng_receive_distinct_bootstrap_credentials(self):
+        core = render_document(
+            "templates/core.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Deployment",
+            name="serviceradar-core",
+        )
+        core_env = {
+            e["name"]: e.get("value")
+            for e in core["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        self.assertEqual(core_env["NATS_CREDS_FILE"], "/etc/serviceradar/creds/core.creds")
+        core_vol = next(
+            v
+            for v in core["spec"]["template"]["spec"]["volumes"]
+            if v["name"] == "nats-creds"
+        )
+        self.assertEqual(
+            core_vol["secret"]["items"],
+            [{"key": "core.creds", "path": "core.creds"}],
+        )
+
+        web = render_document(
+            "templates/web.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Deployment",
+            name="serviceradar-web-ng",
+        )
+        web_env = {
+            e["name"]: e.get("value")
+            for e in web["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        self.assertEqual(web_env["NATS_CREDS_FILE"], "/etc/serviceradar/creds/platform.creds")
+        web_vol = next(
+            v
+            for v in web["spec"]["template"]["spec"]["volumes"]
+            if v["name"] == "nats-creds"
+        )
+        self.assertEqual(
+            web_vol["secret"]["items"],
+            [{"key": "platform.creds", "path": "platform.creds"}],
+        )
+
+        gen = render_document(
+            "templates/nats-creds-generator.yaml",
+            {},
+            namespace="serviceradar-test",
+            kind="Job",
+            name="serviceradar-nats-creds-generator",
+        )
+        script = gen["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        posted = run_nats_creds_generator(script, existing_secret=None)
+        self.assertEqual(posted["method"], "POST")
+        decoded = {
+            k: base64.b64decode(v).decode() for k, v in posted["body"]["data"].items()
+        }
+        self.assertEqual(decoded["core.creds"], "synthetic-core-creds")
+        self.assertEqual(decoded["platform.creds"], "synthetic-platform-creds")
+        self.assertEqual(decoded["system.creds"], "synthetic-system-creds")
+
+        patched = run_nats_creds_generator(
+            script,
+            existing_secret={
+                "data": {
+                    "operator.seed": "b3A=",
+                    "system.creds": "c3lz",
+                    "platform.creds": "cGxhdA==",
+                    "system_account.pub": "cHVi",
+                }
+            },
+        )
+        self.assertEqual(patched["method"], "PATCH")
+        self.assertEqual(
+            base64.b64decode(patched["body"]["data"]["core.creds"]).decode(),
+            "synthetic-core-creds",
+        )
+
+        manual = render_document(
+            "templates/nats-creds.yaml",
+            {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"},
+            namespace="serviceradar-test",
+            kind="Secret",
+            name="serviceradar-nats-creds",
+        )
+        self.assertEqual(manual["stringData"]["platform.creds"], "plat-manual")
+        self.assertEqual(manual["stringData"]["core.creds"], "core-manual")
+
+
+def run_nats_creds_generator(script, *, existing_secret):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        sa = root / "sa"
+        sa.mkdir()
+        (sa / "token").write_text("synthetic-token")
+        (sa / "namespace").write_text("serviceradar-test")
+        (sa / "ca.crt").write_text("synthetic-ca")
+
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        captured = root / "captured.json"
+        existing_file = root / "existing.json"
+        if existing_secret is not None:
+            existing_file.write_text(json.dumps(existing_secret))
+
+        cli_stub = bin_dir / "serviceradar-cli"
+        cli_stub.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "out = pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
+            "for name, val in [('operator.seed', 'synthetic-op-seed'), ('system.creds', 'synthetic-system-creds'), ('platform.creds', 'synthetic-platform-creds'), ('core.creds', 'synthetic-core-creds'), ('system_account.pub', 'synthetic-sys-pub')]:\n"
+            "    (out / name).write_text(val)\n"
+        )
+        cli_stub.chmod(0o755)
+
+        curl_stub = bin_dir / "curl"
+        curl_stub.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"existing = pathlib.Path({str(existing_file)!r})\n"
+            f"captured = pathlib.Path({str(captured)!r})\n"
+            "args = sys.argv[1:]\n"
+            "if '-o' in args:\n"
+            "    if not existing.exists():\n"
+            "        sys.exit(22)\n"
+            "    pathlib.Path(args[args.index('-o') + 1]).write_text(existing.read_text())\n"
+            "    sys.exit(0)\n"
+            "method = args[args.index('-X') + 1]\n"
+            "body = json.loads(args[args.index('-d') + 1])\n"
+            "captured.write_text(json.dumps({'method': method, 'body': body}))\n"
+        )
+        curl_stub.chmod(0o755)
+
+        jq_stub = bin_dir / "jq"
+        jq_stub.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '-e' in args:\n"
+            "    key = args[args.index('--arg') + 2]\n"
+            "    doc = json.loads(open(args[-1]).read())\n"
+            "    sys.exit(0 if key in doc.get('data', {}) else 1)\n"
+            "vals = {}\n"
+            "i = 0\n"
+            "while i < len(args):\n"
+            "    if args[i] == '--arg':\n"
+            "        vals[args[i + 1]] = args[i + 2]; i += 3\n"
+            "    elif args[i] == '--argjson':\n"
+            "        vals[args[i + 1]] = json.loads(args[i + 2]); i += 3\n"
+            "    else:\n"
+            "        i += 1\n"
+            "if 'data' in vals:\n"
+            "    out = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': vals['name'], 'namespace': vals['namespace']}, 'type': 'Opaque', 'data': vals['data']['data']}\n"
+            "else:\n"
+            "    out = {'data': {'operator.seed': vals['operator_seed'], 'system.creds': vals['system_creds'], 'platform.creds': vals['platform_creds'], 'core.creds': vals['core_creds'], 'system_account.pub': vals['system_pub']}}\n"
+            "print(json.dumps(out))\n"
+        )
+        jq_stub.chmod(0o755)
+
+        rewritten = script.replace(
+            'SERVICEACCOUNT="/var/run/secrets/kubernetes.io/serviceaccount"',
+            f'SERVICEACCOUNT="{sa}"',
+        )
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}")
+        proc = subprocess.run(
+            ["bash", "-c", rewritten],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"nats-creds-generator failed ({proc.returncode}): {proc.stdout}\n{proc.stderr}")
+        return json.loads(captured.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

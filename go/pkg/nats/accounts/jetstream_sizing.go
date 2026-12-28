@@ -152,3 +152,26 @@ func (s *AccountSigner) ResizeAccountJetStream(accountJWT string, sizing JetStre
 
 	return resigned, true, nil
 }
+
+// AddAccountSigningKey registers signingPublicKey on an existing account JWT
+// issued by this operator, keeping the account public key and every other claim
+// unchanged so existing credentials and JetStream streams remain valid.
+func (s *AccountSigner) AddAccountSigningKey(accountJWT, signingPublicKey string) (string, string, error) {
+	claims, err := jwt.DecodeAccountClaims(accountJWT)
+	if err != nil {
+		return "", "", fmt.Errorf("decode account JWT: %w", err)
+	}
+
+	if claims.Issuer != s.operator.PublicKey() {
+		return "", "", fmt.Errorf("%w: account %s issued by %s", ErrAccountNotIssuedByOperator, claims.Subject, claims.Issuer)
+	}
+
+	claims.SigningKeys.Add(signingPublicKey)
+
+	resigned, err := s.operator.SignAccountClaims(claims)
+	if err != nil {
+		return "", "", err
+	}
+
+	return claims.Subject, resigned, nil
+}

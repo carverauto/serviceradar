@@ -36,10 +36,13 @@ pub(super) fn transform_snmp_traps(
             detail: format!("expected {NORMALIZED_LOG_SCHEMA}, got {:?}", msg.log_schema),
         });
     }
-    let Some(partition) = snmp_trap_partition(msg.subject) else {
+    let Ok(partition) = snmp_trap::parse_trap_subject_partition(msg.subject) else {
         return Ok(TransformOutcome::DeadLetter {
-            reason: "missing_snmp_trap_partition".to_owned(),
-            detail: format!("subject {} missing 4th dot-token partition", msg.subject),
+            reason: "invalid_snmp_trap_subject".to_owned(),
+            detail: format!(
+                "expected a partition and block on trap subject {}",
+                msg.subject
+            ),
         });
     };
     if let Err(err) = arena.decompress_zstd(msg.payload) {
@@ -68,14 +71,8 @@ pub(super) fn transform_snmp_traps(
         sinks,
         outputs,
         true,
-        Some(partition),
+        Some(&partition),
     )
-}
-
-#[inline]
-fn snmp_trap_partition(subject: &str) -> Option<&str> {
-    let part = subject.split('.').nth(3)?;
-    if part.is_empty() { None } else { Some(part) }
 }
 
 #[allow(clippy::too_many_arguments)]

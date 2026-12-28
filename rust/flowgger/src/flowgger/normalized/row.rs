@@ -1,23 +1,13 @@
-//! Maps a normalized log record to the OTLP log record EventWriter stores.
-//!
-//! On the JSON path EventWriter runs the Zen rules and then decides every
-//! stored column from the resulting record (`ServiceRadar.EventWriter.LogRow`).
-//! Here the collector has run the rules, so it makes the same decisions and
-//! sends the outcome. A change to either side belongs in both. EventWriter's
-//! suite holds them together: it compares the rows the two paths store for
-//! the shared cases in `normalized_log_parity.json`, and for records and rule
-//! outputs this crate generates on each run (`write_parity_corpus`).
-//!
-//! OTLP has no field for four of the columns, and takes a fifth from the
-//! resource. Those travel as record attributes under [`COLUMN_PREFIX`], which
-//! EventWriter moves into the columns and does not store as attributes. A
-//! record cannot set them itself: attributes it carries under that prefix are
-//! dropped. So are those under [`INGEST_KEY`], where EventWriter records how
-//! it received the record.
-//!
-//! What OTLP cannot carry is left out, not approximated: a severity number
-//! outside 1 to `i32::MAX`, attributes or resource attributes that are not an
-//! object, and the difference between an absent string and an empty one.
+//! Map Zen rule results into the log columns used by the Rust telemetry writer.
+//! The reserved column prefix and ingest metadata cannot be set by the sender.
+
+mod ids;
+mod source;
+mod unruled;
+
+use ids::otel_id;
+use source::{address, source_ip};
+pub(super) use unruled::{has_typed_fields, unruled};
 
 use super::otlp::{
     AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, LogRecord, Resource,
@@ -26,7 +16,6 @@ use super::otlp::{
 use base64::Engine;
 use serde_json::{Map, Number, Value};
 use std::borrow::Cow;
-use std::net::IpAddr;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -34,7 +23,7 @@ type Json = Map<String, Value>;
 
 /// Record attributes that carry a stored column, not an attribute.
 pub const COLUMN_PREFIX: &str = "serviceradar.column.";
-/// The attribute that holds EventWriter's own ingest metadata. The keys below
+/// The attribute that holds the writer's own ingest metadata. The keys below
 /// it, `serviceradar.ingest.*`, are reserved with it.
 const INGEST_KEY: &str = "serviceradar.ingest";
 
@@ -52,7 +41,7 @@ const SYSLOG_BEHIND_SECONDS: i128 = 30 * 24 * 3_600;
 
 /// Whether a syslog sender's time is too far from the receive time to file
 /// the record under. `ahead` is the sender's whole second minus the receive
-/// time's, as EventWriter compares them.
+/// time's, as the writer compares them.
 fn implausible_syslog_time(format: Option<&str>, ahead: i128) -> bool {
     match format {
         None => false,
@@ -69,9 +58,14 @@ fn reserved(key: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// `record` is the normalized record and `received` the Unix time in
-/// nanoseconds at which the collector took it from the socket.
-pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
+/// `record` is the normalized record, `transport_addr` is `(partition, peer)`
+/// when known from the socket, and `received` is the Unix time in nanoseconds
+/// at which the collector took it from the socket.
+pub fn resource_logs(
+    record: &Json,
+    transport_addr: Option<(&str, &str)>,
+    received: u64,
+) -> ResourceLogs {
     let resource_attributes = object(
         field(record, "resource_attributes", "resourceAttributes")
             .or_else(|| truthy(record.get("resource"))),
@@ -99,29 +93,16 @@ pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
         ],
     )
     .map_or(i128::from(received), |value| unix_nanos(value, received));
-    // Whole seconds, which is what EventWriter compares.
-    let sender_seconds = sender_time.div_euclid(NANOS_PER_SECOND);
-    let received_seconds = i128::from(received).div_euclid(NANOS_PER_SECOND);
-    // A record filed under a wrong clock drops out of every recent view, so
-    // it is filed under the receive time and keeps what the sender wrote.
-    // OTLP cannot carry a time before 1970.
-    let time_unix_nano = match u64::try_from(sender_time) {
-        Ok(time)
-            if !implausible_syslog_time(
-                record.get("_syslog_format").and_then(Value::as_str),
-                sender_seconds - received_seconds,
-            ) =>
-        {
-            time
+    // Whole seconds, which is what the writer compares.
+    let format = record.get("_syslog_format").and_then(Value::as_str);
+    let decision = checked_sender_time(sender_time, format, received);
+    let time_unix_nano = decision.as_ref().copied().unwrap_or(received);
+    if let Err(original) = decision {
+        if let Some(value) = original {
+            attributes.insert("_syslog_original_timestamp".to_owned(), value.into());
         }
-        _ => {
-            if let Some(original) = rfc3339(sender_seconds * NANOS_PER_SECOND) {
-                attributes.insert("_syslog_original_timestamp".to_owned(), original.into());
-            }
-            attributes.insert("_syslog_timestamp_fallback".to_owned(), true.into());
-            received
-        }
-    };
+        attributes.insert("_syslog_timestamp_fallback".to_owned(), true.into());
+    }
     let observed_time_unix_nano = first(
         record,
         &[
@@ -149,7 +130,7 @@ pub fn resource_logs(record: &Json, received: u64) -> ResourceLogs {
         });
     let columns = [
         ("source", truthy(record.get("source")).and_then(text)),
-        ("source_ip", source_ip(record)),
+        ("source_ip", source_ip(record, transport_addr)),
         ("service_name", service_name.and_then(text)),
         (
             "service_version",
@@ -265,6 +246,14 @@ fn prune_object(fields: &Json) -> Json {
 /// A timestamp as Unix nanoseconds: RFC 3339 text, integer seconds,
 /// milliseconds or nanoseconds told apart by magnitude, or fractional seconds.
 /// Anything else is `fallback`. A time before 1970 is negative.
+// The decoder and the rule mapper must round a fractional sender
+// timestamp to the same whole microsecond.
+fn seconds_to_nanos(seconds: f64) -> Option<i128> {
+    (-1.0e10..1.0e10)
+        .contains(&seconds)
+        .then(|| (seconds * 1.0e6).round() as i128 * 1_000)
+}
+
 fn unix_nanos(value: &Value, fallback: u64) -> i128 {
     let parsed = match value {
         Value::String(text) => OffsetDateTime::parse(text, &Rfc3339)
@@ -277,12 +266,28 @@ fn unix_nanos(value: &Value, fallback: u64) -> i128 {
             // Whole microseconds: a double cannot hold more for a current time.
             None => number
                 .as_f64()
-                .filter(|seconds| number.is_f64() && (-1.0e10..1.0e10).contains(seconds))
-                .map(|seconds| (seconds * 1.0e6).round() as i128 * 1_000),
+                .filter(|_| number.is_f64())
+                .and_then(seconds_to_nanos),
         },
         _ => None,
     };
     parsed.unwrap_or(i128::from(fallback))
+}
+
+fn checked_sender_time(
+    sender_time: i128,
+    format: Option<&str>,
+    received: u64,
+) -> Result<u64, Option<String>> {
+    let seconds = sender_time.div_euclid(NANOS_PER_SECOND);
+    let skew = seconds - i128::from(received).div_euclid(NANOS_PER_SECOND);
+    if let Ok(time) = u64::try_from(sender_time)
+        && !implausible_syslog_time(format, skew)
+    {
+        Ok(time)
+    } else {
+        Err(rfc3339(seconds * NANOS_PER_SECOND))
+    }
 }
 
 fn rfc3339(unix_nanos: i128) -> Option<String> {
@@ -350,6 +355,10 @@ fn level_severity(level: &Value) -> (&'static str, i64) {
         Value::String(text) => leading_integer(text.trim()),
         _ => None,
     };
+    level_name(numeric, Some(level))
+}
+
+fn level_name(numeric: Option<i64>, level: Option<&Value>) -> (&'static str, i64) {
     match numeric {
         Some(0..=2) => ("FATAL", 21),
         Some(3) => ("ERROR", 19),
@@ -357,7 +366,11 @@ fn level_severity(level: &Value) -> (&'static str, i64) {
         Some(7) => ("DEBUG", 5),
         Some(_) => ("INFO", 9),
         None => {
-            let name = text(level).unwrap_or_default().trim().to_lowercase();
+            let name = level
+                .and_then(text)
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
             match name.as_str() {
                 "fatal" | "critical" | "emergency" | "alert" | "very high" | "very_high" => {
                     ("FATAL", 23)
@@ -388,90 +401,6 @@ fn body(record: &Json) -> Option<String> {
 fn trace_flags(record: &Json) -> Option<u32> {
     integer_field(first(record, &["trace_flags", "traceFlags", "flags"]))
         .and_then(|flags| u32::try_from(flags).ok())
-}
-
-/// A trace or span id as OTLP bytes, from any encoding EventWriter accepts:
-/// hex, hex of hex, the raw bytes, or base64. Empty when absent, invalid or
-/// all zero.
-fn otel_id(value: Option<&Value>, length: usize) -> Vec<u8> {
-    let Some(Value::String(text)) = value else {
-        return Vec::new();
-    };
-    let raw = text.as_bytes();
-    let id = if raw.len() == length * 2 {
-        unhex(raw)
-    } else if raw.len() == length * 4 {
-        unhex(raw).and_then(|inner| unhex(&inner))
-    } else {
-        None
-    };
-    let id = id.or_else(|| {
-        if raw.len() == length {
-            Some(raw.to_vec())
-        } else {
-            base64::engine::general_purpose::STANDARD
-                .decode(raw)
-                .ok()
-                .filter(|decoded| decoded.len() == length)
-        }
-    });
-    id.filter(|id| id.iter().any(|byte| *byte != 0))
-        .unwrap_or_default()
-}
-
-fn unhex(text: &[u8]) -> Option<Vec<u8>> {
-    let digit = |byte: u8| char::from(byte).to_digit(16).map(|digit| digit as u8);
-    text.chunks(2)
-        .map(|pair| match pair {
-            [high, low] => Some((digit(*high)? << 4) | digit(*low)?),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The sender address, from the first of `source_ip`, `_remote_addr` and
-/// `source` that holds one. Each may carry a partition prefix, a port or
-/// IPv6 brackets around the address.
-fn source_ip(record: &Json) -> Option<String> {
-    [
-        field(record, "source_ip", "sourceIp"),
-        record.get("_remote_addr"),
-        record.get("source"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(Value::as_str)
-    .find_map(|value| {
-        let value = value.trim();
-        [value, bracketless(value)]
-            .into_iter()
-            .flat_map(|candidate| match candidate.split_once(':') {
-                Some((prefix, address)) => {
-                    vec![candidate, prefix, address, bracketless(address)]
-                }
-                None => vec![candidate],
-            })
-            .find(|candidate| candidate.parse::<IpAddr>().is_ok())
-            .map(str::to_owned)
-    })
-}
-
-/// `[address]` or `[address]:port` without the brackets and port.
-fn bracketless(value: &str) -> &str {
-    let Some((address, tail)) = value
-        .strip_prefix('[')
-        .and_then(|rest| rest.split_once(']'))
-    else {
-        return value;
-    };
-    let port = tail.strip_prefix(':');
-    let tail_is_port = tail.is_empty()
-        || port.is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
-    if !address.is_empty() && tail_is_port {
-        address
-    } else {
-        value
-    }
 }
 
 fn scope(record: &Json) -> Option<InstrumentationScope> {

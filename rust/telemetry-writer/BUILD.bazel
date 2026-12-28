@@ -22,6 +22,7 @@ _WORKSPACE_DEPS = [
     "//rust/metric-proto:serviceradar_metric_proto",
     "//rust/rule-index:rule_index",
     "//rust/snapshot-client:snapshot_client",
+    "//rust/snmp-trap:snmp_trap",
     "//rust/starrocks-load:serviceradar_starrocks_load",
     "//rust/telemetry-proto:serviceradar_telemetry_proto",
 ]
@@ -59,8 +60,14 @@ rust_binary(
 rust_test(
     name = "serviceradar_telemetry_writer_test",
     crate = ":serviceradar_telemetry_writer",
-    data = ["@nats_server_linux_amd64//:nats_server"],
+    data = [
+        "//rust/log-collector:log-collector",
+        "//rust/trapd:trapd",
+        "@nats_server_linux_amd64//:nats_server",
+    ],
     env = {
+        "LOG_COLLECTOR_BIN": "$(rlocationpath //rust/log-collector:log-collector)",
+        "TRAPD_BIN": "$(rlocationpath //rust/trapd:trapd)",
         "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
     },
     deps = all_crate_deps(
@@ -69,7 +76,6 @@ rust_test(
     ) + [
         "//rust/addon-sdk:addon_sdk",
         "//rust/snmp-mib:snmp_mib",
-        "//rust/snmp-trap:snmp_trap",
     ],
 )
 
@@ -217,7 +223,7 @@ rust_test(
 rust_test(
     name = "leaf_to_hub_e2e_test",
     size = "medium",
-    srcs = glob(["tests/leaf_to_hub_e2e/**/*.rs"]),
+    srcs = glob(["tests/leaf_to_hub_e2e/**/*.rs"]) + ["fixtures/wire.rs"],
     crate_root = "tests/leaf_to_hub_e2e/main.rs",
     data = ["@nats_server_linux_amd64//:nats_server"],
     env = {

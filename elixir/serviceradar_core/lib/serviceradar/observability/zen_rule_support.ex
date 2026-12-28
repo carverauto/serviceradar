@@ -1,7 +1,7 @@
 defmodule ServiceRadar.Observability.ZenRuleSupport do
   @moduledoc false
 
-  @allowed_subjects ["logs.syslog", "logs.snmp", "logs.otel", "otel.metrics.raw"]
+  @allowed_subjects ["logs.syslog", "logs.otel", "otel.metrics.raw"]
   @internal_prefix "logs.internal."
   @name_regex ~r/^[a-z][a-z0-9_-]*$/
 

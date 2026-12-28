@@ -8,13 +8,24 @@ import (
 )
 
 func TestFlowggerCollectorMayPublishNormalizedLogs(t *testing.T) {
-	publish, subscribe := GenerateCollectorPermissions("edge01", "flowgger")
+	publish, subscribe, err := GenerateCollectorPermissions("edge01", "flowgger", "")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"edge01.logs.normalized.syslog"}, publish)
+	require.Equal(t, []string{"_INBOX.>"}, subscribe)
 
-	require.ElementsMatch(t, []string{"edge01.logs.syslog.>", "edge01.logs.normalized.>"}, publish)
-	require.Empty(t, subscribe)
+	trapPublish, trapSubscribe, err := GenerateCollectorPermissions("edge01", "trapd", "site01")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"edge01.traps.snmp.v1.site01.*", "edge01.metrics.trapd.*"}, trapPublish)
+	require.Equal(t, []string{"_INBOX.>"}, trapSubscribe)
 
-	otherPublish, _ := GenerateCollectorPermissions("edge01", "trapd")
-	require.NotContains(t, otherPublish, "edge01.logs.normalized.>")
+	encodedPublish, _, err := GenerateCollectorPermissions("edge01", "trapd", "site.east_*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"edge01.traps.snmp.v1.site_2eeast_5f_2a.*", "edge01.metrics.trapd.*"}, encodedPublish)
+
+	_, _, err = GenerateCollectorPermissions("edge01", "trapd", "")
+	require.ErrorIs(t, err, ErrPartitionRequired)
+	_, _, err = GenerateCollectorPermissions("edge01", "trapd", "   ")
+	require.ErrorIs(t, err, ErrPartitionRequired)
 }
 
 func TestGenerateNATSConfigMQTTListener(t *testing.T) {

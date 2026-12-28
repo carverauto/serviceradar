@@ -164,7 +164,21 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorkerTest do
       assert request.account_seed == "SEED_PLACEHOLDER"
       assert request.user_name == package.user_name
       assert request.credential_type == :USER_CREDENTIAL_TYPE_COLLECTOR
-      assert request.permissions.publish_allow == ["logs.syslog.>"]
+
+      assert request.permissions.publish_allow == [
+               "logs.normalized.syslog",
+               "$JS.API.STREAM.INFO.events",
+               "$JS.API.STREAM.CREATE.events",
+               "$JS.API.STREAM.UPDATE.events",
+               "$JS.API.STREAM.INFO.KV_serviceradar-zen-rules",
+               "$JS.API.DIRECT.GET.KV_serviceradar-zen-rules.>",
+               "$JS.API.CONSUMER.CREATE.KV_serviceradar-zen-rules",
+               "$JS.API.CONSUMER.CREATE.KV_serviceradar-zen-rules.>",
+               "$JS.API.CONSUMER.DELETE.KV_serviceradar-zen-rules.>",
+               "$JS.FC.KV_serviceradar-zen-rules.>"
+             ]
+
+      assert request.permissions.subscribe_allow == ["_INBOX.>"]
 
       send(adapter_pid, {:datasvc_release, {:respond, credential_response(public_key, u)}})
       assert :ok = Task.await(task, 30_000)

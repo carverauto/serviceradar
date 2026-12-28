@@ -76,7 +76,7 @@ pub(super) fn transform_json_log(
             .or_else(|| obj.get("resource")),
     );
 
-    let (timestamp_ns, time_fallback_attrs) = json_sender_time(obj, received_ns);
+    let timestamp_ns = json_sender_time(obj, received_ns);
     let observed_ns = json_observed_time(obj, received_ns);
     let timestamp_us = timestamp_ns / 1_000;
     let observed_us = observed_ns / 1_000;
@@ -171,45 +171,8 @@ pub(super) fn transform_json_log(
 
     let mut attrs = json_object_field(obj.get("attributes"));
     attrs.retain(|k, v| !k.is_empty() && !k.starts_with(COLLECTOR_COLUMN_PREFIX) && !v.is_null());
-    for key in ["_remote_addr", "_syslog_format", "_syslog_parse_fallback"] {
-        if let Some(v) = obj.get(key)
-            && !v.is_null()
-        {
-            attrs.insert(key.to_owned(), v.clone());
-        }
-    }
-    for (k, v) in time_fallback_attrs {
-        attrs.insert(k, v);
-    }
-
-    let is_snmp_trap = source.as_deref() == Some("snmp")
-        || msg.subject == "logs.snmp"
-        || msg.subject.starts_with("logs.snmp.");
-    if is_snmp_trap && !attrs.contains_key("device_uid") && !attrs.contains_key("device_id") {
-        let partition = (!msg.ingest_partition.is_empty())
-            .then_some(msg.ingest_partition)
-            .or_else(|| {
-                attrs
-                    .get("snmp")
-                    .and_then(|s| s.get("partition"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("default");
-        let ip_str = source_ip.as_deref().filter(|s| !s.is_empty()).or_else(|| {
-            attrs
-                .get("snmp")
-                .and_then(|s| s.get("agent_address"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        });
-        if let Some(raw_ip) = ip_str
-            && let Some((_, parsed_ip)) = wire::extract_ip_address(raw_ip)
-            && let Some(snap) = ctx.snapshots.device_attribution.load()
-            && let Some(uid) = snap.value.device_by_confirmed_ip(partition, parsed_ip)
-        {
-            attrs.insert("device_uid".to_owned(), Value::String(uid.to_owned()));
-        }
+    if let Some(remote) = obj.get("_remote_addr").filter(|v| !v.is_null()) {
+        attrs.insert("_remote_addr".to_owned(), remote.clone());
     }
 
     let mut id_buf = wire::StackStr::<256>::new();
