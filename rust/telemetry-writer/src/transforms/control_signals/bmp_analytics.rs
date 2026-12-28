@@ -40,10 +40,9 @@ use crate::transforms::{
 //    `siem.events.>`, `signals.analytics.predictions.>`, `signals.analytics.inventory.>`)
 // ---------------------------------------------------------------------------
 
-/// Transforms insert-only causal signals (BMP/Arancini/SIEM) into
-/// `TableId::BmpRoutingEvents` / `TableId::Events` + candidates, and routes
-/// lifecycle streams (`signals.analytics.predictions.>`,
-/// `signals.analytics.inventory.>`) to Core via `StateInput`.
+/// Produces events and causal candidates for BMP and SIEM, plus routing rows for BMP.
+/// Arancini peer transitions also feed Core via `StateInput` after row creation.
+/// Prediction and inventory lifecycle signals go directly to Core via `StateInput`.
 pub fn transform_analytics_signals(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
