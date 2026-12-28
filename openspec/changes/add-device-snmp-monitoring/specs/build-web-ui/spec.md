@@ -22,15 +22,15 @@ Device Details SHALL show authorized device SNMP readings, their polling source 
 - **AND** it retains last observation times and offers only actions permitted to the viewer
 
 ### Requirement: Configure device monitoring from Device Details
-Device Details SHALL use shared authenticated JSON-backed operations for selection and support checks with the same permissions, validation and audit as other clients.
+Device Details SHALL use shared authenticated JSON-backed operations for catalog browsing, vendor template materialization, preview and profile or target configuration with the same RBAC permissions, validation and audit as other clients.
 
-#### Scenario: First setup
-- **WHEN** an operator with profile management permission opens the SNMP tab for an unconfigured device
-- **THEN** the page offers a scoped profile setup path and a searchable catalog
-- **AND** preview distinguishes existing, newly requested, blocked and conflicting readings
-- **AND** the page distinguishes settings saved, configuration applied and first reading received
+#### Scenario: First setup and source eligibility
+- **WHEN** an operator with profile management permission opens the SNMP tab for an unconfigured device or a device matched by an enabled query profile with no OIDs
+- **THEN** the page explains source eligibility, offers the existing scoped profile or explicit target setup path and provides a searchable catalog covering seeded standard, plugin, custom and materializable vendor templates plus arbitrary valid numeric OIDs
+- **AND** preview distinguishes existing interface polls, newly requested readings, shared-profile impact, missing prerequisites and conflicting definitions
+- **AND** the page distinguishes settings saved, configuration delivered to the agent and first reading received from ordinary polling
 
 #### Scenario: Read-only user
-- **WHEN** a viewer without management or diagnostics permission inspects readings
-- **THEN** authorized values remain visible without configuration or active check controls
-- **AND** corresponding API mutations and active checks are denied
+- **WHEN** a viewer without profile management permission inspects readings
+- **THEN** authorized values and freshness remain visible without template materialization or configuration controls
+- **AND** corresponding API mutations are denied
