@@ -172,6 +172,7 @@ export default class WorldMapRenderer {
     this.toolbar.addEventListener("submit", event => {event.preventDefault(); void this.search(input.value.trim())})
     this.panel = element("div", "absolute left-3 z-30 w-88 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-lg border border-sr-line bg-sr-surface p-3 text-sm text-sr-ink shadow-lg [overflow-wrap:anywhere]")
     this.panel.hidden = true
+    this.panel.setAttribute("data-god-view-popup", "")
     this.horizonEgressPanel = element("section", "absolute bottom-10 left-3 z-20 max-h-[36vh] w-80 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-lg border border-sr-line bg-sr-surface/95 p-3 text-xs text-sr-ink shadow-lg backdrop-blur-md")
     this.horizonEgressPanel.hidden = true
     this.horizonEgressPanel.setAttribute("data-testid", "world-horizon-egress-panel")
@@ -224,16 +225,10 @@ export default class WorldMapRenderer {
       onClick: info => {if (info.object) void this.pick(info); else this.dismissPanel()},
       getTooltip: info => this.worldTooltip(info),
     })
-    this.resize = new ResizeObserver(() => {
-      const width = this.el.clientWidth
-      const height = this.el.clientHeight
-      if (!this.panel.hidden) this.positionPanel()
-      this.flushPendingCommands()
-      this.deck?.setProps({width, height})
-      adoptDeckViewportSize(this.deck, width, height)
-    })
+    this.resize = new ResizeObserver(() => this.resizeToContainer())
     this.resize.observe(this.el)
     this.resize.observe(this.toolbar)
+    this.el.addEventListener("god_view:resize", () => this.resizeToContainer(), {signal: this.lifetime.signal})
     this.locationPath = window.location.pathname
     this.onLocationHistory = () => {
       if (this.destroyed || !this.cache.manifest || window.location.pathname !== this.locationPath) return
@@ -426,6 +421,17 @@ export default class WorldMapRenderer {
 
   flushPendingCommands() {
     this.deck?.device?.submit?.()
+  }
+
+  resizeToContainer() {
+    if (this.destroyed) return
+    const width = this.el.clientWidth
+    const height = this.el.clientHeight
+    if (width <= 0 || height <= 0) return
+    if (this.panel && !this.panel.hidden) this.positionPanel()
+    this.flushPendingCommands()
+    this.deck?.setProps({width, height})
+    adoptDeckViewportSize(this.deck, width, height)
   }
 
   locationFrame() {

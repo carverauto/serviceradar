@@ -343,6 +343,21 @@ js_test(
 )
 
 vitest_bin.vitest_test(
+    name = "god_view_fullscreen_test",
+    args = [
+        "run",
+        "js/hooks/god_view/GodViewFullscreen.test.js",
+    ],
+    chdir = package_name(),
+    data = [
+        "js/hooks/god_view/GodViewFullscreen.js",
+        "js/hooks/god_view/GodViewFullscreen.test.js",
+        ":node_modules",
+    ],
+    tags = ["unit_test"],
+)
+
+vitest_bin.vitest_test(
     name = "credential_deep_link_focus_test",
     args = [
         "run",
