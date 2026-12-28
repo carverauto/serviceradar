@@ -2100,18 +2100,9 @@ if config_env() == :prod do
         Config.exposure_dimensions_stream(),
         Config.exposure_snapshots_stream(),
         %{
-          name: "BMP_CAUSAL",
-          stream_name: "events",
-          subject: "bmp.events.>",
-          processor: AnalyticsSignals,
-          batch_size: 100,
-          batch_timeout: 1_000
-        },
-        %{
           name: "ARANCINI_CAUSAL",
           stream_name: "ARANCINI_CAUSAL",
           subject: "arancini.updates.>",
-          processor: AnalyticsSignals,
           batch_size: 100,
           batch_timeout: 1_000
         },
@@ -2119,7 +2110,6 @@ if config_env() == :prod do
           name: "ARANCINI_PEERS",
           stream_name: "ARANCINI_CAUSAL",
           subject: "arancini.peers.>",
-          processor: AnalyticsSignals,
           batch_size: 100,
           batch_timeout: 1_000
         },

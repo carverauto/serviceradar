@@ -19,7 +19,7 @@ while the other replicas idled, and adding replicas added failover, not throughp
 - The coordinator also keeps the duties that need one owner: the consumer lag
   reporter, the flow attribution correlator, and a coordinator-only pipeline for the
   streams whose processors rely on one writer per batcher (`ANALYTICS_PREDICTIONS`,
-  `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `SIEM_CAUSAL`, `K8S_INVENTORY`, `TRIVY`).
+  `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `ARANCINI_ROUTERS`, `SIEM_CAUSAL`, `K8S_INVENTORY`, `TRIVY`).
 - `EVENT_WRITER_WORKERS`, which Helm renders from `core.replicas`, sizes each shared
   durable's `max_ack_pending` (per-worker value times the workers bound to it) and
   splits the StarRocks Stream Load `maxInFlight` across replicas. The deployment-wide

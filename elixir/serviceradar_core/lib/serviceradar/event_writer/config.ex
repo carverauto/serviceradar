@@ -138,7 +138,7 @@ defmodule ServiceRadar.EventWriter.Config do
   @default_startup_wait_bound_ms 60_000
 
   # See coordinator_stream?/1 for why each stays on the coordinator.
-  @coordinator_streams ~w(ANALYTICS_PREDICTIONS BMP_CAUSAL ARANCINI_CAUSAL ARANCINI_PEERS ARANCINI_ROUTERS SIEM_CAUSAL K8S_INVENTORY TRIVY)
+  @coordinator_streams ~w(ANALYTICS_PREDICTIONS ARANCINI_CAUSAL ARANCINI_PEERS ARANCINI_ROUTERS SIEM_CAUSAL K8S_INVENTORY TRIVY)
 
   # `max_ack_pending` is still the server-side delivered-but-unacked ceiling for
   # each durable, but pull mode means it is a safety bound rather than a push
@@ -454,7 +454,7 @@ defmodule ServiceRadar.EventWriter.Config do
 
     * `ANALYTICS_PREDICTIONS` - anomaly episodes merge `producer_states` from an
       unlocked read and have no unique open-episode index.
-    * `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `SIEM_CAUSAL` - causal
+    * `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `SIEM_CAUSAL` - causal
       prediction events decide "new transition" from a read of existing ids,
       then replace (`ARANCINI_PEERS` also projects `platform.bmp_peer_sessions`).
     * `ARANCINI_ROUTERS` - serializes router BMP connection lifecycle updates
@@ -1483,18 +1483,9 @@ defmodule ServiceRadar.EventWriter.Config do
       exposure_dimensions_stream(),
       exposure_snapshots_stream(),
       %{
-        name: "BMP_CAUSAL",
-        stream_name: "events",
-        subject: "bmp.events.>",
-        processor: AnalyticsSignals,
-        batch_size: 100,
-        batch_timeout: 1_000
-      },
-      %{
         name: "ARANCINI_CAUSAL",
         stream_name: "ARANCINI_CAUSAL",
         subject: "arancini.updates.>",
-        processor: AnalyticsSignals,
         batch_size: 100,
         batch_timeout: 1_000
       },
@@ -1502,7 +1493,6 @@ defmodule ServiceRadar.EventWriter.Config do
         name: "ARANCINI_PEERS",
         stream_name: "ARANCINI_CAUSAL",
         subject: "arancini.peers.>",
-        processor: AnalyticsSignals,
         batch_size: 100,
         batch_timeout: 1_000
       },

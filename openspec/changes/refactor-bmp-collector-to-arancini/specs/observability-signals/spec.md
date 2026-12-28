@@ -1,6 +1,6 @@
 ## ADDED Requirements
 ### Requirement: Arancini-backed BMP Collector Runtime
-The BMP ingestion runtime SHALL use an Arancini-based collector implementation while preserving ServiceRadar's existing causal ingestion contract.
+The BMP ingestion runtime SHALL use an Arancini-based collector implementation and deliver typed binary records through JetStream.
 
 #### Scenario: Collector uses external Arancini dependency
 - **GIVEN** ServiceRadar builds the BMP collector
@@ -8,26 +8,30 @@ The BMP ingestion runtime SHALL use an Arancini-based collector implementation w
 - **THEN** it SHALL consume `arancini-lib` as an external dependency
 - **AND** it SHALL NOT require the `arancini` repository to be vendored into the ServiceRadar monorepo
 
-#### Scenario: Collector publishes Broadway-compatible BMP events
-- **GIVEN** raw BMP routing messages are ingested
-- **WHEN** events are published to JetStream
-- **THEN** the collector SHALL publish to `bmp.events.*` subjects within stream `BMP_CAUSAL`
-- **AND** published payloads SHALL remain compatible with the Broadway causal signals processor
+#### Scenario: Only the Rust telemetry writer receives BMP telemetry
+- **WHEN** the collector publishes a decoded record
+- **THEN** it SHALL publish to `ARANCINI_CAUSAL`
+- **AND** the Rust writer SHALL reject a payload that does not match the subject's binary schema before emitting a row or state input
+- **AND** Core SHALL NOT subscribe a JSON processor to BMP traffic
 
 ### Requirement: BMP Publish Contract Stability
-The BMP collector SHALL maintain stable subject/event mappings for replay-safe downstream processing.
+The BMP collector SHALL maintain stable subject and event mappings for replay.
 
-#### Scenario: Route update event mapping remains stable
-- **GIVEN** a decoded routing update event
-- **WHEN** the collector publishes the event
-- **THEN** it SHALL use subject `bmp.events.route_update`
-- **AND** the event envelope SHALL include deterministic event identity fields
+#### Scenario: Route updates and withdrawals
+- **WHEN** a route is announced or withdrawn
+- **THEN** the collector SHALL publish an unpacked Cap'n Proto `Update` on `arancini.updates.>`
+- **AND** preserve the peer, routing family, prefix, timestamp, presence of optional attributes and withdrawal flags
+- **AND** the writer SHALL derive the route direction from that update
 
-#### Scenario: Route withdraw event mapping remains stable
-- **GIVEN** a decoded routing withdraw event
-- **WHEN** the collector publishes the event
-- **THEN** it SHALL use subject `bmp.events.route_withdraw`
-- **AND** correlation fields required for topology/causal joins SHALL be preserved
+#### Scenario: Peer and router lifecycle
+- **WHEN** the router connection changes or a peer changes state
+- **THEN** the collector SHALL publish a protobuf `BmpRouterEvent` on `arancini.routers.>` or `BmpPeerEvent` on `arancini.peers.>` respectively
+- **AND** the Rust writer SHALL forward the typed transition and stream sequence to the corresponding Core state owner
+
+#### Scenario: Add-Path decoding
+- **WHEN** the first decode reports malformed NLRI in an otherwise readable update
+- **THEN** the collector SHALL retry with path identifiers and apply the combined prefix bound to the result
+- **AND** when both decodes fail the collector SHALL reject the frame without emitting partial routes
 
 ### Requirement: BMP Ingest Backpressure and Ack Safety
 The BMP collector SHALL apply bounded backpressure and publish-ack handling so burst ingress does not silently drop events.

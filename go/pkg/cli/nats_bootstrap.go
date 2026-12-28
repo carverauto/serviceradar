@@ -669,7 +669,6 @@ func generatePlatformAccount(
 		"rum.beacons.>",
 		"pdns.ocsf",
 		"pdns.ocsf.>",
-		"bmp.events.>",
 		"arancini.>",
 		"siem.events.>",
 		"falco.>",

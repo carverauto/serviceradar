@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Analytics/causal signal transforms (`bmp.events.>`, `arancini.updates.>`,
+//! Analytics/causal signal transforms (`arancini.updates.>`,
 //! `arancini.peers.>`, `siem.events.>`, `signals.analytics.predictions.>`,
 //! `signals.analytics.inventory.>`).
 
@@ -36,7 +36,7 @@ use crate::transforms::{
 };
 
 // ---------------------------------------------------------------------------
-// Analytics signals (`bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`,
+// Analytics signals (`arancini.updates.>`, `arancini.peers.>`,
 //    `siem.events.>`, `signals.analytics.predictions.>`, `signals.analytics.inventory.>`)
 // ---------------------------------------------------------------------------
 
@@ -52,6 +52,13 @@ pub fn transform_analytics_signals(
 ) -> Result<TransformOutcome, TransformError> {
     if msg.subject.starts_with("arancini.") {
         return native::transform(msg, ctx, arena, sinks, outputs);
+    }
+
+    if !msg.subject.starts_with("siem.events.") && !msg.subject.starts_with("signals.analytics.") {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "unknown_analytics_subject".to_owned(),
+            detail: msg.subject.to_owned(),
+        });
     }
 
     let mut payload: Value = match serde_json::from_slice::<Value>(msg.payload) {
@@ -241,20 +248,11 @@ pub fn transform_analytics_signals(
         return Ok(TransformOutcome::Stored);
     }
 
-    // Generic causal signals, independent of the collector wire format.
-    let is_bmp = msg.subject.starts_with("bmp.events.");
     let event_type = obj
         .get("event_type")
         .or_else(|| obj.get("event"))
         .and_then(Value::as_str)
-        .unwrap_or_else(
-            || match (is_bmp, obj.get("announced").and_then(Value::as_bool)) {
-                (false, _) => "siem_event",
-                (_, Some(true)) => "route_update",
-                (_, Some(false)) => "route_withdraw",
-                _ => "bmp_update",
-            },
-        );
+        .unwrap_or("siem_event");
     let severity_id = obj
         .get("severity_id")
         .and_then(Value::as_i64)
@@ -268,10 +266,8 @@ pub fn transform_analytics_signals(
         .unwrap_or_else(|| {
             deterministic_uuid_v7_bytes(timestamp_ms_from_micros(observed_at_us), msg.payload)
         });
-    let router_id = obj
-        .get("router_id")
-        .or_else(|| obj.get("routerId"))
-        .and_then(Value::as_str);
+    let router_id = non_empty_trimmed(obj.get("router_id").and_then(Value::as_str))
+        .or_else(|| non_empty_trimmed(obj.get("routerId").and_then(Value::as_str)));
     let router_ip = obj
         .get("router_addr")
         .or_else(|| obj.get("router_ip"))
@@ -288,31 +284,15 @@ pub fn transform_analytics_signals(
         _ => None,
     };
     let peer_asn = asn("peer_asn").or_else(|| asn("peerAsn"));
-    let local_asn = asn("local_asn");
     let src_ip = peer_ip
         .or_else(|| non_empty_trimmed(obj.get("src_ip").and_then(Value::as_str)))
         .or_else(|| non_empty_trimmed(obj.get("source_ip").and_then(Value::as_str)))
         .or(router_ip);
-    let cidr = obj
-        .get("prefix_addr")
-        .and_then(Value::as_str)
-        .zip(obj.get("prefix_len").and_then(Value::as_u64))
-        .map(|(addr, len)| format!("{addr}/{len}"));
-    let prefix = obj
-        .get("prefix")
-        .or_else(|| obj.get("nlri"))
-        .or_else(|| obj.get("announced_prefix"))
-        .and_then(Value::as_str)
-        .or(cidr.as_deref());
     let message = obj
         .get("message")
         .or_else(|| obj.get("description"))
         .and_then(Value::as_str)
-        .unwrap_or(if is_bmp {
-            "bmp routing signal"
-        } else {
-            "siem event"
-        });
+        .unwrap_or("siem event");
 
     let device_id = non_empty_trimmed(obj.get("device_id").and_then(Value::as_str))
         .or_else(|| non_empty_trimmed(obj.get("deviceId").and_then(Value::as_str)));
@@ -325,19 +305,19 @@ pub fn transform_analytics_signals(
         Signal {
             event_id_bytes,
             observed_at_us,
-            is_bmp,
+            is_bmp: false,
             event_type,
             severity_id,
             router_id,
             router_ip,
             peer_ip,
             peer_asn,
-            local_asn,
-            prefix,
+            local_asn: None,
+            prefix: None,
             src_ip,
             message,
             device_id,
-            fallback_uid: non_empty_trimmed(router_id)
+            fallback_uid: router_id
                 .or_else(|| non_empty_trimmed(obj.get("router_addr").and_then(Value::as_str))),
             compact_json: &compact_json,
             raw_json,

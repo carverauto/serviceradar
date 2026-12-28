@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Transforms for Trivy reports, Kubernetes inventory snapshots, BMP router
-//! state, and analytics/causal signals (`bmp.events.>`, `arancini.*`,
+//! state, and analytics/causal signals (`arancini.*`,
 //! `siem.events.>`, `signals.analytics.*`).
 
 mod bmp_analytics;

@@ -1,6 +1,6 @@
 defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   @moduledoc """
-  Processor for external causal signals (BMP and SIEM) consumed via JetStream.
+  Processor for SIEM, inventory, and prediction lifecycle signals.
 
   This processor normalizes external events into a common causal envelope and
   persists them as OCSF events so downstream topology overlays can evaluate
@@ -10,11 +10,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   `ocsf_events` row, which is their transition state, and are also loaded into
   the warehouse when events are routed there.
 
-  Expected subjects include:
-  - `arancini.updates.>`
-  - `arancini.peers.>`
-  - `siem.events.>`
-  - `signals.analytics.>`
+  Supported subjects include `siem.events.>` and `signals.analytics.>`.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Destination
@@ -29,11 +25,9 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   alias ServiceRadar.EventWriter.StableId
   alias ServiceRadar.EventWriter.Telemetry, as: EventWriterTelemetry
   alias ServiceRadar.Inventory.EndpointVulnerabilityAssessment
-  alias ServiceRadar.NetworkDiscovery.BmpSessions.Projector, as: BmpSessionProjector
   alias ServiceRadar.Observability.AdvisoryLocks
   alias ServiceRadar.Observability.AnomalyDetection.SeriesKey
   alias ServiceRadar.Observability.AnomalyDispositionReporter
-  alias ServiceRadar.Observability.BmpSettingsRuntime
   alias ServiceRadar.Observability.CausalPubSub
   alias ServiceRadar.Observability.StatefulAlertEngine.Input
   alias ServiceRadar.Observability.StatefulEvaluationLedger
@@ -42,14 +36,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   @schema_version "1.0"
   @max_grouped_contexts 32
-  @routing_table "bmp_routing_events"
-  @bmp_projection_ip_fields ~w(
-    router_addr peer_addr prefix_addr
-    router_id routerId router_ip routerIp device_ip source_ip
-    peer_ip peerIp src_ip
-    prefix nlri announced_prefix
-  )
-  @bmp_mapped_ipv4_pattern ~r/^::ffff:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\/(?:3[0-2]|[12]?[0-9]))?$/i
   @ocsf_vulnerability_finding_class_uid 2002
   @ocsf_detection_finding_class_uid 2004
   @ocsf_findings_category_uid 2
@@ -137,30 +123,18 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     if parsed_pairs == [] do
       {:ok, 0}
     else
-      parsed_rows = Enum.map(parsed_pairs, &elem(&1, 1))
-
-      routing_rows =
-        parsed_rows
-        |> Enum.filter(&(&1.normalized["signal_type"] == "bmp"))
-        |> Enum.map(&build_routing_event_row/1)
-        |> Enum.reject(&is_nil/1)
-
       tagged_ocsf =
         Enum.flat_map(parsed_pairs, fn {message, components} ->
-          if persist_to_ocsf?(components) do
-            %{
-              normalized: normalized,
-              payload: payload,
-              raw_data: raw_data,
-              metadata: metadata
-            } = components
+          %{
+            normalized: normalized,
+            payload: payload,
+            raw_data: raw_data,
+            metadata: metadata
+          } = components
 
-            case build_ocsf_event_row(normalized, payload, raw_data, metadata) do
-              nil -> []
-              row -> [{message, put_source_identity(row, message)}]
-            end
-          else
-            []
+          case build_ocsf_event_row(normalized, payload, raw_data, metadata) do
+            nil -> []
+            row -> [{message, put_source_identity(row, message)}]
           end
         end)
 
@@ -177,8 +151,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
           message
         end)
 
-      routing_store = store_routing_events(routing_rows)
-      bmp_sessions_store = project_bmp_peer_sessions(parsed_rows)
       warehouse_events? = Destination.warehouse?(:events)
 
       with {:ok,
@@ -243,19 +215,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
               |> Enum.map(&{&1, reason})
           end
 
-        case Enum.reject([routing_store, warehouse, bmp_sessions_store], &match?({:ok, _}, &1)) do
-          [] ->
-            finish_batch(
-              messages,
-              length(parsed_rows),
-              lifecycle_failures ++ bulk_failures
-            )
+        case warehouse do
+          {:ok, _} ->
+            finish_batch(messages, length(parsed_pairs), lifecycle_failures ++ bulk_failures)
 
-          [transient | _] = failures ->
-            case Enum.find(failures, &(not transient_warehouse_failure?(&1))) do
-              nil -> transient_load(messages, lifecycle_failures ++ bulk_failures, transient)
-              hard -> hard
-            end
+          error ->
+            if transient_warehouse_failure?(error),
+              do: transient_load(messages, lifecycle_failures ++ bulk_failures, error),
+              else: error
         end
       end
     end
@@ -522,11 +489,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   defp parse_components(%{data: data, metadata: metadata}) do
     with {:ok, payload, raw_data} <- decode_payload(data, metadata),
-         projection_payload = canonicalize_bmp_projection_payload(payload, metadata[:subject]),
-         {:ok, normalized} <- normalize_payload(projection_payload, metadata, data) do
+         {:ok, normalized} <- normalize_payload(payload, metadata, data) do
       %{
         normalized: normalized,
-        payload: projection_payload,
+        payload: payload,
         raw_data: raw_data,
         metadata: metadata
       }
@@ -539,33 +505,19 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   defp parse_components(_), do: nil
 
-  defp decode_payload(data, metadata) when is_binary(data) and is_map(metadata) do
-    case Jason.decode(data) do
-      {:ok, decoded} ->
-        {payload, raw_data} = FieldParser.clean_payload(decoded, data)
-        {:ok, payload, raw_data}
-
-      _ ->
-        decode_arancini_capnp_payload(data, metadata)
+  # Collector wire data belongs to the Rust telemetry writer. Only the
+  # internal lifecycle and SIEM subjects carry JSON for this processor.
+  defp decode_payload(data, %{subject: subject}) when is_binary(data) and is_binary(subject) do
+    with true <- String.starts_with?(subject, ["signals.analytics.", "siem.events."]),
+         {:ok, decoded} when is_map(decoded) <- Jason.decode(data) do
+      {payload, raw_data} = FieldParser.clean_payload(decoded, data)
+      {:ok, payload, raw_data}
+    else
+      _ -> {:error, :invalid_payload}
     end
   end
 
   defp decode_payload(_data, _metadata), do: {:error, :invalid_payload}
-
-  defp decode_arancini_capnp_payload(data, %{subject: subject}) when is_binary(subject) do
-    if arancini_subject?(subject) do
-      with {:ok, json_payload} <- ServiceRadarSRQL.Native.decode_arancini_update_capnp(data),
-           {:ok, payload} <- Jason.decode(json_payload) do
-        {:ok, FieldParser.replace_nul(payload), data}
-      else
-        _ -> {:error, :invalid_payload}
-      end
-    else
-      {:error, :invalid_payload}
-    end
-  end
-
-  defp decode_arancini_capnp_payload(_data, _metadata), do: {:error, :invalid_payload}
 
   defp insert_rows(_table, []), do: 0
 
@@ -585,53 +537,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
   # ids make the retry store nothing twice.
   defp load_warehouse_events(false, _rows), do: {:ok, :cnpg}
   defp load_warehouse_events(true, rows), do: Destination.persist_warehouse(:events, rows)
-
-  # BMP routing events are append-only telemetry: with the warehouse enabled
-  # they are written to `bmp_routing_events` there and nothing to CNPG; with it
-  # disabled they are written to CNPG, as before. A failed warehouse load fails
-  # the batch, JetStream redelivers, and the primary-key table upserts the same
-  # stable event ids. Never both backends.
-  defp store_routing_events([]), do: {:ok, 0}
-
-  defp store_routing_events(routing_rows) do
-    if Destination.enabled?() do
-      case Destination.persist_warehouse(:bmp_routing_events, routing_rows) do
-        {:ok, %{loaded: loaded}} -> {:ok, loaded}
-        {:ok, _} -> {:ok, length(routing_rows)}
-        {:error, reason} -> {:error, reason}
-      end
-    else
-      {:ok, insert_rows(@routing_table, routing_rows)}
-    end
-  end
-
-  defp project_bmp_peer_sessions(parsed_rows) when is_list(parsed_rows) do
-    peer_events =
-      Enum.flat_map(parsed_rows, fn
-        %{payload: payload, metadata: metadata} ->
-          if arancini_peers_subject?(metadata[:subject]) do
-            opts = [
-              received_at: metadata[:received_at],
-              stream_seq: get_in(metadata, [:jetstream_ack, :stream_sequence])
-            ]
-
-            case BmpSessionProjector.parse_peer_event(payload, opts) do
-              {:ok, event} -> [event]
-              {:error, _} -> []
-            end
-          else
-            []
-          end
-
-        _ ->
-          []
-      end)
-
-    case peer_events do
-      [] -> {:ok, 0}
-      events -> BmpSessionProjector.project_peer_events(events)
-    end
-  end
 
   # Returns `{persisted_rows, transition_rows}`. The warehouse copy has to mirror
   # everything CNPG actually holds, while downstream notification only wants the
@@ -1708,286 +1613,83 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     end
   end
 
-  defp persist_to_ocsf?(%{normalized: normalized}) when is_map(normalized) do
-    signal_type = normalized["signal_type"]
-    event_type = normalized["event_type"]
-    severity_id = normalized["severity_id"] || 0
-
-    cond do
-      signal_type != "bmp" ->
-        true
-
-      event_type in ["peer_up", "peer_down"] ->
-        true
-
-      severity_id >= bmp_ocsf_min_severity() ->
-        true
-
-      true ->
-        false
-    end
-  end
-
-  defp persist_to_ocsf?(_), do: false
-
-  defp bmp_ocsf_min_severity do
-    BmpSettingsRuntime.bmp_ocsf_min_severity()
-  end
-
-  defp build_routing_event_row(%{normalized: normalized, payload: payload, raw_data: raw_data}) do
-    correlation = normalized["routing_correlation"] || %{}
-    source_identity = normalized["source_identity"] || %{}
-
-    %{
-      id: Ecto.UUID.dump!(normalized["event_identity"]),
-      time: normalized["event_time"],
-      event_type: normalized["event_type"] || "unknown",
-      severity_id: normalized["severity_id"],
-      router_id: merged_identity(correlation, source_identity, "router_id"),
-      router_ip: merged_identity(correlation, source_identity, "router_ip"),
-      peer_ip: merged_identity(correlation, source_identity, "peer_ip"),
-      peer_asn: correlation["peer_asn"],
-      local_asn: correlation["local_asn"],
-      prefix: correlation["prefix"],
-      message: routing_message(payload, normalized),
-      metadata: normalized,
-      raw_data: normalize_raw_data(raw_data),
-      created_at: DateTime.utc_now()
-    }
-  end
-
-  defp build_routing_event_row(_), do: nil
-
-  defp merged_identity(correlation, source_identity, key) do
-    correlation[key] || source_identity[key]
-  end
-
-  defp routing_message(payload, normalized) do
-    payload["message"] || payload["description"] ||
-      "#{normalized["signal_type"] || "bmp"} routing signal"
-  end
-
   defp normalize_payload(payload, metadata, raw_data) when is_map(payload) do
     subject = metadata[:subject] || ""
 
-    cond do
-      arancini_subject?(subject) and not valid_arancini_payload?(payload) ->
-        {:error, :invalid_arancini_payload}
+    signal_type = infer_signal_type(subject, payload)
+    event_type = infer_event_type(payload)
 
-      arancini_peers_subject?(subject) and not valid_arancini_peer_payload?(payload) ->
-        {:error, :invalid_arancini_peer_payload}
+    severity_id =
+      cond do
+        hostile_ioc_exposure_signal?(signal_type, event_type, payload) ->
+          5
 
-      true ->
-        signal_type = infer_signal_type(subject, payload)
-        event_type = infer_event_type(subject, payload)
+        inventory_vulnerability_signal?(signal_type, event_type, payload) ->
+          cvss_severity_id(payload) || normalize_severity(payload)
 
-        severity_id =
-          cond do
-            hostile_ioc_exposure_signal?(signal_type, event_type, payload) ->
-              5
+        true ->
+          normalize_severity(payload)
+      end
 
-            inventory_vulnerability_signal?(signal_type, event_type, payload) ->
-              cvss_severity_id(payload) || normalize_severity(payload)
+    grouped_contexts =
+      payload
+      |> grouped_contexts()
+      |> maybe_add_inventory_vulnerability_contexts(signal_type, event_type, payload)
 
-            true ->
-              normalize_severity(payload)
-          end
+    routing_correlation = routing_correlation(payload)
 
-        grouped_contexts =
-          payload
-          |> grouped_contexts()
-          |> maybe_add_inventory_vulnerability_contexts(signal_type, event_type, payload)
+    domains =
+      payload
+      |> signal_domains(signal_type)
+      |> maybe_inventory_vulnerability_domains(signal_type, event_type, payload)
+      |> maybe_hostile_ioc_exposure_domains(signal_type, event_type, payload)
 
-        routing_correlation = routing_correlation(payload)
+    {primary_domain, precedence_rank} = primary_domain(domains)
+    truncated_contexts = Enum.take(grouped_contexts, @max_grouped_contexts)
+    contexts_truncated = length(grouped_contexts) > length(truncated_contexts)
 
-        domains =
-          payload
-          |> signal_domains(signal_type)
-          |> maybe_inventory_vulnerability_domains(signal_type, event_type, payload)
-          |> maybe_hostile_ioc_exposure_domains(signal_type, event_type, payload)
+    event_time =
+      payload["timestamp"] ||
+        payload["time"] ||
+        payload["event_time"] ||
+        payload["time_received_ns"] ||
+        metadata[:received_at]
 
-        {primary_domain, precedence_rank} = primary_domain(domains)
-        truncated_contexts = Enum.take(grouped_contexts, @max_grouped_contexts)
-        contexts_truncated = length(grouped_contexts) > length(truncated_contexts)
+    envelope = %{
+      "schema_version" => @schema_version,
+      "signal_type" => signal_type,
+      "event_type" => event_type,
+      "severity_id" => severity_id,
+      "source" => normalize_source(payload, subject),
+      "source_identity" => source_identity(payload),
+      "event_identity" => stable_event_identity(subject, payload, raw_data),
+      "event_time" => normalize_time(event_time, subject),
+      "routing_correlation" => routing_correlation,
+      "grouped_contexts" => truncated_contexts,
+      "signal_domains" => domains,
+      "primary_domain" => primary_domain,
+      "explainability" => %{
+        "source_signal_refs" => source_signal_refs(payload),
+        "context_ids" => Enum.map(truncated_contexts, & &1["id"]),
+        "routing_topology_keys" => routing_correlation["topology_keys"],
+        "primary_domain" => primary_domain,
+        "precedence_rank" => precedence_rank
+      },
+      "guardrails" => %{
+        "max_grouped_contexts" => @max_grouped_contexts,
+        "contexts_truncated" => contexts_truncated,
+        "input_context_count" => length(grouped_contexts),
+        "applied_context_count" => length(truncated_contexts)
+      }
+    }
 
-        event_time =
-          payload["timestamp"] ||
-            payload["time"] ||
-            payload["event_time"] ||
-            payload["time_bmp_header_ns"] ||
-            payload["time_received_ns"] ||
-            metadata[:received_at]
-
-        envelope = %{
-          "schema_version" => @schema_version,
-          "signal_type" => signal_type,
-          "event_type" => event_type,
-          "severity_id" => severity_id,
-          "source" => normalize_source(payload, subject),
-          "source_identity" => source_identity(payload),
-          "event_identity" => stable_event_identity(subject, payload, raw_data),
-          "event_time" => normalize_time(event_time, subject),
-          "routing_correlation" => routing_correlation,
-          "grouped_contexts" => truncated_contexts,
-          "signal_domains" => domains,
-          "primary_domain" => primary_domain,
-          "explainability" => %{
-            "source_signal_refs" => source_signal_refs(payload),
-            "context_ids" => Enum.map(truncated_contexts, & &1["id"]),
-            "routing_topology_keys" => routing_correlation["topology_keys"],
-            "primary_domain" => primary_domain,
-            "precedence_rank" => precedence_rank
-          },
-          "guardrails" => %{
-            "max_grouped_contexts" => @max_grouped_contexts,
-            "contexts_truncated" => contexts_truncated,
-            "input_context_count" => length(grouped_contexts),
-            "applied_context_count" => length(truncated_contexts)
-          }
-        }
-
-        {:ok, envelope}
-    end
+    {:ok, envelope}
   end
 
   defp normalize_payload(_, _, _), do: {:error, :invalid_payload}
 
-  defp arancini_subject?(subject) when is_binary(subject),
-    do: subject == "arancini.updates" or String.starts_with?(subject, "arancini.updates.")
-
-  defp arancini_subject?(_), do: false
-
-  defp arancini_peers_subject?(subject) when is_binary(subject),
-    do: subject == "arancini.peers" or String.starts_with?(subject, "arancini.peers.")
-
-  defp arancini_peers_subject?(_), do: false
-
-  defp bmp_subject?(subject) when is_binary(subject),
-    do:
-      String.starts_with?(subject, "bmp.events.") or arancini_subject?(subject) or
-        arancini_peers_subject?(subject)
-
-  # The migration repairs existing routing projections, but the Helm migration
-  # hook runs before the BMP collector rollout. Keep this projection-side guard
-  # until every collector is known to publish canonical IPv4 strings. `raw_data`
-  # still receives the producer's own addresses for replay and forensics.
-  defp canonicalize_bmp_projection_payload(payload, subject) when is_map(payload) do
-    if infer_signal_type(subject, payload) == "bmp" do
-      payload
-      |> canonicalize_bmp_ip_fields(@bmp_projection_ip_fields)
-      |> canonicalize_bmp_attrs()
-    else
-      payload
-    end
-  end
-
-  defp canonicalize_bmp_projection_payload(payload, _subject), do: payload
-
-  defp canonicalize_bmp_attrs(%{"attrs" => attrs} = payload) when is_map(attrs) do
-    Map.put(payload, "attrs", canonicalize_bmp_ip_fields(attrs, ["next_hop"]))
-  end
-
-  defp canonicalize_bmp_attrs(payload), do: payload
-
-  defp canonicalize_bmp_ip_fields(payload, fields) do
-    Enum.reduce(fields, payload, fn field, projected ->
-      case Map.fetch(projected, field) do
-        {:ok, value} -> Map.put(projected, field, canonical_bmp_ip(value))
-        :error -> projected
-      end
-    end)
-  end
-
-  defp canonical_bmp_ip(value) when is_binary(value) do
-    if Regex.match?(@bmp_mapped_ipv4_pattern, value) do
-      {address, suffix} = split_bmp_ip_suffix(value)
-
-      case :inet.parse_address(String.to_charlist(address)) do
-        {:ok, {0, 0, 0, 0, 0, 65_535, high, low}} ->
-          "#{div(high, 256)}.#{rem(high, 256)}.#{div(low, 256)}.#{rem(low, 256)}#{suffix}"
-
-        _ ->
-          value
-      end
-    else
-      value
-    end
-  end
-
-  defp canonical_bmp_ip(value), do: value
-
-  defp split_bmp_ip_suffix(value) do
-    case String.split(value, "/", parts: 2) do
-      [address] -> {address, ""}
-      [address, prefix_len] -> {address, "/#{prefix_len}"}
-    end
-  end
-
-  defp valid_arancini_payload?(payload) when is_map(payload) do
-    required_string_keys_present? =
-      Enum.all?(["router_addr", "peer_addr", "prefix_addr"], fn key ->
-        payload[key] |> normalize_optional_string() |> is_binary()
-      end)
-
-    required_numeric_keys_present? =
-      is_integer(normalize_int(payload["peer_asn"])) and
-        is_integer(normalize_int(payload["prefix_len"]))
-
-    required_boolean_keys_present? = is_boolean(payload["announced"])
-
-    required_string_keys_present? and required_numeric_keys_present? and
-      required_boolean_keys_present?
-  end
-
-  defp valid_arancini_peer_payload?(payload) when is_map(payload) do
-    required_string_keys_present? =
-      Enum.all?(["router_addr", "peer_addr", "connection_id"], fn key ->
-        payload[key] |> normalize_optional_string() |> is_binary()
-      end)
-
-    state_valid? = normalize_optional_string(payload["state"]) in ["up", "down"]
-    peer_asn_valid? = is_integer(normalize_int(payload["peer_asn"]))
-
-    required_string_keys_present? and state_valid? and peer_asn_valid?
-  end
-
-  defp infer_event_type(subject, payload) when is_binary(subject) and is_map(payload) do
-    candidate =
-      payload["event_type"] ||
-        payload["eventType"] ||
-        arancini_event_type(payload, subject) ||
-        subject_to_event_type(subject)
-
-    normalize_event_type(candidate)
-  end
-
-  defp infer_event_type(_, _), do: "unknown"
-
-  defp subject_to_event_type(subject) do
-    case String.split(subject, ".", trim: true) do
-      ["bmp", "events", suffix | _] -> normalize_event_type(suffix)
-      _ -> "unknown"
-    end
-  end
-
-  defp arancini_event_type(payload, subject) when is_map(payload) do
-    cond do
-      is_boolean(payload["announced"]) and payload["announced"] ->
-        "route_update"
-
-      is_boolean(payload["announced"]) and not payload["announced"] ->
-        "route_withdraw"
-
-      arancini_peers_subject?(subject) ->
-        case normalize_optional_string(payload["state"]) do
-          "up" -> "peer_up"
-          "down" -> "peer_down"
-          _ -> nil
-        end
-
-      true ->
-        nil
-    end
+  defp infer_event_type(payload) do
+    normalize_event_type(payload["event_type"] || payload["eventType"])
   end
 
   defp normalize_event_type(value) when is_binary(value) do
@@ -2203,7 +1905,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
     cond do
       is_binary(payload["signal_type"]) -> String.downcase(payload["signal_type"])
-      bmp_subject?(subject) -> "bmp"
       String.starts_with?(subject, "siem.events.") -> "siem"
       true -> "unknown"
     end
@@ -2216,10 +1917,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
       "system" =>
         payload["source"] ||
           payload["provider"] ||
-          if(arancini_subject?(subject) or arancini_peers_subject?(subject),
-            do: "arancini",
-            else: "external"
-          )
+          "external"
     }
   end
 
@@ -2294,7 +1992,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
         payload["prefix"],
         payload["nlri"],
         payload["announced_prefix"],
-        arancini_prefix(payload)
+        prefix_from_fields(payload)
       ])
 
     topology_keys =
@@ -2425,8 +2123,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
       payload["id"],
       payload["eventId"],
       payload["alert_id"],
-      payload["arancini_message_id"],
-      payload["bmp_message_id"],
       payload["message_id"]
     ]
     |> Enum.filter(&is_binary/1)
@@ -2602,7 +2298,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     |> normalize_float()
   end
 
-  defp type_uid_for("bmp"), do: 100_811
   defp type_uid_for("siem"), do: 100_812
   defp type_uid_for("inventory"), do: 100_813
   defp type_uid_for(_), do: 100_810
@@ -3513,8 +3208,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
         payload["id"] ||
         payload["eventId"] ||
         payload["alert_id"] ||
-        payload["arancini_message_id"] ||
-        payload["bmp_message_id"] ||
         payload["message_id"]
 
     stable_key =
@@ -3585,7 +3278,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   defp normalize_float(_), do: nil
 
-  defp arancini_prefix(payload) when is_map(payload) do
+  defp prefix_from_fields(payload) when is_map(payload) do
     with prefix_addr when is_binary(prefix_addr) <-
            normalize_optional_string(payload["prefix_addr"]),
          prefix_len when is_integer(prefix_len) <- normalize_int(payload["prefix_len"]) do

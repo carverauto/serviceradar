@@ -64,7 +64,6 @@ pub const BINDINGS: &[Binding] = &[
         DatasetId::AvailabilityTransitions,
     ),
     b("events", "RUM_BEACONS", DatasetId::RumBeacons),
-    b("events", "BMP_CAUSAL", DatasetId::AnalyticsSignals),
     b("events", "SIEM_CAUSAL", DatasetId::AnalyticsSignals),
     b("metrics", "METRICS", DatasetId::Metrics),
     b("trivy_reports", "TRIVY", DatasetId::Trivy),
@@ -203,7 +202,7 @@ pub fn block_durable_name(base: &str, consumer: &str, block_id: u16) -> String {
 pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
     let (prefix, rest) = subject.split_once(".v1.b")?;
     if !matches!(prefix, "logs" | "events" | "metrics" | "pdns.ocsf" | "falco.logs"
-        | "trivy.report" | "bmp.events" | "siem.events" | "arancini.updates"
+        | "trivy.report" | "siem.events" | "arancini.updates"
         | "arancini.peers" | "signals.analytics.inventory" | "signals.analytics.predictions"
         | "mqtt.events") { return None; }
     let (block, tail) = rest.split_once('.')?;
@@ -235,7 +234,6 @@ fn logical_dataset(subject: &str) -> DatasetId {
     } else if starts("traps.snmp.v1.") {
         DatasetId::SnmpTraps
     } else if is("signals.analytics")
-        || is("bmp.events")
         || is("siem.events")
         || is("arancini.updates")
         || is("arancini.peers")
@@ -335,6 +333,29 @@ fn flow_durables(base: &str, raw: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::worker::config::{default_enabled_datasets, is_exposure};
+
+    #[test]
+    fn only_native_bmp_subjects_get_routing_consumers() {
+        assert_eq!(
+            logical_dataset("arancini.updates.example"),
+            DatasetId::AnalyticsSignals
+        );
+        assert_eq!(
+            logical_dataset("arancini.peers.example"),
+            DatasetId::AnalyticsSignals
+        );
+        assert_eq!(
+            logical_dataset("arancini.routers.example"),
+            DatasetId::BmpRouterState
+        );
+        assert_eq!(logical_dataset("bmp.events.example"), DatasetId::Default);
+        assert!(partition("bmp.events.v1.b024.example").is_none());
+        assert!(
+            !active_bindings(&[DatasetId::AnalyticsSignals])
+                .iter()
+                .any(|b| b.consumer == "BMP_CAUSAL")
+        );
+    }
 
     #[test]
     fn concrete_extra_flow_subjects_match_core_durables() {

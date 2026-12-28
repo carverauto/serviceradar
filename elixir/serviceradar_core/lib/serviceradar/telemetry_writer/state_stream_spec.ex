@@ -429,7 +429,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
     end
   end
 
-  @ordered ~w(EVENTS PDNS_OCSF FALCO LOGS BMP_CAUSAL SIEM_CAUSAL METRICS TRIVY
+  @ordered ~w(EVENTS PDNS_OCSF FALCO LOGS SIEM_CAUSAL METRICS TRIVY
               ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
 
   def writer_durables(cutover_open) do

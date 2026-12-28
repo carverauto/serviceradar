@@ -111,7 +111,6 @@ Consumer stream config in `elixir/serviceradar_core/config/runtime.exs:1537-1656
 | `OTEL_TRACES` | `otel.traces.>` | OtelTraces | 1583-1589 |
 | `LOGS` (`events`) | `logs.>` | Logs | 1590-1597 |
 | `METRICS` (`metrics`) | `metrics.>` | Metrics | 1598-1612 |
-| `BMP_CAUSAL` | `bmp.events.>` | AnalyticsSignals | 1613-1619 |
 | `ARANCINI_CAUSAL` | `arancini.updates.>` | AnalyticsSignals | 1620-1626 |
 | `SIEM_CAUSAL` | `siem.events.>` | AnalyticsSignals | 1627-1633 |
 | `ANALYTICS_PREDICTIONS` (`events`) | `signals.analytics.predictions.>` | AnalyticsSignals | 1634-1641 |

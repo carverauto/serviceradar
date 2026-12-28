@@ -697,7 +697,6 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       for {stream, family, subject} <- [
             {"events", "logs", "logs.>"},
             {"events", "events", "events.>"},
-            {"events", "bmp-causal", "bmp.events.>"},
             {"events", "siem-causal", "siem.events.>"},
             {"metrics", "metrics", "metrics.>"},
             {"analytics_predictions", "analytics-inventory", "signals.analytics.inventory.>"},

@@ -63,7 +63,7 @@ Kept on the coordinator, with evidence:
   `MATERIALIZED` CTE without a lock and writes merged `producer_states`, and no
   unique index covers one open episode per finding. Two replicas could open two
   episodes for one finding or lose a producer state.
-- `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `SIEM_CAUSAL`: causal prediction events decide
+- `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `ARANCINI_ROUTERS`, `SIEM_CAUSAL`: causal prediction events decide
   "new transition" from a read of existing ids, then replace, with no lock or
   version guard. Two replicas could both emit the transition and evaluate it twice.
 - `K8S_INVENTORY`: public endpoint snapshots soft-delete rows missing from the

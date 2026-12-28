@@ -459,7 +459,7 @@ fn bmp_and_siem_events_enrich_src_endpoint_and_device_from_attribution() {
     let explicit = br#"{"device_id":"sr:explicit","router_addr":"192.0.2.1"}"#;
     let mut sinks = make_sinks();
     transform_analytics_signals(
-        &base_msg("bmp.events.test", explicit),
+        &base_msg("siem.events.test", explicit),
         &ctx,
         &mut arena,
         &mut sinks,

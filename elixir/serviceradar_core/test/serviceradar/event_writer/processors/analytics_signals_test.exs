@@ -190,43 +190,21 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
   end
 
   describe "parse_message/1" do
-    test "normalizes BMP payload into causal envelope row" do
-      payload = %{
-        "event_id" => "bmp-123",
-        "timestamp" => "2026-02-16T12:00:00Z",
-        "severity" => "high",
-        "peer_ip" => "192.0.2.10",
-        "peer_asn" => "64513",
-        "router_id" => "router-a",
-        "router_ip" => "10.0.0.1",
-        "device_id" => "mac-aabbccddeeff",
-        "message" => "BGP peer down"
-      }
+    test "collector traffic cannot enter the Elixir JSON processor" do
+      for subject <- [
+            "bmp.events.route_update",
+            "arancini.peers.example",
+            "arancini.updates.example",
+            "arancini.routers.example"
+          ] do
+        message = %{
+          data: Jason.encode!(%{event_type: "peer_down", peer_asn: 64_512, state: "down"}),
+          metadata: %{subject: subject, received_at: DateTime.utc_now()}
+        }
 
-      message = %{
-        data: Jason.encode!(payload),
-        metadata: %{subject: "bmp.events.peer", received_at: DateTime.utc_now()}
-      }
-
-      row = AnalyticsSignals.parse_message(message)
-
-      assert row
-      assert is_binary(row.id)
-      assert byte_size(row.id) == 16
-      assert row.class_uid == 1008
-      assert row.type_uid == 100_811
-      assert row.severity_id == 4
-      assert row.metadata["signal_type"] == "bmp"
-      assert row.metadata["event_type"] == "peer"
-      assert row.metadata["schema_version"] == "1.0"
-      assert row.metadata["primary_domain"] == "routing"
-      assert row.metadata["source_identity"]["router_id"] == "router-a"
-      assert row.metadata["routing_correlation"]["peer_asn"] == 64_513
-      assert row.metadata["routing_correlation"]["router_ip"] == "10.0.0.1"
-      assert "192.0.2.10" in row.metadata["routing_correlation"]["topology_keys"]
-      assert row.device["uid"] == "mac-aabbccddeeff"
-      assert row.src_endpoint["ip"] == "192.0.2.10"
-      assert row.src_endpoint["asn"] == 64_513
+        refute AnalyticsSignals.parse_message(message)
+        assert {:ok, 0} = AnalyticsSignals.process_batch([message])
+      end
     end
 
     test "normalizes SIEM payload and clamps numeric severity" do
@@ -609,7 +587,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       row =
         AnalyticsSignals.parse_message(%{
           data: "not-json",
-          metadata: %{subject: "bmp.events.peer"}
+          metadata: %{subject: "siem.events.peer"}
         })
 
       assert row == nil
@@ -622,7 +600,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
         "severity" => "medium"
       }
 
-      metadata = %{subject: "bmp.events.peer", received_at: DateTime.utc_now()}
+      metadata = %{subject: "siem.events.peer", received_at: DateTime.utc_now()}
       message = %{data: Jason.encode!(payload), metadata: metadata}
 
       row1 = AnalyticsSignals.parse_message(message)
@@ -840,7 +818,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
 
       message = %{
         data: Jason.encode!(payload),
-        metadata: %{subject: "bmp.events.peer", received_at: DateTime.utc_now()}
+        metadata: %{subject: "siem.events.peer", received_at: DateTime.utc_now()}
       }
 
       row = AnalyticsSignals.parse_message(message)
@@ -894,7 +872,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
 
       message = %{
         data: Jason.encode!(payload),
-        metadata: %{subject: "bmp.events.update", received_at: DateTime.utc_now()}
+        metadata: %{subject: "siem.events.update", received_at: DateTime.utc_now()}
       }
 
       row = AnalyticsSignals.parse_message(message)
@@ -919,275 +897,18 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
 
       message = %{
         data: Jason.encode!(payload),
-        metadata: %{subject: "bmp.events.peer_down", received_at: DateTime.utc_now()}
+        metadata: %{subject: "siem.events.peer_down", received_at: DateTime.utc_now()}
       }
 
       row = AnalyticsSignals.parse_message(message)
       assert row
       assert row.metadata["event_type"] == "route_withdraw"
-    end
-
-    test "normalizes arancini update payload into bmp causal envelope" do
-      payload = load_event_writer_fixture!("arancini_update_route_update.json")
-      assert_arancini_contract_keys!(payload)
-
-      message = %{
-        data: Jason.encode!(payload),
-        metadata: %{
-          subject: "arancini.updates.v4_10_0_0_1.64513.1_1",
-          received_at: DateTime.utc_now()
-        }
-      }
-
-      row = AnalyticsSignals.parse_message(message)
-
-      assert row
-      assert row.type_uid == 100_811
-      assert row.metadata["signal_type"] == "bmp"
-      assert row.metadata["event_type"] == "route_update"
-      assert row.metadata["source"]["system"] == "arancini"
-      assert row.metadata["routing_correlation"]["router_ip"] == "10.0.0.1"
-      assert row.metadata["routing_correlation"]["peer_ip"] == "192.0.2.10"
-      assert row.metadata["routing_correlation"]["prefix"] == "203.0.113.0/24"
-      assert row.src_endpoint["ip"] == "192.0.2.10"
-      assert row.device["uid"] == "10.0.0.1"
-    end
-
-    test "canonicalizes mapped IPv4 BMP projections while retaining raw payload bytes" do
-      payload = %{
-        "time_received_ns" => "2026-07-15T18:00:01Z",
-        "time_bmp_header_ns" => "2026-07-15T18:00:00Z",
-        "router_addr" => "::ffff:10.42.57.39",
-        "peer_addr" => "::ffff:169.254.0.179",
-        "peer_asn" => 64_512,
-        "prefix_addr" => "::ffff:10.43.73.194",
-        "prefix_len" => 24,
-        "announced" => true,
-        "attrs" => %{"next_hop" => "::ffff:10.42.57.1"}
-      }
-
-      raw_data = Jason.encode!(payload)
-
-      row =
-        AnalyticsSignals.parse_message(%{
-          data: raw_data,
-          metadata: %{
-            subject: "arancini.updates.v4_10_42_57_39.64512.1_1",
-            received_at: DateTime.utc_now()
-          }
-        })
-
-      assert row.metadata["source_identity"]["router_ip"] == "10.42.57.39"
-      assert row.metadata["source_identity"]["peer_ip"] == "169.254.0.179"
-      assert row.metadata["routing_correlation"]["router_id"] == "10.42.57.39"
-      assert row.metadata["routing_correlation"]["router_ip"] == "10.42.57.39"
-      assert row.metadata["routing_correlation"]["peer_ip"] == "169.254.0.179"
-      assert row.metadata["routing_correlation"]["prefix"] == "10.43.73.194/24"
-      assert row.src_endpoint["ip"] == "169.254.0.179"
-      assert row.device["uid"] == "10.42.57.39"
-      assert row.unmapped["router_addr"] == "10.42.57.39"
-      assert row.unmapped["attrs"]["next_hop"] == "10.42.57.1"
-      assert row.raw_data == raw_data
-    end
-
-    test "canonicalizes mapped IPv4 alternate fields on bmp.events subjects" do
-      payload = %{
-        "timestamp" => "2026-07-15T18:00:00Z",
-        "routerId" => "::ffff:10.42.57.39",
-        "routerIp" => "::ffff:10.42.57.39",
-        "peerIp" => "::ffff:169.254.0.179",
-        "peer_asn" => 64_512,
-        "prefix" => "::ffff:10.43.73.194/24",
-        "announced" => true
-      }
-
-      raw_data = Jason.encode!(payload)
-
-      row =
-        AnalyticsSignals.parse_message(%{
-          data: raw_data,
-          metadata: %{subject: "bmp.events.route_update", received_at: DateTime.utc_now()}
-        })
-
-      assert row.metadata["signal_type"] == "bmp"
-      assert row.metadata["source_identity"]["router_id"] == "10.42.57.39"
-      assert row.metadata["source_identity"]["router_ip"] == "10.42.57.39"
-      assert row.metadata["source_identity"]["peer_ip"] == "169.254.0.179"
-      assert row.metadata["routing_correlation"]["prefix"] == "10.43.73.194/24"
-      assert row.raw_data == raw_data
-    end
-
-    test "canonicalizes mapped IPv4 for explicit BMP signal types on custom subjects" do
-      payload = %{
-        "signal_type" => "BMP",
-        "timestamp" => "2026-07-15T18:00:00Z",
-        "router_addr" => "::ffff:10.42.57.39",
-        "peer_addr" => "::ffff:169.254.0.179",
-        "peer_asn" => 64_512,
-        "prefix_addr" => "::ffff:10.43.73.194",
-        "prefix_len" => 24,
-        "announced" => true
-      }
-
-      row =
-        AnalyticsSignals.parse_message(%{
-          data: Jason.encode!(payload),
-          metadata: %{subject: "vendor.routing.events", received_at: DateTime.utc_now()}
-        })
-
-      assert row.metadata["signal_type"] == "bmp"
-      assert row.metadata["routing_correlation"]["router_ip"] == "10.42.57.39"
-      assert row.metadata["routing_correlation"]["peer_ip"] == "169.254.0.179"
-      assert row.metadata["routing_correlation"]["prefix"] == "10.43.73.194/24"
-    end
-
-    test "preserves genuine IPv6 BMP projections" do
-      payload = %{
-        "time_received_ns" => "2026-07-15T18:00:01Z",
-        "time_bmp_header_ns" => "2026-07-15T18:00:00Z",
-        "router_addr" => "2001:db8:1::39",
-        "peer_addr" => "2001:db8:2::179",
-        "peer_asn" => 64_512,
-        "prefix_addr" => "2001:db8:3::",
-        "prefix_len" => 64,
-        "announced" => true,
-        "attrs" => %{"next_hop" => "2001:db8:4::1"}
-      }
-
-      raw_data = Jason.encode!(payload)
-
-      row =
-        AnalyticsSignals.parse_message(%{
-          data: raw_data,
-          metadata: %{
-            subject: "arancini.updates.v6_2001_db8_1_0_0_0_0_39.64512.2_1",
-            received_at: DateTime.utc_now()
-          }
-        })
-
-      assert row.metadata["source_identity"]["router_ip"] == "2001:db8:1::39"
-      assert row.metadata["source_identity"]["peer_ip"] == "2001:db8:2::179"
-      assert row.metadata["routing_correlation"]["router_id"] == "2001:db8:1::39"
-      assert row.metadata["routing_correlation"]["prefix"] == "2001:db8:3::/64"
-      assert row.src_endpoint["ip"] == "2001:db8:2::179"
-      assert row.device["uid"] == "2001:db8:1::39"
-      assert row.unmapped["attrs"]["next_hop"] == "2001:db8:4::1"
-      assert row.raw_data == raw_data
-    end
-
-    test "preserves mapped-looking BMP values outside the canonical IPv4 contract" do
-      invalid_ipv4 = "::ffff:999.999.999.999"
-      invalid_cidr = "::ffff:10.42.57.39/64"
-
-      payload = %{
-        "time_received_ns" => "2026-07-15T18:00:01Z",
-        "time_bmp_header_ns" => "2026-07-15T18:00:00Z",
-        "router_addr" => invalid_ipv4,
-        "peer_addr" => invalid_cidr,
-        "peer_asn" => 64_512,
-        "prefix_addr" => "::ffff:10.43.73.194",
-        "prefix_len" => 24,
-        "announced" => true,
-        "attrs" => %{"next_hop" => invalid_cidr}
-      }
-
-      raw_data = Jason.encode!(payload)
-
-      row =
-        AnalyticsSignals.parse_message(%{
-          data: raw_data,
-          metadata: %{
-            subject: "arancini.updates.v4_10_42_57_39.64512.1_1",
-            received_at: DateTime.utc_now()
-          }
-        })
-
-      assert row.unmapped["router_addr"] == invalid_ipv4
-      assert row.unmapped["peer_addr"] == invalid_cidr
-      assert row.unmapped["attrs"]["next_hop"] == invalid_cidr
-      assert row.raw_data == raw_data
-    end
-
-    test "normalizes arancini withdraw payload to route_withdraw event type" do
-      payload = load_event_writer_fixture!("arancini_update_route_withdraw.json")
-      assert_arancini_contract_keys!(payload)
-
-      message = %{
-        data: Jason.encode!(payload),
-        metadata: %{
-          subject: "arancini.updates.v4_10_0_0_2.64514.1_1",
-          received_at: DateTime.utc_now()
-        }
-      }
-
-      row = AnalyticsSignals.parse_message(message)
-
-      assert row
-      assert row.metadata["signal_type"] == "bmp"
-      assert row.metadata["event_type"] == "route_withdraw"
-      assert row.metadata["routing_correlation"]["prefix"] == "203.0.114.0/24"
-      assert row.src_endpoint["ip"] == "192.0.2.11"
-      assert row.src_endpoint["asn"] == 64_514
-    end
-
-    test "rejects arancini payloads missing required contract fields" do
-      payload =
-        "arancini_update_route_update.json"
-        |> load_event_writer_fixture!()
-        |> Map.delete("peer_asn")
-
-      message = %{
-        data: Jason.encode!(payload),
-        metadata: %{
-          subject: "arancini.updates.v4_10_0_0_1.64513.1_1",
-          received_at: DateTime.utc_now()
-        }
-      }
-
-      assert AnalyticsSignals.parse_message(message) == nil
-    end
-
-    test "decodes arancini Cap'n Proto payloads on arancini subjects" do
-      payload = %{
-        "time_received_ns" => "2026-02-16T12:00:01Z",
-        "time_bmp_header_ns" => "2026-02-16T12:00:00Z",
-        "router_addr" => "10.0.0.1",
-        "peer_addr" => "192.0.2.10",
-        "peer_asn" => 64_513,
-        "prefix_addr" => "203.0.113.0",
-        "prefix_len" => 24,
-        "announced" => true,
-        "synthetic" => false
-      }
-
-      {:ok, capnp_payload} =
-        ServiceRadarSRQL.Native.encode_arancini_update_capnp(Jason.encode!(payload))
-
-      message = %{
-        data: capnp_payload,
-        metadata: %{
-          subject: "arancini.updates.v4_10_0_0_1.64513.1_1",
-          received_at: DateTime.utc_now()
-        }
-      }
-
-      row = AnalyticsSignals.parse_message(message)
-
-      assert row
-      assert row.type_uid == 100_811
-      assert row.metadata["signal_type"] == "bmp"
-      assert row.metadata["event_type"] == "route_update"
-      assert row.metadata["routing_correlation"]["router_ip"] == "10.0.0.1"
-      assert row.metadata["routing_correlation"]["peer_ip"] == "192.0.2.10"
-      assert row.metadata["routing_correlation"]["prefix"] == "203.0.113.0/24"
-      assert row.src_endpoint["ip"] == "192.0.2.10"
-      assert row.src_endpoint["asn"] == 64_513
     end
   end
 
   describe "replay determinism via causal routing" do
-    test "BMP burst replay yields identical normalized causal overlay inputs" do
-      burst = bmp_burst_messages()
+    test "SIEM burst replay yields identical normalized causal overlay inputs" do
+      burst = siem_burst_messages()
 
       first_projection =
         burst
@@ -1256,44 +977,6 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       assert Enum.any?(first, fn {_id, primary_domain, _contexts} ->
                primary_domain == "security"
              end)
-    end
-
-    test "arancini peer subjects normalize peer_up/peer_down" do
-      peer_payload = %{
-        "router_addr" => "::ffff:192.0.2.10",
-        "peer_type" => "global",
-        "peer_distinguisher" => "",
-        "peer_addr" => "198.51.100.2",
-        "peer_bgp_id" => "198.51.100.2",
-        "peer_asn" => 64_500,
-        "local_asn" => 64_510,
-        "state" => "down",
-        "reason_code" => 1,
-        "reason" => "Local system closed",
-        "timestamp" => "2026-12-08T12:00:00Z",
-        "connection_id" => "conn-peer-1"
-      }
-
-      peer_event = %{
-        data: Jason.encode!(peer_payload),
-        metadata: %{
-          subject: "arancini.peers.192_0_2_10.64500",
-          received_at: DateTime.utc_now()
-        },
-        ack_data: %{}
-      }
-
-      row =
-        AnalyticsSignals.parse_message(%{data: peer_event.data, metadata: peer_event.metadata})
-
-      assert row
-      assert row.metadata["signal_type"] == "bmp"
-      assert row.metadata["event_type"] == "peer_down"
-      assert row.metadata["source"]["system"] == "arancini"
-      assert row.metadata["routing_correlation"]["router_ip"] == "192.0.2.10"
-      assert row.metadata["routing_correlation"]["peer_ip"] == "198.51.100.2"
-      assert row.metadata["routing_correlation"]["peer_asn"] == 64_500
-      assert row.metadata["routing_correlation"]["local_asn"] == 64_510
     end
   end
 
@@ -2125,14 +1808,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
     })
   end
 
-  defp bmp_burst_messages do
+  defp siem_burst_messages do
     now = "2026-02-16T13:00:00Z"
 
     # Duplicate logical event id in same burst to assert deterministic projection contract.
     Enum.map(
       [
         %{
-          "event_id" => "bmp-a",
+          "event_id" => "siem-a",
           "timestamp" => now,
           "severity" => "high",
           "device_id" => "router-a",
@@ -2140,7 +1823,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
           "message" => "peer down"
         },
         %{
-          "event_id" => "bmp-b",
+          "event_id" => "siem-b",
           "timestamp" => now,
           "severity" => "critical",
           "device_id" => "router-b",
@@ -2148,7 +1831,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
           "message" => "withdraw storm"
         },
         %{
-          "event_id" => "bmp-c",
+          "event_id" => "siem-c",
           "timestamp" => now,
           "severity" => "medium",
           "device_id" => "router-a",
@@ -2156,7 +1839,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
           "message" => "path change"
         },
         %{
-          "event_id" => "bmp-d",
+          "event_id" => "siem-d",
           "timestamp" => now,
           "severity" => "low",
           "device_id" => "router-c",
@@ -2164,7 +1847,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
           "message" => "route flap"
         },
         %{
-          "event_id" => "bmp-a",
+          "event_id" => "siem-a",
           "timestamp" => now,
           "severity" => "high",
           "device_id" => "router-a",
@@ -2175,7 +1858,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       fn payload ->
         %{
           data: Jason.encode!(payload),
-          metadata: %{subject: "bmp.events.peer", received_at: DateTime.utc_now()},
+          metadata: %{subject: "siem.events.peer", received_at: DateTime.utc_now()},
           ack_data: %{}
         }
       end
@@ -2227,38 +1910,5 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignalsTest do
       {row.metadata["event_identity"], row.metadata["primary_domain"], context_ids}
     end)
     |> Enum.sort()
-  end
-
-  defp load_event_writer_fixture!(file_name) do
-    fixture_path =
-      Path.join([
-        __DIR__,
-        "..",
-        "..",
-        "..",
-        "support",
-        "fixtures",
-        "event_writer",
-        file_name
-      ])
-
-    fixture_path
-    |> File.read!()
-    |> Jason.decode!()
-  end
-
-  defp assert_arancini_contract_keys!(payload) when is_map(payload) do
-    required_keys = [
-      "router_addr",
-      "peer_addr",
-      "peer_asn",
-      "prefix_addr",
-      "prefix_len",
-      "announced"
-    ]
-
-    for key <- required_keys do
-      assert Map.has_key?(payload, key), "missing required arancini key: #{key}"
-    end
   end
 end

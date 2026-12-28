@@ -275,8 +275,29 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
             max_messages: 8,
             ..Default::default()
         }).await.unwrap();
+        let active = cfg.active_datasets();
+        let bindings = active_bindings(&active);
+        let mut expected = vec![
+            "ANALYTICS_INVENTORY",
+            "ANALYTICS_PREDICTIONS",
+            "ARANCINI_CAUSAL",
+            "ARANCINI_PEERS",
+            "EVENTS",
+            "FALCO",
+            "LOGS",
+            "METRICS",
+            "PDNS_OCSF",
+            "SIEM_CAUSAL",
+            "SNMP_TRAPS",
+            "TRIVY",
+        ];
+        if active.contains(&DatasetId::AxisMqtt) {
+            expected.push("MQTT_EVENTS");
+        }
+        expected.sort_unstable();
+        let mut leased = Vec::new();
         let mut count = 0;
-        for binding in active_bindings(&cfg.active_datasets()) {
+        for binding in &bindings {
             let stream = js.get_or_create_stream(stream::Config {
                 name: binding.stream.into(),
                 subjects: vec![format!("idle.{}.>", binding.stream)],
@@ -285,6 +306,9 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
             }).await.unwrap();
             let ordered = binding.block_leased
                 && !matches!(binding.dataset, DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery);
+            if ordered {
+                leased.push(binding.consumer);
+            }
             for block in 0..if ordered { 128 } else { 1 } {
                 let name = if ordered {
                     block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block)
@@ -302,9 +326,15 @@ fn single_replica_idle_rss_and_cpu_within_small_install_budget() {
                 count += 1;
             }
         }
+        leased.sort_unstable();
+        assert_eq!(leased, expected, "ordered durable coverage");
+        // Every ordered consumer has a durable per block, all others have one.
+        assert_eq!(
+            count,
+            expected.len() * 128 + (bindings.len() - expected.len())
+        );
         (client, js.get_stream("events").await.unwrap(), leases, count)
     });
-    assert!(count >= 13 * 128);
     let workers = cfg.worker_count;
     let usage_before = sample_rusage();
     let pool = Arc::new(WorkerPool::new(cfg));

@@ -130,6 +130,7 @@ defmodule ServiceRadar.Edge.DirectLeafScope do
       ~r/\Aevents\.(?:v1\.b[0-9]{3}\.)?(?:analytics|flow|ocsf|syslog|snmp)(?:\.|\z)/,
       value
     ) and
+      not Regex.match?(~r/\Abmp\.events(?:\.|\z)/, value) and
       not Regex.match?(~r/\Alogs\.(?:v1\.b[0-9]{3}\.)?normalized\./, value) and
       (not Regex.match?(~r/\A(?:logs|events)\.v1\.b[0-9]{3}(?:\.|\z)/, value) or
          partitioned?(value)) and

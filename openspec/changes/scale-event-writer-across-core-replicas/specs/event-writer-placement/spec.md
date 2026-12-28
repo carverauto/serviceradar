@@ -29,7 +29,7 @@ EventWriter workers SHALL only read the JetStream server and pull from it: they 
 - **THEN** the shared durable SHALL have `max_ack_pending` 768 and the coordinator-only durable 256
 
 ### Requirement: Processors that need one writer stay on the coordinator
-A stream whose processor reads current state and writes a merge of it without a per-key lock or version fence SHALL be consumed only by a coordinator-only pipeline until that processor serializes per key itself. These are `ANALYTICS_PREDICTIONS`, `BMP_CAUSAL`, `ARANCINI_CAUSAL`, `SIEM_CAUSAL`, `K8S_INVENTORY` and `TRIVY`. Every other stream SHALL be consumed by every worker replica.
+A stream whose processor reads current state and writes a merge of it without a per-key lock or version fence SHALL be consumed only by a coordinator-only pipeline until that processor serializes per key itself. These are `ANALYTICS_PREDICTIONS`, `ARANCINI_CAUSAL`, `ARANCINI_PEERS`, `ARANCINI_ROUTERS`, `SIEM_CAUSAL`, `K8S_INVENTORY` and `TRIVY`. Every other stream SHALL be consumed by every worker replica.
 
 #### Scenario: Worker and coordinator stream split
 - **WHEN** the worker tree and the coordinator tree load their configuration

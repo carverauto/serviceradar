@@ -230,37 +230,7 @@ fn trivy_rejects_non_object_payload() {
     assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
 }
 
-#[test]
-fn bmp_negative_or_oversized_asn_is_stored_as_null() {
-    let reg = SnapshotRegistry::new();
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
-    let mut arena = ScratchArena::with_defaults();
-    let mut sinks = make_sinks();
-    let mut out = TransformOutputs::default();
-    let payload = br#"{"router_ip":"192.0.2.10","peer_ip":"198.51.100.20","peer_asn":-64500,"local_asn":4294967296,"state":"up"}"#;
-    let res = transform_analytics_signals(
-        &base_msg("bmp.events.test", payload),
-        &ctx,
-        &mut arena,
-        &mut sinks,
-        &mut out,
-    )
-    .unwrap();
-    assert_eq!(res, TransformOutcome::Stored);
-    let row: Value = serde_json::from_slice(
-        sink_for(&mut sinks, TableId::BmpRoutingEvents)
-            .unwrap()
-            .bytes(),
-    )
-    .unwrap();
-    assert_eq!(row["peer_asn"], Value::Null);
-    assert_eq!(row["local_asn"], Value::Null);
-    assert!(out.state_inputs.is_empty());
-}
+mod signal_contract;
 
 fn assert_is_uuid_v7_with_ts(id: &str, expected_ts_ms: u64) {
     assert_eq!(id.len(), 36, "expected canonical UUID length: {id}");
@@ -338,7 +308,7 @@ fn trivy_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
 }
 
 #[test]
-fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
+fn siem_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     let reg = SnapshotRegistry::new();
     let ctx = TransformContext {
         snapshots: &reg,
@@ -353,7 +323,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     );
     let mut sinks = make_sinks();
     transform_analytics_signals(
-        &base_msg("bmp.events.test", p_v7.as_bytes()),
+        &base_msg("siem.events.test", p_v7.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -371,7 +341,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     let mut sinks1 = make_sinks();
     let mut sinks2 = make_sinks();
     transform_analytics_signals(
-        &base_msg("bmp.events.test", p_v4.as_bytes()),
+        &base_msg("siem.events.test", p_v4.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks1,
@@ -379,7 +349,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     )
     .unwrap();
     transform_analytics_signals(
-        &base_msg("bmp.events.test", p_v4.as_bytes()),
+        &base_msg("siem.events.test", p_v4.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks2,
