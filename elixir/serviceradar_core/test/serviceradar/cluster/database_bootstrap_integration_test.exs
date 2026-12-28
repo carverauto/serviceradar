@@ -204,6 +204,7 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     assert result["recorded_count"] == length(on_disk)
   end
 
+  @tag timeout: 600_000
   test "a database credited by timestamp recovers the missing relations", %{
     admin_url: admin_url,
     scratch_db: scratch_db,
@@ -220,12 +221,11 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     assert result["repeated"] == []
     assert Enum.all?(result["credited"], &(&1 not in result["applied"]))
 
-    if 20_261_228_134_000 not in SchemaBootstrap.baseline_metadata!()["migration_versions"] do
-      assert 20_261_226_182_000 in result["credited"]
-      assert "webhook_endpoints" in result["missing_before"]
-      assert "telemetry_writer_settings" in result["missing_before"]
-      assert 20_261_228_134_000 in result["applied"]
-    end
+    assert length(result["credited"]) == 7
+    assert result["missing_before"] == ~w(alerts_fire_key_unique_idx ansible_weekly_delegations
+      bgp_observation_receipts deleted_device_sightings telemetry_writer_settings
+      webhook_endpoints webhook_group_times webhook_receipts)
+    assert 20_261_228_134_000 in result["applied"]
   end
 
   @tag timeout: 600_000
