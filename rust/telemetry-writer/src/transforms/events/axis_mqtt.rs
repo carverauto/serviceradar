@@ -224,14 +224,12 @@ pub fn transform_axis_mqtt(
     }
     if resolved_device_uid.is_none()
         && let Some(attr_snap) = ctx.snapshots.device_attribution.load().as_ref()
+        && let Some(addr) = ip
+        && let Some(uid) = attr_snap
+            .value
+            .device_by_confirmed_ip_str(msg.ingest_partition, addr)
     {
-        if let Some(addr) = ip
-            && let Some(uid) = attr_snap
-                .value
-                .device_by_confirmed_ip_str(msg.ingest_partition, addr)
-        {
-            resolved_device_uid = Some(uid.to_owned());
-        }
+        resolved_device_uid = Some(uid.to_owned());
     }
     let resolved_device_uid = resolved_device_uid.unwrap_or_else(|| format!("axis:{id_key}"));
     let severity = severity_name(severity_id);
