@@ -643,6 +643,7 @@ fn stream_name_exists(err: &CreateStreamError) -> bool {
 fn ensure_rustls_provider_installed() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

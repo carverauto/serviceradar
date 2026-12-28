@@ -6,12 +6,12 @@
 #[cfg(panic = "abort")]
 compile_error!("Longshore NIF requires panic=unwind");
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use longshore_s3::client::{Budget, BuildError, Builder, Client, Error};
 use longshore_s3::creds::Credentials;
 use longshore_s3::report::{
-    Answer, Cause, ContentRange, ETag, Encryption, End, Expect, Put, Report, ServerEncryption,
-    Signed, VersionId, ETAG_MAX, VERSION_ID_MAX,
+    Answer, Cause, ContentRange, ETAG_MAX, ETag, Encryption, End, Expect, Put, Report,
+    ServerEncryption, Signed, VERSION_ID_MAX, VersionId,
 };
 use longshore_s3::s3::Checksum;
 use rustler::env::SavedTerm;
@@ -21,7 +21,7 @@ use rustler::{
     Term,
 };
 use std::net::{IpAddr, SocketAddr};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -105,17 +105,17 @@ impl Config {
             None => Credentials::new(&self.access_key, &self.secret_key),
         }
         .ok_or_else(atoms::bad_config)?;
-        let mut builder = Builder::new(&self.host, &self.region, credentials);
-        builder.port = self.port;
-        builder.tls = self.tls;
-        builder.portable = portable;
-        builder.bucket_in_path = self.bucket;
-        builder.address = address.map(|ip| SocketAddr::new(ip, self.port));
-        builder.threads = 1;
-        builder.buffers = self.concurrency as u32;
-        builder.connections = self.concurrency as u32;
-        builder.operations = self.concurrency as u32;
-        builder.buffer_size = self.buffer_size as u32;
+        let builder = Builder::new(&self.host, &self.region, credentials)
+            .port(self.port)
+            .tls(self.tls)
+            .portable(portable)
+            .bucket_in_path(self.bucket)
+            .address(address.map(|ip| SocketAddr::new(ip, self.port)))
+            .threads(1)
+            .buffers(self.concurrency as u32)
+            .connections(self.concurrency as u32)
+            .operations(self.concurrency as u32)
+            .buffer_size(self.buffer_size as u32);
         Ok(builder)
     }
 }
@@ -195,10 +195,7 @@ impl BudgetSpec {
     fn into_budget(self, admitted: Instant) -> Budget {
         match (self.attempts, self.timeout) {
             (1, Some(timeout)) => Budget::once(admitted + timeout),
-            (attempts, timeout) => Budget {
-                attempts,
-                deadline: timeout.map(|d| admitted + d),
-            },
+            (attempts, timeout) => Budget::new(attempts, timeout.map(|d| admitted + d)),
         }
     }
 }
@@ -246,7 +243,7 @@ enum Outcome {
 }
 
 fn copy_owned_binary(bytes: &[u8]) -> Result<OwnedBinary, Atom> {
-    let mut binary = OwnedBinary::new(bytes.len()).ok_or_else(atoms::allocation_failed)?;
+    let mut binary = OwnedBinary::new(bytes.len());
     binary.as_mut_slice().copy_from_slice(bytes);
     Ok(binary)
 }
@@ -336,14 +333,16 @@ fn operate(client: &Client, key: &str, operation: Operation) -> Result<Outcome, 
             let report = result.map_err(classify_exact)?;
             // A refused GET (404, 412, 403, 5xx) writes the store's error XML
             // into the buffer. Extract object bytes ONLY on 200 or 206.
-            let body = match report.end {
-                End::Answered(answer) if answer.status == 200 || answer.status == 206 => {
+            let body = match report.end() {
+                End::Answered(answer) if answer.status() == 200 || answer.status() == 206 => {
                     if buffer.is_empty() {
                         return Err(atoms::closed());
                     }
-                    let len = answer.body_len as usize;
+                    let len = answer.body_len() as usize;
                     let allowed = match range {
-                        Some((first, last)) if answer.status == 206 => (last - first + 1) as usize,
+                        Some((first, last)) if answer.status() == 206 => {
+                            (last - first + 1) as usize
+                        }
                         _ => max_len,
                     };
                     if len > allowed || len > max_len || len > buffer.as_slice().len() {
@@ -384,7 +383,7 @@ fn classify_exact(error: Error) -> Atom {
 }
 
 fn encode_bytes<'a>(env: Env<'a>, bytes: &[u8]) -> Result<Term<'a>, Atom> {
-    let mut binary = OwnedBinary::new(bytes.len()).ok_or_else(atoms::allocation_failed)?;
+    let mut binary = OwnedBinary::new(bytes.len());
     binary.as_mut_slice().copy_from_slice(bytes);
     Ok(binary.release(env).encode(env))
 }
@@ -412,9 +411,9 @@ fn encode_content_range<'a>(env: Env<'a>, range: ContentRange) -> Result<Term<'a
         atoms::size().encode(env),
     ];
     let values = [
-        range.first.encode(env),
-        range.last.encode(env),
-        range.size.encode(env),
+        range.first().encode(env),
+        range.last().encode(env),
+        range.size().encode(env),
     ];
     Term::map_from_arrays(env, &keys, &values).map_err(|_| atoms::allocation_failed())
 }
@@ -427,10 +426,10 @@ fn encode_signed<'a>(env: Env<'a>, signed: &Signed) -> Result<Term<'a>, Atom> {
         atoms::signed_headers().encode(env),
     ];
     let values = [
-        encode_bytes(env, signed.method.as_bytes())?,
-        encode_bytes(env, &signed.date)?,
-        encode_bytes(env, &signed.canonical_request_sha256)?,
-        encode_bytes(env, signed.signed_headers.as_bytes())?,
+        encode_bytes(env, signed.method().as_bytes())?,
+        encode_bytes(env, &signed.date())?,
+        encode_bytes(env, &signed.canonical_request_sha256())?,
+        encode_bytes(env, signed.signed_headers().as_bytes())?,
     ];
     Term::map_from_arrays(env, &keys, &values).map_err(|_| atoms::allocation_failed())
 }
@@ -440,11 +439,11 @@ fn encode_answer<'a>(
     answer: &Answer,
     body: Option<OwnedBinary>,
 ) -> Result<Term<'a>, Atom> {
-    let content_range = match answer.content_range {
+    let content_range = match answer.content_range() {
         Some(range) => encode_content_range(env, range)?,
         None => atom::nil().encode(env),
     };
-    let encryption = match answer.encryption {
+    let encryption = match answer.encryption() {
         Some(ServerEncryption::Aes256) => atoms::aes256().encode(env),
         Some(ServerEncryption::Other) => atoms::other().encode(env),
         None => atom::nil().encode(env),
@@ -469,19 +468,19 @@ fn encode_answer<'a>(
         atoms::malformed().encode(env),
     ];
     let values = [
-        answer.status.encode(env),
-        encode_opt_bytes(env, answer.etag.as_ref().map(|v| v.as_bytes()))?,
-        encode_opt_bytes(env, answer.version.as_ref().map(|v| v.as_bytes()))?,
-        encode_opt_bytes(env, answer.request_id.as_ref().map(|v| v.as_bytes()))?,
-        answer.content_length.encode(env),
+        answer.status().encode(env),
+        encode_opt_bytes(env, answer.etag().as_ref().map(|v| v.as_bytes()))?,
+        encode_opt_bytes(env, answer.version().as_ref().map(|v| v.as_bytes()))?,
+        encode_opt_bytes(env, answer.request_id().as_ref().map(|v| v.as_bytes()))?,
+        answer.content_length().encode(env),
         content_range,
         encryption,
-        encode_opt_bytes(env, answer.sha256.as_ref().map(|v| v.as_slice()))?,
-        encode_opt_bytes(env, answer.crc64.as_ref().map(|v| v.as_slice()))?,
-        answer.body_len.encode(env),
+        encode_opt_bytes(env, answer.sha256().as_ref().map(|v| v.as_slice()))?,
+        encode_opt_bytes(env, answer.crc64().as_ref().map(|v| v.as_slice()))?,
+        answer.body_len().encode(env),
         body_term,
-        answer.verified.encode(env),
-        answer.malformed.encode(env),
+        answer.verified().encode(env),
+        answer.malformed().encode(env),
     ];
     Term::map_from_arrays(env, &keys, &values).map_err(|_| atoms::allocation_failed())
 }
@@ -491,13 +490,15 @@ fn encode_report<'a>(
     report: &Report,
     body: Option<OwnedBinary>,
 ) -> Result<Term<'a>, Atom> {
-    let end = match &report.end {
-        End::NotSent(cause) => (atoms::not_sent(), encode_cause(*cause)).encode(env),
-        End::Unknown(cause) => (atoms::unknown(), encode_cause(*cause)).encode(env),
-        End::Answered(answer) => (atoms::answered(), encode_answer(env, answer, body)?).encode(env),
+    let end = match report.end() {
+        End::NotSent(cause) => (atoms::not_sent(), encode_cause(cause)).encode(env),
+        End::Unknown(cause) => (atoms::unknown(), encode_cause(cause)).encode(env),
+        End::Answered(answer) => {
+            (atoms::answered(), encode_answer(env, &answer, body)?).encode(env)
+        }
     };
-    let request = match &report.request {
-        Some(signed) => encode_signed(env, signed)?,
+    let request = match report.request() {
+        Some(signed) => encode_signed(env, &signed)?,
         None => atom::nil().encode(env),
     };
     let keys = [
@@ -509,8 +510,8 @@ fn encode_report<'a>(
     let values = [
         end,
         request,
-        report.sent.encode(env),
-        report.unanswered.encode(env),
+        report.sent().encode(env),
+        report.unanswered().encode(env),
     ];
     Term::map_from_arrays(env, &keys, &values).map_err(|_| atoms::allocation_failed())
 }
@@ -678,11 +679,10 @@ fn decode_put_options<'a>(env: Env<'a>, term: Term<'a>) -> Result<Put, Atom> {
     } else {
         return Err(atoms::bad_config());
     };
-    Ok(Put {
-        no_clobber,
-        encryption,
-        checksum,
-    })
+    Ok(Put::default()
+        .with_no_clobber(no_clobber)
+        .with_encryption(encryption)
+        .with_checksum(checksum))
 }
 
 fn decode_expect<'a>(env: Env<'a>, term: Term<'a>) -> Result<Expect, Atom> {
@@ -725,7 +725,7 @@ fn decode_expect<'a>(env: Env<'a>, term: Term<'a>) -> Result<Expect, Atom> {
         }
         Some(VersionId::new(slice).ok_or_else(atoms::bad_config)?)
     };
-    Ok(Expect { etag, version })
+    Ok(Expect::default().with_etag(etag).with_version(version))
 }
 
 fn decode_timeout_ms<'a>(

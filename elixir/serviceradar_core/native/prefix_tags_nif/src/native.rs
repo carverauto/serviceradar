@@ -191,7 +191,7 @@ fn label_ranges<'a>(
         let guard = snapshot.1.try_read().map_err(|_| "catalog_busy")?;
         let catalog = ready(&guard)?;
         let bytes = catalog.ranges(&snapshot.0, label, max_ranges, max_bytes, deadline)?;
-        let mut output = OwnedBinary::new(bytes.len()).ok_or("range_budget")?;
+        let mut output = OwnedBinary::new(bytes.len());
         output.as_mut_slice().copy_from_slice(&bytes);
         Ok(output.release(env))
     })

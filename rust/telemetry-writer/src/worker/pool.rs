@@ -111,6 +111,7 @@ impl WorkerPool {
     /// The first thread to exit for any reason (error, panic, or an early
     /// clean return) requests pool-wide shutdown; the first failure is returned.
     pub fn run(&self) -> Result<()> {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let count = self.health_state.workers.len();
         let cpus = allowed_cpus();

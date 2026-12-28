@@ -92,6 +92,7 @@ fn server_acceptor(config: &IpfixTlsConfig) -> Result<TlsAcceptor> {
     for cert in rustls_pemfile::certs(&mut BufReader::new(File::open(&config.client_ca_file)?)) {
         roots.add(cert?).context("invalid IPFIX client CA")?;
     }
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     // WebPkiClientVerifier requires a valid client chain and proof of private-key
     // possession. A trusted chain alone is insufficient; map the leaf below.
@@ -397,9 +398,9 @@ mod tests {
         async fn connect(&self, identity: Option<&str>) -> Result<TlsStream<TcpStream>> {
             let mut roots = RootCertStore::empty();
             roots.add(self.fixtures.certificates("test-ca")[0].clone())?;
-            let builder = ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots);
             let client = if let Some(name) = identity {

@@ -347,6 +347,7 @@ async fn wait_for_shutdown_signal() {
 fn ensure_rustls_provider_installed() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

@@ -348,6 +348,7 @@ async fn shutdown_signal() {
 fn ensure_rustls_provider_installed() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

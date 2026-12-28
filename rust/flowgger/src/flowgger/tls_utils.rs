@@ -19,6 +19,7 @@ use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 /// A fresh `ring`-backed crypto provider. Cheap to build; call once per config.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
+    #[allow(deprecated)]
     Arc::new(ring::default_provider())
 }
 

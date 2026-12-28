@@ -60,7 +60,7 @@ fn engine_error(error: Error) -> Atom {
 }
 
 fn binary<'a>(env: Env<'a>, bytes: &[u8]) -> Result<Binary<'a>, Atom> {
-    let mut binary = OwnedBinary::new(bytes.len()).ok_or_else(atoms::unavailable)?;
+    let mut binary = OwnedBinary::new(bytes.len());
     binary.as_mut_slice().copy_from_slice(bytes);
     Ok(binary.release(env))
 }

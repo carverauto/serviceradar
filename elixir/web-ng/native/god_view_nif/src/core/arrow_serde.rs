@@ -371,7 +371,7 @@ pub(crate) fn vec_into_binary<'a>(
     env: Env<'a>,
     bytes: Vec<u8>,
 ) -> Result<Binary<'a>, rustler::Error> {
-    let mut out = OwnedBinary::new(bytes.len()).ok_or(rustler::Error::BadArg)?;
+    let mut out = OwnedBinary::new(bytes.len());
     out.as_mut_slice().copy_from_slice(&bytes);
     Ok(Binary::from_owned(out, env))
 }

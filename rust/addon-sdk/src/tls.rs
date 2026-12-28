@@ -129,6 +129,7 @@ fn supported_algorithms() -> WebPkiSupportedAlgorithms {
     static ALGORITHMS: OnceLock<WebPkiSupportedAlgorithms> = OnceLock::new();
 
     *ALGORITHMS.get_or_init(|| {
+        #[allow(deprecated)]
         let base = rustls::crypto::ring::default_provider().signature_verification_algorithms;
 
         let mut all = base.all.to_vec();
@@ -185,7 +186,10 @@ impl ServerMtls {
             pinned: CertificateDer::from(self.client_cert_der.clone()),
         });
 
-        let mut config = ServerConfig::builder()
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
             .with_client_cert_verifier(verifier)
             .with_single_cert(cert_chain, key)?;
         // gRPC requires HTTP/2 (h2) ALPN.
@@ -371,6 +375,7 @@ mod p521_tests {
     /// entry is no use if adding it dropped everything else.
     #[test]
     fn retains_the_base_provider_schemes() {
+        #[allow(deprecated)]
         let base = rustls::crypto::ring::default_provider()
             .signature_verification_algorithms
             .supported_schemes();

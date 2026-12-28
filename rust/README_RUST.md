@@ -84,13 +84,6 @@ signing versions remain unchanged.
 
 ### Exceptions
 
-Only one crate holds a local version, and it is documented at the declaration:
-
-- **`rust/srql`: `sha2 = "0.10.9"`** -- BLOCKED. `pagination.rs` builds `Hmac<Sha256>`; `hmac
-  0.12` is built on `digest 0.10` while the workspace `sha2 0.11` moved to `digest 0.11`. The
-  trait bounds do not meet. Unblocking needs `hmac` on `digest 0.11`, or moving the cursor MAC
-  off `hmac`.
-
 `rust/rdp-connector-probe` is deliberately **detached** from the workspace: it is a
 review-only, date-audited IronRDP probe with its own `[workspace]` and lockfile. Leave it be.
 

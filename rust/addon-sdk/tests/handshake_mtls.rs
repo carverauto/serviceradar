@@ -115,11 +115,13 @@ impl ServerCertVerifier for PinnedServerVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
         rustls::crypto::verify_tls12_signature(
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &provider.signature_verification_algorithms,
         )
     }
 
@@ -129,16 +131,20 @@ impl ServerCertVerifier for PinnedServerVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
         rustls::crypto::verify_tls13_signature(
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &provider.signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        provider
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -146,6 +152,7 @@ impl ServerCertVerifier for PinnedServerVerifier {
 
 #[tokio::test]
 async fn server_completes_automtls_handshake_and_serves_rpcs() {
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     // 1. Generate a client cert/key the way go-plugin's Client does (self-signed
@@ -188,7 +195,11 @@ async fn server_completes_automtls_handshake_and_serves_rpcs() {
     //    identity, request ServerName "localhost".
     let client_identity = CertificateDer::from(client_cert_der);
     let client_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client_key_der));
-    let mut client_config = ClientConfig::builder()
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut client_config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedServerVerifier {
             pinned: CertificateDer::from(server_cert_der),

@@ -6,9 +6,7 @@
 
 use longshore_s3::client::{Budget, Builder};
 use longshore_s3::creds::Credentials;
-use longshore_s3::report::{
-    ContentRange, ETag, Encryption, End, Expect, Put, ServerEncryption, VersionId,
-};
+use longshore_s3::report::{ETag, Encryption, End, Expect, Put, ServerEncryption, VersionId};
 use longshore_s3::s3::Checksum;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -401,29 +399,27 @@ fn run_native(mut args: impl Iterator<Item = String>) {
     }
 
     let credentials = Credentials::new(ACCESS_KEY, SECRET_KEY).expect("valid synthetic creds");
-    let mut builder = Builder::new("127.0.0.1", REGION, credentials);
-    builder.port = port;
-    builder.tls = false;
-    builder.bucket_in_path = Some(BUCKET.to_string());
-    builder.address = Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
-    builder.threads = 1;
-    builder.buffers = concurrency as u32;
-    builder.connections = concurrency as u32;
-    builder.operations = concurrency as u32;
-    builder.buffer_size = buffer_size as u32;
+    let builder = Builder::new("127.0.0.1", REGION, credentials)
+        .port(port)
+        .tls(false)
+        .bucket_in_path(Some(BUCKET.to_string()))
+        .address(Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)))
+        .threads(1)
+        .buffers(concurrency as u32)
+        .connections(concurrency as u32)
+        .operations(concurrency as u32)
+        .buffer_size(buffer_size as u32);
 
     let client = builder.build().expect("native Longshore client build");
     let seed = Arc::new(build_seed_buffer());
     let dummy_sha256 = [0x42u8; 32];
-    let put_opts = Put {
-        no_clobber: true,
-        encryption: Some(Encryption::Aes256),
-        checksum: Checksum::Sha256(dummy_sha256),
-    };
-    let expect = Expect {
-        etag: ETag::new(ETAG_STR.as_bytes()),
-        version: VersionId::new(VERSION_STR.as_bytes()),
-    };
+    let put_opts = Put::default()
+        .with_no_clobber(true)
+        .with_encryption(Some(Encryption::Aes256))
+        .with_checksum(Checksum::Sha256(dummy_sha256));
+    let expect = Expect::default()
+        .with_etag(ETag::new(ETAG_STR.as_bytes()))
+        .with_version(VersionId::new(VERSION_STR.as_bytes()));
 
     let barrier = Arc::new(Barrier::new(concurrency + 1));
     let measuring = Arc::new(AtomicBool::new(false));
@@ -471,33 +467,33 @@ fn run_native(mut args: impl Iterator<Item = String>) {
                         let key = format!("ephemeral/native-w{worker_id}-{seq}.bin");
                         let (res, _buf) = client.put(&key, buffer, size, &put_opts, budget).wait();
                         match res {
-                            Ok(report) => match report.end {
+                            Ok(report) => match report.end() {
                                 End::Answered(ans)
-                                    if ans.status == 200
-                                        && !ans.malformed
-                                        && ans.encryption == Some(ServerEncryption::Aes256) =>
+                                    if ans.status() == 200
+                                        && !ans.malformed()
+                                        && ans.encryption() == Some(ServerEncryption::Aes256) =>
                                 {
-                                    (true, size as u64, report.sent as u64, 0, 0)
+                                    (true, size as u64, report.sent() as u64, 0, 0)
                                 }
-                                End::NotSent(_) => (false, 0, report.sent as u64, 1, 0),
-                                End::Unknown(_) => (false, 0, report.sent as u64, 0, 1),
-                                _ => (false, 0, report.sent as u64, 0, 0),
+                                End::NotSent(_) => (false, 0, report.sent() as u64, 1, 0),
+                                End::Unknown(_) => (false, 0, report.sent() as u64, 0, 1),
+                                _ => (false, 0, report.sent() as u64, 0, 0),
                             },
                             Err(_) => (false, 0, 0, 1, 0),
                         }
                     }
                     "head" => match client.head(&seeded_key, &expect, budget).wait() {
-                        Ok(report) => match report.end {
+                        Ok(report) => match report.end() {
                             End::Answered(ans)
-                                if ans.status == 200
-                                    && !ans.malformed
-                                    && ans.content_length == Some(size as u64) =>
+                                if ans.status() == 200
+                                    && !ans.malformed()
+                                    && ans.content_length() == Some(size as u64) =>
                             {
-                                (true, 0, report.sent as u64, 0, 0)
+                                (true, 0, report.sent() as u64, 0, 0)
                             }
-                            End::NotSent(_) => (false, 0, report.sent as u64, 1, 0),
-                            End::Unknown(_) => (false, 0, report.sent as u64, 0, 1),
-                            _ => (false, 0, report.sent as u64, 0, 0),
+                            End::NotSent(_) => (false, 0, report.sent() as u64, 1, 0),
+                            End::Unknown(_) => (false, 0, report.sent() as u64, 0, 1),
+                            _ => (false, 0, report.sent() as u64, 0, 0),
                         },
                         Err(_) => (false, 0, 0, 1, 0),
                     },
@@ -508,25 +504,24 @@ fn run_native(mut args: impl Iterator<Item = String>) {
                             .get(&seeded_key, Some((0, last)), &expect, buffer, budget)
                             .wait();
                         match res {
-                            Ok(report) => match report.end {
+                            Ok(report) => match report.end() {
                                 End::Answered(ans)
-                                    if ans.status == 206
-                                        && !ans.malformed
-                                        && ans.body_len as usize == range_len
-                                        && ans.content_range
-                                            == Some(ContentRange {
-                                                first: 0,
-                                                last,
-                                                size: Some(size as u64),
-                                            })
+                                    if ans.status() == 206
+                                        && !ans.malformed()
+                                        && ans.body_len() as usize == range_len
+                                        && ans.content_range().is_some_and(|range| {
+                                            range.first() == 0
+                                                && range.last() == last
+                                                && range.size() == Some(size as u64)
+                                        })
                                         && buf.as_slice()[0] == seed[0]
                                         && buf.as_slice()[range_len - 1] == seed[range_len - 1] =>
                                 {
-                                    (true, range_len as u64, report.sent as u64, 0, 0)
+                                    (true, range_len as u64, report.sent() as u64, 0, 0)
                                 }
-                                End::NotSent(_) => (false, 0, report.sent as u64, 1, 0),
-                                End::Unknown(_) => (false, 0, report.sent as u64, 0, 1),
-                                _ => (false, 0, report.sent as u64, 0, 0),
+                                End::NotSent(_) => (false, 0, report.sent() as u64, 1, 0),
+                                End::Unknown(_) => (false, 0, report.sent() as u64, 0, 1),
+                                _ => (false, 0, report.sent() as u64, 0, 0),
                             },
                             Err(_) => (false, 0, 0, 1, 0),
                         }
