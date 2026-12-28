@@ -2,17 +2,30 @@ defmodule ServiceRadar.TestSupport.InlineTelemetryPublisher do
   @moduledoc """
   Test stand-in for `ServiceRadar.NATS.JetStreamPublish`.
 
-  Routes events and metrics through the Rust telemetry writer. Other streams
-  retain their configured in-process processor when one exists. Subjects
-  with no consumer still fail, as they would at the broker.
+  Routes events and metrics through the Rust row fixture. Tests that exercise
+  Core side effects in a database sandbox call their handlers synchronously.
+  Keep that test routing out of the shipped JetStream declarations.
   """
 
   alias ServiceRadar.EventWriter.Config
+  alias ServiceRadar.EventWriter.Processors
   alias ServiceRadar.TestSupport.TelemetryRows
 
   require Logger
 
   @max_deliver 5
+  @sandbox_handlers %{
+    "ANALYTICS_PREDICTIONS" => Processors.AnalyticsSignals,
+    "ANALYTICS_INVENTORY" => Processors.AnalyticsSignals,
+    "SIEM_CAUSAL" => Processors.AnalyticsSignals,
+    "LOGS" => Processors.Logs,
+    "EDGE_RECORD" => Processors.EdgeRecord,
+    "EDGE_RECORD_RECOVERY" => Processors.EdgeRecord,
+    "MTR_RESULTS" => Processors.Mtr,
+    "EXPOSURE_TRANSITIONS" => Processors.ExposureTransitions,
+    "EXPOSURE_DIMENSIONS" => Processors.ExposureDimensions,
+    "EXPOSURE_RECOVERY" => Processors.ExposureSnapshots
+  }
 
   @spec publish(String.t(), binary(), keyword()) :: :ok | {:error, term()}
   def publish(subject, body, opts) do
@@ -20,7 +33,7 @@ defmodule ServiceRadar.TestSupport.InlineTelemetryPublisher do
       %{name: name} when name in ["EVENTS", "METRICS"] ->
         TelemetryRows.publish(name, subject, body, opts)
 
-      %{processor: processor} when not is_nil(processor) ->
+      %{name: name} when is_map_key(@sandbox_handlers, name) ->
         message = %{
           data: body,
           metadata: %{
@@ -30,7 +43,7 @@ defmodule ServiceRadar.TestSupport.InlineTelemetryPublisher do
           }
         }
 
-        deliver(processor, message, 1)
+        deliver(Map.fetch!(@sandbox_handlers, name), message, 1)
 
       _ ->
         {:error, :no_responders}

@@ -13,7 +13,6 @@ defmodule ServiceRadar.EventWriter.InternalEventsExcludedTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.EventWriter.Config
-  alias ServiceRadar.EventWriter.Processors.ExposureSnapshots
 
   describe "EventWriter stream configuration" do
     test "default streams include only external ingestion subjects" do
@@ -72,9 +71,9 @@ defmodule ServiceRadar.EventWriter.InternalEventsExcludedTest do
       end
     end
 
-    test "snapshot and delivery-recovery subjects use the recovery stream and ExposureSnapshots" do
+    test "snapshot and delivery-recovery subjects use the recovery stream" do
       stream = Enum.find(Config.default_streams(), &(&1.name == "EXPOSURE_RECOVERY"))
-      assert stream.processor == ExposureSnapshots
+      assert stream.subject == "exposure.>"
 
       snapshot = "exposure.snapshots.7.facts"
       recovery = "exposure.delivery.recovery.3.6b8c1b3e-1b2a-4c5d-9e0f-123456789abc"

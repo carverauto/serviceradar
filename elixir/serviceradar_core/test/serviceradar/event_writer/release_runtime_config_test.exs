@@ -136,7 +136,14 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     expected_runtime = @shared_subscription_prefix ++ [@edge_record_recovery, @edge_record_dlq]
 
     for {path, limit} <- [{"config/runtime.exs", 5}, {@runtime_config, -1}] do
-      streams = event_writer_config(%{}, path)[:streams]
+      config = event_writer_config(%{}, path)
+
+      for entry <- provisioned_entries(config) do
+        refute Map.has_key?(entry, :processor), "#{path} binds an Elixir handler to #{entry.name}"
+        refute entry.subject == "bmp.events.>"
+      end
+
+      streams = config[:streams]
 
       assert subscription_identities(streams) == expected_runtime
 

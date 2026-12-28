@@ -1,9 +1,6 @@
 defmodule ServiceRadar.EventWriter.Config.Streams do
   @moduledoc false
 
-  alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
-  alias ServiceRadar.EventWriter.Processors.EdgeRecord
-
   def k8s_nodes_stream do
     %{
       name: "K8S_NODES",
@@ -36,7 +33,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "ANALYTICS_PREDICTIONS",
       stream_name: "analytics_predictions",
       subject: "signals.analytics.predictions.>",
-      processor: AnalyticsSignals,
       batch_size: 100,
       batch_timeout: 1_000,
       stream_retention: "limits",
@@ -105,7 +101,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       stream_name: "TELEMETRY_EDGE_RECORD_V1_BULK",
       subject: "telemetry.edge-record.v1.bulk.>",
       allow_stream_fallback: false,
-      processor: EdgeRecord,
       batch_size: 1,
       batch_timeout: 1_000,
       stream_retention: "workqueue",
@@ -137,7 +132,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       stream_name: "TELEMETRY_EDGE_RECORD_RECOVERY_V1",
       subject: "telemetry.edge-record-recovery.v1",
       allow_stream_fallback: false,
-      processor: EdgeRecord,
       batch_size: 1,
       batch_timeout: 1_000,
       stream_retention: "workqueue",
@@ -240,7 +234,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   end
 
   @doc """
-  Ad-hoc scan results (`scans.results.>`), persisted by the AdhocScan processor.
+  Ad-hoc scan results (`scans.results.>`), ingested by the Rust writer.
 
   Interactive and low-volume, so a small, short-lived stream: 256 MiB / 1h,
   discard old.
@@ -265,10 +259,10 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   end
 
   @doc """
-  MTR trace results (`mtr.results.>`), persisted by the Mtr processor.
+  MTR trace results (`mtr.results.>`), ingested by the Rust writer.
 
   The only path MTR traces take to storage, so the stream is the buffer while
-  EventWriter or the database is unavailable: 1 GiB / 24h, discard old. Each
+  the writer or the database is unavailable: 1 GiB / 24h, discard old. Each
   message carries a Nats-Msg-Id (its trace id); the duplicate window stores a
   retried publish once.
 
@@ -279,7 +273,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "MTR_RESULTS",
       stream_name: "mtr_results",
       subject: "mtr.results.>",
-      processor: ServiceRadar.EventWriter.Processors.Mtr,
       batch_size: 100,
       batch_timeout: 500,
       stream_retention: "limits",
@@ -328,7 +321,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "EXPOSURE_TRANSITIONS",
       subject: "vulnerability.assessment.transitions.>",
-      processor: ServiceRadar.EventWriter.Processors.ExposureTransitions,
       ensure_stream: false,
       consumer_max_deliver: -1,
       batch_size: 100,
@@ -341,7 +333,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "EXPOSURE_DIMENSIONS",
       subject: "exposure.dimensions.*",
-      processor: ServiceRadar.EventWriter.Processors.ExposureDimensions,
       ensure_stream: false,
       batch_size: 100,
       batch_timeout: 1_000
@@ -353,7 +344,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     %{
       name: "EXPOSURE_RECOVERY",
       subject: "exposure.>",
-      processor: ServiceRadar.EventWriter.Processors.ExposureSnapshots,
       ensure_stream: false,
       consumer_max_deliver: -1,
       batch_size: 1,
