@@ -6047,7 +6047,7 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 .sr-ops-threat-toolbar {
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
   gap: 0.4rem;
 }
@@ -6142,11 +6142,13 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 .sr-ops-threat-stat-grid .sr-ops-small-stat span {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
   font-size: 0.62rem;
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .sr-ops-threat-stat-grid .sr-ops-small-stat strong {
@@ -7458,10 +7460,6 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 @media (max-width: 1180px) {
-  .sr-ops-threat-toolbar {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .sr-ops-observability-split {
     grid-template-columns: minmax(0, 1fr);
   }

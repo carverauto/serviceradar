@@ -153,9 +153,12 @@ defmodule ServiceRadarWebNGWeb.Settings.ThreatIntelLiveTest do
     assert html =~ "198.51.100.23"
     assert html =~ "203.0.113.77"
     assert html =~ ~s(id="netflow-matches")
-    assert html =~ ~s(href="/devices?q=in%3Adevices+ip%3A%22198.51.100.23%22")
+    assert html =~ ~s(href="/security/threat-intel?selected=198.51.100.23")
+    refute html =~ ~s(href="/devices?q=in%3Adevices+ip%3A%22198.51.100.23%22")
     assert html =~ "/observability/netflows"
-    assert html =~ "in%3Anetflows"
+    assert html =~ "in%3Aflows"
+    assert html =~ "threat_observed_ip"
+    refute html =~ "in%3Anetflows"
     assert html =~ "Flows"
     assert html =~ "OTX test indicator"
     assert html =~ "pulse-liveview-1"
