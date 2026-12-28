@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   alias ServiceRadarWebNG.SRQL.ResourceContext.Reference
   alias ServiceRadarWebNGWeb.AnomalySeriesKey
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
+  alias ServiceRadarWebNGWeb.EventLive.TrivyReportPanel
   alias ServiceRadarWebNGWeb.Observability.AnomalyChart
   alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
@@ -343,6 +344,10 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
                 :if={@resource_context}
                 context={@resource_context}
                 timezone={@current_scope.user.timezone}
+              />
+              <TrivyReportPanel.panel
+                :if={TrivyReportPanel.trivy_report?(@event)}
+                event={@event}
               />
               <.event_context_panel event={@event} timezone={@current_scope.user.timezone} />
               <.affected_device

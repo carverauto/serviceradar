@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
   use ServiceRadarWebNGWeb, :html
 
   import ServiceRadarWebNGWeb.LogLive.Index.TrafficLabels, only: [format_netflow_bytes: 1]
+  import ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup, only: [asn_rir_hint: 1]
 
   alias ServiceRadarWebNGWeb.LogLive.Index, as: Panel
 
@@ -158,6 +159,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
                       type="button"
                       phx-click="netflow_lookup_asn"
                       phx-value-asn={info.as_number}
+                      phx-value-rir-hint={asn_rir_hint(info.country_code)}
                       class={[
                         "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
                         Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
@@ -190,6 +192,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
                       type="button"
                       phx-click="netflow_lookup_asn"
                       phx-value-asn={info.as_number}
+                      phx-value-rir-hint={asn_rir_hint(info.country_code)}
                       class={[
                         "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
                         Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
@@ -211,37 +214,77 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
           </div>
 
           <div>
-            <div class="font-semibold">ARIN ASN lookup</div>
+            <div class="font-semibold">ASN WHOIS / RDAP lookup</div>
             <div class="mt-1 text-sr-muted">
-              Click any AS number above to load ARIN details.
+              Click any AS number above to load RIR WHOIS / RDAP details (ARIN, RIPE, APNIC, LACNIC, AFRINIC).
             </div>
             <%= if is_binary(Map.get(@arin_lookup || %{}, :error)) and Map.get(@arin_lookup || %{}, :error) != "" do %>
               <div class="mt-1 text-rose-600 dark:text-rose-400">{Map.get(@arin_lookup, :error)}</div>
             <% end %>
             <%= if data = Map.get(@arin_lookup || %{}, :data) do %>
               <div class="mt-2 rounded-lg border border-sr-line bg-sr-subtle/30 p-2 text-[11px] font-mono space-y-1">
-                <div>
-                  {data.handle} {if is_binary(data.name), do: "- #{data.name}", else: ""}
+                <div class="flex items-center justify-between gap-2">
+                  <div>
+                    {Map.get(data, :handle)} {if is_binary(Map.get(data, :name)),
+                      do: "- #{Map.get(data, :name)}",
+                      else: ""}
+                  </div>
+                  <.ui_badge
+                    :if={is_binary(Map.get(data, :source)) and Map.get(data, :source) != ""}
+                    size="xs"
+                    variant="outline"
+                  >
+                    {Map.get(data, :source)}
+                  </.ui_badge>
                 </div>
-                <div :if={is_binary(data.org_name) and data.org_name != ""}>
-                  org: {data.org_name}
+                <div :if={is_binary(Map.get(data, :org_name)) and Map.get(data, :org_name) != ""}>
+                  org: {Map.get(data, :org_name)}
+                  <span :if={
+                    is_binary(Map.get(data, :org_handle)) and Map.get(data, :org_handle) != ""
+                  }>
+                    ({Map.get(data, :org_handle)})
+                  </span>
                 </div>
-                <div :if={is_binary(data.range) and data.range != ""}>range: {data.range}</div>
-                <div :if={is_binary(data.registration_date) and data.registration_date != ""}>
-                  registered: {data.registration_date}
+                <div :if={is_binary(Map.get(data, :country)) and Map.get(data, :country) != ""}>
+                  country: {Map.get(data, :country)}
                 </div>
-                <div :if={is_binary(data.update_date) and data.update_date != ""}>
-                  updated: {data.update_date}
+                <div :if={is_binary(Map.get(data, :range)) and Map.get(data, :range) != ""}>
+                  range: {Map.get(data, :range)}
                 </div>
-                <div :if={is_binary(data.ref) and data.ref != ""}>
-                  whois:
+                <div :if={
+                  is_binary(Map.get(data, :registration_date)) and
+                    Map.get(data, :registration_date) != ""
+                }>
+                  registered: {Map.get(data, :registration_date)}
+                </div>
+                <div :if={
+                  is_binary(Map.get(data, :update_date)) and Map.get(data, :update_date) != ""
+                }>
+                  updated: {Map.get(data, :update_date)}
+                </div>
+                <div :if={is_binary(Map.get(data, :comment)) and Map.get(data, :comment) != ""}>
+                  comment: {Map.get(data, :comment)}
+                </div>
+                <div :if={is_binary(Map.get(data, :rdap_ref)) and Map.get(data, :rdap_ref) != ""}>
+                  rdap:
                   <a
-                    href={data.ref}
+                    href={Map.get(data, :rdap_ref)}
                     target="_blank"
                     rel="noopener noreferrer"
                     class="text-sr-brand hover:underline"
                   >
-                    {data.ref}
+                    {Map.get(data, :rdap_ref)}
+                  </a>
+                </div>
+                <div :if={is_binary(Map.get(data, :ref)) and Map.get(data, :ref) != ""}>
+                  whois:
+                  <a
+                    href={Map.get(data, :ref)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-sr-brand hover:underline"
+                  >
+                    {Map.get(data, :ref)}
                   </a>
                 </div>
               </div>

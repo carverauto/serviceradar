@@ -6,7 +6,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   alias Phoenix.LiveView.JS
   alias ServiceRadar.Events.PubSub, as: EventsPubSub
-  alias ServiceRadar.HTTP.EgressClient
   alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Observability.AlertPubSub
@@ -39,6 +38,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadarWebNGWeb.NetFlow.EnrichmentExpiry
   alias ServiceRadarWebNGWeb.Netflow.PrefixTagQuery
   alias ServiceRadarWebNGWeb.Netflow.RangeSelection
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext.LocalAnchor
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext.MapMarkers
@@ -346,8 +346,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  def handle_event("netflow_lookup_asn", %{"asn" => asn_raw}, socket) do
+  def handle_event("netflow_lookup_asn", %{"asn" => asn_raw} = params, socket) do
     socket = assign(socket, :netflow_auto_open, false)
+    rir_hint = AsnLookup.normalize_rir_hint(Map.get(params, "rir-hint") || Map.get(params, "rir_hint"))
 
     asn =
       case Integer.parse(to_string(asn_raw || "")) do
@@ -360,12 +361,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       socket = assign(socket, :netflow_arin_lookup, lookup)
 
       lookup =
-        case fetch_arin_asn(asn) do
+        case AsnLookup.fetch_asn_registry_data(asn, rir_hint) do
           {:ok, data} ->
             %{asn: asn, loading: false, data: data, error: nil}
 
           {:error, reason} ->
-            %{asn: asn, loading: false, data: nil, error: arin_error_text(reason)}
+            %{asn: asn, loading: false, data: nil, error: AsnLookup.asn_error_text(reason)}
         end
 
       {:noreply, assign(socket, :netflow_arin_lookup, lookup)}
@@ -2752,66 +2753,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   end
 
   def tcp_flag_tooltip(_), do: "TCP flag."
-
-  defp fetch_arin_asn(asn) when is_integer(asn) and asn > 0 do
-    url = "https://whois.arin.net/rest/asn/AS#{asn}.json"
-
-    case arin_http_get(url) do
-      {:ok, %Req.Response{status: 200, body: %{"asn" => %{} = asn_payload}}} ->
-        {:ok, normalize_arin_asn(asn_payload)}
-
-      {:ok, %Req.Response{status: 404}} ->
-        {:error, :not_found}
-
-      {:ok, %Req.Response{status: status}} ->
-        {:error, {:http_status, status}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  rescue
-    e -> {:error, e}
-  end
-
-  defp fetch_arin_asn(_), do: {:error, :invalid_asn}
-
-  # EgressClient, not the shared Finch pool (`ServiceRadar.HTTP.EgressProxy`).
-  # Decodes a 200 body; other statuses pass through.
-  defp arin_http_get(url) do
-    opts = [receive_timeout: 8_000, headers: [{"accept", "application/json"}]]
-
-    EgressClient.fetch_json(url, opts)
-  end
-
-  defp normalize_arin_asn(%{} = asn_payload) do
-    org_ref = Map.get(asn_payload, "orgRef")
-    start_as = arin_leaf_value(Map.get(asn_payload, "startAsNumber"))
-    end_as = arin_leaf_value(Map.get(asn_payload, "endAsNumber"))
-
-    %{
-      handle: arin_leaf_value(Map.get(asn_payload, "handle")),
-      name: arin_leaf_value(Map.get(asn_payload, "name")),
-      range: arin_as_range(start_as, end_as),
-      registration_date: arin_leaf_value(Map.get(asn_payload, "registrationDate")),
-      update_date: arin_leaf_value(Map.get(asn_payload, "updateDate")),
-      ref: arin_leaf_value(Map.get(asn_payload, "ref")),
-      org_name: if(is_map(org_ref), do: Map.get(org_ref, "@name"))
-    }
-  end
-
-  defp arin_leaf_value(%{"$" => value}) when is_binary(value), do: String.trim(value)
-  defp arin_leaf_value(value) when is_binary(value), do: String.trim(value)
-  defp arin_leaf_value(_), do: nil
-
-  defp arin_as_range(start_as, end_as) when is_binary(start_as) and is_binary(end_as) do
-    if start_as == end_as, do: "AS#{start_as}", else: "AS#{start_as}-AS#{end_as}"
-  end
-
-  defp arin_as_range(_start_as, _end_as), do: nil
-
-  defp arin_error_text(:invalid_asn), do: "Invalid ASN."
-  defp arin_error_text(:not_found), do: "ASN not found in ARIN."
-  defp arin_error_text(_), do: "ASN lookup failed."
 
   def netflow_addr(flow, :src), do: netflow_value(flow, ["src_endpoint_ip", "src_addr"]) || "—"
 

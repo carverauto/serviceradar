@@ -255,4 +255,32 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogCompositeTest do
       assert "source_device_uid" in events.filter_fields
     end
   end
+
+  describe "capacity_forecasts entity catalog registration" do
+    test "exposes forecasted_at and all supported filter and sort fields in structured catalog" do
+      structured = Catalog.structured_from_entities(Catalog.entities())
+      entity = structured["entities"]["capacity_forecasts"]
+      assert entity
+
+      all_fields = entity["fields"] |> Map.values() |> List.flatten() |> MapSet.new()
+
+      for field <- ~w(
+            forecasted_at timestamp horizon_ends_at projected_exhaustion_at
+            resource_key resource_type resource_id resource_label
+            metric_class metric_name model status skip_reason
+            horizon_seconds sample_count current_value projected_value
+            confidence exhaustion_threshold has_exhaustion
+          ) do
+        assert MapSet.member?(all_fields, field), "expected #{field} in capacity_forecasts catalog"
+      end
+
+      assert "forecasted_at" in entity["fields"]["timestamp"]
+      assert "projected_exhaustion_at" in entity["fields"]["timestamp"]
+      assert "horizon_seconds" in entity["fields"]["numeric"]
+      assert "projected_value" in entity["fields"]["numeric"]
+      assert "has_exhaustion" in entity["fields"]["boolean"]
+      refute "device_id" in entity["fields"]["filter"]
+      refute "device_uid" in entity["fields"]["filter"]
+    end
+  end
 end

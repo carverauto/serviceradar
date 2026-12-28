@@ -933,13 +933,36 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       default_sort_dir: "asc",
       default_filter_field: "resource_label",
       filter_fields: [
-        "resource_id",
         "resource_key",
+        "resource_type",
+        "resource_id",
         "resource_label",
+        "metric_class",
         "metric_name",
+        "model",
         "status",
         "skip_reason",
+        "horizon_seconds",
+        "sample_count",
+        "current_value",
+        "projected_value",
+        "confidence",
+        "exhaustion_threshold",
         "has_exhaustion"
+      ],
+      numeric_fields: [
+        "horizon_seconds",
+        "sample_count",
+        "current_value",
+        "projected_value",
+        "confidence",
+        "exhaustion_threshold"
+      ],
+      timestamp_fields: [
+        "forecasted_at",
+        "timestamp",
+        "horizon_ends_at",
+        "projected_exhaustion_at"
       ],
       boolean_fields: ["has_exhaustion"],
       downsample: false
