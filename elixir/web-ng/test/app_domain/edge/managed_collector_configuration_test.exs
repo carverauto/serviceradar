@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator
 
   @moduletag :db_free
@@ -57,6 +58,42 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
     for file <- ["log-collector.toml", "flowgger.toml", "otel.toml"] do
       refute files[file] =~ "PRIVATE KEY"
     end
+  end
+
+  test "a downloaded syslog bundle publishes to its leaf and fetches rules from the hub" do
+    package = %CollectorPackage{
+      id: "00000000-0000-4000-8000-000000000052",
+      collector_type: :flowgger,
+      site: "example",
+      edge_site_id: "00000000-0000-4000-8000-000000000051",
+      config_overrides: %{}
+    }
+
+    url = "tls://leaf.example.org:4222"
+    assert {:ok, bytes} = CollectorBundleGenerator.create_tarball(package, "example-creds", nil, nats_url: url)
+    assert {:ok, files} = :erl_tar.extract({:binary, bytes}, [:compressed, :memory])
+
+    configs =
+      for {path, data} <- files,
+          name = Path.basename(to_string(path)),
+          String.ends_with?(name, ".toml"),
+          into: %{},
+          do: {name, parse_toml!(data)}
+
+    out = configs["flowgger.toml"]["output"]
+    assert out["nats_domain"] == "edge_00000000000040008000000000000051"
+    assert out["nats_subject"] == "logs.normalized.syslog"
+    assert out["nats_url"] == url
+    launcher = configs["log-collector.toml"]
+    assert launcher["flowgger"]["enabled"]
+    refute launcher["otel"]["enabled"]
+    rules = launcher["rules"]["nats"]
+    assert rules["domain"] == "hub"
+    assert rules["url"] == url
+    assert rules["creds_file"] == out["nats_creds_file"]
+    assert rules["tls"]["key_file"] == out["nats_tls_key"]
+    assert rules["tls"]["ca_file"] == out["nats_tls_ca_file"]
+    assert rules["tls"]["cert_file"] == out["nats_tls_cert"]
   end
 
   test "managed edge syslog log-collector configures hub rules bucket and TLS" do
@@ -168,6 +205,74 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
         |> Jason.decode!()
 
       refute Map.has_key?(unbound, "nats_domain")
+    end
+  end
+
+  test "downloaded NetFlow and sFlow bundles configure only their own binary listener and stream" do
+    site = "00000000-0000-4000-8000-000000000042"
+    domain = "edge_00000000000040008000000000000042"
+    url = "tls://leaf.example.org:4222"
+
+    for {type, addr} <- [netflow: "0.0.0.0:2055", sflow: "0.0.0.0:6343"] do
+      package = %CollectorPackage{
+        id: "00000000-0000-4000-8000-000000000072",
+        collector_type: type,
+        edge_site_id: site,
+        site: "example-partition",
+        config_overrides: %{}
+      }
+
+      assert {:ok, bytes} = CollectorBundleGenerator.create_tarball(package, "example-creds", nil, nats_url: url)
+      assert {:ok, entries} = :erl_tar.extract({:binary, bytes}, [:compressed, :memory])
+      files = Map.new(entries, fn {path, data} -> {Path.basename(to_string(path)), data} end)
+      config = Jason.decode!(Map.fetch!(files, "flow-collector.json"))
+
+      assert config["nats_url"] == url
+      assert config["nats_domain"] == domain
+      assert config["stream_name"] == "flows"
+      assert config["partition"] == "example-partition"
+      assert config["security"]["mode"] == "mtls"
+      assert config["security"]["tls"]["cert_file"] =~ "/collector.pem"
+      assert config["nats_creds_file"] =~ "/nats.creds"
+
+      assert config["listeners"] == [
+               %{"protocol" => to_string(type), "listen_addr" => addr, "subject" => "flows.raw.#{type}"}
+             ]
+
+      assert files["update.sh"] =~ "serviceradar-flow-collector"
+      assert files["update.sh"] =~ "$CONFIG_DIR/flow-collector.json"
+      assert files["README.md"] =~ "apt install serviceradar-flow-collector"
+
+      assert ManagedComponentNatsPermissions.for_package(package) == %{
+               publish_allow: [
+                 "flows.raw.#{type}",
+                 "$JS.#{domain}.API.STREAM.INFO.events",
+                 "$JS.#{domain}.API.STREAM.INFO.flows",
+                 "$JS.#{domain}.API.STREAM.CREATE.flows",
+                 "$JS.#{domain}.API.STREAM.UPDATE.flows"
+               ],
+               subscribe_allow: ["_INBOX.>"]
+             }
+    end
+  end
+
+  test "OTLP bundles get only their own subjects and their site's events stream API" do
+    site = "00000000-0000-4000-8000-000000000043"
+
+    for {site_id, api} <- [{nil, "$JS.API"}, {site, "$JS.edge_00000000000040008000000000000043.API"}] do
+      package = %CollectorPackage{collector_type: :otel, edge_site_id: site_id}
+
+      assert ManagedComponentNatsPermissions.for_package(package) == %{
+               publish_allow: [
+                 "otel.traces.>",
+                 "otel.metrics.>",
+                 "logs.otel",
+                 "#{api}.STREAM.INFO.events",
+                 "#{api}.STREAM.CREATE.events",
+                 "#{api}.STREAM.UPDATE.events"
+               ],
+               subscribe_allow: ["_INBOX.>"]
+             }
     end
   end
 

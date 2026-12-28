@@ -192,13 +192,17 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
 
       assert File.read!(Path.join(installed, "creds/nats.creds")) =~ "BEGIN NATS USER JWT"
       assert File.exists?(Path.join(installed, "flowgger.toml"))
+      launcher = File.read!(Path.join(installed, "log-collector.toml"))
+      assert launcher =~ "[rules.nats]"
+      assert launcher =~ ~s(creds_file = "/etc/serviceradar/creds/nats.creds")
+      refute launcher =~ "domain ="
       refute File.exists?(Path.join(installed, "certs/collector.pem"))
       refute File.exists?(Path.join(installed, "certs/collector-key.pem"))
       refute File.exists?(Path.join(installed, "certs/ca-chain.pem"))
 
       log = File.read!(Path.join(installed, "systemctl.log"))
-      assert log =~ "stop serviceradar-flowgger"
-      assert log =~ "start serviceradar-flowgger"
+      assert log =~ "stop serviceradar-log-collector"
+      assert log =~ "start serviceradar-log-collector"
     end
 
     test "installs certificate files when the bundle includes them" do
@@ -227,8 +231,8 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       assert mode(Path.join(installed, "creds/nats.creds")) == 0o600
 
       log = File.read!(Path.join(installed, "systemctl.log"))
-      assert log =~ "stop serviceradar-flowgger"
-      assert log =~ "start serviceradar-flowgger"
+      assert log =~ "stop serviceradar-log-collector"
+      assert log =~ "start serviceradar-log-collector"
     end
 
     test "defaults syslog input to auto detection and UTC" do
@@ -418,7 +422,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
     #!/bin/bash
     printf '%s\\n' "$*" >> "#{log}"
     if [ "$1" = "list-unit-files" ]; then
-      echo "serviceradar-flowgger.service enabled"
+      echo "serviceradar-log-collector.service enabled"
     fi
     exit 0
     """

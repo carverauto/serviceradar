@@ -73,9 +73,17 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     """
   end
 
+  defp service_type(type) when type in [:flowgger, :otel], do: "log-collector"
+  defp service_type(type) when type in [:netflow, :sflow], do: "flow-collector"
+  defp service_type(type), do: to_string(type)
+
   def generate_update_script(package) do
-    collector_type = to_string(package.collector_type)
-    config_file = Configuration.filename(package)
+    collector_type = service_type(package.collector_type)
+
+    install_config =
+      Enum.map_join(Configuration.filenames(package), "\n", fn file ->
+        ~s(install -m 0644 "$SCRIPT_DIR/config/#{file}" "$CONFIG_DIR/#{file}")
+      end)
 
     """
     #!/bin/bash
@@ -140,8 +148,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     fi
 
     echo "Installing configuration..."
-    cp "$SCRIPT_DIR/config/#{config_file}" "$CONFIG_DIR/"
-    chmod 644 "$CONFIG_DIR/#{config_file}"
+    #{install_config}
 
     # Set ownership
     if id -u serviceradar &>/dev/null; then
@@ -264,7 +271,8 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
 
   def generate_readme(package, tls_key_pem) do
     collector_type = to_string(package.collector_type)
-    config_file = Configuration.filename(package)
+    service = service_type(package.collector_type)
+    config_files = Enum.map_join(Configuration.filenames(package), "\n", &"- `config/#{&1}` - Collector configuration")
     cert_contents = readme_cert_contents(package, tls_key_pem)
 
     port_info =
@@ -293,10 +301,10 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
 
     ```bash
     # Debian/Ubuntu
-    sudo apt install serviceradar-#{collector_type}
+    sudo apt install serviceradar-#{service}
 
     # RHEL/CentOS
-    sudo dnf install serviceradar-#{collector_type}
+    sudo dnf install serviceradar-#{service}
     ```
 
     ## Quick Start
@@ -316,7 +324,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     ## Contents
 
     - `creds/nats.creds` - NATS account credentials
-    #{cert_contents}- `config/#{config_file}` - Collector configuration
+    #{cert_contents}#{config_files}
     - `update.sh` - Update script (copies files, restarts service)
 
     ## Network Ports
@@ -332,10 +340,10 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
 
     ```bash
     # Service status
-    systemctl status serviceradar-#{collector_type}
+    systemctl status serviceradar-#{service}
 
     # View logs
-    journalctl -u serviceradar-#{collector_type} -f
+    journalctl -u serviceradar-#{service} -f
     ```
 
     ## Support

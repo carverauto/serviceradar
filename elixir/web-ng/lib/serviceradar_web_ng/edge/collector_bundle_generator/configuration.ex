@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
   @moduledoc false
 
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
+  alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.LogCollectorLauncher
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.NatsConnection
 
   def filename(package) do
@@ -9,8 +10,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
       :flowgger -> "flowgger.toml"
       :otel -> "otel.toml"
       :trapd -> "trapd.json"
-      :netflow -> "netflow.json"
-      :sflow -> "sflow.json"
+      type when type in [:netflow, :sflow] -> "flow-collector.json"
       :falcosidekick -> "falcosidekick.yaml"
       _ -> "config.toml"
     end
@@ -45,65 +45,14 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
 
     case component.component_type do
       "log-collector" ->
-        flowgger_enabled? = package.collector_type == :flowgger
-
-        rules_block =
-          if flowgger_enabled? do
-            rules_domain = if domain, do: ManagedComponentNatsPermissions.hub_jetstream_domain()
-
-            """
-
-            [rules]
-            stream_name = "events"
-            subject = "logs.syslog"
-
-            [rules.nats]
-            url = #{encode_toml_value(nats_url)}
-            #{if rules_domain, do: "domain = #{encode_toml_value(rules_domain)}\n", else: ""}bucket = #{encode_toml_value(ManagedComponentNatsPermissions.zen_rule_bucket())}
-
-            [rules.nats.tls]
-            cert_file = #{encode_toml_value(tls.cert_file)}
-            key_file = #{encode_toml_value(tls.key_file)}
-            ca_file = #{encode_toml_value(tls.ca_file)}
-            """
-          else
-            ""
-          end
-
-        launcher =
-          """
-          [flowgger]
-          enabled = #{flowgger_enabled?}
-          config_file = "/etc/serviceradar/flowgger.toml"
-
-          [otel]
-          enabled = #{package.collector_type == :otel}
-          config_file = "/etc/serviceradar/otel.toml"
-
-          [health]
-          listen_addr = "127.0.0.1:50044"
-          """ <> rules_block
-
         %{
-          "log-collector.toml" => launcher,
+          "log-collector.toml" => LogCollectorLauncher.render(package.collector_type, nats_url, opts),
           "flowgger.toml" => generate_flowgger_config(package, opts),
           "otel.toml" => generate_otel_config(package, opts)
         }
 
       "flow-collector" ->
-        protocol = if package.collector_type == :sflow, do: "sflow", else: "netflow"
-        address = if protocol == "sflow", do: "0.0.0.0:6343", else: "0.0.0.0:2055"
-        security = optional(%{mode: "mtls", tls: tls, cert_policy_file: policy}, :cert_policy_local_leaf_file, local_file)
-
-        config = %{
-          nats_url: nats_url,
-          stream_name: "flows",
-          partition: component.partition_id,
-          security: security,
-          listeners: [%{protocol: protocol, listen_addr: address, subject: "flows.raw.#{protocol}"}]
-        }
-
-        %{"flow-collector.json" => Jason.encode!(optional(config, :nats_domain, domain), pretty: true)}
+        %{"flow-collector.json" => generate_flow_config(package, opts)}
 
       "trapd" ->
         config = package |> generate_trapd_config(opts) |> Jason.decode!() |> Map.delete("nats_creds_file")
@@ -198,13 +147,31 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     end
   end
 
+  def filenames(%{collector_type: type} = package) when type in [:flowgger, :otel] do
+    [filename(package), "log-collector.toml"]
+  end
+
+  def filenames(package), do: [filename(package)]
+
+  def download_files(package, opts) do
+    opts = Keyword.put(opts, :jetstream_domain, jetstream_domain(package))
+
+    Enum.map(filenames(package), fn
+      "log-collector.toml" = name ->
+        url = NatsConnection.get_nats_url(package, opts)
+        {name, LogCollectorLauncher.render(package.collector_type, url, opts)}
+
+      name ->
+        {name, render(package, opts)}
+    end)
+  end
+
   def render(package, opts) do
     case package.collector_type do
       :flowgger -> generate_flowgger_config(package, opts)
       :otel -> generate_otel_config(package, opts)
       :trapd -> generate_trapd_config(package, opts)
-      :netflow -> generate_netflow_config(package, opts)
-      :sflow -> generate_sflow_config(package, opts)
+      type when type in [:netflow, :sflow] -> generate_flow_config(package, opts)
       :falcosidekick -> generate_falcosidekick_config(package, opts)
       _ -> generate_flowgger_config(package, opts)
     end
@@ -242,7 +209,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     nats_url = #{encode_toml_value(nats_url)}
     nats_subject = "logs.normalized.syslog"
     nats_stream = "events"
-    #{managed_flowgger_security(opts) || legacy_flowgger_security()}
+    #{managed_flowgger_security(opts) || download_flowgger_security(opts)}
     """
   end
 
@@ -274,12 +241,13 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     #{if opts[:managed_tls], do: "", else: "creds_file = \"/etc/serviceradar/creds/nats.creds\""}
 
     [nats.tls]
-    #{managed_otel_security(opts) || legacy_otel_security()}
+    #{managed_otel_security(opts) || download_otel_security()}
     """
   end
 
-  defp legacy_flowgger_security do
+  defp download_flowgger_security(opts) do
     """
+    #{if domain = opts[:jetstream_domain], do: "nats_domain = #{encode_toml_value(domain)}"}
     nats_tls_ca_file = "/etc/serviceradar/certs/ca-chain.pem"
     nats_tls_cert = "/etc/serviceradar/certs/collector.pem"
     nats_tls_key = "/etc/serviceradar/certs/collector-key.pem"
@@ -295,7 +263,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     """
   end
 
-  defp legacy_otel_security do
+  defp download_otel_security do
     """
     cert_file = "/etc/serviceradar/certs/collector.pem"
     key_file = "/etc/serviceradar/certs/collector-key.pem"
@@ -315,7 +283,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     # Apply any config overrides
     listen_addr = get_in(package.config_overrides, ["listen_addr"]) || "0.0.0.0:162"
     grpc_port = get_in(package.config_overrides, ["grpc_port"]) || 50_043
-    domain = trapd_jetstream_domain(package)
+    domain = jetstream_domain(package)
 
     config =
       optional(
@@ -346,7 +314,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     Jason.encode!(config, pretty: true)
   end
 
-  defp trapd_jetstream_domain(package) do
+  defp jetstream_domain(package) do
     cond do
       is_binary(Map.get(package, :edge_site_id)) and Map.get(package, :edge_site_id) != "" ->
         ManagedComponentNatsPermissions.jetstream_domain(package.edge_site_id)
@@ -359,67 +327,40 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     end
   end
 
-  defp generate_netflow_config(package, opts) do
-    nats_url = NatsConnection.get_nats_url(package, opts)
-    site = Keyword.get(opts, :partition, package.site || "default")
+  defp generate_flow_config(package, opts) do
+    {protocol, default_addr} =
+      if package.collector_type == :sflow, do: {"sflow", "0.0.0.0:6343"}, else: {"netflow", "0.0.0.0:2055"}
 
-    # Apply any config overrides
-    listen_addr = get_in(package.config_overrides, ["listen_addr"]) || "0.0.0.0:2055"
-    grpc_port = get_in(package.config_overrides, ["grpc_port"]) || 50_045
+    address = get_in(package.config_overrides, ["listen_addr"]) || default_addr
+    {security, creds} = flow_security(opts)
 
-    config = %{
-      "listen_addr" => listen_addr,
-      "protocols" => ["netflow-v5", "netflow-v9", "ipfix", "sflow"],
-      "nats_url" => nats_url,
-      "stream_name" => "events",
-      "subject" => "events.netflow",
-      "partition" => site,
-      "nats_creds_file" => "/etc/serviceradar/creds/nats.creds",
-      "nats_security" => %{
-        "mode" => "mtls",
-        "cert_file" => "/etc/serviceradar/certs/collector.pem",
-        "key_file" => "/etc/serviceradar/certs/collector-key.pem",
-        "ca_file" => "/etc/serviceradar/certs/ca-chain.pem"
-      },
-      "grpc_listen_addr" => "0.0.0.0:#{grpc_port}",
-      "grpc_security" => %{
-        "mode" => "mtls",
-        "cert_dir" => "/etc/serviceradar/certs",
-        "cert_file" => "/etc/serviceradar/certs/collector.pem",
-        "key_file" => "/etc/serviceradar/certs/collector-key.pem",
-        "ca_file" => "/etc/serviceradar/certs/ca-chain.pem"
-      }
+    %{
+      nats_url: NatsConnection.get_nats_url(package, opts),
+      stream_name: "flows",
+      partition: Keyword.get(opts, :partition, package.site || "default"),
+      security: security,
+      listeners: [%{protocol: protocol, listen_addr: address, subject: "flows.raw.#{protocol}"}]
     }
-
-    Jason.encode!(config, pretty: true)
+    |> optional(:nats_domain, opts[:jetstream_domain])
+    |> optional(:nats_creds_file, creds)
+    |> Jason.encode!(pretty: true)
   end
 
-  defp generate_sflow_config(package, opts) do
-    nats_url = NatsConnection.get_nats_url(package, opts)
-    site = Keyword.get(opts, :partition, package.site || "default")
-
-    # Apply any config overrides
-    listen_addr = get_in(package.config_overrides, ["listen_addr"]) || "0.0.0.0:6343"
-
-    config = %{
-      "listen_addr" => listen_addr,
-      "nats_url" => nats_url,
-      "stream_name" => "events",
-      "subject" => "flows.raw.sflow",
-      "partition" => site,
-      "nats_creds_file" => "/etc/serviceradar/creds/nats.creds",
-      "security" => %{
-        "mode" => "mtls",
-        "cert_dir" => "/etc/serviceradar/certs",
-        "tls" => %{
-          "cert_file" => "collector.pem",
-          "key_file" => "collector-key.pem",
-          "ca_file" => "ca-chain.pem"
+  defp flow_security(opts) do
+    case opts[:managed_tls] do
+      nil ->
+        tls = %{
+          cert_file: "/etc/serviceradar/certs/collector.pem",
+          key_file: "/etc/serviceradar/certs/collector-key.pem",
+          ca_file: "/etc/serviceradar/certs/ca-chain.pem"
         }
-      }
-    }
 
-    Jason.encode!(config, pretty: true)
+        {%{mode: "mtls", tls: tls}, "/etc/serviceradar/creds/nats.creds"}
+
+      tls ->
+        security = %{mode: "mtls", tls: tls, cert_policy_file: opts[:policy_file]}
+        {optional(security, :cert_policy_local_leaf_file, opts[:local_leaf_file]), nil}
+    end
   end
 
   defp generate_falcosidekick_config(package, opts) do

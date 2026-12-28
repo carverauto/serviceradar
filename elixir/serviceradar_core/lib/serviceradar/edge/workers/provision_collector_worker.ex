@@ -188,7 +188,7 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
 
   defp generate_user_credentials(nats_config, package) do
     # Build permissions based on collector type
-    permissions = build_permissions_for_collector(package)
+    permissions = ManagedComponentNatsPermissions.for_package(package)
 
     AccountClient.generate_user_credentials(
       nats_config.account_name,
@@ -197,71 +197,6 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
       :collector,
       permissions: permissions
     )
-  end
-
-  defp build_permissions_for_collector(%{collector_type: collector_type} = package) do
-    # Collectors publish to simple subjects without any deployment prefix.
-    # NATS account isolation enforces separation without subject rewriting.
-
-    case collector_type do
-      :flowgger ->
-        {events_api, rules_api} =
-          case edge_site_id(package) do
-            nil ->
-              {"$JS.API", "$JS.API"}
-
-            site_id ->
-              {
-                "$JS.#{ManagedComponentNatsPermissions.jetstream_domain(site_id)}.API",
-                "$JS.#{ManagedComponentNatsPermissions.hub_jetstream_domain()}.API"
-              }
-          end
-
-        %{
-          publish_allow:
-            [
-              "logs.normalized.syslog",
-              "#{events_api}.STREAM.INFO.events",
-              "#{events_api}.STREAM.CREATE.events",
-              "#{events_api}.STREAM.UPDATE.events"
-            ] ++ ManagedComponentNatsPermissions.rule_bucket_read_subjects(rules_api),
-          subscribe_allow: ["_INBOX.>"]
-        }
-
-      :trapd ->
-        %{
-          publish_allow: ManagedComponentNatsPermissions.trap_subjects(package.site || "default"),
-          subscribe_allow: ["_INBOX.>"]
-        }
-
-      :netflow ->
-        %{
-          publish_allow: ["netflow.>", "events.netflow.>"],
-          subscribe_allow: []
-        }
-
-      :otel ->
-        %{
-          publish_allow: [
-            "otel.traces.>",
-            "otel.metrics.>",
-            "logs.otel"
-          ],
-          subscribe_allow: []
-        }
-
-      :falcosidekick ->
-        %{
-          publish_allow: ["events.falco.>"],
-          subscribe_allow: []
-        }
-
-      _ ->
-        %{
-          publish_allow: ["events.>"],
-          subscribe_allow: []
-        }
-    end
   end
 
   defp persist_credentials(package, user_creds) do
@@ -365,19 +300,6 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
     do: Enum.any?(errors, &stale_record?/1)
 
   defp stale_record?(_error), do: false
-
-  defp edge_site_id(package) do
-    case Map.get(package, :edge_site_id) do
-      id when is_binary(id) ->
-        case String.trim(id) do
-          "" -> nil
-          trimmed -> trimmed
-        end
-
-      _ ->
-        nil
-    end
-  end
 
   defp maybe_add_scheduled_at(opts, nil), do: opts
   defp maybe_add_scheduled_at(opts, %DateTime{} = at), do: Keyword.put(opts, :scheduled_at, at)

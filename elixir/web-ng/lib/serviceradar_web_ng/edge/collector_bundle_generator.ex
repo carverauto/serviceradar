@@ -93,16 +93,19 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
           ]
 
         _ ->
-          # Standard collectors: systemd services on bare metal / VMs
+          configs =
+            for {name, content} <- Configuration.download_files(package, opts) do
+              {"#{package_dir}/config/#{name}", content}
+            end
+
           [
             {"#{package_dir}/creds/nats.creds", nats_creds},
             {"#{package_dir}/certs/collector.pem", package.tls_cert_pem},
             {"#{package_dir}/certs/collector-key.pem", tls_key_pem},
             {"#{package_dir}/certs/ca-chain.pem", package.ca_chain_pem},
-            {"#{package_dir}/config/#{Configuration.filename(package)}", Configuration.render(package, opts)},
             {"#{package_dir}/update.sh", BundleFiles.generate_update_script(package)},
             {"#{package_dir}/README.md", BundleFiles.generate_readme(package, tls_key_pem)}
-          ]
+          ] ++ configs
       end
 
     create_tar_gz(Enum.reject(files, fn {_name, content} -> is_nil(content) end))

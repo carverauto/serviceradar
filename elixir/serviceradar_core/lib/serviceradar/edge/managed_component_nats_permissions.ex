@@ -86,42 +86,59 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
         nil
 
       %{subjects: subjects, stream: stream} ->
-        apis =
-          case edge_site_id(component) do
-            nil -> ["$JS.API"]
-            id -> ["$JS.#{jetstream_domain(id)}.API"]
-          end
-
-        requests =
-          for api <- apis,
-              action <- ["INFO", "CREATE", "UPDATE"],
-              do: "#{api}.STREAM.#{action}.#{stream}"
-
-        requests =
-          if stream == "flows" do
-            Enum.map(apis, &"#{&1}.STREAM.INFO.events") ++ requests
-          else
-            requests
-          end
+        requests = stream_requests(component, stream)
 
         rules_grants =
-          if component.component_type == "log-collector" do
-            rules_api =
-              case edge_site_id(component) do
-                nil -> "$JS.API"
-                _id -> "$JS.#{@hub_jetstream_domain}.API"
-              end
-
-            rule_bucket_read_subjects(rules_api)
-          else
-            []
-          end
+          if component.component_type == "log-collector", do: rule_requests(component), else: []
 
         %{
           publish: subjects ++ requests ++ rules_grants ++ ["$JS.ACK.>", "_INBOX.>"],
           subscribe: ["_INBOX.>"]
         }
     end
+  end
+
+  # Downloaded packages enable a single input. Keep their publish scope to
+  # that input while sharing stream-management subjects with managed hosts.
+  @doc "NATS grants for one downloadable collector package."
+  def for_package(%{collector_type: :flowgger} = package) do
+    grants(
+      ["logs.normalized.syslog"] ++ stream_requests(package, "events") ++ rule_requests(package)
+    )
+  end
+
+  def for_package(%{collector_type: :otel} = package) do
+    grants(["otel.traces.>", "otel.metrics.>", "logs.otel"] ++ stream_requests(package, "events"))
+  end
+
+  def for_package(%{collector_type: type} = package) when type in [:netflow, :sflow] do
+    grants(["flows.raw.#{type}"] ++ stream_requests(package, "flows"))
+  end
+
+  def for_package(%{collector_type: :trapd, site: site}),
+    do: grants(trap_subjects(site || "default"))
+
+  def for_package(%{collector_type: :falcosidekick}),
+    do: %{publish_allow: ["events.falco.>"], subscribe_allow: []}
+
+  defp grants(subjects), do: %{publish_allow: subjects, subscribe_allow: ["_INBOX.>"]}
+
+  defp stream_requests(component, stream) do
+    api =
+      case edge_site_id(component) do
+        nil -> "$JS.API"
+        id -> "$JS.#{jetstream_domain(id)}.API"
+      end
+
+    requests = for action <- ["INFO", "CREATE", "UPDATE"], do: "#{api}.STREAM.#{action}.#{stream}"
+
+    if stream == "flows", do: ["#{api}.STREAM.INFO.events" | requests], else: requests
+  end
+
+  defp rule_requests(component) do
+    if edge_site_id(component),
+      do: rule_bucket_read_subjects("$JS.#{@hub_jetstream_domain}.API"),
+      else: rule_bucket_read_subjects("$JS.API")
   end
 
   @doc "JetStream domain name of the hub broker for cross-leaf rule reads."
