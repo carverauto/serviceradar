@@ -9,7 +9,7 @@
 - [x] 2.2 Remove the hand-maintained seed rows from `SchemaBootstrap`.
 
 ## 3. Verification
-- [x] 3.1 Freshness contract test: covered seeds and policies must be in the baseline.
+- [x] 3.1 Compare the baseline with an independent replay of covered migrations in the bootstrap integration test.
 - [x] 3.2 Bootstrap integration test: policy state equals the replayed lane database; seeded rows are present.
 
 ## 4. Existing installs

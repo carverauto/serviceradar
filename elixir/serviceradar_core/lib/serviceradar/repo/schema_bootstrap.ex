@@ -7,11 +7,8 @@ defmodule ServiceRadar.Repo.SchemaBootstrap do
   with coherent migration history runs only what is pending. A database holding platform objects
   with no migration history is refused.
 
-  This module exists so that decision has exactly one implementation. It previously lived inside
-  `ServiceRadar.Cluster.StartupMigrations` and was therefore reachable only from service
-  startup, so the paths developers and CI actually run -- `mix ecto.migrate` and the Bazel
-  fixture template target -- replayed the whole migration history instead. Every entry point now
-  calls the functions here.
+  Service startup and `mix serviceradar.db.migrate` share this decision. CI fixture
+  construction deliberately replays the full migration history.
 
   The repository is an argument rather than a compile-time constant: nothing in bootstrap
   classification is specific to cluster startup, and taking the repo makes the module testable
