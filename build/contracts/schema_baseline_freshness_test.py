@@ -12,31 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Keeps the committed schema baseline from drifting too far behind the migrations on disk.
+"""Check baseline metadata, SQL integrity and the number of migrations left to replay.
 
-`elixir/serviceradar_core/priv/repo/baseline/platform_schema.sql` is what a fresh database is
-built from, and `metadata.json` records the last migration version it contains
-(`included_through`). Everything newer is replayed on top.
+Count every migration on disk absent from metadata.json's `migration_versions`, even if
+its timestamp precedes `included_through`. A branch can merge after the snapshot was taken.
+See docs/agent-runbooks.md for regenerating the SQL and metadata together.
 
-Nothing detected staleness before this gate. The only consumer of `included_through` and
-`schema_sha256` was `startup_migrations.ex`, and there was no schema-diff or freshness check
-anywhere in the build graph -- so the baseline sat 118 migrations behind with nothing to say so.
-
-That was survivable while only service startup used the baseline, because the `:migrated` branch
-applies the newer migrations on top and converges. It stops being survivable now that the CI
-fixture template and the developer migrate task bootstrap from it too: a stale baseline then
-shapes the schema every test runs against, and the replay it was introduced to avoid grows back
-one migration at a time.
-
-This gate is deliberately a DRIFT check, not schema-diff validation. It answers "is the baseline
-too far behind?" and nothing else. It does NOT prove the baseline reproduces the schema a full
-migration replay would produce -- `refactor-fresh-install-db-bootstrap` specifies that as
-"Baseline matches migration replay" and it is still unimplemented. Do not read a green run here
-as satisfying that requirement.
-
-Also verifies the checksum, because a baseline whose `schema_sha256` no longer matches its own
-SQL file fails closed at startup (`verify_baseline_checksum!`) -- a failure worth catching in CI
-rather than on a first boot.
+Schema comparison belongs to scripts/db/verify-baseline.sh. The bootstrap integration
+test compares persisted seed and TimescaleDB catalog state against migration replay.
 """
 
 import hashlib
