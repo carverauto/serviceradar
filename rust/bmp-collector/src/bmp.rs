@@ -108,13 +108,9 @@ impl PeerScopeKey {
 
 type PathStates<T> = HashMap<Option<u32>, AsyncState<T>>;
 
-/// Partitions per-connection `arancini-lib` route state by BMP `(peer_type, peer_distinguisher)`.
-///
-/// `arancini-lib`'s `StateStore` keys peers solely by `(router_addr, peer_addr)`, which causes
-/// VRF peers sharing an IP address under distinct route distinguishers to collide on synthetic
-/// withdraws and peer removal. Giving each `(peer_type, peer_distinguisher)` its own
-/// `AsyncState<T>` isolates announcements, explicit withdraws, Peer Down synthetic withdraws,
-/// and `peer_up_withdraws_handler` sweeps across VRFs.
+/// Arancini keys peers by address and omits the Add-Path ID from its route key.
+/// Separate stores per BMP peer type, distinguisher and optional path ID keep
+/// withdrawals and Peer Up sweeps from removing another VRF's or path's routes.
 pub struct PeerScopedState<T: StateStore> {
     scopes: Arc<Mutex<HashMap<PeerScopeKey, PathStates<T>>>>,
 }
