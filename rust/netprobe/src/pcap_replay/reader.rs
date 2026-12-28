@@ -225,7 +225,7 @@ fn read_pcapng(
         }
         let block_type = cur_order.u32(&block_hdr[0..4]);
         let total_len = cur_order.u32(&block_hdr[4..8]) as usize;
-        if total_len < 12 || total_len % 4 != 0 || total_len > MAX_PCAPNG_BLOCK_LEN {
+        if total_len < 12 || !total_len.is_multiple_of(4) || total_len > MAX_PCAPNG_BLOCK_LEN {
             sink.on_packet_skipped();
             break;
         }
@@ -336,7 +336,7 @@ fn parse_pcapng_shb_with_len_and_bom(
         bail!("invalid PCAPNG byte-order magic");
     };
     let total_len = order.u32(len_bytes) as usize;
-    if total_len < 28 || total_len % 4 != 0 || total_len > MAX_PCAPNG_BLOCK_LEN {
+    if total_len < 28 || !total_len.is_multiple_of(4) || total_len > MAX_PCAPNG_BLOCK_LEN {
         bail!("invalid PCAPNG Section Header Block length {total_len}");
     }
     let remaining = total_len - 12;
