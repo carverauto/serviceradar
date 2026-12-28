@@ -96,7 +96,7 @@ defmodule ServiceRadar.TelemetryWriter.LegacyOracleTest do
 
       {"events_axis_mqtt", "metadata"} ->
         value
-        |> Map.delete("event_type")
+        |> Map.drop(~w(event_type logged_time))
         |> update_in(["service_radar"], &Map.delete(&1, "event_type"))
 
       {"events_falco_dual_logs_and_events", "metadata"} ->
@@ -413,7 +413,8 @@ defmodule ServiceRadar.TelemetryWriter.LegacyOracleTest do
     notification = row.unmapped["notification"]
     assert row.message == "AXIS event: #{notification["topic"]} (active)"
     assert row.device["uid"] == "axis:cam-example-01"
-    metadata = Map.drop(row.metadata, ~w(version product logged_time))
+    assert is_binary(row.metadata["logged_time"])
+    metadata = Map.delete(row.metadata, "logged_time")
 
     Map.merge(row, %{
       message: notification["data"]["message"],

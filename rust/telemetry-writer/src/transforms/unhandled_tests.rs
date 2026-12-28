@@ -235,6 +235,10 @@ fn quarantine_and_default_datasets_emit_structured_logs() {
     assert_eq!(captured.len(), 4);
 
     assert_eq!(captured[0].level, Level::WARN);
+    assert_eq!(
+        captured[0].message,
+        "edge record held in security quarantine"
+    );
     assert_eq!(field_val(&captured[0], "stream"), Some("EDGE_QUARANTINE"));
     assert_eq!(
         field_val(&captured[0], "subject"),
@@ -260,6 +264,10 @@ fn quarantine_and_default_datasets_emit_structured_logs() {
     assert!(field_val(&captured[0], "record_sha256").is_some_and(|s| s.len() == 64));
 
     assert_eq!(captured[1].level, Level::WARN);
+    assert_eq!(
+        captured[1].message,
+        "edge record held in security quarantine"
+    );
     assert_eq!(field_val(&captured[1], "event_id"), Some("evt-q-1"));
     assert_eq!(
         field_val(&captured[1], "origin_principal_id"),
@@ -272,6 +280,10 @@ fn quarantine_and_default_datasets_emit_structured_logs() {
     assert_eq!(field_val(&captured[1], "reason"), Some("revoked_issuer"));
 
     assert_eq!(captured[2].level, Level::WARN);
+    assert_eq!(
+        captured[2].message,
+        "default transform received unexpected unhandled message"
+    );
     assert_eq!(field_val(&captured[2], "stream"), Some("EVENTS"));
     assert_eq!(
         field_val(&captured[2], "subject"),
@@ -281,5 +293,9 @@ fn quarantine_and_default_datasets_emit_structured_logs() {
     assert_eq!(field_val(&captured[2], "payload_bytes"), Some("5"));
 
     assert_eq!(captured[3].level, Level::DEBUG);
+    assert_eq!(
+        captured[3].message,
+        "default transform skipped expected ignored subject"
+    );
     assert_eq!(field_val(&captured[3], "subject"), Some("snmp.traps"));
 }
