@@ -43,7 +43,7 @@ class DetectDocsOnlyPathTest(unittest.TestCase):
             "CHANGELOG",
             "elixir/web-ng/AGENTS.md",
             "helm/serviceradar/README.md",
-            ".agents/skills/daisyui/SKILL.md",
+            ".agents/skills/serviceradar-elixir/SKILL.md",
             "go/cmd/wasm-plugins/opentext-nom/docs/configuration.md",
         ]
         for path in allowlisted:
@@ -122,7 +122,7 @@ class DetectDocsOnlyPathTest(unittest.TestCase):
             "elixir/web-ng/AGENTS.md",
             "rust/netprobe/ebpf/README.md",
             "helm/serviceradar/TENANT_RUNTIME.md",
-            ".agents/skills/daisyui/SKILL.md",
+            ".agents/skills/serviceradar-elixir/SKILL.md",
         ]
         for path in not_excluded:
             with self.subTest(path=path):
