@@ -231,6 +231,88 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
              Folders.list_grants(ctx.owner_scope, ctx.west.id, 0)
   end
 
+  test "hub root load looks up the system default once and returns root, subfolder, favorite, and missing states",
+       ctx do
+    shared = authored_in!(ctx.owner_scope, ctx.site, "Favorite wall #{ctx.tag}", :shared)
+    {:ok, _} = Dashboards.set_dashboard_favorite(ctx.member_scope, :authored, shared.id, true)
+    slug = Items.system_default_slug()
+
+    {root_result, root_queries} =
+      capture_repo_queries(fn -> Items.load(ctx.member_scope, %{folder_id: nil, page: 0}) end)
+
+    assert {:ok, root} = root_result
+    assert root.mode == :level
+    assert root.folder == nil
+    assert root.breadcrumbs == []
+    assert root.templates == []
+    assert ctx.west.id in Enum.map(root.folders, & &1.id)
+    assert Enum.map(root.favorites, & &1.id) == [shared.id]
+    assert Enum.count(root_queries, &(&1.query =~ "dashboard_instances" and slug in &1.params)) == 1
+
+    # Pinning the system default as the user's personal homepage still queries it once.
+    pinned_user = %{
+      ctx.member
+      | homepage: %{"kind" => "dashboard", "target_type" => "package", "target_id" => slug}
+    }
+
+    {pinned_result, pinned_queries} =
+      capture_repo_queries(fn -> Items.load(scope(pinned_user), %{folder_id: nil, page: 0}) end)
+
+    assert {:ok, _pinned} = pinned_result
+    assert Enum.count(pinned_queries, &(&1.query =~ "dashboard_instances" and slug in &1.params)) == 1
+
+    assert {:ok, site} = Items.load(ctx.member_scope, %{folder_id: ctx.site.id, page: 0})
+    assert site.folder.id == ctx.site.id
+    assert Enum.map(site.breadcrumbs, & &1.id) == [ctx.west.id, ctx.site.id]
+    assert Enum.map(site.authored, & &1.id) == [shared.id]
+    assert site.favorites == []
+    assert site.default_item == nil
+    assert site.system_default_missing? == false
+
+    assert {:error, :not_found} = Items.load(ctx.member_scope, %{folder_id: Ecto.UUID.generate(), page: 0})
+    assert {:message_queue_len, 0} = Process.info(self(), :message_queue_len)
+
+    {empty_favs, fav_queries} = capture_repo_queries(fn -> Catalog.favorites(ctx.member_scope, [], [], 0) end)
+
+    assert empty_favs == %{
+             authored: %{entries: [], page: 0, more?: false},
+             packages: %{entries: [], page: 0, more?: false}
+           }
+
+    assert fav_queries == []
+  end
+
+  defp capture_repo_queries(fun) do
+    test_pid = self()
+    handler_id = {__MODULE__, :repo_query, System.unique_integer([:positive])}
+
+    :telemetry.attach(
+      handler_id,
+      [:service_radar, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if self() == test_pid or test_pid in Process.get(:"$callers", []) do
+          send(test_pid, {:repo_query, %{query: metadata.query, params: metadata.params || []}})
+        end
+      end,
+      nil
+    )
+
+    try do
+      result = fun.()
+      {result, drain_repo_queries([])}
+    after
+      :telemetry.detach(handler_id)
+    end
+  end
+
+  defp drain_repo_queries(acc) do
+    receive do
+      {:repo_query, entry} -> drain_repo_queries([entry | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   defp authored_in!(scope, folder, title, visibility) do
     {:ok, dashboard} =
       Dashboards.create_authored_dashboard(scope, %{title: title, visibility: visibility, status: :active})

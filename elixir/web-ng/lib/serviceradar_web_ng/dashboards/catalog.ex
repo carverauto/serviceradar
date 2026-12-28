@@ -47,16 +47,35 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     with {:ok, folder} <- fetch_folder(scope, folder_id) do
       folder_id = folder && folder.id
 
+      results =
+        [
+          {:folders, fn -> child_folders(scope, folder_id, page) end},
+          {:authored, fn -> authored_page(scope, folder_id, page) end},
+          {:packages, fn -> packages_page(scope, folder_id, page) end}
+        ]
+        |> maybe_add_folder_level_tasks(scope, folder, page)
+        |> parallel()
+
       {:ok,
        %{
          folder: folder,
-         breadcrumbs: breadcrumbs(scope, folder),
-         folders: child_folders(scope, folder_id, page),
-         authored: authored_page(scope, folder_id, page),
-         packages: packages_page(scope, folder_id, page),
-         templates: templates_at(scope, folder_id, page)
+         breadcrumbs: Map.get(results, :breadcrumbs, []),
+         folders: results.folders,
+         authored: results.authored,
+         packages: results.packages,
+         templates: Map.get(results, :templates) || empty_page(page)
        }}
     end
+  end
+
+  defp maybe_add_folder_level_tasks(tasks, _scope, nil, _page), do: tasks
+
+  defp maybe_add_folder_level_tasks(tasks, scope, %Folder{id: folder_id} = folder, page) do
+    [
+      {:breadcrumbs, fn -> breadcrumbs(scope, folder) end},
+      {:templates, fn -> templates_at(scope, folder_id, page) end}
+      | tasks
+    ]
   end
 
   @doc """
@@ -132,21 +151,35 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   """
   @spec favorites(term(), [String.t()], [String.t()], non_neg_integer()) :: %{authored: page(), packages: page()}
   def favorites(scope, authored_ids, slugs, page) do
+    page = max(page, 0)
+
+    results =
+      []
+      |> maybe_add_task(:authored, authored_ids != [], fn -> favorite_authored_page(scope, authored_ids, page) end)
+      |> maybe_add_task(:packages, slugs != [], fn -> favorite_packages_page(scope, slugs, page) end)
+      |> parallel()
+
     %{
-      authored:
-        AuthoredDashboard
-        |> Ash.Query.for_read(:read)
-        |> Ash.Query.filter(id in ^authored_ids and status != :archived)
-        |> Ash.Query.sort(title: :asc, id: :asc)
-        |> paged(page, scope),
-      packages:
-        DashboardInstance
-        |> Ash.Query.for_read(:enabled)
-        |> Ash.Query.filter(route_slug in ^slugs)
-        |> Ash.Query.load(:dashboard_package)
-        |> Ash.Query.sort(name: :asc, id: :asc)
-        |> paged(page, scope)
+      authored: Map.get(results, :authored) || empty_page(page),
+      packages: Map.get(results, :packages) || empty_page(page)
     }
+  end
+
+  defp favorite_authored_page(scope, authored_ids, page) do
+    AuthoredDashboard
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id in ^authored_ids and status != :archived)
+    |> Ash.Query.sort(title: :asc, id: :asc)
+    |> paged(page, scope)
+  end
+
+  defp favorite_packages_page(scope, slugs, page) do
+    DashboardInstance
+    |> Ash.Query.for_read(:enabled)
+    |> Ash.Query.filter(route_slug in ^slugs)
+    |> Ash.Query.load(:dashboard_package)
+    |> Ash.Query.sort(name: :asc, id: :asc)
+    |> paged(page, scope)
   end
 
   @doc "Live authored dashboards shown at this level. For the root (nil), see `FolderGrant.at_root/2`."
@@ -178,7 +211,7 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   """
   @spec templates_at(term(), String.t() | nil, non_neg_integer()) :: page()
   def templates_at(scope, folder_id, page \\ 0)
-  def templates_at(_scope, nil, page), do: %{entries: [], page: max(page, 0), more?: false}
+  def templates_at(_scope, nil, page), do: empty_page(page)
 
   def templates_at(scope, folder_id, page) do
     ancestors = folder_id |> FolderTree.ancestor_ids() |> Enum.drop(1)
@@ -256,28 +289,12 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
   """
   @spec search(term(), [{atom(), String.t()}], non_neg_integer()) :: map()
   def search(scope, filters, page \\ 0) do
-    folders =
-      Folder
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(^all_of(filters, &folder_match/2))
-      |> Ash.Query.sort(name: :asc, id: :asc)
-      |> paged(page, scope)
-
-    authored =
-      AuthoredDashboard
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(status in ^@live_statuses)
-      |> Ash.Query.filter(^all_of(filters, &authored_match/2))
-      |> Ash.Query.sort(title: :asc, id: :asc)
-      |> paged(page, scope)
-
-    packages =
-      DashboardInstance
-      |> Ash.Query.for_read(:enabled)
-      |> Ash.Query.load(:dashboard_package)
-      |> Ash.Query.filter(^all_of(filters, &package_match/2))
-      |> Ash.Query.sort(name: :asc, id: :asc)
-      |> paged(page, scope)
+    %{folders: folders, authored: authored, packages: packages} =
+      parallel(
+        folders: fn -> search_folders(scope, filters, page) end,
+        authored: fn -> search_authored(scope, filters, page) end,
+        packages: fn -> search_packages(scope, filters, page) end
+      )
 
     folder_ids =
       Enum.map(folders.entries, & &1.parent_id) ++
@@ -290,6 +307,32 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
       paths: paths(scope, folder_ids),
       more?: folders.more? or authored.more? or packages.more?
     }
+  end
+
+  defp search_folders(scope, filters, page) do
+    Folder
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(^all_of(filters, &folder_match/2))
+    |> Ash.Query.sort(name: :asc, id: :asc)
+    |> paged(page, scope)
+  end
+
+  defp search_authored(scope, filters, page) do
+    AuthoredDashboard
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(status in ^@live_statuses)
+    |> Ash.Query.filter(^all_of(filters, &authored_match/2))
+    |> Ash.Query.sort(title: :asc, id: :asc)
+    |> paged(page, scope)
+  end
+
+  defp search_packages(scope, filters, page) do
+    DashboardInstance
+    |> Ash.Query.for_read(:enabled)
+    |> Ash.Query.load(:dashboard_package)
+    |> Ash.Query.filter(^all_of(filters, &package_match/2))
+    |> Ash.Query.sort(name: :asc, id: :asc)
+    |> paged(page, scope)
   end
 
   defp all_of(filters, match) do
@@ -502,6 +545,59 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
 
     %{entries: Enum.take(entries, size), page: page, more?: length(entries) > size}
   end
+
+  @doc false
+  @spec parallel([{atom(), (-> term())}]) :: map()
+  def parallel([]), do: %{}
+  def parallel([{key, fun}]), do: %{key => fun.()}
+
+  def parallel(tasks) when is_list(tasks) do
+    tasks
+    |> Enum.map(fn {key, fun} -> {key, async_safe(fun)} end)
+    |> await_named()
+  end
+
+  @doc false
+  @spec async_safe((-> term())) :: Task.t()
+  def async_safe(fun) when is_function(fun, 0) do
+    Task.async(fn ->
+      try do
+        {:ok, fun.()}
+      catch
+        kind, reason -> {:error, kind, reason, __STACKTRACE__}
+      end
+    end)
+  end
+
+  @doc false
+  @spec await_named([{atom(), Task.t()}]) :: map()
+  def await_named(named_tasks) when is_list(named_tasks) do
+    results =
+      named_tasks
+      |> Enum.map(fn {_key, task} -> task end)
+      |> Task.await_many(:infinity)
+
+    named_tasks
+    |> Enum.zip(results)
+    |> Map.new(fn {{key, _task}, outcome} -> {key, unwrap_outcome!(outcome)} end)
+  end
+
+  @doc false
+  @spec unwrap_outcome!(term()) :: term()
+  def unwrap_outcome!({:ok, value}), do: value
+  def unwrap_outcome!({:error, kind, reason, stacktrace}), do: :erlang.raise(kind, reason, stacktrace)
+
+  @doc false
+  @spec shutdown_tasks([Task.t()]) :: :ok
+  def shutdown_tasks(tasks) do
+    Enum.each(tasks, &Task.shutdown(&1, 5_000))
+    :ok
+  end
+
+  defp maybe_add_task(tasks, key, true, fun), do: [{key, fun} | tasks]
+  defp maybe_add_task(tasks, _key, false, _fun), do: tasks
+
+  defp empty_page(page), do: %{entries: [], page: max(page, 0), more?: false}
 
   defp read(query, scope) do
     case Ash.read(query, scope: scope) do
