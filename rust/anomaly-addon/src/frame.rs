@@ -69,13 +69,12 @@ struct CandidateContext<'a> {
 
 impl EmissionCandidate {
     fn new(
-        record: TelemetryRecord,
+        (record, severity_id): (TelemetryRecord, i64),
         series_key: String,
         metric_class: String,
         transition: AnomalyTransition,
         observed_at_unix_nano: u64,
     ) -> Self {
-        let severity_id = record_severity_id(&record);
         Self {
             record,
             series_key,
@@ -173,76 +172,10 @@ impl EmissionAccounting {
     }
 }
 
-fn push_evaluated_candidates(
-    candidates: &mut Vec<EmissionCandidate>,
-    ctx: CandidateContext<'_>,
-    evaluated: TransitionVerdict,
-) {
-    if matches!(
-        evaluated.transition,
-        AnomalyTransition::Open | AnomalyTransition::Update | AnomalyTransition::Clear
-    ) {
-        let observed_at_unix_nano = evaluated
-            .verdict
-            .observed_at_unix_nano
-            .unwrap_or(ctx.point.observed_at_unix_nano);
-        let record = verdict_record_with_policy(
-            ctx.resource,
-            ctx.metric,
-            ctx.point,
-            ctx.series_key,
-            &evaluated.verdict,
-            VerdictRecordOptions {
-                transition: evaluated.transition,
-                episode: evaluated.episode,
-                critical_min_duration_secs: ctx.engine_config.critical_min_duration_secs,
-                abs_effect_floor: ctx.profile.abs_effect_floor,
-                severity_policy: ctx.severity_policy,
-                clear_reason: evaluated.clear_reason,
-                update_reason: evaluated.update_reason,
-                reopen_count: evaluated.reopen_count,
-            },
-        );
-        candidates.push(EmissionCandidate::new(
-            record,
-            ctx.series_key.to_string(),
-            ctx.metric_class.to_string(),
-            evaluated.transition,
-            observed_at_unix_nano,
-        ));
-    }
-
-    // Additive sustained-drift finding: a CUSUM alarm the point z-score missed
-    // (already gated against a same-sample breach in the engine), emitted
-    // through the same OCSF path but marked `cusum_drift` so a gradual drift/leak
-    // is distinct from a spike.
-    if let Some(drift) = evaluated.cusum_drift {
-        let observed_at_unix_nano = evaluated
-            .verdict
-            .observed_at_unix_nano
-            .unwrap_or(ctx.point.observed_at_unix_nano);
-        let transition = drift.transition;
-        let record = cusum_drift_record_with_policy(
-            ctx.resource,
-            ctx.metric,
-            ctx.point,
-            ctx.series_key,
-            &evaluated.verdict,
-            drift,
-            CusumDriftRecordOptions {
-                drift_escalate_after_secs: ctx.engine_config.drift_escalate_after_secs,
-                severity_policy: ctx.severity_policy,
-            },
-        );
-        candidates.push(EmissionCandidate::new(
-            record,
-            ctx.series_key.to_string(),
-            ctx.metric_class.to_string(),
-            transition,
-            observed_at_unix_nano,
-        ));
-    }
-}
+mod candidates;
+mod host;
+use candidates::{apply_emission_budget, compact_latest_by_series, push_evaluated_candidates};
+use host::observe_host_cpu_aggregate;
 
 /// Decode one feed frame's `MetricBatch`, score every eligible point, and push a
 /// verdict telemetry batch for any breaches.
@@ -492,207 +425,6 @@ pub(crate) async fn process_frame(
     if verdict_tx.send(builder.build()).is_err() {
         telemetry_drops.record_no_subscriber_batch();
     }
-}
-
-fn observe_host_cpu_aggregate(
-    engine: &mut DetectorEngine,
-    resource: &addon_sdk::metric_pb::MetricResource,
-    metric_class: &str,
-    metric: &Metric,
-    point: &MetricPoint,
-    value: f64,
-    host_profile: SeriesProfile,
-) -> Option<(Metric, MetricPoint, String, String)> {
-    if !matches!(gauge_class(metric), Some(GaugeClass::Cpu)) {
-        return None;
-    }
-
-    let core_id = entry_value(&point.attributes, &["core_id"])
-        .or_else(|| entry_value(&metric.tags, &["core_id"]))?;
-    let host_metric = host_cpu_aggregate_metric(metric);
-    let identity_point = MetricPoint::default();
-    let host_series_key = series_key_for(resource, &host_metric, &identity_point);
-    let saturation_gate = host_profile
-        .saturation_gate
-        .map_or(85.0, |gate| gate.min_value);
-    let sample = engine.observe_host_cpu_core_sample(
-        &host_series_key,
-        core_id,
-        value,
-        point.observed_at_unix_nano,
-        CPU_EVALUATION_INTERVAL_NS,
-        saturation_gate,
-    )?;
-    let host_point = host_cpu_aggregate_point(sample);
-    let host_seasonal_key = seasonal_series_key(resource, metric_class, &host_metric, &host_point);
-
-    Some((host_metric, host_point, host_series_key, host_seasonal_key))
-}
-
-fn host_cpu_aggregate_metric(metric: &Metric) -> Metric {
-    let mut host_metric = metric.clone();
-    host_metric
-        .tags
-        .retain(|entry| entry.key != "core_id" && entry.key != "label");
-    host_metric
-}
-
-fn host_cpu_aggregate_point(sample: HostCpuAggregateSample) -> MetricPoint {
-    MetricPoint {
-        value: sample.mean_value,
-        observed_at_unix_nano: sample.observed_at_unix_nano,
-        metadata: vec![
-            string_entry("aggregation", "host_cpu_mean"),
-            string_entry(
-                "slot_start_unix_nano",
-                &sample.slot_start_unix_nano.to_string(),
-            ),
-            string_entry("core_count", &sample.core_count.to_string()),
-            string_entry("cores_above_gate", &sample.cores_above_gate.to_string()),
-            string_entry(
-                "cores_above_gate_fraction",
-                &format!("{:.6}", sample.fraction_above_gate),
-            ),
-            string_entry("peak_value", &format!("{:.6}", sample.peak_value)),
-            string_entry("peak_at_unix_nano", &sample.peak_at_unix_nano.to_string()),
-        ],
-        ..Default::default()
-    }
-}
-
-fn string_entry(key: &str, value: &str) -> StringMapEntry {
-    StringMapEntry {
-        key: key.to_string(),
-        value: value.to_string(),
-    }
-}
-
-fn compact_latest_by_series(
-    candidates: Vec<EmissionCandidate>,
-    accounting: &mut EmissionAccounting,
-) -> Vec<EmissionCandidate> {
-    let mut groups: BTreeMap<String, Vec<EmissionCandidate>> = BTreeMap::new();
-    for candidate in candidates {
-        groups
-            .entry(candidate.series_key.clone())
-            .or_default()
-            .push(candidate);
-    }
-
-    let mut compacted = Vec::new();
-    for (_series_key, mut group) in groups {
-        if group.len() == 1 {
-            compacted.push(group.remove(0));
-            continue;
-        }
-
-        let open_then_clear = group
-            .first()
-            .is_some_and(|candidate| candidate.transition == AnomalyTransition::Open)
-            && group
-                .last()
-                .is_some_and(|candidate| candidate.transition == AnomalyTransition::Clear);
-
-        if open_then_clear {
-            for candidate in &group {
-                accounting.account_compacted(candidate);
-            }
-            continue;
-        }
-
-        let keep_index = group.len() - 1;
-        for (index, candidate) in group.into_iter().enumerate() {
-            if index == keep_index {
-                compacted.push(candidate);
-            } else {
-                accounting.account_compacted(&candidate);
-            }
-        }
-    }
-
-    compacted
-}
-
-fn apply_emission_budget(
-    mut candidates: Vec<EmissionCandidate>,
-    budget_per_tick: usize,
-    accounting: &mut EmissionAccounting,
-) -> Vec<EmissionCandidate> {
-    let mut selected = Vec::new();
-    let mut non_clear = Vec::new();
-
-    for candidate in candidates.drain(..) {
-        if candidate.transition == AnomalyTransition::Clear {
-            selected.push(candidate);
-        } else {
-            non_clear.push(candidate);
-        }
-    }
-
-    sort_candidates_for_budget(&mut non_clear);
-
-    let budget = budget_per_tick.max(1);
-    let open_reserve = ((budget * OPEN_RESERVE_PERCENT).div_ceil(100)).max(1);
-    let mut selected_non_clear = HashSet::new();
-    let mut remaining = budget;
-    let mut reserved_opens = open_reserve.min(budget);
-
-    for (index, candidate) in non_clear.iter().enumerate() {
-        if remaining == 0 || reserved_opens == 0 {
-            break;
-        }
-        if candidate.transition == AnomalyTransition::Open {
-            selected_non_clear.insert(index);
-            remaining -= 1;
-            reserved_opens -= 1;
-        }
-    }
-
-    for (index, _candidate) in non_clear.iter().enumerate() {
-        if remaining == 0 {
-            break;
-        }
-        if selected_non_clear.insert(index) {
-            remaining -= 1;
-        }
-    }
-
-    for (index, candidate) in non_clear.into_iter().enumerate() {
-        if selected_non_clear.contains(&index) {
-            selected.push(candidate);
-        } else {
-            accounting.account_budget(&candidate);
-        }
-    }
-
-    selected
-}
-
-fn sort_candidates_for_budget(candidates: &mut [EmissionCandidate]) {
-    candidates.sort_by(|left, right| {
-        candidate_priority(left)
-            .cmp(&candidate_priority(right))
-            .then_with(|| right.severity_id.cmp(&left.severity_id))
-            .then_with(|| left.observed_at_unix_nano.cmp(&right.observed_at_unix_nano))
-            .then_with(|| left.series_key.cmp(&right.series_key))
-    });
-}
-
-fn candidate_priority(candidate: &EmissionCandidate) -> u8 {
-    match candidate.transition {
-        AnomalyTransition::Clear => 0,
-        AnomalyTransition::Open if candidate.severity_id >= 4 => 1,
-        AnomalyTransition::Open => 2,
-        AnomalyTransition::Update => 3,
-        AnomalyTransition::None => 4,
-    }
-}
-
-fn record_severity_id(record: &TelemetryRecord) -> i64 {
-    serde_json::from_slice::<serde_json::Value>(&record.payload)
-        .ok()
-        .and_then(|event| event.get("severity_id").and_then(serde_json::Value::as_i64))
-        .unwrap_or(0)
 }
 
 pub(crate) fn telemetry_stream_from_receiver(

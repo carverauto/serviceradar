@@ -26,66 +26,20 @@ defmodule ServiceRadar.Inventory.Interface do
   @devices_view_check {ActorHasPermission, permission: "devices.view"}
   @devices_update_check {ActorHasPermission, permission: "devices.update"}
   @devices_delete_check {ActorHasPermission, permission: "devices.delete"}
-  @interface_fields [
-    :timestamp,
-    :device_id,
-    :interface_uid,
-    :agent_id,
-    :gateway_id,
-    :device_ip,
-    :if_index,
-    :if_name,
-    :if_descr,
-    :if_alias,
-    :if_speed,
-    :speed_bps,
-    :if_phys_address,
-    :ip_addresses,
-    :if_admin_status,
-    :if_oper_status,
-    :oper_status_changed_at,
-    :prev_if_oper_status,
-    :last_up_at,
-    :if_type,
-    :if_type_name,
-    :interface_kind,
-    :classifications,
-    :classification_meta,
-    :classification_source,
-    :mtu,
-    :duplex,
-    :metadata,
-    :available_metrics,
-    :partition,
-    :created_at
-  ]
+  @interface_fields ~w(
+    timestamp device_id interface_uid agent_id gateway_id device_ip if_index if_name if_descr
+    if_alias if_speed speed_bps if_phys_address ip_addresses if_admin_status if_oper_status
+    oper_status_changed_at prev_if_oper_status last_up_at if_type if_type_name interface_kind
+    classifications classification_meta classification_source mtu duplex metadata
+    available_metrics partition created_at
+  )a
   @device_fields [:device_id]
-  @mapper_upsert_fields [
-    :timestamp,
-    :agent_id,
-    :gateway_id,
-    :partition,
-    :device_ip,
-    :if_index,
-    :if_name,
-    :if_descr,
-    :if_alias,
-    :if_speed,
-    :speed_bps,
-    :if_phys_address,
-    :ip_addresses,
-    :if_admin_status,
-    :if_type,
-    :if_type_name,
-    :interface_kind,
-    :classifications,
-    :classification_meta,
-    :classification_source,
-    :mtu,
-    :duplex,
-    :metadata,
-    :available_metrics
-  ]
+  @mapper_upsert_fields ~w(
+    timestamp agent_id gateway_id partition device_ip if_index if_name if_descr if_alias if_speed
+    speed_bps if_phys_address ip_addresses if_admin_status if_type if_type_name interface_kind
+    classifications classification_meta classification_source mtu duplex metadata
+    available_metrics
+  )a
 
   postgres do
     table "discovered_interfaces"
@@ -129,24 +83,11 @@ defmodule ServiceRadar.Inventory.Interface do
     create :observe_host do
       description "Refresh an indexed host observation without replacing another source's MAC"
 
-      accept [
-        :timestamp,
-        :created_at,
-        :agent_id,
-        :gateway_id,
-        :partition,
-        :device_id,
-        :interface_uid,
-        :if_index,
-        :if_name,
-        :if_oper_status,
-        :oper_status_changed_at,
-        :prev_if_oper_status,
-        :last_up_at,
-        :interface_kind,
-        :if_phys_address,
-        :metadata
-      ]
+      accept ~w(
+        timestamp created_at agent_id gateway_id partition device_id interface_uid if_index
+        if_name if_oper_status oper_status_changed_at prev_if_oper_status last_up_at
+        interface_kind if_phys_address metadata
+      )a
 
       upsert? true
       upsert_identity :unique_interface
@@ -157,7 +98,8 @@ defmodule ServiceRadar.Inventory.Interface do
       change atomic_update(
                :if_phys_address,
                expr(
-                 if get_path(metadata, ["source"]) == "sysmon" or is_nil(if_phys_address) do
+                 if get_path(metadata, ["source"]) in ["sysmon", "state_v1"] or
+                      is_nil(if_phys_address) do
                    upsert_conflict(:if_phys_address)
                  else
                    if_phys_address
@@ -551,25 +493,7 @@ defmodule ServiceRadar.Inventory.Interface do
     end
   end
 
-  @doc "Initial operational-status transition fields for a newly observed interface row."
-  @spec initial_oper_status_timestamps(integer() | nil, DateTime.t() | nil) :: %{
-          oper_status_changed_at: DateTime.t() | nil,
-          prev_if_oper_status: nil,
-          last_up_at: DateTime.t() | nil
-        }
-  def initial_oper_status_timestamps(status, %DateTime{} = observed_at) when is_integer(status) do
-    ts = observed_at |> DateTime.truncate(:second) |> Map.put(:microsecond, {0, 6})
-
-    %{
-      oper_status_changed_at: ts,
-      prev_if_oper_status: nil,
-      last_up_at: if(status == 1, do: ts)
-    }
-  end
-
-  def initial_oper_status_timestamps(_status, _observed_at) do
-    %{oper_status_changed_at: nil, prev_if_oper_status: nil, last_up_at: nil}
-  end
+  defdelegate initial_oper_status_timestamps(status, observed_at), to: OperStatusTransition
 
   @doc "Whether a host port name encodes a dedicated guest and NIC slot."
   def guest_port_name?(name) when is_binary(name),

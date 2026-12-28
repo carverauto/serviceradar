@@ -91,26 +91,52 @@ pub(crate) fn write_any_value_body(bytes: &[u8], dst: &mut String) -> Result<boo
     let Some(field) = last_any_value(bytes)? else {
         return Ok(false);
     };
+    write_body_field(field, dst, DisplayMode::Ordinary)?;
+    Ok(true)
+}
+
+pub(super) fn write_body_field(
+    field: AnyValueField<'_>,
+    dst: &mut String,
+    mode: DisplayMode,
+) -> Result<(), WireError> {
+    // Ordinary log bodies have historically counted depth from the first
+    // child. Collector envelopes count the root value, like their attributes.
+    let depth = u8::from(mode == DisplayMode::Collector);
     match field {
         AnyValueField::Str(s) => dst.push_str(s),
         AnyValueField::Bool(b) => dst.push_str(if b { "true" } else { "false" }),
         AnyValueField::Int(v) => {
             let _ = write!(dst, "{v}");
         }
-        AnyValueField::Double(f) => push_json_f64(dst, f),
-        AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, 0, DisplayMode::Ordinary)?,
-        AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, DisplayMode::Ordinary, 0)?,
+        AnyValueField::Double(f) => push_json_f64(dst, f, mode),
+        AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, depth, mode)?,
+        AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, mode, depth)?,
         AnyValueField::Bytes(raw) => push_base64_str(dst, raw),
     }
-    Ok(true)
+    Ok(())
 }
 
 #[inline]
-fn push_json_f64(dst: &mut String, f: f64) {
-    if f.is_finite() {
-        let _ = write!(dst, "{f}");
-    } else {
+fn push_json_f64(dst: &mut String, f: f64, mode: DisplayMode) {
+    if !f.is_finite() {
         dst.push_str("null");
+    } else if mode == DisplayMode::Collector {
+        struct Ascii<'a>(&'a mut String);
+        impl std::io::Write for Ascii<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .push_str(std::str::from_utf8(bytes).map_err(std::io::Error::other)?);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let _ = serde_json::to_writer(Ascii(dst), &f);
+    } else {
+        let _ = write!(dst, "{f}");
     }
 }
 
@@ -144,7 +170,7 @@ pub(super) fn write_any_value_json(
         Some(AnyValueField::Int(v)) => {
             let _ = write!(dst, "{v}");
         }
-        Some(AnyValueField::Double(f)) => push_json_f64(dst, f),
+        Some(AnyValueField::Double(f)) => push_json_f64(dst, f, mode),
         Some(AnyValueField::Array(arr)) => write_otlp_array_json(arr, dst, depth + 1, mode)?,
         Some(AnyValueField::KvList(kvl)) => {
             write_otlp_kvlist_json(kvl, dst, mode, depth + 1)?;

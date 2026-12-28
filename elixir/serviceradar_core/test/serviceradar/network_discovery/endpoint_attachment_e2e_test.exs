@@ -15,6 +15,8 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentE2ETest do
 
   use ServiceRadar.DataCase, async: false
 
+  import Ecto.Query, only: [from: 2]
+
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
@@ -22,8 +24,12 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentE2ETest do
   alias ServiceRadar.Inventory.Identity.Ids
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild.DgraphRebuild
+  alias ServiceRadar.NetworkDiscovery.TopologyProjectionWorker
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.DgraphScratch
 
   @moduletag :integration
 
@@ -124,6 +130,48 @@ defmodule ServiceRadar.NetworkDiscovery.EndpointAttachmentE2ETest do
     assert tombstone.deleted_at
     assert tombstone.identity_purged_at
     assert tombstone.metadata["_seed_successor"] == successor
+  end
+
+  @tag skip: DgraphScratch.fixture_state() == :unconfigured
+  test "the resolved endpoint survives a Dgraph rebuild as attachment evidence", %{
+    endpoint_uid: endpoint_uid
+  } do
+    :ok = DgraphScratch.setup_scratch()
+    assert :ok = MapperResultsIngestor.ingest_topology(Jason.encode!([fdb_payload()]), %{})
+
+    job =
+      Repo.one!(
+        from(j in Oban.Job,
+          where: j.worker == "ServiceRadar.NetworkDiscovery.TopologyProjectionWorker",
+          where: j.args["device_id"] == ^@switch_uid,
+          where: j.state in ["available", "scheduled", "retryable"]
+        ),
+        prefix: "platform"
+      )
+
+    assert :ok = TopologyProjectionWorker.perform(job)
+    assert_attachment(endpoint_uid)
+
+    assert {:ok,
+            %{
+              lock_skipped: false,
+              mapper_evidence_edges: 1,
+              after_prune_edges: 0,
+              input_fingerprint: "dgraph:" <> _,
+              same_port_demotions: {:ok, _}
+            }} = CanonicalRebuild.rebuild_canonical_links_from_current_with_stats()
+
+    assert_attachment(endpoint_uid)
+  end
+
+  # Dgraph keeps ATTACHED_TO alongside the canonical backbone. An endpoint
+  # must survive rebuild without becoming a traversable backbone adjacency.
+  defp assert_attachment(endpoint_uid) do
+    pair = MapSet.new([@switch_uid, endpoint_uid])
+    matches = fn edge -> MapSet.new([edge.source, edge.target]) == pair end
+    assert {:ok, inputs} = DgraphRebuild.read_inputs()
+    assert [%{relation: "ATTACHED_TO"}] = Enum.filter(inputs.evidence, matches)
+    refute Enum.any?(inputs.canonical, matches)
   end
 
   defp fdb_payload do

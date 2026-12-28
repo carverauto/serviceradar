@@ -67,6 +67,7 @@ rust_test(
         cargo_only = True,
         normal_dev = True,
     ) + [
+        "//rust/addon-sdk:addon_sdk",
         "//rust/snmp-mib:snmp_mib",
         "//rust/snmp-trap:snmp_trap",
     ],
@@ -76,7 +77,10 @@ _INTEGRATION_TEST_DEPS = all_crate_deps(
     cargo_only = True,
     normal = True,
     normal_dev = True,
-) + [":serviceradar_telemetry_writer"] + _WORKSPACE_DEPS
+) + [
+    ":serviceradar_telemetry_writer",
+    "//rust/addon-sdk:addon_sdk",
+] + _WORKSPACE_DEPS
 
 rust_binary(
     name = "telemetry_row_fixture",
@@ -139,6 +143,20 @@ rust_test(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
     ],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "collector_fields_test",
+    srcs = [
+        "tests/collector_fields.rs",
+        "tests/collector_fields/otlp.rs",
+    ],
+    crate_root = "tests/collector_fields.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
+    },
     deps = _INTEGRATION_TEST_DEPS,
 )
 

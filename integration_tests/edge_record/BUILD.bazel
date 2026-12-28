@@ -122,6 +122,7 @@ go_test(
         "//go/cmd/agent",
         "//rust/integration-db:describe_shard",
         "//rust/integration-db:provision_generation_edge_record",
+        "//rust/telemetry-writer:serviceradar-telemetry-writer",
     ],
     # Names this target's own clone for both subprocesses above: describe_shard reads it directly,
     # and the harness passes it to provision_generation_edge_record as its clone shard list.
@@ -138,6 +139,7 @@ go_test(
         "github.com/carverauto/serviceradar/integration_tests/edge_record.agentBinaryRlocation": "$(rlocationpath //go/cmd/agent)",
         "github.com/carverauto/serviceradar/integration_tests/edge_record.describeShardRlocation": "$(rlocationpath //rust/integration-db:describe_shard)",
         "github.com/carverauto/serviceradar/integration_tests/edge_record.provisionShardRlocation": "$(rlocationpath //rust/integration-db:provision_generation_edge_record)",
+        "github.com/carverauto/serviceradar/integration_tests/edge_record.telemetryWriterBinaryRlocation": "$(rlocationpath //rust/telemetry-writer:serviceradar-telemetry-writer)",
     },
     deps = _HARNESS_DEPS,
 )

@@ -44,12 +44,11 @@ characters. Registry checks compare the full identity, so a truncated-name
 collision cannot authorize reuse.
 
 The policy intentionally selects `full_replay`: cold generation construction
-executes every migration. Existing baseline metadata has an SQL checksum and
-`included_through`, but no historical migration content provenance. Checking that
-checksum does not prove that an edited historical migration is represented by the
-baseline. `covered_migrations.digest` records current covered source contents for
-future comparisons; it supplies no missing historical evidence. Baseline files
-are still hashed and invalidate identity when changed.
+executes every migration. The baseline records migration versions but cannot
+prove which revision of an edited migration ran. See the
+[manifest contract](../build/schema_template/README.md#wire-contract) for what
+`covered_migrations.digest` includes. Changes to either baseline file still
+invalidate template identity.
 
 Full replay does not replace cold baseline qualification. The production bootstrap
 path must still pass its separate cold-baseline checks, including diagnosis of the

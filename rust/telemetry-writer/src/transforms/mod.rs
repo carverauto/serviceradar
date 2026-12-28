@@ -132,6 +132,7 @@ pub struct TransformOutputs {
     alert_pool: Vec<StateInput>,
     fact_pool: Vec<StateInput>,
     catalog_pool: Vec<StateInput>,
+    prediction_pool: Vec<StateInput>,
     trace_pool: Vec<StateInput>,
     interface_pool: Vec<StateInput>,
     bgp_pool: Vec<StateInput>,
@@ -170,6 +171,7 @@ impl TransformOutputs {
             alert_pool: Vec::new(),
             fact_pool: Vec::new(),
             catalog_pool: Vec::new(),
+            prediction_pool: Vec::new(),
             trace_pool: Vec::new(),
             interface_pool: Vec::new(),
             bgp_pool: Vec::new(),
@@ -281,6 +283,12 @@ impl TransformOutputs {
                 if self.catalog_pool.len() < MAX_POOLED_OUTPUTS =>
             {
                 self.catalog_pool.push(input)
+            }
+            Some(Payload::AnalyticsPredictionInput(prediction))
+                if self.prediction_pool.len() < 256
+                    && control_signals::reusable_prediction(&input, prediction) =>
+            {
+                self.prediction_pool.push(input)
             }
             Some(Payload::TraceSummaryRefreshRequest(_)) => self.trace_pool.push(input),
             Some(Payload::NetflowInterfaceCacheEntry(_)) => self.interface_pool.push(input),
@@ -455,23 +463,5 @@ fn is_expected_ignored_subject(subject: &str) -> bool {
     EXPECTED_IGNORED_SUBJECTS.contains(&subject)
 }
 
-#[test]
-fn output_recycling_retains_at_most_one_queue_of_each_kind() {
-    use serviceradar_telemetry_proto::{ServiceCatalogObservation, state_input::Payload};
-
-    let mut out = TransformOutputs::default();
-    for _ in 0..4_097 {
-        out.candidates.push(Candidate::default());
-        out.deferred_candidates.push(Candidate::default());
-        out.state_inputs.push(StateInput {
-            payload: Some(Payload::ServiceCatalogObservation(
-                ServiceCatalogObservation::default(),
-            )),
-            ..Default::default()
-        });
-    }
-    out.clear();
-    assert!(out.is_empty());
-    assert_eq!(out.candidate_pool.len(), 4_096);
-    assert_eq!(out.catalog_pool.len(), 4_096);
-}
+#[cfg(test)]
+mod output_tests;

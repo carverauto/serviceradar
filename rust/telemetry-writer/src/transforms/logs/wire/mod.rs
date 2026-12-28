@@ -16,7 +16,9 @@
 //! re-exported formatting / OTLP KeyValue helpers.
 
 mod format;
+mod log_fields;
 mod otel_id;
+pub(crate) use log_fields::LogFields;
 mod otlp_kv;
 mod otlp_maps;
 mod otlp_resource;

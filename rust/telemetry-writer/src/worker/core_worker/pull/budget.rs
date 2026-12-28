@@ -26,6 +26,8 @@ use crate::worker::routing::{
 
 const REBIND_INITIAL: Duration = Duration::from_millis(250);
 const REBIND_MAX: Duration = Duration::from_secs(10);
+const PULL_TERMINATED_BACKOFF_INITIAL: Duration = Duration::from_millis(250);
+const PULL_TERMINATED_BACKOFF_MAX: Duration = Duration::from_secs(2);
 
 pub(in crate::worker::core_worker) struct BindingState {
     pub(in crate::worker::core_worker) binding: Binding,
@@ -41,6 +43,9 @@ pub(in crate::worker::core_worker) struct BindingState {
     pub(super) bind_backoff: Duration,
     pub(super) held_usage: (usize, usize),
     pub(super) pending: (Instant, u64),
+    pub(super) last_pull_delivered: bool,
+    pub(in crate::worker::core_worker) next_pull_at: Option<Instant>,
+    pub(super) pull_backoff: Duration,
 }
 
 impl BindingState {
@@ -63,7 +68,14 @@ impl BindingState {
             bind_backoff: REBIND_INITIAL,
             held_usage: (0, 0),
             pending: (Instant::now(), 0),
+            last_pull_delivered: false,
+            next_pull_at: None,
+            pull_backoff: PULL_TERMINATED_BACKOFF_INITIAL,
         }
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.pending.1 > 0 || self.last_pull_delivered
     }
 
     pub(super) fn usage(&self, draining: bool) -> PullBudgetUsage {
@@ -75,7 +87,7 @@ impl BindingState {
         if let Some(session) = &self.session {
             usage.reservation_shares = 1;
             if self.consumer.is_some() && !draining {
-                if self.pending.1 > 0 {
+                if self.is_busy() {
                     usage.busy_shares = 1;
                 }
                 usage.reserve_for_large_pull(session.capacity(), false);
@@ -91,13 +103,57 @@ impl BindingState {
         usage
     }
 
+    pub(super) fn observe_delivery(&mut self, pending: u64, now: Instant) {
+        self.pending = (now, pending);
+        self.last_pull_delivered = true;
+        self.next_pull_at = None;
+        self.pull_backoff = PULL_TERMINATED_BACKOFF_INITIAL;
+    }
+
     pub(super) fn observe_idle(&mut self) {
-        use jetstream_pull::PullSettlementReason::{Expired, ServerNoMessages, ServerTimeout};
-        if let Some(session) = &self.session
-            && !session.capacity().has_active_pull()
-            && session.last_settlement().is_some_and(|s| matches!(s.reason, Expired | ServerNoMessages | ServerTimeout))
-        {
-            self.pending = (Instant::now(), 0);
+        let Some(session) = &self.session else {
+            return;
+        };
+        if session.capacity().has_active_pull() {
+            return;
+        }
+        let Some(settlement) = session.last_settlement() else {
+            return;
+        };
+        let reason = settlement.reason.clone();
+        let received = settlement.received_messages;
+        self.apply_settlement(&reason, received, Instant::now());
+    }
+
+    pub(super) fn apply_settlement(
+        &mut self,
+        reason: &PullSettlementReason,
+        received_messages: usize,
+        now: Instant,
+    ) {
+        use PullSettlementReason::{Expired, ServerNoMessages, ServerTerminated, ServerTimeout};
+        match reason {
+            Expired | ServerNoMessages | ServerTimeout => {
+                self.pending = (now, 0);
+                self.last_pull_delivered = false;
+                self.next_pull_at = None;
+                self.pull_backoff = PULL_TERMINATED_BACKOFF_INITIAL;
+            }
+            ServerTerminated(desc) => {
+                let delay = self.pull_backoff;
+                self.next_pull_at = Some(now + delay);
+                self.pull_backoff = (delay * 2).min(PULL_TERMINATED_BACKOFF_MAX);
+                if received_messages == 0 {
+                    self.last_pull_delivered = false;
+                }
+                tracing::debug!(
+                    consumer = %self.durable,
+                    description = %desc,
+                    backoff_ms = delay.as_millis() as u64,
+                    "pull terminated by broker; backing off"
+                );
+            }
+            _ => {}
         }
     }
 
@@ -141,6 +197,9 @@ impl BindingState {
             session.settle_active_pull(PullSettlementReason::Cancelled);
         }
         self.consumer = None;
+        self.last_pull_delivered = false;
+        self.next_pull_at = None;
+        self.pull_backoff = PULL_TERMINATED_BACKOFF_INITIAL;
         self.next_bind_at = Instant::now() + self.bind_backoff;
         self.bind_backoff = (self.bind_backoff * 2).min(REBIND_MAX);
     }
@@ -155,6 +214,9 @@ impl BindingState {
         if let Some(consumer) = self.consumer.as_mut() {
             consumer.mark_unbound();
         }
+        self.last_pull_delivered = false;
+        self.next_pull_at = None;
+        self.pull_backoff = PULL_TERMINATED_BACKOFF_INITIAL;
         self.next_bind_at = now + self.bind_backoff;
         self.bind_backoff = (self.bind_backoff * 2).min(REBIND_MAX);
     }

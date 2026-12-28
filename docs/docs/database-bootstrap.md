@@ -8,8 +8,7 @@ ServiceRadar uses two database startup paths:
 
 - Fresh installs apply the committed platform schema baseline from
   `elixir/serviceradar_core/priv/repo/baseline/`.
-- Existing installs run only pending migrations after their recorded migration
-  ledger state.
+- Existing installs use the migration ledgers to identify pending migrations.
 
 The baseline path exists so a new database gets the current schema directly
 instead of replaying every historical upgrade migration. Upgrade migrations
@@ -23,19 +22,26 @@ objects beyond bootstrap metadata and no migration ledger rows.
 
 For an empty database, startup:
 
-1. Verifies the baseline checksum from `metadata.json`.
+1. Verifies the baseline checksum and validates `migration_versions` in
+   `metadata.json` against the migration files on disk.
 2. Applies `platform_schema.sql` through the core Postgrex connection.
-3. Records every migration included in the baseline marker in the repository's
-   configured migration ledger. The ledger selection contract is documented in
+3. Records only the listed versions as applied in the configured migration
+   ledger. The ledger selection contract is documented in
    [`SchemaBootstrap.migration_ledger_table/1`](https://github.com/carverauto/serviceradar/blob/staging/elixir/serviceradar_core/lib/serviceradar/repo/schema_bootstrap.ex).
 4. Records the applied baseline in `platform.serviceradar_schema_baselines`.
-5. Runs any migrations newer than the baseline marker.
+5. Runs every unlisted migration. The `included_through` field gives the
+   highest listed version. A migration merged after the snapshot still runs
+   even if its timestamp is earlier.
 
 ## Existing Install
 
 If `platform.schema_migrations`, `platform.ash_schema_migrations`, or legacy
 `public.schema_migrations` contains migration rows, startup does not apply the
-baseline. It preserves the upgrade path and runs pending migrations normally.
+baseline. It runs pending migrations normally.
+
+For databases that recorded the affected December 2026 snapshot, a repair migration
+checks for missing tables and indexes and reuses the original migrations to
+restore them. Rolling back the repair leaves those objects and their data intact.
 
 ## Ambiguous State
 
