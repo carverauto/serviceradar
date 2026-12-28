@@ -27,7 +27,6 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   alias ServiceRadar.Monitoring.OcsfEvent
   alias ServiceRadar.NATS.Channels
   alias ServiceRadar.NATS.DurablePublish
-  alias ServiceRadar.TelemetryWriter.StateOwners.DeterministicUUID
 
   require Logger
 
@@ -153,7 +152,6 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   Generates a writer-compatible RFC 9562 UUIDv7 event ID for `time`.
   """
   @spec generate_id(DateTime.t() | String.t() | nil) :: String.t()
-  def generate_id(time \\ DateTime.utc_now())
   def generate_id(%DateTime{} = time), do: generate_v7_for_datetime(time)
 
   def generate_id(time) when is_binary(time) do
@@ -164,15 +162,6 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
   end
 
   def generate_id(_time), do: Ash.UUIDv7.generate()
-
-  @doc """
-  Derives a deterministic RFC 9562 UUIDv7 event ID from `time` and `seed`.
-  """
-  @spec deterministic_id(DateTime.t() | integer(), iodata()) :: String.t()
-  def deterministic_id(%DateTime{} = time, seed),
-    do: DeterministicUUID.v7(DateTime.to_unix(time, :millisecond), seed)
-
-  def deterministic_id(ts_ms, seed) when is_integer(ts_ms), do: DeterministicUUID.v7(ts_ms, seed)
 
   defp durable_publish(event, subject, opts) do
     publish = Keyword.get(opts, :publish, &DurablePublish.publish/3)
@@ -204,10 +193,7 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
       |> Map.put(:id, id)
       |> Map.put(:time, time)
 
-    fields =
-      defaults
-      |> Map.merge(fields, fn _field, default, value -> value || default end)
-      |> Map.update!(:id, &canonical_id/1)
+    fields = Map.merge(defaults, fields, fn _field, default, value -> value || default end)
 
     struct(OcsfEvent, fields)
   end
@@ -219,11 +205,6 @@ defmodule ServiceRadar.Events.OcsfEventPublisher do
       Ash.UUIDv7.generate(~U[1970-01-01 00:00:00Z])
     end
   end
-
-  # Producers building rows for a raw insert carry the id as 16 raw bytes; the
-  # event travels as JSON, so it is published in its canonical text form.
-  defp canonical_id(<<_::128>> = raw), do: Ecto.UUID.load!(raw)
-  defp canonical_id(id), do: id
 
   # Every field is sent, null included, so the writer stores exactly what the
   # producer set: it fills `log_name` and `raw_data` only when the key is

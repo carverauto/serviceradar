@@ -91,19 +91,19 @@ defmodule ServiceRadar.Events.OcsfEventPublisherTest do
              ~U[1969-12-31 23:59:59Z] |> OcsfEventPublisher.generate_id() |> Ecto.UUID.dump!()
   end
 
-  test "deterministic_id mints a replay-stable RFC 9562 UUIDv7" do
-    time = ~U[2026-01-15 10:00:00.123456Z]
-    expected_ms = DateTime.to_unix(time, :millisecond)
-    id = OcsfEventPublisher.deterministic_id(time, "endpoint_inventory:agent-1:scan-1")
+  test "a sixteen-byte text ID stays identical on the wire and in the message ID" do
+    id = "camera-event-123"
+    assert byte_size(id) == 16
 
-    assert <<^expected_ms::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(id)
-    assert OcsfEventPublisher.deterministic_id(time, "endpoint_inventory:agent-1:scan-1") == id
-    refute OcsfEventPublisher.deterministic_id(time, "endpoint_inventory:agent-1:scan-2") == id
+    assert {:ok, %{id: ^id}} =
+             OcsfEventPublisher.publish(Map.put(@attrs, :id, id),
+               family: :camera,
+               publish: capture_publish(),
+               suppress?: &never_suppress/1
+             )
 
-    refute OcsfEventPublisher.deterministic_id(
-             DateTime.add(time, 1, :millisecond),
-             "endpoint_inventory:agent-1:scan-1"
-           ) == id
+    assert_received {:published, "events.internal.camera", %{"id" => ^id}, opts}
+    assert opts[:msg_id] == id
   end
 
   test "an out-of-service device produces no event" do

@@ -15,6 +15,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   alias ServiceRadar.Inventory.EndpointInventoryHistory
   alias ServiceRadar.Inventory.EndpointInventoryPackageSet
   alias ServiceRadar.Inventory.EndpointInventoryPayload, as: Payload
+  alias ServiceRadar.Inventory.EndpointInventoryScanEvent
   alias ServiceRadar.Inventory.EndpointInventoryTelemetry
   alias ServiceRadar.Inventory.EndpointInventoryVulnerabilityRisk
   alias ServiceRadar.Inventory.EndpointPackageSets
@@ -1000,7 +1001,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp insert_scan_activity_event(scan_ref, context) do
     event_time = context.last_scan_at || context.ingested_at || context.now
-    event_uuid = endpoint_inventory_scan_event_uuid(context, event_time)
+    event_uuid = EndpointInventoryScanEvent.id(context, event_time)
     activity_id = endpoint_inventory_scan_activity_id(context)
     status_id = endpoint_inventory_scan_status_id(context)
     severity_id = endpoint_inventory_scan_severity_id(context)
@@ -1134,22 +1135,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         "ocsf_class" => "scan_activity"
       }
     }
-  end
-
-  defp endpoint_inventory_scan_event_uuid(context, event_time) do
-    seed =
-      Enum.join(
-        [
-          "endpoint_inventory",
-          context.agent_id,
-          context.scan_id,
-          Payload.iso8601(context.last_scan_at),
-          context.state
-        ],
-        ":"
-      )
-
-    OcsfEventPublisher.deterministic_id(event_time, seed)
   end
 
   # Returns whether the scan is current once the device's other scans were compared.
