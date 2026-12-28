@@ -52,7 +52,11 @@ fn build_bindings_uses_per_block_durables_for_ordered_streams_and_shared_for_uno
 
 #[test]
 fn binding_eligibility_gates_ordered_streams_on_held_lease_and_cutover() {
-    let bindings = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::SnmpTraps, DatasetId::K8sNodes], &[5]);
+    let bindings = build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::SnmpTraps, DatasetId::K8sNodes], &[0, 1]);
+    assert!(
+        build_bindings(DEFAULT_CONSUMER_BASE, &[DatasetId::SnmpTraps], &[5]).is_empty(),
+        "single-leased SnmpTraps must bind only on block 0"
+    );
     for dataset in [DatasetId::EdgeRecord, DatasetId::EdgeRecordRecovery] {
         let edge = build_bindings(DEFAULT_CONSUMER_BASE, &[dataset], &[0, 1]);
         assert_eq!(edge.len(), 1);
@@ -62,6 +66,8 @@ fn binding_eligibility_gates_ordered_streams_on_held_lease_and_cutover() {
         assert!(binding_is_eligible(&edge[0], true, true));
     }
     let trap = &bindings[0];
+    assert_eq!(trap.durable, "serviceradar-event-writer-snmp-traps");
+    assert_eq!(trap.lease_block_id, Some(0));
     let k8s = &bindings[1];
 
     // Cutover closed blocks ordered alert-feeding stream even when lease is held.
@@ -268,7 +274,7 @@ fn custom_consumer_base_applies_only_to_shared_and_edge_durables() {
         "example-writer-edge-record",
         "example-writer-otel-traces",
         "serviceradar-event-writer-logs-b000",
-        "serviceradar-event-writer-snmp-traps-b000",
+        "serviceradar-event-writer-snmp-traps",
     ]);
 }
 

@@ -9,6 +9,19 @@
 {{- $natsResources := default (dict) $nats.resources -}}
 {{- $natsResourceLimits := default (dict) $natsResources.limits -}}
 {{- $natsResourceRequests := default (dict) $natsResources.requests -}}
+{{- $natsMemoryLimit := default "4Gi" $natsResourceLimits.memory -}}
+{{- $natsGoMemLimit := "" -}}
+{{- if $nats.gomemlimit -}}
+  {{- $natsGoMemLimit = toString $nats.gomemlimit -}}
+{{- else -}}
+  {{- $natsMemBytes := include "serviceradar.quantityBytes" $natsMemoryLimit | int64 -}}
+  {{- $natsGoMemLimitMiB := div (mul $natsMemBytes 80) 104857600 -}}
+  {{- if gt $natsGoMemLimitMiB 0 -}}
+    {{- $natsGoMemLimit = printf "%dMiB" $natsGoMemLimitMiB -}}
+  {{- else -}}
+    {{- $natsGoMemLimit = printf "%d" (div (mul $natsMemBytes 80) 100) -}}
+  {{- end -}}
+{{- end -}}
 {{- $persistence := default (dict) $nats.persistence -}}
 {{- $jetstream := default (dict) $nats.jetstream -}}
 {{- $replicas := int (default 1 $nats.replicas) -}}
@@ -365,6 +378,10 @@ spec:
               fieldPath: metadata.namespace
         - name: NATS_REPLICAS
           value: {{ $replicas | quote }}
+        {{- with $natsGoMemLimit }}
+        - name: GOMEMLIMIT
+          value: {{ . | quote }}
+        {{- end }}
         ports:
         - containerPort: 4222
           name: client
@@ -393,7 +410,7 @@ spec:
             {{- with $natsResourceLimits.cpu }}
             cpu: {{ . | quote }}
             {{- end }}
-            memory: {{ default "4Gi" $natsResourceLimits.memory | quote }}
+            memory: {{ $natsMemoryLimit | quote }}
           requests:
             cpu: {{ default "500m" $natsResourceRequests.cpu | quote }}
             memory: {{ default "1Gi" $natsResourceRequests.memory | quote }}

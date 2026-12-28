@@ -55,7 +55,9 @@ impl PendingSeenKeys {
         slot.clear();
         std::mem::swap(&mut keys.keys, &mut slot);
         keys.index.clear();
-        self.pending.insert(id, (count, slot));
+        if let Some((_, old)) = self.pending.insert(id, (count, slot)) {
+            self.free.push(old);
+        }
     }
 
     pub fn ack(&mut self, id: u32) {

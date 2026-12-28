@@ -583,6 +583,529 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
     end
   end
 
+  describe "Object store orphan GC, bucket capping, coordinator guard, and geo cache" do
+    test "ManifestKV.gc_orphaned_objects purges only unreferenced M/C subjects and aborts on errors" do
+      manifest_bucket = "TEST_KV"
+      payload_bucket = "TEST_OBJ"
+      live_obj = "network_tries/v10/aaa"
+      prev_obj = "network_tries/v9/bbb"
+      stale_prev_obj = "oui_table/v1/ccc"
+      orphan_obj = "network_tries/v8/ddd"
+
+      live_m = "$O.#{payload_bucket}.M.#{Base.url_encode64(live_obj)}"
+      prev_m = "$O.#{payload_bucket}.M.#{Base.url_encode64(prev_obj)}"
+      stale_prev_m = "$O.#{payload_bucket}.M.#{Base.url_encode64(stale_prev_obj)}"
+      orphan_m = "$O.#{payload_bucket}.M.#{Base.url_encode64(orphan_obj)}"
+
+      live_c = "$O.#{payload_bucket}.C.NUID_LIVE"
+      prev_c = "$O.#{payload_bucket}.C.NUID_PREV"
+      dup_c = "$O.#{payload_bucket}.C.NUID_DUP_RACE"
+      orphan_c = "$O.#{payload_bucket}.C.NUID_ORPHAN"
+
+      manifests = %{
+        "network_tries" => %{
+          "version" => 10,
+          "sha256" => "aaa",
+          "storage" => %{
+            "kind" => "object_store",
+            "bucket" => payload_bucket,
+            "object" => live_obj
+          },
+          "previous_storage" => %{
+            "kind" => "object_store",
+            "bucket" => payload_bucket,
+            "object" => prev_obj
+          }
+        },
+        "oui_table" => %{
+          "version" => 2,
+          "sha256" => "eee",
+          "storage" => %{
+            "kind" => "kv",
+            "bucket" => manifest_bucket,
+            "key" => "oui_table.v2.eee.payload"
+          },
+          "previous_storage" => %{
+            "kind" => "object_store",
+            "bucket" => payload_bucket,
+            "object" => stale_prev_obj
+          }
+        }
+      }
+
+      obj_metas = %{
+        live_m => %{"nuid" => "NUID_LIVE"},
+        prev_m => %{"nuid" => "NUID_PREV"}
+      }
+
+      all_subjects = %{
+        live_m => 1,
+        prev_m => 1,
+        orphan_m => 1,
+        live_c => 10,
+        prev_c => 10,
+        dup_c => 10,
+        orphan_c => 5,
+        "$OTHER.keep" => 1
+      }
+
+      {:ok, purged} = Agent.start_link(fn -> [] end)
+
+      request_fun = fn subject, body ->
+        decoded = if body == "", do: %{}, else: Jason.decode!(body)
+
+        cond do
+          subject == "$JS.API.STREAM.MSG.GET.OBJ_#{payload_bucket}" ->
+            target = decoded["last_by_subj"]
+
+            case Map.fetch(obj_metas, target) do
+              {:ok, meta} ->
+                {:ok,
+                 %{
+                   "message" => %{
+                     "seq" => 1,
+                     "data" => Base.encode64(Jason.encode!(meta))
+                   }
+                 }}
+
+              :error when target == stale_prev_m ->
+                {:error, %{"err_code" => 10_037, "code" => 404}}
+
+              :error ->
+                {:error, %{"err_code" => 10_037, "code" => 404}}
+            end
+
+          subject == "$JS.API.STREAM.INFO.OBJ_#{payload_bucket}" ->
+            {:ok, %{"state" => %{"subjects" => all_subjects, "messages" => 48}}}
+
+          subject == "$JS.API.STREAM.PURGE.OBJ_#{payload_bucket}" ->
+            filter = decoded["filter"]
+            Agent.update(purged, &[filter | &1])
+            {:ok, %{"purged" => Map.fetch!(all_subjects, filter)}}
+        end
+      end
+
+      kv_get = fn _bucket, name ->
+        case Map.fetch(manifests, name) do
+          {:ok, manifest} -> {:ok, {Jason.encode!(manifest), 1}}
+          :error -> {:ok, nil}
+        end
+      end
+
+      assert {:ok, %{purged_subjects: 3, purged_messages: 16}} =
+               ManifestKV.gc_orphaned_objects(
+                 :fake,
+                 manifest_bucket,
+                 payload_bucket,
+                 ["network_tries", "oui_table", "settings"],
+                 request_fun: request_fun,
+                 kv_get: kv_get
+               )
+
+      assert Enum.sort(Agent.get(purged, & &1)) == Enum.sort([orphan_m, dup_c, orphan_c])
+
+      # Safety guard 1: manifest fetch error aborts without purging.
+      Agent.update(purged, fn _ -> [] end)
+
+      failing_kv = fn _bucket, name ->
+        if name == "oui_table", do: {:error, :timeout}, else: kv_get.(manifest_bucket, name)
+      end
+
+      assert {:error, {:manifest_fetch_failed, "oui_table", :timeout}} =
+               ManifestKV.gc_orphaned_objects(
+                 :fake,
+                 manifest_bucket,
+                 payload_bucket,
+                 ["network_tries", "oui_table"],
+                 request_fun: request_fun,
+                 kv_get: failing_kv
+               )
+
+      assert Agent.get(purged, & &1) == []
+
+      # Safety guard 2: active (:current) object metadata failure aborts without purging.
+      failing_meta_req = fn subject, body ->
+        if subject == "$JS.API.STREAM.MSG.GET.OBJ_#{payload_bucket}" and
+             Jason.decode!(body)["last_by_subj"] == live_m do
+          {:error, :transient_nats_error}
+        else
+          request_fun.(subject, body)
+        end
+      end
+
+      assert {:error, {:object_meta_fetch_failed, ^live_m, :transient_nats_error}} =
+               ManifestKV.gc_orphaned_objects(
+                 :fake,
+                 manifest_bucket,
+                 payload_bucket,
+                 ["network_tries", "oui_table"],
+                 request_fun: failing_meta_req,
+                 kv_get: kv_get
+               )
+
+      assert Agent.get(purged, & &1) == []
+    end
+
+    test "SnapshotPublisher.ensure_buckets GCs orphans before capping an uncapped over-cap OBJ stream" do
+      suffix = System.unique_integer([:positive])
+      manifest_bucket = "TEST_SNAP_KV_#{suffix}"
+      payload_bucket = "TEST_SNAP_OBJ_#{suffix}"
+      cap = 1_000
+      live_obj = "network_tries/v1/aaa"
+      live_m = "$O.#{payload_bucket}.M.#{Base.url_encode64(live_obj)}"
+      live_c = "$O.#{payload_bucket}.C.NUID_KEEP"
+      orphan_c = "$O.#{payload_bucket}.C.NUID_LEAK"
+
+      {:ok, state} =
+        Agent.start_link(fn ->
+          %{
+            obj_max_bytes: -1,
+            obj_bytes: 5_000,
+            orphan_present?: true,
+            gc_enabled?: false,
+            events: []
+          }
+        end)
+
+      request_fun = fn subject, body ->
+        decoded = if body == "", do: %{}, else: Jason.decode!(body)
+
+        cond do
+          subject == "$JS.API.STREAM.INFO.KV_#{manifest_bucket}" ->
+            {:ok,
+             %{
+               "config" => %{
+                 "name" => "KV_#{manifest_bucket}",
+                 "max_bytes" => 4_096,
+                 "discard" => "new"
+               },
+               "state" => %{"bytes" => 100}
+             }}
+
+          subject == "$JS.API.STREAM.INFO.OBJ_#{payload_bucket}" ->
+            s = Agent.get(state, & &1)
+
+            subjects =
+              if s.orphan_present? do
+                %{live_m => 1, live_c => 1, orphan_c => 10}
+              else
+                %{live_m => 1, live_c => 1}
+              end
+
+            {:ok,
+             %{
+               "config" => %{
+                 "name" => "OBJ_#{payload_bucket}",
+                 "max_bytes" => s.obj_max_bytes,
+                 "discard" => "new"
+               },
+               "state" => %{
+                 "bytes" => s.obj_bytes,
+                 "messages" => Enum.sum(Map.values(subjects)),
+                 "subjects" => subjects
+               }
+             }}
+
+          subject == "$JS.API.STREAM.MSG.GET.OBJ_#{payload_bucket}" ->
+            if decoded["last_by_subj"] == live_m do
+              {:ok,
+               %{
+                 "message" => %{
+                   "seq" => 1,
+                   "data" => Base.encode64(Jason.encode!(%{"nuid" => "NUID_KEEP"}))
+                 }
+               }}
+            else
+              {:error, %{"err_code" => 10_037, "code" => 404}}
+            end
+
+          subject == "$JS.API.STREAM.PURGE.OBJ_#{payload_bucket}" ->
+            Agent.update(state, fn s ->
+              if s.gc_enabled? and decoded["filter"] == orphan_c do
+                %{
+                  s
+                  | orphan_present?: false,
+                    obj_bytes: 200,
+                    events: [{:purge, decoded["filter"]} | s.events]
+                }
+              else
+                %{s | events: [{:purge_blocked, decoded["filter"]} | s.events]}
+              end
+            end)
+
+            {:ok, %{"purged" => 10}}
+
+          subject == "$JS.API.STREAM.UPDATE.OBJ_#{payload_bucket}" ->
+            new_max = decoded["max_bytes"]
+
+            Agent.update(
+              state,
+              &%{&1 | obj_max_bytes: new_max, events: [{:update, new_max} | &1.events]}
+            )
+
+            {:ok, %{"config" => decoded}}
+        end
+      end
+
+      kv_get = fn _bucket, name ->
+        if name == "network_tries" do
+          manifest = %{
+            "version" => 1,
+            "sha256" => "aaa",
+            "storage" => %{
+              "kind" => "object_store",
+              "bucket" => payload_bucket,
+              "object" => live_obj
+            }
+          }
+
+          {:ok, {Jason.encode!(manifest), 1}}
+        else
+          {:ok, nil}
+        end
+      end
+
+      opts = [
+        manifest_bucket: manifest_bucket,
+        payload_bucket: payload_bucket,
+        kv_max_bytes: 4_096,
+        object_max_bytes: cap,
+        connect_fun: fn -> {:ok, :fake} end,
+        request_fun: request_fun,
+        kv_get: kv_get
+      ]
+
+      # Pass 1: GC does not drop bytes below cap -> holds without poisoning memoization.
+      assert :ok = SnapshotPublisher.ensure_buckets(opts)
+      assert Agent.get(state, & &1.obj_max_bytes) == -1
+      refute Enum.any?(Agent.get(state, & &1.events), &match?({:update, _}, &1))
+
+      # Pass 2: GC frees orphans -> retries cap and updates max_bytes to cap.
+      Agent.update(state, &%{&1 | gc_enabled?: true, events: []})
+      assert :ok = SnapshotPublisher.ensure_buckets(opts)
+      assert Agent.get(state, & &1.obj_max_bytes) == cap
+      assert Enum.reverse(Agent.get(state, & &1.events)) == [{:purge, orphan_c}, {:update, cap}]
+    end
+
+    test "SnapshotSyncWorker guards periodic :sync by coordinator and GCs on startup, object_store publish, 10th cycle, and same-digest CAS conflict" do
+      parent = self()
+      {:ok, coord} = Agent.start_link(fn -> false end)
+      {:ok, mode} = Agent.start_link(fn -> :idle end)
+      {:ok, kv} = Agent.start_link(fn -> %{} end)
+
+      large_payload = :binary.copy("x", SnapshotPublisher.inline_threshold_bytes() + 1)
+      large_sha = SnapshotPublisher.sha256_hex(large_payload)
+
+      {:ok, worker} =
+        SnapshotSyncWorker.start_link(
+          name: nil,
+          sync_on_boot: false,
+          interval_ms: 0,
+          coordinator_fun: fn -> Agent.get(coord, & &1) end,
+          ensure_buckets_fun: fn -> :ok end,
+          gc_fun: fn ->
+            send(parent, :gc)
+            {:ok, %{purged_subjects: 0, purged_messages: 0}}
+          end,
+          fetch_manifest_fun: fn name ->
+            {:ok, Agent.get(kv, &Map.get(&1, name))}
+          end,
+          publish_opts: [
+            kv_put: fn _b, _k, _v -> :ok end,
+            object_put: fn _b, _o, _v -> :ok end,
+            kv_put_cas: fn _b, name, json, expected ->
+              manifest = Jason.decode!(json)
+              curr_mode = Agent.get(mode, & &1)
+
+              if curr_mode == :conflict_same_digest and name == "network_tries" do
+                Agent.update(mode, fn _ -> :publish_obj end)
+
+                Agent.update(kv, fn m ->
+                  Map.put(m, name, %{
+                    version: manifest["version"],
+                    sha256: large_sha,
+                    revision: expected + 1,
+                    manifest: manifest
+                  })
+                end)
+
+                {:error, {:cas_conflict, :race}}
+              else
+                rev = expected + 1
+
+                Agent.update(kv, fn m ->
+                  Map.put(m, name, %{
+                    version: manifest["version"],
+                    sha256: manifest["sha256"],
+                    revision: rev,
+                    manifest: manifest
+                  })
+                end)
+
+                {:ok, rev}
+              end
+            end
+          ],
+          loader_fun: fn ->
+            send(parent, :loaded)
+
+            case Agent.get(mode, & &1) do
+              :idle ->
+                {:ok, %{results: %{}, settings: nil}}
+
+              :publish_obj ->
+                {:ok, %{results: %{"network_tries" => {:ok, large_payload}}, settings: nil}}
+
+              :conflict_same_digest ->
+                {:ok, %{results: %{"network_tries" => {:ok, large_payload}}, settings: nil}}
+            end
+          end
+        )
+
+      # Non-coordinator skips periodic :sync.
+      send(worker, :sync)
+      refute_receive :loaded, 50
+      refute_receive :gc, 50
+
+      # Coordinator runs periodic :sync (cycle 1 -> startup GC).
+      Agent.update(coord, fn _ -> true end)
+      send(worker, :sync)
+      assert_receive :loaded
+      assert_receive :gc
+
+      # Cycles 2..9 idle -> no GC.
+      for _ <- 2..9 do
+        assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+        assert_receive :loaded
+        refute_receive :gc, 10
+      end
+
+      # Cycle 10 -> periodic GC.
+      assert {:ok, _} = SnapshotSyncWorker.sync(worker)
+      assert_receive :loaded
+      assert_receive :gc
+
+      # Publishing an object_store snapshot triggers GC.
+      Agent.update(mode, fn _ -> :publish_obj end)
+      assert {:ok, %{published: ["network_tries"]}} = SnapshotSyncWorker.sync(worker)
+      assert_receive :loaded
+      assert_receive :gc
+
+      # Same-digest CAS conflict on object_store still triggers GC.
+      Agent.update(kv, fn _ -> %{} end)
+      Agent.update(mode, fn _ -> :conflict_same_digest end)
+      assert {:ok, %{published: []}} = SnapshotSyncWorker.sync(worker)
+      assert_receive :gc
+    end
+
+    test "EnrichmentLoaders.load_network_tries caches geo for TTL and produces deterministic JSON" do
+      {:ok, db} =
+        Agent.start_link(fn ->
+          %{
+            geo_calls: 0,
+            provider_rows: [
+              %{"cidr" => "203.0.113.0/24", "provider" => "beta"},
+              %{"cidr" => "198.51.100.0/24", "provider" => "alpha"}
+            ],
+            tag_rows: [
+              %{"cidr" => "192.0.2.0/24", "tags" => ["z", "a"], "source" => "manual"},
+              %{"cidr" => "192.0.2.128/25", "tags" => ["b"], "source" => "manual"}
+            ],
+            geo_rows: [
+              %{
+                "ip" => "203.0.113.9",
+                "country_iso2" => "CA",
+                "region" => "ON",
+                "city" => "Ottawa",
+                "asn" => 64_500,
+                "latitude" => 45.0,
+                "longitude" => -75.0
+              },
+              %{
+                "ip" => "198.51.100.1",
+                "country_iso2" => "US",
+                "region" => "CA",
+                "city" => "Example",
+                "asn" => 64_496,
+                "latitude" => 37.0,
+                "longitude" => -122.0
+              }
+            ]
+          }
+        end)
+
+      query_maps = fn _q, sql, _params ->
+        s = Agent.get(db, & &1)
+
+        cond do
+          sql =~ "FROM platform.netflow_provider_dataset_snapshots" ->
+            {:ok,
+             [
+               %{
+                 "id" => "00000000-0000-0000-0000-000000000001",
+                 "source_sha256" => "s1",
+                 "record_count" => 2,
+                 "promoted_at" => ~U[2026-01-01 00:00:00Z]
+               }
+             ]}
+
+          sql =~ "FROM platform.netflow_provider_cidrs" ->
+            {:ok, s.provider_rows}
+
+          sql =~ "FROM platform.prefix_tags" ->
+            {:ok, s.tag_rows}
+
+          sql =~ "FROM platform.ip_geo_enrichment_cache" ->
+            Agent.update(db, &%{&1 | geo_calls: &1.geo_calls + 1})
+            {:ok, s.geo_rows}
+        end
+      end
+
+      noop_q = fn _, _ -> {:ok, %{}} end
+
+      # Call 1 at t=0: queries geo.
+      {{:ok, bin1}, cache} =
+        EnrichmentLoaders.load_network_tries(query_maps, noop_q, %{},
+          now_ms: 0,
+          geo_cache_ttl_ms: 60_000
+        )
+
+      assert Agent.get(db, & &1.geo_calls) == 1
+
+      # Reverse all rows and call 2 at t=30_000 (within TTL): skips geo query, identical bytes.
+      Agent.update(db, fn s ->
+        %{
+          s
+          | provider_rows: Enum.reverse(s.provider_rows),
+            tag_rows:
+              Enum.reverse(
+                Enum.map(s.tag_rows, &Map.update!(&1, "tags", fn t -> Enum.reverse(t) end))
+              ),
+            geo_rows: Enum.reverse(s.geo_rows)
+        }
+      end)
+
+      {{:ok, bin2}, cache} =
+        EnrichmentLoaders.load_network_tries(query_maps, noop_q, cache,
+          now_ms: 30_000,
+          geo_cache_ttl_ms: 60_000
+        )
+
+      assert Agent.get(db, & &1.geo_calls) == 1
+      assert SnapshotPublisher.sha256_hex(bin1) == SnapshotPublisher.sha256_hex(bin2)
+
+      # Call 3 at t=60_000 (TTL expired): re-queries geo, still byte-identical due to deterministic sorting.
+      {{:ok, bin3}, _cache} =
+        EnrichmentLoaders.load_network_tries(query_maps, noop_q, cache,
+          now_ms: 60_000,
+          geo_cache_ttl_ms: 60_000
+        )
+
+      assert Agent.get(db, & &1.geo_calls) == 2
+      assert bin3 == bin1
+    end
+  end
+
   defp decode_ok({:ok, bin}), do: Jason.decode!(bin)
 
   defp fake_snapshot_query(sql, jdm) do
