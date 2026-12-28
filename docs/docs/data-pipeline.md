@@ -76,10 +76,12 @@ value containing NUL or U+FFFD, the logs consumer stores `[REDACTED]` for
 the entire value, even when the sender supplied U+FFFD intentionally.
 U+FFFD alone does not trigger redaction under other attribute names.
 
-An event's `raw_data` is the received JSON text. If a decoded key or value
-contains NUL, EventWriter stores the cleaned JSON instead, so spacing and key
-order can change. A `raw_data` text that the producer sets on the general event
-stream or for PowerDNS is kept with NUL replaced. EventWriter stores a binary
+For OCSF events, `raw_data` defaults to the received JSON text or, for
+[protobuf collector events](#plugin-and-native-add-on-telemetry), a JSON
+representation of the decoded fields. If a decoded key or value contains NUL,
+EventWriter stores the cleaned JSON, so spacing and key order can change.
+When the producer supplies `raw_data` text on the general event stream or
+for PowerDNS, EventWriter keeps that text with NUL replaced. It stores a binary
 BMP payload as Base64 if it contains NUL or is invalid UTF-8. Events promoted
 from logs and anomaly findings have no `raw_data`.
 
