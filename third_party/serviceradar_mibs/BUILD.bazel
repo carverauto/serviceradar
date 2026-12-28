@@ -54,10 +54,19 @@ cp "$${work_dir}/out/report.json" "$(location report.json)"
     tools = ["//rust/snmp-mib-compiler:snmp-mib-compile"],
 )
 
+# Deterministic gzip compression of detail.jsonl kept as its own action so
+# the 7,259-module compile action stays cached independently.
+genrule(
+    name = "compress_shipped_detail",
+    srcs = [":detail.jsonl"],
+    outs = ["detail.jsonl.gz"],
+    cmd = "gzip -n -9 -c $(execpath :detail.jsonl) > $@",
+)
+
 filegroup(
     name = "shipped_catalog",
     srcs = [
         ":catalog.bin",
-        ":detail.jsonl",
+        ":detail.jsonl.gz",
     ],
 )

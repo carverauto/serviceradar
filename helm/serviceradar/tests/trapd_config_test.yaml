@@ -31,6 +31,12 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 768Mi
+        documentSelector:
+          path: kind
+          value: Deployment
 
   - it: mounts writable trapd state directory and wires engine env vars
     set:

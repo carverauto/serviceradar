@@ -23,7 +23,7 @@ defmodule ServiceRadar.SNMP.ShippedCatalogSeederTest do
       System.delete_env("SERVICERADAR_SNMP_MIB_DETAIL")
 
       assert ShippedCatalogSeeder.shipped_detail_path() ==
-               "/usr/share/serviceradar/mibs/detail.jsonl"
+               "/usr/share/serviceradar/mibs/detail.jsonl.gz"
 
       System.put_env("SERVICERADAR_SNMP_MIB_DETAIL", "/synth/env/detail.jsonl")
       assert ShippedCatalogSeeder.shipped_detail_path() == "/synth/env/detail.jsonl"
@@ -35,6 +35,34 @@ defmodule ServiceRadar.SNMP.ShippedCatalogSeederTest do
       )
 
       assert ShippedCatalogSeeder.shipped_detail_path() == "/synth/app/detail.jsonl"
+    end
+  end
+
+  describe "detail_stream/1" do
+    test "streams both compressed .gz and uncompressed .jsonl files line by line" do
+      lines = [
+        ~s({"type":"module","pack":"standard","module":"SYNTH-MIB"}),
+        ~s({"type":"oid","oid":"1.3.6.1","name":"internet"})
+      ]
+
+      payload = Enum.join(lines, "\n") <> "\n"
+      id = System.unique_integer([:positive])
+      plain_path = Path.join(System.tmp_dir!(), "sr_synth_detail_#{id}.jsonl")
+      gz_path = Path.join(System.tmp_dir!(), "sr_synth_detail_#{id}.jsonl.gz")
+
+      File.write!(plain_path, payload)
+      File.write!(gz_path, :zlib.gzip(payload))
+
+      on_exit(fn ->
+        File.rm(plain_path)
+        File.rm(gz_path)
+      end)
+
+      assert plain_path |> ShippedCatalogSeeder.detail_stream() |> Enum.map(&String.trim/1) ==
+               lines
+
+      assert gz_path |> ShippedCatalogSeeder.detail_stream() |> Enum.map(&String.trim/1) ==
+               lines
     end
   end
 
