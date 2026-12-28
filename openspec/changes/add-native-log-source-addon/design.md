@@ -40,7 +40,7 @@ Backward compatibility: an add-on advertises `native-telemetry:v1` in `InfoRespo
 The add-on sends its batch to the local agent. The agent replaces any producer stamp with the configured assignment before spooling. Core checks the current grant against the assignment, authenticated agent, network scope, and authority epoch.
 
 ### D4. Publish OCSF events through JetStream
-Core enriches the decoded fields and publishes a protobuf KeyValueList to `pdns.ocsf` for DNS Activity. Other classes use `events.ocsf.collector.v1`. The Rust writer selects the decoder by subject and rejects non-DNS classes on the DNS subject. The add-on never opens a database connection.
+Core enriches the decoded fields and publishes them according to the [plugin and native add-on routing table](../../../docs/docs/data-pipeline.md#plugin-and-native-add-on-telemetry). The Rust writer selects the decoder by subject and rejects non-DNS classes on the DNS subject. The add-on never opens a database connection.
 
 ### D5: PowerDNS maps to OCSF DNS Activity (class_uid 4003), Security Control profile — RPZ is first-class, not `unmapped`
 Target **OCSF v1.8.0**, class **DNS Activity (`class_uid=4003`, `category_uid=4` Network Activity)**. `type_uid = 4003*100 + activity_id` → `400301` Query, `400302` Response. Class 4003 already embeds the **Security Control** profile, so `disposition_id`, `action_id`, and the `firewall_rule` object are native attributes — RPZ data does **not** go in `unmapped`. `severity_id` is the only *required* classification field.

@@ -231,9 +231,12 @@ For OCSF events and single OTel logs, the agent converts local plugin SDK
 objects to OTLP `KeyValueList` protobuf before sizing or spooling the batch.
 Native producers can supply the encoded fields directly. Core adds the
 authenticated agent and partition and publishes each record separately.
-The Rust writer rejects JSON on the following subjects.
+The Rust writer requires the same protobuf message on ordinary and
+block-routed subjects and rejects JSON on both. For example, the writer
+and correlation subscriber decode `signals.analytics.predictions.v1.b017.edge.example`
+as an edge anomaly verdict.
 
-| Record | Subject | Protobuf message |
+| Record | Ordinary subject | Protobuf message |
 | --- | --- | --- |
 | Edge anomaly verdict | `signals.analytics.predictions.edge.>` | OTLP `KeyValueList` |
 | Native add-on DNS Activity (class 4003) | `pdns.ocsf` | OTLP `KeyValueList` |
