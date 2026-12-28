@@ -90,7 +90,7 @@ impl CoreWorker {
             (idx, result) = tokio::task::unconstrained(ready) => match result {
                 Ok(None) => {}
                 Ok(Some(msg)) => {
-                    self.bindings[idx].pending = (Instant::now(), msg.pending);
+                    self.bindings[idx].observe_delivery(msg.pending, Instant::now());
                     self.ingest(io, idx, msg).await;
                     self.bindings[idx].sync_recovery_state();
                 }
@@ -362,13 +362,16 @@ impl CoreWorker {
                     }
                     return processed > 0;
                 }
+                if self.bindings[bi].next_pull_at.is_some_and(|at| Instant::now() < at) {
+                    return processed > 0;
+                }
                 let (in_flight_msgs, in_flight_bytes) = self.bindings[bi].held_usage;
                 let mut usage = others;
                 usage.in_flight_messages += in_flight_msgs;
                 usage.in_flight_bytes += in_flight_bytes + self.pending_pubs.pending_bytes();
                 usage.reservation_shares += 1;
                 usage.reserve_for_large_pull(session.capacity(), true);
-                let idle = self.bindings[bi].pending.1 == 0
+                let idle = !self.bindings[bi].is_busy()
                     && session.capacity().oversize_floor().is_none();
                 let (cap_msgs, cap_bytes) = if !idle {
                     busy_pull_caps(
@@ -424,7 +427,7 @@ impl CoreWorker {
             if Instant::now() >= deadline { return processed > 0; }
             match session.next_with_external_timer().now_or_never().unwrap_or(Ok(None)) {
                 Ok(Some(pulled)) => {
-                    state.pending = (Instant::now(), pulled.pending);
+                    state.observe_delivery(pulled.pending, Instant::now());
                     processed += 1;
                     let held_before = self.held.len();
                     let length = pulled.byte_len;
