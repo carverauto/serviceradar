@@ -1,10 +1,7 @@
 defmodule ServiceRadar.Events.HealthStateChangePipelineTest do
-  # A core health transition travels the whole internal path: HealthWriter
-  # publishes an internal log, EventWriter stores and promotes it to a
-  # `health.core.state_change` event, and the seeded
-  # `core_health_check_unhealthy` rule opens one alert for it. The test
-  # environment's publisher hands each publish to the EventWriter processor for
-  # its subject, as the JetStream consumer would.
+  # A HealthWriter log promoted to a `health.core.state_change` event should
+  # open one alert under the seeded `core_health_check_unhealthy` rule.
+  # For test routing, see `ServiceRadar.TestSupport.InlineTelemetryPublisher`.
   use ServiceRadar.DataCase, async: false
 
   alias ServiceRadar.Actors.SystemActor

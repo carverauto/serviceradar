@@ -341,6 +341,49 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
       assert outcomes[{@scope, replayed}] == :replay
       assert {:conflict, {:event_id_conflict, ^conflicted}} = outcomes[{@scope, conflicted}]
     end
+
+    test "DefaultAdapters.dlq_subject/1 and publish_dlq/2 unwrap ResolvedRoute for primary, audit, and fallback sources" do
+      parent = self()
+
+      request = fn subject, body, opts ->
+        send(parent, {:published_dlq, subject, body, Keyword.get(opts, :headers, [])})
+        {:ok, %{body: ~s({"stream":"TELEMETRY_EDGE_RECORD_DLQ_V1_BULK","seq":1})}}
+      end
+
+      cases = [
+        {"telemetry.edge-record.v1.bulk.p03",
+         "telemetry.edge-record-dlq.v1.bulk.p03.serviceradar_sync_page_batch.v1",
+         "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK"},
+        {"telemetry.edge-record-audit.v1.bulk.p03",
+         "telemetry.edge-record-dlq.v1.bulk.p03.serviceradar_sync_page_batch.v1",
+         "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK"},
+        {"telemetry.edge-record.v1.interactive.p01",
+         "telemetry.edge-record-dlq.v1.interactive.p01.serviceradar_sync_page_batch.v1",
+         "TELEMETRY_EDGE_RECORD_DLQ_V1_INTERACTIVE"},
+        {"telemetry.unknown.v1.bulk.p07",
+         "telemetry.edge-record-dlq.v1.bulk.p00.serviceradar.sync.page.batch.v1",
+         "TELEMETRY_EDGE_RECORD_DLQ_V1_BULK"}
+      ]
+
+      for {source_subject, expected_subject, expected_stream} <- cases do
+        envelope = %{
+          contract: "serviceradar.sync.page.batch",
+          payload: <<1, 2, 3>>,
+          headers: [
+            {"Sr-Edge-Dlq-Source-Subject", source_subject},
+            {"Sr-Edge-Dlq-Source-Stream", "TELEMETRY_EDGE_RECORD_V1_BULK"},
+            {"Sr-Edge-Dlq-Source-Sequence", "21721"}
+          ]
+        }
+
+        assert EdgeLedgerOwner.DefaultAdapters.dlq_subject(envelope) == expected_subject
+        assert :ok = EdgeLedgerOwner.DefaultAdapters.publish_dlq(envelope, request: request)
+
+        assert_received {:published_dlq, ^expected_subject, <<1, 2, 3>>, headers}
+        assert {"Nats-Expected-Stream", expected_stream} in headers
+        assert {"Nats-Msg-Id", "edge-dlq:TELEMETRY_EDGE_RECORD_V1_BULK:21721"} in headers
+      end
+    end
   end
 
   test "only live correlated devices reach promotion and Trivy alerts" do

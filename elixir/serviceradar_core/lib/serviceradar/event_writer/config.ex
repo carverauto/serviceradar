@@ -19,20 +19,10 @@ defmodule ServiceRadar.EventWriter.Config do
           creds_file: "/etc/serviceradar/creds/platform.creds"
         ],
         batch_size: 100,
-        batch_timeout: 1000,
-        streams: [
-          %{name: "EVENTS", subject: "events.>", processor: ServiceRadar.EventWriter.Processors.Events},
-          %{
-            name: "FALCO",
-            stream_name: "events",
-            subject: "falco.logs",
-            processor: ServiceRadar.EventWriter.Processors.FalcoEvents
-          },
-          %{name: "OTEL_METRICS", subject: "otel.metrics.>", processor: ServiceRadar.EventWriter.Processors.OtelMetrics},
-          %{name: "OTEL_TRACES", subject: "otel.traces.>", processor: ServiceRadar.EventWriter.Processors.OtelTraces},
-          %{name: "METRICS", subject: "metrics.>", processor: ServiceRadar.EventWriter.Processors.Metrics},
-          %{name: "LOGS", subject: "logs.>", processor: ServiceRadar.EventWriter.Processors.Logs}
-        ]
+        batch_timeout: 1000
+
+  Omit `:streams` to use `default_streams/0`. See that list for which
+  streams have an in-process Elixir processor.
 
   ## Environment Variables
 

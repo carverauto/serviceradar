@@ -12,12 +12,13 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   """
 
   alias Gnat.Jetstream.API.Object
-  alias Gnat.Jetstream.API.Stream, as: JetStreamStream
   alias ServiceRadar.NATS.Connection
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NATS.StateBucketSizing
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.ManifestKV
+
+  require Logger
 
   @manifest_bucket "SERVICERADAR_WRITER_SNAPSHOTS"
   @payload_bucket "SERVICERADAR_WRITER_PAYLOADS"
@@ -183,8 +184,31 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   end
 
   @doc """
+  Purges orphaned metadata and chunk subjects from `OBJ_SERVICERADAR_WRITER_PAYLOADS`
+  that are not referenced by any live manifest in `KV_SERVICERADAR_WRITER_SNAPSHOTS`.
+  """
+  @spec gc_orphaned_payloads(keyword()) ::
+          {:ok, %{purged_subjects: non_neg_integer(), purged_messages: non_neg_integer()}}
+          | {:error, term()}
+  def gc_orphaned_payloads(opts \\ []) do
+    manifest = manifest_bucket(opts)
+    payload = Keyword.get(opts, :payload_bucket, @payload_bucket)
+
+    with {:ok, conn} <- connect(opts) do
+      ManifestKV.gc_orphaned_objects(conn, manifest, payload, @snapshot_names, opts)
+    end
+  catch
+    :exit, reason -> {:error, {:nats_connection_died, reason}}
+  end
+
+  @doc """
   Ensures `KV_SERVICERADAR_WRITER_SNAPSHOTS` and `OBJ_SERVICERADAR_WRITER_PAYLOADS`
   exist with explicit `max_bytes` caps using `StateBucketSizing`.
+
+  If an existing `OBJ_SERVICERADAR_WRITER_PAYLOADS` stream is uncapped (or has a
+  different cap) and currently stores at least `object_max_bytes`, runs orphan GC
+  before attempting to apply the cap so a leaked `discard: "new"` bucket can be
+  reclaimed and capped without poisoning `StateBucketSizing` memoization.
   """
   @spec ensure_buckets(keyword()) :: :ok | {:error, term()}
   def ensure_buckets(opts \\ []) do
@@ -195,7 +219,9 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     replicas = Keyword.get(opts, :replicas, 1)
 
     with {:ok, conn} <- connect(opts) do
-      request = fn subject, body -> jetstream_request(conn, subject, body) end
+      request =
+        Keyword.get(opts, :request_fun) ||
+          fn subject, body -> jetstream_request(conn, subject, body) end
 
       kv_cfg = %{
         name: "KV_#{manifest}",
@@ -212,7 +238,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
       }
 
       with {:ok, _} <- StateBucketSizing.ensure(request, "KV_#{manifest}", kv_cfg, kv_max),
-           {:ok, _} <- ensure_object_bucket(conn, payload, obj_max, replicas) do
+           {:ok, _} <-
+             ensure_object_bucket(conn, request, manifest, payload, obj_max, replicas, opts) do
         :ok
       end
     end
@@ -262,17 +289,105 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     :exit, reason -> {:error, {:nats_connection_died, reason}}
   end
 
-  defp ensure_object_bucket(conn, bucket, max_bytes, replicas) do
-    case JetStreamStream.info(conn, "OBJ_#{bucket}") do
-      {:ok, _info} ->
-        {:ok, :existing}
+  defp ensure_object_bucket(conn, request, manifest, bucket, max_bytes, replicas, opts) do
+    stream_name = "OBJ_#{bucket}"
 
-      {:error, _} ->
-        Object.create_bucket(conn, bucket,
-          max_bytes: max_bytes,
-          replicas: replicas,
-          storage: :file
+    obj_cfg = %{
+      name: stream_name,
+      subjects: ["$O.#{bucket}.C.>", "$O.#{bucket}.M.>"],
+      retention: "limits",
+      discard: "new",
+      storage: "file",
+      num_replicas: replicas,
+      max_msgs_per_subject: -1,
+      max_bytes: max_bytes,
+      allow_rollup_hdrs: true,
+      allow_direct: true
+    }
+
+    case request.("$JS.API.STREAM.INFO.#{stream_name}", "") do
+      {:ok, %{"config" => config, "state" => %{"bytes" => stored}}}
+      when is_map(config) and is_integer(stored) and stored >= 0 ->
+        current = Map.get(config, "max_bytes")
+
+        if current != max_bytes and stored >= max_bytes do
+          gc_and_cap_object_bucket(
+            conn,
+            request,
+            manifest,
+            bucket,
+            obj_cfg,
+            current,
+            max_bytes,
+            opts
+          )
+        else
+          StateBucketSizing.ensure(request, stream_name, obj_cfg, max_bytes)
+        end
+
+      {:error, %{"code" => 404}} ->
+        StateBucketSizing.ensure(request, stream_name, obj_cfg, max_bytes)
+
+      {:error, _} = err ->
+        err
+
+      _other ->
+        StateBucketSizing.ensure(request, stream_name, obj_cfg, max_bytes)
+    end
+  end
+
+  defp gc_and_cap_object_bucket(
+         conn,
+         request,
+         manifest,
+         bucket,
+         obj_cfg,
+         current,
+         max_bytes,
+         opts
+       ) do
+    stream_name = obj_cfg.name
+
+    case ManifestKV.gc_orphaned_objects(conn, manifest, bucket, @snapshot_names, opts) do
+      {:ok, %{purged_subjects: purged_subjects, purged_messages: purged_messages}}
+      when purged_subjects > 0 ->
+        Logger.info(
+          "Purged orphaned JetStream object store payloads before capping #{stream_name}",
+          purged_subjects: purged_subjects,
+          purged_messages: purged_messages
         )
+
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Orphan GC failed before capping #{stream_name}",
+          reason: inspect(reason)
+        )
+    end
+
+    case request.("$JS.API.STREAM.INFO.#{stream_name}", "") do
+      {:ok, %{"state" => %{"bytes" => new_stored}}}
+      when is_integer(new_stored) and new_stored >= 0 and new_stored < max_bytes ->
+        StateBucketSizing.ensure(request, stream_name, obj_cfg, max_bytes)
+
+      {:ok, %{"state" => %{"bytes" => new_stored}}} when is_integer(new_stored) ->
+        hold = StateBucketSizing.plan(current, new_stored, max_bytes)
+
+        Logger.warning(
+          "JetStream state bucket #{stream_name} max_bytes left unchanged after orphan GC: " <>
+            "stored bytes remain at or above cap " <>
+            "(configured=#{max_bytes} stored=#{new_stored} current=#{inspect(current)})"
+        )
+
+        {:ok, hold}
+
+      {:error, _} = err ->
+        err
+
+      other ->
+        {:error, {:unexpected_stream_info_response, other}}
     end
   end
 

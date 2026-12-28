@@ -43,6 +43,8 @@ defmodule ServiceRadar.Camera.AnalysisResultIngestorTest do
              )
 
     assert_receive {:record_event, attrs}
+    assert <<millis::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(attrs.id)
+    assert millis == DateTime.to_unix(observed_at, :millisecond)
     assert attrs.message == "Camera analysis detection: person"
     assert attrs.metadata["relay_session_id"] == "relay-analysis-1"
     assert attrs.metadata["analysis_branch_id"] == "analysis-branch-1"

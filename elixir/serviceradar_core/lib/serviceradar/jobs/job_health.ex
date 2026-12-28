@@ -531,10 +531,11 @@ defmodule ServiceRadar.Jobs.JobHealth do
 
     status_id = if phase == :start, do: OCSF.status_failure(), else: OCSF.status_success()
     message = message(kind, phase, job)
+    time = DateTime.utc_now()
 
     event = %{
-      id: Ash.UUID.generate(),
-      time: DateTime.utc_now(),
+      id: OcsfEventPublisher.generate_id(time),
+      time: time,
       class_uid: OCSF.class_event_log_activity(),
       category_uid: OCSF.category_system_activity(),
       type_uid: OCSF.type_uid(OCSF.class_event_log_activity(), activity_id),

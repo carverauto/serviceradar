@@ -176,7 +176,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
         "198.51.100.20",
     );
     let trap_zstd = zstd::encode_all(trap_raw.as_slice(), 3).expect("zstd compress trap");
-    let metric_batches: Vec<_> = (0..HOTPATH_ITERATIONS)
+    let metric_batches: Vec<_> = (0..HOTPATH_ITERATIONS + 2)
         .map(|i| build_metric_batch_payload(100, i as u64 * 100_000_000))
         .collect();
     let metrics_payload = &metric_batches[0];
@@ -421,7 +421,7 @@ fn hotpath_datasets_zero_alloc_1000_iters() {
                 let msg = &MessageView {
                     payload: match dataset {
                         DatasetId::Events if msg.subject == event.subject => &events[iter % events.len()],
-                        DatasetId::Metrics => &metric_batches[iter],
+                        DatasetId::Metrics => &metric_batches[iter + 2],
                         DatasetId::OtelTraces => &traces[iter + 1],
                         DatasetId::Flows => &flows[iter + 1],
                         _ => msg.payload,

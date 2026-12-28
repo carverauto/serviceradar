@@ -2,9 +2,8 @@ defmodule ServiceRadar.CompositeChecks.VerdictEventWriter do
   @moduledoc """
   Records an OCSF event when a device's composite check verdict changes.
 
-  The event is published through `ServiceRadar.Events.OcsfEventPublisher`, the
-  one path for core-produced events: JetStream, then EventWriter stores it in
-  the active telemetry backend and applies stateful rules.
+  For storage and alert candidate generation, see
+  `ServiceRadar.Events.OcsfEventPublisher`.
 
   Event publish failures are logged and swallowed. The verdict has already been
   persisted by the time this runs, and failing the pass over a missing audit row

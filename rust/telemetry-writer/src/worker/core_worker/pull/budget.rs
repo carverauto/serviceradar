@@ -75,6 +75,9 @@ impl BindingState {
         if let Some(session) = &self.session {
             usage.reservation_shares = 1;
             if self.consumer.is_some() && !draining {
+                if self.pending.1 > 0 {
+                    usage.busy_shares = 1;
+                }
                 usage.reserve_for_large_pull(session.capacity(), false);
             }
             let (count, size) = session.buffered_usage();
@@ -160,8 +163,10 @@ impl BindingState {
 /// Builds per-worker durable bindings for `active` datasets.
 ///
 /// - Unordered streams produce one shared binding (`lease_block_id = None`).
-/// - Ordered (`block_leased`) streams produce one binding per assigned block
-///   ID with that block's own durable name (`<base>-<consumer>-b<block:03>`).
+/// - Sharded ordered streams (`EVENTS`, `LOGS`, `METRICS`) produce one binding
+///   per assigned shard ID (`<base>-<consumer>-b<shard:03>`).
+/// - Single-leased ordered streams produce one durable (`<base>-<consumer>`)
+///   owned by block `0`.
 ///   If `assigned_blocks` is empty, no ordered bindings are created so an
 ///   unleased ordered durable is never bound.
 pub(in crate::worker::core_worker) fn build_bindings(
@@ -171,15 +176,24 @@ pub(in crate::worker::core_worker) fn build_bindings(
 ) -> Vec<BindingState> {
     let mut out = Vec::new();
     for binding in active_bindings(active) {
-        if matches!(binding.dataset, DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery) {
-            if assigned_blocks.contains(&0) {
-                let durable = durable_name(base, binding.consumer);
-                out.push(BindingState::new(binding, durable, Some(0)));
+        if binding.sharded_blocks {
+            for &block_id in assigned_blocks {
+                let durable =
+                    block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
+                out.push(BindingState::new(binding, durable, Some(block_id)));
             }
         } else if binding.block_leased {
-            for &block_id in assigned_blocks {
-                let durable = block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
-                out.push(BindingState::new(binding, durable, Some(block_id)));
+            if assigned_blocks.contains(&0) {
+                let durable_base = if matches!(
+                    binding.dataset,
+                    DatasetId::EdgeRecord | DatasetId::EdgeRecordRecovery
+                ) {
+                    base
+                } else {
+                    DEFAULT_CONSUMER_BASE
+                };
+                let durable = durable_name(durable_base, binding.consumer);
+                out.push(BindingState::new(binding, durable, Some(0)));
             }
         } else {
             let durable = durable_name(base, binding.consumer);
@@ -198,6 +212,7 @@ pub(in crate::worker::core_worker) fn build_bindings(
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PullBudgetUsage {
     pub(super) reservation_shares: usize,
+    pub(super) busy_shares: usize,
     pub(super) waiting_bindings: usize,
     pub(super) oversize: bool,
     pub(super) in_flight_messages: usize,
@@ -216,6 +231,7 @@ impl PullBudgetUsage {
 
     pub(super) fn replace(&mut self, old: Self, new: Self) {
         self.reservation_shares = self.reservation_shares - old.reservation_shares + new.reservation_shares;
+        self.busy_shares = self.busy_shares - old.busy_shares + new.busy_shares;
         self.waiting_bindings = self.waiting_bindings - old.waiting_bindings + new.waiting_bindings;
         self.in_flight_messages = self.in_flight_messages - old.in_flight_messages + new.in_flight_messages;
         self.in_flight_bytes = self.in_flight_bytes - old.in_flight_bytes + new.in_flight_bytes;
@@ -231,6 +247,30 @@ impl PullBudgetUsage {
     pub(super) fn total_bytes(self) -> usize {
         self.in_flight_bytes.saturating_add(self.pending_pull_bytes)
     }
+}
+
+/// Divides the worker in-flight budget fairly across active backlogged bindings
+/// (`pending > 0`) so one slow or heavily backlogged stream cannot monopolize
+/// every worker permit and starve other ready streams. When only one binding is
+/// busy (or an oversize pull is reserving capacity), it retains the full
+/// per-binding cap.
+pub(super) fn busy_pull_caps(
+    worker_max_msgs: usize,
+    worker_max_bytes: usize,
+    usage: &mut PullBudgetUsage,
+    max_msgs: usize,
+    max_bytes: usize,
+) -> (usize, usize) {
+    let shares = if usage.oversize {
+        1
+    } else {
+        usage.busy_shares.saturating_add(1)
+    };
+    usage.reservation_shares = shares;
+    (
+        max_msgs.min((worker_max_msgs / shares).max(1)),
+        max_bytes.min((worker_max_bytes / shares).max(1)),
+    )
 }
 
 /// Caps a long-poll wakeup probe on an idle binding (`pending == 0`) so hundreds

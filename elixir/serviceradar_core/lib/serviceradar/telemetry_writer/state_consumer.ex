@@ -360,7 +360,12 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
            holder_id: state.holder_id
          ) do
       {:ok, lease} ->
-        fetch_batch(conn, spec.durable_name, state, lease, false)
+        lease =
+          if Map.get(spec, :family_wide) == true,
+            do: Map.put(lease, :family_wide, true),
+            else: lease
+
+        fetch_batch(conn, spec.durable_name, state, lease, :single)
 
       {:error, reason} ->
         Logger.debug("StateConsumer skipping leased durable without ownership",
@@ -379,8 +384,18 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   end
 
   defp poll_durable(conn, %{durable_name: durable_name} = spec, state) do
-    edge = Map.get(spec, :family) == "edge_record_ledger" and state.route_fun == (&Router.route/2)
-    fetch_batch(conn, durable_name, state, nil, edge)
+    mode =
+      if state.route_fun == (&Router.route/2) do
+        case Map.get(spec, :family) do
+          "edge_record_ledger" -> :edge_batch
+          "device_snmp_fact" -> :snmp_fact_batch
+          _ -> :single
+        end
+      else
+        :single
+      end
+
+    fetch_batch(conn, durable_name, state, nil, mode)
   end
 
   @doc false
@@ -391,14 +406,14 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     Jason.encode!(%{batch: batch, no_wait: true})
   end
 
-  defp fetch_batch(conn, durable, state, preacquired_lease, edge) do
+  defp fetch_batch(conn, durable, state, preacquired_lease, mode) do
     consumer = state.consumer
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream}.#{durable}"
 
     batch =
       cond do
         preacquired_lease -> 1
-        edge -> state.edge_batch_size
+        mode == :edge_batch -> state.edge_batch_size
         true -> state.batch_size
       end
 
@@ -409,27 +424,22 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
         try do
           case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
             :ok ->
-              if edge do
-                messages = collect_edge(batch, [], @default_first_receive_timeout_ms)
-                results = Router.route_edge_batch(Enum.map(messages, & &1.body))
+              case mode do
+                :edge_batch ->
+                  process_batch(conn, batch, &Router.route_edge_batch/1)
 
-                messages
-                |> Enum.zip(results)
-                |> Enum.reduce({0, 0}, fn {msg, ok}, {a, n} ->
-                  case Gnat.pub(conn, msg.reply_to, if(ok, do: "+ACK", else: "-NAK")) do
-                    :ok when ok -> {a + 1, n}
-                    _ -> {a, n + 1}
-                  end
-                end)
-              else
-                drain_messages(
-                  conn,
-                  state,
-                  preacquired_lease,
-                  0,
-                  0,
-                  @default_first_receive_timeout_ms
-                )
+                :snmp_fact_batch ->
+                  process_batch(conn, batch, &Router.route_snmp_fact_batch/1)
+
+                :single ->
+                  drain_messages(
+                    conn,
+                    state,
+                    preacquired_lease,
+                    0,
+                    0,
+                    @default_first_receive_timeout_ms
+                  )
               end
 
             _ ->
@@ -444,12 +454,26 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     end
   end
 
-  defp collect_edge(0, acc, _timeout_ms), do: Enum.reverse(acc)
+  defp process_batch(conn, batch, route_batch_fun) do
+    messages = collect_batch(batch, [], @default_first_receive_timeout_ms)
+    results = route_batch_fun.(Enum.map(messages, & &1.body))
 
-  defp collect_edge(left, acc, timeout_ms) do
+    messages
+    |> Enum.zip(results)
+    |> Enum.reduce({0, 0}, fn {msg, ok}, {a, n} ->
+      case Gnat.pub(conn, msg.reply_to, if(ok, do: "+ACK", else: "-NAK")) do
+        :ok when ok -> {a + 1, n}
+        _ -> {a, n + 1}
+      end
+    end)
+  end
+
+  defp collect_batch(0, acc, _timeout_ms), do: Enum.reverse(acc)
+
+  defp collect_batch(left, acc, timeout_ms) do
     receive do
       {:msg, %{reply_to: reply, body: _} = msg} when is_binary(reply) and reply != "" ->
-        collect_edge(left - 1, [msg | acc], @default_next_receive_timeout_ms)
+        collect_batch(left - 1, [msg | acc], @default_next_receive_timeout_ms)
 
       {:msg, _status} ->
         Enum.reverse(acc)
@@ -701,8 +725,14 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
     lease_result =
       case Keyword.get(opts, :lease) do
-        %{family: ^family, block: ^block} = preacquired -> {:ok, preacquired}
-        _ -> LeaseManager.acquire(family, block, server: lease_manager, holder_id: holder_id)
+        %{family: ^family, block: ^block} = preacquired ->
+          {:ok, preacquired}
+
+        %{family: ^family, block: 0, family_wide: true} = preacquired ->
+          {:ok, preacquired}
+
+        _ ->
+          LeaseManager.acquire(family, block, server: lease_manager, holder_id: holder_id)
       end
 
     case lease_result do
