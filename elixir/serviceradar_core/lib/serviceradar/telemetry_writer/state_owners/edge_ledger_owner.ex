@@ -181,8 +181,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     dlq_fn = Keyword.get(opts, :dlq_fn, &DefaultAdapters.publish_dlq/1)
 
     {accepted, rejected} = partition_inputs(inputs)
+    test_hook = Application.get_env(:serviceradar_core, :edge_record_ingest_test_hook)
 
-    case commit_until_clean(repo, accepted, slot_ledger_batch_fn, project_fn, []) do
+    case commit_until_clean(repo, accepted, slot_ledger_batch_fn, project_fn, [], test_hook) do
       {:ok, summary, tx_refused} ->
         refused = rejected ++ tx_refused
         {dlq_routed, retained} = route_refusals(refused, dlq_fn)
@@ -200,31 +201,56 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     end
   end
 
-  defp commit_until_clean(_repo, [], _slot_fn, _project_fn, refused) do
+  defp commit_until_clean(_repo, [], _slot_fn, _project_fn, refused, _test_hook) do
     {:ok, empty_summary(0), refused}
   end
 
-  defp commit_until_clean(repo, entries, slot_fn, project_fn, refused) do
+  defp commit_until_clean(repo, entries, slot_fn, project_fn, refused, test_hook) do
     result =
-      ServiceRadar.Ash.NotificationQueue.with_queue(fn ->
-        repo.transaction(fn ->
-          case run_batched_commit(entries, slot_fn, project_fn) do
-            {:ok, %{refused: []} = summary} -> summary
-            {:ok, %{refused: new_refused}} -> repo.rollback({:refused, new_refused})
-            {:error, reason} -> repo.rollback(reason)
-          end
+      try do
+        ServiceRadar.Ash.NotificationQueue.with_queue(fn ->
+          repo.transaction(fn ->
+            case run_batched_commit(entries, slot_fn, project_fn, test_hook) do
+              {:ok, %{refused: []} = summary} ->
+                run_observed_hooks(test_hook, :before_commit, summary.observed)
+                summary
+
+              {:ok, %{refused: new_refused}} ->
+                repo.rollback({:refused, new_refused})
+
+              {:error, reason} ->
+                repo.rollback(reason)
+            end
+          end)
         end)
-      end)
+      rescue
+        e -> {:error, {:test_hook_error, e}}
+      end
 
     case result do
       {:ok, summary} ->
         summary = DefaultAdapters.complete(summary)
-        {:ok, Map.drop(summary, [:callbacks, :refused]), refused ++ summary.refused}
+
+        try do
+          run_observed_hooks(test_hook, :transaction_result, summary.observed)
+          {:ok, Map.drop(summary, [:callbacks, :refused, :observed]), refused ++ summary.refused}
+        rescue
+          e -> {:error, {:test_hook_error, e}}
+        end
 
       {:error, {:refused, new_refused}} ->
+        run_refused_hooks(repo, test_hook, new_refused)
         refused_raw = MapSet.new(new_refused, fn {raw, _reason} -> raw end)
         remaining = Enum.reject(entries, &MapSet.member?(refused_raw, &1.raw))
-        commit_until_clean(repo, remaining, slot_fn, project_fn, refused ++ new_refused)
+
+        commit_until_clean(
+          repo,
+          remaining,
+          slot_fn,
+          project_fn,
+          refused ++ new_refused,
+          test_hook
+        )
 
       {:error, reason} ->
         {:error, reason}
@@ -339,12 +365,12 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
 
   defp normalize_input(_), do: {:error, :invalid_edge_ledger_input}
 
-  defp run_batched_commit(entries, slot_ledger_batch_fn, project_fn) do
+  defp run_batched_commit(entries, slot_ledger_batch_fn, project_fn, test_hook) do
     case slot_ledger_batch_fn.(entries) do
       {:ok, outcomes} ->
         Enum.reduce_while(
           entries,
-          {:ok, Map.merge(empty_summary(1), %{refused: [], callbacks: []})},
+          {:ok, Map.merge(empty_summary(1), %{refused: [], callbacks: [], observed: []})},
           fn entry, {:ok, acc} ->
             outcome =
               Map.get(
@@ -353,7 +379,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
                 {:conflict, {:delivery_slot_conflict, :in_batch}}
               )
 
-            case apply_entry_outcome(entry, outcome, project_fn, acc) do
+            case apply_entry_outcome(entry, outcome, project_fn, acc, test_hook) do
               {:ok, acc} -> {:cont, {:ok, acc}}
               {:error, _} = error -> {:halt, error}
             end
@@ -365,7 +391,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
     end
   end
 
-  defp apply_entry_outcome(entry, {:conflict, reason}, _project_fn, acc) do
+  defp apply_entry_outcome(entry, {:conflict, reason}, _project_fn, acc, _test_hook) do
     {:ok, %{acc | refused: [{entry.raw, {:slot_or_ledger_conflict, reason}} | acc.refused]}}
   end
 
@@ -373,47 +399,89 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
          %{classification: :state_bearing, contract: contract} = entry,
          :replay,
          project_fn,
-         acc
+         acc,
+         test_hook
        )
        when contract not in [
               "serviceradar.sweep.observation",
               "serviceradar.sweep.unleased_results"
             ] do
-    project_entry(entry, :replay, project_fn, %{acc | replayed: acc.replayed + 1})
+    project_entry(entry, :replay, project_fn, %{acc | replayed: acc.replayed + 1}, test_hook)
   end
 
-  defp apply_entry_outcome(_entry, :replay, _project_fn, acc) do
-    {:ok, %{acc | committed: acc.committed + 1, replayed: acc.replayed + 1}}
+  defp apply_entry_outcome(entry, :replay, _project_fn, acc, test_hook) do
+    {:ok,
+     record_observed(
+       %{acc | committed: acc.committed + 1, replayed: acc.replayed + 1},
+       entry,
+       :replay,
+       test_hook
+     )}
   end
 
-  defp apply_entry_outcome(%{classification: :bulk_only}, :inserted, _project_fn, acc) do
-    {:ok, %{acc | committed: acc.committed + 1, bulk_only: acc.bulk_only + 1}}
+  defp apply_entry_outcome(
+         %{classification: :bulk_only} = entry,
+         :inserted,
+         _project_fn,
+         acc,
+         test_hook
+       ) do
+    {:ok,
+     record_observed(
+       %{acc | committed: acc.committed + 1, bulk_only: acc.bulk_only + 1},
+       entry,
+       :inserted,
+       test_hook
+     )}
   end
 
-  defp apply_entry_outcome(%{classification: :state_bearing} = entry, :inserted, project_fn, acc) do
-    project_entry(entry, :inserted, project_fn, acc)
+  defp apply_entry_outcome(
+         %{classification: :state_bearing} = entry,
+         :inserted,
+         project_fn,
+         acc,
+         test_hook
+       ) do
+    project_entry(entry, :inserted, project_fn, acc, test_hook)
   end
 
-  defp project_entry(entry, outcome, project_fn, acc) do
+  defp project_entry(entry, outcome, project_fn, acc, test_hook) do
     case project_fn.(entry, outcome) do
       {:after_commit, callback} ->
         {:ok,
-         %{
-           acc
-           | committed: acc.committed + 1,
-             projected: acc.projected + 1,
-             callbacks: [{entry.raw, callback} | acc.callbacks]
-         }}
+         record_observed(
+           %{
+             acc
+             | committed: acc.committed + 1,
+               projected: acc.projected + 1,
+               callbacks: [{entry.raw, callback} | acc.callbacks]
+           },
+           entry,
+           outcome,
+           test_hook
+         )}
 
       {:defer, reason} ->
         {:ok,
          %{acc | committed: acc.committed + 1, deferred: [{entry.raw, reason} | acc.deferred]}}
 
       :ok ->
-        {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1}}
+        {:ok,
+         record_observed(
+           %{acc | committed: acc.committed + 1, projected: acc.projected + 1},
+           entry,
+           outcome,
+           test_hook
+         )}
 
       {:settled, _reason} ->
-        {:ok, %{acc | committed: acc.committed + 1, projected: acc.projected + 1}}
+        {:ok,
+         record_observed(
+           %{acc | committed: acc.committed + 1, projected: acc.projected + 1},
+           entry,
+           outcome,
+           test_hook
+         )}
 
       {:refused, reason} ->
         {:ok, %{acc | refused: [{entry.raw, reason} | acc.refused]}}
@@ -422,6 +490,54 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
         {:error, {:projector_error, entry.event_id, reason}}
     end
   end
+
+  defp record_observed(acc, _entry, _outcome, nil), do: acc
+
+  defp record_observed(acc, entry, outcome, hook) when is_function(hook, 3) do
+    %{acc | observed: [{entry, outcome} | acc.observed]}
+  end
+
+  defp run_observed_hooks(nil, _point, _observed), do: :ok
+
+  defp run_observed_hooks(hook, point, observed) when is_function(hook, 3) do
+    Enum.each(Enum.reverse(observed), fn {entry, outcome} ->
+      hook.(point, Ecto.UUID.dump!(entry.event_id), {:ok, outcome})
+    end)
+  end
+
+  defp run_refused_hooks(_repo, nil, _new_refused), do: :ok
+
+  defp run_refused_hooks(repo, hook, new_refused) when is_function(hook, 3) do
+    Enum.each(new_refused, fn {raw, reason} ->
+      with {:ok, event_id_str} <- required_uuid(raw, :event_id),
+           {:ok, event_id_bin} <- Ecto.UUID.dump(event_id_str) do
+        hook.(:transaction_result, event_id_bin, {:error, hook_refusal_reason(repo, raw, reason)})
+      else
+        _ -> :ok
+      end
+    end)
+  end
+
+  defp hook_refusal_reason(
+         repo,
+         raw,
+         {:slot_or_ledger_conflict,
+          {:delivery_slot_conflict, %{spool_id: spool_id, sequence: seq}}}
+       ) do
+    with {:ok, scope} <- required_uuid(raw, :scope),
+         {:ok, agent_id} <- required_string(raw, :agent_id),
+         {:ok, %{rows: [[existing_sha]]}} <-
+           repo.query(
+             "SELECT record_sha256 FROM platform.edge_delivery_slots WHERE network_scope_id = $1::uuid AND authenticated_agent_id = $2::bytea AND spool_id = $3::uuid AND sequence = $4::bigint",
+             [Ecto.UUID.dump!(scope), agent_id, Ecto.UUID.dump!(spool_id), seq]
+           ) do
+      {:delivery_slot_conflict, %{record_sha256: existing_sha}}
+    else
+      _ -> {:delivery_slot_conflict, %{spool_id: spool_id, sequence: seq}}
+    end
+  end
+
+  defp hook_refusal_reason(_repo, _raw, reason), do: reason
 
   defp route_refusals(refusals, dlq_fn) do
     refusals

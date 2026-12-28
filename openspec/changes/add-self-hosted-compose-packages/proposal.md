@@ -10,13 +10,15 @@ management interface.
 
 ## What Changes
 
-- Publish one versioned Compose archive and checksum per release, with three
-  installation guides. Run the full default stack on Unraid and Synology DSM
-  with Compose support, and inside a Linux VM on Proxmox VE.
+- Publish one versioned Compose archive and checksum per release, for Unraid and a
+  Linux VM on Proxmox VE. Wrap the same default stack in a native Synology
+  SPK for manual Package Center installation with Container Manager.
 - Generate the archive from the release tree. Pull prebuilt images and keep
-  the existing optional profiles opt-in. Preserve source checkout defaults.
-- Give operators a stable project name, configurable host ports, persistent
-  storage instructions and a tested upgrade and recovery procedure.
+  optional profiles disabled by default in the archive. Preserve source
+  checkout defaults.
+- Give standalone Compose users a stable project name, configurable host
+  ports, persistent storage instructions and a tested upgrade and recovery
+  procedure.
 
 ## Impact
 

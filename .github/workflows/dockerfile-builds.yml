@@ -36,6 +36,7 @@ on:
       - 'third_party/hex_vendored/**'
       - 'third_party/rust_patches/**'
       - '!**/*.md'
+      - 'docker/compose/self-hosted.md'
       - 'third_party/hex_vendored/**/*.md'
       - 'third_party/rust_patches/**/*.md'
       - 'docker/compose/**/vendor/**/*.md'

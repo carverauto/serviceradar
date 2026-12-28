@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use crate::transforms::ids::encode_hex_lower;
 
 use super::otlp_maps::{
-    write_kv_slices_json_unsorted, write_sorted_kv_slices_json, write_sorted_kvs_canonical,
+    write_kv_fields_mode, write_sorted_kv_slices_json, write_sorted_kvs_canonical,
 };
 use super::{
     StackStr, WIRE_FIXED64, WIRE_LEN_DELIM, WIRE_VARINT, WireError, WireReader, push_base64_bytes,
@@ -43,7 +43,7 @@ pub(crate) fn read_otlp_kv(bytes: &[u8]) -> Result<(&str, Option<&[u8]>), WireEr
 }
 
 #[derive(Clone, Copy)]
-enum AnyValueField<'a> {
+pub(crate) enum AnyValueField<'a> {
     Str(&'a str),
     Bool(bool),
     Int(i64),
@@ -55,7 +55,7 @@ enum AnyValueField<'a> {
 
 /// Decodes the effective `AnyValue` oneof member: when the field appears
 /// more than once on the wire, the last occurrence wins (protobuf semantics).
-fn last_any_value(bytes: &[u8]) -> Result<Option<AnyValueField<'_>>, WireError> {
+pub(crate) fn last_any_value(bytes: &[u8]) -> Result<Option<AnyValueField<'_>>, WireError> {
     let mut r = WireReader::new(bytes);
     let mut last = None;
     while let Some((tag, wt)) = r.next_tag()? {
@@ -91,38 +91,75 @@ pub(crate) fn write_any_value_body(bytes: &[u8], dst: &mut String) -> Result<boo
     let Some(field) = last_any_value(bytes)? else {
         return Ok(false);
     };
+    write_body_field(field, dst, DisplayMode::Ordinary)?;
+    Ok(true)
+}
+
+pub(super) fn write_body_field(
+    field: AnyValueField<'_>,
+    dst: &mut String,
+    mode: DisplayMode,
+) -> Result<(), WireError> {
+    // Ordinary log bodies have historically counted depth from the first
+    // child. Collector envelopes count the root value, like their attributes.
+    let depth = u8::from(mode == DisplayMode::Collector);
     match field {
         AnyValueField::Str(s) => dst.push_str(s),
         AnyValueField::Bool(b) => dst.push_str(if b { "true" } else { "false" }),
         AnyValueField::Int(v) => {
             let _ = write!(dst, "{v}");
         }
-        AnyValueField::Double(f) => push_json_f64(dst, f),
-        AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, 0, false)?,
-        AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, false, 0)?,
+        AnyValueField::Double(f) => push_json_f64(dst, f, mode),
+        AnyValueField::Array(arr) => write_otlp_array_json(arr, dst, depth, mode)?,
+        AnyValueField::KvList(kvl) => write_otlp_kvlist_json(kvl, dst, mode, depth)?,
         AnyValueField::Bytes(raw) => push_base64_str(dst, raw),
     }
-    Ok(true)
+    Ok(())
 }
 
 #[inline]
-fn push_json_f64(dst: &mut String, f: f64) {
-    if f.is_finite() {
-        let _ = write!(dst, "{f}");
-    } else {
+fn push_json_f64(dst: &mut String, f: f64, mode: DisplayMode) {
+    if !f.is_finite() {
         dst.push_str("null");
+    } else if mode == DisplayMode::Collector {
+        struct Ascii<'a>(&'a mut String);
+        impl std::io::Write for Ascii<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .push_str(std::str::from_utf8(bytes).map_err(std::io::Error::other)?);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let _ = serde_json::to_writer(Ascii(dst), &f);
+    } else {
+        let _ = write!(dst, "{f}");
     }
 }
 
-/// Writes an OTLP `AnyValue` as display JSON into `dst`; nested `kvlist_value`
-/// objects inherit the caller's `sort_keys` ordering.
-pub(crate) fn write_any_value_json(
+/// Collector reports share their input depth limit with Go and Core. Other
+/// OTLP rows retain the existing truncation and canonical hashing rules.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum DisplayMode {
+    Ordinary,
+    Sorted,
+    Collector,
+}
+
+pub(super) fn write_any_value_json(
     bytes: &[u8],
     dst: &mut String,
     depth: u8,
-    sort_keys: bool,
+    mode: DisplayMode,
 ) -> Result<(), WireError> {
-    if depth >= 16 {
+    if mode == DisplayMode::Collector {
+        if depth >= 32 {
+            return Err(WireError::new("collector nesting limit exceeded"));
+        }
+    } else if depth >= 16 {
         dst.push_str("null");
         return Ok(());
     }
@@ -133,10 +170,10 @@ pub(crate) fn write_any_value_json(
         Some(AnyValueField::Int(v)) => {
             let _ = write!(dst, "{v}");
         }
-        Some(AnyValueField::Double(f)) => push_json_f64(dst, f),
-        Some(AnyValueField::Array(arr)) => write_otlp_array_json(arr, dst, depth + 1, sort_keys)?,
+        Some(AnyValueField::Double(f)) => push_json_f64(dst, f, mode),
+        Some(AnyValueField::Array(arr)) => write_otlp_array_json(arr, dst, depth + 1, mode)?,
         Some(AnyValueField::KvList(kvl)) => {
-            write_otlp_kvlist_json(kvl, dst, sort_keys, depth + 1)?;
+            write_otlp_kvlist_json(kvl, dst, mode, depth + 1)?;
         }
         Some(AnyValueField::Bytes(raw)) => {
             dst.push('"');
@@ -191,7 +228,7 @@ fn write_otlp_array_json(
     bytes: &[u8],
     dst: &mut String,
     depth: u8,
-    sort_keys: bool,
+    mode: DisplayMode,
 ) -> Result<(), WireError> {
     dst.push('[');
     let mut r = WireReader::new(bytes);
@@ -202,7 +239,7 @@ fn write_otlp_array_json(
                 dst.push(',');
             }
             first = false;
-            write_any_value_json(r.read_len_delimited()?, dst, depth, sort_keys)?;
+            write_any_value_json(r.read_len_delimited()?, dst, depth, mode)?;
         } else {
             r.skip(wt)?;
         }
@@ -233,12 +270,12 @@ fn write_otlp_array_canonical(bytes: &[u8], dst: &mut Vec<u8>, depth: u8) -> Res
 fn write_otlp_kvlist_json(
     bytes: &[u8],
     dst: &mut String,
-    sort_keys: bool,
+    mode: DisplayMode,
     depth: u8,
 ) -> Result<(), WireError> {
-    if sort_keys {
+    if mode == DisplayMode::Sorted {
         write_sorted_kv_slices_json(bytes, 1, dst, depth)
     } else {
-        write_kv_slices_json_unsorted(bytes, 1, None, dst, depth)
+        write_kv_fields_mode(bytes, 1, None, None, dst, depth, mode).map(drop)
     }
 }

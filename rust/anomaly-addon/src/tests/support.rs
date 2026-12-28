@@ -195,7 +195,7 @@ pub(super) fn assert_no_batch(rx: &mut broadcast::Receiver<TelemetryBatch>) {
 pub(super) fn recv_single_event(rx: &mut broadcast::Receiver<TelemetryBatch>) -> serde_json::Value {
     let batch = rx.try_recv().expect("telemetry batch");
     assert_eq!(batch.records.len(), 1);
-    serde_json::from_slice(&batch.records[0].payload).expect("event json")
+    addon_sdk::ocsf::decode(&batch.records[0].payload).expect("OCSF protobuf")
 }
 
 pub(super) fn empty_telemetry_batch(source_instance: &str) -> TelemetryBatch {

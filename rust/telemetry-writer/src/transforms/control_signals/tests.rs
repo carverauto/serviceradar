@@ -21,6 +21,10 @@ use serde_json::Value;
 use serviceradar_telemetry_proto::StateFamily;
 use snapshot_client::SnapshotRegistry;
 
+#[path = "../../test_collectors.rs"]
+mod frames;
+mod inventory;
+
 fn make_sinks() -> Vec<TableRowSink> {
     TableId::ALL
         .iter()
@@ -61,9 +65,10 @@ fn trivy_writes_log_and_emits_digest_gate_input() {
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
-    let payload = br#"{"report_kind":"VulnerabilityReport","cluster_id":"c1","namespace":"ns1","name":"app","summary":{"criticalCount":2,"highCount":1}}"#;
+    let payload = br#"{"report_kind":"VulnerabilityReport","cluster_id":"c1","namespace":"ns1","name":"app","report":{},"summary":{"criticalCount":2,"highCount":1}}"#;
+    let payload = frames::fields(&serde_json::from_slice(payload).unwrap());
     let res = transform_trivy(
-        &base_msg("trivy.report.vuln", payload),
+        &base_msg("trivy.report.vuln", &payload),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -161,6 +166,18 @@ fn trivy_report_input(out: &TransformOutputs) -> &serviceradar_telemetry_proto::
 }
 
 fn run_trivy(payload: &[u8]) -> (TransformOutcome, TransformOutputs) {
+    let mut data: serde_json::Value = serde_json::from_slice(payload).unwrap();
+    let fields = data.as_object_mut().unwrap();
+    fields
+        .entry("report_kind")
+        .or_insert_with(|| "TrivyReport".into());
+    fields
+        .entry("report")
+        .or_insert_with(|| serde_json::json!({}));
+    run_raw_trivy(&frames::fields(&data))
+}
+
+fn run_raw_trivy(payload: &[u8]) -> (TransformOutcome, TransformOutputs) {
     let reg = SnapshotRegistry::new();
     let ctx = TransformContext {
         snapshots: &reg,
@@ -226,7 +243,7 @@ fn trivy_huge_counts_saturate_instead_of_wrapping() {
 
 #[test]
 fn trivy_rejects_non_object_payload() {
-    let (res, _) = run_trivy(b"[1,2]");
+    let (res, _) = run_raw_trivy(b"[1,2]");
     assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
 }
 
@@ -403,26 +420,28 @@ fn falco_and_trivy_reuse_one_catalog_entry_without_changing_routes() {
     let mut out = TransformOutputs::default();
     let id = "019b1000-177b-7e95-84aa-aea84f94fc1f";
     let falco = format!(r#"{{"uuid":"{id}","rule":"Rule A","priority":"Warning","output":"hit"}}"#);
-    let trivy =
-        format!(r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","summary":{{}}}}"#);
+    let trivy = format!(
+        r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","report":{{}},"summary":{{}}}}"#
+    );
+    let trivy = frames::fields(&serde_json::from_str(&trivy).unwrap());
     for _ in 0..8 {
         for (dataset, subject, body, service, key) in [
             (
                 DatasetId::Falco,
                 "falco.logs",
-                &falco,
+                falco.as_bytes(),
                 "falco",
                 format!("svc:logs:falco:{id}"),
             ),
             (
                 DatasetId::Trivy,
                 "trivy.report.vuln",
-                &trivy,
+                trivy.as_slice(),
                 "trivy-operator",
                 format!("svc:logs:trivy-operator:{id}:1750000000000000"),
             ),
         ] {
-            let msg = base_msg(subject, body.as_bytes());
+            let msg = base_msg(subject, body);
             let result =
                 dispatch_dataset(dataset, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
             assert_eq!(result, TransformOutcome::Stored);

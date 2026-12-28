@@ -25,6 +25,7 @@ rcgen = { workspace = true }
 rustls = {workspace = true}
 rustls-pemfile = { workspace = true }
 serviceradar-metric-proto = { path = "../metric-proto" }
+serde_json = { workspace = true }
 sha2 ={ workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "io-util"] }
@@ -35,6 +36,8 @@ tonic-health = { workspace = true }
 tonic-prost = { workspace = true }
 
 [dev-dependencies]
+hegeltest = { workspace = true }
+criterion = { workspace = true }
 hyper-util = { workspace = true, features = ["tokio"] }
 # Signing is test-only: the library never signs, it only verifies. Declared here
 # rather than widening the main dependency, so `cargo build` keeps the smaller
@@ -47,3 +50,7 @@ tower = { workspace = true }
 
 [build-dependencies]
 tonic-prost-build = { workspace = true }
+
+[[bench]]
+name = "event_fields"
+harness = false

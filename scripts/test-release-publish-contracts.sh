@@ -404,8 +404,8 @@ if not remote_tag_check < oci_occupancy_check < first_release_mutation:
 # Chart credential scope, package ordering and promotion failures are exercised
 # through the executable publisher by //build/contracts:helm_bundle_pins_test.
 
-# Release tag gates, signing, promotion and protected verification are executed
-# by //build/contracts:release_package_workflow_test.
+# See //build/contracts:release_image_workflow_test for image tag checks,
+# signing, promotion and verification of the protected copy.
 
 checkout_step = workflow[
     workflow.index("- name: Checkout release commit"):

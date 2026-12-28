@@ -9,7 +9,6 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
       name: "K8S_NODES",
       stream_name: "k8s_inventory",
       subject: "inventory.k8s.nodes",
-      processor: ServiceRadar.EventWriter.Processors.K8sNodes,
       batch_size: 1,
       batch_timeout: 2_000,
       stream_retention: "limits",

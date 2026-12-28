@@ -31,6 +31,10 @@ as `prim_tty` can initialize under Rosetta 2.
 
 ## Quick Start
 
+For a release archive, follow the [self-hosted Compose guide](https://github.com/carverauto/serviceradar/blob/staging/docker/compose/self-hosted.md)
+or the included `README.md` for installation and upgrades. The commands below
+use a source checkout.
+
 ```bash
 git clone https://github.com/carverauto/serviceradar.git
 cd serviceradar
@@ -46,7 +50,10 @@ docker compose up -d
 docker compose logs config-updater | grep "Password:"
 ```
 
-Access ServiceRadar at http://localhost (Caddy). Log in with `root@localhost` and the password from the logs. The API is available at http://localhost/api (via proxy) or http://localhost:8090.
+With the default ports, open http://localhost and log in with `root@localhost`
+and the password from the logs. Caddy serves the API at `/api` on the same
+host and port. If you changed the HTTP port, use the host port shown by
+`docker compose port caddy 80`.
 
 MCP at `/mcp` is off by default. Enable it with
 `SERVICERADAR_MCP_ENABLED=true` and see [MCP Integration](./mcp-integration.md)
@@ -85,6 +92,8 @@ docker compose down
 ```
 
 ## Update an Existing Stack
+
+The following `APP_TAG` instructions apply only to source checkouts.
 
 ```bash
 # Pin a published release or published sha tag.

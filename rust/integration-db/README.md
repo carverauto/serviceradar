@@ -170,9 +170,9 @@ the format rather than two implementations kept in step by hand.
 3. `:cacerts` (decoded PEM content) is preferred over `:cacertfile` (a path). Never both —
    `:ssl` rejects the combination.
 
-`database_bootstrap_integration_test.exs` does **not** use the Repo. It builds its own
-`Postgrex.start_link` options and spawns a subprocess, so it needs the same resolution
-duplicated. It also passes the CA to that subprocess explicitly.
+The bootstrap test's [connection helper](../../elixir/serviceradar_core/test/support/database_bootstrap/connection.ex)
+builds the parent's Postgrex options and passes the CA and TLS mode to the subprocess
+that starts the Repo. Both connections must resolve TLS settings consistently.
 
 ## Running it locally
 
@@ -260,8 +260,7 @@ document is meant to prevent.
 - `permission denied for schema platform_graph` — graphs owned by the admin; the app role could
   not read them, let alone index them.
 - `connection not available and request was dropped from queue after <N>ms` in
-  `database_bootstrap_integration_test.exs` — that test does not use the Repo. It builds its
-  own `Postgrex.start_link` options, and its `sslmode` resolution defaulted to `"disable"` when
+  `database_bootstrap_integration_test.exs` — the parent connection's `sslmode` defaulted to `"disable"` when
   nothing named a mode, so it connected in plaintext to a fixture that refuses it. The real
   cause is one line further down the log:
 
@@ -289,7 +288,7 @@ Check all of it:
 3. Every new variable is added to the opt-in `//.bazelrc` `test:database_env --test_env=` profile.
    Exported is not enough, and global forwarding is a credential leak.
 4. All three consumers are updated: this crate, `config/test.exs`, and
-   `database_bootstrap_integration_test.exs` (including the env it hands its subprocess).
+   the bootstrap test's connection helper (including `subprocess_env/4`).
    The two Elixir ones each decide independently whether TLS is on; they have diverged before.
 5. Exercised against a **TLS-only** fixture, per the recipe above. A plaintext fixture passes
    through every bug listed here.

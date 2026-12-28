@@ -4,6 +4,7 @@ load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("//build:benchmarks.bzl", "rust_benchmark")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -23,6 +24,12 @@ copy_file(
     name = "discovery_proto_staged",
     src = "//proto/agent/discovery/v1:discovery_proto_src",
     out = "proto/agent/discovery/v1/discovery.proto",
+)
+
+copy_file(
+    name = "otlp_common_staged",
+    src = "//rust/otel/proto/opentelemetry/proto/common/v1:proto_src",
+    out = "proto/opentelemetry/proto/common/v1/common.proto",
 )
 
 # Cargo builds this crate from its own copy of the add-on contract, so the copy must
@@ -45,6 +52,7 @@ cargo_build_script(
     data = [
         "proto/agent/addon/v1/addon.proto",
         ":discovery_proto_staged",
+        ":otlp_common_staged",
     ],
     tools = ["@bazel_tools//tools/proto:protoc"],
     deps = ["@crates//:tonic-prost-build"],
@@ -59,6 +67,7 @@ ADDON_SDK_DEPS = [
     "@crates//:rcgen",
     "@crates//:rustls",
     "@crates//:rustls-pemfile",
+    "@crates//:serde_json",
     "@crates//:sha2",
     "@crates//:thiserror",
     "@crates//:tokio",
@@ -108,6 +117,11 @@ rust_binary(
 rust_test(
     name = "addon_sdk_lib_test",
     crate = ":addon_sdk",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
+    },
+    deps = ["@crates//:hegeltest"],
 )
 
 rust_test(
@@ -136,4 +150,20 @@ rust_test(
         "@crates//:tempfile",
         "@crates//:tower",
     ],
+)
+
+rust_binary(
+    name = "event_fields_bench_bin",
+    srcs = ["benches/event_fields.rs"],
+    crate_root = "benches/event_fields.rs",
+    deps = [
+        ":addon_sdk",
+        "@crates//:criterion",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_benchmark(
+    name = "event_fields_bench",
+    binary = ":event_fields_bench_bin",
 )

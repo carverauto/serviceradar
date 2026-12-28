@@ -15,17 +15,25 @@ The **writer** column is what `serviceradar-telemetry-writer` does itself. The
 from the state inputs the writer publishes (design D2). "Candidates" are the
 alert candidates of `scale-alert-evaluation-pipeline`.
 
+Edge add-on verdicts on `signals.analytics.predictions.edge.>` carry OTLP
+KeyValueList protobuf. The prediction owner receives the same series key
+and event identity as the producer's attested record. The correlation
+subscriber reads those fields directly on both the ordinary and block-routed
+edge subjects. An update refreshes the same finding and a clear removes it.
+Only collector payloads allow 32 levels of nesting. Ordinary OTLP metric
+attribute identities keep their existing 16-level canonical cutoff.
+
 | Stream or subject | Today's processor | Writer | Core owner |
 |---|---|---|---|
-| `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; promotion `Alert` from the promotion-alert state input, idempotent by fire key (design D6) |
+| `logs.>` | `Logs` | decode (OTLP, normalized OTLP batches, OTLP exports on `logs.otel.addon` and `logs.otel.plugin`, JSON through Zen), stable ids, attribution, rows to `logs`; promotion match, promoted rows to `events`; candidates | service catalog; promotion `Alert` from the promotion-alert state input, idempotent by fire key (design D6) |
 | `metrics.>` | `Metrics` | decode `MetricBatch`, series keys, rows to `timeseries_metrics`; candidates | `device_snmp_facts`, `Interface` host observations |
 | `otel.metrics.>` | `OtelMetrics` | decode, attribute hash v2, rows to `otel_metric_points` and `otel_metrics` (both or neither) | service catalog |
 | `otel.traces.>` | `OtelTraces` | decode, rows to `otel_traces`, honours the trace write gate | service catalog; trace summary refresh request |
 | `flows.raw.*` and configured extras | `Flows` | decode, enrichment from snapshots, rows to `ocsf_network_activity` (StarRocks only; acknowledged unstored without it, as today) | `netflow_interface_cache`, `bgp_routing_info` (made idempotent, task 1.2) |
 | `flows.attribution.observations` | `FlowAttributionObservations` | rows to `flow_process_attribution_observations` (StarRocks only) | none |
 | `events.flow.attribution` | `FlowAttributionUpdates` | versioned partial update of `ocsf_network_activity` (StarRocks only; acknowledged unstored and counted without it) | none |
-| `events.>` | `Events` | decode OCSF, rows to `events`; Horizon projection rows and publishes; candidates | none beyond the candidate path |
-| `pdns.ocsf` | `PowerDNS` | as `events.>` | none |
+| `events.>` | `Events` | decode OCSF (OTLP KeyValueList protobuf on `events.ocsf.collector.v1`), rows to `events`; Horizon projection rows and publishes; candidates | none beyond the candidate path |
+| `pdns.ocsf` | `PowerDNS` | OTLP KeyValueList protobuf, DNS Activity class 4003 only, rows to `events` and candidates | none |
 | `mqtt.events.>` | `AxisMqttEvents` | decode AXIS JSON, attribution, rows to `events`; candidates | none |
 | `falco.logs` | `FalcoEvents` | decomposition, rows to `logs` and `events`; candidates | service catalog |
 | `rum.beacons.>` | `RumBeacons` | rows to `rum_beacons` | none |
@@ -35,9 +43,9 @@ alert candidates of `scale-alert-evaluation-pipeline`.
 | `vulnerability.assessment.transitions.>` | `ExposureTransitions` | rows to `exposure_facts`, `exposure_transitions_log`, `exposure_retired_ordinals` (StarRocks only; not consumed without it) | delivery journal `exposure_delivery_batches`, bucket ownership (design D2, protocol task 0.6) |
 | `exposure.dimensions.*` | `ExposureDimensions` | rows to `exposure_cve_dim`, `exposure_package_dim` (StarRocks only; not consumed without it) | delivery lanes 16 and 17, per the delivery protocol (task 0.6) |
 | `exposure.>` (recovery) | `ExposureSnapshots` | rows for snapshot pages (StarRocks only; not consumed without it) | `exposure_snapshot_generations`, `exposure_delivery_batches`, finalizer fence, bucket delivery lanes, per the delivery protocol (task 0.6) |
-| `trivy.report.>` | `TrivyReports` | decode and validate, rows to `logs`; state input | service catalog; `trivy_reports`, `trivy_findings`, `last_promoted_digest`; decides each finding transition and publishes its event on an `events.` subject; creates the priority `Alert` for a Critical transition, as `AlertGenerator` does today; records the new digest only after that publish has a PubAck and, for a Critical transition, the alert exists (protocol task 0.6) |
-| `inventory.k8s.nodes` | `K8sNodes` | decode and validate | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
-| `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | decode and validate | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
+| `trivy.report.>` | `TrivyReports` | OTLP KeyValueList, rows to `logs`; state input | service catalog; `trivy_reports`, `trivy_findings`, `last_promoted_digest`; decides each finding transition and publishes its event on an `events.` subject; creates the priority `Alert` for a Critical transition, as `AlertGenerator` does today; records the new digest only after that publish has a PubAck and, for a Critical transition, the alert exists (protocol task 0.6) |
+| `inventory.k8s.nodes` | `K8sNodes` | node snapshot protobuf | `k8s_node_snapshots`, `k8s_nodes_current`, readiness events |
+| `inventory.k8s.public_endpoints` | `K8sPublicEndpoints` | public endpoint snapshot protobuf | `public_endpoints_current`, `k8s_public_endpoint_snapshots` |
 | `arancini.updates.>`, `arancini.peers.>` | `AnalyticsSignals` | [Cap'n Proto updates and protobuf peer transitions](../../../rust/bmp-collector/README.md), rows to `bmp_routing_events` and `events`, candidates | typed `bmp_peer_sessions` inputs |
 | `siem.events.>` | `AnalyticsSignals` | decode SIEM JSON, rows to `events`, candidates | causal transition decisions |
 | `signals.analytics.predictions.>` | `AnalyticsSignals` | decode, rows to `events` after the owner commits | `anomaly_episodes`, `anomaly_transitions`, lifecycle `ocsf_events` rows (protocol task 0.6) |

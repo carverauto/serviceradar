@@ -203,29 +203,28 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
 
     trivy_row =
       TrivyReports.parse_message(%{
-        data:
-          Jason.encode!(%{
-            "event_id" => "trivy-no-inferred-#{unique}",
-            "report_kind" => "VulnerabilityReport",
-            "cluster_id" => "cluster-example",
-            "namespace" => "app-example",
-            "name" => "trivy-report-#{unique}",
-            "uid" => "trivy-uid-#{unique}",
-            "observed_at" => "2026-03-03T18:40:00Z",
-            "summary" => %{"highCount" => 1},
-            "correlation" => %{
-              "resource_kind" => "Pod",
-              "resource_name" => "app-#{unique}",
-              "resource_namespace" => "app-example",
-              "node_name" => node_name
-            },
+        data: %{
+          "event_id" => "trivy-no-inferred-#{unique}",
+          "report_kind" => "VulnerabilityReport",
+          "cluster_id" => "cluster-example",
+          "namespace" => "app-example",
+          "name" => "trivy-report-#{unique}",
+          "uid" => "trivy-uid-#{unique}",
+          "observed_at" => "2026-03-03T18:40:00Z",
+          "summary" => %{"highCount" => 1},
+          "correlation" => %{
+            "resource_kind" => "Pod",
+            "resource_name" => "app-#{unique}",
+            "resource_namespace" => "app-example",
+            "node_name" => node_name
+          },
+          "report" => %{
             "report" => %{
-              "report" => %{
-                "scanner" => %{"name" => "Trivy", "version" => "0.60.0"},
-                "summary" => %{"highCount" => 1}
-              }
+              "scanner" => %{"name" => "Trivy", "version" => "0.60.0"},
+              "summary" => %{"highCount" => 1}
             }
-          }),
+          }
+        },
         metadata: %{subject: "trivy.report.vulnerability"}
       })
 
@@ -283,32 +282,31 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
 
     row =
       TrivyReports.parse_message(%{
-        data:
-          Jason.encode!(%{
-            "event_id" => "trivy-event-#{unique}",
-            "report_kind" => "VulnerabilityReport",
-            "cluster_id" => "demo-cluster",
-            "namespace" => "demo",
-            "name" => "trivy-report-#{unique}",
-            "uid" => "trivy-report-uid-#{unique}",
-            "observed_at" => "2026-03-03T18:40:00Z",
-            "summary" => %{"highCount" => 1},
-            "correlation" => %{
-              "partition" => partition,
-              "resource_kind" => "Pod",
-              "resource_name" => pod_name,
-              "resource_namespace" => "demo",
-              "pod_name" => pod_name,
-              "pod_namespace" => "demo",
-              "pod_uid" => pod_uid
-            },
+        data: %{
+          "event_id" => "trivy-event-#{unique}",
+          "report_kind" => "VulnerabilityReport",
+          "cluster_id" => "demo-cluster",
+          "namespace" => "demo",
+          "name" => "trivy-report-#{unique}",
+          "uid" => "trivy-report-uid-#{unique}",
+          "observed_at" => "2026-03-03T18:40:00Z",
+          "summary" => %{"highCount" => 1},
+          "correlation" => %{
+            "partition" => partition,
+            "resource_kind" => "Pod",
+            "resource_name" => pod_name,
+            "resource_namespace" => "demo",
+            "pod_name" => pod_name,
+            "pod_namespace" => "demo",
+            "pod_uid" => pod_uid
+          },
+          "report" => %{
             "report" => %{
-              "report" => %{
-                "scanner" => %{"name" => "Trivy", "version" => "0.60.0"},
-                "summary" => %{"highCount" => 1}
-              }
+              "scanner" => %{"name" => "Trivy", "version" => "0.60.0"},
+              "summary" => %{"highCount" => 1}
             }
-          }),
+          }
+        },
         metadata: %{subject: "trivy.report.vulnerability"}
       })
 

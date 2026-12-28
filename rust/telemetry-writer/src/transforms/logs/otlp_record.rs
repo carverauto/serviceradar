@@ -36,6 +36,7 @@ struct LogColumnOverrides<'a> {
 
 /// Per-message read-only context shared by every `LogRecord` in a request.
 pub(super) struct LogEnv<'a> {
+    pub(super) fields: wire::LogFields,
     pub(super) msg: &'a MessageView<'a>,
     pub(super) ctx: &'a TransformContext<'a>,
     pub(super) normalized: bool,
@@ -215,7 +216,7 @@ pub(super) fn process_otlp_log_record(
     let body_range = match body_bytes {
         Some(bb) => {
             let start = s.len();
-            if wire::write_any_value_body(bb, s)? {
+            if env.fields.body(bb, s)? {
                 super::nul::replace_nul_in_range(s, start);
                 Some(start..s.len())
             } else {
@@ -226,7 +227,7 @@ pub(super) fn process_otlp_log_record(
     };
     let scope_range = scope.resource_end..scope.scope_end;
     let start = s.len();
-    wire::write_kv_fields_json(lr_bytes, 6, skip_prefix, extra, s)?;
+    env.fields.attributes(lr_bytes, 6, skip_prefix, extra, s)?;
     super::helpers::put_ingest(s, start, msg, &mut out.outputs.rule_records[1].value)?;
     let attrs_range = start..s.len();
     let res_range = 0..scope.resource_end;

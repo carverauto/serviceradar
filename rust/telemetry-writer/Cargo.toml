@@ -47,6 +47,7 @@ uuid = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
+addon-sdk = { path = "../addon-sdk" }
 criterion = { workspace = true }
 hegeltest = { workspace = true }
 runfiles = { workspace = true }
@@ -56,4 +57,8 @@ tempfile = { workspace = true }
 
 [[bench]]
 name = "transform_floor"
+harness = false
+
+[[bench]]
+name = "inventory"
 harness = false

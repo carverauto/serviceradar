@@ -11,6 +11,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatchTest do
   alias Serviceradar.Edge.V1.EdgeProducerContext
   alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.Infrastructure.Partition
+  alias ServiceRadar.Ingestion.TelemetryFields
   alias ServiceRadar.StatusHandler
 
   @moduletag :db_free
@@ -82,7 +83,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatchTest do
           "producer-1"
         )
 
-      assert {:ok, {%TelemetryBatch{}, _body, %{type: ^producer_type, id: "producer-1"}}} =
+      assert {:ok, {%TelemetryBatch{}, %{type: ^producer_type, id: "producer-1"}}} =
                TelemetryBatchProjector.decode(record)
     end
   end
@@ -136,7 +137,7 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatchTest do
     snapshot =
       ~s({"schema_version":1,"generated_at":"2026-11-27T00:00:00Z","nodes":[],"edges":[]})
 
-    ocsf = ~s({"class_uid":4003,"message":"horizon.outage"})
+    ocsf = TelemetryFields.encode!(%{"class_uid" => 4003, "message" => "horizon.outage"})
 
     record =
       build_record([
@@ -182,8 +183,8 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatchTest do
       end)
 
     assert_received {:js_publish, "serviceradar.horizon.topology.snapshot", ^snapshot, _opts}
-    assert_received {:status_routed, "events.ocsf.processed", routed}
-    assert Jason.decode!(routed)["class_uid"] == 4003
+    assert_received {:status_routed, "events.ocsf.collector.v1", routed}
+    assert {:ok, %{"class_uid" => 4003}} = TelemetryFields.decode(routed)
     refute_received {:status_routed, _other_subject, _other_payload}
     refute log =~ "unrecognized payload kind"
   end
@@ -270,6 +271,102 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatchTest do
       assert_received {:topo_decode_failed, %{count: 1}, %{agent_id: "agent-horizon-1"}}
       refute_received {:js_publish, _subject, _body, _opts}
     end
+  end
+
+  test "an OCSF or log refusal retries with stable, distinct JetStream message ids and attested headers" do
+    record =
+      build_record([
+        %TelemetryRecord{
+          payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
+          payload: TelemetryFields.encode!(%{"class_uid" => 4003, "message" => "example"})
+        },
+        %TelemetryRecord{
+          payload_kind: :TELEMETRY_PAYLOAD_KIND_OTEL_LOG,
+          payload: TelemetryFields.encode!(%{"body" => "example"})
+        }
+      ])
+
+    assert {:ok, decoded} = TelemetryBatchProjector.decode(record)
+    parent = self()
+
+    request = fn subject, payload, opts ->
+      send(parent, {:attempt, subject, payload, opts[:headers]})
+
+      case subject do
+        "events.ocsf.collector.v1" -> {:ok, %{body: ~s({"stream":"events","seq":1})}}
+        "logs.otel.plugin" -> {:ok, %{body: ~s({"error":{"code":503},"stream":"logs","seq":0})}}
+      end
+    end
+
+    opts =
+      publish_opts(request,
+        partition_lookup_fn: fn _scope_id -> {:ok, %Partition{slug: "site-east"}} end
+      )
+
+    capture_log(fn ->
+      for _attempt <- 1..2 do
+        assert {:error, {:telemetry_route_failed, {:jetstream, %{"code" => 503}}}} =
+                 TelemetryBatchProjector.publish(record, decoded, opts)
+      end
+    end)
+
+    expected_attribution = [
+      {"Sr-Agent-Id", "agent-horizon-1"},
+      {"Sr-Partition", "site-east"},
+      {"Sr-Ingest-Identity", "agent:agent-horizon-1"}
+    ]
+
+    assert_received {:attempt, "events.ocsf.collector.v1", event,
+                     [{"Nats-Msg-Id", first} | ^expected_attribution]}
+
+    assert_received {:attempt, "logs.otel.plugin", log,
+                     [{"Nats-Msg-Id", second} | ^expected_attribution]}
+
+    assert {:ok, ^first} = Ecto.UUID.cast(first)
+    assert {:ok, ^second} = Ecto.UUID.cast(second)
+    refute first == second
+
+    assert_received {:attempt, "events.ocsf.collector.v1", ^event,
+                     [{"Nats-Msg-Id", ^first} | ^expected_attribution]}
+
+    assert_received {:attempt, "logs.otel.plugin", ^log,
+                     [{"Nats-Msg-Id", ^second} | ^expected_attribution]}
+
+    addon_record =
+      build_record(
+        [
+          %TelemetryRecord{
+            payload_kind: :TELEMETRY_PAYLOAD_KIND_OTEL_LOG,
+            payload: TelemetryFields.encode!(%{"body" => "addon log"})
+          }
+        ],
+        "addon",
+        "powerdns"
+      )
+
+    assert {:ok, addon_decoded} = TelemetryBatchProjector.decode(addon_record)
+
+    addon_request = fn subject, payload, req_opts ->
+      send(parent, {:addon_attempt, subject, payload, req_opts[:headers]})
+      {:ok, %{body: ~s({"stream":"logs","seq":2})}}
+    end
+
+    addon_opts =
+      publish_opts(addon_request,
+        partition_lookup_fn: fn _scope_id -> {:ok, %Partition{slug: "site-west"}} end
+      )
+
+    assert :ok = TelemetryBatchProjector.publish(addon_record, addon_decoded, addon_opts)
+
+    assert_received {:addon_attempt, "logs.otel.addon", _addon_log,
+                     [
+                       {"Nats-Msg-Id", addon_msg_id},
+                       {"Sr-Agent-Id", "agent-horizon-1"},
+                       {"Sr-Partition", "site-west"},
+                       {"Sr-Ingest-Identity", "agent:agent-horizon-1"}
+                     ]}
+
+    assert {:ok, ^addon_msg_id} = Ecto.UUID.cast(addon_msg_id)
   end
 
   test "returns retryable error with deterministic msg_id when JetStream publish fails" do
