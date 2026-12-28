@@ -37,7 +37,7 @@ Three things to know before you plan:
 - **The first limit reached wins.** Raising the size does nothing if the age limit
   is still 30 minutes, and the other way round.
 - **`events` is shared.** Busy OpenTelemetry traces or metrics can push out syslog
-  and traps. Add them up when you size it.
+  and legacy JSON traps. Add them up when you size it.
 - **Check the stream owner.** Syslog and legacy JSON trap collectors apply
   the configured size only to an unclaimed stream. Without an override they
   keep any positive size, or set 2 GiB on a new or unlimited stream. They
@@ -170,6 +170,10 @@ SERVICERADAR_JS_FLOWS_MAX_BYTES=18000000000
 SERVICERADAR_JS_ARANCINI_CAUSAL_MAX_BYTES=2147483648
 ```
 
+For syslog and legacy JSON traps, use the same size on every host sharing
+the stream. An empty variable counts as unset. Any other value must be a
+positive integer in bytes. Whitespace alone fails startup.
+
 **Ages** go in each collector's own configuration, in seconds. Four days is
 345600.
 
@@ -186,7 +190,9 @@ log collector against the same leaf. Then set the limits in its files.
 Leave the BMP age at 24 hours. That stream refuses new updates when it is full
 and closes the router's BMP session, so a longer age makes that more likely.
 
-Before restarting, check the backlog. Applying a size below the stored bytes
+### Before upgrading or restarting collectors
+
+Check the backlog. Applying a size below the stored bytes
 immediately evicts the oldest messages. This includes the first start after
 an upgrade from an unlimited stream. If you need that backlog, let it drain
 or set a larger size that fits the store before upgrading.
@@ -231,13 +237,17 @@ If the values are not the ones you set, look in the collectors' log files for
 errors or warnings. The files also hold older lines, so look at the newest ones:
 
 ```bash
-sudo sh -c 'grep -iE "insufficient|failed to update stream|keeps max_bytes=" /var/log/serviceradar/log-collector*.log /var/log/serviceradar/trapd*.log /var/log/serviceradar/flow-collector*.log /var/log/serviceradar/bmp-collector*.log 2>/dev/null'
+sudo sh -c 'grep -iE "insufficient|failed to update stream|keeps max_bytes=|could not be created|configuration is managed elsewhere" /var/log/serviceradar/log-collector*.log /var/log/serviceradar/trapd*.log /var/log/serviceradar/flow-collector*.log /var/log/serviceradar/bmp-collector*.log 2>/dev/null'
 ```
 
 - `insufficient storage resources available` means the stream sizes do not fit in
   the leaf store. Raise `max_file_store`, or lower a stream size.
 - `insufficient resources` means the leaf store is full and new messages are being
   refused. Raise `max_file_store`.
+- `could not be created` stops legacy trapd startup. Check the broker error
+  for storage or permission problems.
+- `configuration is managed elsewhere` means the collector verified that the
+  existing stream covers its subjects and continued without resizing it.
 - `keeps max_bytes=` means a syslog or legacy trap collector could not resize an
   existing unclaimed stream and left its previous limit in place. Check the
   reason on the same line, then check `SERVICERADAR_JS_EVENTS_MAX_BYTES`,

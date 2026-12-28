@@ -9,7 +9,7 @@ already have the change below and need nothing.
 The `serviceradar-nats` package now ships `/etc/serviceradar/jetstream-sizes.env`
 with the `small` sizing profile. `serviceradar-nats.service` loads it with
 `EnvironmentFile=`, and so do the datasvc, log-collector, flow-collector,
-bmp-collector, trapd, core-elx and web-ng units. It sets every JetStream stream size
+bmp-collector, trapd and core-elx units. It sets every JetStream stream size
 and `SERVICERADAR_NATS_MAX_FILE_STORE` (`36G` for `small`).
 
 A fresh install's `/etc/nats/nats-server.conf` reads the NATS file-store
@@ -36,13 +36,9 @@ ceiling cannot place every stream. Replace that one line.
 
 ## Check the events backlog before upgrading
 
-A syslog or legacy JSON trap collector can now resize an existing unclaimed
-`events` stream on first start. If it holds more than the configured limit,
-JetStream immediately deletes the oldest messages to fit. Drain the backlog
-first or set `SERVICERADAR_JS_EVENTS_MAX_BYTES` on every collector host to a
-size that accommodates the backlog and fits the server budget. With no
-override, a new or unlimited stream gets 2 GiB and an existing positive size
-stays in place. For an owned stream, configure its owner.
+Before the first start of a syslog or legacy JSON trap collector, follow
+[the backlog precautions in Size Edge Storage for Outages](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors).
+Drain the backlog or raise the limit before upgrading to avoid immediate eviction.
 
 ## Procedure
 
@@ -77,7 +73,7 @@ stays in place. For an owned stream, configure its owner.
 
    ```
    sudo systemctl restart serviceradar-nats
-   sudo systemctl restart serviceradar-datasvc serviceradar-core-elx serviceradar-web-ng
+   sudo systemctl restart serviceradar-datasvc serviceradar-core-elx
    ```
 
    Also restart `serviceradar-log-collector`, `serviceradar-flow-collector`,
