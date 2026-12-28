@@ -36,10 +36,9 @@ For a custom TCP listen port, set the same numeric port in
 Service names then route to that listener. Set any enabled external TCP
 Service's `targetPort` to the same port as well.
 
-TCP syslog is line-framed by default and publishes to the same NATS `events`
-stream and `logs.normalized.syslog` subject as UDP through one shared Flowgger output, so
-the downstream core-elx pipeline is identical. TCP provides transport delivery
-and backpressure; it does not acknowledge durable storage. UDP remains useful
+TCP syslog is line-framed by default. TCP and UDP share one Flowgger output
+and the same [event pipeline](#event-pipeline). TCP provides transport delivery
+and backpressure but does not acknowledge durable storage. UDP remains useful
 for lightweight, fire-and-forget exporters.
 
 Both protocols are available on `serviceradar-log-collector`. The previous

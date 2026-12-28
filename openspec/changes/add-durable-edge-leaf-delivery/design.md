@@ -2,7 +2,7 @@
 
 ## Context
 
-Collectors on a leaf create their streams on the leaf: `events` (syslog, traps,
+Collectors on a leaf create their streams on the leaf: `events` (syslog,
 OTLP), `flows` and `ARANCINI_CAUSAL` (BMP). A managed leaf runs JetStream in the
 local account `EDGE` with its own domain, `edge_<site id without dashes>`.
 
@@ -224,19 +224,16 @@ changes:
 | `ARANCINI_CAUSAL` | 2 GiB | 24 hours, as today |
 
 Together the sizes use about 75% of the leaf's 10 GB store. Generated collector
-configuration for an edge site sets both size and age for every collector, so a
+configuration for an edge site sets size and age for these streams, so a
 collector on a host without the NATS package has them too. Where
 `jetstream-sizes.env` is installed, it still overrides the size, with the same
-values. flowgger and trapd, which today create `events` without limits and
-never update them, set and reconcile a size or age limit on `events` only when that limit is
-configured for them; without one they leave the stream's limits alone, as today.
-`serviceradar-trapd.service` loads `jetstream-sizes.env` like the other
-collectors. Hub deployments configure neither limit for trapd, so nothing changes
-there.
+values. Flowgger follows the [stream ownership rules](../../specs/jetstream-storage-budget/spec.md)
+for size and changes the age only when configured. Core manages the
+[separate trap queue](../add-snmp-trap-engine-and-mib-library/specs/jetstream-storage-budget/spec.md).
 
 The CLI's `mergeManagedConfiguration` keeps most installed values when a
 configuration is installed again. It treats the stream size and age as owned
-by the generated configuration for flow-collector, trapd and flowgger, so the
+by the generated configuration for flow-collector and Flowgger, so the
 new values replace installed ones.
 
 `ARANCINI_CAUSAL` refuses new messages when it is full, and messages that were
@@ -264,7 +261,7 @@ retried; meanwhile the leaf stores everything.
 Messages that crossed live before the switch are read again once. Syslog and flow
 messages carry a message ID or a content-based key, and BMP event rows from
 `arancini.peers.>` and `arancini.updates.>` already have a content-based
-identity, so they map to the rows they already have. OTLP logs and traps have
+identity, so they map to the rows they already have. OTLP logs have
 neither, so those still on the leaf are stored a second time, once. Starting
 later would avoid repeats but could skip an earlier outage's messages, which is
 the loss this change exists to end.

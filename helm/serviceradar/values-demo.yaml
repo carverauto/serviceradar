@@ -1185,7 +1185,7 @@ observability:
 
 trapd:
   replicaCount: 3
-  # trapd writes into the shared 3x events stream.
+  # Core manages SNMP_TRAPS independently of this legacy streamReplicas value.
   streamReplicas: 3
   externalService:
     enabled: true

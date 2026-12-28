@@ -55,8 +55,7 @@ change is made on the hub side, and the leaf host is not touched.
 - Affected code: a new leaf reader, `StableId`,
   `RetryLimit` and the BMP session projector in `serviceradar_core`;
   `ManagedComponentNatsPermissions` and `ManagedCertificateAuthorization`;
-  `CollectorBundleGenerator`; flowgger and trapd stream limits and the trapd
-  systemd unit; the CLI's `mergeManagedConfiguration`; core's NATS grants in the
+  `CollectorBundleGenerator`; Flowgger stream limits; the CLI's `mergeManagedConfiguration`; core's NATS grants in the
   Helm chart; the edge site page.
 - Related changes:
   - `add-rust-telemetry-writer`: the writer replaces EventWriter and must read

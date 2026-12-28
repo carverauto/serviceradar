@@ -21,7 +21,7 @@
 - [ ] 4.3 Test that BMP events that crossed live before the switch create no second row when they are read again.
 
 ## 5. Bundles, limits and status
-- [ ] 5.1 Generated collector configuration for an edge site sets, for every collector, the packaged sizes (2 GiB `events`, 3 GiB `flows`, 2 GiB `ARANCINI_CAUSAL`) and a 7-day age for `events` and `flows`; `jetstream-sizes.env`, where installed, overrides the size with the same values. flowgger and trapd set and reconcile a size or age limit on `events` only when it is configured for them, and otherwise leave the stream's limits alone; `serviceradar-trapd.service` loads `jetstream-sizes.env`. The CLI's `mergeManagedConfiguration` treats the stream size and age as owned by the generated configuration for flow-collector, trapd and flowgger; test that an installed 2-hour age becomes 7 days when the configuration is installed again.
+- [ ] 5.1 Apply the leaf stream settings and CLI merge rules in [design D7](design.md#d7-leaf-streams-keep-messages-long-enough) to generated edge configurations and test that an installed 2-hour age becomes 7 days when the configuration is installed again.
 - [ ] 5.2 Status, waiting count and expired-unread count on the edge site page and its API, beside the site's connection status; the registry fields and counting rule of design.md D10, with the status check performed by the stream's reader, which stores `last` and the total in one update; status checks with reply inboxes under `sr.leafread.<domain>.`; the two events.
 - [ ] 5.3 Show the waiting count in the revoke confirmation.
 
