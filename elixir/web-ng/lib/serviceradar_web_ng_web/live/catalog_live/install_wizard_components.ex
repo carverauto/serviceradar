@@ -11,6 +11,8 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.Prefill
+
   attr :wizard, :map, required: true
   attr :credential_options, :map, required: true
 
@@ -302,6 +304,8 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
     dep_report = assigns.wizard.dependency_report || %{ready?: true, dependencies: []}
     secrets = Map.get(assigns.credential_options, :secrets, [])
     rules = Map.get(assigns.credential_options, :rules, [])
+    primary_slot = first_unbound_slot(slots, assigns.wizard.credential_bindings)
+    create_credential_url = primary_slot && Prefill.build_create_url(assigns.pack, primary_slot)
 
     assigns =
       assigns
@@ -309,6 +313,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       |> assign(:dep_report, dep_report)
       |> assign(:secrets, secrets)
       |> assign(:rules, rules)
+      |> assign(:create_credential_url, create_credential_url)
 
     ~H"""
     <div id="wizard-step-2" class="space-y-6">
@@ -322,8 +327,9 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
             </p>
           </div>
           <.link
+            :if={@slots != [] and @create_credential_url}
             id="wizard-create-credential-link"
-            navigate={~p"/settings/networks/credentials"}
+            navigate={@create_credential_url}
             class="inline-flex items-center gap-1 rounded-sr-control border border-sr-line bg-sr-control px-3 py-1.5 text-xs font-medium text-sr-brand hover:bg-sr-subtle"
           >
             <.icon name="hero-key" class="size-3.5" /> Create Credential in Settings
@@ -348,19 +354,31 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
             :for={slot <- @slots}
             class="rounded-lg border border-sr-line bg-sr-subtle/40 p-4 space-y-2"
           >
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span class="font-mono text-xs font-semibold text-sr-ink">{slot["slot"]}</span>
                 <span class="ml-2 text-xs text-sr-muted">
                   provider: {slot["provider"]} · role: {slot["role"]}
                 </span>
               </div>
-              <.ui_badge
-                variant={if(slot["required"] != false, do: "warning", else: "ghost")}
-                size="xs"
-              >
-                {if(slot["required"] != false, do: "Required", else: "Optional")}
-              </.ui_badge>
+              <div class="flex items-center gap-2">
+                <.link
+                  id={"wizard-create-credential-#{slot_dom_id(slot["slot"])}"}
+                  navigate={Prefill.build_create_url(@pack, slot)}
+                  class={[
+                    "inline-flex items-center gap-1 rounded-sr-control border border-sr-line",
+                    "bg-sr-control px-2.5 py-1 text-xs font-medium text-sr-brand hover:bg-sr-subtle"
+                  ]}
+                >
+                  <.icon name="hero-key" class="size-3" /> Create credential
+                </.link>
+                <.ui_badge
+                  variant={if(slot["required"] != false, do: "warning", else: "ghost")}
+                  size="xs"
+                >
+                  {if(slot["required"] != false, do: "Required", else: "Optional")}
+                </.ui_badge>
+              </div>
             </div>
             <p class="text-xs text-sr-muted">{slot["purpose"]}</p>
 
@@ -693,6 +711,22 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
   defp inspect_safe(%{__struct__: _} = s), do: inspect(s)
   defp inspect_safe(v) when is_map(v), do: Map.new(v, fn {k, val} -> {to_string(k), inspect_safe(val)} end)
   defp inspect_safe(v), do: to_string(v)
+
+  defp first_unbound_slot([], _bindings), do: nil
+
+  defp first_unbound_slot(slots, bindings) do
+    bindings = bindings || %{}
+
+    Enum.find(slots, fn slot ->
+      slot["slot"] |> then(&Map.get(bindings, &1, "")) |> to_string() |> String.trim() == ""
+    end) || List.first(slots)
+  end
+
+  defp slot_dom_id(slot_name) do
+    slot_name
+    |> to_string()
+    |> String.replace(~r/[^a-zA-Z0-9_-]/, "-")
+  end
 
   defp action_badge_variant("create"), do: "success"
   defp action_badge_variant("upgrade"), do: "info"

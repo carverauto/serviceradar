@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialManagement
   alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.EventCollection
   alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.EventMode
+  alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.Prefill
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Ash.Query
@@ -73,6 +74,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
        |> assign(:secret_form, nil)
        |> assign(:secret_descriptor, nil)
        |> assign(:secret_field_errors, %{})
+       |> assign(:secret_return_on_save?, false)
+       |> assign(:prefill_context, nil)
        |> assign(:rule_form, rule_form(default_rule_params()))}
     else
       {:ok,
@@ -794,6 +797,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
           integration_profiles={@integration_profiles}
           agents={@agents}
           editing_rule={@editing_rule}
+          prefill_context={@prefill_context}
         />
 
         <.agent_picker_modal
@@ -812,6 +816,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
           form={@secret_form}
           descriptor={@secret_descriptor}
           field_errors={@secret_field_errors}
+          prefill_context={@prefill_context}
         />
         <CredentialInventoryComponents.credential_action_modal
           :if={@credential_modal}
@@ -830,6 +835,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   attr(:form, :map, required: true)
   attr(:descriptor, :map, default: nil)
   attr(:field_errors, :map, default: %{})
+  attr(:prefill_context, :map, default: nil)
 
   defp secret_form_modal(assigns) do
     assigns =
@@ -856,6 +862,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
             Close
           </.ui_button>
         </div>
+
+        <Prefill.context_banner
+          id="credential-secret-prefill-banner"
+          context={@prefill_context}
+        />
 
         <.form
           for={@form}
@@ -1169,6 +1180,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   attr(:integration_profiles, :map, required: true)
   attr(:agents, :list, required: true)
   attr(:editing_rule, :any, default: nil)
+  attr(:prefill_context, :map, default: nil)
 
   defp rule_form_modal(assigns) do
     assigns =
@@ -1243,6 +1255,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
             Close
           </.ui_button>
         </div>
+
+        <Prefill.context_banner
+          :if={@mode == :new}
+          id="credential-rule-prefill-banner"
+          context={@prefill_context}
+          show_provider_warning?
+        />
 
         <.form
           for={@form}
@@ -1799,10 +1818,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         new_rule_form(assign(socket, :editing_rule, nil), params)
 
       :edit ->
-        assign_edit_form(socket, params["id"], socket.assigns.rules)
+        socket
+        |> assign(:prefill_context, nil)
+        |> assign_edit_form(params["id"], socket.assigns.rules)
 
       _ ->
         socket
+        |> assign(:prefill_context, nil)
         |> assign(:editing_rule, nil)
         |> assign(:rule_form, rule_form(default_rule_params()))
     end
@@ -1828,18 +1850,47 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     with %{provider: provider} = secret <- Enum.find(secrets, &(&1.id == id)),
          method when is_binary(method) <- rule_methods([secret], profiles)[id] do
       defaults = default_rule_params(%{"provider" => provider}, profiles)
-      assign(socket, :rule_form, rule_form(%{defaults | "secret_id" => id, "auth_method" => method}))
+
+      socket
+      |> assign(:prefill_context, nil)
+      |> assign(:rule_form, rule_form(%{defaults | "secret_id" => id, "auth_method" => method}))
     else
       _ ->
         socket
+        |> assign(:prefill_context, nil)
         |> put_flash(:error, "This credential is unavailable for a new rule.")
         |> push_patch(to: ~p"/settings/networks/credentials")
     end
   end
 
   defp new_rule_form(socket, params) do
-    defaults = default_rule_params(params, socket.assigns.integration_profiles)
-    assign(socket, :rule_form, rule_form(defaults))
+    profiles = socket.assigns.integration_profiles
+    prefill = Prefill.from_params(params, profiles)
+    rule_provider = Prefill.rule_provider(prefill, profiles)
+    rule_params = if rule_provider, do: Map.put(params, "provider", rule_provider), else: params
+
+    defaults =
+      rule_params
+      |> default_rule_params(profiles)
+      |> Prefill.apply_to_rule_defaults(prefill)
+
+    socket =
+      socket
+      |> assign(:prefill_context, prefill)
+      |> assign(:rule_form, rule_form(defaults))
+
+    case prefill do
+      %{banner?: true, descriptor: %{} = descriptor} ->
+        open_descriptor_secret_form(
+          socket,
+          descriptor,
+          Prefill.secret_defaults(prefill),
+          return_on_save?: is_binary(prefill.return_to)
+        )
+
+      _ ->
+        socket
+    end
   end
 
   defp reload_page_data(socket) do
@@ -1894,10 +1945,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       {:ok, rule} ->
         _ = sync_fact_authority(rule, socket.assigns.current_scope)
 
-        {:noreply,
-         socket
-         |> put_flash(:info, "Credential rule created")
-         |> push_patch(to: ~p"/settings/networks/credentials")}
+        case prefill_return_to(socket) do
+          nil ->
+            {:noreply,
+             socket
+             |> put_flash(:info, "Credential rule created")
+             |> push_patch(to: ~p"/settings/networks/credentials")}
+
+          return_to ->
+            {:noreply,
+             socket
+             |> put_flash(:info, "Credential rule saved — select it in the install wizard.")
+             |> push_navigate(to: return_to)}
+        end
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Failed to create rule: #{format_error(reason)}")}
@@ -1947,12 +2007,21 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
          |> Ash.Changeset.for_create(:create, attrs, scope: socket.assigns.current_scope)
          |> Ash.create(scope: socket.assigns.current_scope) do
       {:ok, secret} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Credential secret saved")
-         |> close_secret_form()
-         |> reload_page_data()
-         |> maybe_select_rule_secret(secret)}
+        case if(socket.assigns.secret_return_on_save?, do: prefill_return_to(socket)) do
+          nil ->
+            {:noreply,
+             socket
+             |> put_flash(:info, "Credential secret saved")
+             |> close_secret_form()
+             |> reload_page_data()
+             |> maybe_select_rule_secret(secret)}
+
+          return_to ->
+            {:noreply,
+             socket
+             |> put_flash(:info, "Credential saved — select it in the install wizard.")
+             |> push_navigate(to: return_to)}
+        end
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Failed to save credential secret: #{format_error(reason)}")}
@@ -3044,13 +3113,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     end)
   end
 
-  defp open_descriptor_secret_form(socket, descriptor) do
+  defp open_descriptor_secret_form(socket, descriptor, defaults \\ %{}, opts \\ []) do
     params = %{
       "kind" => "descriptor",
       "provider" => descriptor.provider,
       "auth_method" => descriptor.method["id"],
-      "name" => "",
-      "description" => "",
+      "name" => Map.get(defaults, "name", ""),
+      "description" => Map.get(defaults, "description", ""),
       "fields" => CredentialFieldComponents.values(descriptor.method, %{}, true)
     }
 
@@ -3058,6 +3127,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> assign(:secret_descriptor, descriptor)
     |> assign(:secret_form, secret_form(params))
     |> assign(:secret_field_errors, %{})
+    |> assign(:secret_return_on_save?, Keyword.get(opts, :return_on_save?, false))
   end
 
   defp close_secret_form(socket) do
@@ -3065,6 +3135,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> assign(:secret_form, nil)
     |> assign(:secret_descriptor, nil)
     |> assign(:secret_field_errors, %{})
+    |> assign(:secret_return_on_save?, false)
+  end
+
+  defp prefill_return_to(socket) do
+    case socket.assigns[:prefill_context] do
+      %{return_to: return_to} when is_binary(return_to) -> return_to
+      _ -> nil
+    end
   end
 
   defp sanitize_secret_form_params(params, nil), do: params

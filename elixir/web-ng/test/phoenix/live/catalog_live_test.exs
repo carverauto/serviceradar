@@ -472,7 +472,29 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       {:noreply, socket} = CatalogLive.handle_event("wizard_next_step", %{}, socket)
       assert socket.assigns.wizard.step == 2
       step2_html = render_html(socket)
-      assert step2_html =~ "/settings/networks/credentials"
+      step2_doc = LazyHTML.from_fragment(step2_html)
+
+      [top_href] =
+        step2_doc
+        |> LazyHTML.query("#wizard-create-credential-link")
+        |> LazyHTML.attribute("href")
+
+      top_uri = URI.parse(top_href)
+      assert top_uri.path == "/settings/networks/credentials/new"
+      top_query = URI.decode_query(top_uri.query)
+      assert top_query["provider"] == "generic_http"
+      assert top_query["slot"] == "nvr_api_token"
+      assert top_query["pack"] == "Storage Entitlements & NVR Recording Health"
+      assert top_query["name"] == "Storage Entitlements & NVR Recording Health (nvr_api_token)"
+      assert top_query["purpose"] == "Authenticate synthetic NVR health probe"
+      assert top_query["return_to"] == "/catalog/storage-and-nvr-health"
+
+      [slot_href] =
+        step2_doc
+        |> LazyHTML.query("#wizard-create-credential-nvr_api_token")
+        |> LazyHTML.attribute("href")
+
+      assert slot_href == top_href
       assert step2_html =~ "io.example.nvr-probe"
 
       {:noreply, socket} =
@@ -506,6 +528,57 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       assert saved["config"]["silence_window_minutes"] == 20
       assert saved["credential_bindings"]["nvr_api_token"] == %{"credential_rule_id" => @rule_uuid}
       assert saved["decisions"]["check:storage-entitlement-utilization"] == "reset_to_upstream"
+    end
+
+    test "hides Create Credential in Settings link when a pack has no credential slots" do
+      socket = mount_connected(full_catalog_scope())
+
+      {:noreply, socket} =
+        CatalogLive.handle_event("open_install_wizard", %{"slug" => "wan-edge-sla"}, socket)
+
+      {:noreply, socket} = CatalogLive.handle_event("wizard_next_step", %{}, socket)
+      assert socket.assigns.wizard.step == 2
+      html = render_html(socket)
+
+      assert html =~ "No credential slots required by this pack."
+      refute html =~ "wizard-create-credential-link"
+      refute html =~ "Create Credential in Settings"
+    end
+
+    test "targets the first unbound slot for the header Create Credential link" do
+      socket = mount_connected(full_catalog_scope())
+
+      {:noreply, socket} =
+        CatalogLive.handle_event("open_install_wizard", %{"slug" => "storage-and-nvr-health"}, socket)
+
+      second_slot = %{
+        "slot" => "backup_token",
+        "provider" => "example_backup",
+        "role" => "api_token",
+        "purpose" => "Authenticate synthetic backup check",
+        "required" => false
+      }
+
+      pack = Map.update!(socket.assigns.wizard.pack, "credential_slots", &(&1 ++ [second_slot]))
+
+      wizard = %{
+        socket.assigns.wizard
+        | pack: pack,
+          step: 2,
+          credential_bindings: %{"nvr_api_token" => "rule:#{@rule_uuid}"}
+      }
+
+      socket = assign(socket, :wizard, wizard)
+      doc = socket |> render_html() |> LazyHTML.from_fragment()
+
+      [top_href] = doc |> LazyHTML.query("#wizard-create-credential-link") |> LazyHTML.attribute("href")
+      assert URI.decode_query(URI.parse(top_href).query)["slot"] == "backup_token"
+
+      [slot1_href] = doc |> LazyHTML.query("#wizard-create-credential-nvr_api_token") |> LazyHTML.attribute("href")
+      assert URI.decode_query(URI.parse(slot1_href).query)["slot"] == "nvr_api_token"
+
+      [slot2_href] = doc |> LazyHTML.query("#wizard-create-credential-backup_token") |> LazyHTML.attribute("href")
+      assert URI.decode_query(URI.parse(slot2_href).query)["slot"] == "backup_token"
     end
   end
 
