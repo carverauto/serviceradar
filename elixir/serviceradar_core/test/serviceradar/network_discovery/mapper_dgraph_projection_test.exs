@@ -18,7 +18,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDgraphProjectionTest do
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Dgraph
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
-  alias ServiceRadar.NetworkDiscovery.TopologyGraph
+  alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.CanonicalRebuild.DgraphRebuild
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Links
   alias ServiceRadar.NetworkDiscovery.TopologyGraph.Pruning
@@ -188,14 +188,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDgraphProjectionTest do
     local_link = physical_link(switch, other)
     remote_link = physical_link(remote, peer)
     assert {:ok, []} = Dgraph.upsert_edges([local_link, remote_link])
-    assert :ok = TopologyGraph.run_global_passes()
+    rebuild_canonical!()
     first = canonical_edges()
     assert find_pair(first, switch, other)
     assert find_pair(first, remote, peer)
 
     supported = physical_link(switch, uplink)
     assert {:ok, []} = Dgraph.upsert_edges([supported, %{supported | kind: :attached_to}])
-    assert :ok = TopologyGraph.run_global_passes()
+    rebuild_canonical!()
     rebuilt = canonical_edges()
     assert find_pair(rebuilt, switch, uplink)
     refute find_pair(rebuilt, switch, other)
@@ -258,7 +258,18 @@ defmodule ServiceRadar.NetworkDiscovery.MapperDgraphProjectionTest do
 
     assert jobs != [], "mapper ingest enqueued no topology projection"
     Enum.each(jobs, &assert(:ok = TopologyProjectionWorker.perform(&1)))
-    assert :ok = TopologyGraph.run_global_passes()
+    rebuild_canonical!()
+  end
+
+  defp rebuild_canonical! do
+    assert {:ok,
+            %{
+              lock_skipped: false,
+              input_fingerprint: "dgraph:" <> _,
+              same_port_demotions: {:ok, _}
+            } = stats} = CanonicalRebuild.rebuild_canonical_links_from_current_with_stats()
+
+    stats
   end
 
   defp canonical_edges do
