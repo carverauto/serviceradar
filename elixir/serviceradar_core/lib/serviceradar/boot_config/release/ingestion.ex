@@ -24,11 +24,8 @@ defmodule ServiceRadar.BootConfig.Release.Ingestion do
         _ -> :file
       end
 
-    # Automated MTR, mirrored from elixir/serviceradar_core/config/runtime.exs.
-    # A release evaluates ONLY this file (see the block note above), so core's copy
-    # never reaches production -- without this block every MTR_AUTOMATION_* variable
-    # the chart and docker-compose render is inert on a release install and
-    # CoordinatorChildren falls through to the compiled false.
+    # The release calls this module independently of BootConfig.Core.Ingestion.
+    # Without these settings CoordinatorChildren falls back to disabled stages.
     #
     # `MTR_AUTOMATION_ENABLED` is NOT a master switch: it is the value the three
     # stage flags inherit when their own variable is unset, and each worker is gated
@@ -130,33 +127,10 @@ defmodule ServiceRadar.BootConfig.Release.Ingestion do
           RuleBucket.default_replicas()
         )
 
-    # ---------------------------------------------------------------------------
-    # Config blocks owned by the serviceradar_core APPLICATION.
-    #
-    # serviceradar_core is a path dependency of this release (mix.exs) and its
-    # modules run here. But a release evaluates ONLY its own config/runtime.exs, so
-    # a `config :serviceradar_core, SomeModule, ...` block written in
-    # elixir/serviceradar_core/config/runtime.exs is NEVER applied in this release.
-    # Every such block has to be mirrored below, or its env vars are silently inert
-    # in production: Application.get_env/3 falls through to the compiled default and
-    # nothing logs.
-    #
-    # Verified 2026-08-27 by RPC against the deployed demo node:
-    #
-    #   Application.get_env(:serviceradar_core, ServiceRadar.NetworkDiscovery.TopologyGraph)
-    #   #=> nil
-    #   Application.get_env(:serviceradar_core, :mapper_topology_edge_stale_minutes)
-    #   #=> 10080
-    #
-    # i.e. the key defined immediately above applied correctly while the
-    # module-scoped block did not exist at all.
-    #
-    # Only blocks whose modules actually execute in this release are mirrored.
-    # Deliberately NOT mirrored, because nothing in this release reaches them:
+    # The release evaluates only its own runtime.exs. Settings defined solely
+    # in BootConfig.Core never reach the release, even for modules provided by
+    # serviceradar_core. Configure the workers that run here, leaving out
     # RemoteAccessSSHCACommandSigner and ServiceRadar.Edge.RemoteAccessSSHCertificates.
-    #
-    # Keep in sync with elixir/serviceradar_core/config/runtime.exs.
-    # ---------------------------------------------------------------------------
 
     # EventWriter shadow/cutover destination. Helm injects SERVICERADAR_STARROCKS_*
     # on this release; without this block those env vars are inert and Destination
@@ -372,8 +346,8 @@ defmodule ServiceRadar.BootConfig.Release.Ingestion do
           "AWX_RUN_WATCHDOG_INTERVAL_SECONDS" |> Env.integer(60) |> max(30),
         awx_schedule_evaluator_interval_seconds:
           "AWX_SCHEDULE_EVALUATOR_INTERVAL_SECONDS" |> Env.integer(60) |> max(30),
-        # No default here: this file is also evaluated by the migrations Job, which has
-        # no writable temporary directory. GitCatalogSyncWorker picks the fallback when
+        # The migrations Job runs this configuration without a writable
+        # temporary directory. GitCatalogSyncWorker picks the fallback when
         # it first needs a directory.
         ansible_catalog_base_dir: System.get_env("ANSIBLE_CATALOG_BASE_DIR"),
         device_enrichment_rules_dir:

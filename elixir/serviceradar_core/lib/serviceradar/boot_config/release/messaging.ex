@@ -47,9 +47,7 @@ defmodule ServiceRadar.BootConfig.Release.Messaging do
         tls: nats_tls_config
     end
 
-    # EventWriter configuration (NATS JetStream → CNPG consumer).
-    # Default ON when EventWriter's resolved NATS creds are present (matching
-    # serviceradar_core/config/runtime.exs) so Compose or Helm deployments that
+    # Match BootConfig.Core.Messaging so Compose or Helm deployments that
     # wire NATS_CREDS_FILE without repeating EVENT_WRITER_ENABLED still persist
     # telemetry. Stays OFF when no creds are configured or when explicitly disabled.
     present_env = fn name ->

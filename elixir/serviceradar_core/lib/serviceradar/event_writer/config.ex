@@ -7,7 +7,7 @@ defmodule ServiceRadar.EventWriter.Config do
 
   ## Configuration
 
-  Configure in runtime.exs:
+  Example application configuration:
 
       config :serviceradar_core, ServiceRadar.EventWriter,
         enabled: true,
@@ -21,8 +21,8 @@ defmodule ServiceRadar.EventWriter.Config do
         batch_size: 100,
         batch_timeout: 1000
 
-  Omit `:streams` to use `default_streams/0`. See that list for which
-  streams have an in-process Elixir processor.
+  Omit `:streams` to use `default_streams/0`. The runtime entry points select
+  their profiles through `ServiceRadar.EventWriter.Config.Subscriptions.runtime_streams/1`.
 
   ## Environment Variables
 
@@ -464,6 +464,7 @@ defmodule ServiceRadar.EventWriter.Config do
   @spec mqtt_events_enabled?() :: boolean()
   defdelegate mqtt_events_enabled?(), to: Streams
 
+  @doc "Returns the default stream configurations with unprefixed subjects."
   @spec default_streams() :: [stream_config()]
   defdelegate default_streams(), to: Subscriptions
 

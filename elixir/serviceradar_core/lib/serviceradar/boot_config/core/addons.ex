@@ -7,13 +7,10 @@ defmodule ServiceRadar.BootConfig.Core.Addons do
   alias ServiceRadar.Edge.RemoteAccessSSHCACommandSigner
 
   def configure do
-    # OTEL collector native add-on package — signed artifact refs for the package seeder.
-    # native-addons.yml emits per-arch object_key/sha256/signature refs in its import index;
-    # deployments pass them here (as JSON) + the published version so
-    # OtelCollectorAddonPackageSeeder can approve an assignable package. Without artifacts the
-    # seeder stages the manifest version (visible, not assignable); version/oci refs are only
-    # set when their env vars are present (version otherwise defaults to the in-image manifest).
-
+    # Netprobe and OTEL collector seeders need the signed per-architecture
+    # artifact references from native-addons.yml to approve assignable packages.
+    # Without them, each manifest is visible but cannot be assigned. The version
+    # defaults to the in-image manifest unless the deployment supplies one.
     netprobe_addon_artifacts =
       case System.get_env("SERVICERADAR_NETPROBE_ADDON_ARTIFACTS") do
         json when is_binary(json) and json != "" ->

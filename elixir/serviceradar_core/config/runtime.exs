@@ -163,12 +163,6 @@ if is_map(callback_deployment) do
   # custody input is missing or malformed.
   verifier_config =
     "SERVICERADAR_AUTOMATION_CALLBACK_HMAC_KEYRING_FILE"
-    # Netprobe native add-on package — signed artifact refs for the package seeder.
-    # native-addons.yml emits per-arch object_key/sha256/signature refs in its import index;
-    # deployments pass them here (as JSON) + the published version so
-    # NetprobeAddonPackageSeeder can approve an assignable package. Without artifacts the
-    # seeder stages the manifest version (visible, not assignable); version/oci refs are only
-    # set when their env vars are present (version otherwise defaults to the in-image manifest).
     |> System.get_env()
     |> RuntimeConfig.load_verifier_file!()
 

@@ -14,8 +14,7 @@ defmodule ServiceRadar.BootConfig.Core.Ingestion do
 
     # Automated MTR defaults on (issue #4542).
     #
-    # This sits inside the `config_env() == :prod` block above, so the default is
-    # a release default only. The dev/test base is config/config.exs, which
+    # Core calls this module only in production. In dev and test, config/config.exs
     # deliberately keeps all four flags false so the test suite does not start the
     # baseline/trigger/consensus workers. Set MTR_AUTOMATION_ENABLED=false to turn
     # the automation off; the three specific flags fall back to this value.

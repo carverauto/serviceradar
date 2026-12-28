@@ -2,9 +2,8 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   @moduledoc """
   Shared builder for the core Oban crontab.
 
-  Both `serviceradar_core/config/runtime.exs` and the shipped release's
-  `serviceradar_core_elx/config/runtime.exs` build their `Oban.Plugins.Cron`
-  crontab from this module so the two config trees cannot drift apart.
+  `ServiceRadar.BootConfig.Core.Jobs` and `ServiceRadar.BootConfig.Release.Jobs`
+  use this module for the `Oban.Plugins.Cron` entries common to both entry points.
   """
 
   alias ServiceRadar.Camera.PtzAuditPruneWorker

@@ -9,7 +9,7 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
   # pipeline deletes them once its own consumers are ready, so they do not sit
   # on the server as dead state with an ever-growing pending count.
   @retired_consumers [
-    # Core's standalone log promotion consumer. The LOGS consumer below already
+    # Core's standalone log promotion consumer. The LOGS consumer already
     # promotes every log on the same stream, so the two promoted each processed
     # log twice, under different event ids.
     %{stream_name: "events", consumer_name: "log-promotion"},

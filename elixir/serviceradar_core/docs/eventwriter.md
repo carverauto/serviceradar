@@ -179,16 +179,7 @@ All certificates are present in `/etc/serviceradar/certs/`:
 
 ### 3. Verified TLS Config is Passed to Gnat
 
-The TLS configuration from `runtime.exs`:
-```elixir
-nats_tls_config = [
-  verify: :verify_peer,
-  cacertfile: Path.join(cert_dir, "root.pem"),
-  certfile: Path.join(cert_dir, "core.pem"),
-  keyfile: Path.join(cert_dir, "core-key.pem"),
-  server_name_indication: ~c"nats.serviceradar"
-]
-```
+The [EventWriter configuration](#eventwriter-config) supplies the TLS options.
 
 This is passed through `Config.load/0` → `Producer.build_connection_settings/1` → `Gnat.start_link/1`,
 but **it was being passed as `tls: [opts]` instead of `ssl_opts: [opts]`**.
@@ -330,25 +321,13 @@ tls {
 }
 ```
 
-### EventWriter Config (`config/runtime.exs`)
+### EventWriter Config
 
-```elixir
-nats_tls_config = [
-  verify: :verify_peer,
-  cacertfile: Path.join(cert_dir, "root.pem"),
-  certfile: Path.join(cert_dir, "core.pem"),
-  keyfile: Path.join(cert_dir, "core-key.pem"),
-  server_name_indication: ~c"nats.serviceradar"
-]
-
-config :serviceradar_core, ServiceRadar.EventWriter,
-  enabled: true,
-  nats: [
-    host: nats_uri.host || "localhost",
-    port: nats_uri.port || 4222,
-    tls: nats_tls_config
-  ]
-```
+The two runtime entry points configure NATS credentials and TLS in
+[Core.Messaging](../lib/serviceradar/boot_config/core/messaging.ex) and
+[Release.Messaging](../lib/serviceradar/boot_config/release/messaging.ex).
+Each selects its own profile from the shared
+[subscription list](../lib/serviceradar/event_writer/config/subscriptions.ex).
 
 ### Producer Connection (`lib/serviceradar/event_writer/producer.ex`)
 
@@ -402,7 +381,6 @@ seed. Unreadable or invalid files cause configuration to fail.
 - `lib/serviceradar/event_writer/pipeline.ex` - Broadway pipeline configuration
 - `lib/serviceradar/event_writer/config.ex` - Configuration loading
 - `lib/serviceradar/event_writer/health.ex` - Health check module
-- `config/runtime.exs` - Runtime configuration with TLS settings
 - `docker/compose/nats.docker.conf` - NATS server configuration
 
 ## Testing Without TLS

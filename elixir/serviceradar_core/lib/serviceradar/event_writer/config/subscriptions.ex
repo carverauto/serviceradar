@@ -7,11 +7,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
   alias ServiceRadar.EventWriter.Config.Validation
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
 
-  @doc """
-  Returns the default stream configurations.
-
-  Subjects are unprefixed in single-deployment deployments.
-  """
   def default_streams, do: streams(:default)
 
   def runtime_streams(profile) when profile in [:core, :release], do: streams(profile)

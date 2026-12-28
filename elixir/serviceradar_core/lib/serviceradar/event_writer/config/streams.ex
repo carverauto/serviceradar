@@ -30,8 +30,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   until the operator releases `signals.analytics.>` there (see the change
   runbook); fresh installs converge automatically.
 
-  Shared by `analytics_inventory_stream/0`, `default_streams/0`, and both
-  runtime.exs stream lists so the retention stanza cannot drift.
+  `analytics_inventory_stream/0` derives its retention settings from this stream.
   """
   def analytics_predictions_stream do
     %{
@@ -247,9 +246,8 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   Interactive and low-volume, so a small, short-lived stream: 256 MiB / 1h,
   discard old.
 
-  Shared by `default_streams/0` and both runtime.exs stream lists. A stream the
-  release list leaves out has no consumer and, because nothing else creates
-  it, no stream either: every publish to its subject is refused.
+  Keep this stream in all subscription profiles. Without a consumer nothing
+  creates the stream and JetStream refuses every publish to its subject.
   """
   def scan_results_stream do
     %{
@@ -275,8 +273,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   message carries a Nats-Msg-Id (its trace id); the duplicate window stores a
   retried publish once.
 
-  Shared by `default_streams/0` and both runtime.exs stream lists, for the same
-  reason as `scan_results_stream/0`.
+  Keep this in all subscription profiles for the same reason as `scan_results_stream/0`.
   """
   def mtr_results_stream do
     %{

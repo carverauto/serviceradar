@@ -57,7 +57,7 @@ defmodule ServiceRadar.BootConfig.Core.Jobs do
     # killed here starts over on another node (ServiceRadar.Jobs.ServerHeartbeat),
     # so this is what keeps a routine rollout from throwing work away. The pod's
     # terminationGracePeriodSeconds must exceed it (the chart sets both); keep in
-    # step with serviceradar_core_elx's runtime.exs.
+    # step with BootConfig.Release.Jobs.
     oban_shutdown_grace_period_ms =
       "OBAN_SHUTDOWN_GRACE_PERIOD_MS"
       |> System.get_env(Integer.to_string(to_timeout(minute: 1)))
@@ -78,10 +78,7 @@ defmodule ServiceRadar.BootConfig.Core.Jobs do
       # source list at run time. A non-empty Settings value overrides this.
       default_source_opt_ins: ProductionSchedule.capacity_source_opt_ins()
 
-    # Notification continuation, silence expiry, and delivery retention. Built by
-    # ServiceRadar.Notifications.DispatchSchedule so this tree and
-    # serviceradar_core_elx's runtime.exs cannot drift; unset env leaves each
-    # worker's own defaults authoritative.
+    # DispatchSchedule leaves each worker's defaults in effect for unset variables.
     config :serviceradar_core,
            NotificationContinuationWorker,
            DispatchSchedule.continuation_worker_config()

@@ -3,7 +3,6 @@ import Config
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
 alias ServiceRadar.BootConfig.Env
-alias ServiceRadar.EventWriter.Config
 
 for name <- ~w(SPIFFE_MODE DATASVC_SEC_MODE) do
   mode = name |> System.get_env("") |> String.trim() |> String.downcase()
@@ -303,8 +302,7 @@ netflow_security_refresh_cache_ttl_seconds =
 # =============================================================================
 # OpenTelemetry Configuration
 # =============================================================================
-# All OTEL exporter config MUST live here — runtime.exs runs before OTP apps
-# start, so the opentelemetry SDK picks up these values at boot.
+# Configure exporters through Release.Topology before the OpenTelemetry SDK starts.
 otel_endpoint = System.get_env("OTEL_EXPORTER_OTLP_ENDPOINT")
 
 cluster_enabled = ServiceRadar.BootConfig.Release.Topology.configure(otel_endpoint)

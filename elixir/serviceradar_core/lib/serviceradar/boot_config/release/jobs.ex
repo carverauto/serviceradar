@@ -152,7 +152,6 @@ defmodule ServiceRadar.BootConfig.Release.Jobs do
       |> String.downcase()
       |> Kernel.in(["1", "true", "yes", "on"])
 
-    # Mirrors serviceradar_core's runtime.exs.
     # Lifeline rescues by age alone. It is the last resort, for jobs whose server has
     # no heartbeat (ServiceRadar.Jobs.OrphanRescue), and must never take a live job
     # away, so it waits longer than any job may run.
@@ -166,8 +165,7 @@ defmodule ServiceRadar.BootConfig.Release.Jobs do
     # killed here starts over on another node (ServiceRadar.Jobs.ServerHeartbeat),
     # so this is what keeps a routine rollout from throwing work away. The chart renders it from
     # core.obanShutdownGracePeriodSeconds and keeps the pod's
-    # terminationGracePeriodSeconds above it. Mirrors serviceradar_core's
-    # runtime.exs.
+    # terminationGracePeriodSeconds above it.
     oban_shutdown_grace_period_ms =
       "OBAN_SHUTDOWN_GRACE_PERIOD_MS"
       |> System.get_env(Integer.to_string(to_timeout(minute: 1)))
@@ -185,12 +183,10 @@ defmodule ServiceRadar.BootConfig.Release.Jobs do
         exposure_publication: 1,
         exposure_reconciliation: 1,
         maintenance: String.to_integer(System.get_env("OBAN_QUEUE_MAINTENANCE") || "2"),
-        # StatefulAlertEngine.RecoveryWorker's queue. Kept in step with
-        # serviceradar_core's runtime.exs; without it the recovery scan never runs here.
+        # Without this queue StatefulAlertEngine.RecoveryWorker never runs here.
         alert_recovery: String.to_integer(System.get_env("OBAN_QUEUE_ALERT_RECOVERY") || "1"),
         topology_world: 1,
-        # Mapper graph projection (TopologyProjectionWorker). Kept in step with
-        # serviceradar_core's runtime.exs.
+        # Mapper graph projection (TopologyProjectionWorker).
         topology_projection:
           String.to_integer(System.get_env("OBAN_QUEUE_TOPOLOGY_PROJECTION") || "2"),
         alerts: String.to_integer(System.get_env("OBAN_QUEUE_ALERTS") || "5"),
@@ -395,10 +391,6 @@ defmodule ServiceRadar.BootConfig.Release.Jobs do
       topology_link_retention_days:
         "SERVICERADAR_TOPOLOGY_LINK_RETENTION_DAYS" |> Env.integer(30) |> max(1)
 
-    # Notification continuation, silence expiry, and delivery retention. Kept in
-    # step with serviceradar_core's own runtime.exs through
-    # ServiceRadar.Notifications.DispatchSchedule -- this one is what the release
-    # actually loads.
     config :serviceradar_core,
            NotificationContinuationWorker,
            DispatchSchedule.continuation_worker_config()
@@ -438,8 +430,7 @@ defmodule ServiceRadar.BootConfig.Release.Jobs do
     # Closes SecurityEventsRetentionWorker's config gap: its window was a
     # hardcoded Elixir default with no Helm/env override. Default stays 90,
     # so this is a no-op at deploy time unless an operator sets the var.
-    # Event windows clamp at 1 day; 0 is not a disable. Kept in step with
-    # serviceradar_core's runtime.exs -- this file is what the release loads.
+    # Event windows clamp at 1 day; 0 is not a disable.
     config :serviceradar_core, SecurityEventsRetentionWorker,
       retention_days: "SECURITY_EVENTS_RETENTION_DAYS" |> Env.integer(90) |> max(1)
 
