@@ -100,10 +100,11 @@ impl WorkerPool {
         self.health_state.shutdown_deadline.get_or_init(|| {
             std::time::Instant::now() + self.config.shutdown_drain_timeout
         });
-        self.health_state
-            .shutting_down
-            .store(true, Ordering::Release);
-        self.shutdown_tx.send_replace(true);
+        // Draining workers can still hold the watch read guard. A second
+        // broadcast would queue a writer ahead of their own shutdown reads.
+        if !self.health_state.shutting_down.swap(true, Ordering::Release) {
+            self.shutdown_tx.send_replace(true);
+        }
     }
 
     /// Spawns the worker and replica-services threads and joins them.
@@ -345,13 +346,15 @@ mod tests {
         let mut cfg = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
         cfg.worker_count = 2;
         let pool = WorkerPool::new(cfg);
-        let rx = pool.shutdown_signal();
+        let mut rx = pool.shutdown_signal();
         for w in &pool.health_state().workers {
             w.set_readiness(true, true, true, true);
         }
         assert!(pool.health_state().is_ready());
         pool.request_shutdown();
-        assert!(*rx.borrow());
+        assert!(*rx.borrow_and_update());
+        pool.request_shutdown();
+        assert!(!rx.has_changed().unwrap());
         assert!(!pool.health_state().is_ready());
     }
 }
