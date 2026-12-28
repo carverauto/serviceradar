@@ -424,6 +424,7 @@ async fn renews_during_initial_ordered_binding() {
     cfg.worker_count = 1;
     cfg.require_cutover_marker = false;
     cfg.enabled_datasets = vec![DatasetId::Logs];
+    cfg.ordered_block_ids = (0..128).collect();
     cfg.lease_renew_interval = Duration::from_millis(50);
     cfg.starrocks_fe_url = Some(sr.url.clone());
     let key = format!("$KV.{}.block.000", cfg.lease_bucket);
