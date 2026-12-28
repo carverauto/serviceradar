@@ -496,6 +496,8 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
       |> Keyword.drop([:pool, :ownership_timeout, :pool_size])
       |> Keyword.put(:timeout, :infinity)
       |> Keyword.put(:pool_size, 2)
+      |> Keyword.put(:queue_target, 5_000)
+      |> Keyword.put(:queue_interval, 10_000)
 
     # Test-only hook so one test can boot the Repo the way web-ng configures it
     # (`migration_source: "ash_schema_migrations"`). Unset everywhere else, where this

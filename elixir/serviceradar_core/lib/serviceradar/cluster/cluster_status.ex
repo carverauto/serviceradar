@@ -181,11 +181,18 @@ defmodule ServiceRadar.Cluster.ClusterStatus do
   @doc """
   Check if this node is the cluster coordinator.
 
-  Returns true if ClusterSupervisor and ClusterHealth are running locally.
+  Returns true if ClusterSupervisor and ClusterHealth are running locally, or
+  when running as a standalone coordinator (`cluster_enabled: false` with
+  `cluster_coordinator: true`, matching `ServiceRadar.Application.coordinator_children/0`).
   """
   @spec coordinator?() :: boolean()
   def coordinator? do
-    cluster_health_local?()
+    cluster_health_local?() or standalone_coordinator?()
+  end
+
+  defp standalone_coordinator? do
+    not Application.get_env(:serviceradar_core, :cluster_enabled, false) and
+      Application.get_env(:serviceradar_core, :cluster_coordinator, false) == true
   end
 
   @doc """
