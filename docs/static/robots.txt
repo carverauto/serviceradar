@@ -1,0 +1,5 @@
+# ServiceRadar documentation site
+User-agent: *
+Allow: /
+
+Sitemap: https://docs.serviceradar.cloud/sitemap.xml

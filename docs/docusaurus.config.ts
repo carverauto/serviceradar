@@ -24,6 +24,38 @@ const config: Config = {
 
   onBrokenLinks: 'throw',
 
+  headTags: [
+    {
+      tagName: 'script',
+      attributes: {
+        type: 'application/ld+json',
+      },
+      innerHTML: JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'SoftwareApplication',
+        name: 'ServiceRadar',
+        applicationCategory: 'DeveloperApplication',
+        operatingSystem: 'Linux, Docker, Kubernetes, macOS, Windows',
+        url: 'https://serviceradar.cloud',
+        softwareHelp: 'https://docs.serviceradar.cloud',
+        codeRepository: 'https://github.com/carverauto/serviceradar',
+        license: 'https://www.apache.org/licenses/LICENSE-2.0',
+        offers: {
+          '@type': 'Offer',
+          price: '0',
+          priceCurrency: 'USD',
+        },
+        publisher: {
+          '@type': 'Organization',
+          name: 'Carver Automation',
+          url: 'https://serviceradar.cloud',
+        },
+        description:
+          'ServiceRadar is a self-hosted, Apache-2.0 open-source network management, IT observability, security analytics, and camera VMS/NVR platform built in Elixir, Rust, and Go. It provides SNMP monitoring, packet-level visibility, telemetry ingestion, topology mapping, and durable edge collection without per-sensor or per-camera licensing fees.',
+      }),
+    },
+  ],
+
   i18n: {
     defaultLocale: 'en',
     locales: ['en'],
