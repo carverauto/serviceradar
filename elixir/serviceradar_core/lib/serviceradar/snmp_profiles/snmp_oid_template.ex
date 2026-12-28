@@ -170,7 +170,7 @@ defmodule ServiceRadar.SNMPProfiles.SNMPOIDTemplate do
     attribute :vendor, :string do
       allow_nil? false
       public? true
-      description "Vendor category: standard, cisco, juniper, arista, custom"
+      description "Vendor category for a built-in or custom template"
     end
 
     attribute :category, :string do

@@ -14,7 +14,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates do
 
   The Standard and Synology templates are product data. `seed/1` writes them into
   `platform.snmp_oid_templates` with `is_builtin: true` under the fixed ids
-  declared here, so an SNMP profile can reference them in `oid_template_ids`
+  defined in each vendor module, so a profile can reference them in `oid_template_ids`
   and every install shares the same ids. A built-in row is read-only to
   operators (`SNMPOIDTemplate` forbids updating or destroying it); an operator
   who wants a variant copies it into a custom template.
