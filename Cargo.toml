@@ -82,7 +82,9 @@ rust-version = "1.98.0"
 anyhow = "1.0"
 # It hands out bgpkit-parser types, so bgpkit-parser below stays on the release that
 # arancini-lib depends on (0.8.0: ^0.26).
-arancini-lib = "=0.8.0"
+# Preserve per-family next hops and BMP header times for synthetic withdrawals.
+# Use a registry release again when it includes carverauto/arancini#23.
+arancini-lib = { git = "https://github.com/carverauto/arancini.git", rev = "f5140db164c7ca3e60a93f46162d11ec0653da62" }
 arrow-array = "60.1"
 arrow-ipc = "60.1"
 arrow-schema = "60.1"

@@ -2,12 +2,14 @@ package trivysidecar
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	otlp "go.opentelemetry.io/proto/otlp/common/v1"
+	"google.golang.org/protobuf/proto"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -105,7 +107,11 @@ func TestPublishWithRetry(t *testing.T) {
 	}
 
 	svc := NewService(cfg, nil, nil, pub, NewMetrics())
-	err := svc.publishWithRetry(context.Background(), "VulnerabilityReport", "trivy.report.vulnerability", []byte("{}"))
+	payload, err := encodeReport(Envelope{EventID: "event-13", ReportKind: "VulnerabilityReport", ObservedAt: time.Unix(1893456000, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = svc.publishWithRetry(context.Background(), "VulnerabilityReport", "trivy.report.vulnerability", payload)
 	if err != nil {
 		t.Fatalf("publishWithRetry failed: %v", err)
 	}
@@ -177,30 +183,43 @@ func TestProcessReportAddsPodIdentityToCorrelation(t *testing.T) {
 		t.Fatalf("expected one published payload, got %d", len(pub.payloads))
 	}
 
-	var envelope Envelope
-	if err := json.Unmarshal(pub.payloads[0], &envelope); err != nil {
-		t.Fatalf("unmarshal envelope failed: %v", err)
+	correlation := reportField(t, readReport(t, pub.payloads[0]), "correlation").GetKvlistValue()
+
+	if reportField(t, correlation, "pod_ip").GetStringValue() != "10.42.0.10" {
+		t.Fatalf("expected pod IP to be resolved, got %q", reportField(t, correlation, "pod_ip").GetStringValue())
 	}
 
-	if envelope.Correlation == nil {
-		t.Fatalf("expected envelope correlation")
+	if reportField(t, correlation, "node_name").GetStringValue() != "worker-1" {
+		t.Fatalf("expected nodeName=worker-1, got %q", reportField(t, correlation, "node_name").GetStringValue())
 	}
 
-	if envelope.Correlation.PodIP != "10.42.0.10" {
-		t.Fatalf("expected pod IP to be resolved, got %q", envelope.Correlation.PodIP)
+	if reportField(t, correlation, "agent_id").GetStringValue() != "agent-worker-1" {
+		t.Fatalf("expected agent_id=agent-worker-1, got %q", reportField(t, correlation, "agent_id").GetStringValue())
 	}
 
-	if envelope.Correlation.NodeName != "worker-1" {
-		t.Fatalf("expected nodeName=worker-1, got %q", envelope.Correlation.NodeName)
+	if reportField(t, correlation, "pod_uid").GetStringValue() != "pod-uid-1" {
+		t.Fatalf("expected pod UID to be resolved, got %q", reportField(t, correlation, "pod_uid").GetStringValue())
 	}
+}
 
-	if envelope.Correlation.AgentID != "agent-worker-1" {
-		t.Fatalf("expected agent_id=agent-worker-1, got %q", envelope.Correlation.AgentID)
+func readReport(t *testing.T, b []byte) *otlp.KeyValueList {
+	t.Helper()
+	var fields otlp.KeyValueList
+	if err := proto.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
 	}
+	return &fields
+}
 
-	if envelope.Correlation.PodUID != "pod-uid-1" {
-		t.Fatalf("expected pod UID to be resolved, got %q", envelope.Correlation.PodUID)
+func reportField(t *testing.T, fields *otlp.KeyValueList, name string) *otlp.AnyValue {
+	t.Helper()
+	for _, kv := range fields.GetValues() {
+		if kv.Key == name {
+			return kv.Value
+		}
 	}
+	t.Fatalf("missing report field %q", name)
+	return nil
 }
 
 func TestHealthzFailsWhenPublisherClosed(t *testing.T) {

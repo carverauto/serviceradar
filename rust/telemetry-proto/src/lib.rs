@@ -35,17 +35,17 @@ pub use partition::{
     HASH_VERSION, NOTIFY_SUBJECT_PREFIX, PARTITIONS_PER_BLOCK, PROMOTION_ALERT_NAMESPACE,
     STATE_INPUT_SUBJECT_PREFIX, VIRTUAL_PARTITION_COUNT, block_for_key, block_for_pair,
     block_for_partition, candidate_id_v1, candidate_subject, deterministic_uuidv7, fire_key_uuidv7,
-    fire_key_uuidv7_for_event, notify_subject, state_input_subject,
-    uuid_v7_timestamp_ms, virtual_partition, virtual_partition_for_pair,
+    fire_key_uuidv7_for_event, notify_subject, state_input_subject, uuid_v7_timestamp_ms,
+    virtual_partition, virtual_partition_for_pair,
 };
 pub use writer::{
     AdhocScanResult, AnalyticsInventoryInput, AnalyticsPredictionInput, BgpRoutingObservation,
-    BmpPeerSessionInput, BmpRouterStateInput, DatasetFlushSettings, DeadLetterEnvelope,
-    DeviceSnmpFact, EdgeRecordLedgerInput, ExposureDeliveryInput, ExposureDeliveryKind,
-    FlushNotification, HeaderEntry, InterfaceHostObservation, K8sNodeSnapshotInput,
-    K8sPublicEndpointsInput, MtrPathObservation, NetflowInterfaceCacheEntry, PromotionAlertRequest,
-    ServiceCatalogObservation, StateFamily, StateInput, TelemetryWriterSettings,
-    TraceSummaryRefreshRequest, TrivyReportInput, state_input,
+    BmpPeerEvent, BmpPeerSessionInput, BmpRouterEvent, BmpRouterStateInput, DatasetFlushSettings,
+    DeadLetterEnvelope, DeviceSnmpFact, EdgeRecordLedgerInput, ExposureDeliveryInput,
+    ExposureDeliveryKind, FlushNotification, HeaderEntry, InterfaceHostObservation,
+    K8sNodeSnapshotInput, K8sPublicEndpointsInput, MtrPathObservation, NetflowInterfaceCacheEntry,
+    PromotionAlertRequest, ServiceCatalogObservation, StateFamily, StateInput,
+    TelemetryWriterSettings, TraceSummaryRefreshRequest, TrivyReportInput, state_input,
 };
 
 /// Validation and codec errors returned by `serviceradar_telemetry_proto`.

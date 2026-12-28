@@ -1,16 +1,8 @@
 defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
   @moduledoc """
-  Ingests full-cluster public endpoint inventory snapshots from
-  `serviceradar-k8s-inventory` (NATS subject `inventory.k8s.public_endpoints`).
-
-  Each message is a JSON snapshot:
-
-      {
-        "cluster_id": "demo",
-        "generated_at": "...",
-        "endpoints": [ ... ],
-        "correlation_hints": [ ... ]
-      }
+  Applies decoded public endpoint snapshots from the Core state owner and
+  the edge projector. Keep the authenticated metadata with the snapshot so
+  agent-forwarded replacements are checked against the cluster binding.
 
   Rows are upserted into `platform.public_endpoints_current`. Endpoints for the
   same cluster that are absent from the snapshot are soft-deleted
@@ -94,9 +86,8 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     end
   end
 
-  defp parse_snapshot(%{data: data} = message) do
-    with {:ok, payload} <- decode_json(data),
-         {:ok, cluster_id} <- required_string(payload, "cluster_id"),
+  defp parse_snapshot(%{data: payload} = message) when is_map(payload) do
+    with {:ok, cluster_id} <- required_string(payload, "cluster_id"),
          {:ok, snapshot_at} <- parse_time(payload["generated_at"] || payload["snapshot_at"]),
          endpoints when is_list(endpoints) <- Map.get(payload, "endpoints", []),
          :ok <- validate_endpoint_clusters(endpoints, cluster_id),
@@ -342,16 +333,6 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
   end
-
-  defp decode_json(data) when is_binary(data) do
-    case Jason.decode(data) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _ -> {:error, :invalid_json}
-    end
-  end
-
-  defp decode_json(data) when is_map(data), do: {:ok, data}
-  defp decode_json(_), do: {:error, :invalid_json}
 
   defp validate_endpoint_clusters(endpoints, cluster_id) do
     if Enum.all?(endpoints, fn

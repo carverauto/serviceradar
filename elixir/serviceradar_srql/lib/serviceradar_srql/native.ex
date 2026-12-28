@@ -127,12 +127,4 @@ defmodule ServiceRadarSRQL.Native do
   a finite number becomes null.
   """
   def encode_arrow_json(_columns, _rows_json, _float64_columns), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
-  Decode an Arancini Cap'n Proto update payload into JSON.
-  """
-  def decode_arancini_update_capnp(_payload), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc false
-  def encode_arancini_update_capnp(_json_payload), do: :erlang.nif_error(:nif_not_loaded)
 end

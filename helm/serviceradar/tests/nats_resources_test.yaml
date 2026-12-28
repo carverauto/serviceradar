@@ -53,3 +53,43 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].resources.limits.cpu
           value: "4"
+
+  - it: derives GOMEMLIMIT as ~80% of default 4Gi memory limit
+    template: templates/nats.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "3276MiB"
+
+  - it: derives GOMEMLIMIT from custom memory limit
+    template: templates/nats.yaml
+    set:
+      nats.resources.limits.memory: "8Gi"
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "6553MiB"
+
+  - it: allows explicit nats.gomemlimit override
+    template: templates/nats.yaml
+    set:
+      nats.gomemlimit: "2500MiB"
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "2500MiB"

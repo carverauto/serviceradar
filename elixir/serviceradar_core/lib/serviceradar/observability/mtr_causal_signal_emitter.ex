@@ -13,8 +13,18 @@ defmodule ServiceRadar.Observability.MtrCausalSignalEmitter do
   @spec emit(map(), map(), [map()]) :: :ok | {:error, term()}
   def emit(consensus_result, context, outcomes)
       when is_map(consensus_result) and is_map(context) and is_list(outcomes) do
-    event_identity = Ecto.UUID.generate()
-    envelope = build_normalized_envelope(consensus_result, context, outcomes, event_identity)
+    event_time = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    event_identity = OcsfEventPublisher.generate_id(event_time)
+
+    envelope =
+      do_build_normalized_envelope(
+        consensus_result,
+        context,
+        outcomes,
+        event_identity,
+        event_time
+      )
+
     row = build_ocsf_event_row(envelope)
     attrs = Map.drop(row, [:created_at, "created_at"])
 
@@ -39,11 +49,26 @@ defmodule ServiceRadar.Observability.MtrCausalSignalEmitter do
   def build_normalized_envelope(consensus_result, context, outcomes, event_identity)
       when is_map(consensus_result) and is_map(context) and is_list(outcomes) and
              is_binary(event_identity) do
+    do_build_normalized_envelope(
+      consensus_result,
+      context,
+      outcomes,
+      event_identity,
+      DateTime.truncate(DateTime.utc_now(), :microsecond)
+    )
+  end
+
+  defp do_build_normalized_envelope(
+         consensus_result,
+         context,
+         outcomes,
+         event_identity,
+         event_time
+       ) do
     classification = consensus_result[:classification] || :insufficient_evidence
     confidence = to_float(consensus_result[:confidence], 0.0)
     evidence = consensus_result[:evidence] || %{}
     severity_id = severity_id_for(classification, confidence)
-    event_time = DateTime.truncate(DateTime.utc_now(), :microsecond)
     target_device_uid = get(context, [:target_device_uid, "target_device_uid"])
     target_ip = get(context, [:target_ip, "target_ip"])
     partition_id = get(context, [:partition_id, "partition_id"])

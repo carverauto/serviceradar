@@ -40,7 +40,7 @@ defmodule ServiceRadar.Camera.AnalysisResultIngestor do
     message = "Camera analysis detection: #{detection.label}"
 
     %{
-      id: Ash.UUID.generate(),
+      id: OcsfEventPublisher.generate_id(observed_at),
       time: observed_at,
       class_uid: @default_class_uid,
       category_uid: @default_category_uid,

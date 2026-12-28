@@ -899,8 +899,8 @@ services:
       context: .
       dockerfile: docker/compose/Dockerfile.log-collector
     ports:
-      - "514:514/udp"
-      - "514:514/tcp"
+      - "${SERVICERADAR_SYSLOG_PORT:-514}:514/udp"
+      - "${SERVICERADAR_SYSLOG_PORT:-514}:514/tcp"
       - "4317:4317"
       - "50044:50044"
     volumes:
@@ -1429,8 +1429,8 @@ services:
     container_name: serviceradar-caddy-mtls
     user: "0:0"
     ports:
-      - "80:80"
-      - "443:443"
+      - "${SERVICERADAR_HTTP_PORT:-80}:80"
+      - "${SERVICERADAR_HTTPS_PORT:-443}:443"
     volumes:
       - cert-data:/etc/serviceradar/certs:ro
       - ./docker/compose/Caddyfile:/etc/caddy/Caddyfile:ro

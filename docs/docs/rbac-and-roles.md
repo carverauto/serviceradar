@@ -75,6 +75,12 @@ and previews. Signing in or opening a direct detail URL does not grant access
 to a domain omitted from the user's effective permissions. Related data can
 require a different permission from the main record.
 
+On a device's **Interfaces** tab, viewers can see which interfaces have
+metric collection enabled and view available charts for favorites. If
+settings fail to load, the table marks collection status as unavailable.
+The row toggles, **Enable collection** for favorites, and bulk interface
+edits require fleet-wide `devices.update`.
+
 Gateway details require `devices.view` for both live registry information and
 stored records. Users without it are redirected to the dashboard with a
 permission error.

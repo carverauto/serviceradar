@@ -273,6 +273,35 @@ ServiceRadar SHALL validate a sustained 2,000,000 stored records per second, cou
 - **WHEN** a pull request lowers a dataset's records per core-second below its floor
 - **THEN** the transform gate SHALL fail
 
+### Requirement: Kubernetes collectors use binary JetStream payloads
+
+The direct Kubernetes inventory publisher SHALL send versioned protobuf
+snapshots on `inventory.k8s.nodes` and `inventory.k8s.public_endpoints`.
+The Rust writer SHALL validate their family, cluster, timestamp and record
+count before publishing the snapshot bytes for the Core owner. Trivy reports
+SHALL use OTLP KeyValueList. A malformed or JSON collector message SHALL be
+rejected without emitting a state update or a database row. The existing edge
+grant and cluster checks SHALL still apply to agent-forwarded snapshots.
+
+#### Scenario: A full snapshot changes
+
+- **WHEN** an endpoint or Node snapshot changes
+- **THEN** the collector publishes its encoded snapshot through JetStream
+- **AND** Core receives the cluster, timestamp and records including endpoint targets and hints
+- **AND** a valid empty snapshot reaches Core as an empty set
+
+#### Scenario: Invalid data cannot clear a cluster
+
+- **WHEN** a publisher sends JSON, a truncated frame or a snapshot for a different family
+- **THEN** the writer rejects it before dispatch
+- **AND** no empty replacement snapshot is emitted
+
+#### Scenario: A report is redelivered
+
+- **WHEN** the same report is received twice
+- **THEN** both copies produce the same report and observation identities
+- **AND** Core retains ownership of promotion and digest advancement
+
 ### Requirement: Behavior parity is proven before the switch
 Before the Elixir processors are deleted, every writer transform SHALL produce output equal to theirs, field for field and id for id, on a committed oracle of invented fixtures, except for differences the oracle lists with a reason. The Elixir processors SHALL be tested against the same oracle until they are deleted, so that a change to their behavior fails the writer's parity gate until the writer follows it.
 

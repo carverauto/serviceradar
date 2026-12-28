@@ -53,6 +53,24 @@ pub fn transform(
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
     let subject = msg.subject;
+    if super::events::collector::binary_log(subject) {
+        if msg.payload.first() != Some(&0x0a) {
+            return Ok(TransformOutcome::DeadLetter {
+                reason: "invalid_collector_log".into(),
+                detail: "expected an OTLP log export request".into(),
+            });
+        }
+        return transform_otlp_logs(
+            msg.payload,
+            msg,
+            ctx,
+            &mut arena.scratch_str,
+            sinks,
+            outputs,
+            false,
+            None,
+        );
+    }
     if subject.starts_with(SNMP_TRAPS_SUBJECT_PREFIX) {
         return transform_snmp_traps(msg, ctx, arena, sinks, outputs);
     }

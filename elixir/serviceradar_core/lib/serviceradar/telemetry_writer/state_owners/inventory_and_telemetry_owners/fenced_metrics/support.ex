@@ -5,12 +5,14 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.F
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Ash.NotificationQueue
   alias ServiceRadar.Identity.DeviceLookup
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Inventory.DeviceSNMPFactWriter
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.Resolver
   alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.NetworkDiscovery.TopologyProjectionWorker
   alias ServiceRadar.Repo
 
   require Ash.Expr
@@ -307,6 +309,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.F
       repo.within_savepoint("host_interface_writer", fn ->
         Ash.bulk_create([row], Interface, :observe_host,
           actor: actor,
+          return_records?: true,
           return_errors?: true,
           stop_on_error?: false,
           upsert_condition: condition
@@ -314,8 +317,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.F
       end)
 
     case result do
-      %Ash.BulkResult{error_count: 0, records: records} ->
-        {:ok, length(List.wrap(records))}
+      %Ash.BulkResult{error_count: 0, records: []} ->
+        {:ok, 0}
+
+      %Ash.BulkResult{error_count: 0, records: [interface]} ->
+        # Identity.Fence owns the transaction. Project the accepted owner only
+        # after it commits, so retries and rollbacks cannot enqueue a stale UID.
+        NotificationQueue.after_commit(fn ->
+          TopologyProjectionWorker.enqueue(:interfaces, [interface])
+        end)
+
+        {:ok, 1}
 
       %Ash.BulkResult{error_count: count, errors: errors} ->
         {:error, {:interface_host_observation_failed, count, errors}}

@@ -1,7 +1,6 @@
 package trivysidecar
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -224,7 +223,7 @@ func TestBuildEnvelopeCompactsOversizedReportPayload(t *testing.T) {
 		t.Fatalf("expected merged reference links, got %#v", references)
 	}
 
-	payloadBytes, err := json.Marshal(envelope)
+	payloadBytes, err := encodeReport(envelope)
 	if err != nil {
 		t.Fatalf("marshal envelope failed: %v", err)
 	}

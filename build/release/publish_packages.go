@@ -380,9 +380,8 @@ func uploadPackageArtifacts(ctx *publishContext, rel *release, existingAssets ma
 	return nil
 }
 
-// checksummedAssets is every file that exists before the release is touched:
-// packages, installers, their provenance, and the managed runtime archives. The
-// agent release manifest is not among them. It records where the runtimes were
+// checksummedAssets covers every upload available before the publisher touches
+// the release. The agent release manifest records where the runtimes were
 // uploaded, so it is written afterwards, and it carries its own signature.
 func checksummedAssets(ctx *publishContext) []uploadAsset {
 	assets := append([]uploadAsset(nil), ctx.packages...)

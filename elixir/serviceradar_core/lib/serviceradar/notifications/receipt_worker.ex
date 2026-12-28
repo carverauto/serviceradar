@@ -15,8 +15,8 @@ defmodule ServiceRadar.Notifications.ReceiptWorker do
 
     1. The flag is already on where it matters. Both deployed releases default
        `STATUS_HANDLER_ENABLED` to `"true"`
-       (`serviceradar_core/config/runtime.exs`,
-       `serviceradar_core_elx/config/runtime.exs`); the `false` default in
+       (`ServiceRadar.BootConfig.Core.Ingestion` and
+       `ServiceRadar.BootConfig.Release.Database`). The `false` default in
        `cluster/coordinator_children.ex` is only reached where no config sets
        the key. Flipping it would change behaviour for every OTHER command
        consumer - sync ingest, DIRE, the results router - in exactly the

@@ -256,10 +256,10 @@ pub struct TrivyReportInput {
     pub finding_count: u32,
     #[prost(int64, tag = "12")]
     pub observed_at_ns: i64,
-    #[prost(string, tag = "13")]
-    pub report_json: String,
     #[prost(string, tag = "14")]
     pub observation_id: String,
+    #[prost(bytes = "vec", tag = "15")]
+    pub report_fields: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
@@ -270,8 +270,8 @@ pub struct K8sNodeSnapshotInput {
     pub snapshot_at_ns: i64,
     #[prost(uint32, tag = "3")]
     pub node_count: u32,
-    #[prost(string, tag = "4")]
-    pub nodes_json: String,
+    #[prost(bytes = "vec", tag = "5")]
+    pub snapshot_proto: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
@@ -284,10 +284,55 @@ pub struct K8sPublicEndpointsInput {
     pub snapshot_at_ns: i64,
     #[prost(uint32, tag = "4")]
     pub endpoint_count: u32,
+    #[prost(bytes = "vec", tag = "7")]
+    pub snapshot_proto: Vec<u8>,
+    #[prost(string, tag = "8")]
+    pub ingest_partition: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
+pub struct BmpRouterEvent {
+    #[prost(string, tag = "1")]
+    pub router_addr: String,
+    #[prost(string, tag = "2")]
+    pub state: String,
+    #[prost(string, tag = "3")]
+    pub event: String,
+    #[prost(string, tag = "4")]
+    pub connection_id: String,
+    #[prost(int64, tag = "5")]
+    pub timestamp_ns: i64,
+}
+
+#[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
+pub struct BmpPeerEvent {
+    #[prost(string, tag = "1")]
+    pub router_addr: String,
+    #[prost(string, tag = "2")]
+    pub peer_type: String,
+    #[prost(string, tag = "3")]
+    pub peer_distinguisher: String,
+    #[prost(string, tag = "4")]
+    pub peer_addr: String,
     #[prost(string, tag = "5")]
-    pub endpoints_json: String,
-    #[prost(string, tag = "6")]
-    pub correlation_hints_json: String,
+    pub peer_bgp_id: String,
+    #[prost(uint32, tag = "6")]
+    pub peer_asn: u32,
+    #[prost(uint32, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_asn: Option<u32>,
+    #[prost(string, tag = "8")]
+    pub state: String,
+    #[prost(uint32, optional, tag = "9")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<u32>,
+    #[prost(string, optional, tag = "10")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[prost(int64, tag = "11")]
+    pub timestamp_ns: i64,
+    #[prost(string, tag = "12")]
+    pub connection_id: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
@@ -304,8 +349,8 @@ pub struct BmpRouterStateInput {
     pub observed_at_ns: i64,
     #[prost(uint64, tag = "6")]
     pub stream_sequence: u64,
-    #[prost(string, tag = "7")]
-    pub payload_json: String,
+    #[prost(message, optional, tag = "8")]
+    pub event: Option<BmpRouterEvent>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
@@ -322,8 +367,8 @@ pub struct BmpPeerSessionInput {
     pub confidence: String,
     #[prost(int64, tag = "6")]
     pub observed_at_ns: i64,
-    #[prost(string, tag = "7")]
-    pub payload_json: String,
+    #[prost(message, optional, tag = "8")]
+    pub event: Option<BmpPeerEvent>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]

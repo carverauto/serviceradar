@@ -9,6 +9,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "criterion",
+ "hegeltest",
  "hex",
  "hyper-util",
  "p521",
@@ -16,6 +18,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-pemfile",
+ "serde_json",
  "serviceradar-metric-proto",
  "sha2 0.11.0",
  "tempfile",
@@ -188,8 +191,7 @@ dependencies = [
 [[package]]
 name = "arancini-lib"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec44bb0e01a62226d0bb6c60928aa1dff17d39f1cd98a697604d16c80b35b679"
+source = "git+https://github.com/carverauto/arancini.git?rev=f5140db164c7ca3e60a93f46162d11ec0653da62#f5140db164c7ca3e60a93f46162d11ec0653da62"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
@@ -1390,13 +1392,16 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 name = "correlation-engine"
 version = "0.1.0"
 dependencies = [
+ "addon-sdk",
  "anyhow",
  "async-nats",
  "async-trait",
  "chrono",
+ "criterion",
  "deep_causality",
  "envy",
  "futures",
+ "hegeltest",
  "serde",
  "serde_json",
  "serviceradar-metric-proto",
@@ -2420,7 +2425,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5548,7 +5553,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6478,7 +6483,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6844,15 +6849,22 @@ dependencies = [
  "async-nats",
  "bgpkit-parser",
  "bytes",
+ "capnp",
  "chrono",
  "clap",
+ "criterion",
  "env_logger",
- "hex",
+ "hegeltest",
  "log",
+ "loom",
+ "prost",
  "rustls",
  "serde",
  "serde_json",
  "serviceradar-cert-policy",
+ "serviceradar-telemetry-proto",
+ "serviceradar-telemetry-writer",
+ "snapshot-client",
  "socket2",
  "tokio",
  "uuid",
@@ -7205,6 +7217,7 @@ name = "serviceradar-telemetry-proto"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "capnpc",
  "prost",
  "serde",
  "sha2 0.11.0",
@@ -7216,6 +7229,7 @@ dependencies = [
 name = "serviceradar-telemetry-writer"
 version = "0.1.0"
 dependencies = [
+ "addon-sdk",
  "anyhow",
  "async-nats",
  "bytes",
@@ -7742,13 +7756,9 @@ dependencies = [
 name = "srql_nif"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "arrow-array",
  "arrow-ipc",
  "arrow-schema",
- "capnp",
- "capnpc",
- "chrono",
  "rustler",
  "serde_json",
  "srql",
@@ -8276,7 +8286,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9340,7 +9350,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

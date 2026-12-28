@@ -3,14 +3,8 @@ defmodule ServiceRadar.Notifications.DispatchSchedule do
   Shared builder for the notification platform's Oban cron entries and scheduled
   worker configuration.
 
-  Same contract, and same reason, as
-  `ServiceRadar.Observability.ProductionSchedule`: both
-  `serviceradar_core/config/runtime.exs` and the deployed release's
-  `serviceradar_core_elx/config/runtime.exs` build their crontab from this one
-  module, so the two config trees cannot drift apart. Drift there is how the
-  seasonal and episode workers silently vanished from production, and the same
-  drift here would silently stop every retry and every escalation - the platform
-  would look healthy and simply never page twice. Functions take a
+  `ServiceRadar.Jobs.CoreCrontab` includes these entries for both entry points.
+  Omitting them would silently stop retries and escalations. Functions take a
   `System.get_env/2`-shaped fetcher so the env gating stays testable without
   mutating the process environment.
 

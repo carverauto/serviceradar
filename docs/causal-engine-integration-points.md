@@ -299,11 +299,8 @@ limits explains the chokepoint above.
 - **Data sources:** canonical topology from the Dgraph graph (polled every 30s); node health
   from device availability only; an event overlay from `bmp_routing_events` +
   `ocsf_events` filtered to `signal_type IN ('mtr','bmp')`.
-- **Already-built upstream normalizer:**
-  `elixir/serviceradar_core/lib/serviceradar/event_writer/processors/causal_signals.ex`
-  consumes `arancini.updates.>`, `siem.events.>`, `signals.causal.>` and
-  normalizes them into `ocsf_events` — this is the seam to publish engine
-  verdicts back into.
+- **Engine verdicts:** Use the analytics prediction lifecycle for verdicts
+  that feed `ocsf_events`. See Appendix B for the separate BMP input path.
 
 **Relevant specs:** `openspec/specs/topology-causal-overlays/spec.md`,
 `topology-god-view/spec.md`, `observability-signals/spec.md`.
@@ -378,11 +375,9 @@ is complete.
 - **Bulk-collector path (NATS JetStream, stream `events`):** `flowgger`
   (syslog), `trapd` (SNMP traps), `otel` (OTLP), `flow-collector`
   (NetFlow/sFlow) -> core-elx EventWriter normalization/persistence -> CNPG.
-- **Causal-signal path (NATS):** BMP/BGP (`ARANCINI_CAUSAL` stream), SIEM
-  (`siem.events.>`), MTR/other (`signals.causal.>`) → `CausalSignals`
-  processor → `ocsf_events` in CNPG, and `bmp_routing_events` to the StarRocks
-  warehouse when StarRocks is enabled (to CNPG otherwise).
+- **BMP/BGP (NATS):** See [BMP ingest](docs/bgp-routing.md#bmp-ingest) for
+  routing history, OCSF events and current session state.
+- **Analytics signals (NATS):** SIEM (`siem.events.>`), inventory and
+  prediction lifecycle signals feed `ocsf_events`.
 
-Each path is persisted within ~instantly of arrival (BMP routing events in the
-StarRocks warehouse when it is enabled, and in CNPG when it is not, alongside
-every other path) and is then SRQL-queryable.
+Persisted events are queryable through SRQL.

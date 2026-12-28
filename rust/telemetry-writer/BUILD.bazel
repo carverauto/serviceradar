@@ -34,8 +34,8 @@ rust_library(
         exclude = ["src/main.rs"],
     ),
     compile_data = [
-        "//elixir/serviceradar_srql/native/srql_nif:schemas/update_capnp.rs",
-        "//elixir/serviceradar_srql/native/srql_nif:src/arancini.rs",
+        "//rust/telemetry-proto:schemas/update_capnp.rs",
+        "fixtures/bmp.rs",
     ],
     crate_name = "serviceradar_telemetry_writer",
     crate_root = "src/lib.rs",
@@ -59,6 +59,7 @@ rust_binary(
 
 rust_test(
     name = "serviceradar_telemetry_writer_test",
+    crate = ":serviceradar_telemetry_writer",
     data = [
         "//rust/log-collector:log-collector",
         "//rust/trapd:trapd",
@@ -69,11 +70,11 @@ rust_test(
         "TRAPD_BIN": "$(rlocationpath //rust/trapd:trapd)",
         "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
     },
-    crate = ":serviceradar_telemetry_writer",
     deps = all_crate_deps(
         cargo_only = True,
         normal_dev = True,
     ) + [
+        "//rust/addon-sdk:addon_sdk",
         "//rust/snmp-mib:snmp_mib",
     ],
 )
@@ -82,41 +83,86 @@ _INTEGRATION_TEST_DEPS = all_crate_deps(
     cargo_only = True,
     normal = True,
     normal_dev = True,
-) + [":serviceradar_telemetry_writer"] + _WORKSPACE_DEPS
+) + [
+    ":serviceradar_telemetry_writer",
+    "//rust/addon-sdk:addon_sdk",
+] + _WORKSPACE_DEPS
+
+rust_binary(
+    name = "telemetry_row_fixture",
+    testonly = True,
+    srcs = ["examples/telemetry_row_fixture.rs"],
+    crate_root = "examples/telemetry_row_fixture.rs",
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "telemetry_row_fixture_test",
+    crate = ":telemetry_row_fixture",
+)
 
 exports_files(["fixtures/oracle/manifest.json"])
 
 rust_test(
     name = "transform_floor_gate",
-    srcs = glob(["benches/transform_floor/**/*.rs"]) + ["fixtures/wire.rs"],
+    srcs = glob(["benches/transform_floor/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/wire.rs",
+    ],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
     crate_root = "benches/transform_floor/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )
 
 rust_test(
+    name = "bmp_transform_bench",
+    srcs = glob(["benches/transform_floor/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/wire.rs",
+    ],
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_bmp_transform",
+    ],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
+    crate_root = "benches/transform_floor/main.rs",
+    tags = ["benchmark"],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
     name = "hotpath_zero_alloc_test",
-    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + ["fixtures/wire.rs", "src/test_nats.rs"],
+    srcs = glob(["tests/hotpath_zero_alloc/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/wire.rs",
+        "src/test_nats.rs",
+    ],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
+    crate_root = "tests/hotpath_zero_alloc/main.rs",
     data = ["@nats_server_linux_amd64//:nats_server"],
     env = {
         "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
     },
-    crate_root = "tests/hotpath_zero_alloc/main.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )
 
 rust_test(
     name = "parity_oracle_test",
-    srcs = glob(["tests/parity_oracle/**/*.rs"]) + ["fixtures/wire.rs"],
-    crate_root = "tests/parity_oracle/main.rs",
+    srcs = glob(["tests/parity_oracle/**/*.rs"]) + [
+        "fixtures/wire.rs",
+        "src/test_collectors.rs",
+    ],
     compile_data = ["fixtures/oracle/manifest.json"],
+    crate_root = "tests/parity_oracle/main.rs",
     data = ["fixtures/oracle/manifest.json"],
     deps = _INTEGRATION_TEST_DEPS,
 )
 
 rust_test(
     name = "footprint_test",
-    timeout = "eternal",
     size = "medium",
+    timeout = "eternal",
     srcs = ["tests/footprint.rs"],
     data = ["@nats_server_linux_amd64//:nats_server"],
     env = {
@@ -126,6 +172,20 @@ rust_test(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
     ],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "collector_fields_test",
+    srcs = [
+        "tests/collector_fields.rs",
+        "tests/collector_fields/otlp.rs",
+    ],
+    crate_root = "tests/collector_fields.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "1000",
+    },
     deps = _INTEGRATION_TEST_DEPS,
 )
 
@@ -173,5 +233,32 @@ rust_test(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
     ],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "inventory_transport_test",
+    srcs = [
+        "fixtures/inventory.rs",
+        "src/test_collectors.rs",
+        "tests/inventory_transport.rs",
+    ],
+    crate_root = "tests/inventory_transport.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_DERANDOMIZE": "false",
+        "HEGEL_TEST_CASES": "1000",
+    },
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "inventory_bench_test",
+    srcs = [
+        "benches/inventory.rs",
+        "fixtures/inventory.rs",
+        "src/test_collectors.rs",
+    ],
+    crate_root = "benches/inventory.rs",
     deps = _INTEGRATION_TEST_DEPS,
 )

@@ -50,12 +50,10 @@ mod tests;
 
 #[allow(dead_code)]
 mod update_capnp {
-    include!("../../../elixir/serviceradar_srql/native/srql_nif/schemas/update_capnp.rs");
+    include!("../../telemetry-proto/schemas/update_capnp.rs");
 }
 
-mod arancini {
-    include!("../../../elixir/serviceradar_srql/native/srql_nif/src/arancini.rs");
-}
+mod arancini;
 
 #[cfg(test)]
 mod test_nats;

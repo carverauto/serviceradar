@@ -94,7 +94,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
          finding_count = get_field(payload, :finding_count) || 0,
          next_digest = promoted_digest(severity_id, finding_count),
          # Step 1: upsert report/findings WITHOUT advancing last_promoted_digest.
-         {:ok, %{previous_promoted_digest: prev_digest}} <-
+         {:ok, %{previous_promoted_digest: prev_digest} = stored} <-
            upsert_report_fn.(payload, next_digest) do
       kind = transition_kind(prev_digest, next_digest)
 
@@ -109,6 +109,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
            alert_created?: false
          }}
       else
+        payload = Map.put(payload, :report, Map.get(stored, :report))
+
         event =
           build_transition_event(payload, report_key, kind, prev_digest, next_digest, subject)
 
@@ -182,7 +184,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
   @doc """
   Builds the OCSF finding event for a Trivy transition.
 
-  The base row comes from `TrivyReports.parse_message/1` on the raw report, so
+  The base row comes from `TrivyReports.parse_message/1` on the decoded map, so
   it carries every OCSF field the legacy processor wrote (`class_uid`,
   `category_uid`, `activity_id`, `type_uid`, `severity_id`, `status_id`, `time`,
   `metadata`, `device`, `observables`, ...). The transition overrides the id,
@@ -239,11 +241,11 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
 
   defp base_event_row(payload, report_key, subject) do
     message = %{
-      data: get_field(payload, :report_json),
+      data: get_field(payload, :report),
       metadata: %{subject: non_empty_or_nil(subject) || "trivy.report"}
     }
 
-    case is_binary(message.data) && TrivyReports.parse_message(message) do
+    case is_map(message.data) && TrivyReports.parse_message(message) do
       %{} = row -> Map.put(row, :id, report_key)
       _ -> minimal_event_row(payload, report_key)
     end

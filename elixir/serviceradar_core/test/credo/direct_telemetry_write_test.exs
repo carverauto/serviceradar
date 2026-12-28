@@ -182,7 +182,7 @@ defmodule ServiceRadar.Credo.Check.Warning.DirectTelemetryWriteTest do
     end
 
     test "test files may write" do
-      refute_issues(issues(@write, "test/support/inline_event_writer_publisher.ex"))
+      refute_issues(issues(@write, "test/support/inline_telemetry_publisher.ex"))
       refute_issues(issues(@write, "apps/core/test/example_test.exs"))
     end
 

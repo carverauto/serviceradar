@@ -12,15 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Analytics/causal signal transforms (`bmp.events.>`, `arancini.updates.>`,
+//! Analytics/causal signal transforms (`arancini.updates.>`,
 //! `arancini.peers.>`, `siem.events.>`, `signals.analytics.predictions.>`,
 //! `signals.analytics.inventory.>`).
 
 use serde_json::Value;
 use serviceradar_telemetry_proto::partition::block_for_key;
 use serviceradar_telemetry_proto::{
-    AnalyticsInventoryInput, AnalyticsPredictionInput, BmpPeerSessionInput, StateFamily,
-    state_input,
+    AnalyticsInventoryInput, AnalyticsPredictionInput, StateFamily, state_input,
 };
 
 use crate::arena::{ScratchArena, TableRowSink};
@@ -37,21 +36,31 @@ use crate::transforms::{
 };
 
 // ---------------------------------------------------------------------------
-// Analytics signals (`bmp.events.>`, `arancini.updates.>`, `arancini.peers.>`,
+// Analytics signals (`arancini.updates.>`, `arancini.peers.>`,
 //    `siem.events.>`, `signals.analytics.predictions.>`, `signals.analytics.inventory.>`)
 // ---------------------------------------------------------------------------
 
-/// Transforms insert-only causal signals (BMP/Arancini/SIEM) into
-/// `TableId::BmpRoutingEvents` / `TableId::Events` + candidates, and routes
-/// lifecycle streams (`signals.analytics.predictions.>`,
-/// `signals.analytics.inventory.>`) to Core via `StateInput`.
+/// Produces events and causal candidates for BMP and SIEM, plus routing rows for BMP.
+/// Arancini peer transitions also feed Core via `StateInput` after row creation.
+/// Prediction and inventory lifecycle signals go directly to Core via `StateInput`.
 pub fn transform_analytics_signals(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
-    _arena: &mut ScratchArena,
+    arena: &mut ScratchArena,
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
+    if msg.subject.starts_with("arancini.") {
+        return native::transform(msg, ctx, arena, sinks, outputs);
+    }
+
+    if !msg.subject.starts_with("siem.events.") && !msg.subject.starts_with("signals.analytics.") {
+        return Ok(TransformOutcome::DeadLetter {
+            reason: "unknown_analytics_subject".to_owned(),
+            detail: msg.subject.to_owned(),
+        });
+    }
+
     let mut payload: Value = match serde_json::from_slice::<Value>(msg.payload) {
         Ok(v) if v.is_object() => v,
         Ok(_) => {
@@ -59,17 +68,6 @@ pub fn transform_analytics_signals(
                 reason: "payload_not_object".to_owned(),
                 detail: msg.subject.to_owned(),
             });
-        }
-        Err(_) if msg.subject.starts_with("arancini.updates.") => {
-            match crate::arancini::decode_capnp_payload(msg.payload) {
-                Ok(update) => update,
-                Err(err) => {
-                    return Ok(TransformOutcome::DeadLetter {
-                        reason: "invalid_capnp".to_owned(),
-                        detail: err.to_string(),
-                    });
-                }
-            }
         }
         Err(err) => {
             return Ok(TransformOutcome::DeadLetter {
@@ -250,30 +248,11 @@ pub fn transform_analytics_signals(
         return Ok(TransformOutcome::Stored);
     }
 
-    // Insert-only causal streams: `bmp.events.>`, `arancini.updates.>`,
-    // `arancini.peers.>`, `siem.events.>`.
-    let is_bmp = msg.subject.starts_with("bmp.events.")
-        || msg.subject.starts_with("arancini.updates.")
-        || msg.subject.starts_with("arancini.peers.");
     let event_type = obj
         .get("event_type")
         .or_else(|| obj.get("event"))
         .and_then(Value::as_str)
-        .unwrap_or_else(
-            || match (is_bmp, obj.get("announced").and_then(Value::as_bool)) {
-                (false, _) => "siem_event",
-                (_, Some(true)) => "route_update",
-                (_, Some(false)) => "route_withdraw",
-                _ if msg.subject.starts_with("arancini.peers.") => {
-                    match obj.get("state").and_then(Value::as_str) {
-                        Some("up") => "peer_up",
-                        Some("down") => "peer_down",
-                        _ => "bmp_update",
-                    }
-                }
-                _ => "bmp_update",
-            },
-        );
+        .unwrap_or("siem_event");
     let severity_id = obj
         .get("severity_id")
         .and_then(Value::as_i64)
@@ -287,14 +266,8 @@ pub fn transform_analytics_signals(
         .unwrap_or_else(|| {
             deterministic_uuid_v7_bytes(timestamp_ms_from_micros(observed_at_us), msg.payload)
         });
-    let mut id_buf = [0u8; 36];
-    format_uuid_bytes_lower(&event_id_bytes, &mut id_buf);
-    let id_str = std::str::from_utf8(&id_buf).unwrap_or("");
-
-    let router_id = obj
-        .get("router_id")
-        .or_else(|| obj.get("routerId"))
-        .and_then(Value::as_str);
+    let router_id = non_empty_trimmed(obj.get("router_id").and_then(Value::as_str))
+        .or_else(|| non_empty_trimmed(obj.get("routerId").and_then(Value::as_str)));
     let router_ip = obj
         .get("router_addr")
         .or_else(|| obj.get("router_ip"))
@@ -311,33 +284,101 @@ pub fn transform_analytics_signals(
         _ => None,
     };
     let peer_asn = asn("peer_asn").or_else(|| asn("peerAsn"));
-    let local_asn = asn("local_asn");
     let src_ip = peer_ip
         .or_else(|| non_empty_trimmed(obj.get("src_ip").and_then(Value::as_str)))
         .or_else(|| non_empty_trimmed(obj.get("source_ip").and_then(Value::as_str)))
         .or(router_ip);
-    let src_endpoint_json = build_src_endpoint_json(src_ip, peer_asn);
-    let device_json = build_device_json(ctx, msg.ingest_partition, obj, router_ip, peer_ip, src_ip);
-    let cidr = obj
-        .get("prefix_addr")
-        .and_then(Value::as_str)
-        .zip(obj.get("prefix_len").and_then(Value::as_u64))
-        .map(|(addr, len)| format!("{addr}/{len}"));
-    let prefix = obj
-        .get("prefix")
-        .or_else(|| obj.get("nlri"))
-        .or_else(|| obj.get("announced_prefix"))
-        .and_then(Value::as_str)
-        .or(cidr.as_deref());
     let message = obj
         .get("message")
         .or_else(|| obj.get("description"))
         .and_then(Value::as_str)
-        .unwrap_or(if is_bmp {
-            "bmp routing signal"
-        } else {
-            "siem event"
-        });
+        .unwrap_or("siem event");
+
+    let device_id = non_empty_trimmed(obj.get("device_id").and_then(Value::as_str))
+        .or_else(|| non_empty_trimmed(obj.get("deviceId").and_then(Value::as_str)));
+    write_signal(
+        msg,
+        ctx,
+        sinks,
+        outputs,
+        &mut arena.event_endpoints,
+        Signal {
+            event_id_bytes,
+            observed_at_us,
+            is_bmp: false,
+            event_type,
+            severity_id,
+            router_id,
+            router_ip,
+            peer_ip,
+            peer_asn,
+            local_asn: None,
+            prefix: None,
+            src_ip,
+            message,
+            device_id,
+            fallback_uid: router_id
+                .or_else(|| non_empty_trimmed(obj.get("router_addr").and_then(Value::as_str))),
+            compact_json: &compact_json,
+            raw_json,
+        },
+    )
+}
+
+mod endpoint;
+mod native;
+
+struct Signal<'a> {
+    event_id_bytes: [u8; 16],
+    observed_at_us: i64,
+    is_bmp: bool,
+    event_type: &'a str,
+    severity_id: i32,
+    router_id: Option<&'a str>,
+    router_ip: Option<&'a str>,
+    peer_ip: Option<&'a str>,
+    peer_asn: Option<u32>,
+    local_asn: Option<u32>,
+    prefix: Option<&'a str>,
+    src_ip: Option<&'a str>,
+    message: &'a str,
+    device_id: Option<&'a str>,
+    fallback_uid: Option<&'a str>,
+    compact_json: &'a str,
+    raw_json: &'a str,
+}
+
+fn write_signal(
+    msg: &MessageView<'_>,
+    ctx: &TransformContext<'_>,
+    sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
+    endpoints: &mut Vec<u8>,
+    signal: Signal<'_>,
+) -> Result<TransformOutcome, TransformError> {
+    let Signal {
+        event_id_bytes,
+        observed_at_us,
+        is_bmp,
+        event_type,
+        severity_id,
+        router_id,
+        router_ip,
+        peer_ip,
+        peer_asn,
+        local_asn,
+        prefix,
+        src_ip,
+        message,
+        compact_json,
+        raw_json,
+        ..
+    } = signal;
+    let (src_endpoint_json, device_json) =
+        endpoint::encode(endpoints, ctx, msg.ingest_partition, &signal);
+    let mut id_buf = [0u8; 36];
+    format_uuid_bytes_lower(&event_id_bytes, &mut id_buf);
+    let id_str = std::str::from_utf8(&id_buf).unwrap_or("");
 
     if is_bmp && let Some(sink) = sink_for(sinks, TableId::BmpRoutingEvents) {
         sink.begin_row(ctx.msg_idx);
@@ -352,7 +393,7 @@ pub fn transform_analytics_signals(
         sink.push_opt_i64(local_asn.map(i64::from)); // 8 local_asn
         sink.push_opt_str(prefix); // 9 prefix
         sink.push_str(message); // 10 message
-        sink.push_json_raw(&compact_json); // 11 metadata
+        sink.push_json_raw(compact_json); // 11 metadata
         sink.push_str(raw_json); // 12 raw_data
         sink.push_timestamp_micros(msg.received_at_us); // 13 created_at
         if let Err(err) = sink.end_row() {
@@ -385,15 +426,15 @@ pub fn transform_analytics_signals(
         trace_id: None,
         span_id: None,
         log_level: None,
-        metadata_json: &compact_json,
-        unmapped_json: &compact_json,
-        device_json: &device_json,
+        metadata_json: compact_json,
+        unmapped_json: compact_json,
+        device_json,
         observables_json: "[]",
         status_code: None,
         status_detail: None,
         log_version: Some("1.0"),
         actor_json: "{}",
-        src_endpoint_json: &src_endpoint_json,
+        src_endpoint_json,
         dst_endpoint_json: "{}",
         raw_data: Some(raw_json),
         created_at_us: msg.received_at_us,
@@ -410,75 +451,5 @@ pub fn transform_analytics_signals(
 
     match_row(ctx, &event_row, id_str, outputs);
 
-    // For `arancini.peers.>`, also emit `BmpPeerSessionInput` state input.
-    if msg.subject.starts_with("arancini.peers.")
-        && let (Some(r_ip), Some(p_ip)) = (router_ip, peer_ip)
-    {
-        let session_state = obj
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let block = u32::from(block_for_key(r_ip));
-        outputs.state_inputs.push(make_state_input(
-            msg,
-            StateFamily::BmpPeerSession,
-            format!("bmp:peer:{r_ip}:{p_ip}:{}", msg.stream_seq),
-            block,
-            state_input::Payload::BmpPeerSessionInput(BmpPeerSessionInput {
-                router_id: router_id.unwrap_or(r_ip).to_owned(),
-                peer_ip: p_ip.to_owned(),
-                peer_as: peer_asn.unwrap_or(0),
-                session_state: session_state.to_owned(),
-                confidence: "live".to_owned(),
-                observed_at_ns: observed_at_us.saturating_mul(1_000),
-                payload_json: raw_json.to_owned(),
-            }),
-        ));
-    }
-
     Ok(TransformOutcome::Stored)
-}
-
-fn build_src_endpoint_json(ip: Option<&str>, asn: Option<u32>) -> String {
-    let mut map = serde_json::Map::new();
-    if let Some(ip) = non_empty_trimmed(ip) {
-        map.insert("ip".to_owned(), Value::String(ip.to_owned()));
-    }
-    if let Some(asn) = asn {
-        map.insert("asn".to_owned(), Value::from(asn));
-    }
-    if map.is_empty() {
-        "{}".to_owned()
-    } else {
-        Value::Object(map).to_string()
-    }
-}
-
-fn build_device_json(
-    ctx: &TransformContext<'_>,
-    partition: &str,
-    obj: &serde_json::Map<String, Value>,
-    router_ip: Option<&str>,
-    peer_ip: Option<&str>,
-    src_ip: Option<&str>,
-) -> String {
-    if let Some(uid) = non_empty_trimmed(obj.get("device_id").and_then(Value::as_str))
-        .or_else(|| non_empty_trimmed(obj.get("deviceId").and_then(Value::as_str)))
-    {
-        return serde_json::json!({ "uid": uid }).to_string();
-    }
-    if let Some(snap) = ctx.snapshots.device_attribution.load().as_ref() {
-        for ip in [router_ip, peer_ip, src_ip].into_iter().flatten() {
-            if let Some(uid) = snap.value.device_by_confirmed_ip_str(partition, ip) {
-                return serde_json::json!({ "uid": uid }).to_string();
-            }
-        }
-    }
-    match non_empty_trimmed(obj.get("router_id").and_then(Value::as_str))
-        .or_else(|| non_empty_trimmed(obj.get("routerId").and_then(Value::as_str)))
-        .or_else(|| non_empty_trimmed(obj.get("router_addr").and_then(Value::as_str)))
-    {
-        Some(uid) => serde_json::json!({ "uid": uid }).to_string(),
-        None => "{}".to_owned(),
-    }
 }

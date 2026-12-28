@@ -3,7 +3,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   Ingests endpoint package/SBOM inventory reports from agent result payloads.
   """
 
-  import Bitwise
   import Ecto.Query
 
   alias ServiceRadar.Actors.SystemActor
@@ -16,6 +15,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   alias ServiceRadar.Inventory.EndpointInventoryHistory
   alias ServiceRadar.Inventory.EndpointInventoryPackageSet
   alias ServiceRadar.Inventory.EndpointInventoryPayload, as: Payload
+  alias ServiceRadar.Inventory.EndpointInventoryScanEvent
   alias ServiceRadar.Inventory.EndpointInventoryTelemetry
   alias ServiceRadar.Inventory.EndpointInventoryVulnerabilityRisk
   alias ServiceRadar.Inventory.EndpointPackageSets
@@ -1001,14 +1001,14 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
 
   defp insert_scan_activity_event(scan_ref, context) do
     event_time = context.last_scan_at || context.ingested_at || context.now
-    event_uuid = endpoint_inventory_scan_event_uuid(context)
+    event_uuid = EndpointInventoryScanEvent.id(context, event_time)
     activity_id = endpoint_inventory_scan_activity_id(context)
     status_id = endpoint_inventory_scan_status_id(context)
     severity_id = endpoint_inventory_scan_severity_id(context)
     class_uid = OCSF.class_scan_activity()
 
     row = %{
-      id: Ecto.UUID.dump!(event_uuid),
+      id: event_uuid,
       time: event_time,
       class_uid: class_uid,
       category_uid: OCSF.category_application_activity(),
@@ -1046,9 +1046,8 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
       raw_data: normalize_scan_activity_raw_payload(context.payload)
     }
 
-    # The deterministic id makes a re-ingested scan the same event, which
-    # EventWriter stores once; a deferred scan's later upload is a new state and
-    # so a distinct event.
+    # Include the state in the replay identity so a deferred scan's later
+    # upload produces a distinct event.
     case OcsfEventPublisher.publish(row, family: :inventory) do
       {:error, reason} when reason != :suppressed ->
         Logger.warning("Failed to publish endpoint inventory scan event",
@@ -1136,18 +1135,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
         "ocsf_class" => "scan_activity"
       }
     }
-  end
-
-  defp endpoint_inventory_scan_event_uuid(context) do
-    [
-      "endpoint_inventory",
-      context.agent_id,
-      context.scan_id,
-      Payload.iso8601(context.last_scan_at),
-      context.state
-    ]
-    |> Enum.join(":")
-    |> deterministic_uuid()
   end
 
   # Returns whether the scan is current once the device's other scans were compared.
@@ -1761,16 +1748,6 @@ defmodule ServiceRadar.Inventory.EndpointInventoryIngestor do
   end
 
   defp normalize_scan_activity_raw_payload(payload), do: inspect(payload)
-
-  defp deterministic_uuid(key) do
-    <<a1::32, a2::16, a3::16, a4::16, a5::48, _rest::binary>> = :crypto.hash(:sha256, key)
-    versioned_a3 = a3 |> band(0x0FFF) |> bor(0x4000)
-    versioned_a4 = a4 |> band(0x3FFF) |> bor(0x8000)
-
-    "~8.16.0b-~4.16.0b-~4.16.0b-~4.16.0b-~12.16.0b"
-    |> :io_lib.format([a1, a2, versioned_a3, versioned_a4, a5])
-    |> IO.iodata_to_binary()
-  end
 
   defp delete_scan_rows(table, scan_ref) do
     query = from(r in table, where: r.scan_ref == ^scan_ref)

@@ -95,6 +95,7 @@ pub(super) fn transform_otlp_logs(
         None
     };
     let env = LogEnv {
+        fields: wire::LogFields::for_subject(msg.subject),
         msg,
         ctx,
         normalized,
@@ -151,7 +152,8 @@ fn walk_resource_logs(
     }
     let res_fields = wire::scan_resource_fields(resource_bytes)?;
     out.scratch_str.clear();
-    wire::write_kv_fields_json(resource_bytes, 1, None, None, out.scratch_str)?;
+    env.fields
+        .attributes(resource_bytes, 1, None, None, out.scratch_str)?;
     let resource_end = out.scratch_str.len();
     let mut rl = wire::WireReader::new(rl_bytes);
     while let Some((tag, wt)) = rl.next_tag()? {
@@ -184,7 +186,8 @@ fn walk_scope_logs(
     let (scope_name, scope_version, scope_has_attrs) = wire::scan_scope_header(scope_bytes)?;
     out.scratch_str.truncate(resource_end);
     if scope_has_attrs {
-        wire::write_kv_fields_json(scope_bytes, 3, None, None, out.scratch_str)?;
+        env.fields
+            .attributes(scope_bytes, 3, None, None, out.scratch_str)?;
     } else {
         out.scratch_str.push_str("{}");
     }

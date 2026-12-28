@@ -198,6 +198,28 @@ func (h *harness) prepareFixture(t *testing.T, fx *FixtureRecord) {
 	if err != nil {
 		t.Fatalf("refresh newly issued assignment trust: %v", err)
 	}
+
+	// Publish the newly created partition's scope_id -> slug mapping into the
+	// edge_grants snapshot immediately so serviceradar-telemetry-writer has it
+	// before the fixture frame arrives.
+	syncOut, err := h.coreProc.RPC(`
+case ServiceRadar.TelemetryWriter.SnapshotSyncWorker.sync() do
+  {:ok, %{versions: versions}} -> IO.puts("TW_EDGE_GRANTS_VER:" <> to_string(Map.get(versions, "edge_grants", 0)))
+  {:error, reason} -> raise "snapshot sync failed: #{inspect(reason)}"
+end
+`, rpcTimeout)
+	if err != nil {
+		t.Fatalf("sync telemetry-writer snapshots for fixture scope: %v\n%s", err, syncOut)
+	}
+	var wantGrantsVer uint64
+	for _, line := range strings.Split(syncOut, "\n") {
+		if strings.HasPrefix(line, "TW_EDGE_GRANTS_VER:") {
+			fmt.Sscanf(strings.TrimPrefix(line, "TW_EDGE_GRANTS_VER:"), "%d", &wantGrantsVer)
+		}
+	}
+	if wantGrantsVer > 0 && h.twProc != nil {
+		h.waitTelemetryWriterSnapshot(t, "edge_grants", wantGrantsVer)
+	}
 }
 
 func (h *harness) assertSweepDomain(t *testing.T, fx *FixtureRecord) {

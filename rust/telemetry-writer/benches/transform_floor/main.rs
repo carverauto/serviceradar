@@ -20,12 +20,17 @@
 //! - `metrics_batch_100pts`:  <= 1 µs/point   (>= 1,000,000 points/core-s)
 //! - `otel_traces_proto`:     <= 5 µs/span    (>= 200,000 spans/core-s)
 //! - `flows_netflow_proto`:   <= 2 µs/flow    (>= 500,000 flows/core-s)
-//! - `events_ocsf_json`:      <= 5 µs/event   (>= 200,000 events/core-s)
+//! - `pdns_ocsf_protobuf`:      <= 5 µs/event   (>= 200,000 events/core-s)
 //!
 //! All fixtures are strictly synthetic (RFC 5737 IPs, RFC 7042 MACs,
 //! `example.com` / `host01.example.com`, synthetic UUIDs).
 
+#[path = "../../fixtures/bmp.rs"]
+mod bmp_fixture;
 mod payloads;
+#[allow(dead_code)]
+#[path = "../../../telemetry-proto/schemas/update_capnp.rs"]
+mod update_capnp;
 
 use std::hint::black_box;
 
@@ -39,7 +44,7 @@ use snapshot_client::SnapshotRegistry;
 
 use payloads::{
     SYNTHETIC_TS_MICROS, build_flow_message_payload, build_metric_batch_payload,
-    build_ocsf_event_json, build_otel_trace_payload, build_otlp_logs_payload, build_snapshots,
+    build_otel_trace_payload, build_otlp_logs_payload, build_pdns_ocsf_protobuf, build_snapshots,
     prealloc_sinks,
 };
 
@@ -50,7 +55,7 @@ const BUDGET_NS_PER_ELEMENT: &[(&str, u64)] = &[
     ("metrics_batch_100pts", 1_000),
     ("otel_traces_proto", 5_000),
     ("flows_netflow_proto", 2_000),
-    ("events_ocsf_json", 5_000),
+    ("pdns_ocsf_protobuf", 5_000),
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -101,10 +106,17 @@ fn bench_case(
         serviceradar_telemetry_writer::transforms::TransformOutcome::Stored,
         "bench '{name}' must store rows"
     );
+    // Each BMP update emits both a routing row and an OCSF event.
+    // Count throughput per source update.
+    let expected_rows = if dataset == DatasetId::AnalyticsSignals {
+        2 * elements
+    } else {
+        elements
+    };
     let produced: usize = sinks.iter().map(TableRowSink::row_count).sum();
     assert_eq!(
-        produced as u64, elements,
-        "bench '{name}' produced {produced} rows instead of {elements}"
+        produced as u64, expected_rows,
+        "bench '{name}' produced {produced} rows instead of {expected_rows}"
     );
     for sink in &mut sinks {
         if !sink.is_empty() {
@@ -199,6 +211,34 @@ fn transform_floor_benches(c: &mut Criterion) {
     run_cases(&mut Some(c));
 }
 
+fn bmp_case(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
+    bench_case(
+        c,
+        "bmp_arancini_update",
+        1,
+        DatasetId::AnalyticsSignals,
+        "arancini.updates.router.64496.ipv4",
+        "EVENTS",
+        None,
+        &bmp_fixture::route(true),
+        snapshots,
+    );
+}
+
+#[test]
+#[ignore = "run with //rust/telemetry-writer:bmp_transform_bench"]
+fn bench_bmp_transform() {
+    use std::time::Duration;
+    let mut criterion = Criterion::default()
+        .warm_up_time(Duration::from_millis(500))
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(30);
+    if let Ok(tmp) = std::env::var("TEST_TMPDIR") {
+        criterion = criterion.output_directory(&std::path::Path::new(&tmp).join("criterion"));
+    }
+    bmp_case(&mut Some(&mut criterion), &build_snapshots());
+}
+
 fn run_cases(c: &mut Option<&mut Criterion>) {
     let snapshots = build_snapshots();
 
@@ -219,7 +259,11 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
     let metrics_payload = build_metric_batch_payload(100);
     let traces_payload = build_otel_trace_payload();
     let flows_payload = build_flow_message_payload();
-    let events_payload = build_ocsf_event_json();
+    let events_payload = build_pdns_ocsf_protobuf();
+
+    if c.is_some() {
+        bmp_case(c, &snapshots);
+    }
 
     bench_case(
         c,
@@ -278,7 +322,7 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
     );
     bench_case(
         c,
-        "events_ocsf_json",
+        "pdns_ocsf_protobuf",
         1,
         DatasetId::PowerDns,
         "pdns.ocsf",

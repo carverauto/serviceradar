@@ -56,8 +56,11 @@ Configure replicas and resources on `logCollector`; the former TCP workload's
 replica, resource and stream-replica settings are ignored. Both transports use
 `logs.normalized.syslog`; a different `tcpCollector.subject` is rejected.
 
-Docker Compose publishes both `514/udp` and `514/tcp` from its one
-`log-collector` service. Standalone Flowgger configurations can retain `[input]`
+Docker Compose maps one host port to both `514/udp` and `514/tcp` on
+`log-collector`. Point senders at the published host port shown by
+`docker compose port log-collector 514`.
+
+Standalone Flowgger configurations can retain `[input]`
 and add a TCP listener using `[[inputs]]`, sharing the existing `[output]`.
 
 Example Kubernetes Gateway API values:

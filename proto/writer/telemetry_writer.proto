@@ -222,15 +222,19 @@ message TrivyReportInput {
   int32 severity_id = 10;
   uint32 finding_count = 11;
   int64 observed_at_ns = 12;
-  string report_json = 13;
+  reserved 13;
+  reserved "report_json";
   string observation_id = 14;
+  bytes report_fields = 15; // OTLP KeyValueList
 }
 
 message K8sNodeSnapshotInput {
   string cluster_id = 1;
   int64 snapshot_at_ns = 2;
   uint32 node_count = 3;
-  string nodes_json = 4;
+  reserved 4;
+  reserved "nodes_json";
+  bytes snapshot_proto = 5; // serviceradar.collector.v1.NodeSnapshot
 }
 
 message K8sPublicEndpointsInput {
@@ -238,8 +242,35 @@ message K8sPublicEndpointsInput {
   string source = 2;
   int64 snapshot_at_ns = 3;
   uint32 endpoint_count = 4;
-  string endpoints_json = 5;
-  string correlation_hints_json = 6;
+  reserved 5, 6;
+  reserved "endpoints_json", "correlation_hints_json";
+  bytes snapshot_proto = 7; // serviceradar.edge.v1.K8sPublicEndpointsSnapshotV1
+  string ingest_partition = 8;
+}
+
+// Published by the BMP collector on arancini.routers.> and arancini.peers.>.
+// Route updates on arancini.updates.> use the native Arancini update.capnp schema.
+message BmpRouterEvent {
+  string router_addr = 1;
+  string state = 2;
+  string event = 3;
+  string connection_id = 4;
+  int64 timestamp_ns = 5;
+}
+
+message BmpPeerEvent {
+  string router_addr = 1;
+  string peer_type = 2;
+  string peer_distinguisher = 3;
+  string peer_addr = 4;
+  string peer_bgp_id = 5;
+  uint32 peer_asn = 6;
+  optional uint32 local_asn = 7;
+  string state = 8;
+  optional uint32 reason_code = 9;
+  optional string reason = 10;
+  int64 timestamp_ns = 11;
+  string connection_id = 12;
 }
 
 message BmpRouterStateInput {
@@ -249,7 +280,9 @@ message BmpRouterStateInput {
   string collector_id = 4;
   int64 observed_at_ns = 5;
   uint64 stream_sequence = 6;
-  string payload_json = 7;
+  reserved 7;
+  reserved "payload_json";
+  BmpRouterEvent event = 8;
 }
 
 message BmpPeerSessionInput {
@@ -259,7 +292,9 @@ message BmpPeerSessionInput {
   string session_state = 4;
   string confidence = 5;
   int64 observed_at_ns = 6;
-  string payload_json = 7;
+  reserved 7;
+  reserved "payload_json";
+  BmpPeerEvent event = 8;
 }
 
 message AnalyticsPredictionInput {

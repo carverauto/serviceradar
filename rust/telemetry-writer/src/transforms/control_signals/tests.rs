@@ -21,6 +21,10 @@ use serde_json::Value;
 use serviceradar_telemetry_proto::StateFamily;
 use snapshot_client::SnapshotRegistry;
 
+#[path = "../../test_collectors.rs"]
+mod frames;
+mod inventory;
+
 fn make_sinks() -> Vec<TableRowSink> {
     TableId::ALL
         .iter()
@@ -61,9 +65,10 @@ fn trivy_writes_log_and_emits_digest_gate_input() {
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
-    let payload = br#"{"report_kind":"VulnerabilityReport","cluster_id":"c1","namespace":"ns1","name":"app","summary":{"criticalCount":2,"highCount":1}}"#;
+    let payload = br#"{"report_kind":"VulnerabilityReport","cluster_id":"c1","namespace":"ns1","name":"app","report":{},"summary":{"criticalCount":2,"highCount":1}}"#;
+    let payload = frames::fields(&serde_json::from_slice(payload).unwrap());
     let res = transform_trivy(
-        &base_msg("trivy.report.vuln", payload),
+        &base_msg("trivy.report.vuln", &payload),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -86,9 +91,9 @@ fn arancini_peers_writes_bmp_event_and_peer_state_input() {
     let mut arena = ScratchArena::with_defaults();
     let mut sinks = make_sinks();
     let mut out = TransformOutputs::default();
-    let payload = br#"{"router_ip":"192.0.2.10","peer_ip":"198.51.100.20","peer_asn":64500,"state":"up","connection_id":"c-1"}"#;
+    let payload = super::bmp_tests::peer("up");
     let res = transform_analytics_signals(
-        &base_msg("arancini.peers.up", payload),
+        &base_msg("arancini.peers.up", &payload),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -161,6 +166,18 @@ fn trivy_report_input(out: &TransformOutputs) -> &serviceradar_telemetry_proto::
 }
 
 fn run_trivy(payload: &[u8]) -> (TransformOutcome, TransformOutputs) {
+    let mut data: serde_json::Value = serde_json::from_slice(payload).unwrap();
+    let fields = data.as_object_mut().unwrap();
+    fields
+        .entry("report_kind")
+        .or_insert_with(|| "TrivyReport".into());
+    fields
+        .entry("report")
+        .or_insert_with(|| serde_json::json!({}));
+    run_raw_trivy(&frames::fields(&data))
+}
+
+fn run_raw_trivy(payload: &[u8]) -> (TransformOutcome, TransformOutputs) {
     let reg = SnapshotRegistry::new();
     let ctx = TransformContext {
         snapshots: &reg,
@@ -226,46 +243,11 @@ fn trivy_huge_counts_saturate_instead_of_wrapping() {
 
 #[test]
 fn trivy_rejects_non_object_payload() {
-    let (res, _) = run_trivy(b"[1,2]");
+    let (res, _) = run_raw_trivy(b"[1,2]");
     assert!(matches!(res, TransformOutcome::DeadLetter { .. }));
 }
 
-#[test]
-fn bmp_negative_or_oversized_asn_is_stored_as_null() {
-    let reg = SnapshotRegistry::new();
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
-    let mut arena = ScratchArena::with_defaults();
-    let mut sinks = make_sinks();
-    let mut out = TransformOutputs::default();
-    let payload = br#"{"router_ip":"192.0.2.10","peer_ip":"198.51.100.20","peer_asn":-64500,"local_asn":4294967296,"state":"up"}"#;
-    let res = transform_analytics_signals(
-        &base_msg("arancini.peers.up", payload),
-        &ctx,
-        &mut arena,
-        &mut sinks,
-        &mut out,
-    )
-    .unwrap();
-    assert_eq!(res, TransformOutcome::Stored);
-    let row: Value = serde_json::from_slice(
-        sink_for(&mut sinks, TableId::BmpRoutingEvents)
-            .unwrap()
-            .bytes(),
-    )
-    .unwrap();
-    assert_eq!(row["peer_asn"], Value::Null);
-    assert_eq!(row["local_asn"], Value::Null);
-    match &out.state_inputs[0].payload {
-        Some(serviceradar_telemetry_proto::state_input::Payload::BmpPeerSessionInput(p)) => {
-            assert_eq!(p.peer_as, 0);
-        }
-        other => panic!("unexpected state input: {other:?}"),
-    }
-}
+mod signal_contract;
 
 fn assert_is_uuid_v7_with_ts(id: &str, expected_ts_ms: u64) {
     assert_eq!(id.len(), 36, "expected canonical UUID length: {id}");
@@ -343,7 +325,7 @@ fn trivy_preserves_uuid_v7_converts_v4_and_uses_received_at_fallback() {
 }
 
 #[test]
-fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
+fn siem_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     let reg = SnapshotRegistry::new();
     let ctx = TransformContext {
         snapshots: &reg,
@@ -358,7 +340,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     );
     let mut sinks = make_sinks();
     transform_analytics_signals(
-        &base_msg("arancini.peers.up", p_v7.as_bytes()),
+        &base_msg("siem.events.test", p_v7.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks,
@@ -376,7 +358,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     let mut sinks1 = make_sinks();
     let mut sinks2 = make_sinks();
     transform_analytics_signals(
-        &base_msg("arancini.peers.up", p_v4.as_bytes()),
+        &base_msg("siem.events.test", p_v4.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks1,
@@ -384,7 +366,7 @@ fn bmp_analytics_preserves_uuid_v7_and_converts_legacy_uuid_v4() {
     )
     .unwrap();
     transform_analytics_signals(
-        &base_msg("arancini.peers.up", p_v4.as_bytes()),
+        &base_msg("siem.events.test", p_v4.as_bytes()),
         &ctx,
         &mut arena,
         &mut sinks2,
@@ -438,26 +420,28 @@ fn falco_and_trivy_reuse_one_catalog_entry_without_changing_routes() {
     let mut out = TransformOutputs::default();
     let id = "019b1000-177b-7e95-84aa-aea84f94fc1f";
     let falco = format!(r#"{{"uuid":"{id}","rule":"Rule A","priority":"Warning","output":"hit"}}"#);
-    let trivy =
-        format!(r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","summary":{{}}}}"#);
+    let trivy = format!(
+        r#"{{"event_id":"{id}","report_kind":"VulnerabilityReport","report":{{}},"summary":{{}}}}"#
+    );
+    let trivy = frames::fields(&serde_json::from_str(&trivy).unwrap());
     for _ in 0..8 {
         for (dataset, subject, body, service, key) in [
             (
                 DatasetId::Falco,
                 "falco.logs",
-                &falco,
+                falco.as_bytes(),
                 "falco",
                 format!("svc:logs:falco:{id}"),
             ),
             (
                 DatasetId::Trivy,
                 "trivy.report.vuln",
-                &trivy,
+                trivy.as_slice(),
                 "trivy-operator",
                 format!("svc:logs:trivy-operator:{id}:1750000000000000"),
             ),
         ] {
-            let msg = base_msg(subject, body.as_bytes());
+            let msg = base_msg(subject, body);
             let result =
                 dispatch_dataset(dataset, &msg, &ctx, &mut arena, &mut sinks, &mut out).unwrap();
             assert_eq!(result, TransformOutcome::Stored);

@@ -34,6 +34,7 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
   alias ServiceRadar.EventWriter.LeafSources
   alias ServiceRadar.EventWriter.StreamOwnership
   alias ServiceRadar.NATS.JetstreamConsumer
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec
 
   require Logger
 
@@ -467,15 +468,35 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
 
   @doc """
   Creates or reconciles the stream and durable of one configured stream.
+
+  When the Rust telemetry writer is the sole active writer, ordered source
+  durables are owned by `ServiceRadar.TelemetryWriter.StateStreamReconciler`,
+  so this reconciler only ensures the underlying stream exists and leaves its
+  consumers untouched.
   """
   @spec ensure_stream(pid() | atom(), Config.t(), map()) :: :ok | {:error, term()}
   def ensure_stream(conn, %Config{} = config, stream) do
-    with {:ok, ensured} <- JetstreamConsumer.ensure_durable(conn, ensure_opts(config, stream)) do
+    opts = ensure_opts(config, stream)
+
+    result =
+      if telemetry_writer_owns_durable?(stream) do
+        JetstreamConsumer.ensure_stream(conn, opts)
+      else
+        JetstreamConsumer.ensure_durable(conn, opts)
+      end
+
+    with {:ok, ensured} <- result do
       ConsumerSetup.validate_resolved_stream(stream, ensured.stream_name)
     end
   catch
     # An unlinked transport can disappear between an API call and its reply.
     :exit, reason -> {:error, {:connection_exit, reason}}
+  end
+
+  defp telemetry_writer_owns_durable?(stream) do
+    ServiceRadar.TelemetryWriter.Supervisor.enabled?() and
+      not Config.enabled?() and
+      Map.get(stream, :name) in StateStreamSpec.ordered_stream_names()
   end
 
   @doc false
@@ -498,7 +519,7 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
       description: "EventWriter consumer for #{stream.name}",
       ack_policy: :explicit,
       ack_wait: ack_wait_ns,
-      backoff: ServiceRadar.TelemetryWriter.StateStreamSpec.source_backoff(ack_wait_ns),
+      backoff: StateStreamSpec.source_backoff(ack_wait_ns),
       deliver_policy: Map.get(stream, :consumer_deliver_policy),
       deliver_policy_if_absent: Map.get(stream, :consumer_deliver_policy_if_absent),
       max_ack_pending: per_worker_max_ack_pending * Config.consumers_per_durable(config, stream),

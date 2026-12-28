@@ -111,6 +111,7 @@ pub struct ScratchArena {
     pub decompress_buf: Vec<u8>,
     pub max_decompressed_bytes: usize,
     pub scratch_str: String,
+    pub(crate) collector_fields: String,
     pub(crate) event_record: serviceradar_rule_index::RecordArena,
     pub(crate) metric_metadata: String,
     pub(crate) metric_series: Vec<Option<crate::transforms::metrics::Series>>,
@@ -118,6 +119,7 @@ pub struct ScratchArena {
     pub(crate) app_rules_cache: SnapshotCache<FlowAppRulesSnapshot>,
     pub(crate) network_tries_cache: SnapshotCache<NetworkTriesSnapshot>,
     pub scratch_bytes: Vec<u8>,
+    pub(crate) event_endpoints: Vec<u8>,
     dctx: DCtx<'static>,
 }
 
@@ -131,6 +133,7 @@ impl ScratchArena {
             decompress_buf: Vec::with_capacity(cap),
             max_decompressed_bytes,
             scratch_str: String::with_capacity(4096),
+            collector_fields: String::new(),
             event_record: Default::default(),
             metric_metadata: String::with_capacity(1024),
             metric_series: (0..256).map(|_| None).collect(),
@@ -138,6 +141,7 @@ impl ScratchArena {
             app_rules_cache: SnapshotCache::default(),
             network_tries_cache: SnapshotCache::default(),
             scratch_bytes: Vec::with_capacity(4096),
+            event_endpoints: Vec::with_capacity(256),
             dctx,
         }
     }
@@ -152,6 +156,7 @@ impl ScratchArena {
     pub fn reset_scratch(&mut self) {
         self.scratch_str.clear();
         self.scratch_bytes.clear();
+        self.event_endpoints.clear();
     }
 
     /// Decompresses a single zstd frame into `self.decompress_buf`.

@@ -1,4 +1,122 @@
-# Unreleased
+# ServiceRadar v1.16.0
+
+This release makes the standalone Rust `telemetry-writer` the default
+ingestion pipeline across Helm and Docker Compose and retires the legacy
+Broadway EventWriter pipeline, ships an end-to-end SNMP MIB compiler, catalog,
+translated trap engine, and API-first live SNMP Walk browser, hardens passive
+OT/ICS/BMS DPI dissectors against 155 public ICS/SCADA captures, boosts flow
+and UI performance across `flow-collector`, `/devices`, and `/dashboards`,
+upgrades StarRocks to 4.2.1 and Erlang/OTP to 29.2.1, and expands the
+documentation with migration guides and machine-readable SEO metadata.
+
+## Highlights since v1.15.1
+
+- **Rust `telemetry-writer` default and Broadway retirement:** Ship the
+  standalone Rust `telemetry-writer` with UUIDv7 IDs, leaf-to-hub sourcing,
+  Core state owners, analytics side-effects, BMP CausalPubSub relay, bounded
+  NATS snapshot/KV fetches, cached provider CIDR/OUI snapshots, `sid`-routed
+  StateConsumer/RecordConsumer pulls with permanent-activation DLQing, and
+  enable it by default in Helm and Docker Compose. Extract
+  `Webhooks.RecordConsumer` and retire the legacy Broadway EventWriter
+  pipeline and replaced processors. Demote routine JetStream 409/10158
+  messages to info (#7995, #7997, #8003, #8008, #8015, #8016, #8019, #8020,
+  #8047, #8057, #8058, #8068, #8086).
+- **Flow ingestion throughput:** Batch `flows.raw` protobuf envelopes in
+  `flow-collector`, extend the CSV fast path, keep the enriched flow path
+  zero-allocation, add a bounded ownership index for flow attribution, and
+  switch prefix matching in `snapshot-client` to stride-4 radix tries
+  (#7973, #8090).
+- **SNMP MIB catalog, browser, live walk, and trap engine:** Add the MIB
+  compiler, read-only `snmp_mib_nif`, shipped SNMP MIB catalog domain/API,
+  MIB-translated high-rate SNMP trap engine (`trapd`) with translated trap
+  names across logs UI and a dedicated SNMP Traps tab, and API-first live
+  SNMP Walk directly from the MIB Browser (#7883, #7999, #8004, #8018,
+  #8035, #8037, #8038).
+- **Passive DPI and ICS/SCADA validation:** Land Phase 3 passive asset
+  classification across core, API, SRQL, UI, and Atlas, add Phase 2
+  clean-room OT/ICS/BMS passive dissectors, and harden `s7comm`,
+  `bacnet_ip`, `dpi`, and role-based fallback classification rules from
+  offline clean-room replay of 155 public ICS/SCADA captures (#7954, #8002,
+  #8005, #8064).
+- **Performance across `/devices`, `/dashboards`, and cluster:** Add
+  concurrent `ocsf_devices`, Oban, camera, network, and availability scale
+  indexes, include live primary IPs in the attribution snapshot, parallelize
+  `/devices` loaders, parallelize `/dashboards` hub catalog queries and
+  dedupe system default lookups, replace `dashboard={assigns}` with explicit
+  panel attributes for better LiveView isolation, eliminate `JobCatalog` N+1
+  queries on `/settings/cluster`, and round-robin `agent-gateway` core RPCs
+  across all `core-elx` replicas (#7927, #8052, #8053, #8055, #8060, #8061,
+  #8071).
+- **Platform, security, Ansible, and mobile:** Upgrade StarRocks to 4.2.1
+  (#8006) and Erlang/OTP to 29.2.1 (#7959), move flow catalog filters to
+  `native_query` for StarRocks 4.2+ (#8009), add API identity security
+  hardening (#7932), GitHub webhook ingestion (#7931), CLI Ansible
+  operations, device playbook launch with AWX gating, standing approval for
+  Linux package maintenance, and simplified binding review (#7928, #7930,
+  #7985, #7988, #8040), server-side plugin package verification and
+  fail-closed storage tokens (#7944), admin APIs for notification
+  management and on-demand operator actions (#7967, #7979), deleted device
+  sightings tracking (#7863, #7994), and mobile camera Picture-in-Picture
+  for store release preparation (#7970).
+- **Documentation and discoverability:** Sharpen README, quickstart, intro,
+  and docs landing pages (#8078), add PRTG, LibreNMS, and Zabbix migration
+  guides linked from README (#8079, #8080), and ship `robots.txt`,
+  `llms.txt`, and `SoftwareApplication` JSON-LD metadata (#8084).
+
+## Fixes
+
+- **`jetstream-pull` and `telemetry-writer` recovery:** Eliminate 5-minute
+  recovery stalls on same-fence rebinds and fresh deliveries (#8087).
+- **SNMP MIB uploads and UI:** Repair MIB upload 500 errors, SNMP Walk agent
+  resolution, trap preselection, and walk spinners (#8069).
+- **Threat Intel and flows deep links:** Replace invalid links with valid
+  `in:flows` queries, drop dead inventory links, and prevent clipped stat
+  labels (#8065).
+- **Dashboards, topology, and observability UI:** Harden `/dashboard` Events
+  Over Time chart range drag selection against stale pointer state and
+  morphdom resets while honoring `bucket_end` (#8059), show exact `/devices`
+  counts and add `/topology` full-screen mode (#8045), remove `/topology`
+  debug panels and restore `/observability` summary-card spacing (#8085),
+  expose `capacity_forecasts` fields, global ASN WHOIS/RDAP, and richer
+  security/Trivy views (#8042), and prefill credential creation from the
+  catalog install wizard (#8043).
+- **Profile SSO claims:** Harden `/settings/profile` SSO claims display and
+  diagnostics (#8091).
+- **Telemetry, identity, and inventory correctness:** Guard non-map
+  prediction fields, normalize sFlow special `ifIndex`, emit `trapd`
+  `MetricBatch` protobufs (#8013), move inventory fences off the
+  `ocsf_events` hypertable (#8011), prevent duplicate SNMP polling across
+  agents (#7969), stop AWX merges and hostname-based identity fallbacks for
+  AWX and Axis cameras (#7968, #7987), restore bidirectional netprobe
+  capture on default-route interfaces (#7960), align netprobe flow
+  attribution defaults (#7978), and defer audit page queries until LiveView
+  connects (#7990).
+- **Dependencies and CI:** Bump `smallvec` to 1.16.7, `pgx/v5` to 5.14.1,
+  Rust/Cargo/Go/Actions/npm/pnpm/bun dependencies to resolve security
+  alerts (#8039, #8041, #8046, #8048, #8049, #8050, #8051), sync addon
+  producer versions and Falco fixtures (#8062), and fix staging test and
+  Clippy checks (#8017, #8044).
+
+## Upgrade notes
+
+- **Rust `telemetry-writer` enabled by default:** Helm (`values.yaml`,
+  `values-tenant.yaml`) and Docker Compose now enable the standalone Rust
+  `telemetry-writer` by default and retire the Broadway EventWriter
+  pipeline. Review custom overrides that still disable `telemetry-writer` or
+  reference removed Broadway settings (#8020, #8047, #8086).
+- **StarRocks 4.2.1 metadata cache config:** StarRocks 4.2 replaced
+  `lake_metadata_cache_limit` with
+  `lake_tablet_metadata_cache_limit_percent` and
+  `lake_segment_metadata_cache_limit_percent`. The shared-data overlays set
+  each to `4` (8% combined). See `docs/starrocks-upgrade.md` for the 4.2.1
+  upgrade path and 4.1.9 downgrade floor (#8006).
+- **Database migrations:** Fifteen new migrations run since `v1.15.1`,
+  including `telemetry_writer` settings and DB role creation,
+  `deleted_device_sightings`, `bgp_observation_receipts`, `alert_fire_key`,
+  `ansible_weekly_delegations`, `webhook_endpoints`,
+  `snmp_mib_catalog_tables`, `analytics_inventory_fences`, passive
+  classification and device/list scale indexes, and
+  `drop_flow_threat_catalog_views`.
 
 ## Ansible controllers
 

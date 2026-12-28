@@ -9,7 +9,7 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   and the Rust writer agree on every `state.v1.<family>.b<block>` subject.
   """
 
-  alias ServiceRadar.TelemetryWriter.OtlpLogSubjects
+  alias ServiceRadar.TelemetryWriter.StateStreamSpec.Durables
 
   @health_stream "TELEMETRY_WRITER_HEALTH"
   @health_filter "serviceradar.telemetry_writer.health.>"
@@ -23,6 +23,8 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @alert_candidates_subject_filter "alerts.candidates.v1.>"
   @snmp_traps_durable_prefix "serviceradar-event-writer-snmp-traps"
   @block_count 128
+  @ordered_shard_count 16
+  @max_filter_subjects 64
 
   @gib 1_073_741_824
 
@@ -133,6 +135,14 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @doc "Number of frozen `v1` blocks (`0..127`)."
   @spec block_count() :: pos_integer()
   def block_count, do: @block_count
+
+  @doc "Number of ordered shard consumers per high-volume alert-feeding stream."
+  @spec ordered_shard_count() :: pos_integer()
+  def ordered_shard_count, do: @ordered_shard_count
+
+  @doc "Maximum filter_subjects allowed per JetStream consumer (NATS 2.14 limit)."
+  @spec max_filter_subjects() :: pos_integer()
+  def max_filter_subjects, do: @max_filter_subjects
 
   @doc "State families using per-block leased durables."
   @spec leased_families() :: [String.t()]
@@ -318,46 +328,35 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
          }}
 
       :leased_block ->
-        case Keyword.get(opts, :block) do
-          block when is_integer(block) and block >= 0 and block < @block_count ->
-            {:ok,
-             %{
-               stream: @state_stream_name,
-               family: family,
-               mode: :leased_block,
-               block: block,
-               durable_name: "state-v1-#{family}-#{block_token(block)}",
-               filter_subject: subject_for(family, block),
-               ack_policy: "explicit",
-               deliver_policy: "all",
-               ack_wait: ack_wait,
-               max_deliver: -1,
-               backoff: backoff,
-               max_ack_pending: 1
-             }}
-
-          invalid ->
-            {:error, {:invalid_block, family, invalid}}
-        end
+        {:ok,
+         %{
+           stream: @state_stream_name,
+           family: family,
+           mode: :leased_block,
+           block: 0,
+           family_wide: true,
+           durable_name: "state-v1-#{family}",
+           filter_subject: "#{@state_subject_prefix}.#{family}.>",
+           ack_policy: "explicit",
+           deliver_policy: "all",
+           ack_wait: ack_wait,
+           max_deliver: -1,
+           backoff: backoff,
+           max_ack_pending: 1
+         }}
 
       :error ->
         {:error, {:unknown_family, family}}
     end
   end
 
-  @doc "Returns all durable specs for a family (1 for shared, `0..127` for leased)."
+  @doc "Returns the single durable spec for a family (1 for shared, 1 family-wide for leased)."
   @spec durable_specs_for_family(String.t(), keyword()) :: [map()]
   def durable_specs_for_family(family, opts \\ []) do
     case family_mode(family) do
-      :shared ->
+      mode when mode in [:shared, :leased_block] ->
         {:ok, spec} = durable_spec(family, opts)
         [spec]
-
-      :leased_block ->
-        for block <- 0..(@block_count - 1) do
-          {:ok, spec} = durable_spec(family, Keyword.put(opts, :block, block))
-          spec
-        end
 
       :error ->
         []
@@ -389,25 +388,21 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   end
 
   @doc """
-  Builds the per-block durable consumer spec for `SNMP_TRAPS` across partitions.
+  Builds the single family-wide leased durable consumer spec for `SNMP_TRAPS`.
   """
-  @spec snmp_traps_durable_spec(non_neg_integer(), keyword()) :: {:ok, map()} | {:error, term()}
-  def snmp_traps_durable_spec(block, opts \\ [])
-
-  def snmp_traps_durable_spec(block, opts)
-      when is_integer(block) and block >= 0 and block < @block_count do
+  @spec snmp_traps_durable_spec(keyword()) :: {:ok, map()}
+  def snmp_traps_durable_spec(opts \\ []) when is_list(opts) do
     ack_wait = positive_or(Keyword.get(opts, :ack_wait_ns), @default_ack_wait_ns)
     backoff = Keyword.get(opts, :backoff_ns, source_backoff(ack_wait))
-    token = block_token(block)
 
     {:ok,
      %{
        stream: @snmp_traps_stream_name,
        family: "snmp_traps",
        mode: :leased_block,
-       block: block,
-       durable_name: "#{@snmp_traps_durable_prefix}-#{token}",
-       filter_subject: "#{@snmp_traps_subject_prefix}.*.#{token}",
+       block: 0,
+       durable_name: @snmp_traps_durable_prefix,
+       filter_subject: "#{@snmp_traps_subject_prefix}.>",
        ack_policy: "explicit",
        deliver_policy: "all",
        ack_wait: ack_wait,
@@ -417,120 +412,39 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
      }}
   end
 
-  def snmp_traps_durable_spec(invalid, _opts),
-    do: {:error, {:invalid_block, "snmp_traps", invalid}}
-
-  @doc "Returns all 128 per-block durable specs for `SNMP_TRAPS` (`0..127`)."
+  @doc "Returns the single leased durable spec for `SNMP_TRAPS`."
   @spec all_snmp_traps_durable_specs(keyword()) :: [map()]
   def all_snmp_traps_durable_specs(opts \\ []) do
-    for block <- 0..(@block_count - 1) do
-      {:ok, spec} = snmp_traps_durable_spec(block, opts)
-      spec
-    end
+    {:ok, spec} = snmp_traps_durable_spec(opts)
+    [spec]
   end
 
-  @ordered ~w(EVENTS PDNS_OCSF FALCO LOGS BMP_CAUSAL SIEM_CAUSAL METRICS TRIVY
-              ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS ANALYTICS_INVENTORY MQTT_EVENTS)
+  @sharded_ordered ~w(EVENTS LOGS METRICS)
+  @single_leased_ordered ~w(PDNS_OCSF FALCO SIEM_CAUSAL TRIVY
+                            ARANCINI_CAUSAL ARANCINI_PEERS ANALYTICS_PREDICTIONS
+                            ANALYTICS_INVENTORY MQTT_EVENTS)
+  @retired_ordered [{"events", "BMP_CAUSAL"}]
+  @ordered @sharded_ordered ++ @single_leased_ordered
 
-  def writer_durables(cutover_open) do
-    config = ServiceRadar.EventWriter.ConsumerReconciler.default_config()
+  @doc "All source stream config names owned by `StateStreamReconciler`."
+  @spec ordered_stream_names() :: [String.t()]
+  def ordered_stream_names, do: @ordered
 
-    shared =
-      for stream <- config.streams,
-          stream.name not in @ordered,
-          stream.name != "EDGE_RECORD_DLQ",
-          cutover_open or stream.name not in ~w(EDGE_RECORD EDGE_RECORD_RECOVERY) do
-        ServiceRadar.EventWriter.ConsumerSetup.durable_name(config, stream)
-      end
+  @doc "High-volume ordered stream config names sharded across `ordered_shard_count/0` consumers."
+  @spec sharded_ordered_names() :: [String.t()]
+  def sharded_ordered_names, do: @sharded_ordered
 
-    if cutover_open do
-      ordered = ordered_specs(config.streams, []) ++ all_snmp_traps_durable_specs()
-      shared ++ Enum.map(ordered, & &1.durable_name)
-    else
-      shared
-    end
-  end
+  @doc "Low-volume ordered stream config names collapsed onto a single leased consumer."
+  @spec single_leased_ordered_names() :: [String.t()]
+  def single_leased_ordered_names, do: @single_leased_ordered
 
-  def ordered_specs(opts), do: ordered_specs(ServiceRadar.EventWriter.Config.load().streams, opts)
+  @doc "Retired ordered source `{stream, config_name}` pairs pruned during reconciliation."
+  @spec retired_ordered_sources() :: [{String.t(), String.t()}]
+  def retired_ordered_sources, do: @retired_ordered
 
-  defp ordered_specs(streams, opts) do
-    subjects =
-      opts
-      |> Keyword.get_lazy(:otlp_subjects, &OtlpLogSubjects.configured/0)
-      |> OtlpLogSubjects.filters()
+  defdelegate writer_durables(cutover_open), to: Durables
 
-    for source <- streams,
-        source.name in @ordered,
-        spec <- all_snmp_traps_durable_specs(opts) do
-      token = block_token(spec.block)
-      family = String.downcase(source.name)
-      suffix = String.replace(family, "_", "-")
-
-      prefix =
-        if family == "logs", do: "logs", else: String.replace_suffix(source.subject, ".>", "")
-
-      tail = if prefix == "arancini.updates", do: "*.*.>", else: ">"
-      partitioned = "#{prefix}.v1.#{token}.#{tail}"
-
-      filters =
-        cond do
-          spec.block != 0 -> partitioned
-          prefix == source.subject -> [source.subject, partitioned]
-          true -> [partitioned | legacy_filters(prefix, subjects)]
-        end
-
-      %{
-        spec
-        | stream: source.stream_name,
-          family: family,
-          durable_name: "serviceradar-event-writer-#{suffix}-#{token}",
-          filter_subject: filters
-      }
-    end
-  end
-
-  defp legacy_filters(prefix, subjects) do
-    roots =
-      case prefix do
-        "logs" ->
-          ~w(auth internal normalized otel snmp syslog)
-
-        "events" ->
-          ~w(analytics edge flow horizon internal ocsf otlp snmp syslog trivy vantage)
-
-        "metrics" ->
-          ~w(edge event_writer icmp mtr rperf rum snmp sweep sysmon telemetry timeseries)
-
-        "mqtt.events" ->
-          ~w(axis)
-
-        _ ->
-          []
-      end
-
-    deep = Enum.map(roots, &"#{prefix}.#{&1}.*.>")
-
-    extra =
-      case prefix do
-        "arancini.updates" ->
-          ["arancini.updates.*.*.*"]
-
-        family when family in ["logs", "events"] ->
-          for name <- Map.get(subjects, family, []),
-              not ServiceRadar.Edge.DirectLeafScope.partitioned?(name),
-              extra_filter?(String.split(name, "."), family, roots),
-              do: name
-
-        _ ->
-          []
-      end
-
-    ["#{prefix}.*", "#{prefix}.*.*"] ++ deep ++ extra
-  end
-
-  defp extra_filter?([head, root, _, _ | _], head, roots), do: root not in roots
-  defp extra_filter?([head, _ | _], head, _), do: false
-  defp extra_filter?(_, _, _), do: true
+  defdelegate ordered_specs(opts), to: Durables
 
   @doc "Returns the complete list of durable specs across every `STATE_V1` family."
   @spec all_durable_specs(keyword()) :: [map()]

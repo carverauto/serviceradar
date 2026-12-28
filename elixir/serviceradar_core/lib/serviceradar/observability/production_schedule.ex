@@ -3,11 +3,9 @@ defmodule ServiceRadar.Observability.ProductionSchedule do
   Shared builder for the anomaly/observability Oban cron entries and worker
   config that every production deployment must schedule.
 
-  Both `serviceradar_core/config/runtime.exs` and the deployed release's
-  `serviceradar_core_elx/config/runtime.exs` build their Oban crontab from
-  this module, so the two config trees cannot drift apart (drift here is how
-  the seasonal/episode workers silently vanished from production). Functions
-  take a `System.get_env/2`-shaped fetcher so the env gating stays testable
+  `ServiceRadar.Jobs.CoreCrontab` includes these entries for both entry points
+  so seasonal and episode workers run in both. Functions take a
+  `System.get_env/2`-shaped fetcher so the env gating stays testable
   without mutating the process environment.
 
   To add a production cron entry: add a `defp <name>_entries/1` clause that

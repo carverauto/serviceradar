@@ -17,8 +17,8 @@ The primary workflow is `.github/workflows/release.yml`. It:
 3. Signs and verifies the build image set, promotes its complete OCI dependency
    graph into the protected project, verifies the protected signatures, then
    packages and publishes the Helm chart.
-4. Creates or updates a draft GitHub release and uploads packages, the managed
-   agent archive, and its signed manifest.
+4. Creates or updates a draft GitHub release and uploads the
+   [required package and archive assets](#required-release-outputs).
 5. Dispatches image security for the same release tag if its bundle is missing,
    then waits for the native add-on and Wasm plugin catalog indexes plus both
    security bundles.
@@ -228,11 +228,11 @@ partial release.
 Before the GitHub release becomes public, verify that it contains:
 
 - all expected `.deb` and `.rpm` packages
-- `serviceradar-agent_<version>_linux_amd64.tar.gz`
-- `SHA256SUMS`, its signature `SHA256SUMS.sigstore.json`, and one
-  `<asset name>.sha256` sidecar for every `.deb`, `.rpm`,
-  `.pkg`, `.msi` and agent runtime `.tar.gz` (see
-  [Release Checksums](#release-checksums))
+- Linux agent and Terraform provider archives for both amd64 and arm64
+- `serviceradar-compose-<version>.tar.gz`, the standalone Compose project
+  built by `//docker/compose:release_archive` with its
+  [installation guide](../docker/compose/self-hosted.md)
+- the signed checksum manifest and all [required sidecars](#release-checksums)
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`
 - `docs-bundle-<version>.tar`, the docs search bundle the core-elx image also
@@ -250,15 +250,14 @@ Before the GitHub release becomes public, verify that it contains:
 
 `//build/release:publish_packages` writes the checksum files in the same
 process that uploads the packages. It hashes each file directly from its
-upload path, including the Bazel outputs for Linux packages, runtime archives
-and the docs bundle. Before upload, it checks the macOS and Windows installers
+upload path. Before upload, it checks the macOS and Windows installers
 against their provenance and validates the docs manifest's source, format and
 release version. The chunk count and SHA-256 must match `chunks.ndjson` inside
 the bundle.
 
 | Asset | Contents |
 | --- | --- |
-| `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for one `.deb`, `.rpm`, `.pkg`, `.msi` or agent runtime `.tar.gz` |
+| `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for each `.deb`, `.rpm`, `.pkg`, `.msi` and installable `.tar.gz` (agent, Terraform provider or Compose) |
 | `SHA256SUMS` | The same line for every one of those files, for each installer's `.provenance.json` and for `docs-bundle-<version>.tar`, sorted by name |
 | `SHA256SUMS.sigstore.json` | Sigstore bundle with the Cosign release key's signature over `SHA256SUMS` |
 
@@ -281,7 +280,7 @@ The publisher refuses to continue in three places:
    to be stored exactly once. Where GitHub reports a digest of the stored
    bytes, that digest must equal the local one.
 3. The `Verify uploaded release assets via GitHub API` step checks that the
-   draft contains exactly one non-empty copy of the docs bundle, `SHA256SUMS`
+   draft contains exactly one non-empty copy of the Compose archive, docs bundle, `SHA256SUMS`
    and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
    sidecar for each installable.
 

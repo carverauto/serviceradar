@@ -20,12 +20,14 @@ defmodule ServiceRadar.TestSupport.DgraphScratch do
         ServiceRadar.TestSupport.DgraphScratch.setup_scratch()
       end
 
-  `DGRAPH_TEST_HOST` unset (local dev) skips the module. With the host set,
-  a missing admin secret runs it and `setup_scratch/0` raises naming the
-  missing variables, so a lost CI secret can never masquerade as "no
-  fixture". Fully configured allocates the namespace.
+  If only one test needs Dgraph, use the same skip condition with `@tag`
+  and call `setup_scratch/0` inside that test.
 
-  The helper points `DGRAPH_URL` at the scratch namespace for the module and
+  When `DGRAPH_TEST_HOST` is unset, ExUnit skips the tagged test or module.
+  With the host set and the admin secret missing, `setup_scratch/0` names the
+  missing variables and raises so a lost CI secret cannot silently skip coverage.
+
+  The helper points `DGRAPH_URL` at the scratch namespace for the test or module and
   restores the previous value on exit, so modules using it must run
   `async: false` in a serial lane. The namespace is dropped (and its absence
   verified by the CLI) on exit even when a test fails; a cleanup failure
@@ -54,9 +56,9 @@ defmodule ServiceRadar.TestSupport.DgraphScratch do
   end
 
   @doc """
-  `setup_all` callback: allocate the scratch namespace and point
-  `DGRAPH_URL` at it. Raises on partial configuration or CLI failure; the
-  unconfigured state never reaches here because the module is skipped.
+  Allocates a scratch namespace and points `DGRAPH_URL` at it until the
+  test ends (or the module finishes when called from `setup_all`). Raises
+  if the fixture configuration is missing or incomplete, or if the CLI fails.
   """
   @spec setup_scratch() :: :ok
   def setup_scratch do

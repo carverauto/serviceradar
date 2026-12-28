@@ -5,6 +5,7 @@ description = "ServiceRadar signal-correlation engine — rule + dependency-grap
 edition = "2024"
 
 [dependencies]
+addon-sdk = { path = "../addon-sdk" }
 anyhow = { workspace = true }
 async-nats = { workspace = true }
 async-trait = { workspace = true }
@@ -23,3 +24,9 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 ultragraph = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
+hegeltest = { workspace = true }
+
+[[bench]]
+name = "prediction"
+harness = false

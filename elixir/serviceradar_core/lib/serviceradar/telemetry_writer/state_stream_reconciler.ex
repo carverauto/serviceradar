@@ -125,13 +125,168 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          :ok <- ensure_stream(request_fun, candidates_cfg),
          :ok <- ensure_stream(request_fun, snmp_cfg),
          :ok <- ensure_cutover_marker(request_fun, replicas, opts),
+         :ok <- prune_legacy_state_v1_consumers(request_fun),
          :ok <- ensure_durables(request_fun, StateStreamSpec.all_durable_specs()),
+         :ok <- prune_legacy_snmp_traps_consumers(request_fun),
          :ok <-
            ensure_durables(request_fun, StateStreamSpec.all_snmp_traps_durable_specs(pull_opts)),
          ordered = StateStreamSpec.ordered_specs(Keyword.merge(opts, pull_opts)),
          {:ok, ordered} <- retain_routes(request_fun, ordered),
-         :ok <- ensure_ordered_subjects(request_fun, ordered) do
-      ensure_durables(request_fun, ordered)
+         :ok <- ensure_ordered_subjects(request_fun, ordered),
+         :ok <- ensure_durables(request_fun, ordered) do
+      prune_legacy_source_consumers(request_fun, ordered)
+    end
+  end
+
+  defp prune_legacy_state_v1_consumers(request_fun) do
+    stream = StateStreamSpec.state_stream_name()
+    prefixes = Enum.map(StateStreamSpec.leased_families(), &"state-v1-#{&1}-b")
+
+    with {:ok, names} <- list_consumers(request_fun, stream) do
+      obsolete =
+        Enum.filter(names, fn name ->
+          Enum.any?(prefixes, &match_block_suffix?(name, &1, 0))
+        end)
+
+      delete_consumers(request_fun, stream, obsolete)
+    end
+  end
+
+  defp prune_legacy_snmp_traps_consumers(request_fun) do
+    stream = StateStreamSpec.snmp_traps_stream_name()
+    prefix = "serviceradar-event-writer-snmp-traps-b"
+
+    with {:ok, names} <- list_consumers(request_fun, stream) do
+      obsolete = Enum.filter(names, &match_block_suffix?(&1, prefix, 0))
+      delete_consumers(request_fun, stream, obsolete)
+    end
+  end
+
+  defp prune_legacy_source_consumers(request_fun, ordered) do
+    shard_count = StateStreamSpec.ordered_shard_count()
+
+    single_prefixes =
+      for name <- StateStreamSpec.single_leased_ordered_names() do
+        "#{ordered_durable_base(name)}-b"
+      end
+
+    sharded_bases = Enum.map(StateStreamSpec.sharded_ordered_names(), &ordered_durable_base/1)
+    sharded_prefixes = Enum.map(sharded_bases, &"#{&1}-b")
+
+    retired_by_stream =
+      Enum.group_by(
+        StateStreamSpec.retired_ordered_sources(),
+        &elem(&1, 0),
+        fn {_, name} -> ordered_durable_base(name) end
+      )
+
+    streams =
+      ordered
+      |> Enum.map(& &1.stream)
+      |> Kernel.++(Map.keys(retired_by_stream))
+      |> Enum.uniq()
+
+    Enum.reduce_while(streams, :ok, fn stream, :ok ->
+      retired_bases = Map.get(retired_by_stream, stream, [])
+      retired_prefixes = Enum.map(retired_bases, &"#{&1}-b")
+
+      with {:ok, names} <- list_consumers(request_fun, stream),
+           obsolete =
+             Enum.filter(names, fn name ->
+               name in sharded_bases or
+                 name in retired_bases or
+                 Enum.any?(single_prefixes, &match_block_suffix?(name, &1, 0)) or
+                 Enum.any?(retired_prefixes, &match_block_suffix?(name, &1, 0)) or
+                 Enum.any?(sharded_prefixes, &match_block_suffix?(name, &1, shard_count))
+             end),
+           :ok <- delete_consumers(request_fun, stream, obsolete) do
+        {:cont, :ok}
+      else
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp ordered_durable_base(name) do
+    "serviceradar-event-writer-#{name |> String.downcase() |> String.replace("_", "-")}"
+  end
+
+  defp match_block_suffix?(name, prefix, min_block) do
+    case String.split_at(name, byte_size(prefix)) do
+      {^prefix, <<d1, d2, d3>>} when d1 in ?0..?9 and d2 in ?0..?9 and d3 in ?0..?9 ->
+        block = (d1 - ?0) * 100 + (d2 - ?0) * 10 + (d3 - ?0)
+        block >= min_block and block < StateStreamSpec.block_count()
+
+      _ ->
+        false
+    end
+  end
+
+  defp list_consumers(request_fun, stream), do: list_consumers(request_fun, stream, 0, [])
+
+  defp list_consumers(request_fun, stream, offset, acc) do
+    body = if offset == 0, do: "", else: Jason.encode!(%{offset: offset})
+
+    case request_fun.("$JS.API.CONSUMER.NAMES.#{stream}", body) do
+      {:ok, resp} ->
+        case Jason.decode(resp) do
+          {:ok, %{"error" => %{"code" => 404}}} ->
+            {:ok, acc}
+
+          {:ok, %{"consumers" => nil}} ->
+            {:ok, acc}
+
+          {:ok, %{"consumers" => page} = decoded} when is_list(page) ->
+            next_acc = acc ++ page
+            total = Map.get(decoded, "total", length(next_acc))
+            next_offset = Map.get(decoded, "offset", offset) + length(page)
+
+            if page != [] and next_offset < total do
+              list_consumers(request_fun, stream, next_offset, next_acc)
+            else
+              {:ok, next_acc}
+            end
+
+          {:ok, %{"error" => err}} ->
+            {:error, {:consumer_names_error, stream, err}}
+
+          other ->
+            {:error, {:invalid_consumer_names_response, stream, other}}
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp delete_consumers(_request_fun, _stream, []), do: :ok
+
+  defp delete_consumers(request_fun, stream, names) do
+    names
+    |> Task.async_stream(&delete_consumer(request_fun, stream, &1),
+      max_concurrency: @durable_concurrency,
+      ordered: false,
+      timeout: @default_timeout_ms + 5_000
+    )
+    |> Enum.reduce_while(:ok, fn
+      {:ok, :ok}, :ok -> {:cont, :ok}
+      {:ok, {:error, _} = err}, :ok -> {:halt, err}
+      {:exit, reason}, :ok -> {:halt, {:error, {:consumer_delete_exit, reason}}}
+    end)
+  end
+
+  defp delete_consumer(request_fun, stream, name) do
+    case request_fun.("$JS.API.CONSUMER.DELETE.#{stream}.#{name}", "") do
+      {:ok, body} ->
+        case Jason.decode(body) do
+          {:ok, %{"error" => %{"code" => 404}}} -> :ok
+          {:ok, %{"error" => err}} when not is_nil(err) -> {:error, {:jetstream_api_error, err}}
+          {:ok, _} -> :ok
+          {:error, reason} -> {:error, {:invalid_jetstream_response, reason}}
+        end
+
+      {:error, _} = err ->
+        err
     end
   end
 
@@ -273,6 +428,20 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
                   DirectLeafScope.available?(name, patterns),
                   not Enum.any?(filters, &DirectLeafScope.subject_within_scope?(name, &1)),
                   do: name
+
+            budget = max(StateStreamSpec.max_filter_subjects() - length(owner.filter_subject), 0)
+
+            retained =
+              if length(retained) > budget do
+                Logger.warning(
+                  "Truncating retained filter_subjects for #{owner.stream}/#{owner.durable_name} " <>
+                    "to stay within JetStream limit of #{StateStreamSpec.max_filter_subjects()}"
+                )
+
+                Enum.take(retained, budget)
+              else
+                retained
+              end
 
             updated =
               Enum.map(current, fn

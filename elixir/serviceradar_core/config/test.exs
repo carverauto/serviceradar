@@ -382,10 +382,9 @@ config :serviceradar_core,
   event_batcher_enabled: false,
   health_check_runner_enabled: false,
   health_check_registrar_enabled: false,
-  # Internal events, logs and signals are stored by EventWriter after a
-  # JetStream hop. There is no NATS here, so each publish is handed straight to
-  # the processor EventWriter would run for its subject.
-  internal_telemetry_publisher: ServiceRadar.TestSupport.InlineEventWriterPublisher,
+  # For sandbox routing and persistence, see the Core README section
+  # "Telemetry integration tests".
+  internal_telemetry_publisher: ServiceRadar.TestSupport.InlineTelemetryPublisher,
   service_heartbeat_enabled: false,
   spiffe_cert_monitor_enabled: false,
   status_handler_enabled: false,

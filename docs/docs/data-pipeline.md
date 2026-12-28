@@ -75,10 +75,13 @@ value containing NUL or U+FFFD, the logs consumer stores `[REDACTED]` for
 the entire value, even when the sender supplied U+FFFD intentionally.
 U+FFFD alone does not trigger redaction under other attribute names.
 
-An event's `raw_data` is the received JSON text. If a decoded key or value
-contains NUL, The Rust telemetry writer stores the cleaned JSON instead, so spacing and key
-order can change. A `raw_data` text that the producer sets on the general event
-stream or for PowerDNS is kept with NUL replaced. The Rust telemetry writer stores a binary
+For OCSF events, `raw_data` defaults to the received JSON text or, for
+[protobuf collector events](#plugin-and-native-add-on-telemetry), a JSON
+representation of the decoded fields. If a decoded key or value contains NUL,
+the Rust telemetry writer stores the cleaned JSON, so spacing and key order can
+change. When the producer supplies `raw_data` text on the general event stream
+or for PowerDNS, the Rust telemetry writer keeps that text with NUL replaced.
+It stores a binary
 BMP payload as Base64 if it contains NUL or is invalid UTF-8. Events promoted
 from logs and anomaly findings have no `raw_data`.
 
@@ -217,14 +220,32 @@ adopt the certificate, like any other client, and removing an entry does not
 revoke a certificate core has already adopted with that entry's permissions:
 revoke the certificate as well.
 
-Plugin and native add-on telemetry use the `serviceradar.telemetry.batch`
-contract. The agent host stamps the producing assignment or add-on into each
-batch; plugins and add-ons never hold a contract of their own. Core attests and
-republishes `serviceradar_metrics` records onto `metrics.timeseries.>`, and
-routes OCSF event, OTel log and discovery records to their existing
-destinations. A discovery record on this contract is admitted only from a
-native add-on. The routing rules are
-`ServiceRadar.Edge.Projectors.TelemetryBatch`.
+### Plugin and native add-on telemetry
+
+The agent host stamps the producing assignment or add-on into each
+`serviceradar.telemetry.batch` batch. Plugins and add-ons never hold a contract
+of their own. Core republishes attested `serviceradar_metrics` records onto
+`metrics.timeseries.>` and accepts discovery records only from native add-ons.
+
+For OCSF events and single OTel logs, the agent converts local plugin SDK
+objects to OTLP `KeyValueList` protobuf before sizing or spooling the batch.
+Native producers can supply the encoded fields directly. Core adds the
+authenticated agent and partition and publishes each record separately.
+The Rust writer requires the same protobuf message on ordinary and
+block-routed subjects and rejects JSON on both. For example, the writer
+and correlation subscriber decode `signals.analytics.predictions.v1.b017.edge.example`
+as an edge anomaly verdict.
+
+| Record | Ordinary subject | Protobuf message |
+| --- | --- | --- |
+| Edge anomaly verdict | `signals.analytics.predictions.edge.>` | OTLP `KeyValueList` |
+| Native add-on DNS Activity (class 4003) | `pdns.ocsf` | OTLP `KeyValueList` |
+| Other OCSF events, including plugin DNS events | `events.ocsf.collector.v1` | OTLP `KeyValueList` |
+| Single add-on log | `logs.otel.addon` | OTLP `ExportLogsServiceRequest` |
+| Single plugin log | `logs.otel.plugin` | OTLP `ExportLogsServiceRequest` |
+
+See [EventWriter projection](./durable-edge-records.md#4-eventwriter-projects-the-record)
+for acknowledgment and retry behavior.
 
 Wasm plugin results use the `serviceradar.plugin_results.batch` contract.
 The agent groups check results by host-stamped provenance. Core rebuilds
@@ -346,7 +367,7 @@ CNPG is the system of record for inventory, telemetry, and analytics (Timescale 
 
 An optional StarRocks warehouse (off by default) can hold migrated telemetry
 history -- flows, scalar metrics, logs, event history, and further append-only
-datasets, including BMP routing events -- written by the same EventWriter path.
+datasets, including [BMP routing events](./bgp-routing.md#bmp-ingest).
 The BMP table and retention contract is in `k8s/starrocks/README.md`. CNPG
 remains the system of record for inventory,
 configuration, credentials and current alert state. Each telemetry dataset is

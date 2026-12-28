@@ -1,9 +1,15 @@
 defmodule ServiceRadar.Events.OcsfEventPublisherDbTest do
   use ServiceRadar.DataCase, async: false
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.AnalysisWorkerAlertRouter
   alias ServiceRadar.Events.OcsfEventPublisher
+  alias ServiceRadar.Inventory.EndpointInventoryScanEvent
+  alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+
+  require Ash.Query
 
   @moduletag :integration
 
@@ -28,9 +34,9 @@ defmodule ServiceRadar.Events.OcsfEventPublisherDbTest do
     refute_received :published
   end
 
-  # The test environment hands a publish to the EventWriter processor for its
-  # subject, so this is the whole path: publisher, JetStream contract, stored row.
-  test "an active device's event is published and stored by EventWriter under its id" do
+  # The test publisher sends the actual bytes to the Rust writer and loads
+  # the returned binary COPY batch using this test's sandbox connection.
+  test "an active device's event is stored under the id returned by the publisher" do
     uid = insert_device!(true)
 
     assert {:ok, event} = OcsfEventPublisher.publish(event_attrs(uid), family: :observability)
@@ -43,6 +49,103 @@ defmodule ServiceRadar.Events.OcsfEventPublisherDbTest do
                WHERE id = $1 AND time = $2
                """,
                [Ecto.UUID.dump!(event.id), event.time]
+             )
+  end
+
+  test "a routed worker alert's event_id resolves to the stored Rust writer row" do
+    actor = SystemActor.system(:ocsf_event_publisher_db_test)
+    worker_id = "worker-db-#{System.unique_integer([:positive])}"
+    routing_key = AnalysisWorkerAlertRouter.routed_alert_key(worker_id, "unhealthy")
+
+    previous_worker = %{
+      worker_id: worker_id,
+      display_name: "Synthetic Detector",
+      adapter: "http",
+      capabilities: ["object_detection"],
+      health_status: "healthy",
+      health_reason: nil,
+      consecutive_failures: 0,
+      alert_active: false,
+      alert_state: nil,
+      alert_reason: nil
+    }
+
+    updated_worker = %{
+      previous_worker
+      | health_status: "unhealthy",
+        health_reason: "http_status_503",
+        consecutive_failures: 3,
+        alert_active: true,
+        alert_state: "unhealthy",
+        alert_reason: "http_status_503"
+    }
+
+    assert :ok =
+             AnalysisWorkerAlertRouter.route_transition(
+               previous_worker,
+               updated_worker,
+               actor: actor
+             )
+
+    [alert] =
+      Alert
+      |> Ash.Query.for_read(:active, %{}, actor: actor)
+      |> Ash.Query.filter(source_type == :event and source_id == ^routing_key)
+      |> Ash.read!(actor: actor)
+      |> then(fn
+        %{results: alerts} -> alerts
+        alerts -> alerts
+      end)
+
+    assert %{rows: [["camera.analysis.worker.alert", ^routing_key]]} =
+             Repo.query!(
+               """
+               SELECT log_name, metadata->>'routed_alert_key'
+               FROM platform.ocsf_events
+               WHERE id = $1 AND time = $2
+               """,
+               [Ecto.UUID.dump!(alert.event_id), alert.event_time]
+             )
+  end
+
+  test "a scan replayed after upgrade identifies the row stored for the original wire ID" do
+    uid = insert_device!(true)
+    time = ~U[2026-01-15 10:00:00.123456Z]
+
+    scan = %{
+      agent_id: "example-agent",
+      scan_id: "example-scan",
+      last_scan_at: time,
+      state: "completed"
+    }
+
+    attrs = Map.put(event_attrs(uid), :time, time)
+    original = "67bde5a0-f89e-481f-bca6-e30f4629afc2"
+    id = EndpointInventoryScanEvent.id(scan, time)
+    refute id == EndpointInventoryScanEvent.id(%{scan | scan_id: "other-scan"}, time)
+    refute id == EndpointInventoryScanEvent.id(scan, DateTime.add(time, 1, :millisecond))
+
+    assert {:ok, %{id: ^original}} =
+             OcsfEventPublisher.publish(Map.put(attrs, :id, original), family: :inventory)
+
+    assert_scan_event(uid, id, time)
+
+    assert {:ok, %{id: ^id}} =
+             OcsfEventPublisher.publish(Map.put(attrs, :id, id), family: :inventory)
+
+    assert_scan_event(uid, id, time)
+  end
+
+  defp assert_scan_event(uid, id, time) do
+    encoded = Ecto.UUID.dump!(id)
+
+    assert %{rows: [[^encoded]]} =
+             Repo.query!(
+               """
+               SELECT id FROM platform.ocsf_events
+               WHERE device->>'uid' = $1 AND time = $2
+               """,
+               [uid, time]
              )
   end
 

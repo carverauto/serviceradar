@@ -21,7 +21,9 @@ escaping, and no trailing newline. Its fields are:
   by path. Each hash covers the complete, unchanged file bytes.
 - `migration_versions`: unique positive signed-64-bit integers, numerically sorted.
 - `covered_migrations`: `included_through` from baseline metadata and `digest` of
-  only the migration input pairs at or below that version.
+  only the migration input pairs at or below that version. This range can include
+  migrations merged after the snapshot. For the exact versions a fresh install
+  skips, see [database bootstrap](../../docs/docs/database-bootstrap.md#fresh-install).
 - `digest`: lowercase hexadecimal SHA-256 of the framing below.
 - `database`: `sr_tpl_` followed by the first 48 characters of `digest` (55 total).
 

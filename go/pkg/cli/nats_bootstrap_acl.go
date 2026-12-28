@@ -154,6 +154,7 @@ func platformUserPermissions(extraPublish ...string) *accounts.UserPermissions {
 		"rum.beacons.>",
 		"pdns.ocsf",
 		"pdns.ocsf.>",
+		"arancini.>",
 		"siem.events.>",
 		"falco.>",
 		"trivy.report.>",
@@ -165,15 +166,19 @@ func platformUserPermissions(extraPublish ...string) *accounts.UserPermissions {
 		"$KV.>",
 		"$JS.API.>",
 		"$JS.ACK.>",
+		// Object stores for platform buckets (plugins, datasvc objects,
+		// FieldSurvey artifacts, threat-intel raw payloads). PUTs publish
+		// chunks to $O.<bucket>.C.<nuid> and metadata to $O.<bucket>.M.<key>;
+		// GETs subscribe to the same subjects.
 		"$O.serviceradar_plugins.>",
 		"$O.serviceradar-objects.>",
 		"$O.serviceradar_fieldsurvey.>",
 		"$O.serviceradar_threat_intel.>",
 		"_INBOX.>",
 	}
-
 	return &accounts.UserPermissions{
 		PublishAllow: slices.Concat(platformSubjects, []string{
+			// Large-object PUTs reply to JetStream flow-control.
 			"$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>",
 			"$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.>",
 			"$JS.FC.OBJ_serviceradar_plugins.>",
@@ -182,7 +187,7 @@ func platformUserPermissions(extraPublish ...string) *accounts.UserPermissions {
 			"$JS.FC.OBJ_serviceradar_threat_intel.>",
 		}, extraPublish),
 		PublishDeny:    []string{"$SYS.>", "logs.normalized.>"},
-		SubscribeAllow: slices.Concat(platformSubjects, []string{"flow.host-slice.>", "traps.snmp.v1.>", "arancini.>"}),
+		SubscribeAllow: slices.Concat(platformSubjects, []string{"flow.host-slice.>", "traps.snmp.v1.>"}),
 		SubscribeDeny:  []string{"$SYS.>"},
 		AllowResponses: true,
 		MaxResponses:   1000,

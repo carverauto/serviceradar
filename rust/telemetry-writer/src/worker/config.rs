@@ -19,7 +19,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use serviceradar_starrocks_load::StreamLoadConfig;
-use serviceradar_telemetry_proto::{BLOCK_COUNT, TelemetryWriterSettings};
+use serviceradar_telemetry_proto::TelemetryWriterSettings;
 use snapshot_client::{DEFAULT_MANIFEST_BUCKET, DEFAULT_MAX_PAYLOAD_BYTES};
 
 use super::{CUTOVER_MARKER_BUCKET, CUTOVER_MARKER_KEY, DEFAULT_HEALTH_PORT};
@@ -101,8 +101,8 @@ pub struct WriterConfig {
     pub lease_bucket: String,
     pub lease_ttl: Duration,
     pub lease_renew_interval: Duration,
-    /// Candidate ordered block IDs this replica may acquire via KV leases
-    /// (defaults to all `0..BLOCK_COUNT` blocks; design D4).
+    /// Candidate ordered shard IDs this replica may acquire via KV leases
+    /// (defaults to `0..ORDERED_SHARD_COUNT`).
     pub ordered_block_ids: Vec<u16>,
     /// Datasets this replica consumes; see [`WriterConfig::active_datasets`].
     pub enabled_datasets: Vec<DatasetId>,
@@ -224,9 +224,9 @@ impl WriterConfig {
     }
 }
 
-/// Default candidate ordered block IDs matching the frozen `v1` layout.
+/// Default candidate ordered shard IDs (`0..ORDERED_SHARD_COUNT`).
 pub fn default_ordered_block_ids() -> Vec<u16> {
-    (0..u16::from(BLOCK_COUNT)).collect()
+    (0..super::routing::ORDERED_SHARD_COUNT).collect()
 }
 
 /// Default dataset set for a full replica in the given store mode.
@@ -352,13 +352,16 @@ mod tests {
     }
 
     #[test]
-    fn default_ordered_blocks_cover_full_v1_layout() {
+    fn default_ordered_blocks_cover_ordered_shard_count() {
         let cfg = WriterConfig::default_with_nats("nats://127.0.0.1:4222");
-        assert_eq!(cfg.ordered_block_ids.len(), usize::from(BLOCK_COUNT));
+        assert_eq!(
+            cfg.ordered_block_ids.len(),
+            usize::from(super::super::routing::ORDERED_SHARD_COUNT)
+        );
         assert_eq!(cfg.ordered_block_ids.first().copied(), Some(0));
         assert_eq!(
             cfg.ordered_block_ids.last().copied(),
-            Some(u16::from(BLOCK_COUNT) - 1)
+            Some(super::super::routing::ORDERED_SHARD_COUNT - 1)
         );
     }
 }

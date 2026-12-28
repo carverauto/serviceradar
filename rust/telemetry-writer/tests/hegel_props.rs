@@ -343,7 +343,7 @@ fn deterministic_ids_and_frozen_v1_partition_invariants(tc: TestCase) {
 
 #[hegel::test]
 fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
-    const DATASETS: [(DatasetId, &str); 8] = [
+    const DATASETS: &[(DatasetId, &str)] = &[
         (DatasetId::Logs, "logs.normalized.syslog"),
         (DatasetId::SnmpTraps, "traps.snmp.v1.default"),
         (DatasetId::Metrics, "metrics.telemetry.default"),
@@ -352,10 +352,16 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
         (DatasetId::Flows, "flows.raw.netflow"),
         (DatasetId::RumBeacons, "rum.beacons.v1"),
         (DatasetId::EdgeRecord, "telemetry.edge-record.v1"),
+        (
+            DatasetId::AnalyticsSignals,
+            "arancini.updates.router.64496.ipv4",
+        ),
+        (DatasetId::AnalyticsSignals, "arancini.peers.router.64496"),
+        (DatasetId::BmpRouterState, "arancini.routers.router"),
     ];
 
     let payload = tc.draw(gs::binary().max_size(256));
-    let (dataset, subject) = tc.draw(gs::sampled_from(DATASETS.as_slice()));
+    let (dataset, subject) = tc.draw(gs::sampled_from(DATASETS));
 
     let snapshots = SnapshotRegistry::new();
     let mut arena = ScratchArena::with_defaults();
@@ -411,6 +417,10 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
         TransformOutcome::DeadLetter { reason, .. }
         | TransformOutcome::EdgeDeadLetter { reason, .. } => {
             assert!(!reason.is_empty());
+            if subject.starts_with("arancini.") {
+                assert_eq!(total_rows, 0);
+                assert!(outputs.is_empty());
+            }
         }
         TransformOutcome::DeferRetry => {}
     }

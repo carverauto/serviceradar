@@ -12,7 +12,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Projector
   alias ServiceRadar.Observability.MtrGraph
   alias ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.Bmp
   alias ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.FencedMetrics
+  alias ServiceRadar.TelemetryWriter.StateOwners.InventoryFrames
 
   @signals %{"logs" => :logs, "traces" => :traces, "metrics" => :metrics}
   @oper_statuses %{
@@ -139,46 +141,23 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   @doc "Applies a full-cluster node snapshot through `Processors.K8sNodes`."
   @spec k8s_node_snapshot(map()) :: {:ok, non_neg_integer()} | {:error, term()}
   def k8s_node_snapshot(payload) do
-    data =
-      Jason.encode!(%{
-        "cluster_id" => field(payload, :cluster_id),
-        "generated_at" => payload |> field(:snapshot_at_ns) |> ns_time() |> DateTime.to_iso8601(),
-        "nodes" => List.wrap(decode_json_any(field(payload, :nodes_json)))
-      })
-
-    K8sNodes.ingest_snapshot(%{data: data, metadata: %{}})
+    with {:ok, data} <- InventoryFrames.nodes(payload) do
+      K8sNodes.ingest_snapshot(%{data: data, metadata: %{}})
+    end
   end
 
-  @doc "Applies a public endpoints snapshot through `Processors.K8sPublicEndpoints`."
+  @doc "Projects a validated full replacement on the existing cluster binding."
   @spec k8s_public_endpoints(map()) :: {:ok, non_neg_integer()} | {:error, term()}
   def k8s_public_endpoints(payload) do
-    hints = decode_json(field(payload, :correlation_hints_json))
-
-    data =
-      then(
-        %{
-          "cluster_id" => field(payload, :cluster_id),
-          "generated_at" =>
-            payload |> field(:snapshot_at_ns) |> ns_time() |> DateTime.to_iso8601(),
-          "endpoints" => List.wrap(decode_json_any(field(payload, :endpoints_json)))
-        },
-        &if(map_size(hints) > 0, do: Map.put(&1, "correlation_hints", hints), else: &1)
-      )
-
-    K8sPublicEndpoints.ingest_message(%{
-      data: data,
-      metadata: %{headers: source_headers(field(payload, :source))}
-    })
+    with {:ok, message} <- InventoryFrames.endpoints(payload) do
+      K8sPublicEndpoints.ingest_message(message)
+    end
   end
 
   @doc "Projects a BMP router state event."
   @spec bmp_router_state(map()) :: {:ok, non_neg_integer()} | {:error, term()}
   def bmp_router_state(payload) do
-    with {:ok, event} <-
-           payload
-           |> field(:payload_json)
-           |> decode_json()
-           |> Projector.parse_router_event(stream_seq: field(payload, :stream_sequence)) do
+    with {:ok, event} <- Bmp.router(field(payload, :event), field(payload, :stream_sequence)) do
       Projector.project_router_events([event])
     end
   end
@@ -187,11 +166,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   @spec bmp_peer_session(map(), non_neg_integer() | nil) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def bmp_peer_session(payload, stream_seq) do
-    with {:ok, event} <-
-           payload
-           |> field(:payload_json)
-           |> decode_json()
-           |> Projector.parse_peer_event(stream_seq: stream_seq) do
+    with {:ok, event} <- Bmp.peer(field(payload, :event), stream_seq) do
       Projector.project_peer_events([event])
     end
   end
@@ -203,6 +178,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
   """
   @spec device_snmp_fact(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def device_snmp_fact(payload, opts \\ []) do
+    with {:ok, entries} <- snmp_fact_entries(payload) do
+      FencedMetrics.write_snmp_facts(entries, opts)
+    end
+  end
+
+  @doc """
+  Parses a `device_snmp_fact` payload into `{row, source}` entries for
+  `FencedMetrics.write_snmp_facts/2`.
+  """
+  @spec snmp_fact_entries(map()) :: {:ok, [FencedMetrics.snmp_entry()]} | {:error, term()}
+  def snmp_fact_entries(payload) do
     device_uid = blank_to(field(payload, :device_uid), "")
     partition = FencedMetrics.normalize_partition(field(payload, :partition))
     collected_at = ns_time(field(payload, :observed_at_ns))
@@ -210,17 +196,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
     case decode_json_any(field(payload, :facts_json)) do
       facts when is_list(facts) ->
-        write_snmp_entries(facts, device_uid, partition, payload_ip, collected_at, opts)
+        build_snmp_entries(facts, device_uid, partition, payload_ip, collected_at)
 
       %{} = fact ->
-        write_snmp_entries([fact], device_uid, partition, payload_ip, collected_at, opts)
+        build_snmp_entries([fact], device_uid, partition, payload_ip, collected_at)
 
       _ ->
         {:error, {:invalid_facts_json, device_uid}}
     end
   end
 
-  defp write_snmp_entries(facts, device_uid, partition, payload_ip, collected_at, opts) do
+  defp build_snmp_entries(facts, device_uid, partition, payload_ip, collected_at) do
     entries =
       facts
       |> Enum.filter(&is_map/1)
@@ -256,7 +242,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
     if entries == [] do
       {:error, {:missing_oid, device_uid}}
     else
-      FencedMetrics.write_snmp_facts(entries, opts)
+      {:ok, entries}
     end
   end
 
@@ -311,11 +297,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
   defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
   defp non_neg_int(_), do: nil
-
-  defp source_headers("agent:" <> agent_id = identity),
-    do: [{"sr-ingest-identity", identity}, {"sr-agent-id", agent_id}]
-
-  defp source_headers(_source), do: []
 
   defp ns_time(ns) when is_integer(ns) and ns > 0, do: DateTime.from_unix!(ns, :nanosecond)
   defp ns_time(_), do: DateTime.utc_now()

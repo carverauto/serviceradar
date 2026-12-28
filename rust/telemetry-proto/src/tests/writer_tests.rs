@@ -191,7 +191,7 @@ fn state_input_round_trips_all_families() {
                 severity_id: 5,
                 finding_count: 3,
                 observed_at_ns: 106,
-                report_json: "{}".to_owned(),
+                report_fields: vec![10, 3, 10, 1, 97],
                 observation_id: "019b1000-177b-7e95-84aa-aea84f94fc1f".to_owned(),
             }),
         ),
@@ -201,7 +201,7 @@ fn state_input_round_trips_all_families() {
                 cluster_id: "example-cluster".to_owned(),
                 snapshot_at_ns: 107,
                 node_count: 3,
-                nodes_json: "[]".to_owned(),
+                snapshot_proto: vec![10, 1, 97],
             }),
         ),
         base_state_input(
@@ -211,8 +211,8 @@ fn state_input_round_trips_all_families() {
                 source: "k8s".to_owned(),
                 snapshot_at_ns: 108,
                 endpoint_count: 2,
-                endpoints_json: "[]".to_owned(),
-                correlation_hints_json: "[]".to_owned(),
+                snapshot_proto: vec![26, 1, 98],
+                ingest_partition: "example".to_owned(),
             }),
         ),
         base_state_input(
@@ -224,7 +224,13 @@ fn state_input_round_trips_all_families() {
                 collector_id: "bmp-1".to_owned(),
                 observed_at_ns: 109,
                 stream_sequence: 77,
-                payload_json: "{}".to_owned(),
+                event: Some(crate::BmpRouterEvent {
+                    router_addr: "192.0.2.40".into(),
+                    state: "connected".into(),
+                    event: "heartbeat".into(),
+                    connection_id: "connection-test".into(),
+                    timestamp_ns: 109,
+                }),
             }),
         ),
         base_state_input(
@@ -236,7 +242,16 @@ fn state_input_round_trips_all_families() {
                 session_state: "established".to_owned(),
                 confidence: "live".to_owned(),
                 observed_at_ns: 110,
-                payload_json: "{}".to_owned(),
+                event: Some(crate::BmpPeerEvent {
+                    router_addr: "192.0.2.40".into(),
+                    peer_addr: "192.0.2.41".into(),
+                    peer_asn: 64498,
+                    local_asn: Some(64500),
+                    reason_code: Some(0),
+                    state: "up".into(),
+                    connection_id: "connection-test".into(),
+                    ..Default::default()
+                }),
             }),
         ),
         base_state_input(

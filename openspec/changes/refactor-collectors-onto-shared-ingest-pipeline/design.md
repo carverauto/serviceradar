@@ -148,7 +148,17 @@ Each step ships on its own and is measured before and after.
 4. Apply configured OTLP log rules in the collector.
 5. Trap daemon: defined by `add-snmp-trap-engine-and-mib-library`. It publishes
    finished records through the publish crate and runs no rules.
-6. BMP collector: binary batches through the publish crate in place of JSON.
+6. BMP collector: preserve the Arancini subject partition and publish each route
+   update as the unpacked `Update` from `update.capnp` (with backwards-compatible
+   optional-attribute presence flags appended at `@31..@40`), so the Rust
+   telemetry writer can borrow fields directly from each message while preserving
+   optional attribute presence and original BMP header timestamps. Peer and router
+   lifecycle events have no such
+   schema. Use `BmpPeerEvent` and `BmpRouterEvent` protobuf messages and carry the
+   typed event in the corresponding state input through to the Core projector.
+   Acknowledge only after the normal row and state handoffs. Preserve the
+   existing retry budget and charge the actual encoded bytes. Keep the wire
+   payload immutable across retries. Reject JSON on all three subjects.
 7. Receive crate. The trap daemon builds and uses its UDP part first; syslog and
    the flow collector follow. The flow collector adopts only this crate; it already publishes
    protobuf.
@@ -203,4 +213,3 @@ Trapd maps SNMP fields using its MIB catalog. It runs no rules engine.
 - Which hub account does a managed leaf bind to, and do its permissions let a
   leaf client read the rules bucket in the hub domain? (Task 2.1.)
 - Who else reads the per-rule keys and index `ZenRuleSync` writes to datasvc?
-- Should the BMP batches use an existing schema or a new protobuf message?

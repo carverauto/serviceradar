@@ -478,25 +478,25 @@ The system SHALL evaluate log time filters and ordering against the event `times
 - **AND** the stored `observed_timestamp` SHALL remain unchanged in the result payload
 
 ### Requirement: BMP Causal Ingestion Path
-BMP routing events SHALL enter ServiceRadar through `BMP collector (risotto) -> NATS JetStream -> Elixir Broadway consumer` and SHALL NOT require agent-originated gRPC payloads.
+BMP routing events SHALL enter ServiceRadar through `BMP collector -> NATS JetStream -> Rust telemetry writer` and SHALL NOT require agent-originated gRPC payloads.
 
-#### Scenario: BMP event consumed through JetStream and Broadway
-- **GIVEN** risotto publishes a BMP routing event to JetStream
-- **WHEN** the Broadway consumer processes the event
+#### Scenario: BMP event consumed through JetStream
+- **GIVEN** the BMP collector publishes a BMP routing event to JetStream
+- **WHEN** the Rust telemetry writer processes the event
 - **THEN** the event SHALL be persisted/forwarded through the causal signal pipeline
 - **AND** causal overlay updates SHALL proceed without requiring agent stream delivery
 
 #### Scenario: Agent stream remains scoped to agent-originated payloads
 - **GIVEN** an agent gRPC stream is connected
 - **WHEN** external BMP events are processed
-- **THEN** the system SHALL process BMP events through the JetStream/Broadway path
+- **THEN** the system SHALL process BMP events through JetStream
 - **AND** the agent stream contract SHALL remain unchanged for agent-originated data
 
 ### Requirement: Routing Signal Persistence Fidelity
 The observability pipeline SHALL persist BMP routing signals in a way that preserves raw payload fidelity while storing normalized causal envelope fields for query and overlay use.
 
 #### Scenario: Routing event persists normalized and raw forms
-- **GIVEN** a BMP routing event is consumed by Broadway
+- **GIVEN** the Rust telemetry writer consumes a BMP routing event
 - **WHEN** the event is persisted
 - **THEN** the system SHALL store normalized causal fields used by overlays and queries
 - **AND** the system SHALL preserve raw routing payload data for replay/remapping
@@ -1331,7 +1331,7 @@ Reconciliation covers retention only: chunk intervals and compression policies f
 - **THEN** the aggregate is reported with the configured 3-day window as its source retention
 
 ### Requirement: BMP Peer Session State
-The BMP collector SHALL publish BMP Peer Up and Peer Down notifications on `arancini.peers.>`, and the state of each router's BMP connection on `arancini.routers.>`, to NATS JetStream. Both subject families SHALL be bound to the collector's JetStream stream, and the collector's publish permissions SHALL be extended by exactly those two subject families. EventWriter SHALL consume both, and SHALL maintain a current-state record per BGP session keyed by router address, BMP peer type, peer distinguisher, peer address and peer ASN.
+The BMP collector SHALL publish BMP Peer Up and Peer Down notifications on `arancini.peers.>`, and the state of each router's BMP connection on `arancini.routers.>`, to NATS JetStream. Both subject families SHALL be bound to the collector's JetStream stream, and the collector's publish permissions SHALL be extended by exactly those two subject families. The Rust telemetry writer SHALL forward typed events from both families with their source stream sequences to Core. Core SHALL maintain a current-state record per BGP session keyed by router address, BMP peer type, peer distinguisher, peer address and peer ASN.
 Each published peer notification SHALL carry:
 - the router address, BMP peer type, peer distinguisher, peer address, peer BGP ID and peer ASN;
 - the local ASN when present;
@@ -1385,7 +1385,7 @@ inventory changes do.
 #### Scenario: Router connection message delivered
 - **WHEN** the BMP collector publishes a `disconnected` message on `arancini.routers.<router_ip>`
 - **THEN** NATS accepts the publish into the collector's stream
-- **AND** EventWriter consumes it and marks that router's sessions `unknown`
+- **AND** Core applies the forwarded transition and marks that router's sessions `unknown`
 
 #### Scenario: Router disconnects
 - **WHEN** a router's BMP connection is lost

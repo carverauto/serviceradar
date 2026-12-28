@@ -940,9 +940,8 @@ both tables.
 `0020` deletes the extra Trivy rows in `events`, keeping each report id's latest
 row. A Trivy report's event used to keep its id across rescans while its time
 moved forward, so the `(id, time)` key kept every rescan; `0020` clears what
-accumulated. EventWriter no longer rewrites Trivy events: it appends one event
-per change of a report's promoted state, each with its own id (see
-`ServiceRadar.EventWriter.Processors.TrivyReports`). Only
+accumulated. For current event semantics, see the
+[Trivy integration guide](../../docs/docs/trivy-integration.md#what-it-does). Only
 `log_provider = 'trivy'` rows are touched, and a rerun is a no-op.
 
 `0021` creates `otel_metrics` and `otel_metric_points`, with the column names
@@ -966,8 +965,8 @@ of the same name, partitioned by day from the start. The key is `(id, time)`,
 where `id` is the stable event identity the BMP processor derives from each
 message, so a redelivered message upserts the rows it already loaded. BMP
 routing events are not shadowed: while `analytics.starrocks.enabled` is true,
-EventWriter writes BMP routing events to this table only, and a failed load is
-redelivered from JetStream rather than written to CNPG. Their retention is
+the Rust telemetry writer targets this table only. A failed load triggers
+JetStream redelivery without a CNPG fallback. The retention setting is
 `analytics.starrocks.retentionDays.bmp` (default 365), applied to this table.
 
 `0025` creates the day-partitioned async views `mtr_hops_hourly` and
