@@ -173,7 +173,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
         refused
 
       {:error, _} = error ->
-        error
+        normalize_projector_result(error)
 
       other ->
         {:error, {:unexpected_projector_result, other}}
@@ -196,7 +196,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
           refused
 
         {:error, _} = error ->
-          error
+          normalize_projector_result(error)
 
         other ->
           {:error, {:unexpected_projector_result, other}}
@@ -206,13 +206,18 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
 
   def complete(summary) do
     Enum.reduce(Enum.reverse(summary.callbacks), summary, fn {raw, callback}, acc ->
-      case invoke(callback) do
+      case normalize_projector_result(invoke(callback)) do
         {:refused, reason} -> %{acc | refused: [{raw, reason} | acc.refused]}
         {:error, reason} -> %{acc | deferred: [{raw, reason} | acc.deferred]}
         _ -> acc
       end
     end)
   end
+
+  defp normalize_projector_result({:error, {:source_snapshot_activation_failed, _} = reason}),
+    do: {:refused, reason}
+
+  defp normalize_projector_result(result), do: result
 
   defp invoke(callback) do
     callback.()
