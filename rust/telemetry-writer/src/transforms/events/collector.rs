@@ -21,9 +21,8 @@ pub(crate) fn binary_log(subject: &str) -> bool {
         )
 }
 
-/// The OCSF table requires the original structured fields in raw_data and
-/// nested JSON columns. Write that projection once into reusable storage;
-/// the rule index can borrow all its field ranges from the same buffer.
+/// For callers that need only the JSON projection. OCSF events use
+/// [`wire::project_collector_fields`] to borrow fields during serialization.
 pub(crate) fn project<'a>(payload: &[u8], dst: &'a mut String) -> Option<&'a str> {
     if payload.first() != Some(&0x0a) {
         return None;

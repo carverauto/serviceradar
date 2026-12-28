@@ -191,7 +191,7 @@ where
         Some(AnyValueField::Array(arr)) => write_otlp_array_json(arr, dst, depth + 1, mode)?,
         Some(AnyValueField::KvList(kvl)) => {
             if parent.is_some() && mode != DisplayMode::Sorted {
-                visit_map(kvl, 1, (None, None), dst, depth + 1, mode, parent, visit)?;
+                visit_map(kvl, 1, (None, None), dst, depth + 1, mode, (parent, visit))?;
             } else {
                 write_otlp_kvlist_json(kvl, dst, mode, depth + 1)?;
             }

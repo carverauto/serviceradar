@@ -68,8 +68,7 @@ pub(super) fn write_kv_fields_mode(
         dst,
         depth,
         mode,
-        None,
-        &mut noop,
+        (None, &mut noop),
     )
 }
 
@@ -78,12 +77,7 @@ pub(super) fn write_kv_fields_mode(
 pub(crate) fn project_collector_fields<'a>(
     bytes: &'a [u8],
     dst: &mut String,
-    mut visit: impl FnMut(
-        Option<&'a str>,
-        &'a str,
-        Option<AnyValueField<'a>>,
-        std::ops::Range<usize>,
-    ),
+    mut visit: impl FnMut(Option<&'a str>, &'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
 ) -> Result<usize, WireError> {
     visit_map(
         bytes,
@@ -92,8 +86,7 @@ pub(crate) fn project_collector_fields<'a>(
         dst,
         0,
         DisplayMode::Collector,
-        None,
-        &mut visit,
+        (None, &mut visit),
     )
 }
 
@@ -104,8 +97,7 @@ pub(super) fn visit_map<'a, F>(
     dst: &mut String,
     depth: u8,
     mode: DisplayMode,
-    parent: Option<&'a str>,
-    visit: &mut F,
+    (parent, visit): (Option<&'a str>, &mut F),
 ) -> Result<usize, WireError>
 where
     F: FnMut(Option<&'a str>, &'a str, Option<AnyValueField<'a>>, std::ops::Range<usize>),
