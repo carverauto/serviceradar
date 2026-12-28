@@ -223,7 +223,10 @@ fn encode_arrow_json(
 ) -> Term {
     match arrow_rows::encode(&columns, &float64_columns, &rows_json) {
         Ok(bytes) => {
-            let mut out = OwnedBinary::new(bytes.len());
+            let mut out = match OwnedBinary::new(bytes.len()) {
+                Some(buf) => buf,
+                None => return (atoms::error(), "failed to allocate Arrow payload").encode(env),
+            };
             out.as_mut_slice().copy_from_slice(&bytes);
             (atoms::ok(), out.release(env)).encode(env)
         }
@@ -261,7 +264,10 @@ fn encode_arancini_update_capnp(env: Env, json_payload: String) -> Term {
 
     match encode_capnp_payload(&value) {
         Ok(bytes) => {
-            let mut out = OwnedBinary::new(bytes.len());
+            let mut out = match OwnedBinary::new(bytes.len()) {
+                Some(buf) => buf,
+                None => return (atoms::error(), "failed to allocate output binary").encode(env),
+            };
             out.as_mut_slice().copy_from_slice(&bytes);
             (atoms::ok(), out.release(env)).encode(env)
         }

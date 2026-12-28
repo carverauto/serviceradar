@@ -206,7 +206,11 @@ regex-automata = { version = "0.4", default-features = false, features = ["std"]
 roaring = "0.12"
 rquickjs = "=0.15.0"
 runfiles = "0.5"
-rustler = { version = "0.39", default-features = false }
+# Pinned to 0.38 to match the Hex rustler 0.38.0 pin across Elixir apps and
+# third_party/hex/hex_packages.bzl. rustler 0.39 dropped dlsym on Linux in favor
+# of direct enif_* externs, which fails to link standalone rust_test binaries
+# (god_view_nif_test, dgraph_nif_test, network_config_nif_test, topology_atlas_nif_test).
+rustler = { version = "=0.38.0", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"]}
 rustls-pemfile = "2"
 serde = { version = "1.0", default-features = false, features = ["std"] }

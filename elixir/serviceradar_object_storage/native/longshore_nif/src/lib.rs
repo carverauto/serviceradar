@@ -243,7 +243,7 @@ enum Outcome {
 }
 
 fn copy_owned_binary(bytes: &[u8]) -> Result<OwnedBinary, Atom> {
-    let mut binary = OwnedBinary::new(bytes.len());
+    let mut binary = OwnedBinary::new(bytes.len()).ok_or_else(atoms::allocation_failed)?;
     binary.as_mut_slice().copy_from_slice(bytes);
     Ok(binary)
 }
@@ -383,7 +383,7 @@ fn classify_exact(error: Error) -> Atom {
 }
 
 fn encode_bytes<'a>(env: Env<'a>, bytes: &[u8]) -> Result<Term<'a>, Atom> {
-    let mut binary = OwnedBinary::new(bytes.len());
+    let mut binary = OwnedBinary::new(bytes.len()).ok_or_else(atoms::allocation_failed)?;
     binary.as_mut_slice().copy_from_slice(bytes);
     Ok(binary.release(env).encode(env))
 }
