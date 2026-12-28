@@ -416,7 +416,13 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.FindingSummary do
   defp first_scalar(values), do: values |> Enum.map(&scalar_value/1) |> Enum.find(&present?/1)
   defp first_number(values), do: values |> Enum.map(&parse_number/1) |> Enum.find(&is_number/1)
 
-  defp text_value(value) when is_binary(value), do: if((t = String.trim(value)) == "", do: nil, else: t)
+  defp text_value(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
   defp text_value(_), do: nil
 
   defp scalar_value(value) when is_integer(value), do: Integer.to_string(value)

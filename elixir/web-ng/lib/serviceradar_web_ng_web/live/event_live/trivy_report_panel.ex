@@ -412,7 +412,14 @@ defmodule ServiceRadarWebNGWeb.EventLive.TrivyReportPanel do
   defp safe_http_url(_), do: nil
 
   defp first_text(values), do: values |> Enum.map(&text_value/1) |> Enum.find(&present?/1)
-  defp text_value(value) when is_binary(value), do: if((t = String.trim(value)) == "", do: nil, else: t)
+
+  defp text_value(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
   defp text_value(_), do: nil
   defp normalize_string(value) when is_binary(value), do: value |> String.trim() |> String.downcase()
   defp normalize_string(_), do: ""
