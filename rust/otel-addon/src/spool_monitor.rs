@@ -20,15 +20,9 @@
 //! become OCSF events on the SDK's native-telemetry stream — never
 //! per-sample spam.
 //!
-//! Event shape: OCSF **Event Log Activity** (class_uid 1008, category_uid 1
-//! System Activity, activity_id 1 Create) — the same envelope
-//! serviceradar-core publishes for its own operational state events
-//! (`go/pkg/natsutil/events.go buildOCSFEvent`), so `events.ocsf` ingestion
-//! (`db-event-writer parseOCSFEvent`) and the existing event-to-alert rules
-//! treat spool pressure like any other platform state event. OCSF has no
-//! canonical "resource pressure" class; this choice mirrors the platform's
-//! precedent and is documented in `addons/otel-collector/README.md`. The
-//! spool usage attributes ride in `unmapped`.
+//! Use OCSF Event Log Activity for compatibility with existing event-to-alert
+//! rules. See "Spool usage events" in `addons/otel-collector/README.md` for
+//! the class choice and field mapping.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
