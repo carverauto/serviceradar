@@ -159,9 +159,8 @@ fn peer_header_timestamp(header: &BmpPerPeerHeader, fallback: DateTime<Utc>) -> 
 }
 
 // Arancini uses IPv4-mapped IPv6 addresses internally so its fixed-width wire
-// representations and state keys work uniformly. The ServiceRadar JSON event
-// contract is human-facing, however: render only the mapped form as IPv4 while
-// preserving genuine IPv6 addresses.
+// representations and state keys work uniformly. Peer and router protobuf events use
+// canonical text so mapped addresses match IPv4 session keys in Core.
 pub fn canonical_ip_string(ip: IpAddr) -> String {
     ip.to_canonical().to_string()
 }

@@ -42,7 +42,7 @@ The log collector, the SNMP trap daemon and the BMP collector SHALL publish reco
 - **AND** the writer passes the typed event and its observation time to the Core projector
 
 #### Scenario: Invalid BMP payload
-- **WHEN** a BMP subject carries a malformed frame or JSON
+- **WHEN** one of the three Arancini subject families carries a malformed frame or JSON
 - **THEN** the writer dead-letters it without emitting a routing row, OCSF event or state update
 
 #### Scenario: Stored rows do not change
