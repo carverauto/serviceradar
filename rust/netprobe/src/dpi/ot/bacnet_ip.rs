@@ -79,17 +79,24 @@ pub fn parse_bacnet_ip(payload: &[u8]) -> Option<BacnetObservation> {
             let segmented = first & 0x08 != 0;
             let service_idx = if segmented { 5 } else { 3 };
             let service_choice = *apdu.get(service_idx)?;
-            if service_choice == 0x0c {
-                Some(BacnetObservation {
+            match service_choice {
+                0x0c => Some(BacnetObservation {
                     service: "read_property",
                     role: OtRole::Client,
                     vendor_id: None,
                     object_type: None,
                     model_hint: ModelState::Unseen,
                     firmware_version: None,
-                })
-            } else {
-                None
+                }),
+                0x0e => Some(BacnetObservation {
+                    service: "read_property_multiple",
+                    role: OtRole::Client,
+                    vendor_id: None,
+                    object_type: None,
+                    model_hint: ModelState::Unseen,
+                    firmware_version: None,
+                }),
+                _ => None,
             }
         }
         // Complex-ACK-PDU
@@ -97,11 +104,20 @@ pub fn parse_bacnet_ip(payload: &[u8]) -> Option<BacnetObservation> {
             let segmented = first & 0x08 != 0;
             let service_idx = if segmented { 4 } else { 2 };
             let service_choice = *apdu.get(service_idx)?;
-            if service_choice == 0x0c {
-                let body = apdu.get(service_idx.checked_add(1)?..)?;
-                parse_read_property_ack(body)
-            } else {
-                None
+            match service_choice {
+                0x0c => {
+                    let body = apdu.get(service_idx.checked_add(1)?..)?;
+                    parse_read_property_ack(body)
+                }
+                0x0e => Some(BacnetObservation {
+                    service: "read_property_multiple_ack",
+                    role: OtRole::Server,
+                    vendor_id: None,
+                    object_type: None,
+                    model_hint: ModelState::Unseen,
+                    firmware_version: None,
+                }),
+                _ => None,
             }
         }
         _ => None,
@@ -372,6 +388,25 @@ mod tests {
         fw_ack.push(0x3f);
         let obs = parse_bacnet_ip(&wrap_bvlc(&fw_ack)).expect("Firmware Ack parses");
         assert_eq!(obs.firmware_version.as_deref(), Some("3.1.4"));
+    }
+
+    #[test]
+    fn parses_read_property_multiple_requests_and_segmented_acks() {
+        let req = wrap_bvlc(&[0x00, 0x03, 0x08, 0x0e, 0x0c, 0x02, 0x00, 0x00, 0x64]);
+        let obs = parse_bacnet_ip(&req).expect("RPM request parses");
+        assert_eq!(obs.service, "read_property_multiple");
+        assert_eq!(obs.role, OtRole::Client);
+
+        let ack = wrap_bvlc(&[0x30, 0x01, 0x0e, 0x0c, 0x02, 0x00, 0x00, 0x64]);
+        let obs = parse_bacnet_ip(&ack).expect("RPM ack parses");
+        assert_eq!(obs.service, "read_property_multiple_ack");
+        assert_eq!(obs.role, OtRole::Server);
+
+        // Segmented Complex-ACK (0x38): seq + window occupy bytes 2..4, service choice at 4.
+        let seg_ack = wrap_bvlc(&[0x38, 0x01, 0x00, 0x04, 0x0e, 0x0c, 0x02, 0x00, 0x00, 0x64]);
+        let obs = parse_bacnet_ip(&seg_ack).expect("segmented RPM ack parses");
+        assert_eq!(obs.service, "read_property_multiple_ack");
+        assert_eq!(obs.role, OtRole::Server);
     }
 
     #[test]
