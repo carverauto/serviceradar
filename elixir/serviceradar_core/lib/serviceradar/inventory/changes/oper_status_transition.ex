@@ -23,6 +23,26 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
 
   import Ash.Expr
 
+  @doc "Initial operational-status transition fields for a newly observed interface row."
+  @spec initial_oper_status_timestamps(integer() | nil, DateTime.t() | nil) :: %{
+          oper_status_changed_at: DateTime.t() | nil,
+          prev_if_oper_status: nil,
+          last_up_at: DateTime.t() | nil
+        }
+  def initial_oper_status_timestamps(status, %DateTime{} = observed_at) when is_integer(status) do
+    ts = observed_at |> DateTime.truncate(:second) |> Map.put(:microsecond, {0, 6})
+
+    %{
+      oper_status_changed_at: ts,
+      prev_if_oper_status: nil,
+      last_up_at: if(status == 1, do: ts)
+    }
+  end
+
+  def initial_oper_status_timestamps(_status, _observed_at) do
+    %{oper_status_changed_at: nil, prev_if_oper_status: nil, last_up_at: nil}
+  end
+
   @impl true
   def change(changeset, _opts, _context) do
     changeset
