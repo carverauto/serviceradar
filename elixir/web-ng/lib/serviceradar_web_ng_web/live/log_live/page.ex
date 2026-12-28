@@ -121,7 +121,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
               <div class="h-12 rounded-sr-control bg-sr-subtle"></div>
             </div>
           </div>
-          <div id="observability-tab-content" hidden={@tab_loading}>
+          <div id="observability-tab-content" hidden={@tab_loading} class="space-y-4">
             <.log_summary
               :if={@active_tab == "logs"}
               summary={@summary}
