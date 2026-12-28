@@ -252,23 +252,32 @@ defmodule ServiceRadar.Webhooks.RecordConsumerTest do
   test "end-to-end pull routes stream-subject JetStream delivery and reuses persistent subscription" do
     parent = self()
 
+    pulls = :atomics.new(1, [])
+
     handler = fn conn, subject, _payload, opts, sub_map ->
       if String.starts_with?(subject, "$JS.API.CONSUMER.MSG.NEXT.") do
         inbox = Keyword.fetch!(opts, :reply_to)
         {subscriber, sid} = Map.fetch!(sub_map, inbox)
-        send(parent, {:pull_requested, inbox, sid})
+        delivery = :atomics.add_get(pulls, 1, 1)
 
-        send(
-          subscriber,
-          {:msg,
-           %{
-             gnat: conn,
-             sid: sid,
-             topic: "addons.records.webhook.v1",
-             reply_to: "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.1",
-             body: ~s({"schema":"applied.v1"})
-           }}
-        )
+        # Only two deliveries. An empty third pull stops the immediate repoll loop.
+        if delivery <= 2 do
+          send(parent, {:pull_requested, delivery, inbox, sid})
+
+          send(
+            subscriber,
+            {:msg,
+             %{
+               gnat: conn,
+               sid: sid,
+               topic: "addons.records.webhook.v1",
+               reply_to: "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.#{delivery}",
+               body: ~s({"schema":"applied.v1","delivery":#{delivery}})
+             }}
+          )
+        else
+          send(parent, {:drained, sid})
+        end
 
         send(subscriber, {:msg, %{gnat: conn, sid: sid, topic: inbox, reply_to: nil, body: ""}})
       end
@@ -293,16 +302,20 @@ defmodule ServiceRadar.Webhooks.RecordConsumerTest do
       )
 
     send(consumer, :poll)
-    assert_receive {:gnat_sub, "_INBOX.webhook_records.e2e.slot.0", sid}, 500
-    assert_receive {:pull_requested, "_INBOX.webhook_records.e2e.slot.0", ^sid}, 500
-    assert_receive {:consumed, "addons.records.webhook.v1", ~s({"schema":"applied.v1"})}, 500
+    assert_receive {:gnat_sub, "_INBOX.webhook_records.e2e.slot.0", sid}
 
-    assert_receive {:gnat_pub, "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.1", "+ACK"},
-                   500
+    for delivery <- 1..2 do
+      expected_body = ~s({"schema":"applied.v1","delivery":#{delivery}})
+      expected_ack = "$JS.ACK.ADDON_RECORDS.serviceradar-webhook-records.#{delivery}"
 
-    assert_receive {:pull_requested, "_INBOX.webhook_records.e2e.slot.0", ^sid}, 500
-    assert_receive {:consumed, "addons.records.webhook.v1", ~s({"schema":"applied.v1"})}, 500
-    refute_receive {:gnat_sub, _, _}, 50
-    refute_receive {:gnat_unsub, _}, 50
+      assert_receive {:pull_requested, ^delivery, "_INBOX.webhook_records.e2e.slot.0", ^sid}
+      assert_receive {:consumed, "addons.records.webhook.v1", ^expected_body}
+      assert_receive {:gnat_pub, ^expected_ack, "+ACK"}
+    end
+
+    assert_receive {:drained, ^sid}
+    refute_received {:gnat_pub, "$JS.ACK." <> _, _}
+    refute_received {:gnat_sub, _, _}
+    refute_received {:gnat_unsub, _}
   end
 end
