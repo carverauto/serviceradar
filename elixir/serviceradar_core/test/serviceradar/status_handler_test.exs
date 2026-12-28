@@ -1,6 +1,8 @@
 defmodule ServiceRadar.StatusHandlerTest do
   use ExUnit.Case, async: false
 
+  import ServiceRadar.TestSupport.AddonStatusFixtures
+
   alias Serviceradar.Agent.Addon.V1.TelemetryBatch
   alias Serviceradar.Agent.Addon.V1.TelemetryRecord
   alias Serviceradar.Agent.Addon.V1.TelemetrySource
@@ -26,38 +28,6 @@ defmodule ServiceRadar.StatusHandlerTest do
       end)
 
       :ok
-    end
-
-    defp addon_status_with(records) do
-      %{
-        source: "addon:powerdns",
-        service_type: "native-addon",
-        service_name: "addon-telemetry",
-        agent_id: "ns03",
-        gateway_id: "gateway-a",
-        partition: "prod-east",
-        source_ip: "192.0.2.55",
-        message:
-          TelemetryBatch.encode(%TelemetryBatch{
-            source: %TelemetrySource{source_type: "powerdns", source_instance: "ns03"},
-            records: records
-          })
-      }
-    end
-
-    defp attach_unpublished_counter(name) do
-      parent = self()
-
-      :telemetry.attach(
-        name,
-        [:serviceradar, :status_handler, :addon_telemetry, :unpublished],
-        fn _event, measurements, metadata, _config ->
-          send(parent, {:unpublished, measurements, metadata})
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(name) end)
     end
 
     test "an unrecognized payload kind is dropped loudly, not silently" do
