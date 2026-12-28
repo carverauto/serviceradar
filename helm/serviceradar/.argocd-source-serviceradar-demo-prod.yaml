@@ -14,13 +14,13 @@ helm:
     value: "20261228070000"
     forcestring: true
   - name: image.digests.telemetryWriter
-    value: sha256:4926e04dcba798222a23c56db9772156a09f5c4e2fa180bed68e9578a927c693
+    value: sha256:007d8031c9243310f9fe53bd2e0294ab8f5c6a4361f7d1eef6f255b986cd62ff
     forcestring: true
   - name: image.digests.core
-    value: sha256:236c1fcee7a9951e2e0208551bce32651a44fba9e276f322697ecaabde9a9cf7
+    value: sha256:8400cbc8be1f779c1d9de6fe066ee7e2ed1201449d92012aa668cc71dc2dc171
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:de8ad9dc07aad60b5e9f283d01b2aa8b9d47eb7b752b4909c3b950b7b1c0768a
+    value: sha256:2f63400d88cf190c610a8bb914655bdc40d4cc176422e821dc6bb5eeb1c95e0f
     forcestring: true
   - name: image.digests.tools
     value: sha256:3955c2c4f91bb8457c3aa72b150f20faa63c4cdd35341ed27894365febb787ad
