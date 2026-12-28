@@ -99,19 +99,31 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
   ORDER BY priority, partition, ref
   """
 
-  @active_oui_sql """
+  @active_oui_snapshot_sql """
+  SELECT id::text AS id, source_sha256, record_count, promoted_at
+  FROM platform.netflow_oui_dataset_snapshots
+  WHERE is_active = TRUE
+  LIMIT 1
+  """
+
+  @oui_by_snapshot_sql """
   SELECT p.oui_prefix_hex, p.organization
   FROM platform.netflow_oui_prefixes p
-  JOIN platform.netflow_oui_dataset_snapshots s ON s.id = p.snapshot_id
-  WHERE s.is_active = TRUE
+  WHERE p.snapshot_id = $1::uuid
   ORDER BY p.oui_prefix_hex
   """
 
-  @active_providers_sql """
+  @active_provider_snapshot_sql """
+  SELECT id::text AS id, source_sha256, record_count, promoted_at
+  FROM platform.netflow_provider_dataset_snapshots
+  WHERE is_active = TRUE
+  LIMIT 1
+  """
+
+  @providers_by_snapshot_sql """
   SELECT c.cidr::text AS cidr, c.provider
   FROM platform.netflow_provider_cidrs c
-  JOIN platform.netflow_provider_dataset_snapshots s ON s.id = c.snapshot_id
-  WHERE s.is_active = TRUE
+  WHERE c.snapshot_id = $1::uuid
   ORDER BY c.cidr::text
   """
 
@@ -295,17 +307,21 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
 
   defp approved_sources(_), do: []
 
-  @doc "Loads OUI prefixes strictly from the active `netflow_oui_dataset_snapshots` row."
-  @spec load_oui_table(function(), function()) :: {:ok, binary()} | {:error, term()}
-  def load_oui_table(query_maps, q) do
-    with {:ok, rows} <- query_maps.(q, @active_oui_sql) do
-      entries =
-        Map.new(rows, fn row ->
-          {to_string(row["oui_prefix_hex"]), to_string(row["organization"])}
-        end)
-
-      {:ok, SnapshotPublisher.encode_oui_snapshot(entries)}
-    end
+  @doc "Loads OUI prefixes from the active `netflow_oui_dataset_snapshots` row, reusing `cache` when metadata is unchanged."
+  @spec load_oui_table(function(), function(), map()) ::
+          {{:ok, binary()} | {:error, term()}, map()}
+  def load_oui_table(query_maps, q, cache \\ %{}) do
+    load_cached_snapshot(
+      query_maps,
+      q,
+      cache,
+      :oui,
+      @active_oui_snapshot_sql,
+      @oui_by_snapshot_sql,
+      SnapshotPublisher.encode_oui_snapshot(%{}),
+      &encode_oui_snapshot_rows/1,
+      :oui
+    )
   end
 
   @doc "Loads enabled `NetflowAppClassificationRule` rows, propagating Ash/DB errors."
@@ -361,37 +377,137 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders do
     |> Ash.read(actor: actor)
   end
 
-  @doc "Loads active provider CIDRs, active prefix tags, and unexpired IP geo cache entries."
-  @spec load_network_tries(function(), function()) :: {:ok, binary()} | {:error, term()}
-  def load_network_tries(query_maps, q) do
-    with {:ok, provider_rows} <- query_maps.(q, @active_providers_sql),
-         {:ok, tag_rows} <- query_maps.(q, @active_prefix_tags_sql),
-         {:ok, geo_rows} <- query_maps.(q, @geo_cache_sql) do
-      providers =
-        Enum.map(provider_rows, fn row ->
-          %{"cidr" => to_string(row["cidr"]), "provider" => to_string(row["provider"])}
-        end)
+  @doc "Loads active provider CIDRs (cached by snapshot metadata), active prefix tags, and unexpired IP geo cache entries."
+  @spec load_network_tries(function(), function(), map()) ::
+          {{:ok, binary()} | {:error, term()}, map()}
+  def load_network_tries(query_maps, q, cache \\ %{}) do
+    {providers_result, cache} =
+      load_cached_snapshot(
+        query_maps,
+        q,
+        cache,
+        :providers,
+        @active_provider_snapshot_sql,
+        @providers_by_snapshot_sql,
+        "[]",
+        &encode_providers_json/1,
+        :providers
+      )
 
-      prefix_tags =
-        tag_rows
-        |> Enum.reject(
-          &(&1["source"] == "provider" and not FlowEnrichment.provider_trie_enabled?())
-        )
-        |> Enum.map(fn row ->
-          %{"cidr" => to_string(row["cidr"]), "tags" => string_list(row["tags"])}
-        end)
+    result =
+      with {:ok, providers_json} <- providers_result,
+           {:ok, tag_rows} <- query_maps.(q, @active_prefix_tags_sql, []),
+           {:ok, geo_rows} <- query_maps.(q, @geo_cache_sql, []) do
+        prefix_tags =
+          tag_rows
+          |> Enum.reject(
+            &(&1["source"] == "provider" and not FlowEnrichment.provider_trie_enabled?())
+          )
+          |> Enum.map(fn row ->
+            %{"cidr" => to_string(row["cidr"]), "tags" => string_list(row["tags"])}
+          end)
 
-      geo = Enum.flat_map(geo_rows, &encode_geo_entry/1)
+        geo = Enum.flat_map(geo_rows, &encode_geo_entry/1)
 
-      {:ok,
-       Jason.encode!(%{
-         "prefix_tag_enrichment_enabled" => FlowEnrichment.prefix_tag_enrichment_enabled?(),
-         "geo_tag_derivation_enabled" => FlowEnrichment.geo_tag_derivation_enabled?(),
-         "providers" => providers,
-         "prefix_tags" => prefix_tags,
-         "geo" => geo
-       })}
+        {:ok,
+         Jason.encode!(%{
+           "prefix_tag_enrichment_enabled" => FlowEnrichment.prefix_tag_enrichment_enabled?(),
+           "geo_tag_derivation_enabled" => FlowEnrichment.geo_tag_derivation_enabled?(),
+           "providers" => Jason.Fragment.new(providers_json),
+           "prefix_tags" => prefix_tags,
+           "geo" => geo
+         })}
+      end
+
+    {result, cache}
+  end
+
+  defp load_cached_snapshot(
+         query_maps,
+         q,
+         cache,
+         cache_key,
+         meta_sql,
+         data_sql,
+         empty_bin,
+         encode_fun,
+         kind
+       ) do
+    case query_maps.(q, meta_sql, []) do
+      {:ok, []} ->
+        {{:ok, empty_bin}, Map.put(cache, cache_key, :none)}
+
+      {:ok, [meta | _]} ->
+        snapshot_key = {
+          to_string(meta["id"] || ""),
+          meta["source_sha256"],
+          meta["record_count"],
+          meta["promoted_at"]
+        }
+
+        case Map.get(cache, cache_key) do
+          {^snapshot_key, cached_bin} ->
+            {{:ok, cached_bin}, cache}
+
+          _ ->
+            fetch_and_cache_snapshot(
+              query_maps,
+              q,
+              cache,
+              cache_key,
+              snapshot_key,
+              data_sql,
+              encode_fun,
+              kind
+            )
+        end
+
+      {:error, reason} ->
+        {{:error, reason}, cache}
     end
+  end
+
+  defp fetch_and_cache_snapshot(
+         query_maps,
+         q,
+         cache,
+         cache_key,
+         {id, _sha, record_count, _promoted_at} = snapshot_key,
+         data_sql,
+         encode_fun,
+         kind
+       ) do
+    with {:ok, dumped_id} <- dump_snapshot_id(id),
+         {:ok, rows} <- query_maps.(q, data_sql, [dumped_id]) do
+      if is_integer(record_count) and record_count > 0 and rows == [] do
+        {{:error, {:active_snapshot_empty, kind, id}}, cache}
+      else
+        encoded = encode_fun.(rows)
+        {{:ok, encoded}, Map.put(cache, cache_key, {snapshot_key, encoded})}
+      end
+    else
+      :error -> {{:error, {:invalid_snapshot_id, kind, id}}, cache}
+      {:error, reason} -> {{:error, reason}, cache}
+    end
+  end
+
+  defp dump_snapshot_id(id) when is_binary(id), do: Ecto.UUID.dump(id)
+
+  defp encode_oui_snapshot_rows(rows) do
+    entries =
+      Map.new(rows, fn row ->
+        {to_string(row["oui_prefix_hex"]), to_string(row["organization"])}
+      end)
+
+    SnapshotPublisher.encode_oui_snapshot(entries)
+  end
+
+  defp encode_providers_json(rows) do
+    rows
+    |> Enum.map(fn row ->
+      %{"cidr" => to_string(row["cidr"]), "provider" => to_string(row["provider"])}
+    end)
+    |> Jason.encode!()
   end
 
   @doc "Loads compiled AXIS topic rules and camera MQTT device attributions."

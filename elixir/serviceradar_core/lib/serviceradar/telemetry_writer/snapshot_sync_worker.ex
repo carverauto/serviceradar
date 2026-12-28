@@ -33,7 +33,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     :fetch_manifest_fun,
     :starrocks_tuning_fun,
     versions: %{},
-    last_bucket_counts: nil
+    last_bucket_counts: nil,
+    enrichment_cache: %{}
   ]
 
   def start_link(opts \\ []) do
@@ -56,7 +57,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       connect_fun: connect_fun,
       interval_ms: interval_ms,
       publish_opts: publish_opts,
-      loader_fun: Keyword.get(opts, :loader_fun, &load_for_sync/0),
+      loader_fun: Keyword.get(opts, :loader_fun, &load_for_sync/1),
       ensure_buckets_fun:
         Keyword.get(opts, :ensure_buckets_fun, fn ->
           SnapshotPublisher.ensure_buckets(connect_fun: connect_fun)
@@ -95,7 +96,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp load_for_sync do
+  defp load_for_sync(enrichment_cache) do
     case ServiceRadar.TelemetryWriter.DbRoleGrants.ensure() do
       {:ok, _} ->
         :ok
@@ -104,18 +105,20 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
         Logger.warning("Writer database grants deferred", reason: inspect(reason))
     end
 
-    Loaders.load_all()
+    Loaders.load_all(enrichment_cache: enrichment_cache)
   end
 
   defp run_sync(state) do
     with {:ok, state} <- ensure_buckets(state),
          manifests =
            Map.new(SnapshotPublisher.snapshot_names(), &{&1, state.fetch_manifest_fun.(&1)}),
-         {:ok, results, settings} <- invoke_loader(state.loader_fun) do
+         {:ok, results, settings, enrichment_cache} <-
+           invoke_loader(state.loader_fun, state.enrichment_cache) do
       acc0 = %{
         settings: settings,
         manifests: manifests,
         versions: state.versions,
+        enrichment_cache: enrichment_cache,
         published: [],
         errors: []
       }
@@ -131,7 +134,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
       next = %{
         state
         | versions: acc.versions,
-          last_bucket_counts: next_bucket_counts
+          last_bucket_counts: next_bucket_counts,
+          enrichment_cache: acc.enrichment_cache
       }
 
       if acc.errors == [] do
@@ -150,10 +154,18 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
     end
   end
 
-  defp invoke_loader(loader_fun) do
-    case loader_fun.() do
+  defp invoke_loader(loader_fun, enrichment_cache) do
+    raw =
+      if is_function(loader_fun, 1) do
+        loader_fun.(enrichment_cache)
+      else
+        loader_fun.()
+      end
+
+    case raw do
       {:ok, %{results: results} = bundle} when is_map(results) ->
-        {:ok, results, Map.get(bundle, :settings)}
+        next_cache = Map.get(bundle, :enrichment_cache, enrichment_cache)
+        {:ok, results, Map.get(bundle, :settings), next_cache}
 
       {:ok, payloads} when is_map(payloads) ->
         results =
@@ -163,7 +175,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
             {name, bin} when is_binary(bin) -> {name, {:ok, bin}}
           end)
 
-        {:ok, results, nil}
+        {:ok, results, nil, enrichment_cache}
 
       {:error, _} = err ->
         err
@@ -255,14 +267,23 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker do
           attempts_left: attempts_left - 1
         )
 
-        with {:ok, results, settings} <- invoke_loader(state.loader_fun),
-             {:ok, fresh} <- Map.get(results, name, {:error, :missing_snapshot}) do
-          acc = if name == "settings", do: %{acc | settings: settings}, else: acc
-          acc = %{acc | manifests: Map.put(acc.manifests, name, current)}
-          fresh_digest = SnapshotPublisher.sha256_hex(fresh)
-          publish_reconciled(state, name, fresh, fresh_digest, acc, attempts_left - 1)
-        else
-          {:error, reason} -> sync_one(state, name, {:error, reason}, acc)
+        case invoke_loader(state.loader_fun, acc.enrichment_cache) do
+          {:ok, results, settings, next_cache} ->
+            acc = %{acc | enrichment_cache: next_cache}
+
+            case Map.get(results, name, {:error, :missing_snapshot}) do
+              {:ok, fresh} ->
+                acc = if name == "settings", do: %{acc | settings: settings}, else: acc
+                acc = %{acc | manifests: Map.put(acc.manifests, name, current)}
+                fresh_digest = SnapshotPublisher.sha256_hex(fresh)
+                publish_reconciled(state, name, fresh, fresh_digest, acc, attempts_left - 1)
+
+              {:error, reason} ->
+                sync_one(state, name, {:error, reason}, acc)
+            end
+
+          {:error, reason} ->
+            sync_one(state, name, {:error, reason}, acc)
         end
 
       {:error, reason} ->

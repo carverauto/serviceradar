@@ -55,7 +55,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
   @type load_result :: {:ok, binary()} | {:error, term()}
   @type bundle :: %{
           results: %{String.t() => load_result()},
-          settings: Settings.t() | nil
+          settings: Settings.t() | nil,
+          enrichment_cache: map()
         }
 
   @doc """
@@ -73,24 +74,31 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
       flow_rules_fun =
         Keyword.get(opts, :flow_app_rules_fun, &EnrichmentLoaders.default_flow_app_rules/0)
 
+      enrichment_cache = Keyword.get(opts, :enrichment_cache, %{})
       q = query_fun || (&default_query/2)
 
       {settings_result, settings_struct} = load_settings(settings_loader, q)
       revision = if settings_struct, do: settings_struct.version
+
+      {oui_result, enrichment_cache} =
+        EnrichmentLoaders.load_oui_table(&query_maps/3, q, enrichment_cache)
+
+      {network_tries_result, enrichment_cache} =
+        EnrichmentLoaders.load_network_tries(&query_maps/3, q, enrichment_cache)
 
       results = %{
         "settings" => settings_result,
         "rule_set" => load_rule_set(q, revision),
         "zen_bundle" => load_zen_bundle(q),
         "device_attribution" => EnrichmentLoaders.load_device_attribution(&query_maps/2, q),
-        "oui_table" => EnrichmentLoaders.load_oui_table(&query_maps/2, q),
+        "oui_table" => oui_result,
         "flow_app_rules" => EnrichmentLoaders.load_flow_app_rules(flow_rules_fun),
-        "network_tries" => EnrichmentLoaders.load_network_tries(&query_maps/2, q),
+        "network_tries" => network_tries_result,
         "axis_mqtt" => EnrichmentLoaders.load_axis_mqtt(&query_maps/2, q),
         "edge_grants" => EnrichmentLoaders.load_edge_grants(&query_maps/2, q)
       }
 
-      {:ok, %{results: results, settings: settings_struct}}
+      {:ok, %{results: results, settings: settings_struct, enrichment_cache: enrichment_cache}}
     else
       {:error, :repo_unavailable}
     end
@@ -185,8 +193,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
 
   defp default_query(sql, params), do: Repo.query(sql, params)
 
-  defp query_maps(q, sql) do
-    case q.(sql, []) do
+  defp query_maps(q, sql, params \\ []) do
+    case q.(sql, params) do
       {:ok, %{columns: cols, rows: rows}} when is_list(cols) and is_list(rows) ->
         {:ok, Enum.map(rows, fn row -> cols |> Enum.zip(row) |> Map.new() end)}
 
