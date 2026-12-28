@@ -18,6 +18,10 @@
 4. Select services, preview the change and apply it once. Reopening the
    preview shows existing selections. New packages remain suggestions.
    Stopping monitoring preserves historical results.
+5. Keep optional container discovery disabled behind a separate explicit
+   opt-in and approved read-only source gate. When enabled, container
+   candidates reuse the same preview, selection, endpoint approval and
+   opt-out flow without coupling to package discovery or SNMPv3 health.
 
 ## Collection boundary
 
@@ -37,11 +41,12 @@ contract before enabling it. Never store passwords or derived sessions in
 WASM, assignment parameters, telemetry, logs or fixtures.
 
 Permit only `SYNO.Core.Package` v2 `list` with `additional=["status"]` for the
-first read. Defer the system summary. Many DSM operations share
-one HTTP path. The host must bind the API name, method, version and allowed
-arguments as well as the URL. A guest cannot choose the authenticated
-operation or submit an arbitrary body. Keep discovery separate from a real
-DSM login and distinguish a successful HTTP response from a DSM error.
+first read. Defer the system summary and keep container APIs out of the
+first DSM package contract. Many DSM operations share one HTTP path. The
+host must bind the API name, method, version and allowed arguments as well
+as the URL. A guest cannot choose the authenticated operation or submit an
+arbitrary body. Keep discovery separate from a real DSM login and
+distinguish a successful HTTP response from a DSM error.
 
 Use the agent's durable producer channel for typed inventory with collection
 identity, page bounds and a completion marker. Reuse an existing typed record
@@ -50,38 +55,77 @@ service observation contract and register its consumer. Do not encode an
 inventory page as a plugin check result or a package as a synthetic device.
 Telemetry follows JetStream and the event writer. No direct telemetry writes.
 
-## Container services
+## Optional container discovery (separately gated milestone)
 
 Monitor selected application endpoints regardless of how they are deployed.
 Treat Container Manager itself as a DSM package. Its running state cannot
-establish the health of a project or any container. Do not request Docker
-socket access or add a background collector to the SPK.
+establish the health of a project or any container. Keep DSM package
+discovery, SNMPv3 health and independent endpoint checks usable even when
+container discovery is unavailable or disabled.
 
-For a future supported read source, use NAS, Compose project and service
-as the stable key, with container IDs as replaceable instances. Group
-replicas. Keep lifecycle, Docker health and client reachability separate.
-Only compare running replicas to an explicit expectation. Successful
-one-shot jobs are complete. A missing health check leaves health unknown.
-Never infer that a service was removed from a missing project or a list
-of running containers. Require explicit selection for standalone containers.
+Add optional container discovery as a separately gated milestone requiring
+both an approved read-only source and an explicit operator opt-in:
+
+- **Restricted DSM API feasibility**: A restricted non-administrator user
+  who can read DSM package state can still receive permission denials on
+  both `SYNO.Docker.Container` `list` and `SYNO.Docker.Project` `list`
+  even when `SYNO.API.Info` advertises both APIs. Denial must leave
+  container discovery unavailable without requesting administrator access,
+  changing the narrow package contract or disturbing package, SNMP or
+  endpoint checks.
+- **Host-side snapshot feasibility**: The current NAS agent runs in a
+  container and has no Docker daemon socket. As an alternative to a
+  restricted DSM API, this milestone evaluates the design and feasibility
+  of a separately assessed, explicitly authorized host-side source
+  producing a minimal, sanitized, one-way status snapshot. This evaluation
+  must not grant the agent or WASM a Docker socket, silently add
+  privileges, open a new listener or introduce a second agent. It is a
+  design and feasibility milestone only, not authorization to deploy a
+  host helper or change package privileges.
+- **Data minimization and redaction**: Never expose raw inspect payloads,
+  container logs, filesystem paths, arbitrary labels, sessions,
+  credentials, environment variables or commands to the WASM guest,
+  persisted inventory, check outputs or telemetry.
+- **Inventory and state model**: Any approved read-only source must cover
+  both running and stopped services. Use canonical NAS, Compose project
+  and service as the stable identity across container recreations when
+  available, with container IDs treated as replaceable instances. Group
+  replicas and compare running replicas only against an explicit operator
+  expectation. Require explicit selection for standalone containers. Keep
+  lifecycle state, optional container health and client reachability
+  separate from each other and from Container Manager package state.
+  Record missing health checks as unknown. Respect intentional stops and
+  treat successful one-shot jobs as completed rather than outages. Never
+  synthesize an outage, removal or recovery from denied, partial, stale or
+  running-only reads, or from a missing project without a complete
+  authoritative collection.
+- **Shared boundaries**: Reuse the existing provider-neutral service
+  inventory, operator preview and selection flow, declarative check target
+  resolver, alert policies, API-first JSON and SRQL surfaces, and unified
+  credentials model. Do not build a separate container registry or secret
+  store.
 
 ## Identity and monitoring
 
 Keep the last complete inventory per canonical NAS and source. Each candidate
-has a durable ID attached to the NAS, provider and stable package identifier.
+has a durable ID attached to the NAS, provider and stable service identifier
+(package ID for DSM packages, or Compose project/service key or explicit
+standalone container identity when gated container discovery is enabled).
 Use a distinct service key if one package exposes several services. Name,
-version, status, IP, page order and assignment ID are mutable attributes.
-Reconcile device merges through the existing inventory lifecycle. Never
-merge candidates solely on a display name.
+version, container ID, status, IP, page order and assignment ID are mutable
+attributes. Reconcile device merges through the existing inventory lifecycle.
+Never merge candidates solely on a display name.
 
 Separate source observations from operator choices. Only a complete, current
-collection can mark a missing entry absent. Partial or failed reads keep the
-previous snapshot, mark freshness separately and cannot clear an alert.
-For a role-filtered list without a completeness guarantee, upsert visible
-records only. Do not infer absence from an omission or an empty result.
-A missing package never deletes an operator-owned check or establishes a
-recovery. Respect deliberate stops and opt-outs. Record package state only
-when DSM actually supplies it. Do not infer downtime from zero clients.
+collection can mark a missing entry absent. Denied, partial or failed reads
+keep the previous snapshot, mark freshness separately and cannot synthesize
+an outage, removal or recovery. For a role-filtered list without a
+completeness guarantee, upsert visible records only. Do not infer absence
+from an omission or an empty result. A missing package or container never
+deletes an operator-owned check or establishes a recovery. Respect deliberate
+stops, opt-outs and successful one-shot completions. Record package or
+container state only when the approved source actually supplies it. Do not
+infer downtime from zero clients.
 
 Use the existing declarative check and its schedule as the monitoring policy.
 Use explicit service target IDs for the first release. Resolve selected IDs
@@ -107,8 +151,10 @@ the device page and API identically. Expose target identity, device link,
 source, freshness and selection state to SRQL with matching permissions.
 Preserve the historical meaning of the monitored-services dashboard view.
 
-Roll out with collection and checks disabled. Use a minimal pack for NAS
-health and inventory freshness with links to existing service views. One
-alert policy owns each condition. Revoke grants and stop collection when
-the assignment is disabled. Explicitly disabling a check stops its dispatch.
-Keep operator-owned checks and retained history visible on plugin removal.
+Roll out with collection, container discovery and checks disabled. Keep
+optional container discovery behind its separate source gate and explicit
+operator opt-in. Use a minimal pack for NAS health and inventory freshness
+with links to existing service views. One alert policy owns each condition.
+Revoke grants and stop collection when the assignment is disabled. Explicitly
+disabling a check stops its dispatch. Keep operator-owned checks and retained
+history visible on plugin removal.

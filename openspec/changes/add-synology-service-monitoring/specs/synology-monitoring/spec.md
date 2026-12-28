@@ -65,3 +65,42 @@ The integration SHALL distinguish NAS health, observation freshness, package sta
 - **WHEN** the application fails that check
 - **THEN** the application and Container Manager retain independent outcomes
 - **AND** the check needs no Docker socket access or container inventory
+
+### Requirement: Separately gated optional container discovery
+Optional Synology container discovery SHALL remain disabled by default behind an approved read-only source gate and an explicit operator opt-in, keeping DSM package monitoring, SNMPv3 health polling and independent endpoint checks independently usable.
+
+Any approved container source MUST report running and stopped services without granting the agent or WASM plugin a Docker daemon socket, silently adding privileges, changing SPK privileges, opening a new listener or deploying a second agent, and MUST exclude raw inspect payloads, container logs, filesystem paths, arbitrary labels, sessions, credentials, environment variables and commands from the guest, persisted inventory, check outputs and telemetry.
+
+#### Scenario: Container and project APIs advertised but denied
+- **GIVEN** a restricted non-administrator DSM account that can read package state
+- **AND** DSM advertises `SYNO.Docker.Container` and `SYNO.Docker.Project`
+- **WHEN** both container and project list operations return permission denied
+- **THEN** optional container discovery remains unavailable without requesting administrator elevation
+- **AND** DSM package monitoring, SNMPv3 health polling and independent endpoint checks remain usable
+- **AND** no synthetic outage, removal or recovery is produced from the denial
+
+#### Scenario: Explicit opt-in and approved source required
+- **GIVEN** an operator enables DSM package discovery or SNMPv3 monitoring for a NAS
+- **WHEN** the operator has not explicitly opted into container discovery from an approved read-only source
+- **THEN** no container discovery runs and no Docker socket, elevated privilege, new listener, host helper or second agent is enabled
+- **AND** evaluating a separately assessed host-side minimal sanitized one-way status snapshot remains a design and feasibility gate rather than authorization to deploy a helper or alter package privileges
+
+#### Scenario: Stable identity across recreation, replica grouping and standalone selection
+- **GIVEN** an opted-in approved read-only source observes running and stopped container services on a canonical NAS
+- **WHEN** a Compose-managed service container is recreated with a new container ID or runs multiple replicas
+- **THEN** the candidate retains one stable identity keyed by NAS, Compose project and service when available, treating container IDs as replaceable instances
+- **AND** replicas are grouped and compared only against an explicit operator expectation
+- **AND** standalone containers require explicit operator selection and reuse the same inventory, selection, alert, API and credential boundaries
+
+#### Scenario: Separate lifecycle, optional health, reachability and benign stops
+- **GIVEN** an opted-in approved read-only container source reports container state alongside an independent endpoint check
+- **WHEN** a container has no configured health check, is intentionally stopped without a running-state policy or completes as a successful one-shot job
+- **THEN** missing health is recorded as unknown rather than healthy or failed
+- **AND** neither an intentional stop nor a successful one-shot completion alone produces an outage alert
+- **AND** lifecycle state, optional container health and endpoint reachability remain distinct signals
+
+#### Scenario: Denied, partial or stale container reads and strict redaction
+- **GIVEN** a prior complete container inventory with selected services
+- **WHEN** a subsequent collection is denied, partial, stale or running-only, or contains forbidden raw inspect, log, path, label, session, credential, environment or command fields
+- **THEN** denied, partial, stale or running-only reads never infer service outage, removal or recovery and preserve prior observations with separate freshness
+- **AND** forbidden fields never reach the WASM guest, persisted inventory, check outputs or telemetry
