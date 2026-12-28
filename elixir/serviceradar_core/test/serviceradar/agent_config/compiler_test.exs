@@ -122,5 +122,31 @@ defmodule ServiceRadar.AgentConfig.CompilerTest do
              BuiltinTemplates.all() |> Enum.flat_map(& &1.oids) |> SNMPCompiler.compile_oids()
   end
 
+  test "Synology profiles compile bounded table walks and keep storage capacity as a level" do
+    templates = BuiltinTemplates.for_vendor("synology")
+    assert [_ | _] = templates
+    assert templates == Enum.filter(BuiltinTemplates.seeded(), &(&1.vendor == "Synology"))
+    assert Enum.all?(templates, &(&1 in BuiltinTemplates.all_templates()))
+    refute Enum.any?(templates, &(&1.id in BuiltinTemplates.default_profile_template_ids()))
+
+    assert {:ok, oids} = templates |> Enum.flat_map(& &1.oids) |> SNMPCompiler.compile_oids()
+    by_oid = Map.new(oids, &{&1["oid"], &1})
+    assert Enum.uniq_by(oids, & &1["name"]) == oids
+
+    for %{"mode" => "walk"} = oid <- oids do
+      assert oid["max_rows"] in 1..1024
+      assert oid["walk_timeout_seconds"] in 1..30
+    end
+
+    # SYNOLOGY-RAID-MIB uses Counter64 for free space, which can move in either direction.
+    assert %{"data_type" => "gauge", "mode" => "walk", "delta" => false} =
+             by_oid[".1.3.6.1.4.1.6574.3.1.1.4"]
+
+    assert %{"data_type" => "counter", "mode" => "walk"} = by_oid[".1.3.6.1.4.1.6574.101.1.1.12"]
+    assert %{"mode" => "walk", "data_type" => "gauge"} = by_oid[".1.3.6.1.4.1.6574.2.1.1.6"]
+    assert %{"data_type" => "gauge"} = cpu = by_oid[".1.3.6.1.4.1.6574.1.7.1.0"]
+    refute Map.has_key?(cpu, "mode")
+  end
+
   defp collect_page(page, devices), do: {:cont, devices ++ page}
 end

@@ -167,7 +167,40 @@ series.
 - System Information: sysDescr, sysUpTime, sysName, sysLocation, sysContact
 - IP, TCP and SNMP Statistics: scalar MIB-II counters
 
-The vendor templates below are a catalog for the OID Template browser, which
+**Synology DSM**
+
+Select Synology templates in a profile's **OID Templates** list. Scope the
+profile to the NAS devices you want to monitor and select a matching SNMPv3
+credential and agent. The default profile stays unchanged. You can collect
+these metrics without a DSM Web API account or a ServiceRadar installation
+on the NAS.
+
+| Start with | What to look for |
+| --- | --- |
+| NAS Health, Memory and Swap | CPU, memory, swap, temperature, fans, power and DSM state |
+| Drive Health, RAID and Pools | Bad sectors, retries, drive wear, pool state, spare count and capacity |
+| Volume Capacity | Multiply the size or used units by the allocation unit from the same storage row to get bytes |
+| Drive I/O, Volume I/O | Read and write counters, utilization and latency |
+| Standard System Uptime and Interface Counters | Uptime, traffic, discards, errors and link state |
+
+Add optional groups only when the device supports them.
+
+- **Physical Ports**, **Service Usage**, **SMB Performance** and **NFS
+  Performance** cover port speed, client counts and protocol activity.
+  Zero clients can mean an idle service. The NFS template includes share names.
+- **Drive SMART Attributes** can produce many rows. Use a longer poll interval
+  for this template. **SSD Cache** and **iSCSI LUN Performance** cover cache
+  efficiency and storage workload. The iSCSI template includes LUN names.
+- **Expansion Units**, **UPS** and **High Availability** cover additional
+  hardware and cluster state.
+
+The [Synology MIB guide](https://global.download.synology.com/download/Document/Software/DeveloperGuide/Firmware/DSM/All/enu/Synology_DiskStation_MIB_Guide.pdf)
+lists the numeric status codes and units. Support varies by DSM release, model
+and enabled services. Missing readings are unknown. Table walks stop after
+10 seconds or 128 rows per column, with limits of 512 rows for NFS and iSCSI
+and 1024 for SMART. Check for truncation before assuming a row is absent.
+
+The remaining vendor templates are a catalog for the OID Template browser, which
 copies their OIDs into an explicit target or a custom template.
 
 **Cisco:**
