@@ -437,13 +437,13 @@ defmodule ServiceRadarWebNGWeb.Settings.ThreatIntelLive.Index do
                           <td>
                             <div class="flex flex-wrap items-center gap-2">
                               <.link
-                                navigate={ThreatIntelLinks.device_path(finding.ip)}
+                                href={ThreatIntelLinks.investigation_path(selected: finding.ip)}
                                 class="link link-hover font-mono"
                               >
                                 {finding.ip}
                               </.link>
                               <.link
-                                href={ThreatIntelLinks.netflow_path(finding.ip)}
+                                href={ThreatIntelLinks.flow_path(finding.ip, finding.looked_up_at)}
                                 class="link link-hover text-xs"
                               >
                                 Flows

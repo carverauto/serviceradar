@@ -78,7 +78,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.ThreatPanel do
               aria_label="Open current matched IPs"
             />
             <Common.small_stat
-              label="Indicator matches"
+              label="Matches"
               value={format_compact_count(@threat_intel_summary.indicator_matches)}
               href={ThreatIntelLinks.investigation_path(view: "indicator_matches")}
               aria_label="Open endpoint-to-indicator matches"
@@ -121,14 +121,15 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.ThreatPanel do
             </span>
             <div class="sr-ops-threat-match-links">
               <.link
+                :if={present_text?(match.device_uid)}
                 href={ThreatIntelLinks.device_path(match.ip, match.device_uid)}
                 class="link link-hover"
-                aria-label={"Open inventory for #{match.ip}"}
+                aria-label={"Open device for #{match.ip}"}
               >
-                {if match.device_uid, do: "Device", else: "Inventory"}
+                Device
               </.link>
               <.link
-                href={ThreatIntelLinks.netflow_path(match.ip)}
+                href={ThreatIntelLinks.flow_path(match.ip, match_seen_at(match))}
                 class="link link-hover"
                 aria-label={"Open NetFlow for #{match.ip}"}
               >

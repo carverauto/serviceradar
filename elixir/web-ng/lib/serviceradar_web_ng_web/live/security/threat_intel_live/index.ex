@@ -802,7 +802,12 @@ defmodule ServiceRadarWebNGWeb.Security.ThreatIntelLive.Index do
           </.ui_button>
           <.ui_button
             id="threat-intel-flow-link"
-            href={ThreatIntelLinks.flow_path(@selected_ip)}
+            href={
+              ThreatIntelLinks.flow_path(
+                @selected_ip,
+                @selected_match && @selected_match.evaluated_at
+              )
+            }
             variant="ghost"
             size="xs"
           >
@@ -810,7 +815,12 @@ defmodule ServiceRadarWebNGWeb.Security.ThreatIntelLive.Index do
           </.ui_button>
           <.ui_button
             id="threat-intel-attributed-flow-link"
-            href={ThreatIntelLinks.attributed_flow_path(@selected_ip)}
+            href={
+              ThreatIntelLinks.attributed_flow_path(
+                @selected_ip,
+                @selected_match && @selected_match.evaluated_at
+              )
+            }
             variant="ghost"
             size="xs"
           >

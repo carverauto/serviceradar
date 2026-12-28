@@ -12,27 +12,70 @@ defmodule ServiceRadarWebNGWeb.Observability.ThreatIntelLinks do
     "/devices?" <> URI.encode_query(%{"q" => ~s(in:devices ip:"#{escape_srql_value(ip)}")})
   end
 
+  @day_seconds 86_400
+
   @spec netflow_path(term()) :: String.t()
-  def netflow_path(ip) do
+  def netflow_path(ip), do: flow_path(ip)
+
+  @spec flow_path(term(), term()) :: String.t()
+  def flow_path(ip, seen_at \\ nil) do
     "/observability/netflows?" <>
-      URI.encode_query(%{"view" => "explorer", "q" => ~s(in:netflows ip:"#{escape_srql_value(ip)}")})
+      URI.encode_query(%{
+        "view" => "explorer",
+        "q" => threat_flow_query("in:flows", ip, seen_at)
+      })
   end
 
-  @spec flow_path(term()) :: String.t()
-  def flow_path(ip) do
-    "/observability/netflows?" <>
-      URI.encode_query(%{"view" => "explorer", "q" => threat_flow_query("in:flows", ip)})
-  end
-
-  @spec attributed_flow_path(term()) :: String.t()
-  def attributed_flow_path(ip) do
+  @spec attributed_flow_path(term(), term()) :: String.t()
+  def attributed_flow_path(ip, seen_at \\ nil) do
     "/observability/flows/attributed?" <>
-      URI.encode_query(%{"q" => threat_flow_query("in:attributed_flows", ip)})
+      URI.encode_query(%{"q" => threat_flow_query("in:attributed_flows", ip, seen_at)})
   end
 
-  defp threat_flow_query(entity, ip) do
-    ~s(#{entity} threat_observed_ip:"#{escape_srql_value(ip)}" time:last_24h sort:time:desc)
+  defp threat_flow_query(entity, ip, seen_at) do
+    window = threat_flow_time_window(seen_at)
+    ~s(#{entity} threat_observed_ip:"#{escape_srql_value(ip)}" time:#{window} sort:time:desc)
   end
+
+  defp threat_flow_time_window(seen_at) do
+    case parse_seen_at(seen_at) do
+      {:ok, dt} ->
+        age_seconds = DateTime.diff(DateTime.utc_now(), dt, :second)
+
+        cond do
+          age_seconds <= @day_seconds -> "last_24h"
+          age_seconds <= 7 * @day_seconds -> "last_7d"
+          age_seconds <= 30 * @day_seconds -> "last_30d"
+          true -> "last_90d"
+        end
+
+      :error ->
+        "last_24h"
+    end
+  end
+
+  defp parse_seen_at(%DateTime{} = dt), do: {:ok, dt}
+  defp parse_seen_at(%NaiveDateTime{} = naive), do: {:ok, DateTime.from_naive!(naive, "Etc/UTC")}
+
+  defp parse_seen_at(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case DateTime.from_iso8601(trimmed) do
+      {:ok, dt, _offset} ->
+        {:ok, dt}
+
+      {:error, :missing_offset} ->
+        case NaiveDateTime.from_iso8601(trimmed) do
+          {:ok, naive} -> {:ok, DateTime.from_naive!(naive, "Etc/UTC")}
+          {:error, _} -> :error
+        end
+
+      {:error, _} ->
+        :error
+    end
+  end
+
+  defp parse_seen_at(_), do: :error
 
   @doc """
   True when an SRQL flow query is narrowed to flows with a current IOC match.
