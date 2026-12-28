@@ -24,7 +24,7 @@ use prost::Message;
 use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput};
 use serviceradar_telemetry_proto::partition::{candidate_subject_into, state_input_subject_into};
 use tokio::task::JoinHandle;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::{
     DEFAULT_MAX_IN_FLIGHT_PUBS,
@@ -41,6 +41,11 @@ pub(in crate::worker::core_worker) enum PubKind {
     StateInput,
     Republish,
     Horizon(i64),
+}
+
+#[inline]
+fn is_duplicate_in_process(reason: &str) -> bool {
+    reason.contains("code 409, error code 10158")
 }
 
 /// One queued durable JetStream publication tied to source message `msg_idx`.
@@ -296,7 +301,7 @@ impl PendingPublishQueue {
         self.complete(item);
     }
 
-    /// Records a failed/missing/timed-out attempt with bounded retry backoff.
+        /// Records a failed/missing/timed-out attempt with bounded retry backoff.
     pub(super) fn record_failed(
         &mut self,
         mut item: PendingPublish,
@@ -305,13 +310,23 @@ impl PendingPublishQueue {
     ) {
         item.attempts = item.attempts.saturating_add(1);
         if item.attempts.is_power_of_two() {
-            warn!(
-                subject = %item.subject,
-                attempt = item.attempts,
-                retry_in = ?item.backoff,
-                error = reason,
-                "JetStream publish failed; retrying non-blocking"
-            );
+            if item.attempts == 1 && is_duplicate_in_process(reason) {
+                debug!(
+                    subject = %item.subject,
+                    attempt = item.attempts,
+                    retry_in = ?item.backoff,
+                    error = reason,
+                    "JetStream publish collided with in-flight dedup; retrying non-blocking"
+                );
+            } else {
+                warn!(
+                    subject = %item.subject,
+                    attempt = item.attempts,
+                    retry_in = ?item.backoff,
+                    error = reason,
+                    "JetStream publish failed; retrying non-blocking"
+                );
+            }
         }
         item.next_attempt_at = now + item.backoff;
         item.backoff = (item.backoff * 2).min(self.max_backoff);
