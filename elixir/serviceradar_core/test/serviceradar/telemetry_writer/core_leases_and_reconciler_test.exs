@@ -1,6 +1,7 @@
 defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Cluster.ClusterStatus
   alias ServiceRadar.EventWriter.ConsumerReconciler
   alias ServiceRadar.TelemetryWriter.OtlpLogSubjects
   alias ServiceRadar.TelemetryWriter.StateStreamReconciler
@@ -34,7 +35,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
     end
 
     test "passive replicas skip boot, periodic and manual topology requests" do
-      refute ServiceRadar.Cluster.ClusterStatus.coordinator?()
+      refute ClusterStatus.coordinator?()
 
       pid =
         start_supervised!(
@@ -47,6 +48,28 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
       send(pid, :reconcile)
       assert :ok = StateStreamReconciler.reconcile(pid)
+    end
+
+    test "ClusterStatus.coordinator?/0 recognizes standalone coordinator mode" do
+      prev_enabled = Application.get_env(:serviceradar_core, :cluster_enabled)
+      prev_coord = Application.get_env(:serviceradar_core, :cluster_coordinator)
+
+      on_exit(fn ->
+        if is_nil(prev_enabled),
+          do: Application.delete_env(:serviceradar_core, :cluster_enabled),
+          else: Application.put_env(:serviceradar_core, :cluster_enabled, prev_enabled)
+
+        if is_nil(prev_coord),
+          do: Application.delete_env(:serviceradar_core, :cluster_coordinator),
+          else: Application.put_env(:serviceradar_core, :cluster_coordinator, prev_coord)
+      end)
+
+      Application.put_env(:serviceradar_core, :cluster_enabled, false)
+      Application.put_env(:serviceradar_core, :cluster_coordinator, true)
+      assert ClusterStatus.coordinator?()
+
+      Application.put_env(:serviceradar_core, :cluster_enabled, true)
+      refute ClusterStatus.coordinator?()
     end
 
     test "uses active profile, collapses ordered durables with legacy pruning, and updates max_bytes" do
