@@ -36,8 +36,8 @@ The collector prefers node-local sources:
 - **Cgroups and process metadata** provide container ID and PID-to-cgroup hints.
 - **CRI runtime sockets** resolve container IDs to pod sandbox, namespace, pod UID,
   container name, image, labels, and annotations on Kubernetes nodes.
-- **Docker Engine socket/events** provide container names, Compose project/service,
-  image, labels, and lifecycle state on Docker and Docker Compose hosts.
+- **Docker Engine socket** supports running-container enrichment or
+  [optional Docker status inventory](#optional-docker-status-inventory).
 - **Optional orchestration overlay** may add cluster ID, workload owner, and richer
   metadata when a deployment chooses to run a Kubernetes operator/controller.
 
@@ -51,7 +51,7 @@ path resolves container IDs to pod namespace, pod name, pod UID, container name,
 image without granting ServiceRadar broad Kubernetes API access.
 
 Docker and Docker Compose hosts are supported through a separate Docker Engine socket
-backend. The Docker path resolves container ID, container name, image, runtime PID,
+backend. The `docker` mode resolves container ID, container name, image, runtime PID,
 labels, and Compose project/service labels when present. If runtime type is left on
 auto, the collector tries CRI first and falls back to Docker when Docker Engine is the
 available local runtime.
@@ -87,14 +87,13 @@ pod names alone.
 
 ## Docker and Docker Compose model
 
-On non-Kubernetes hosts, Workload Identity reads Docker metadata from the Docker
-socket when enabled. Useful fields include:
+In `docker` mode or when `auto` selects Docker, the collector lists running
+containers. Useful fields include:
 
 - Container ID and container name.
 - Image repository, tag, and digest when available.
 - Docker labels.
 - Compose project, service, and one-off container markers.
-- Network namespace and exposed/listening ports when available.
 
 ### Optional Docker status inventory
 
@@ -114,21 +113,31 @@ The status mode replaces the normal Docker projection for that assignment.
 }
 ```
 
+The collector uses the first nonblank setting from `runtime.socket` and
+`docker_endpoint`. If that socket is unavailable, collection fails. Leave both
+blank to discover `/var/run/docker.sock` or `/run/docker.sock`.
+
 The collector lists containers with `all=true` and inspects each selected ID.
-In the local `latest.json` snapshot each identity includes its container ID,
-name, and validated Compose project, service and one-off labels when available.
+Each cycle has a 30-second deadline. Response limits are 8 MiB for the list
+and 1 MiB per inspection, including HTTP headers.
+
+Each identity in the local `latest.json` snapshot includes a container ID and
+name. The collector includes Compose labels only when both project and service
+are valid. It accepts the optional one-off label as `true` or `false`, ignoring case.
 The following annotations travel with the existing workload identity record.
 
 | Annotation | Meaning |
 | --- | --- |
 | `docker.state` | Current lifecycle state, including created, running, restarting and exited |
-| `docker.health` | Docker health check for a running container, otherwise unknown |
+| `docker.health` | `starting`, `healthy` or `unhealthy` for running containers. Missing or unrecognized health and all other container states yield `unknown`. |
 | `docker.restart_count` | Restart count when Docker supplies one |
 | `docker.exit_code` | Last exit code for exited or dead containers when available |
 
 Check snapshot age and `degradation_reason` before interpreting an absence.
 A failed list, timeout or total inspection failure leaves the prior snapshot
-in place. A partial inspection or truncation marks the new snapshot degraded.
+in place. On collection failure, `--once` exits with a nonzero status in this
+mode. The daemon retries at the next refresh. A partial inspection or
+truncation marks the new snapshot degraded.
 The collector inspects at most 1,024 containers per cycle and honors a lower
 `max_identities`. A completed one-off job may have exited normally. A running
 container alone does not establish application availability.
@@ -206,7 +215,8 @@ Namespace and pod names are not unique across clusters.
 
 ## Emitted fields
 
-Field coverage depends on the runtime source. Use this as the expected baseline:
+This table covers CRI and standard Docker enrichment. For `docker-status`,
+see [Optional Docker status inventory](#optional-docker-status-inventory).
 
 | Field | Kubernetes CRI | Docker / Compose | Notes |
 | --- | --- | --- | --- |
@@ -256,11 +266,18 @@ sudo crictl pods | head
 sudo crictl ps | head
 ```
 
-For Docker:
+For standard Docker enrichment:
 
 ```bash
 sudo docker ps --format '{{.ID}} {{.Names}} {{.Image}}'
 sudo docker inspect <container-id> --format '{{json .Config.Labels}}'
+```
+
+For `docker-status`, compare a fresh `latest.json` with the full container list,
+including stopped containers:
+
+```bash
+sudo docker ps --all --no-trunc --format '{{.ID}} {{.Names}} {{.State}}'
 ```
 
 In ServiceRadar, validate that attributed flow details and process listener views show
@@ -328,8 +345,8 @@ runtime to:
 ```
 
 Docker hosts will not have Kubernetes pod or namespace fields unless an additional
-orchestration overlay supplies them. They should still show container name, image,
-runtime PID, labels, and Compose project/service labels.
+orchestration overlay supplies them. See [Emitted fields](#emitted-fields) for
+the expected metadata in each mode.
 
 ### Multiple contexts look identical
 
