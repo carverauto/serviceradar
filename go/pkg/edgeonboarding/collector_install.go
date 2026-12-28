@@ -128,50 +128,34 @@ func collectorOwner(certsDir, credsDir, configDir string) (fileOwner, error) {
 	return fileOwner{uid: uid, gid: gid, assign: found}, nil
 }
 
-func validateCollectorCertificates(certsSrc, certsDir string) (bool, error) {
+func validateCollectorCertificates(files bundleFiles, certsDir string, skipOverwrite bool) (bool, error) {
 	names := collectorCertNames()
-	bundledCount := 0
+	bundled := 0
 	for _, name := range names {
-		p := filepath.Join(certsSrc, name)
-		info, err := os.Stat(p)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
+		if data, present := files["certs/"+name]; present {
+			if len(data) == 0 {
+				return false, fmt.Errorf("%w: empty bundled %s", ErrCollectorBundleIncomplete, name)
 			}
-			return false, fmt.Errorf("stat %s: %w", p, err)
+			bundled++
 		}
-		if info.IsDir() || info.Size() == 0 {
-			return false, ErrCollectorBundleIncomplete
-		}
-		bundledCount++
 	}
-
-	if bundledCount == len(names) {
-		return true, nil
-	}
-	if bundledCount != 0 {
+	if bundled != 0 && bundled != len(names) {
 		return false, fmt.Errorf("%w: partial bundled certificates", ErrCollectorBundleIncomplete)
 	}
-
-	for _, name := range names {
-		if !nonEmptyFileExists(filepath.Join(certsDir, name)) {
-			return false, ErrCollectorBundleIncomplete
-		}
+	state, err := collectorHostCertState(certsDir)
+	if err != nil {
+		return false, err
 	}
-
-	return false, nil
+	if bundled == 0 && state != hostCertsComplete {
+		return false, fmt.Errorf("%w: required host TLS certificates in %s are missing or empty", ErrCollectorBundleIncomplete, certsDir)
+	}
+	if bundled > 0 && skipOverwrite && state != hostCertsAbsent {
+		return false, fmt.Errorf("%w: %s", ErrCollectorCertsExist, certsDir)
+	}
+	return bundled > 0, nil
 }
 
 func nonEmptyFileExists(filePath string) bool {
 	info, err := os.Stat(filePath)
 	return err == nil && !info.IsDir() && info.Size() > 0
-}
-
-func anyFileExists(dir string, names ...string) bool {
-	for _, name := range names {
-		if fileExists(filepath.Join(dir, name)) {
-			return true
-		}
-	}
-	return false
 }

@@ -90,8 +90,41 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
       assert html =~ "./deploy.sh"
 
       refute html =~ "sudo apt install serviceradar-falcosidekick"
-      refute html =~ "/usr/local/bin/srctl enroll --token"
+      refute html =~ "/usr/local/bin/srctl enroll"
     end
+  end
+
+  test "copies the enrollment command and single-use token separately during creation", %{conn: conn} do
+    {:ok, lv, _html} = live(conn, ~p"/admin/collectors")
+    lv |> element("button", "New Collector") |> render_click()
+
+    html =
+      lv
+      |> form("form[phx-submit='create_package']", %{
+        "collector_type" => "flowgger",
+        "site" => "example-site",
+        "hostname" => "collector.example.org",
+        "edge_site_id" => ""
+      })
+      |> render_submit()
+
+    assert html =~ "sudo apt install serviceradar-log-collector"
+    assert html =~ "sudo dnf install serviceradar-log-collector"
+    refute html =~ "install serviceradar-cli"
+    refute html =~ "collectorpkg-v2:"
+
+    lv |> element("button", "Copy command") |> render_click()
+    assert_push_event(lv, "clipboard", %{text: command})
+    assert command =~ "/usr/local/bin/srctl enroll --force"
+    assert command =~ @public_key
+    refute command =~ "collectorpkg-v2:"
+
+    lv |> element("button", "Copy token") |> render_click()
+    assert_push_event(lv, "clipboard", %{text: "collectorpkg-v2:" <> _})
+
+    render_click(lv, "close_create_modal")
+    render_click(lv, "copy_token")
+    refute_push_event(lv, "clipboard", _)
   end
 
   describe "collector capability gating" do

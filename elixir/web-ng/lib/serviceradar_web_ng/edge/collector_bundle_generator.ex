@@ -20,14 +20,13 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
       ├── config/
       │   ├── <collector>.toml     # Primary configuration (or .json)
       │   └── log-collector.toml   # Launcher for Flowgger or OTEL only
-      ├── update.sh                # Script to copy files and restart service
+      ├── update.sh                # Install with srctl and restart service
       └── README.md                # Installation instructions
 
   `update.sh` installs `certs/` when the bundle includes all three certificate
   files. When a package has no TLS material, `create_tarball/4` omits `certs/`
   and `update.sh` requires `/etc/serviceradar/certs/{collector.pem,collector-key.pem,ca-chain.pem}`
-  to be provisioned on the host before stopping the service or installing
-  configuration. Partial TLS certificate sets are rejected during generation.
+  to be provisioned on the host before installing configuration. Partial TLS certificate sets are rejected during generation.
 
   Falcosidekick is the Kubernetes exception: its bundle ships Helm values and
   a deploy script, and it expects the cluster-wide `serviceradar-runtime-certs`
@@ -35,7 +34,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
 
   ## Prerequisites
 
-  Collectors must be installed via platform packages (deb/rpm) before using this bundle.
+  Native collectors require a current srctl from the agent or standalone CLI package.
   The bundle only updates credentials, certificates, and configuration.
 
   ## Edge Site Integration
@@ -146,54 +145,29 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
     "collector-package-#{short_id(package.id)}.tar.gz"
   end
 
-  @doc """
-  Generates a one-liner install command for updating an existing collector.
-  """
-  @spec update_command(CollectorPackage.t(), String.t(), keyword()) :: String.t()
-  def update_command(package, _download_token, opts \\ [])
-
-  def update_command(%{collector_type: :falcosidekick} = package, _download_token, opts) do
+  @doc "Generates an update command that reads the single-use token on the host."
+  @spec update_command(CollectorPackage.t(), keyword()) :: String.t()
+  def update_command(package, opts \\ []) do
     base_url = Keyword.get_lazy(opts, :base_url, &default_base_url/0)
-    bundle_url = "#{base_url}/api/collectors/#{package.id}/bundle"
-
-    String.trim(
-      """
-      SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
-      curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" #{Shell.literal(bundle_url)} | tar xzf - && \\
-      cd collector-package-#{short_id(package.id)} && \\
-      ./deploy.sh
-      """
-
-      # Private functions
-    )
-  end
-
-  def update_command(package, _download_token, opts) do
-    base_url = Keyword.get_lazy(opts, :base_url, &default_base_url/0)
-    bundle_url = "#{base_url}/api/collectors/#{package.id}/bundle"
 
     String.trim("""
-    SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
-    SR_CERTS=$(sudo sh -c #{Shell.literal(host_certificate_check())}) && \\
-    curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" \\
-      -H "x-serviceradar-host-certs: ${SR_CERTS}" #{Shell.literal(bundle_url)} | tar xzf - && \\
-    cd collector-package-#{short_id(package.id)} && \\
-    sudo ./update.sh
+    ( SR_TOKEN="${SERVICERADAR_DOWNLOAD_TOKEN:-}"; if [ -z "$SR_TOKEN" ]; then read -rsp "Download token: " SR_TOKEN; echo; fi; \\
+    #{install_command(package, base_url)} )
     """)
   end
 
-  # Check as the updater's user so restricted certificate directories are visible.
-  defp host_certificate_check do
+  defp install_command(%{collector_type: :falcosidekick} = package, base_url) do
+    bundle_url = "#{base_url}/api/collectors/#{package.id}/bundle"
+
     String.trim("""
-    state=absent; ready=0; \
-    for name in collector.pem collector-key.pem ca-chain.pem; do \
-    file="/etc/serviceradar/certs/$name"; \
-    if [ -e "$file" ] || [ -L "$file" ]; then state=partial; fi; \
-    if [ -f "$file" ] && [ -s "$file" ]; then ready=$((ready + 1)); fi; \
-    done; \
-    if [ "$ready" -eq 3 ]; then state=complete; fi; \
-    echo "$state"
+    curl -fsSL -X POST -H "x-serviceradar-download-token: ${SR_TOKEN}" #{Shell.literal(bundle_url)} | tar xzf - && \\
+    cd collector-package-#{short_id(package.id)} && ./deploy.sh
     """)
+  end
+
+  defp install_command(package, base_url) do
+    service = Configuration.service_name(package.collector_type)
+    BundleFiles.enrollment_command(service, base_url)
   end
 
   defp short_id(id) when is_binary(id), do: String.slice(id, 0, 8)

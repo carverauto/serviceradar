@@ -285,11 +285,11 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 const (
 	flowggerSettings = `[output]
-nats_creds_file = "/etc/serviceradar/creds/nats.creds"`
+nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 	otelSettings = `[nats]
-creds_file = "/etc/serviceradar/creds/nats.creds"`
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 	launcherSettings = `[rules.nats]
-creds_file = "/etc/serviceradar/creds/nats.creds"`
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 )
 
 func assertInstalledCredentials(t *testing.T, dir, name, want string, keys ...string) {
@@ -346,7 +346,7 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	creds, err := os.ReadFile(scopedCredsPath)
 	require.NoError(t, err)
 	assert.Equal(t, "collector-creds", string(creds))
-	assert.False(t, fileExists(filepath.Join(credsDir, bundleCollectorNATSCredsName)))
+	assert.False(t, fileExists(filepath.Join(credsDir, "nats.creds")))
 
 	assertInstalledCredentials(t, configDir, "collector.toml", scopedCredsPath, "output", "nats_creds_file")
 }

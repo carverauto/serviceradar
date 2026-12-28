@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
 
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration
+  alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.NatsConnection
+  alias ServiceRadarWebNG.Edge.EnrollmentToken
   alias ServiceRadarWebNG.Shell
 
   def generate_falcosidekick_deploy_script(package) do
@@ -73,125 +75,31 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     """
   end
 
-  defp service_type(type) when type in [:flowgger, :otel], do: "log-collector"
-  defp service_type(type) when type in [:netflow, :sflow], do: "flow-collector"
-  defp service_type(type), do: to_string(type)
+  def enrollment_command(service, core_url) do
+    "#{EnrollmentToken.cli_command(core_url)} && sudo systemctl restart #{Shell.literal(service)}"
+  end
 
   def generate_update_script(package) do
-    collector_type = service_type(package.collector_type)
-
-    install_config =
-      Enum.map_join(Configuration.filenames(package), "\n", fn file ->
-        ~s(install -m 0644 "$SCRIPT_DIR/config/#{file}" "$CONFIG_DIR/#{file}")
-      end)
-
     """
     #!/bin/bash
-    # ServiceRadar Collector Update Script
-    # Collector: #{collector_type}
-    # Package ID: #{package.id}
-    # Generated: #{DateTime.to_iso8601(DateTime.utc_now())}
-    #
-    # This script updates credentials, certificates, and configuration for an
-    # already-installed collector service. Install the collector package first.
-
+    # This bundle's single-use token was already redeemed at download.
     set -e
 
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    COLLECTOR_TYPE=#{Shell.literal(collector_type)}
-    SERVICE_NAME=#{Shell.literal("serviceradar-#{collector_type}")}
-    CONFIG_DIR="/etc/serviceradar"
-    CERTS_DIR="$CONFIG_DIR/certs"
-    CREDS_DIR="$CONFIG_DIR/creds"
+    SERVICE_NAME=#{Shell.literal(Configuration.service_name(package.collector_type))}
 
-    echo "ServiceRadar Collector Update"
-    echo "============================="
-    echo "Collector Type: $COLLECTOR_TYPE"
-    echo ""
-
-    # Check if running as root
     if [ "$EUID" -ne 0 ]; then
-        echo "Error: This script must be run as root (use sudo)"
+        echo "Error: This script must be run as root (use sudo)" >&2
         exit 1
     fi
 
-    # Check if service exists
-    if ! systemctl list-unit-files | grep -q "$SERVICE_NAME"; then
-        echo "Error: Service $SERVICE_NAME not found."
-        echo "Please install the serviceradar-$COLLECTOR_TYPE package first."
-        echo ""
-        echo "On Debian/Ubuntu:"
-        echo "  apt install serviceradar-$COLLECTOR_TYPE"
-        echo ""
-        echo "On RHEL/CentOS:"
-        echo "  dnf install serviceradar-$COLLECTOR_TYPE"
+    if ! systemctl list-unit-files | grep -q "^$SERVICE_NAME\\.service "; then
+        echo "Install the $SERVICE_NAME package first." >&2
         exit 1
     fi
 
-    BUNDLE_CERTS=0
-    for cert in collector.pem collector-key.pem ca-chain.pem; do
-        if [ -e "$SCRIPT_DIR/certs/$cert" ]; then
-            if [ ! -s "$SCRIPT_DIR/certs/$cert" ]; then
-                echo "Error: Bundled TLS certificate $SCRIPT_DIR/certs/$cert is empty." >&2
-                exit 1
-            fi
-            BUNDLE_CERTS=$((BUNDLE_CERTS + 1))
-        fi
-    done
-
-    if [ "$BUNDLE_CERTS" -ne 0 ] && [ "$BUNDLE_CERTS" -ne 3 ]; then
-        echo "Error: Bundle contains an incomplete TLS certificate set in $SCRIPT_DIR/certs." >&2
-        exit 1
-    fi
-
-    if [ "$BUNDLE_CERTS" -eq 0 ]; then
-        for cert in collector.pem collector-key.pem ca-chain.pem; do
-            if [ ! -s "$CERTS_DIR/$cert" ]; then
-                echo "Error: Bundle does not include TLS certificates and required host certificate $CERTS_DIR/$cert is missing or empty." >&2
-                echo "Provision $CERTS_DIR/collector.pem, $CERTS_DIR/collector-key.pem, and $CERTS_DIR/ca-chain.pem before running update.sh." >&2
-                exit 1
-            fi
-        done
-    fi
-
-    echo "Stopping $SERVICE_NAME..."
-    systemctl stop "$SERVICE_NAME" || true
-
-    echo "Creating directories..."
-    mkdir -p "$CERTS_DIR" "$CREDS_DIR" "$CONFIG_DIR"
-
-    echo "Installing credentials..."
-    cp "$SCRIPT_DIR/creds/nats.creds" "$CREDS_DIR/"
-    chmod 600 "$CREDS_DIR/nats.creds"
-
-    if [ "$BUNDLE_CERTS" -eq 3 ]; then
-        echo "Installing certificates..."
-        cp "$SCRIPT_DIR/certs/collector.pem" "$CERTS_DIR/"
-        cp "$SCRIPT_DIR/certs/collector-key.pem" "$CERTS_DIR/"
-        cp "$SCRIPT_DIR/certs/ca-chain.pem" "$CERTS_DIR/"
-        chmod 644 "$CERTS_DIR/collector.pem" "$CERTS_DIR/ca-chain.pem"
-        chmod 600 "$CERTS_DIR/collector-key.pem"
-    fi
-
-    echo "Installing configuration..."
-    #{install_config}
-
-    # Set ownership
-    if id -u serviceradar &>/dev/null; then
-        chown -R serviceradar:serviceradar "$CONFIG_DIR"
-    fi
-
-    echo "Starting $SERVICE_NAME..."
-    systemctl start "$SERVICE_NAME"
-
-    echo ""
-    echo "Update complete!"
-    echo ""
-    echo "Check service status:"
-    echo "  systemctl status $SERVICE_NAME"
-    echo ""
-    echo "View logs:"
-    echo "  journalctl -u $SERVICE_NAME -f"
+    /usr/local/bin/srctl enroll --force --collector-bundle "$SCRIPT_DIR" --config-file #{Shell.literal(Configuration.filename(package))}
+    systemctl restart "$SERVICE_NAME"
     """
   end
 
@@ -297,7 +205,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
 
   def generate_readme(package, tls_key_pem) do
     collector_type = to_string(package.collector_type)
-    service = service_type(package.collector_type)
+    service = Configuration.service_name(package.collector_type)
     config_files = Enum.map_join(Configuration.filenames(package), "\n", &"- `config/#{&1}` - Collector configuration")
     cert_contents = readme_cert_contents(package, tls_key_pem)
 
@@ -308,7 +216,6 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
         :netflow -> "2055 (UDP)"
         :sflow -> "6343 (UDP)"
         :otel -> "4317 (gRPC), 4318 (HTTP)"
-        _ -> "N/A"
       end
 
     edge_site_section = generate_edge_site_section(package)
@@ -323,20 +230,24 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     #{edge_site_section}
     ## Prerequisites
 
-    Install the collector package before using this bundle:
+    Install the collector package. Use the current `srctl` from your
+    ServiceRadar agent or the standalone `serviceradar-cli` package.
+    If the agent is already installed, update it to get the latest `srctl`.
 
     ```bash
     # Debian/Ubuntu
-    sudo apt install serviceradar-#{service}
+    sudo apt install #{service}
 
     # RHEL/CentOS
-    sudo dnf install serviceradar-#{service}
+    sudo dnf install #{service}
     ```
     #{readme_cert_prerequisite(cert_contents)}
     ## Quick Start
 
     Downloading this bundle redeems its single-use token. Review and back up the
-    installed configuration, private keys and NATS credentials, then run:
+    installed configuration, private keys and NATS credentials. The update
+    runs `srctl enroll --force` on this directory and restarts the service
+    after a successful installation.
 
     ```bash
     sudo ./update.sh
@@ -347,19 +258,20 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     URL for that deployment. Only use `--force` to replace files you have backed up.
 
     ```bash
-    read -r -p "Core API URL (https) " core_url
-    read -r -p "Trusted onboarding public key (base64) " onboarding_key
-    read -r -s -p "Single-use enrollment token " token
-    echo
-    sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY="$onboarding_key" /usr/local/bin/srctl enroll --force --core-url "$core_url" --token "$token"
-    unset token onboarding_key core_url
+    (
+      read -r -p "Core API URL (https) " core_url || exit 1
+      read -r -p "Trusted onboarding public key (base64) " onboarding_key || exit 1
+      read -r -s -p "Single-use enrollment token " SR_TOKEN || exit 1
+      echo
+      #{enrollment_command(service, :prompt)}
+    )
     ```
 
     ## Contents
 
-    - `creds/nats.creds` - NATS account credentials
+    - `creds/nats.creds` - NATS credentials installed at `#{NatsConnection.credentials_path()}`
     #{cert_contents}#{config_files}
-    - `update.sh` - Update script (copies files, restarts service)
+    - `update.sh` - Installs this bundle with srctl and restarts the collector
 
     ## Network Ports
 
@@ -374,10 +286,10 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
 
     ```bash
     # Service status
-    systemctl status serviceradar-#{service}
+    systemctl status #{service}
 
     # View logs
-    journalctl -u serviceradar-#{service} -f
+    journalctl -u #{service} -f
     ```
 
     ## Support

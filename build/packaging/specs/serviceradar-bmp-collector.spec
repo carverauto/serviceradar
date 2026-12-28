@@ -6,7 +6,7 @@ License:        Proprietary
 
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
-Requires:       serviceradar-cli
+Requires:       /usr/local/bin/srctl
 %{?systemd_requires}
 
 %description

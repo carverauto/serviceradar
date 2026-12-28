@@ -27,7 +27,7 @@ Commands:
   update-gateway    Manage service checks in gateway.json
   generate-tls     Generate mTLS certificates for ServiceRadar services
   generate-jwt-keys Generate RS256 keypair and update core.json
-  enroll           Enroll an edge agent or collector using an onboarding token
+  enroll           Enroll an agent or collector by token, or install an extracted collector bundle
   auth login       Authenticate via device-code flow (RFC 8628) and store the JWT
   auth status      Show stored logins without revealing tokens
   auth logout      Remove a stored login
@@ -96,14 +96,15 @@ Options for generate-jwt-keys:
 
 Options for enroll:
   -token string           Enrollment token (edgepkg-v3 or collectorpkg-v2)
+  -collector-bundle dir   Extracted collector bundle (requires --config-file, excludes --token)
   -core-url string        HTTPS Core API base URL override (otherwise uses the signed token URL)
   -host-ip string         Override detected host IP (agent enrollment only)
   -config string          Agent config path (default /etc/serviceradar/agent.json)
   -config-dir string      Collector config directory (default /etc/serviceradar)
-  -config-file string     Collector config filename override
+  -config-file string     Expected collector config filename (primary file for --collector-bundle)
   -cert-dir string        Certificate directory (default /etc/serviceradar/certs)
   -creds-dir string       Collector credentials directory (default /etc/serviceradar/creds)
-  -force                  Overwrite existing config/certs during enrollment
+  -force                  Replace existing configuration, certificates and credentials
   -ca-file string         CA bundle path for verifying the core API TLS cert
 
 Options for edge-package-download:

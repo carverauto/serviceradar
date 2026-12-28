@@ -18,8 +18,7 @@ func TestCollectorServiceCanReadPrivateAssetsAfterEnrollment(t *testing.T) {
 	}
 	owner := fileOwner{assign: true, uid: uid, gid: gid}
 	dir := t.TempDir()
-	source := filepath.Join(dir, "input")
-	require.NoError(t, os.WriteFile(source, []byte("synthetic-material"), 0o600))
+	material := []byte("synthetic-material")
 
 	for _, tc := range []struct {
 		name string
@@ -31,7 +30,7 @@ func TestCollectorServiceCanReadPrivateAssetsAfterEnrollment(t *testing.T) {
 		{"ca-chain.pem", 0o644},
 	} {
 		dest := filepath.Join(dir, tc.name)
-		require.NoError(t, owner.copyFile(source, dest, tc.mode))
+		require.NoError(t, owner.writeFile(dest, material, tc.mode))
 		assertOwnerAndMode(t, dest, uid, gid, tc.mode)
 	}
 

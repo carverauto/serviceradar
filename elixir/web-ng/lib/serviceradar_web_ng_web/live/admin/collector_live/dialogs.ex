@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
 
   import ServiceRadarWebNGWeb.ManagedDeploymentComponents
 
+  alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration
+
   def create_modal(assigns) do
     ~H"""
     <.ui_modal id="create_modal" on_cancel="close_create_modal">
@@ -30,7 +32,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
             </div>
           </div>
 
-          <%= if @download_token do %>
+          <%= if @created_install_command do %>
             <div class="space-y-3">
               <div class="text-sm font-medium">Enrollment Instructions</div>
 
@@ -48,11 +50,15 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                     `serviceradar-runtime-certs` secret.
                   </div>
                 <% else %>
+                  <p class="text-xs text-sr-muted mb-2">
+                    Use the current srctl from your ServiceRadar agent or the standalone
+                    serviceradar-cli package. If you have an agent, update it to get the latest srctl.
+                  </p>
                   <code class="text-xs">
                     # Debian/Ubuntu<br />
-                    sudo apt install serviceradar-{@created_package.collector_type}<br /><br />
+                    sudo apt install {Configuration.service_name(@created_package.collector_type)}<br /><br />
                     # RHEL/CentOS<br />
-                    sudo dnf install serviceradar-{@created_package.collector_type}
+                    sudo dnf install {Configuration.service_name(@created_package.collector_type)}
                   </code>
                 <% end %>
               </div>
@@ -68,14 +74,17 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                   </div>
                   <.ui_button
                     type="button"
-                    phx-click="copy_token"
-                    phx-value-token={@created_install_command}
+                    phx-click="copy_command"
                     size="xs"
                     variant="ghost"
                   >
-                    <.icon name="hero-clipboard-document" class="size-3" /> Copy
+                    <.icon name="hero-clipboard-document" class="size-3" /> Copy command
                   </.ui_button>
                 </div>
+                <p :if={@created_package.collector_type != :falcosidekick} class="text-xs mb-2">
+                  Back up the current configuration, credentials and keys. This command replaces
+                  existing files and restarts the collector.
+                </p>
                 <code class="font-mono text-xs break-all bg-sr-control p-2 rounded block">
                   {@created_install_command}
                 </code>
@@ -85,8 +94,11 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
             <div class={ui_alert_class(variant: "warning", class: "text-xs")}>
               <.icon name="hero-exclamation-triangle" class="size-4" />
               <span>
-                <strong>Save this command!</strong> The enrollment token expires in 24 hours
-                and can only be used once.
+                Paste the token when prompted. It expires in 24 hours and can be used once.
+                You can only copy it while this dialog is open.
+                <.ui_button type="button" phx-click="copy_token" size="xs" variant="ghost">
+                  <.icon name="hero-clipboard-document" class="size-3" /> Copy token
+                </.ui_button>
               </span>
             </div>
           <% else %>

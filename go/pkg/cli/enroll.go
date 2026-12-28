@@ -11,19 +11,40 @@ import (
 // RunEnroll handles the enroll subcommand.
 func RunEnroll(cfg *CmdConfig) error {
 	token := strings.TrimSpace(cfg.EnrollToken)
-	if token == "" {
-		return errEnrollTokenRequired
-	}
 
 	logf := func(format string, args ...interface{}) {
 		fmt.Printf(format+"\n", args...)
 	}
 
-	if edgeonboarding.IsStructuredToken(token) {
-		client, err := edgeonboarding.BuildHTTPClient(cfg.EnrollCAFile)
-		if err != nil {
-			return err
+	collector := edgeonboarding.CollectorEnrollOptions{
+		ConfigDir:     cfg.EnrollConfigDir,
+		ConfigFile:    cfg.EnrollConfigFile,
+		CertsDir:      cfg.EnrollCertDir,
+		CredsDir:      cfg.EnrollCredsDir,
+		SkipOverwrite: !cfg.EnrollForce,
+		Logf:          logf,
+	}
+	if cfg.EnrollCollectorBundle != "" {
+		if token != "" {
+			return errEnrollSource
 		}
+		if strings.TrimSpace(cfg.EnrollConfigFile) == "" {
+			return errEnrollBundleConfig
+		}
+
+		return edgeonboarding.InstallCollectorBundle(cfg.EnrollCollectorBundle, collector)
+	}
+
+	if token == "" {
+		return errEnrollSource
+	}
+
+	client, err := edgeonboarding.BuildHTTPClient(cfg.EnrollCAFile)
+	if err != nil {
+		return err
+	}
+
+	if edgeonboarding.IsStructuredToken(token) {
 		opts := edgeonboarding.EnrollOptions{
 			Token:         token,
 			CoreHost:      cfg.EnrollCoreURL,
@@ -38,21 +59,9 @@ func RunEnroll(cfg *CmdConfig) error {
 		return edgeonboarding.EnrollAgentFromToken(context.Background(), opts)
 	}
 
-	client, err := edgeonboarding.BuildHTTPClient(cfg.EnrollCAFile)
-	if err != nil {
-		return err
-	}
-	opts := edgeonboarding.CollectorEnrollOptions{
-		Token:         token,
-		BaseURL:       cfg.EnrollCoreURL,
-		ConfigDir:     cfg.EnrollConfigDir,
-		ConfigFile:    cfg.EnrollConfigFile,
-		CertsDir:      cfg.EnrollCertDir,
-		CredsDir:      cfg.EnrollCredsDir,
-		HTTPClient:    client,
-		SkipOverwrite: !cfg.EnrollForce,
-		Logf:          logf,
-	}
+	collector.Token = token
+	collector.BaseURL = cfg.EnrollCoreURL
+	collector.HTTPClient = client
 
-	return edgeonboarding.EnrollCollectorFromToken(context.Background(), opts)
+	return edgeonboarding.EnrollCollectorFromToken(context.Background(), collector)
 }

@@ -1,9 +1,7 @@
 package edgeonboarding
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -13,9 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
@@ -23,10 +19,8 @@ import (
 const (
 	collectorTokenV2Prefix = "collectorpkg-v2:"
 
-	bundleCollectorNATSCredsName  = "nats.creds"
 	defaultCollectorNATSCredsName = "nats-collector.creds"
-
-	legacySharedNATSCredsPath = "/etc/serviceradar/creds/nats.creds"
+	collectorCredsPath            = "/etc/serviceradar/creds/" + defaultCollectorNATSCredsName
 )
 
 var (
@@ -67,139 +61,146 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		return err
 	}
 
-	certsDir := defaultIfEmpty(opts.CertsDir, "/etc/serviceradar/certs")
-	credsDir := defaultIfEmpty(opts.CredsDir, "/etc/serviceradar/creds")
-	configDir := defaultIfEmpty(opts.ConfigDir, "/etc/serviceradar")
-	collectorCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
-
-	// --force can replace a file, but it cannot change which input the token installs.
-	expected, err := expectedCollectorConfigs(payload.ConfigFile, opts.ConfigFile)
+	target, err := prepareCollectorInstall(payload.ConfigFile, opts)
 	if err != nil {
 		return err
 	}
-	if opts.SkipOverwrite {
-		if err := checkCollectorDestinations(configDir, collectorCredsPath, expected); err != nil {
-			return err
-		}
-	}
-	hostCertState, err := collectorHostCertState(certsDir)
+	bundleURL := fmt.Sprintf("%s/api/collectors/%s/bundle", strings.TrimRight(payload.BaseURL, "/"), payload.PackageID)
+	files, err := downloadCollectorBundle(ctx, opts, bundleURL, target)
 	if err != nil {
 		return err
 	}
-	owner, err := collectorOwner(certsDir, credsDir, configDir)
-	if err != nil {
-		return err
-	}
-
-	baseURL := strings.TrimRight(payload.BaseURL, "/")
-	bundleURL := fmt.Sprintf("%s/api/collectors/%s/bundle", baseURL, payload.PackageID)
-
-	data, err := downloadCollectorBundle(ctx, opts, bundleURL, hostCertState, certsDir)
-	if err != nil {
-		return err
-	}
-
-	tempDir, err := extractCollectorBundle(data)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(tempDir) }()
-
-	rootDir, err := findBundleRoot(tempDir)
-	if err != nil {
-		return err
-	}
-
-	certsSrc := filepath.Join(rootDir, "certs")
-	credsSrc := filepath.Join(rootDir, "creds")
-	configSrc := filepath.Join(rootDir, "config")
-
-	configNames, err := collectCollectorConfigs(configSrc, expected)
-	if err != nil {
-		return err
-	}
-
-	credsFile := filepath.Join(credsSrc, bundleCollectorNATSCredsName)
-	if !nonEmptyFileExists(credsFile) {
-		return ErrCollectorBundleIncomplete
-	}
-
-	hasBundledCerts, err := validateCollectorCertificates(certsSrc, certsDir)
-	if err != nil {
-		return err
-	}
-
-	if opts.SkipOverwrite {
-		// A bundle can contain companion files beyond its signed primary name.
-		if err := checkCollectorDestinations(configDir, collectorCredsPath, configNames); err != nil {
-			return err
-		}
-		if hasBundledCerts && anyFileExists(certsDir, "collector.pem", "collector-key.pem", "ca-chain.pem") {
-			return fmt.Errorf("%w: %s", ErrCollectorCertsExist, certsDir)
-		}
-	}
-
-	if err := os.MkdirAll(certsDir, 0755); err != nil {
-		return fmt.Errorf("create certs dir: %w", err)
-	}
-	if err := os.MkdirAll(credsDir, 0755); err != nil {
-		return fmt.Errorf("create creds dir: %w", err)
-	}
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
-	}
-
-	if hasBundledCerts {
-		certFile := filepath.Join(certsSrc, "collector.pem")
-		keyFile := filepath.Join(certsSrc, "collector-key.pem")
-		caFile := filepath.Join(certsSrc, "ca-chain.pem")
-
-		if err := owner.copyFile(certFile, filepath.Join(certsDir, "collector.pem"), 0o644); err != nil {
-			return err
-		}
-		if err := owner.copyFile(keyFile, filepath.Join(certsDir, "collector-key.pem"), 0o600); err != nil {
-			return err
-		}
-		if err := owner.copyFile(caFile, filepath.Join(certsDir, "ca-chain.pem"), 0o644); err != nil {
-			return err
-		}
-	}
-	if err := owner.copyFile(credsFile, collectorCredsPath, 0o600); err != nil {
-		return err
-	}
-
-	writtenConfigs := make([]string, 0, len(configNames))
-	for _, configName := range configNames {
-		configFile := filepath.Join(configSrc, configName)
-		configBytes, err := rewriteCollectorConfigNATSCredsPath(configFile, collectorCredsPath)
-		if err != nil {
-			return err
-		}
-		dest := filepath.Join(configDir, configName)
-		if err := owner.writeFile(dest, configBytes, 0o644); err != nil {
-			return fmt.Errorf("write collector config: %w", err)
-		}
-		writtenConfigs = append(writtenConfigs, dest)
-	}
-
-	if opts.Logf != nil {
-		opts.Logf("Collector enrollment complete. Wrote %s, certs in %s, creds to %s", strings.Join(writtenConfigs, ", "), certsDir, collectorCredsPath)
-	}
-
-	return nil
+	return target.install(files)
 }
 
-func rewriteCollectorConfigNATSCredsPath(configFile, installedCredsPath string) ([]byte, error) {
-	configBytes, err := os.ReadFile(configFile)
-	if err != nil {
-		return nil, fmt.Errorf("read collector config: %w", err)
+// InstallCollectorBundle installs an already redeemed native bundle. It never
+// contacts Core or spends a second token. The caller selects the primary input.
+func InstallCollectorBundle(dir string, opts CollectorEnrollOptions) error {
+	if strings.TrimSpace(opts.Token) != "" || strings.TrimSpace(dir) == "" {
+		return fmt.Errorf("%w: choose either a collector directory or a token", ErrCollectorBundleIncomplete)
 	}
+	switch opts.ConfigFile {
+	case "flowgger.toml", "otel.toml", "flow-collector.json", "trapd.json":
+	default:
+		return fmt.Errorf("%w: --config-file must name the native collector input", ErrCollectorBundleIncomplete)
+	}
+	target, err := prepareCollectorInstall(opts.ConfigFile, opts)
+	if err != nil {
+		return err
+	}
+	files, err := readBundleDirectory(dir, target.bundlePaths())
+	if err != nil {
+		return err
+	}
+	return target.install(files)
+}
 
-	return bytes.ReplaceAll(
-		configBytes,
-		[]byte(legacySharedNATSCredsPath),
-		[]byte(installedCredsPath),
-	), nil
+type collectorInstall struct {
+	configDir, certsDir, credsPath string
+	configs                        []string
+	hostCerts                      string
+	owner                          fileOwner
+	skipOverwrite                  bool
+	logf                           func(string, ...any)
+}
+
+func prepareCollectorInstall(primary string, opts CollectorEnrollOptions) (*collectorInstall, error) {
+	names, err := expectedCollectorConfigs(primary, opts.ConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return nil, ErrCollectorBundleIncomplete
+	}
+	credsDir := defaultIfEmpty(opts.CredsDir, "/etc/serviceradar/creds")
+	dest := &collectorInstall{
+		configDir: defaultIfEmpty(opts.ConfigDir, "/etc/serviceradar"),
+		certsDir:  defaultIfEmpty(opts.CertsDir, "/etc/serviceradar/certs"),
+		credsPath: filepath.Join(credsDir, defaultCollectorNATSCredsName),
+		configs:   names, skipOverwrite: opts.SkipOverwrite, logf: opts.Logf,
+	}
+	// Refuse local conflicts before sending a single-use token to Core.
+	if err := dest.checkDestinations(); err != nil {
+		return nil, err
+	}
+	dest.hostCerts, err = collectorHostCertState(dest.certsDir)
+	if err != nil {
+		return nil, err
+	}
+	dest.owner, err = collectorOwner(dest.certsDir, credsDir, dest.configDir)
+	if err != nil {
+		return nil, err
+	}
+	return dest, nil
+}
+
+func (dest *collectorInstall) checkDestinations() error {
+	if !dest.skipOverwrite {
+		return nil
+	}
+	return checkCollectorDestinations(dest.configDir, dest.credsPath, dest.configs)
+}
+
+func (dest *collectorInstall) bundlePaths() []string {
+	certs := collectorCertNames()
+	paths := make([]string, 0, 1+len(certs)+len(dest.configs))
+	paths = append(paths, "creds/nats.creds")
+	for _, name := range certs {
+		paths = append(paths, "certs/"+name)
+	}
+	for _, name := range dest.configs {
+		paths = append(paths, "config/"+name)
+	}
+	return paths
+}
+
+func (dest *collectorInstall) validate(files bundleFiles) (bool, error) {
+	if len(files["creds/nats.creds"]) == 0 {
+		return false, ErrCollectorBundleIncomplete
+	}
+	for _, name := range dest.configs {
+		if len(files["config/"+name]) == 0 {
+			return false, fmt.Errorf("%w: missing or empty %s", ErrCollectorBundleIncomplete, name)
+		}
+	}
+	if err := dest.checkDestinations(); err != nil {
+		return false, err
+	}
+	return validateCollectorCertificates(files, dest.certsDir, dest.skipOverwrite)
+}
+
+func (dest *collectorInstall) install(files bundleFiles) error {
+	bundled, err := dest.validate(files)
+	if err != nil {
+		return err
+	}
+	if bundled {
+		for _, name := range collectorCertNames() {
+			mode := os.FileMode(0o644)
+			if name == "collector-key.pem" {
+				mode = 0o600
+			}
+			if err := dest.owner.writeFile(filepath.Join(dest.certsDir, name), files["certs/"+name], mode); err != nil {
+				return err
+			}
+		}
+	}
+	if err := dest.owner.writeFile(dest.credsPath, files["creds/nats.creds"], 0o600); err != nil {
+		return err
+	}
+	for _, name := range dest.configs {
+		data := files["config/"+name]
+		if dest.credsPath != collectorCredsPath {
+			data = bytes.ReplaceAll(data, []byte(collectorCredsPath), []byte(dest.credsPath))
+		}
+		if err := dest.owner.writeFile(filepath.Join(dest.configDir, name), data, 0o644); err != nil {
+			return fmt.Errorf("write collector config: %w", err)
+		}
+	}
+	if dest.logf != nil {
+		dest.logf("Collector enrollment complete. Wrote %s in %s, certs in %s, creds to %s", strings.Join(dest.configs, ", "), dest.configDir, dest.certsDir, dest.credsPath)
+	}
+	return nil
 }
 
 func parseCollectorToken(raw, overrideBaseURL string) (*collectorTokenPayload, error) {
@@ -272,114 +273,6 @@ func parseSignedCollectorToken(raw, overrideBaseURL string) (*collectorTokenPayl
 	return &payload, nil
 }
 
-func extractCollectorBundle(data []byte) (string, error) {
-	tempDir, err := os.MkdirTemp("", "serviceradar-collector-*")
-	if err != nil {
-		return "", fmt.Errorf("create temp dir: %w", err)
-	}
-
-	reader := bytes.NewReader(data)
-	gzr, err := gzip.NewReader(reader)
-	if err != nil {
-		_ = os.RemoveAll(tempDir)
-		return "", fmt.Errorf("open bundle gzip: %w", err)
-	}
-	defer func() { _ = gzr.Close() }()
-
-	tr := tar.NewReader(gzr)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			_ = os.RemoveAll(tempDir)
-			return "", fmt.Errorf("read bundle tar: %w", err)
-		}
-		if hdr == nil {
-			continue
-		}
-		if invalidArchivePath(hdr.Name) {
-			_ = os.RemoveAll(tempDir)
-			return "", ErrCollectorBundleIncomplete
-		}
-
-		target, err := safeBundlePath(tempDir, hdr.Name)
-		if err != nil {
-			_ = os.RemoveAll(tempDir)
-			return "", err
-		}
-		if hdr.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0755); err != nil {
-				_ = os.RemoveAll(tempDir)
-				return "", fmt.Errorf("create dir: %w", err)
-			}
-			continue
-		}
-
-		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-			_ = os.RemoveAll(tempDir)
-			return "", fmt.Errorf("create dir: %w", err)
-		}
-
-		file, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-		if err != nil {
-			_ = os.RemoveAll(tempDir)
-			return "", fmt.Errorf("create file: %w", err)
-		}
-
-		if _, err := io.Copy(file, tr); err != nil {
-			_ = file.Close()
-			_ = os.RemoveAll(tempDir)
-			return "", fmt.Errorf("write file: %w", err)
-		}
-		_ = file.Close()
-	}
-
-	return tempDir, nil
-}
-
-func findBundleRoot(dir string) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", fmt.Errorf("read bundle dir: %w", err)
-	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			return filepath.Join(dir, entry.Name()), nil
-		}
-	}
-
-	return "", ErrCollectorBundleIncomplete
-}
-
-func collectCollectorConfigs(configDir string, expected []string) ([]string, error) {
-	entries, err := os.ReadDir(configDir)
-	if err != nil {
-		return nil, ErrCollectorBundleIncomplete
-	}
-
-	var files []string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			files = append(files, entry.Name())
-		}
-	}
-
-	if len(files) == 0 {
-		return nil, ErrCollectorBundleIncomplete
-	}
-
-	for _, name := range expected {
-		if !slices.Contains(files, name) {
-			return nil, ErrCollectorBundleIncomplete
-		}
-	}
-
-	return files, nil
-}
-
 func defaultIfEmpty(value, fallback string) string {
 	if strings.TrimSpace(value) == "" {
 		return fallback
@@ -387,43 +280,12 @@ func defaultIfEmpty(value, fallback string) string {
 	return strings.TrimSpace(value)
 }
 
-func safeBundlePath(root, name string) (string, error) {
-	cleaned := path.Clean(name)
-	if cleaned == "." {
-		cleaned = ""
-	}
-	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
-		return "", ErrCollectorBundleIncomplete
-	}
-
-	target := filepath.Join(root, filepath.FromSlash(cleaned))
-	if target == root || strings.HasPrefix(target, root+string(os.PathSeparator)) {
-		return target, nil
-	}
-
-	return "", ErrCollectorBundleIncomplete
-}
-
-func invalidArchivePath(name string) bool {
-	cleaned := path.Clean(name)
-	if cleaned == "." {
-		cleaned = ""
-	}
-	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
-		return true
-	}
-	if strings.Contains(cleaned, "..") {
-		return true
-	}
-	return false
-}
-
-func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, bundleURL, hostCertState, certsDir string) ([]byte, error) {
+func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, bundleURL string, dest *collectorInstall) (bundleFiles, error) {
 	req, err := newBundleDownloadRequest(ctx, bundleURL, strings.TrimSpace(opts.Token))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set(hostCertsHeader, hostCertState)
+	req.Header.Set(hostCertsHeader, dest.hostCerts)
 	if opts.SkipOverwrite {
 		req.Header.Set(skipOverwriteHeader, "true")
 	} else {
@@ -441,7 +303,7 @@ func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, b
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if preflightErr := collectorPreflightError(resp, certsDir); preflightErr != nil {
+	if preflightErr := collectorPreflightError(resp, dest.certsDir); preflightErr != nil {
 		return nil, preflightErr
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -449,9 +311,9 @@ func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, b
 		return nil, fmt.Errorf("%w (%s): %s", ErrCollectorBundleDownloadFailed, resp.Status, strings.TrimSpace(string(body)))
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	files, err := readBundleArchive(resp.Body, dest.bundlePaths())
 	if err != nil {
-		return nil, fmt.Errorf("read bundle: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrCollectorBundleIncomplete, err)
 	}
-	return data, nil
+	return files, nil
 }

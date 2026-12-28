@@ -50,20 +50,28 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     script =
       script_path
       |> File.read!()
-      |> String.replace(~s([ "$EUID" -ne 0 ]), ~s([ "${SR_TEST_EUID:-$EUID}" -ne 0 ]))
-      |> String.replace(~s(CONFIG_DIR="/etc/serviceradar"), ~s(CONFIG_DIR="#{config}"))
+      |> String.replace(~s([ "$EUID" -ne 0 ]), ~s([ "$SR_TEST_EUID" -ne 0 ]))
+      |> String.replace("/usr/local/bin/srctl", "srctl")
 
     File.write!(script_path, script)
     File.write!(Path.join(bin, "systemctl"), stub_systemctl(log, service))
-    File.write!(Path.join(bin, "id"), "#!/bin/bash\nexit 1\n")
     File.chmod!(Path.join(bin, "systemctl"), 0o755)
-    File.chmod!(Path.join(bin, "id"), 0o755)
 
-    env =
-      System.get_env()
-      |> Map.put("PATH", bin <> ":" <> System.get_env("PATH", ""))
-      |> Map.put("SR_TEST_EUID", "0")
-      |> Map.to_list()
+    # Keep the real CLI argument parser, validation, ownership and file writes.
+    # Redirect only the installation destinations into this test's host tree.
+    File.write!(Path.join(bin, "srctl"), """
+    #!/bin/bash
+    exec "$SRCTL_BINARY" "$@" --config-dir "$SR_CONFIG" --creds-dir "$SR_CONFIG/creds" --cert-dir "$SR_CONFIG/certs"
+    """)
+
+    File.chmod!(Path.join(bin, "srctl"), 0o755)
+
+    env = [
+      {"PATH", bin <> ":" <> System.get_env("PATH", "")},
+      {"SR_TEST_EUID", "0"},
+      {"SR_CONFIG", config},
+      {"SRCTL_BINARY", srctl_binary()}
+    ]
 
     {output, status} = System.cmd("bash", [script_path], env: env, stderr_to_stdout: true)
 
@@ -72,6 +80,19 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     else
       {:error, {status, output, config}}
     end
+  end
+
+  defp srctl_binary do
+    binary =
+      System.get_env("SRCTL_BINARY") ||
+        Path.join([
+          System.get_env("TEST_SRCDIR", ""),
+          System.get_env("TEST_WORKSPACE", "_main"),
+          "go/cmd/cli/srctl_/srctl"
+        ])
+
+    assert File.regular?(binary), "Build //go/cmd/cli:srctl and set SRCTL_BINARY to its executable for Mix"
+    Path.expand(binary)
   end
 
   def assert_falcosidekick_runtime_certs_values(values_yaml) do
@@ -198,16 +219,8 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     File.write!(curl_log, "")
     File.write!(exec_log, "")
 
-    certs = Path.join(root, "certs")
-    File.mkdir_p!(certs)
-    for {name, body} <- Keyword.get(opts, :certificate_files, []), do: File.write!(Path.join(certs, name), body)
-    command = String.replace(command, "/etc/serviceradar/certs", certs)
-
     File.write!(archive, tarball)
     stub_deployment_tools(bin, exec_log, true)
-    # Stop the real updater at its service preflight, even under a root test runner.
-    File.write!(Path.join(bin, "systemctl"), "#!/bin/bash\nexit 1\n")
-    File.chmod!(Path.join(bin, "systemctl"), 0o755)
 
     curl = """
     #!/bin/bash
@@ -220,7 +233,7 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     sudo = """
     #!/bin/bash
     printf 'sudo %s\\n' "$*" >> "#{exec_log}"
-    exec "$@"
+    exit 1
     """
 
     File.write!(Path.join(bin, "curl"), curl)
@@ -238,6 +251,30 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     curl_args = curl_log |> File.read!() |> String.split("\n", trim: true)
     exec_lines = exec_log |> File.read!() |> String.split("\n", trim: true)
     {status, output, curl_args, exec_lines}
+  end
+
+  # Capture sudo's argv with expansion and shell quoting handled by Bash.
+  # No privileged commands or real network requests can run here.
+  def run_enrollment_command(command, opts \\ []) do
+    script = """
+    PATH=/nonexistent
+    sudo() {
+      printf '%s\\n' "$@"
+      if [ "$1" = env ]; then return #{Keyword.get(opts, :exit_status, 0)}; fi
+    }
+    ( #{command}
+    ) <<< "$SR_TEST_INPUT"
+    """
+
+    env = [
+      {"BASH_ENV", nil},
+      {"SR_TEST_INPUT", Keyword.get(opts, :input, "prompted-token")},
+      {"SERVICERADAR_DOWNLOAD_TOKEN", opts[:token]},
+      {"SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY", opts[:public_key]}
+    ]
+
+    {output, status} = System.cmd("bash", ["--noprofile", "--norc", "-c", script], env: env, stderr_to_stdout: true)
+    {status, String.split(output, "\n", trim: true)}
   end
 
   defp stub_systemctl(log, service) do
@@ -316,38 +353,24 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     [section | _] = String.split(quick_start, "## ", parts: 2)
     [[update], [enroll]] = Regex.scan(~r/```bash\n(.*?)```/s, section, capture: :all_but_first)
 
-    assert sudo_arguments(update) == ["./update.sh"]
+    assert {0, ["./update.sh"]} = run_enrollment_command(update)
+    input = "https://core.example.com\nsynthetic-public-key\nsynthetic-token"
 
-    assert sudo_arguments(enroll) == [
-             "env",
-             "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=synthetic-public-key",
-             "/usr/local/bin/srctl",
-             "enroll",
-             "--force",
-             "--core-url",
-             "https://core.example.com",
-             "--token",
-             "synthetic-token"
-           ]
-  end
+    enrollment = [
+      "env",
+      "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=synthetic-public-key",
+      "/usr/local/bin/srctl",
+      "enroll",
+      "--force",
+      "--core-url",
+      "https://core.example.com",
+      "--token",
+      "synthetic-token"
+    ]
 
-  # Exercise Bash quoting and input order without running an installer.
-  defp sudo_arguments(snippet) do
-    script = """
-    set -eu
-    PATH=/nonexistent
-    sudo() { printf '%s\\n' "$@"; }
-    {
-    #{snippet}
-    } <<'INPUT'
-    https://core.example.com
-    synthetic-public-key
-    synthetic-token
-    INPUT
-    """
-
-    assert {output, 0} = System.cmd("bash", ["--noprofile", "--norc", "-c", script], env: [{"BASH_ENV", nil}])
-    String.split(output, "\n", trim: true)
+    assert {7, ^enrollment} = run_enrollment_command(enroll, input: input, exit_status: 7)
+    assert {0, args} = run_enrollment_command(enroll, input: input)
+    assert args == enrollment ++ ["systemctl", "restart", "serviceradar-log-collector"]
   end
 
   def find_file(files, suffix) do

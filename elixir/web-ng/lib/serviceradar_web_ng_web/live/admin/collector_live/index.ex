@@ -149,10 +149,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
            socket
            |> assign(:created_package, package)
            |> assign(:created_download_token, download_token)
-           |> assign(
-             :created_install_command,
-             created_install_command(package, download_token, base_url)
-           )
+           |> assign(:created_install_command, CollectorBundleGenerator.update_command(package, base_url: base_url))
            |> load_packages(actor)
            |> put_flash(:info, "Collector package created")}
 
@@ -194,11 +191,21 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
      |> load_packages(actor)}
   end
 
-  def handle_event("copy_token", %{"token" => token}, socket) do
-    {:noreply,
-     socket
-     |> push_event("clipboard", %{text: token})
-     |> put_flash(:info, "Copied to clipboard")}
+  def handle_event(event, _params, socket) when event in ["copy_command", "copy_token"] do
+    text =
+      case event do
+        "copy_command" -> socket.assigns.created_install_command
+        "copy_token" -> socket.assigns.created_download_token
+      end
+
+    if socket.assigns.show_create_modal and is_binary(text) do
+      {:noreply,
+       socket
+       |> push_event("clipboard", %{text: text})
+       |> put_flash(:info, "Copied to clipboard")}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_event("refresh", _params, socket) do
@@ -371,10 +378,6 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
       {:ok, package} -> {:ok, package}
       {:error, error} -> {:error, error}
     end
-  end
-
-  defp created_install_command(package, download_token, base_url) do
-    CollectorBundleGenerator.update_command(package, download_token, base_url: base_url)
   end
 
   defp revoke_package(id, actor) do

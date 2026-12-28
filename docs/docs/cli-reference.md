@@ -139,8 +139,24 @@ Generates an RS256 keypair for signing API JWTs and updates `core.json`.
 
 ## `enroll`
 
-Enrolls an edge agent or collector against core using an onboarding token
-(`edgepkg-v3` or `collectorpkg-v2`).
+Use `--token` to enroll an agent or collector with Core. Downloading a native
+collector bundle redeems the single-use token. If you have already downloaded
+one, [install the extracted bundle](#install-an-extracted-collector-bundle).
+
+For native collectors, install the collector package first and run enrollment
+as root so the `serviceradar` account owns the installed files.
+
+**Back up existing files before running the update command from Settings or
+the bundle's `update.sh`.** Both commands pass `--force` to `srctl`, replacing
+configuration, NATS credentials, and any certificates and keys included in the
+bundle. They restart the collector after successful installation. When running
+`srctl` directly, add `--force` only after reviewing existing files, including
+package defaults, and restart the service yourself after enrollment.
+
+### Enroll with a signed token
+
+The native collector command in Settings uses `srctl enroll` with a
+`collectorpkg-v2` token. Agents use an `edgepkg-v3` token.
 
 Obtain the deployment's base64 Ed25519 onboarding public key from its
 operator or the authenticated package creation response when provided.
@@ -158,37 +174,57 @@ unset token onboarding_key core_url
 
 | Flag | Description |
 |------|-------------|
-| `-token` | Enrollment token. |
+| `-token` | Single-use enrollment token. Choose either this or `-collector-bundle`. |
+| `-collector-bundle` | Directory containing a trusted extracted collector bundle. Requires `-config-file`. |
 | `-core-url` | Explicit HTTPS Core API base URL. When supplied, it overrides the URL embedded in the signed token; otherwise the embedded URL is used. |
 | `-host-ip` | Override the detected host IP (agent enrollment). |
 | `-config` | Agent config path (default `/etc/serviceradar/agent.json`). |
-| `-config-dir` / `-config-file` | Collector destination directory and expected filename. Enrollment installs all configuration files in the bundle. |
+| `-config-dir` | Collector configuration destination (default `/etc/serviceradar`). |
+| `-config-file` | Expected collector filename. For an extracted bundle, specify the primary input file. |
 | `-cert-dir` | Certificate directory (default `/etc/serviceradar/certs`). |
 | `-creds-dir` | Collector credentials directory (default `/etc/serviceradar/creds`). |
 | `-force` | Allow replacement of configuration, bundled certificates and keys, and collector NATS credentials. |
 | `-ca-file` | CA bundle for verifying the core API TLS certificate. |
 
-For native collectors, install the package first and run enrollment as root
-so the `serviceradar` account owns the installed files. The log collector
-package enables both inputs by default. Enrollment replaces `log-collector.toml`
-with a launcher that enables only the selected input and installs its matching
-`flowgger.toml` or `otel.toml`. Review and back up existing files before using
-`--force` to replace package defaults. Add `--force` to the enrollment command
-only after that review. If you downloaded a collector bundle, its token has
-already been redeemed. Use `sudo ./update.sh` from the extracted bundle.
-
-If you specify `--config-file`, use the filename in the signed token or its
+With `--token`, the optional `--config-file` must name the signed input or its
 `log-collector.toml` launcher. For example, an OTEL package accepts `otel.toml`
 and `log-collector.toml`. Selecting `flowgger.toml` fails before sending the
 token, even with `--force`.
 
 If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
-and `ca-chain.pem` in the certificate directory first. Both `srctl` and the
-update command in Settings report whether those files are present and nonempty
-before the server redeems the single-use token. If a required file is missing
-or empty, provision it and retry with the same token.
+and `ca-chain.pem` in the certificate directory first. `srctl` reports whether
+those files are present and nonempty before the server redeems the token.
+If a required file is missing or empty, provision it and retry with the same token.
 
-`srctl` also checks for local file conflicts. It installs `nats-collector.creds`
+### Install an extracted collector bundle
+
+From the trusted extracted directory, run `sudo ./update.sh` or invoke its
+`srctl` installer directly. For a syslog collector, run
+
+```bash
+sudo /usr/local/bin/srctl enroll --collector-bundle . --config-file flowgger.toml
+```
+
+Choose the primary filename under `config/` that matches your input.
+
+| Input | `--config-file` |
+|-------|-----------------|
+| Syslog | `flowgger.toml` |
+| OpenTelemetry | `otel.toml` |
+| SNMP traps | `trapd.json` |
+| Flows | `flow-collector.json` |
+
+The local installer reads the extracted files
+without contacting Core or requiring an onboarding public key. Keep the
+directory private because it contains credentials.
+
+### Native collector files
+
+Both enrollment paths use the same installer. For the log collector, it replaces
+`log-collector.toml` with a launcher that enables only the selected input
+and installs the matching `flowgger.toml` or `otel.toml`.
+
+`srctl` checks for local file conflicts. It installs `nats-collector.creds`
 in the credentials directory and sets mode `0600` on it and any bundled private key.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).

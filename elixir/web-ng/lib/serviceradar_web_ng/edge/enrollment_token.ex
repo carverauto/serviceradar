@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNG.Edge.EnrollmentToken do
   Tokens are always signed and fail closed when the signing key is unavailable.
   """
 
+  alias ServiceRadarWebNG.Shell
   alias ServiceRadarWebNG.Web.EndpointConfig
 
   @default_expiry_hours 24
@@ -107,22 +108,28 @@ defmodule ServiceRadarWebNG.Edge.EnrollmentToken do
   end
 
   @doc """
-  Generates a CLI command for the given token.
+  Generates a native enrollment command. The caller reads SR_TOKEN at runtime.
+  The downloaded README prompts for its own trusted Core URL and key.
   """
-  @spec cli_command(String.t()) :: String.t()
-  def cli_command(token), do: cli_command(token, "<your-serviceradar-url>")
+  @spec cli_command(String.t() | :prompt) :: String.t()
+  def cli_command(:prompt), do: enrollment_command(~S("$core_url"), ~S("$onboarding_key"))
 
-  @spec cli_command(String.t(), String.t()) :: String.t()
-  def cli_command(token, core_url) do
-    command = "/usr/local/bin/srctl enroll --core-url #{core_url} --token #{token}"
+  def cli_command(core_url) when is_binary(core_url) do
+    key =
+      case fetch_key([], :public_key, :onboarding_token_public_key) do
+        {:ok, value} ->
+          Shell.literal(value)
 
-    case Application.get_env(:serviceradar_web_ng, :onboarding_token_public_key) do
-      public_key when is_binary(public_key) and public_key != "" ->
-        "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=#{public_key} #{command}"
+        {:error, :missing_signing_key} ->
+          ~S("${SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY:?Set the trusted onboarding public key}")
+      end
 
-      _ ->
-        command
-    end
+    enrollment_command(Shell.literal(core_url), key)
+  end
+
+  defp enrollment_command(url, key) do
+    "sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=#{key} " <>
+      ~s(/usr/local/bin/srctl enroll --force --core-url #{url} --token "$SR_TOKEN")
   end
 
   @doc """

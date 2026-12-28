@@ -5,6 +5,10 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.LogCollectorLauncher
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.NatsConnection
 
+  def service_name(type) when type in [:flowgger, :otel], do: "serviceradar-log-collector"
+  def service_name(type) when type in [:netflow, :sflow], do: "serviceradar-flow-collector"
+  def service_name(:trapd), do: "serviceradar-trapd"
+
   def filename(package) do
     case package.collector_type do
       :flowgger -> "flowgger.toml"
@@ -238,7 +242,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     stream = "events"
     timeout_secs = 30
     #{if domain, do: "domain = #{encode_toml_value(domain)}"}
-    #{if opts[:managed_tls], do: "", else: "creds_file = \"/etc/serviceradar/creds/nats.creds\""}
+    #{if opts[:managed_tls], do: "", else: "creds_file = #{encode_toml_value(NatsConnection.credentials_path())}"}
 
     [nats.tls]
     #{managed_otel_security(opts) || download_otel_security()}
@@ -251,7 +255,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
     nats_tls_ca_file = "/etc/serviceradar/certs/ca-chain.pem"
     nats_tls_cert = "/etc/serviceradar/certs/collector.pem"
     nats_tls_key = "/etc/serviceradar/certs/collector-key.pem"
-    nats_creds_file = "/etc/serviceradar/creds/nats.creds"
+    nats_creds_file = #{encode_toml_value(NatsConnection.credentials_path())}
 
     [grpc]
     listen_addr = "127.0.0.1:50044"
@@ -291,7 +295,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
           "listen_addr" => listen_addr,
           "nats_url" => nats_url,
           "partition" => site,
-          "nats_creds_file" => "/etc/serviceradar/creds/nats.creds",
+          "nats_creds_file" => NatsConnection.credentials_path(),
           "nats_security" => %{
             "mode" => "mtls",
             "cert_file" => "/etc/serviceradar/certs/collector.pem",
@@ -355,7 +359,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
           ca_file: "/etc/serviceradar/certs/ca-chain.pem"
         }
 
-        {%{mode: "mtls", tls: tls}, "/etc/serviceradar/creds/nats.creds"}
+        {%{mode: "mtls", tls: tls}, NatsConnection.credentials_path()}
 
       tls ->
         security = %{mode: "mtls", tls: tls, cert_policy_file: opts[:policy_file]}

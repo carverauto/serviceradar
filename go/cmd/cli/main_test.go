@@ -4,11 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestAnsibleCompanion(t *testing.T) {
+func srctlBinary(t *testing.T) string {
+	t.Helper()
 	binary := os.Getenv("SRCTL_BINARY")
 	if binary == "" {
 		binary = filepath.Join(t.TempDir(), "srctl")
@@ -19,6 +21,11 @@ func TestAnsibleCompanion(t *testing.T) {
 		binary = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), binary)
 	}
 
+	return binary
+}
+
+func TestAnsibleCompanion(t *testing.T) {
+	binary := srctlBinary(t)
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 
@@ -52,4 +59,80 @@ func TestAnsibleCompanion(t *testing.T) {
 
 	t.Setenv("PATH", aliasDir+string(os.PathListSeparator)+dir)
 	run(1, "install @carverauto/serviceradar-cli")
+}
+
+func TestEnrollCollectorBundle(t *testing.T) {
+	binary := srctlBinary(t)
+	t.Setenv("SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY", "")
+	source, dest := t.TempDir(), t.TempDir()
+	config := filepath.Join(dest, "config")
+	certs := filepath.Join(dest, "certificates")
+	creds := filepath.Join(dest, "credentials")
+
+	for name, content := range map[string]string{
+		"config/otel.toml":          "[nats]\ncreds_file = \"/etc/serviceradar/creds/nats-collector.creds\"\n",
+		"config/log-collector.toml": "[rules.nats]\ncreds_file = \"/etc/serviceradar/creds/nats-collector.creds\"\n",
+		"creds/nats.creds":          "synthetic-collector-credentials",
+		"certs/collector.pem":       "synthetic-certificate",
+		"certs/collector-key.pem":   "synthetic-key",
+		"certs/ca-chain.pem":        "synthetic-ca",
+	} {
+		path := filepath.Join(source, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// An offline install must work even when the Core TLS CA is unavailable.
+	args := []string{"enroll", "--collector-bundle", source, "--config-dir", config,
+		"--cert-dir", certs, "--creds-dir", creds, "--ca-file", filepath.Join(dest, "missing.pem")}
+	run := func(code int, message string, flags ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), binary, slices.Concat(args, flags)...)
+		output, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || !strings.Contains(string(output), message) {
+			t.Fatalf("enroll %v expected status %d and %q, got %v with %q", flags, code, message, err, output)
+		}
+	}
+
+	run(1, "requires --config-file")
+	run(1, "exactly one", "--token", "edgepkg-v3:synthetic", "--config-file", "otel.toml")
+	if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
+		t.Fatalf("invalid enrollment touched destination: %v, %v", entries, err)
+	}
+
+	run(0, "", "--config-file", "otel.toml")
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	installedCreds := filepath.Join(creds, "nats-collector.creds")
+	for _, name := range []string{"otel.toml", "log-collector.toml"} {
+		if got := read(filepath.Join(config, name)); !strings.Contains(got, installedCreds) {
+			t.Fatalf("%s does not reference the installed credentials", name)
+		}
+	}
+	if read(installedCreds) != "synthetic-collector-credentials" || read(filepath.Join(certs, "collector-key.pem")) != "synthetic-key" {
+		t.Fatal("missing or incorrect collector identity")
+	}
+
+	if err := os.WriteFile(installedCreds, []byte("local-customization"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(1, "--force", "--config-file", "otel.toml")
+	if read(installedCreds) != "local-customization" {
+		t.Fatal("replaced local credentials without --force")
+	}
+	run(0, "", "--config-file", "otel.toml", "--force")
+	if read(installedCreds) != "synthetic-collector-credentials" {
+		t.Fatal("--force did not replace the installed credentials")
+	}
 }

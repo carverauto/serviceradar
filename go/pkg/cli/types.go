@@ -68,6 +68,7 @@ type CmdConfig struct {
 	EdgeJoinTTLSeconds         int
 	EdgeDownloadTTLSeconds     int
 	EnrollToken                string
+	EnrollCollectorBundle      string
 	EnrollCoreURL              string
 	EnrollHostIP               string
 	EnrollConfigPath           string

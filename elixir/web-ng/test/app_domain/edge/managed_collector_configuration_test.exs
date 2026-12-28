@@ -253,8 +253,8 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
       assert config["security"]["tls"]["cert_file"] == "/etc/serviceradar/certs/collector.pem"
       assert config["security"]["tls"]["key_file"] == "/etc/serviceradar/certs/collector-key.pem"
       assert config["security"]["tls"]["ca_file"] == "/etc/serviceradar/certs/ca-chain.pem"
-      assert config["nats_creds_file"] == "/etc/serviceradar/creds/nats.creds"
-      assert File.read!(Path.join(installed, "creds/nats.creds")) == "example-creds"
+      assert config["nats_creds_file"] == Path.join(installed, "creds/nats-collector.creds")
+      assert File.read!(Path.join(installed, "creds/nats-collector.creds")) == "example-creds"
 
       for path <- Map.values(config["security"]["tls"]) do
         assert File.regular?(installed_path(installed, path))
@@ -265,8 +265,7 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
              ]
 
       log = File.read!(Path.join(installed, "systemctl.log"))
-      assert log =~ "stop serviceradar-flow-collector"
-      assert log =~ "start serviceradar-flow-collector"
+      assert log == "list-unit-files\nrestart serviceradar-flow-collector\n"
 
       assert ManagedComponentNatsPermissions.for_package(package) == %{
                publish_allow: [

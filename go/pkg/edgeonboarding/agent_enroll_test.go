@@ -52,25 +52,14 @@ func TestExtractBundleReadsOptionalOverridesFile(t *testing.T) {
 	assert.Equal(t, "SAFE_SETTING=test-key\n", string(payload.EnvOverrides))
 }
 
-func TestExtractBundleReadsOptionalNATSCredsFile(t *testing.T) {
+func TestExtractAgentBundleIgnoresCollectorCredentials(t *testing.T) {
 	t.Parallel()
 
-	credsContent := "-----BEGIN NATS USER JWT-----\ntoken\n------END NATS USER JWT------\n"
-
-	payload, err := extractBundle(
-		testAgentBundleWith(t, withNATSCreds(credsContent)),
-	)
+	plain, err := extractBundle(testAgentBundleWith(t))
 	require.NoError(t, err)
-
-	assert.Equal(t, credsContent, string(payload.NATSCreds))
-}
-
-func TestExtractBundleNATSCredsIsOptional(t *testing.T) {
-	t.Parallel()
-
-	payload, err := extractBundle(testAgentBundle(t, ""))
+	withExtra, err := extractBundle(testAgentBundleWith(t, withNATSCreds("collector-only")))
 	require.NoError(t, err)
-	assert.Empty(t, payload.NATSCreds, "bundle without nats.creds must still parse cleanly")
+	require.Equal(t, plain, withExtra)
 }
 
 func TestResolveAgentNATSCredsPathFallsBackToDefault(t *testing.T) {

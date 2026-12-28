@@ -5,6 +5,9 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.NatsConnection do
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadar.Edge.NatsLeafConfigGenerator
 
+  # srctl installs an identity scoped to the collector, separate from the agent.
+  def credentials_path, do: "/etc/serviceradar/creds/nats-collector.creds"
+
   defp default_nats_url do
     Application.get_env(:serviceradar_web_ng, :nats_url, "nats://nats:4222")
   end

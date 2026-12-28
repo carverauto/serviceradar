@@ -15,12 +15,16 @@ agent, NATS, CLI helper, and collectors.
 RELEASE_PACKAGES = [
     "agent",
     "nats",
-    "cli",  # dependency of flow-collector / bmp-collector packages
+    "cli",  # installed with the native collector packages
     "log-collector",
     "flow-collector",
     "bmp-collector",
     "trapd",
 ]
+
+# The agent already ships srctl. Either package can supply the executable.
+_COLLECTOR_DEB_DEPENDS = ["systemd", "serviceradar-cli | serviceradar-agent"]
+_COLLECTOR_RPM_REQUIRES = ["systemd", "/usr/local/bin/srctl"]
 
 PACKAGES = {
     "agent": {
@@ -284,8 +288,8 @@ PACKAGES = {
         "architecture": "amd64",
         "section": "net",
         "priority": "optional",
-        "deb_depends": ["systemd"],
-        "rpm_requires": ["systemd"],
+        "deb_depends": _COLLECTOR_DEB_DEPENDS,
+        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
         "binary": {
             "target": "//rust/trapd:trapd",
             "dest": "/usr/local/bin/serviceradar-trapd",
@@ -315,8 +319,8 @@ PACKAGES = {
         "architecture": "amd64",
         "section": "utils",
         "priority": "optional",
-        "deb_depends": ["systemd"],
-        "rpm_requires": ["systemd"],
+        "deb_depends": _COLLECTOR_DEB_DEPENDS,
+        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
         "binary": {
             "target": "//rust/log-collector:log-collector",
             "dest": "/usr/local/bin/serviceradar-log-collector",
@@ -360,8 +364,8 @@ PACKAGES = {
         "architecture": "amd64",
         "section": "net",
         "priority": "optional",
-        "deb_depends": ["systemd", "serviceradar-cli"],
-        "rpm_requires": ["systemd", "serviceradar-cli"],
+        "deb_depends": _COLLECTOR_DEB_DEPENDS,
+        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
         "binary": {
             "target": "//rust/flow-collector:flow-collector",
             "dest": "/usr/local/bin/serviceradar-flow-collector",
@@ -391,8 +395,8 @@ PACKAGES = {
         "architecture": "amd64",
         "section": "net",
         "priority": "optional",
-        "deb_depends": ["systemd", "serviceradar-cli"],
-        "rpm_requires": ["systemd", "serviceradar-cli"],
+        "deb_depends": _COLLECTOR_DEB_DEPENDS,
+        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
         "binary": {
             "target": "//rust/bmp-collector:bmp-collector",
             "dest": "/usr/local/bin/serviceradar-bmp-collector",

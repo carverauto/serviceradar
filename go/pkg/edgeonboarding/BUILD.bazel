@@ -6,6 +6,7 @@ go_library(
         "agent_enroll.go",
         "agent_enroll_assets.go",
         "agent_enroll_config.go",
+        "bundle_archive.go",
         "bundle_request.go",
         "collector_enroll.go",
         "collector_install.go",
@@ -29,6 +30,7 @@ go_test(
     name = "edgeonboarding_test",
     srcs = [
         "agent_enroll_test.go",
+        "collector_bundle_test.go",
         "collector_enroll_test.go",
         "collector_install_test.go",
         "collector_install_unix_test.go",
