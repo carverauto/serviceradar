@@ -5,9 +5,8 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
   alias ServiceRadar.EventWriter.Config.Sizing
   alias ServiceRadar.EventWriter.Config.Streams
 
-  # Durables earlier releases created that nothing consumes any more. The shared
-  # pipeline deletes them once its own consumers are ready, so they do not sit
-  # on the server as dead state with an ever-growing pending count.
+  # The reconciler removes unused durables after provisioning to prevent
+  # pending counts from growing on consumers that no longer have a reader.
   @retired_consumers [
     # Core's standalone log promotion consumer. The LOGS consumer already
     # promotes every log on the same stream, so the two promoted each processed
@@ -17,8 +16,6 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
     %{stream_name: "events", consumer_name: "db-event-writer"},
     # The retired zen rules engine; the LOGS consumer reads its logs.* subjects.
     %{stream_name: "events", consumer_name: "zen-consumer"},
-    # EventWriter's former FLOW_ATTRIBUTION stream config; EVENTS now reads
-    # events.flow.attribution and routes it to the :flow_attribution batcher.
     %{stream_name: "events", consumer_name: "serviceradar-event-writer-flow-attribution"},
     %{stream_name: "events", consumer_name: "serviceradar-event-writer-bmp-causal"}
   ]
@@ -162,7 +159,6 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
       end
     end)
 
-    # Pull inboxes are connection-global (one Gnat per producer).
     pull_keys =
       Enum.map(streams, fn stream ->
         suffix =

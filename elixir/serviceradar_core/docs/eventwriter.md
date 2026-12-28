@@ -31,6 +31,11 @@ Core must agree on the durable prefix (`EVENT_WRITER_CONSUMER_NAME`).
 Changing a durable name creates a separate consumer with its own delivery
 position. Keep the configured prefix stable.
 
+For additional raw flow subjects, set `EVENT_WRITER_FLOW_EXTRA_SUBJECTS`
+to the same comma-separated list on Core and the Rust writer. Use concrete
+subjects under `flows.raw.` so the writer binds to each durable Core creates.
+Compose passes the same value to both services.
+
 ## Connection checks
 
 By default Core uses its NATS connection for provisioning. When using

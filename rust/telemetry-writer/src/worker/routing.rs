@@ -14,16 +14,15 @@
 
 //! Durable bindings and subject-to-dataset routing.
 //!
-//! The binding table mirrors the streams core's `ConsumerReconciler` creates
-//! (`event_writer/config.ex`); durable names keep EventWriter's
-//! `<base>-<sanitized consumer name>` form so cursors carry over (design D1).
-//! Subject routing mirrors `EventWriter.Pipeline.batcher_rules/0`.
+//! Core provisions shared durables through `ConsumerReconciler` and ordered
+//! durables through `StateStreamReconciler`. Preserve the durable naming
+//! convention so existing delivery cursors carry over (design D1).
 
 use crate::tables::DatasetId;
 mod otlp;
 pub(super) use otlp::delivery_dataset;
 
-/// Durable consumer base name shared with the Elixir EventWriter.
+/// Durable consumer base name shared with Core.
 pub const DEFAULT_CONSUMER_BASE: &str = "serviceradar-event-writer";
 
 /// Number of ordered shard consumers per high-volume alert-feeding stream
@@ -69,7 +68,7 @@ const fn sharded(stream: &'static str, consumer: &'static str, dataset: DatasetI
     }
 }
 
-/// Every durable EventWriter consumes today.
+/// Static bindings. Extra raw flow subjects generate additional durables at runtime.
 pub const BINDINGS: &[Binding] = &[
     sharded("events", "EVENTS", DatasetId::Events),
     b("events", "PDNS_OCSF", DatasetId::PowerDns),

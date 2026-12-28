@@ -1,13 +1,8 @@
 defmodule ServiceRadar.EventWriter.ConsumerSetup do
   @moduledoc """
-  NATS plumbing shared by the two halves of EventWriter consumer setup.
-
-  `ServiceRadar.EventWriter.ConsumerReconciler` runs once per deployment, on the
-  coordinator, and creates or reconciles every stream and durable consumer.
-  `ServiceRadar.EventWriter.Producer` runs in every core replica and only binds
-  to those durables. Both open their own unlinked NATS connection, name a
-  configured stream's durable the same way, check that the stream it resolved to
-  is the one a flow consumer must use, and describe a failure in the same terms.
+  NATS connection, durable naming and stream checks for
+  `ServiceRadar.EventWriter.ConsumerReconciler`. The Rust writer binds to
+  the provisioned durables using the same naming convention.
   """
 
   alias ServiceRadar.EventWriter.Config

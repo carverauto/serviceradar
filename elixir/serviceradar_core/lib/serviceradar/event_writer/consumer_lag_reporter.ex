@@ -2,10 +2,9 @@ defmodule ServiceRadar.EventWriter.ConsumerLagReporter do
   @moduledoc """
   Periodically emits JetStream durable consumer backlog telemetry.
 
-  The EventWriter producer exposes local Broadway/backpressure state. This
-  process emits the server-side view so operators can distinguish a controlled
-  pull-consumer slowdown from an accumulating JetStream backlog. It also polls
-  each consumer's JetStream stream once per interval. For flow and edge-record
+  Core polls JetStream for the Rust writer's shared and leased durables,
+  including each ordered shard and the separate SNMP trap consumer. It polls
+  each stream once per interval. For flow and edge-record
   consumers it combines MaxBytes/current bytes plus MaxAge/oldest
   retained-message age into the retention-risk telemetry event, and it keeps the latest state
   of each edge-record durable in `ServiceRadar.Edge.PipelineStats`.
