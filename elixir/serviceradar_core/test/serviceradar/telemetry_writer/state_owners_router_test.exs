@@ -447,6 +447,82 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       assert {:ok, :duplicate} = AnalyticsDefaults.insert_transition(rec, %{}, FakeRepo)
       assert_received {:insert, ^expected_time}
     end
+
+    test "handles scalar string fields where nested maps are expected without raising FunctionClauseError" do
+      parent = self()
+      ts_ns = 1_765_500_000_123_000_000
+
+      Process.put(:fake_router_repo_query, fn _sql, params ->
+        send(parent, {:repo_params, params})
+
+        case params do
+          [_, _, "sr:dev-str:cpu", detector, device_uid, "open", _, 300, _, _, _] ->
+            assert detector == "edge-collector-a"
+            assert device_uid == "sr:dev-str"
+            {:ok, %{rows: [["ep-str", "", nil, false]]}}
+
+          _ ->
+            {:ok, %{num_rows: 1}}
+        end
+      end)
+
+      meta = %{
+        "source" => "anomaly",
+        "collector" => "edge-collector-a",
+        "producer_id" => "edge-agent-a",
+        "explainability" => "not-a-map",
+        "anomaly" => "also-not-a-map",
+        "device" => "still-not-a-map",
+        "source_identity" => "not-a-map",
+        "device_uid" => "sr:dev-str",
+        "message" => "CPU spike"
+      }
+
+      payload = %{
+        series_key: "sr:dev-str:cpu",
+        transition_kind: "open",
+        severity: "high",
+        observed_at_ns: ts_ns,
+        payload_json: Jason.encode!(meta)
+      }
+
+      ctx = %{
+        series_key: "sr:dev-str:cpu",
+        transition: "open",
+        flap_window_seconds: 300,
+        source_subject: "signals.analytics.predictions.example"
+      }
+
+      assert {:ok, decision} = AnalyticsDefaults.upsert_episode(payload, ctx, FakeRepo)
+      assert decision.detector == "edge-collector-a"
+      assert decision.device_uid == "sr:dev-str"
+
+      record = AnalyticsDefaults.build_transition_record(payload, ctx, decision)
+      assert record.detector == "edge-collector-a"
+      assert record.device_uid == "sr:dev-str"
+      assert record.reason == "CPU spike"
+      assert record.producer_uid == "edge-agent-a"
+
+      event = AnalyticsDefaults.build_prediction_event(record, payload, ctx, decision)
+      assert event.device == %{uid: "sr:dev-str"}
+      assert event.detector == "edge-collector-a"
+      assert event.producer_uid == "edge-agent-a"
+      assert event.reason == "CPU spike"
+
+      finding_payload = %{
+        entity_key: "sr:dev-str",
+        finding_id: "CVE-2026-0099",
+        version_fence: 1,
+        observed_at_ns: ts_ns,
+        payload_json: Jason.encode!(%{"device" => "not-a-map", "device_uid" => "sr:dev-str"})
+      }
+
+      assert {:ok, %{device: %{uid: "sr:dev-str"}}} =
+               InventoryDefaults.upsert_finding(finding_payload, FakeRepo)
+
+      assert_received {:repo_params, _}
+      assert_received {:repo_params, _}
+    end
   end
 
   defp uuidv5(namespace, name) do

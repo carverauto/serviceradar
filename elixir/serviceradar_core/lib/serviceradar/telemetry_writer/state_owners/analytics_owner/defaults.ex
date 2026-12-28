@@ -108,8 +108,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
     episode_uid = episode_uid(meta, payload, ctx)
     finding_uid = string_or(meta["finding_uid"], episode_uid)
 
-    detector =
-      string_or(meta["detector"] || get_in(meta, ["source", "collector"]), "edge_anomaly")
+    detector = detector(meta)
 
     device_uid =
       string_or(
@@ -185,23 +184,24 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
             device_uid(meta),
             "unknown"
           ),
-      detector:
-        Map.get(decision, :detector) ||
-          string_or(meta["detector"] || get_in(meta, ["source", "collector"]), "edge_anomaly"),
+      detector: Map.get(decision, :detector) || detector(meta),
       metric_name: non_empty(meta["metric_name"]),
       if_index: non_neg_int(meta["if_index"]),
       observed_at: observed_at,
       transition: ctx.transition,
       reason:
-        non_empty(
-          meta["reason"] || get_in(meta, ["explainability", "reason"]) ||
-            get_in(meta, ["anomaly", "reason"]) || meta["message"]
-        ),
+        non_empty(meta["reason"]) ||
+          non_empty(nested_get(meta, ["explainability", "reason"])) ||
+          non_empty(nested_get(meta, ["anomaly", "reason"])) ||
+          non_empty(meta["message"]),
       evidence: meta["anomaly"] || meta["explainability"] || meta,
       producer_uid:
         string_or(
-          meta["producer_uid"] || get_in(meta, ["source_identity", "agent_id"]) ||
-            get_in(meta, ["source", "collector"]),
+          non_empty(meta["producer_uid"]) ||
+            non_empty(nested_get(meta, ["source_identity", "agent_id"])) ||
+            non_empty(meta["producer_id"]) ||
+            non_empty(meta["collector"]) ||
+            non_empty(nested_get(meta, ["source", "collector"])),
           "edge:#{episode_uid}"
         )
     }
@@ -341,10 +341,21 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
   defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
   defp non_neg_int(_), do: nil
 
-  defp device_uid(meta) do
-    non_empty(get_in(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
-      non_empty(meta["device_id"]) || get_in(meta, ["source_identity", "entity_uid"])
+  defp detector(meta) do
+    string_or(
+      non_empty(meta["detector"]) || non_empty(meta["collector"]) ||
+        non_empty(nested_get(meta, ["source", "collector"])),
+      "edge_anomaly"
+    )
   end
+
+  defp device_uid(meta) do
+    non_empty(nested_get(meta, ["device", "uid"])) || non_empty(meta["device_uid"]) ||
+      non_empty(meta["device_id"]) ||
+      non_empty(nested_get(meta, ["source_identity", "entity_uid"]))
+  end
+
+  defp nested_get(map, keys), do: InventoryDefaults.nested_get(map, keys)
 
   defp decode_json(json) when is_binary(json) and json != "" do
     case Jason.decode(json) do

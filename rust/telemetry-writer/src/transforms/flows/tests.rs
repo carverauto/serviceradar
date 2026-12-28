@@ -459,3 +459,34 @@ fn nanosecond_flow_times_preserve_microseconds_and_uuid_milliseconds() {
         assert!(row["id"].as_str().unwrap().starts_with("01977420-dc7b-7"));
     }
 }
+
+#[test]
+fn sflow_special_format_interfaces_normalize_to_null_without_dead_lettering() {
+    use crate::transforms::logs::tests::pb;
+    let mut flow = Vec::new();
+    pb::uint(1, 1, &mut flow); // SFLOW_5
+    pb::bytes(6, &[192, 0, 2, 10], &mut flow);
+    pb::bytes(7, &[198, 51, 100, 20], &mut flow);
+    pb::uint(9, 1200, &mut flow);
+    pb::uint(10, 4, &mut flow);
+    pb::bytes(11, &[203, 0, 113, 1], &mut flow);
+    pb::uint(18, 0x8000_0001, &mut flow); // in_if: RFC 3176 special format (bit 31 set)
+    pb::uint(19, 0x8000_0003, &mut flow); // out_if: multiple destinations (2_147_483_651)
+    pb::uint(110, 1_750_000_000_000_000_000, &mut flow);
+
+    let mut outputs = TransformOutputs::default();
+    let (res, mut sinks) =
+        run_with_outputs(transform_flows, "flows.raw.sflow", &flow, &mut outputs);
+    assert_eq!(res, TransformOutcome::Stored);
+    let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
+    assert!(row["input_snmp"].is_null());
+    assert!(row["output_snmp"].is_null());
+    assert!(outputs.state_inputs.is_empty());
+
+    // Non-sFlow protobuf flows keep strict i32 bounds checks on in_if/out_if.
+    let mut netflow = Vec::new();
+    pb::uint(1, 3, &mut netflow); // NETFLOW_V9
+    pb::uint(19, 0x8000_0003, &mut netflow);
+    let (res, _) = run(transform_flows, "flows.raw.netflow", &netflow);
+    assert_eq!(reason(&res), "flow_field_out_of_range");
+}

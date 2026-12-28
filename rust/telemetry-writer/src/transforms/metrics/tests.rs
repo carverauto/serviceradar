@@ -663,4 +663,101 @@ fn series_identity_tracks_changed_point_tags_across_batches() {
     assert_eq!(values[0]["series_key"], values[2]["series_key"]);
 }
 
+#[test]
+fn trapd_metric_batch_decodes_all_16_points_with_distinct_instance_series_keys() {
+    let build_batch = |instance: &str| {
+        let emitted_ns = 1_750_000_000_123_000_000u64;
+        let mut resource = Vec::new();
+        pb::str(4, "serviceradar-trapd", &mut resource);
+        pb::bytes(20, &pb::string_entry("instance", instance), &mut resource);
+        pb::bytes(
+            20,
+            &pb::string_entry("catalog_shipped_digest", "sha256:shipped"),
+            &mut resource,
+        );
+
+        let mut identity = Vec::new();
+        pb::str(1, "trapd-metrics", &mut identity);
+        pb::str(2, "serviceradar.metric.v1", &mut identity);
+        pb::str(3, instance, &mut identity);
+        pb::str(4, "trapd", &mut identity);
+
+        let mut out = Vec::new();
+        pb::str(1, "serviceradar.metric.v1", &mut out);
+        pb::bytes(2, &resource, &mut out);
+        pb::bytes(3, &identity, &mut out);
+        pb::uint(6, emitted_ns, &mut out);
+
+        let specs = [
+            ("trapd.received", true, "1", 10u64),
+            ("trapd.malformed", true, "1", 1),
+            ("trapd.published", true, "1", 9),
+            ("trapd.failed", true, "1", 0),
+            ("trapd.spooled", true, "1", 0),
+            ("trapd.replayed", true, "1", 0),
+            ("trapd.truncated_datagrams", true, "1", 0),
+            ("trapd.inform_answered", true, "1", 2),
+            ("trapd.inform_deduped", true, "1", 0),
+            ("trapd.inform_dropped_unanswered", true, "1", 0),
+            ("trapd.kernel_drops", true, "1", 0),
+            ("trapd.granted_buf_bytes", false, "bytes", 4_194_304),
+            ("trapd.spool_bytes", false, "bytes", 0),
+            ("trapd.spool_batches", false, "1", 0),
+            ("trapd.catalog_swaps", true, "1", 1),
+            ("trapd.catalog_errors", true, "1", 0),
+        ];
+
+        for (name, is_counter, unit, val) in specs {
+            let mut point = Vec::new();
+            if val != 0 {
+                pb::fixed64(1, (val as f64).to_bits(), &mut point);
+            }
+            pb::str(2, &val.to_string(), &mut point);
+            pb::uint(3, 3, &mut point);
+            pb::uint(4, emitted_ns, &mut point);
+
+            let mut metric = Vec::new();
+            pb::str(1, name, &mut metric);
+            if is_counter {
+                pb::str(2, "sum", &mut metric);
+                pb::uint(3, 2, &mut metric);
+                pb::uint(4, 2, &mut metric);
+                pb::uint(5, 1, &mut metric);
+            } else {
+                pb::str(2, "gauge", &mut metric);
+                pb::uint(3, 1, &mut metric);
+            }
+            pb::str(6, unit, &mut metric);
+            pb::bytes(20, &point, &mut metric);
+            pb::bytes(30, &pb::string_entry("instance", instance), &mut metric);
+            pb::bytes(20, &metric, &mut out);
+        }
+        out
+    };
+
+    let mut sinks_a = ndjson_sinks();
+    assert_eq!(
+        run(&build_batch("trapd-a"), &mut sinks_a),
+        TransformOutcome::Stored
+    );
+    let rows_a = rows(&sinks_a, TableId::TimeseriesMetrics);
+    assert_eq!(rows_a.len(), 16);
+    assert_eq!(rows_a[0]["metric_name"], "trapd.received");
+    assert_eq!(rows_a[0]["metric_type"], "sum");
+    assert_eq!(rows_a[0]["is_delta"], false);
+    assert_eq!(rows_a[0]["tags"]["source"], "trapd-metrics");
+    assert_eq!(rows_a[0]["tags"]["instance"], "trapd-a");
+    assert_eq!(rows_a[11]["metric_name"], "trapd.granted_buf_bytes");
+    assert_eq!(rows_a[11]["metric_type"], "gauge");
+    assert_eq!(rows_a[11]["unit"], "bytes");
+
+    let mut sinks_b = ndjson_sinks();
+    assert_eq!(
+        run(&build_batch("trapd-b"), &mut sinks_b),
+        TransformOutcome::Stored
+    );
+    let rows_b = rows(&sinks_b, TableId::TimeseriesMetrics);
+    assert_ne!(rows_a[0]["series_key"], rows_b[0]["series_key"]);
+}
+
 mod defaults;

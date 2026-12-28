@@ -143,7 +143,21 @@ pub(super) fn transform_flow_protobuf(
     let start_us = start.map(|t| t.unix_us);
     let end_us = end.map(|t| t.unix_us);
 
-    if flow.src_port | flow.dst_port | flow.proto | flow.tcp_flags | flow.in_if | flow.out_if
+    // RFC 3176 sFlow v5 encodes special interface values (multiple destinations,
+    // discard reason, etc.) with format bits in 31..30; values with bit 31 set
+    // exceed signed INT(11) and carry no SNMP ifIndex, so normalize them to 0 (NULL).
+    let is_sflow = flow.flow_type == 1 || msg.subject.contains("sflow");
+    let normalize_if = |v: u32| {
+        if is_sflow && (v & 0x8000_0000 != 0) {
+            0
+        } else {
+            v
+        }
+    };
+    let in_if = normalize_if(flow.in_if);
+    let out_if = normalize_if(flow.out_if);
+
+    if flow.src_port | flow.dst_port | flow.proto | flow.tcp_flags | in_if | out_if
         > i32::MAX as u32
     {
         for (name, v) in [
@@ -151,8 +165,8 @@ pub(super) fn transform_flow_protobuf(
             ("dst_port", flow.dst_port),
             ("proto", flow.proto),
             ("tcp_flags", flow.tcp_flags),
-            ("in_if", flow.in_if),
-            ("out_if", flow.out_if),
+            ("in_if", in_if),
+            ("out_if", out_if),
         ] {
             if i32::try_from(v).is_err() {
                 return Ok(out_of_range(name, v));
@@ -229,8 +243,8 @@ pub(super) fn transform_flow_protobuf(
         end,
         partition,
         flow.tcp_flags,
-        flow.in_if,
-        flow.out_if,
+        in_if,
+        out_if,
         flow.src_as,
         flow.dst_as,
         &mut arena.scratch_bytes,
@@ -306,8 +320,8 @@ pub(super) fn transform_flow_protobuf(
                 opt_u32!(flow.tcp_flags); // 24
                 sep!();
                 write_csv_field(buf, Some(partition)).map_err(|f| (25, f))?; // 25
-                opt_u32!(flow.in_if); // 26
-                opt_u32!(flow.out_if); // 27
+                opt_u32!(in_if); // 26
+                opt_u32!(out_if); // 27
                 opt_safe!(src_mac); // 28
                 opt_safe!(dst_mac); // 29
                 sep!();
@@ -376,8 +390,8 @@ pub(super) fn transform_flow_protobuf(
             sink.push_opt_i64((flow.dst_as > 0).then_some(i64::from(flow.dst_as))); // 23: dst_as_number
             sink.push_opt_i32((flow.tcp_flags > 0).then_some(flow.tcp_flags as i32)); // 24: tcp_flags
             sink.push_str(partition); // 25: partition
-            sink.push_opt_i32((flow.in_if > 0).then_some(flow.in_if as i32)); // 26: input_snmp
-            sink.push_opt_i32((flow.out_if > 0).then_some(flow.out_if as i32)); // 27: output_snmp
+            sink.push_opt_i32((in_if > 0).then_some(in_if as i32)); // 26: input_snmp
+            sink.push_opt_i32((out_if > 0).then_some(out_if as i32)); // 27: output_snmp
             sink.push_opt_safe_ascii(src_mac); // 28: src_mac
             sink.push_opt_safe_ascii(dst_mac); // 29: dst_mac
             sink.push_opt_str(src_mac_vendor); // 30: src_mac_vendor
@@ -440,7 +454,7 @@ pub(super) fn transform_flow_protobuf(
             msg,
             partition,
             exporter,
-            [flow.in_if as i32, flow.out_if as i32],
+            [in_if as i32, out_if as i32],
             time_us,
             outputs,
         );
