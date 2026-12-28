@@ -174,7 +174,9 @@ psql -w "${SR_REPLAY_DSN}" -v ON_ERROR_STOP=1 -q -X -c "CREATE SCHEMA IF NOT EXI
 
       {:ok, ^versions, _} =
         Ecto.Migrator.with_repo(ServiceRadar.Repo, fn repo ->
-          Ecto.Migrator.run(repo, migrations, :up, all: true)
+          applied = Ecto.Migrator.run(repo, migrations, :up, all: true)
+          SchemaBootstrap.sync_migration_ledgers!(repo)
+          applied
         end)
     '
 )

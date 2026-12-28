@@ -589,6 +589,14 @@ def generate(url: str, workspace: pathlib.Path) -> pathlib.Path:
             "`mix serviceradar.db.migrate --no-baseline`, which keeps both migration ledgers"
         )
     ledger = [int(v) for v in psql(url, "SELECT version FROM platform.schema_migrations").split()]
+    ash_ledger = [
+        int(v) for v in psql(url, "SELECT version FROM platform.ash_schema_migrations").split()
+    ]
+    if sorted(ash_ledger) != sorted(ledger):
+        raise GenerationError(
+            "platform.schema_migrations and platform.ash_schema_migrations disagree; "
+            "replay with `mix serviceradar.db.migrate --no-baseline` so both ledgers match"
+        )
     through = included_through(ledger, migration_versions(workspace / MIGRATIONS_RELATIVE))
 
     body = assemble(

@@ -285,6 +285,60 @@ defmodule ServiceRadar.Cluster.DatabaseBootstrapIntegrationTest do
     end
   end
 
+  @tag timeout: 600_000
+  test "baseline matches an independent replay of covered migrations in seed state and TimescaleDB catalog",
+       %{
+         admin_url: admin_url,
+         admin_opts: admin_opts,
+         scratch_db: scratch_db,
+         subprocess_ca_file: subprocess_ca_file
+       } do
+    suffix = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    replay_db = "sr_core_test_bootstrap_replay_#{suffix}"
+
+    create_database!(admin_opts, replay_db)
+    install_required_extensions!(admin_opts, replay_db)
+
+    on_exit(fn ->
+      drop_database!(admin_opts, replay_db)
+    end)
+
+    baseline =
+      run_subprocess!(
+        admin_url,
+        scratch_db,
+        subprocess_ca_file,
+        subprocess_preamble() <>
+          ~S'''
+          result = ServiceRadar.TestSupport.BaselineRepairProbe.apply_baseline_snapshot!()
+          IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
+          '''
+      )
+
+    replay =
+      run_subprocess!(
+        admin_url,
+        replay_db,
+        subprocess_ca_file,
+        subprocess_preamble() <>
+          ~S'''
+          result = ServiceRadar.TestSupport.BaselineRepairProbe.replay_covered_snapshot!()
+          IO.puts("BOOTSTRAP_RESULT:" <> Jason.encode!(result))
+          '''
+      )
+
+    assert baseline["ledgers"]["schema_migrations"] != []
+    assert baseline["ledgers"] == replay["ledgers"]
+
+    assert baseline["ledgers"]["schema_migrations"] ==
+             baseline["ledgers"]["ash_schema_migrations"]
+
+    assert baseline["timescaledb_catalog"] != []
+    assert baseline["timescaledb_catalog"] == replay["timescaledb_catalog"]
+    assert map_size(baseline["seed_state"]) > 0
+    assert baseline["seed_state"] == replay["seed_state"]
+  end
+
   test "the migrator path records the baseline in the repo's configured ledger", %{
     admin_url: admin_url,
     scratch_db: scratch_db,
