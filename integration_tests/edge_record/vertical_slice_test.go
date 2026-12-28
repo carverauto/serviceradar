@@ -1733,7 +1733,14 @@ func (h *harness) testGroupD(t *testing.T) {
 	}
 
 	t.Run("NATSCutAfterSpoolCommit", func(t *testing.T) {
-		// Disable JetStream FIRST, then commit a fresh entry, so every sender
+		// Core needs JetStream to sync the writer snapshots during fixture preparation.
+		fx2, err := BuildSweepFixtureInScope(fx.NetworkScopeID, []byte(h.certSet.AgentComponentID))
+		if err != nil {
+			t.Fatalf("build fixture: %v", err)
+		}
+		h.prepareFixture(t, fx2)
+
+		// Disable JetStream, then commit a fresh entry, so every sender
 		// run that can carry the entry runs into the outage.
 		if err := h.nats.DisableJetStream(); err != nil {
 			t.Fatalf("disable jetstream: %v", err)
@@ -1749,11 +1756,6 @@ func (h *harness) testGroupD(t *testing.T) {
 		}()
 		cutAt := h.agent.logOffset(t)
 
-		fx2, err := BuildSweepFixtureInScope(fx.NetworkScopeID, []byte(h.certSet.AgentComponentID))
-		if err != nil {
-			t.Fatalf("build fixture: %v", err)
-		}
-		h.prepareFixture(t, fx2)
 		receipt := h.appendAgentSpool(t, fx2)
 		seq := receipt.Sequence
 
