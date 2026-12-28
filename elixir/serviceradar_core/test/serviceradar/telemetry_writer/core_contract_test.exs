@@ -159,6 +159,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
         "otel_metrics" => "otel_metrics",
         "otel_metric_points" => "otel_metrics",
         "ocsf_network_activity" => "flows",
+        "bmp_routing_events" => "causal_signals",
         "mtr_traces" => "mtr",
         "device_availability_transitions" => "availability"
       }
@@ -173,6 +174,11 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
         assert_received {:broadcast, ^channel}
       end
+
+      assert {:ignored, :empty_flush} =
+               NotifyRelay.dispatch(%{dataset: "bmp_routing_events", row_count: 0}, fn _, _ ->
+                 flunk("empty bmp_routing_events flush must not broadcast")
+               end)
 
       for token <- ~w(mtr_hops timeseries_metrics rum_beacons exposure_facts horizon_path_hops) do
         assert {:ignored, :no_subscribers} =

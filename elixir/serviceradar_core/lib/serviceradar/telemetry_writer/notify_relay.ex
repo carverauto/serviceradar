@@ -23,6 +23,7 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
 
   alias ServiceRadar.Events.PubSub, as: EventsPubSub
   alias ServiceRadar.Inventory.DevicePubSub
+  alias ServiceRadar.Observability.CausalPubSub
   alias ServiceRadar.Observability.FlowPubSub
   alias ServiceRadar.Observability.LogPubSub
   alias ServiceRadar.Observability.MtrPubSub
@@ -50,7 +51,7 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
     "timeseries_metrics" => :none,
     "flow_process_attribution_observations" => :none,
     "rum_beacons" => :none,
-    "bmp_routing_events" => :none,
+    "bmp_routing_events" => "causal_signals",
     "exposure_facts" => :none,
     "exposure_transitions_log" => :none,
     "exposure_retired_ordinals" => :none,
@@ -62,7 +63,7 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
     "horizon_path_hops" => :none
   }
 
-  @count_channels ~w(logs events otel_traces otel_metrics flows)
+  @count_channels ~w(logs events otel_traces otel_metrics flows causal_signals)
 
   @event_row_keys Map.new(
                     ~w(id time device metadata class_uid category_uid type_uid activity_id
@@ -262,6 +263,10 @@ defmodule ServiceRadar.TelemetryWriter.NotifyRelay do
 
   defp default_broadcast("flows", %{row_count: count}) do
     FlowPubSub.broadcast_ingest(%{count: count})
+  end
+
+  defp default_broadcast("causal_signals", %{row_count: count}) do
+    CausalPubSub.broadcast_ingest(%{count: count})
   end
 
   defp default_broadcast("mtr", %{summary_json: summary_json}) do

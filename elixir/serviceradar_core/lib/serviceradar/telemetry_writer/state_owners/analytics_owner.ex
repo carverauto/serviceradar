@@ -20,6 +20,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
 
   alias ServiceRadar.Observability.AdvisoryLocks
   alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults
+  alias ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.SideEffects
 
   @flap_window_seconds 300
   @default_rate_limit_per_hour 12
@@ -107,6 +108,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     * `:rate_count_fn` - `fn series_key -> non_neg_integer() end`
     * `:commit_rate_guard_fn` - `fn reservations_map -> :ok end`
     * `:rate_limit_per_hour` - positive integer (default `#{@default_rate_limit_per_hour}`)
+    * `:causal_broadcast_fn` - fail-open callback invoked after commit and publish
+    * `:disposition_report_fn` - fail-open callback invoked for class-2004 anomaly findings
   """
   @spec apply_prediction(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def apply_prediction(payload, opts \\ []) when is_map(payload) do
@@ -137,7 +140,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
         publish_tx_fn,
         rate_count_fn,
         commit_rate_fn,
-        limit
+        limit,
+        opts
       )
     end
   end
@@ -151,7 +155,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
          publish_tx_fn,
          rate_count_fn,
          commit_rate_fn,
-         limit
+         limit,
+         opts
        ) do
     tx_result =
       tx_fn.(fn ->
@@ -201,14 +206,19 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
         {:error, {:analytics_prediction_failed, reason}}
 
       {:ok, result} ->
-        finish_prediction(result, publish_tx_fn, commit_rate_fn)
+        finish_prediction(result, publish_tx_fn, commit_rate_fn, opts)
 
       {:error, reason} ->
         {:error, {:analytics_prediction_failed, reason}}
     end
   end
 
-  defp finish_prediction(%{emitted?: true, event: event} = result, publish_tx_fn, commit_rate_fn) do
+  defp finish_prediction(
+         %{emitted?: true, event: event} = result,
+         publish_tx_fn,
+         commit_rate_fn,
+         opts
+       ) do
     with :ok <-
            publish_with_ack(
              publish_tx_fn,
@@ -220,6 +230,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
         result.transition != "clear" and
           commit_rate_fn.(%{result.series_key => event.id}) != :duplicate
 
+      SideEffects.after_prediction(event, opts)
+
       {:ok,
        result
        |> Map.delete(:event)
@@ -227,7 +239,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     end
   end
 
-  defp finish_prediction(result, _publish_tx_fn, _commit_rate_fn) do
+  defp finish_prediction(result, _publish_tx_fn, _commit_rate_fn, _opts) do
     {:ok,
      result
      |> Map.delete(:event)
@@ -258,6 +270,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
     * `:current_fence_fn` - `fn finding_id -> {:ok, non_neg_integer() | nil} | non_neg_integer() | nil | {:error, reason} end`
     * `:upsert_finding_fn` - `fn payload -> {:ok, finding} | {:error, reason} end`
     * `:publish_event_fn` - `fn subject, event -> :ok | {:ok, :puback} | {:error, reason} end`
+    * `:causal_broadcast_fn` - fail-open callback invoked after commit and publish
+    * `:event_handler_runner` - fail-open module/callback for `vulnerability_assessment` events
   """
   @spec apply_inventory(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def apply_inventory(payload, opts \\ []) when is_map(payload) do
@@ -311,6 +325,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner do
                    finding,
                    :lifecycle_publish_failed
                  ) do
+            SideEffects.after_inventory(finding, opts)
+
             {:ok,
              Map.merge(base, %{
                status: :applied,

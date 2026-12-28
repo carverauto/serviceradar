@@ -227,6 +227,20 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
         _ -> {2, "Update", 200_402}
       end
 
+    event_type = prediction_event_type(meta)
+
+    source_type =
+      if event_type == "capacity_forecast", do: "capacity_forecasting", else: "anomaly_detection"
+
+    log_provider = non_empty(meta["provider"]) || non_empty(meta["source"]) || "anomaly_detection"
+    message = prediction_message(meta, record, ctx)
+
+    status =
+      non_empty(meta["status"] || meta["finding_status"]) ||
+        if(record.transition == "clear", do: "resolved", else: "open")
+
+    metadata = prediction_metadata(meta, record, ctx, event_type, source_type, message)
+
     %{
       id: event_id,
       log_name: non_empty(meta["log_name"]) || Map.get(ctx, :source_subject),
@@ -239,7 +253,17 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
       activity_id: activity_id,
       activity_name: activity_name,
       severity_id: severity_id,
-      severity: string_or(get_field(payload, :severity), "info"),
+      severity: severity_name(severity_id),
+      source: log_provider,
+      source_type: source_type,
+      event_type: event_type,
+      message: message,
+      status: status,
+      status_detail: non_empty(meta["status_detail"]),
+      log_provider: log_provider,
+      log_level: non_empty(meta["level"]),
+      log_version: non_empty(meta["version"]) || "1.7.0",
+      metadata: metadata,
       series_key: ctx.series_key,
       episode_uid: record.episode_uid,
       device_uid: record.device_uid,
@@ -316,6 +340,73 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.AnalyticsOwner.Defaults do
   defdelegate upsert_finding(payload), to: InventoryDefaults
   defdelegate publish_event(subject, event), to: InventoryDefaults
   defdelegate deterministic_uuid_v7(ts_ms, seed), to: InventoryDefaults
+  defdelegate severity_name(severity_id), to: InventoryDefaults
+
+  defp prediction_event_type(meta) do
+    event_type = non_empty(meta["event_type"] || meta["eventType"])
+    provider = non_empty(meta["provider"] || meta["source"] || meta["log_provider"])
+    forecast_type = non_empty(nested_get(meta, ["capacity_forecast", "event_type"]))
+
+    cond do
+      capacity_forecast_token?(event_type) or capacity_forecast_token?(provider) or
+          capacity_forecast_token?(forecast_type) ->
+        "capacity_forecast"
+
+      event_type in ["anomaly", "anomaly_detection"] ->
+        event_type
+
+      true ->
+        "anomaly"
+    end
+  end
+
+  defp capacity_forecast_token?(value) when is_binary(value),
+    do: String.downcase(String.trim(value)) in ["capacity_forecast", "capacity_forecasting"]
+
+  defp capacity_forecast_token?(_), do: false
+
+  defp prediction_message(meta, record, ctx) do
+    non_empty(meta["message"]) ||
+      non_empty(meta["description"]) ||
+      non_empty(record.reason) ||
+      if record.transition == "clear" do
+        clear_reason = non_empty(nested_get(meta, ["anomaly", "clear_reason"])) || ctx.series_key
+        "anomaly cleared: #{clear_reason}"
+      else
+        state = non_empty(nested_get(meta, ["anomaly", "state"]))
+
+        ["anomaly detection finding", ctx.series_key, state]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join(": ")
+      end
+  end
+
+  defp prediction_metadata(meta, record, ctx, event_type, source_type, message) do
+    existing_finding_info =
+      case meta["finding_info"] do
+        %{} = info when not is_struct(info) -> info
+        _ -> %{}
+      end
+
+    finding_info =
+      existing_finding_info
+      |> Map.put_new("uid", record.episode_uid)
+      |> Map.put_new("title", message)
+      |> Map.put_new("types", [event_type])
+
+    %{
+      "primary_domain" => "health",
+      "signal_type" => "prediction",
+      "event_type" => event_type,
+      "finding_info" => finding_info,
+      "service_radar" => %{
+        "source_type" => source_type,
+        "device_uid" => record.device_uid,
+        "series_key" => ctx.series_key,
+        "detector" => record.detector
+      }
+    }
+  end
 
   defp episode_uid(meta, payload, ctx) do
     string_or(
