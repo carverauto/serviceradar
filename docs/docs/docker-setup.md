@@ -31,6 +31,10 @@ as `prim_tty` can initialize under Rosetta 2.
 
 ## Quick Start
 
+For a release archive, follow the [self-hosted Compose guide](https://github.com/carverauto/serviceradar/blob/staging/docker/compose/self-hosted.md)
+or the included `README.md` for installation and upgrades. The commands below
+use a source checkout.
+
 ```bash
 git clone https://github.com/carverauto/serviceradar.git
 cd serviceradar
@@ -82,6 +86,8 @@ docker compose down
 ```
 
 ## Update an Existing Stack
+
+The following `APP_TAG` instructions apply only to source checkouts.
 
 ```bash
 # Pin a published release or published sha tag.

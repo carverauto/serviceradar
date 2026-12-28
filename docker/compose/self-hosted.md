@@ -1,8 +1,10 @@
 # ServiceRadar on Unraid, Synology DSM and Proxmox VE
 
 Use one Compose project per Docker host. It includes the default ServiceRadar
-stack, agent and gateway. Images are pulled separately. Optional profiles
-stay off. This is a CLI installation for a trusted private network.
+stack, agent and gateway. The archive pins ServiceRadar image tags to the
+release version. Changing `APP_TAG` does not upgrade this project. Images are
+pulled separately. Optional profiles stay off. This is a CLI installation for
+a trusted private network.
 
 ## Choose a host
 
@@ -49,9 +51,12 @@ cd serviceradar
 cp .env.example .env
 ```
 
-Stop on any error. Edit `.env` before startup. The sample selects HTTP 18080,
-HTTPS 18443 and syslog 1514 (both TCP and UDP). Keep the project name and
-volume prefix at their defaults. Keep localhost for tunneled access. For a
+Stop on any error. Edit `.env` before startup. Set `SERVICERADAR_HTTP_PORT`
+and `SERVICERADAR_HTTPS_PORT` for web access and `SERVICERADAR_SYSLOG_PORT`
+for both TCP and UDP senders. The sample uses alternate host ports. If you
+omit these settings, Compose publishes HTTP on 80, HTTPS on 443 and syslog
+on 514. Keep the project name and volume prefix at their defaults.
+Keep localhost for tunneled access. For a
 reverse proxy, set SERVICERADAR_HOST to its DNS name and terminate TLS with a
 certificate matching that name. The bundled web certificate covers localhost,
 not an arbitrary NAS address.
@@ -74,8 +79,8 @@ docker compose logs config-updater
 ```
 
 Check that bootstrap and migration jobs exit with status zero and long-running
-services stay up. For a private first login, forward the HTTP port from your
-workstation with `ssh -L 18080:localhost:18080 user@host.example.com` and visit
+services stay up. For a private first login with the sample HTTP port, run
+`ssh -L 18080:localhost:18080 user@host.example.com` on your workstation and visit
 <http://localhost:18080>. Use the generated root@localhost password shown by
 config-updater. Verify agent connectivity in the UI and record a test inventory
 item. Restart the host and confirm login, the item and agent connectivity.
