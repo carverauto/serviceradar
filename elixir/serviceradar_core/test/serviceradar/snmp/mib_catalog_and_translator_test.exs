@@ -350,5 +350,38 @@ defmodule ServiceRadar.SNMP.MibCatalogAndTranslatorTest do
       assert vm.device_uid == "dev-synth-02"
       assert vm.severity == "high"
     end
+
+    test "replaces numeric OID event_name when resolved and strips legacy SNMP trap body prefix when unresolved",
+         %{opts: opts} do
+      resolved_log = %{
+        "service_name" => "snmp",
+        "source_ip" => "192.0.2.30",
+        "event_name" => "1.3.6.1.6.3.1.1.5.3",
+        "body" => "SNMP trap 1.3.6.1.6.3.1.1.5.3 from 192.0.2.30",
+        "attributes" => %{
+          "snmp" => %{"trap_oid" => "1.3.6.1.6.3.1.1.5.3", "varbinds" => []}
+        }
+      }
+
+      resolved = MibTranslator.translate_log(resolved_log, opts)
+      assert resolved["event_name"] == "SYNTH-IF-MIB::linkDown"
+      assert resolved["body"] == "linkDown from 192.0.2.30"
+
+      named_log = Map.put(resolved_log, "event_name", "custom.event")
+      assert MibTranslator.translate_log(named_log, opts)["event_name"] == "custom.event"
+
+      unresolved_log = %{
+        "service_name" => "snmp",
+        "source_ip" => "192.0.2.31",
+        "event_name" => "1.3.6.1.4.1.59999.9.0.1",
+        "body" => "SNMP trap 1.3.6.1.4.1.59999.9.0.1 from 192.0.2.31",
+        "attributes" => %{
+          "snmp" => %{"trap_oid" => "1.3.6.1.4.1.59999.9.0.1", "varbinds" => []}
+        }
+      }
+
+      unresolved = MibTranslator.translate_log(unresolved_log, opts)
+      assert unresolved["body"] == "1.3.6.1.4.1.59999.9.0.1 from 192.0.2.31"
+    end
   end
 end

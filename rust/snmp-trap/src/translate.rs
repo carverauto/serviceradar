@@ -132,10 +132,21 @@ pub fn translate_trap_with_limit(
             let oid_str = trap_oid.to_string();
             if do_translate {
                 let len = collect_arcs(trap_oid.arcs(), &mut arcs_buf);
-                if let Some(entry) = catalog.get(&arcs_buf[..len]) {
+                let slice = &arcs_buf[..len];
+                if let Some(entry) = catalog.get(slice) {
                     let module = (!entry.module().is_empty()).then(|| entry.module().to_string());
                     let name = entry.name().to_string();
-                    let sev = resolve_severity(&arcs_buf[..len], catalog);
+                    let sev = resolve_severity(slice, catalog);
+                    (Some(oid_str), Some(name), module, true, sev)
+                } else if let Some((entry, inst_arcs)) = catalog.longest_prefix(slice)
+                    && !entry.name().is_empty()
+                    && slice.len().saturating_sub(inst_arcs.len()) >= 7
+                {
+                    let matched_len = slice.len() - inst_arcs.len();
+                    let matched_slice = &slice[..matched_len];
+                    let module = (!entry.module().is_empty()).then(|| entry.module().to_string());
+                    let name = entry.name().to_string();
+                    let sev = resolve_severity(matched_slice, catalog);
                     (Some(oid_str), Some(name), module, true, sev)
                 } else {
                     (Some(oid_str), None, None, false, Severity::Informational)
@@ -306,10 +317,10 @@ fn format_body(
             let _ = write!(&mut out, "{name} from {source_ip}");
         }
         (_, Some(oid)) => {
-            let _ = write!(&mut out, "SNMP trap {oid} from {source_ip}");
+            let _ = write!(&mut out, "{oid} from {source_ip}");
         }
         _ => {
-            let _ = write!(&mut out, "SNMP trap from {source_ip}");
+            let _ = write!(&mut out, "{source_ip}");
         }
     }
 

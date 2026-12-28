@@ -276,3 +276,58 @@ fn otlp_encoder_produces_valid_zstd_compressed_payload() {
     assert!(raw_str.contains("serviceradar.column.source_ip"));
     assert!(raw_str.contains("192.0.2.50"));
 }
+
+#[test]
+fn v1_enterprise_trap_falls_back_to_longest_prefix_and_omits_redundant_body_prefix() {
+    let (shipped, shipped_digest) = build_catalog(vec![
+        Definition::new(
+            vec![1, 3, 6, 1, 4, 1, 59999, 1],
+            "synthEnterpriseTrapRoot",
+            "SYNTH-ENTERPRISE-MIB",
+            "vendor",
+            Kind::Notification,
+        )
+        .with_severity(Some(Severity::High)),
+        // Shorter than 7 arcs; must NOT match as a trap name fallback.
+        Definition::new(
+            vec![1, 3, 6, 1, 4, 1],
+            "enterprises",
+            "SNMPv2-SMI",
+            "standard",
+            Kind::Scalar,
+        ),
+    ]);
+    let catalog = LayeredCatalog::with_digests(Some((shipped, shipped_digest)), None);
+
+    // 1.3.6.1.4.1.59999.1.0.42 matches 1.3.6.1.4.1.59999.1 (8 arcs >= 7).
+    let matched_dgram = trap_v1(&[0x2b, 6, 1, 4, 1, 0x83, 0xd4, 0x5f, 1], 6, &[42], &[]);
+    let matched_trap = Trap::decode(&matched_dgram).unwrap();
+    let matched = translate_trap(
+        &matched_trap,
+        "192.0.2.60:162".parse().unwrap(),
+        matched_dgram.len(),
+        &catalog,
+    );
+    assert!(matched.trap.resolved);
+    assert_eq!(
+        matched.event_name,
+        "SYNTH-ENTERPRISE-MIB::synthEnterpriseTrapRoot"
+    );
+    assert_eq!(matched.severity, Severity::High);
+    assert_eq!(matched.body, "synthEnterpriseTrapRoot from 192.0.2.60");
+    assert!(!matched.body.starts_with("SNMP trap "));
+
+    // 1.3.6.1.4.1.58888.9.0.7 only matches 1.3.6.1.4.1 (6 arcs < 7), so stays unresolved.
+    let short_dgram = trap_v1(&[0x2b, 6, 1, 4, 1, 0x83, 0xcc, 0x08, 9], 6, &[7], &[]);
+    let short_trap = Trap::decode(&short_dgram).unwrap();
+    let unresolved = translate_trap(
+        &short_trap,
+        "192.0.2.61:162".parse().unwrap(),
+        short_dgram.len(),
+        &catalog,
+    );
+    assert!(!unresolved.trap.resolved);
+    assert_eq!(unresolved.event_name, "1.3.6.1.4.1.58888.9.0.7");
+    assert_eq!(unresolved.body, "1.3.6.1.4.1.58888.9.0.7 from 192.0.2.61");
+    assert!(!unresolved.body.starts_with("SNMP trap "));
+}

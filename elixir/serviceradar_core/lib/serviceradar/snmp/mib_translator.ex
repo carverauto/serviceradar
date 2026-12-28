@@ -306,7 +306,7 @@ defmodule ServiceRadar.SNMP.MibTranslator do
        when is_binary(name) and name != "" do
     existing = Map.get(log, "event_name")
 
-    if is_binary(existing) and existing != "" do
+    if is_binary(existing) and existing != "" and not numeric_oid?(existing) do
       log
     else
       event_name = if is_binary(mod) and mod != "", do: "#{mod}::#{name}", else: name
@@ -315,6 +315,10 @@ defmodule ServiceRadar.SNMP.MibTranslator do
   end
 
   defp maybe_put_event_name(log, _trap_info), do: log
+
+  defp numeric_oid?(value) do
+    Regex.match?(~r/\A\.?\d+(?:\.\d+)+\z/, String.trim(value))
+  end
 
   defp maybe_put_body(log, %{"resolved" => true, "name" => name}, source_ip, varbinds)
        when is_binary(name) and name != "" do
@@ -336,7 +340,15 @@ defmodule ServiceRadar.SNMP.MibTranslator do
     Map.put(log, "body", sentence)
   end
 
-  defp maybe_put_body(log, _trap_info, _source_ip, _varbinds), do: log
+  defp maybe_put_body(log, _trap_info, _source_ip, _varbinds) do
+    case Map.get(log, "body") do
+      body when is_binary(body) ->
+        Map.put(log, "body", String.replace_prefix(body, "SNMP trap ", ""))
+
+      _ ->
+        log
+    end
+  end
 
   defp safe_lookup(_lookup_fn, ""), do: {:ok, nil}
 

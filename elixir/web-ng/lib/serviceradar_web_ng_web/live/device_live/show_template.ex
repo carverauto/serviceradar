@@ -25,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.MtrComponents
   import ServiceRadarWebNGWeb.DeviceLive.OcsfComponents
   import ServiceRadarWebNGWeb.DeviceLive.ProcessMetricsComponents
+  import ServiceRadarWebNGWeb.DeviceLive.SnmpTrapComponents
   import ServiceRadarWebNGWeb.DeviceLive.SoftwareComponents
   import ServiceRadarWebNGWeb.DeviceLive.SweepComponents
   import ServiceRadarWebNGWeb.DeviceLive.SysmonProfileComponents
@@ -40,10 +41,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
+  alias ServiceRadarWebNGWeb.DeviceLive.EventsData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
+  alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
   alias ServiceRadarWebNGWeb.ObservabilityPaths
@@ -199,6 +202,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             interface_availability={@interface_availability}
             flow_availability={@flow_availability}
             has_logs={@has_logs}
+            has_snmp_traps={@has_snmp_traps}
             sysmon_presence={@sysmon_presence}
             active_fingerprint_tab_visible={@active_fingerprint_tab_visible}
             process_listeners_tab_visible={@process_listeners_tab_visible}
@@ -492,6 +496,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             />
           </div>
 
+          <!-- SNMP Traps Tab Content -->
+          <div :if={@active_tab == "snmp_traps" and @has_snmp_traps}>
+            <.snmp_traps_tab_content
+              traps={@device_snmp_traps}
+              error={@snmp_traps_error}
+              loading={@snmp_traps_loading}
+              pagination={@snmp_traps_pagination}
+              pagination_page={Map.get(assigns, :pagination_page, 1)}
+              device_uid={@device_uid}
+              query={SnmpTrapData.observability_snmp_query(@device_uid, get_device_ip(@results))}
+              limit={@logs_limit}
+              timezone={@current_scope.user.timezone || "Etc/UTC"}
+            />
+          </div>
+
           <!-- Events Tab Content -->
           <div :if={@active_tab == "events"}>
             <div class="rounded-xl border border-sr-line bg-sr-surface">
@@ -548,9 +567,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
                             </td>
                             <td
                               class="text-xs truncate max-w-[42rem]"
-                              title={Map.get(event, "title") || Map.get(event, "message") || ""}
+                              title={EventsData.event_title(event)}
                             >
-                              {Map.get(event, "title") || Map.get(event, "message") || "—"}
+                              {EventsData.event_title(event)}
                             </td>
                             <td class="text-right">
                               <.ui_button

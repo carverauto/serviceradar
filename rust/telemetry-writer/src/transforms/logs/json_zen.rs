@@ -182,6 +182,36 @@ pub(super) fn transform_json_log(
         attrs.insert(k, v);
     }
 
+    let is_snmp_trap = source.as_deref() == Some("snmp")
+        || msg.subject == "logs.snmp"
+        || msg.subject.starts_with("logs.snmp.");
+    if is_snmp_trap && !attrs.contains_key("device_uid") && !attrs.contains_key("device_id") {
+        let partition = (!msg.ingest_partition.is_empty())
+            .then_some(msg.ingest_partition)
+            .or_else(|| {
+                attrs
+                    .get("snmp")
+                    .and_then(|s| s.get("partition"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("default");
+        let ip_str = source_ip.as_deref().filter(|s| !s.is_empty()).or_else(|| {
+            attrs
+                .get("snmp")
+                .and_then(|s| s.get("agent_address"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        });
+        if let Some(raw_ip) = ip_str
+            && let Some((_, parsed_ip)) = wire::extract_ip_address(raw_ip)
+            && let Some(snap) = ctx.snapshots.device_attribution.load()
+            && let Some(uid) = snap.value.device_by_confirmed_ip(partition, parsed_ip)
+        {
+            attrs.insert("device_uid".to_owned(), Value::String(uid.to_owned()));
+        }
+    }
+
     let mut id_buf = wire::StackStr::<256>::new();
     let msg_identity = wire::format_msg_identity(msg, &mut id_buf);
     let row_uuid = derive_log_row_uuid(
