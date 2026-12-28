@@ -275,7 +275,10 @@ defmodule ServiceRadarWebNGWeb.Auth.SSOProvisioningTest do
             "iss" => "https://idp.example.com/v2.0",
             "preferred_username" => "alex@example.com",
             "roles" => ["example-admins"],
-            "groups" => ["a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"]
+            "groups" => [
+              "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+              "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+            ]
           },
           actor: actor
         )

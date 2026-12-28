@@ -134,7 +134,9 @@ defmodule ServiceRadarWebNGWeb.UserLive.SettingsTest do
 
   describe "SSO sign-in diagnostics" do
     @tag :web_ng_shared_fixture_db
-    test "shows the claims an SSO session carried and the mapping they matched", %{conn: conn} do
+    test "shows sign-in identity and matched mappings without raw claims or unrelated groups", %{
+      conn: conn
+    } do
       authorization_settings!([
         %{"source" => "groups", "value" => "example-admins", "role" => "admin"}
       ])
@@ -143,32 +145,65 @@ defmodule ServiceRadarWebNGWeb.UserLive.SettingsTest do
         conn
         |> log_in_sso_user(%{
           "iss" => "https://idp.example.com/v2.0",
-          "roles" => ["example-admins"],
-          "nonce" => "nonce-value"
+          "aud" => "example-client-aud",
+          "jti" => "example-jti-value",
+          "iat" => 1_700_000_000,
+          "exp" => 1_700_003_600,
+          "auth_time" => 1_700_000_000,
+          "nonce" => "nonce-value",
+          "custom_internal_flag" => "internal-only-value",
+          "email" => "alex@example.com",
+          "preferred_username" => "alex.example",
+          "groups" => [
+            "example-admins",
+            "example-admins",
+            "example-infra-admins",
+            "example-unrelated-group"
+          ]
         })
         |> live(~p"/settings/profile")
 
-      assert has_element?(lv, "#sso-sign-in", "https://idp.example.com/v2.0")
+      assert has_element?(lv, "#sso-sign-in", "alex@example.com")
+      assert has_element?(lv, "#sso-sign-in", "alex.example")
+      assert has_element?(lv, "#sso-sign-in [data-role-claim='groups']", "3 values present in token")
       assert has_element?(lv, "#sso-role-mappings", "example-admins")
       assert has_element?(lv, "#sso-role-mappings", "role admin")
       refute has_element?(lv, "#sso-no-mapping")
-      refute render(lv) =~ "nonce-value"
+      refute has_element?(lv, "#sso-sign-in details")
+
+      html = render(lv)
+      refute html =~ "All claims"
+      refute html =~ "https://idp.example.com/v2.0"
+      refute html =~ "example-client-aud"
+      refute html =~ "example-jti-value"
+      refute html =~ "1700000000"
+      refute html =~ "1700003600"
+      refute html =~ "nonce-value"
+      refute html =~ "internal-only-value"
+      refute html =~ "example-infra-admins"
+      refute html =~ "example-unrelated-group"
     end
 
     @tag :web_ng_shared_fixture_db
-    test "says so when no mapping matched and the default role applied", %{conn: conn} do
+    test "says so when no mapping matched without enumerating unmatched group or role names", %{
+      conn: conn
+    } do
       authorization_settings!([
         %{"source" => "groups", "value" => "example-admins", "role" => "admin"}
       ])
 
       {:ok, lv, _html} =
         conn
-        |> log_in_sso_user(%{"roles" => ["example-readers"]})
+        |> log_in_sso_user(%{
+          "roles" => ["example-readers", "example-readers", "example-unrelated-role"]
+        })
         |> live(~p"/settings/profile")
 
       assert has_element?(lv, "#sso-no-mapping", "No mapping matched")
       assert has_element?(lv, "#sso-no-mapping", "default role (Viewer)")
-      assert has_element?(lv, "#sso-sign-in", "example-readers")
+      assert has_element?(lv, "#sso-sign-in [data-role-claim='roles']", "2 values present in token")
+      refute has_element?(lv, "#sso-sign-in", "example-readers")
+      refute has_element?(lv, "#sso-sign-in", "example-unrelated-role")
       refute has_element?(lv, "#sso-role-outcome")
     end
 
