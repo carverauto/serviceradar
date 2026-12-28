@@ -184,6 +184,23 @@ alias(
     }),
 )
 
+pkg_tar(
+    name = "snmp_mib_catalog_layer",
+    files = {"//third_party/serviceradar_mibs:catalog.bin": "catalog.bin"},
+    mode = "0644",
+    package_dir = "/usr/share/serviceradar/mibs",
+)
+
+pkg_tar(
+    name = "snmp_mib_catalog_full_layer",
+    files = {
+        "//third_party/serviceradar_mibs:catalog.bin": "catalog.bin",
+        "//third_party/serviceradar_mibs:detail.jsonl.gz": "detail.jsonl.gz",
+    },
+    mode = "0644",
+    package_dir = "/usr/share/serviceradar/mibs",
+)
+
 declare_web_ng_release_container_amd64(
     name = "web_ng_image_amd64",
     base = select({
@@ -203,6 +220,7 @@ declare_web_ng_release_container_amd64(
     },
     exposed_ports = ["4000/tcp"],
     extra_tars = [
+        ":snmp_mib_catalog_layer",
         ":sshca_signer_layer_amd64",
         ":web_ng_sigstore_layer",
     ],
@@ -252,6 +270,7 @@ declare_elixir_release_container_with_debs_amd64(
     },
     extra_tars = [
         ":core_elx_docs_bundles_layer",
+        ":snmp_mib_catalog_full_layer",
         ":sshca_signer_layer_amd64",
         ":statfs_layer_amd64",
         ":web_ng_ca_bundle_layer_amd64",
@@ -583,6 +602,9 @@ declare_service_container_amd64(
     exposed_ports = [
         "162/udp",
         "50043/tcp",
+    ],
+    extra_tars = [
+        ":snmp_mib_catalog_layer",
     ],
     files = {
         "//rust/trapd:trapd": "usr/local/bin/serviceradar-trapd",

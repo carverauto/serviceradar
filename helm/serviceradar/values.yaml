@@ -2296,7 +2296,7 @@ trapd:
   streamReplicas: 3
   stateDir: "/var/lib/serviceradar/trapd"
   outputFormat: "legacy-json"
-  shippedCatalogPath: ""
+  shippedCatalogPath: "/usr/share/serviceradar/mibs/catalog.bin"
   mibOperatorKvBucket: "serviceradar-snmp-mibs"
   mibOperatorObjectBucket: "serviceradar-snmp-mibs-operator"
   # External service configuration for SNMP trap ingestion from outside the cluster.
