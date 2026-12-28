@@ -38,6 +38,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -243,19 +244,22 @@ func (c CoreEnvConfig) Env() map[string]string {
 		"CLUSTER_ENABLED":                            "false",
 		"SERVICERADAR_CORE_METRICS_PORT":             fmt.Sprintf("%d", c.MetricsPort),
 		"SERVICERADAR_EDGE_RECORD_CONTRACT_REGISTRY": c.ContractRegistryJSON,
-		"CNPG_HOST":                    c.CNPGHost,
-		"CNPG_PORT":                    fmt.Sprintf("%d", c.CNPGPort),
-		"CNPG_DATABASE":                c.CNPGDatabase,
-		"CNPG_USERNAME":                c.CNPGUsername,
-		"CNPG_PASSWORD":                c.CNPGPassword,
-		"CNPG_SSL_MODE":                sslMode,
-		"EVENT_WRITER_ENABLED":         "true",
-		"EVENT_WRITER_NATS_URL":        c.NATSURL,
-		"EVENT_WRITER_NATS_TLS":        "false",
-		"EVENT_WRITER_NATS_CREDS_FILE": c.NATSCredsFile,
-		"CLOAK_KEY":                    c.CloakKey,
-		"POOL_SIZE":                    coreRepoPoolSize,
-		"CONTROL_REPO_POOL_SIZE":       "2",
+		"CNPG_HOST":                           c.CNPGHost,
+		"CNPG_PORT":                           fmt.Sprintf("%d", c.CNPGPort),
+		"CNPG_DATABASE":                       c.CNPGDatabase,
+		"CNPG_USERNAME":                       c.CNPGUsername,
+		"CNPG_PASSWORD":                       c.CNPGPassword,
+		"CNPG_SSL_MODE":                       sslMode,
+		"EVENT_WRITER_ENABLED":                "false",
+		"TELEMETRY_WRITER_ENABLED":            "true",
+		"NATS_URL":                            c.NATSURL,
+		"NATS_TLS":                            "false",
+		"NATS_CREDS_FILE":                     c.NATSCredsFile,
+		"SERVICERADAR_NATS_REPLICAS":          "1",
+		"SERVICERADAR_NATS_JETSTREAM_PROFILE": "compact",
+		"CLOAK_KEY":                           c.CloakKey,
+		"POOL_SIZE":                           coreRepoPoolSize,
+		"CONTROL_REPO_POOL_SIZE":              "2",
 		// The authority fixtures (authority_test.go) create disabled sweep
 		// groups and issue their assignments by hand. Core's five-minute
 		// LeasePassWorker cron correctly revokes assignments of disabled
@@ -674,6 +678,180 @@ func mergedEnv(base map[string]string, overrides map[string]string) []string {
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+// TelemetryWriterConfig configures one serviceradar-telemetry-writer subprocess.
+type TelemetryWriterConfig struct {
+	NATSURL           string
+	NATSCredsFile     string
+	CNPGHost          string
+	CNPGPort          int
+	CNPGDatabase      string
+	CNPGUsername      string
+	CNPGPassword      string
+	CNPGSSLMode       string
+	CNPGCAFile        string
+	CNPGTLSServerName string
+	HealthPort        int
+	ReplicaID         string
+}
+
+// TelemetryWriterProcess is a running serviceradar-telemetry-writer OS subprocess.
+type TelemetryWriterProcess struct {
+	HealthURL string
+
+	cmd        *exec.Cmd
+	exited     chan struct{}
+	waitErr    error
+	stdoutPath string
+	stderrPath string
+	secrets    []string
+}
+
+// StartTelemetryWriter launches serviceradar-telemetry-writer against the
+// embedded NATS broker and shard CNPG database and waits for /readyz.
+func StartTelemetryWriter(
+	binaryPath, workDir string,
+	cfg TelemetryWriterConfig,
+	timeout time.Duration,
+) (*TelemetryWriterProcess, error) {
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		return nil, fmt.Errorf("verticalslice: mkdir telemetry-writer workdir: %w", err)
+	}
+
+	pwPath := filepath.Join(workDir, "cnpg-password")
+	if err := os.WriteFile(pwPath, []byte(cfg.CNPGPassword), 0o600); err != nil {
+		return nil, fmt.Errorf("verticalslice: write telemetry-writer cnpg password file: %w", err)
+	}
+
+	sslMode := cfg.CNPGSSLMode
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	replicaID := cfg.ReplicaID
+	if replicaID == "" {
+		replicaID = "vslice-tw-0"
+	}
+	healthAddr := fmt.Sprintf("127.0.0.1:%d", cfg.HealthPort)
+	args := []string{
+		"--nats-url", cfg.NATSURL,
+		"--nats-creds-file", cfg.NATSCredsFile,
+		"--cnpg-host", cfg.CNPGHost,
+		"--cnpg-port", fmt.Sprintf("%d", cfg.CNPGPort),
+		"--cnpg-database", cfg.CNPGDatabase,
+		"--cnpg-username", cfg.CNPGUsername,
+		"--cnpg-password-file", pwPath,
+		"--cnpg-sslmode", sslMode,
+		"--workers", "1",
+		"--no-pin-cores",
+		"--ordered-blocks", "0",
+		"--replica-id", replicaID,
+		"--health-bind", healthAddr,
+	}
+	if cfg.CNPGCAFile != "" {
+		args = append(args, "--cnpg-ca-file", cfg.CNPGCAFile)
+	}
+	if cfg.CNPGTLSServerName != "" {
+		args = append(args, "--cnpg-tls-server-name", cfg.CNPGTLSServerName)
+	}
+
+	stdoutPath := filepath.Join(workDir, "serviceradar-telemetry-writer.stdout.log")
+	stderrPath := filepath.Join(workDir, "serviceradar-telemetry-writer.stderr.log")
+	stdoutFile, err := os.Create(stdoutPath)
+	if err != nil {
+		return nil, fmt.Errorf("verticalslice: create telemetry-writer stdout log: %w", err)
+	}
+	stderrFile, err := os.Create(stderrPath)
+	if err != nil {
+		_ = stdoutFile.Close()
+		return nil, fmt.Errorf("verticalslice: create telemetry-writer stderr log: %w", err)
+	}
+
+	cmd := exec.Command(binaryPath, args...)
+	cmd.Env = mergedEnv(map[string]string{"RUST_LOG": "info"}, nil)
+	cmd.Stdout = stdoutFile
+	cmd.Stderr = stderrFile
+	cmd.Dir = workDir
+
+	startErr := cmd.Start()
+	_ = stdoutFile.Close()
+	_ = stderrFile.Close()
+	if startErr != nil {
+		return nil, fmt.Errorf("verticalslice: start %s: %w", binaryPath, startErr)
+	}
+
+	p := &TelemetryWriterProcess{
+		HealthURL:  "http://" + healthAddr + "/readyz",
+		cmd:        cmd,
+		exited:     make(chan struct{}),
+		stdoutPath: stdoutPath,
+		stderrPath: stderrPath,
+		secrets:    cnpgPasswordForms(cfg.CNPGPassword),
+	}
+	go func() {
+		p.waitErr = cmd.Wait()
+		close(p.exited)
+	}()
+
+	if err := p.waitReady(timeout); err != nil {
+		p.Stop()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *TelemetryWriterProcess) waitReady(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	client := &http.Client{Timeout: 2 * time.Second}
+	var lastStatus int
+	var lastBody string
+	var lastErr error
+
+	for time.Now().Before(deadline) {
+		select {
+		case <-p.exited:
+			return fmt.Errorf(
+				"verticalslice: telemetry-writer exited early: %v (%s)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
+				p.waitErr, p.cmd.ProcessState, tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
+			)
+		default:
+		}
+
+		resp, err := client.Get(p.HealthURL)
+		if err == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			lastStatus = resp.StatusCode
+			lastBody = string(body)
+			lastErr = nil
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		} else {
+			lastErr = err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	return fmt.Errorf(
+		"verticalslice: telemetry-writer did not become ready at %s within %s (last status=%d err=%v body=%s)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
+		p.HealthURL, timeout, lastStatus, lastErr, lastBody,
+		tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
+	)
+}
+
+// Stop sends SIGTERM and waits briefly before falling back to SIGKILL.
+func (p *TelemetryWriterProcess) Stop() {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.exited:
+	case <-time.After(10 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-p.exited
+	}
 }
 
 // randomCookie returns a fresh random Erlang distribution cookie, unique per
