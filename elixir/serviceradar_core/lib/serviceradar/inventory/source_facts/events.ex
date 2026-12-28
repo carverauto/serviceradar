@@ -17,10 +17,8 @@ defmodule ServiceRadar.Inventory.SourceFacts.Events do
     now = DateTime.utc_now()
     activity_id = activity_id(kind)
     class_uid = OCSF.class_event_log_activity()
-    event_uuid = Ecto.UUID.generate()
 
     row = %{
-      id: Ecto.UUID.dump!(event_uuid),
       time: now,
       class_uid: class_uid,
       category_uid: OCSF.category_system_activity(),

@@ -35,8 +35,9 @@ defmodule ServiceRadar.Events.OcsfEventPublisherTest do
                suppress?: &never_suppress/1
              )
 
-    assert {:ok, _} = Ecto.UUID.cast(event.id)
+    assert <<millis::48, 7::4, _::12, 2::2, _::62>> = Ecto.UUID.dump!(event.id)
     assert %DateTime{} = event.time
+    assert millis == DateTime.to_unix(event.time, :millisecond)
     assert_received {:published, "events.internal.camera", body, opts}
     assert opts[:msg_id] == event.id
     assert opts[:on_published] == :northbound_handlers
@@ -46,7 +47,7 @@ defmodule ServiceRadar.Events.OcsfEventPublisherTest do
     assert body["metadata"] == %{"relay_session_id" => "session-alpha"}
   end
 
-  # EventWriter fills `log_name` and `raw_data` only when the key is absent;
+  # The Rust writer fills `log_name` and `raw_data` only when the key is absent;
   # sending every field keeps a null the producer set as null.
   test "sends every field, unset ones as explicit nulls" do
     {:ok, _event} =
@@ -77,6 +78,32 @@ defmodule ServiceRadar.Events.OcsfEventPublisherTest do
     assert event.id == id
     assert event.time == time
     assert_received {:published, "events.internal.alert", %{"id" => ^id}, _opts}
+  end
+
+  test "generate_id handles ISO-8601 timestamps and clamps pre-epoch times" do
+    iso_time = "2026-03-23T15:59:45.123456Z"
+    expected_ms = DateTime.to_unix(~U[2026-03-23 15:59:45.123456Z], :millisecond)
+
+    assert <<^expected_ms::48, 7::4, _::12, 2::2, _::62>> =
+             iso_time |> OcsfEventPublisher.generate_id() |> Ecto.UUID.dump!()
+
+    assert <<0::48, 7::4, _::12, 2::2, _::62>> =
+             ~U[1969-12-31 23:59:59Z] |> OcsfEventPublisher.generate_id() |> Ecto.UUID.dump!()
+  end
+
+  test "a sixteen-byte text ID stays identical on the wire and in the message ID" do
+    id = "camera-event-123"
+    assert byte_size(id) == 16
+
+    assert {:ok, %{id: ^id}} =
+             OcsfEventPublisher.publish(Map.put(@attrs, :id, id),
+               family: :camera,
+               publish: capture_publish(),
+               suppress?: &never_suppress/1
+             )
+
+    assert_received {:published, "events.internal.camera", %{"id" => ^id}, opts}
+    assert opts[:msg_id] == id
   end
 
   test "an out-of-service device produces no event" do

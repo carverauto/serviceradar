@@ -281,14 +281,14 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert length(StateStreamSpec.leased_families()) == 6
       assert length(StateStreamSpec.shared_families()) == 12
 
-      {:ok, leased} = StateStreamSpec.durable_spec("trivy_report", block: 42)
+      {:ok, leased} = StateStreamSpec.durable_spec("trivy_report")
       assert leased.mode == :leased_block
-      assert leased.durable_name == "state-v1-trivy_report-b042"
-      assert leased.filter_subject == "state.v1.trivy_report.b042"
+      assert leased.block == 0
+      assert leased.family_wide == true
+      assert leased.durable_name == "state-v1-trivy_report"
+      assert leased.filter_subject == "state.v1.trivy_report.>"
+      assert leased.max_ack_pending == 1
       assert leased.max_deliver == -1
-
-      assert {:error, {:invalid_block, "trivy_report", nil}} =
-               StateStreamSpec.durable_spec("trivy_report")
 
       {:ok, shared} = StateStreamSpec.durable_spec("bgp_routing_observation")
       assert shared.mode == :shared
@@ -431,7 +431,7 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert HealthRegistry.cluster_health(live).healthy
       opened = HealthRegistry.record_heartbeat(live, "example", %{report | cutover_open: true})
 
-      assert "serviceradar-event-writer-logs-b127" in HealthRegistry.cluster_health(opened).streams_without_consumers
+      assert "serviceradar-event-writer-logs-b015" in HealthRegistry.cluster_health(opened).streams_without_consumers
     end
 
     test "unhealthy replicas retain heartbeat diagnostics" do
@@ -466,13 +466,14 @@ defmodule ServiceRadar.TelemetryWriter.IntegrationSupportTest do
       assert "serviceradar-event-writer-otel-traces" in state.required_streams
       assert "serviceradar-event-writer-edge-record" in state.required_streams
       refute "serviceradar-event-writer-edge-record-dlq" in state.required_streams
-      assert "serviceradar-event-writer-logs-b127" in state.required_streams
-      assert "serviceradar-event-writer-snmp-traps-b064" in state.required_streams
+      assert "serviceradar-event-writer-logs-b015" in state.required_streams
+      assert "serviceradar-event-writer-snmp-traps" in state.required_streams
+      refute "serviceradar-event-writer-logs-b127" in state.required_streams
 
       {upper, lower} =
         Enum.split_with(
           state.required_streams,
-          &Regex.match?(~r/-b(06[4-9]|0[7-9]\d|1\d\d)$/, &1)
+          &Regex.match?(~r/-b(00[8-9]|01[0-5])$/, &1)
         )
 
       heartbeat = fn names -> %{ready: true, cutover_open: true, active_streams: names} end

@@ -82,6 +82,19 @@ _INTEGRATION_TEST_DEPS = all_crate_deps(
     "//rust/addon-sdk:addon_sdk",
 ] + _WORKSPACE_DEPS
 
+rust_binary(
+    name = "telemetry_row_fixture",
+    testonly = True,
+    srcs = ["examples/telemetry_row_fixture.rs"],
+    crate_root = "examples/telemetry_row_fixture.rs",
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "telemetry_row_fixture_test",
+    crate = ":telemetry_row_fixture",
+)
+
 exports_files(["fixtures/oracle/manifest.json"])
 
 rust_test(

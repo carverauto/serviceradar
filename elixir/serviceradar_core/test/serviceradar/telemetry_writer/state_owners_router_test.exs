@@ -188,6 +188,116 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
                  lease: %{family: "trivy_report", block: 5, fencing_token: 3, holder_id: "core-b"},
                  current_lease: %{fencing_token: 3, holder_id: "core-b"}
                )
+
+      # Family-wide block-0 lease authorizes envelopes from any wire block (0..127)
+      # while verifying fencing token and holder against block 0.
+      assert {:ok, %{status: :applied, block: 5}} =
+               Router.route(bytes,
+                 handlers: handlers,
+                 lease: %{
+                   family: :trivy_report,
+                   block: 0,
+                   family_wide: true,
+                   fencing_token: 4,
+                   holder_id: "core-a"
+                 },
+                 lease_lookup_fn: fn :trivy_report, 0 ->
+                   %{family: :trivy_report, block: 0, fencing_token: 4, holder_id: "core-a"}
+                 end
+               )
+
+      assert {:error, {:stale_fencing_token, %{incoming: 4, current: 5}}} =
+               Router.route(bytes,
+                 handlers: handlers,
+                 lease: %{
+                   family: :trivy_report,
+                   block: 0,
+                   family_wide: true,
+                   fencing_token: 4,
+                   holder_id: "core-a"
+                 },
+                 lease_lookup_fn: fn :trivy_report, 0 ->
+                   %{family: :trivy_report, block: 0, fencing_token: 5, holder_id: "core-b"}
+                 end
+               )
+    end
+
+    test "route_snmp_fact_batch persists valid messages in one fenced write call" do
+      defmodule FakeFence do
+        @moduledoc false
+        def pin_batch(uids), do: Map.new(uids, &{&1, 1})
+
+        def fenced_write(pins, _pipeline, fun) do
+          send(self(), {:fenced_batch, Map.keys(pins)})
+          {:ok, result} = fun.(MapSet.new())
+          {:ok, {result, MapSet.new()}}
+        end
+
+        def abandon(_pins, _pipeline), do: :ok
+        def take_retained(pins, _pipeline), do: {pins, MapSet.new()}
+      end
+
+      parent = self()
+      seen = start_supervised!({Agent, fn -> MapSet.new() end})
+
+      write_snmp_fn = fn rows ->
+        send(parent, {:snmp_rows, rows})
+        :ok
+      end
+
+      fact_body = fn key, uid, oid ->
+        payload =
+          str(1, uid) <>
+            str(5, Jason.encode!([%{"oid" => oid, "oid_name" => "sysDescr", "value" => "ok"}]))
+
+        envelope(3, 0, key, 12, payload)
+      end
+
+      bad_facts = envelope(3, 0, "k-bad", 12, str(1, "sr:dev-bad") <> str(5, "[]"))
+
+      opts = [
+        idempotency_seen_fn: fn fam, key ->
+          Agent.get(seen, &MapSet.member?(&1, {fam, key}))
+        end,
+        idempotency_record_fn: fn fam, key ->
+          Agent.update(seen, &MapSet.put(&1, {fam, key}))
+        end,
+        handler_opts: [
+          fence_mod: FakeFence,
+          repo: FakeRepo,
+          write_snmp_fn: write_snmp_fn
+        ]
+      ]
+
+      Process.put(:fake_router_repo_query, fn _sql, _params -> {:ok, %{rows: []}} end)
+
+      assert [true, true, false] =
+               Router.route_snmp_fact_batch(
+                 [
+                   fact_body.("k-1", "sr:dev-1", "1.3.6.1.2.1.1.1.0"),
+                   fact_body.("k-2", "sr:dev-2", "1.3.6.1.2.1.1.2.0"),
+                   bad_facts
+                 ],
+                 opts
+               )
+
+      assert_received {:fenced_batch, uids}
+      assert Enum.sort(uids) == ["sr:dev-1", "sr:dev-2"]
+      assert_received {:snmp_rows, rows}
+      assert length(rows) == 2
+      refute_received {:snmp_rows, _}
+
+      # Replaying already-recorded keys skips the write and ACKs.
+      assert [true, true] =
+               Router.route_snmp_fact_batch(
+                 [
+                   fact_body.("k-1", "sr:dev-1", "1.3.6.1.2.1.1.1.0"),
+                   fact_body.("k-2", "sr:dev-2", "1.3.6.1.2.1.1.2.0")
+                 ],
+                 opts
+               )
+
+      refute_received {:snmp_rows, _}
     end
 
     test "records idempotency only after the handler succeeds" do
@@ -223,13 +333,16 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersRouterTest do
       assert StateStreamSpec.subject_for("bmp_peer_session", 127) ==
                "state.v1.bmp_peer_session.b127"
 
-      {:ok, leased} = StateStreamSpec.durable_spec("trivy_report", block: 42)
-      assert leased.filter_subject == "state.v1.trivy_report.b042"
-      assert leased.durable_name == "state-v1-trivy_report-b042"
+      {:ok, leased} = StateStreamSpec.durable_spec("trivy_report")
+      assert leased.filter_subject == "state.v1.trivy_report.>"
+      assert leased.durable_name == "state-v1-trivy_report"
+      assert leased.block == 0
+      assert leased.family_wide == true
       assert leased.max_deliver == -1
 
       assert Enum.sort(StateStreamSpec.leased_families()) == Enum.sort(@leased)
       assert length(StateStreamSpec.shared_families()) == 12
+      assert length(StateStreamSpec.all_durable_specs()) == 18
     end
   end
 

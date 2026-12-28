@@ -34,12 +34,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.ShowSnmpRedactionTest do
   test "masks a stored trap's forwarded community in every stream page preview", %{conn: conn} do
     {:ok, lv, html} = live(conn, ~p"/logs/#{@trap_id}")
 
-    assert html =~ "SNMP trap from 192.0.2.10: [REDACTED]"
+    assert has_element?(lv, "[id^='stream-log-entry-']", "from 192.0.2.10: [REDACTED]")
     refute html =~ "example-community"
 
     html = render_click(lv, "stream_next", %{})
 
-    assert html =~ "SNMP trap from 192.0.2.11: [REDACTED]"
+    assert has_element?(lv, "[id^='stream-log-entry-']", "from 192.0.2.11: [REDACTED]")
     refute html =~ "example-community"
   end
 
