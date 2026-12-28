@@ -106,6 +106,8 @@ impl PeerScopeKey {
     }
 }
 
+type PathStates<T> = HashMap<Option<u32>, AsyncState<T>>;
+
 /// Partitions per-connection `arancini-lib` route state by BMP `(peer_type, peer_distinguisher)`.
 ///
 /// `arancini-lib`'s `StateStore` keys peers solely by `(router_addr, peer_addr)`, which causes
@@ -114,7 +116,7 @@ impl PeerScopeKey {
 /// `AsyncState<T>` isolates announcements, explicit withdraws, Peer Down synthetic withdraws,
 /// and `peer_up_withdraws_handler` sweeps across VRFs.
 pub struct PeerScopedState<T: StateStore> {
-    scopes: Arc<Mutex<HashMap<PeerScopeKey, HashMap<Option<u32>, AsyncState<T>>>>>,
+    scopes: Arc<Mutex<HashMap<PeerScopeKey, PathStates<T>>>>,
 }
 
 impl<T: StateStore> Clone for PeerScopedState<T> {
