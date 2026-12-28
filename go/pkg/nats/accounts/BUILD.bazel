@@ -24,6 +24,7 @@ go_test(
         "account_manager_test.go",
         "collector_permissions_test.go",
         "jetstream_sizing_test.go",
+        "leaf_link_test.go",
         "operator_test.go",
         "test_keys_test.go",
         "user_manager_test.go",
@@ -31,6 +32,9 @@ go_test(
     embed = [":accounts"],
     deps = [
         "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

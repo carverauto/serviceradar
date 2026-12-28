@@ -5,29 +5,39 @@ defmodule ServiceRadarWebNG.TempArchive do
 
   @retry_attempts 5
 
-  @spec create_tar_gz(String.t(), [{String.t(), iodata() | nil}]) ::
-          {:ok, binary()} | {:error, term()}
+  @typep entry :: {String.t(), iodata() | nil} | {String.t(), iodata() | nil, non_neg_integer()}
+
+  @spec create_tar_gz(String.t(), [entry()]) :: {:ok, binary()} | {:error, term()}
   @sobelow_skip ["Traversal.FileModule"]
   def create_tar_gz(prefix, files) when is_binary(prefix) and is_list(files) do
-    entries =
-      Enum.map(files, fn {name, content} ->
-        data =
-          case content do
-            nil -> ""
-            _ -> IO.iodata_to_binary(content)
+    with_secure_temp_path(prefix, fn tmp_path ->
+      with {:ok, tar} <- :erl_tar.open(String.to_charlist(tmp_path), [:write, :compressed]) do
+        result =
+          try do
+            write_entries(tar, files)
+          after
+            :ok = :erl_tar.close(tar)
           end
 
-        {String.to_charlist(name), data}
-      end)
-
-    with_secure_temp_path(prefix, fn tmp_path ->
-      case :erl_tar.create(String.to_charlist(tmp_path), entries, [:compressed]) do
-        :ok -> File.read(tmp_path)
-        {:error, reason} -> {:error, reason}
+        with :ok <- result, do: File.read(tmp_path)
       end
     end)
   rescue
     error -> {:error, {:tar_creation_failed, error}}
+  end
+
+  defp write_entries(_tar, []), do: :ok
+
+  defp write_entries(tar, [{name, contents} | rest]) do
+    write_entries(tar, [{name, contents, 0o644} | rest])
+  end
+
+  defp write_entries(tar, [{name, contents, mode} | rest]) do
+    data = IO.iodata_to_binary(contents || "")
+
+    with :ok <- :erl_tar.add(tar, data, String.to_charlist(name), mode: mode) do
+      write_entries(tar, rest)
+    end
   end
 
   @sobelow_skip ["Traversal.FileModule"]
@@ -55,6 +65,7 @@ defmodule ServiceRadarWebNG.TempArchive do
         tmp_path = Path.join(temp_dir, "archive.tar.gz")
 
         try do
+          :ok = File.chmod(temp_dir, 0o700)
           fun.(tmp_path)
         after
           _ = File.rm_rf(temp_dir)

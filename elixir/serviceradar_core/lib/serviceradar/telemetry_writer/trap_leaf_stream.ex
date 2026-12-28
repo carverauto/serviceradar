@@ -21,8 +21,16 @@ defmodule ServiceRadar.TelemetryWriter.TrapLeafStream do
     ids = Enum.map(sites, & &1.edge_site_id)
 
     CollectorPackage
-    |> Ash.Query.for_read(:by_collector_type, %{collector_type: :trapd}, actor: actor)
-    |> Ash.Query.filter(edge_site_id in ^ids)
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    # Bundle signing can fail while certificate enrollment remains active.
+    |> Ash.Query.filter(
+      collector_type == :trapd and edge_site_id in ^ids and status != :revoked and
+        (status != :failed or
+           exists(
+             managed_component,
+             component_type == "trapd" and not blocked and edge_site_id == parent(edge_site_id)
+           ))
+    )
     |> Ash.Query.select([:edge_site_id])
     |> Ash.read()
     |> case do

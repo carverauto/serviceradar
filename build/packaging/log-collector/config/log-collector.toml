@@ -21,7 +21,7 @@ listen_addr = "0.0.0.0:50044"
 #
 # [rules.nats]
 # url = "nats://serviceradar-nats:4222"
-# creds_file = "/var/run/serviceradar/runtime/NATS_CREDS_FILE"
+# creds_file = "/etc/serviceradar/creds/nats-collector.creds"
 # bucket = "serviceradar-zen-rules"
 #
 # A [rules.nats.tls] section takes cert_file, key_file and ca_file, as

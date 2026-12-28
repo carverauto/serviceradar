@@ -827,6 +827,7 @@ use_repo(
     "com_github_atotto_clipboard",
     "com_github_bluenviron_gortsplib_v5",
     "com_github_bluenviron_mediacommon_v2",
+    "com_github_burntsushi_toml",
     "com_github_charmbracelet_bubbles",
     "com_github_charmbracelet_bubbletea",
     "com_github_charmbracelet_lipgloss",

@@ -3,6 +3,7 @@ defmodule ServiceRadar.Edge.ManagedCertificateLifecycleIntegrationTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.AgentCommand
+  alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadar.Edge.ManagedCertificateLifecycle, as: Lifecycle
@@ -10,6 +11,7 @@ defmodule ServiceRadar.Edge.ManagedCertificateLifecycleIntegrationTest do
   alias ServiceRadar.Edge.ManagedComponentRegistration
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.ProcessRegistry
+  alias ServiceRadar.TelemetryWriter.TrapLeafStream
 
   @moduletag :integration
 
@@ -33,6 +35,64 @@ defmodule ServiceRadar.Edge.ManagedCertificateLifecycleIntegrationTest do
       )
 
     %{opts: opts, component: component}
+  end
+
+  test "a certificate-enrolled trap receiver keeps its queue when bundle provisioning failed",
+       %{opts: opts} do
+    host = "example-trap-#{Ecto.UUID.generate()}"
+    partition = "example-partition"
+    key = {:agent_control, partition, host, node()}
+
+    Agent
+    |> Ash.Changeset.for_create(:register_connected, %{uid: host, name: host}, opts)
+    |> Ash.create!(opts)
+
+    assert {:ok, _} =
+             ProcessRegistry.register(key, %{
+               agent_id: host,
+               partition_id: partition,
+               gateway_node: node(),
+               capabilities: [],
+               test_owner: self()
+             })
+
+    site =
+      EdgeSite
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "Example trap site", slug: "example-#{Ecto.UUID.generate()}"},
+        opts
+      )
+      |> Ash.create!(opts)
+
+    package =
+      CollectorPackage
+      |> Ash.Changeset.for_create(:create, %{collector_type: :trapd, edge_site_id: site.id}, opts)
+      |> Ash.create!(opts)
+      |> Ash.Changeset.for_update(:fail, %{error_message: "No account configured"}, opts)
+      |> Ash.update!(opts)
+
+    sites = [%{edge_site_id: site.id, status: :connected}]
+    assert [%{trapd?: false}] = TrapLeafStream.tag_sites(sites, opts[:actor])
+
+    params = %{"host_agent_id" => host, "service" => "trapd", "collector_id" => package.id}
+    assert {:ok, component} = ManagedComponentRegistration.register(params, opts)
+    assert [%{trapd?: true}] = tagged = TrapLeafStream.tag_sites(sites, opts[:actor])
+
+    api = "$JS.edge_#{String.replace(site.id, "-", "")}.API.STREAM.INFO.SNMP_TRAPS"
+
+    TrapLeafStream.ensure_queues(
+      fn ^api, "" ->
+        send(self(), :checked_trap_queue)
+        {:ok, %{"config" => %{"name" => "SNMP_TRAPS"}}}
+      end,
+      tagged
+    )
+
+    assert_received :checked_trap_queue
+    component |> Ash.Changeset.for_update(:block, %{}, opts) |> Ash.update!(opts)
+    assert [%{trapd?: false}] = TrapLeafStream.tag_sites(sites, opts[:actor])
+    assert :ok = ProcessRegistry.unregister(key)
   end
 
   test "first registration creates a host-bound leaf and repeating it preserves the binding",

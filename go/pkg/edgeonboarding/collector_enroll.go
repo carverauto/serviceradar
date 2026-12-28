@@ -67,37 +67,28 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		return err
 	}
 
-	baseURL := strings.TrimRight(payload.BaseURL, "/")
-	bundleURL := fmt.Sprintf(
-		"%s/api/collectors/%s/bundle",
-		baseURL,
-		payload.PackageID,
-	)
+	certsDir := defaultIfEmpty(opts.CertsDir, "/etc/serviceradar/certs")
+	credsDir := defaultIfEmpty(opts.CredsDir, "/etc/serviceradar/creds")
+	configDir := defaultIfEmpty(opts.ConfigDir, "/etc/serviceradar")
+	collectorCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
 
-	req, err := newBundleDownloadRequest(ctx, bundleURL, strings.TrimSpace(opts.Token))
+	// Resolve local conflicts before redeeming a single-use bundle token.
+	if opts.SkipOverwrite {
+		if err := checkCollectorDestinations(configDir, collectorCredsPath, expectedCollectorConfigs(payload.ConfigFile, opts.ConfigFile)); err != nil {
+			return err
+		}
+	}
+	owner, err := collectorOwner(certsDir, credsDir)
 	if err != nil {
 		return err
 	}
 
-	client := opts.HTTPClient
-	if client == nil {
-		client = http.DefaultClient
-	}
+	baseURL := strings.TrimRight(payload.BaseURL, "/")
+	bundleURL := fmt.Sprintf("%s/api/collectors/%s/bundle", baseURL, payload.PackageID)
 
-	resp, err := client.Do(req)
+	data, err := downloadCollectorBundle(ctx, opts, bundleURL)
 	if err != nil {
-		return fmt.Errorf("download bundle: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("%w (%s): %s", ErrCollectorBundleDownloadFailed, resp.Status, strings.TrimSpace(string(body)))
-	}
-
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read bundle: %w", err)
+		return err
 	}
 
 	tempDir, err := extractCollectorBundle(data)
@@ -127,27 +118,18 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		return ErrCollectorBundleIncomplete
 	}
 
-	certsDir := defaultIfEmpty(opts.CertsDir, "/etc/serviceradar/certs")
-	credsDir := defaultIfEmpty(opts.CredsDir, "/etc/serviceradar/creds")
-	configDir := defaultIfEmpty(opts.ConfigDir, "/etc/serviceradar")
-	collectorCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
-
 	hasBundledCerts, err := validateCollectorCertificates(certsSrc, certsDir)
 	if err != nil {
 		return err
 	}
 
 	if opts.SkipOverwrite {
-		for _, configName := range configNames {
-			if fileExists(filepath.Join(configDir, configName)) {
-				return fmt.Errorf("%w: %s", ErrCollectorConfigExists, filepath.Join(configDir, configName))
-			}
+		// A bundle can contain companion files beyond its signed primary name.
+		if err := checkCollectorDestinations(configDir, collectorCredsPath, configNames); err != nil {
+			return err
 		}
 		if hasBundledCerts && anyFileExists(certsDir, "collector.pem", "collector-key.pem", "ca-chain.pem") {
 			return fmt.Errorf("%w: %s", ErrCollectorCertsExist, certsDir)
-		}
-		if anyFileExists(credsDir, defaultCollectorNATSCredsName) {
-			return fmt.Errorf("%w: %s", ErrCollectorCredsExist, credsDir)
 		}
 	}
 
@@ -169,14 +151,14 @@ func EnrollCollectorFromToken(ctx context.Context, opts CollectorEnrollOptions) 
 		if err := copyFileAtomic(certFile, filepath.Join(certsDir, "collector.pem"), 0644); err != nil {
 			return err
 		}
-		if err := copyFileAtomic(keyFile, filepath.Join(certsDir, "collector-key.pem"), 0600); err != nil {
+		if err := owner.copyPrivate(keyFile, filepath.Join(certsDir, "collector-key.pem")); err != nil {
 			return err
 		}
 		if err := copyFileAtomic(caFile, filepath.Join(certsDir, "ca-chain.pem"), 0644); err != nil {
 			return err
 		}
 	}
-	if err := copyFileAtomic(credsFile, collectorCredsPath, 0600); err != nil {
+	if err := owner.copyPrivate(credsFile, collectorCredsPath); err != nil {
 		return err
 	}
 
@@ -440,17 +422,6 @@ func nonEmptyFileExists(filePath string) bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
-func copyFileAtomic(src, dest string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", src, err)
-	}
-	if err := writeFileAtomic(dest, data, mode); err != nil {
-		return fmt.Errorf("write %s: %w", dest, err)
-	}
-	return nil
-}
-
 func anyFileExists(dir string, names ...string) bool {
 	for _, name := range names {
 		if fileExists(filepath.Join(dir, name)) {
@@ -496,4 +467,33 @@ func invalidArchivePath(name string) bool {
 		return true
 	}
 	return false
+}
+
+func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, bundleURL string) ([]byte, error) {
+	req, err := newBundleDownloadRequest(ctx, bundleURL, strings.TrimSpace(opts.Token))
+	if err != nil {
+		return nil, err
+	}
+
+	client := opts.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download bundle: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, fmt.Errorf("%w (%s): %s", ErrCollectorBundleDownloadFailed, resp.Status, strings.TrimSpace(string(body)))
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read bundle: %w", err)
+	}
+	return data, nil
 }

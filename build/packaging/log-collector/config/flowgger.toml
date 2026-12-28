@@ -14,7 +14,7 @@ nats_url = "nats://serviceradar-nats:4222"
 nats_subject = "logs.normalized.syslog"
 nats_stream = "events"
 nats_timeout = 30000
-nats_creds_file = "/var/run/serviceradar/runtime/NATS_CREDS_FILE"
+nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"
 
 [logging]
 level = "info"

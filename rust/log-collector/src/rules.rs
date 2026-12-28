@@ -15,8 +15,10 @@ use async_nats::ConnectOptions;
 use async_nats::jetstream::{self, kv};
 use futures::StreamExt;
 use log::{info, warn};
+use serviceradar_cert_policy::nats::{self, Guard};
 use serviceradar_zen_normalize::{ActiveRules, RulesStatus};
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -187,6 +189,15 @@ pub struct NatsBucket(pub NatsRulesConfig);
 pub struct NatsSession {
     store: kv::Store,
     watch: Option<kv::Watch>,
+    // Own the policy watcher for as long as the store or watch can serve a bundle.
+    guard: Option<Guard>,
+}
+
+fn authorize(guard: Option<&Guard>) -> Result<(), String> {
+    if let Some(guard) = guard {
+        guard.ensure_authorized().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 impl Connector for NatsBucket {
@@ -202,9 +213,7 @@ impl Connector for NatsBucket {
         // the watch, so `follow` reports the ruleset stale and reconnects with
         // its own backoff; a client left reconnecting on its own would keep a
         // dead watch open, and a dropped one would never stop.
-        let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
-            ConnectOptions::new().max_reconnects(1),
-        );
+        let mut options = nats::prefer_hybrid_key_exchange(ConnectOptions::new().max_reconnects(1));
         if let Some(creds_file) = &config.creds_file {
             options = options
                 .credentials_file(creds_file)
@@ -218,10 +227,19 @@ impl Connector for NatsBucket {
             options = options
                 .add_client_certificate(tls.cert_file.clone().into(), tls.key_file.clone().into());
         }
-        let client = options
-            .connect(config.url.as_str())
-            .await
-            .map_err(|error| error.to_string())?;
+        let tls = config.tls.as_ref();
+        let (client, guard) = nats::connect(
+            options,
+            config.url.as_str(),
+            tls.and_then(|tls| tls.cert_policy_file.as_deref()),
+            tls.and_then(|tls| tls.cert_policy_local_leaf_file.as_deref()),
+            tls.and_then(|tls| tls.ca_file.as_deref()).map(Path::new),
+            tls.map(|tls| Path::new(&tls.cert_file)),
+            tls.map(|tls| Path::new(&tls.key_file)),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        authorize(guard.as_ref())?;
         let context = match &config.domain {
             Some(domain) => jetstream::with_domain(client, domain),
             None => jetstream::new(client),
@@ -230,23 +248,30 @@ impl Connector for NatsBucket {
             .get_key_value(&config.bucket)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(NatsSession { store, watch: None })
+        Ok(NatsSession {
+            store,
+            watch: None,
+            guard,
+        })
     }
 }
 
 impl Session for NatsSession {
     async fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        authorize(self.guard.as_ref())?;
         let value = self
             .store
             .get(key)
             .await
             .map_err(|error| error.to_string())?;
+        authorize(self.guard.as_ref())?;
         Ok(value.map(|value| value.to_vec()))
     }
 
     /// Starts with the key's latest entry, so nothing published between the
     /// fetch and the watch is missed.
     async fn watch(&mut self, key: &str) -> Result<(), String> {
+        authorize(self.guard.as_ref())?;
         let watch = self.store.watch_with_history(key).await;
         self.watch = Some(watch.map_err(|error| error.to_string())?);
         Ok(())
@@ -256,7 +281,11 @@ impl Session for NatsSession {
         let Some(watch) = &mut self.watch else {
             return Ok(None);
         };
-        match watch.next().await {
+        authorize(self.guard.as_ref())?;
+        let entry = watch.next().await;
+        // Do not activate a buffered update after the peer has been revoked.
+        authorize(self.guard.as_ref())?;
+        match entry {
             None => Ok(None),
             Some(Err(error)) => Err(error.to_string()),
             Some(Ok(entry)) => Ok(Some(match entry.operation {

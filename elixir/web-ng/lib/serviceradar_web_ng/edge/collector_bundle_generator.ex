@@ -79,7 +79,13 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
   def create_tarball(package, nats_creds, tls_key_pem, opts \\ []) do
     with {:ok, files} <- bundle_files(package, nats_creds, tls_key_pem, opts) do
       dir = "collector-package-#{short_id(package.id)}"
-      create_tar_gz(Enum.map(files, fn {file, content} -> {"#{dir}/#{file}", content} end))
+
+      files
+      |> Enum.map(fn {file, content} ->
+        mode = if file in ["update.sh", "deploy.sh"], do: 0o700, else: 0o600
+        {"#{dir}/#{file}", content, mode}
+      end)
+      |> create_tar_gz()
     end
   end
 

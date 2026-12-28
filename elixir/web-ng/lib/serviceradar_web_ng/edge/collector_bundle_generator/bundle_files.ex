@@ -335,10 +335,12 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     #{readme_cert_prerequisite(cert_contents)}
     ## Quick Start
 
-    Prefer the enrollment command from the UI (token required):
+    For token enrollment, review and back up the installed configuration,
+    private keys and NATS credentials first. The package installs default
+    settings. Use `--force` only when you intend to replace those files.
 
     ```bash
-    /usr/local/bin/srctl enroll --core-url <your-serviceradar-url> --token <token>
+    sudo /usr/local/bin/srctl enroll --force --core-url <your-serviceradar-url> --token <token>
     ```
 
     If you already downloaded this bundle, run the update script:

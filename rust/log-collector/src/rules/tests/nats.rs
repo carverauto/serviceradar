@@ -183,3 +183,35 @@ async fn a_lost_connection_leaves_the_ruleset_stale_until_the_bucket_is_back() {
 }
 
 mod leaf;
+
+#[tokio::test]
+async fn rule_reader_enforces_the_managed_leaf_policy_before_dialing() {
+    let config: NatsRulesConfig = toml::from_str(
+        r#"
+        url = "tls://127.0.0.1:1"
+        [tls]
+        cert_file = "/synthetic/client.pem"
+        key_file = "/synthetic/client-key.pem"
+        cert_policy_local_leaf_file = "/synthetic/leaf.json"
+        "#,
+    )
+    .unwrap();
+    let err = NatsBucket(config).connect().await.err().unwrap();
+    assert!(
+        err.contains("local leaf binding requires a managed certificate policy file"),
+        "{err}"
+    );
+
+    let config: NatsRulesConfig = toml::from_str(
+        r#"
+        url = "tls://127.0.0.1:1"
+        [tls]
+        cert_file = "/synthetic/client.pem"
+        key_file = "/synthetic/client-key.pem"
+        cert_policy_file = "/synthetic/policy.json"
+        "#,
+    )
+    .unwrap();
+    let err = NatsBucket(config).connect().await.err().unwrap();
+    assert!(err.contains("managed NATS TLS requires a CA file"), "{err}");
+}

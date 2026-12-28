@@ -224,23 +224,22 @@ class NatsCredsDistributionTest(unittest.TestCase):
         self.assertEqual(decoded["platform.creds"], "synthetic-platform-creds")
         self.assertEqual(decoded["system.creds"], "synthetic-system-creds")
 
-        patched = run_nats_creds_generator(
-            script,
-            existing_secret={
-                "data": {
-                    "operator.seed": "b3A=",
-                    "system.creds": "c3lz",
-                    "platform.creds": "cGxhdA==",
-                    "system_account.pub": "cHVi",
-                }
-            },
-        )
-        self.assertEqual(patched["method"], "PATCH")
-        self.assertEqual(
-            base64.b64decode(patched["body"]["data"]["core.creds"]).decode(),
-            "synthetic-core-creds",
-        )
+        installed = posted["body"]["data"]
+        self.assertIsNone(run_nats_creds_generator(script, existing_secret={"data": installed}))
+        for omitted in installed:
+            with self.subTest(omitted=omitted):
+                partial = {k: v for k, v in installed.items() if k != omitted}
+                run_nats_creds_generator(
+                    script, existing_secret={"data": partial}, rejection=f"missing {omitted}"
+                )
 
+        for status in (403, 503):
+            with self.subTest(status=status):
+                run_nats_creds_generator(
+                    script, existing_secret=None, status=status, rejection=f"HTTP {status}"
+                )
+
+    def test_manual_credentials_are_separate_for_core_and_platform(self):
         manual = render_document(
             "templates/nats-creds.yaml",
             {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"},
@@ -251,8 +250,23 @@ class NatsCredsDistributionTest(unittest.TestCase):
         self.assertEqual(manual["stringData"]["platform.creds"], "plat-manual")
         self.assertEqual(manual["stringData"]["core.creds"], "core-manual")
 
+        for values in (
+            {"natsCreds.platform": "platform-only"},
+            {"natsCreds.core": "core-only"},
+            {"natsCreds.platform": "same", "natsCreds.core": "same"},
+            {"natsCreds.platform": "same", "natsCreds.core": " same "},
+        ):
+            with self.subTest(values=values), self.assertRaisesRegex(AssertionError, "distinct"):
+                render_document(
+                    "templates/nats-creds.yaml",
+                    values,
+                    namespace="serviceradar-test",
+                    kind="Secret",
+                    name="serviceradar-nats-creds",
+                )
 
-def run_nats_creds_generator(script, *, existing_secret):
+
+def run_nats_creds_generator(script, *, existing_secret, status=None, rejection=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         sa = root / "sa"
@@ -268,10 +282,12 @@ def run_nats_creds_generator(script, *, existing_secret):
         if existing_secret is not None:
             existing_file.write_text(json.dumps(existing_secret))
 
+        issued = root / "issued"
         cli_stub = bin_dir / "serviceradar-cli"
         cli_stub.write_text(
             f"#!{sys.executable}\n"
             "import pathlib, sys\n"
+            f"pathlib.Path({str(issued)!r}).touch()\n"
             "out = pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
             "for name, val in [('operator.seed', 'synthetic-op-seed'), ('system.creds', 'synthetic-system-creds'), ('platform.creds', 'synthetic-platform-creds'), ('core.creds', 'synthetic-core-creds'), ('system_account.pub', 'synthetic-sys-pub')]:\n"
             "    (out / name).write_text(val)\n"
@@ -286,10 +302,12 @@ def run_nats_creds_generator(script, *, existing_secret):
             f"captured = pathlib.Path({str(captured)!r})\n"
             "args = sys.argv[1:]\n"
             "if '-o' in args:\n"
-            "    if not existing.exists():\n"
-            "        sys.exit(22)\n"
-            "    pathlib.Path(args[args.index('-o') + 1]).write_text(existing.read_text())\n"
-            "    sys.exit(0)\n"
+            f"    status = {status!r} or (200 if existing.exists() else 404)\n"
+            "    if status == 200:\n"
+            "        pathlib.Path(args[args.index('-o') + 1]).write_text(existing.read_text())\n"
+            "    if '-w' in args and args[args.index('-w') + 1] == '%{http_code}':\n"
+            "        print(status)\n"
+            "    sys.exit(22 if status >= 400 and '-fsS' in args else 0)\n"
             "method = args[args.index('-X') + 1]\n"
             "body = json.loads(args[args.index('-d') + 1])\n"
             "captured.write_text(json.dumps({'method': method, 'body': body}))\n"
@@ -304,7 +322,7 @@ def run_nats_creds_generator(script, *, existing_secret):
             "if '-e' in args:\n"
             "    key = args[args.index('--arg') + 2]\n"
             "    doc = json.loads(open(args[-1]).read())\n"
-            "    sys.exit(0 if key in doc.get('data', {}) else 1)\n"
+            "    sys.exit(0 if doc.get('data', {}).get(key) else 1)\n"
             "vals = {}\n"
             "i = 0\n"
             "while i < len(args):\n"
@@ -334,6 +352,15 @@ def run_nats_creds_generator(script, *, existing_secret):
             text=True,
             check=False,
         )
+        if rejection or existing_secret is not None:
+            if captured.exists() or issued.exists():
+                raise AssertionError("existing credentials must never be regenerated or mutated")
+            if rejection:
+                if proc.returncode == 0 or rejection not in proc.stderr:
+                    raise AssertionError(f"expected {rejection!r} error, got {proc.stderr!r}")
+                return None
+            proc.check_returncode()
+            return None
         if proc.returncode != 0:
             raise AssertionError(f"nats-creds-generator failed ({proc.returncode}): {proc.stdout}\n{proc.stderr}")
         return json.loads(captured.read_text())

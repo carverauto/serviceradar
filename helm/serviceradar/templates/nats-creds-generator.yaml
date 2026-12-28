@@ -31,7 +31,7 @@ rules:
 - apiGroups: [""]
   resources: ["secrets"]
   resourceNames: ["serviceradar-nats-creds"]
-  verbs: ["get", "patch"]
+  verbs: ["get"]
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["create"]
@@ -102,28 +102,28 @@ spec:
           REQUIRED_KEYS="operator.seed system.creds platform.creds core.creds system_account.pub"
 
           existing_secret=$(mktemp)
-          has_secret=false
-          if curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
-            -o "${existing_secret}" \
-            "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets/${SECRET_NAME}" >/dev/null 2>&1; then
-            has_secret=true
-          fi
-
-          missing_keys=""
-          if [ "${has_secret}" = true ]; then
-            for key in ${REQUIRED_KEYS}; do
-              if ! jq -e --arg k "${key}" '.data | has($k)' "${existing_secret}" >/dev/null; then
-                missing_keys="${missing_keys} ${key}"
-              fi
-            done
-            if [ -z "${missing_keys#"${missing_keys%%[![:space:]]*}"}" ]; then
-              echo "✅ Secret ${SECRET_NAME} already has required keys; skipping generation"
+          status=$(curl -sS --cacert "$CACERT" --header "Authorization: Bearer $TOKEN" \
+            -o "$existing_secret" -w '%{http_code}' \
+            "$APISERVER/api/v1/namespaces/$NAMESPACE/secrets/$SECRET_NAME")
+          case "$status" in
+            200)
+              # The Secret contains user credentials, not the account signing key.
+              # Bootstrapping again would replace every existing identity.
+              for key in $REQUIRED_KEYS; do
+                if ! jq -e --arg k "$key" '.data[$k] | type == "string" and length > 0' "$existing_secret" >/dev/null; then
+                  echo "Secret $SECRET_NAME is missing $key. Provision $key under the existing NATS identities before upgrading. No credentials were changed." >&2
+                  exit 1
+                fi
+              done
+              echo "Reusing existing NATS identities"
               exit 0
-            fi
-            echo "ℹ️ Secret ${SECRET_NAME} exists but missing keys:${missing_keys}"
-          else
-            echo "ℹ️ Secret ${SECRET_NAME} not found; generating new one"
-          fi
+              ;;
+            404) ;;
+            *)
+              echo "Cannot check $SECRET_NAME (HTTP $status). No credentials were changed." >&2
+              exit 1
+              ;;
+          esac
 
           tmp_dir=$(mktemp -d)
           serviceradar-cli nats-bootstrap --local --output-dir "${tmp_dir}" --output json >/dev/null
@@ -149,33 +149,25 @@ spec:
               "system_account.pub": $system_pub
             }}')
 
-          if [ "${has_secret}" = true ]; then
-            curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
-              -H "Content-Type: application/merge-patch+json" \
-              -X PATCH \
-              -d "${data_json}" \
-              "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets/${SECRET_NAME}" >/dev/null
-          else
-            secret_json=$(jq -n \
-              --arg name "${SECRET_NAME}" \
-              --arg namespace "${NAMESPACE}" \
-              --argjson data "${data_json}" \
-              '{
-                apiVersion: "v1",
-                kind: "Secret",
-                metadata: {
-                  name: $name,
-                  namespace: $namespace
-                },
-                type: "Opaque",
-                data: $data.data
-              }')
-            curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
-              -H "Content-Type: application/json" \
-              -X POST \
-              -d "${secret_json}" \
-              "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets" >/dev/null
-          fi
+          secret_json=$(jq -n \
+            --arg name "${SECRET_NAME}" \
+            --arg namespace "${NAMESPACE}" \
+            --argjson data "${data_json}" \
+            '{
+              apiVersion: "v1",
+              kind: "Secret",
+              metadata: {
+                name: $name,
+                namespace: $namespace
+              },
+              type: "Opaque",
+              data: $data.data
+            }')
+          curl -fsS --cacert "${CACERT}" --header "Authorization: Bearer ${TOKEN}" \
+            -H "Content-Type: application/json" \
+            -X POST \
+            -d "${secret_json}" \
+            "${APISERVER}/api/v1/namespaces/${NAMESPACE}/secrets" >/dev/null
         volumeMounts:
         - name: tmp
           mountPath: /tmp

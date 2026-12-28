@@ -1,4 +1,12 @@
 {{- if or .Values.natsCreds.platform .Values.natsCreds.core .Values.natsCreds.system .Values.natsCreds.operator }}
+{{- $core := default (dict) .Values.core -}}
+{{- if or (not (hasKey $core "enabled")) $core.enabled -}}
+{{- $platformCreds := default "" .Values.natsCreds.platform | trim -}}
+{{- $coreCreds := default "" .Values.natsCreds.core | trim -}}
+{{- if or (empty $coreCreds) (empty $platformCreds) (eq $coreCreds $platformCreds) -}}
+{{- fail "Manual NATS credentials require distinct natsCreds.core and natsCreds.platform values" -}}
+{{- end -}}
+{{- end }}
 apiVersion: v1
 kind: Secret
 metadata:

@@ -8,7 +8,6 @@
 {{- $nats := default (dict) .Values.nats -}}
 {{- $natsEnabled := or (not (hasKey $nats "enabled")) $nats.enabled -}}
 {{- $hasManualNatsCreds := or .Values.natsCreds.platform .Values.natsCreds.core .Values.natsCreds.system .Values.natsCreds.operator -}}
-{{- $useCoreNatsCreds := or .Values.natsCreds.core (and .Values.natsCreds.autoGenerate (not $hasManualNatsCreds)) -}}
 {{- $coreSA := (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "core")) -}}
 {{- $cnpg := include "serviceradar.effectiveCNPG" . | fromYaml -}}
 {{- $webrtcIce := include "serviceradar.webrtcIce" . | fromYaml -}}
@@ -810,7 +809,7 @@ spec:
         {{- end }}
         {{- if or $hasManualNatsCreds .Values.natsCreds.autoGenerate }}
         - name: NATS_CREDS_FILE
-          value: {{ if $useCoreNatsCreds }}"/etc/serviceradar/creds/core.creds"{{ else }}"/etc/serviceradar/creds/platform.creds"{{ end }}
+          value: "/etc/serviceradar/creds/core.creds"
         {{- end }}
         {{- /* Keep `default false` here even though the chart default in
                values.yaml is now true. Sprig's `default` treats `false` as
@@ -1233,10 +1232,9 @@ spec:
       - name: nats-creds
         secret:
           secretName: serviceradar-nats-creds
-          optional: true
           items:
-          - key: {{ if $useCoreNatsCreds }}core.creds{{ else }}platform.creds{{ end }}
-            path: {{ if $useCoreNatsCreds }}core.creds{{ else }}platform.creds{{ end }}
+          - key: core.creds
+            path: core.creds
       {{- end }}
       {{- if $deviceEnrichmentFsEnabled }}
       - name: device-enrichment-rules

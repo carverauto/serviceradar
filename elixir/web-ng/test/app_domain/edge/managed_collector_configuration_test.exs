@@ -117,7 +117,7 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
       config_overrides: %{}
     }
 
-    files = CollectorBundleGenerator.managed_configuration(package, component, nil)
+    files = CollectorBundleGenerator.managed_configuration(package, component, %{version: 1})
     launcher = parse_toml!(files["log-collector.toml"])
 
     assert launcher["flowgger"]["enabled"] == true
@@ -130,7 +130,9 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
     assert launcher["rules"]["nats"]["tls"] == %{
              "cert_file" => "/etc/serviceradar/managed-components/example-collector/current/client/component.pem",
              "key_file" => "/etc/serviceradar/managed-components/example-collector/current/client/component-key.pem",
-             "ca_file" => "/etc/serviceradar/managed-components/example-collector/current/client/root.pem"
+             "ca_file" => "/etc/serviceradar/managed-components/example-collector/current/client/root.pem",
+             "cert_policy_file" => "/etc/serviceradar/managed-components/policy.json",
+             "cert_policy_local_leaf_file" => "/etc/serviceradar/managed-components/example-collector/local-leaf.json"
            }
 
     unbound_launcher =
@@ -142,6 +144,9 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
     assert unbound_launcher["rules"]["subject"] == "logs.syslog"
     assert unbound_launcher["rules"]["nats"]["bucket"] == "serviceradar-zen-rules"
     refute Map.has_key?(unbound_launcher["rules"]["nats"], "domain")
+    tls = unbound_launcher["rules"]["nats"]["tls"]
+    assert tls["cert_policy_file"] == "/etc/serviceradar/managed-components/policy.json"
+    refute Map.has_key?(tls, "cert_policy_local_leaf_file")
   end
 
   test "managed otel domain is on the nats table the collector deserializes" do
