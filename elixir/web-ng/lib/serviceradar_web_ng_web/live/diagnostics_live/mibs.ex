@@ -167,7 +167,11 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mibs do
 
   @impl true
   def handle_info({:poll_snmp_walk, command_id}, socket) do
-    if socket.assigns.can_walk?, do: {:noreply, MibWalkEvents.poll_command(socket, command_id)}, else: {:noreply, socket}
+    if socket.assigns.can_walk? do
+      {:noreply, MibWalkEvents.poll_command(socket, command_id)}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_info({:command_result, %{command_type: "snmp.walk"} = msg}, socket) do
