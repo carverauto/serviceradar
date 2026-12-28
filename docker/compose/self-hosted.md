@@ -35,8 +35,8 @@ Use a dedicated Docker host or VM if service names or published ports collide.
 The database migration helper mounts the local Docker socket and has host-level
 Docker access. Only run a trusted release. Allow outbound access to GHCR,
 Docker Hub and Alpine package mirrors. Check image access before stopping a
-working installation. The optional turn and telemetry-writer profiles need
-separate image access checks.
+working installation. Include `telemetry-writer` in the default image access
+check. If you enable the `turn` profile, also verify access to the relay image.
 
 ## First installation
 
