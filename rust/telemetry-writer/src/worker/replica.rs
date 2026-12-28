@@ -16,14 +16,15 @@
 //! snapshot epoch, the cutover marker probe, and the metrics/health publisher
 //! that sums every worker's counters.
 
-
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use bytes::Bytes;
 use prost::Message;
-use serviceradar_metric_proto::pb::{Metric, MetricBatch, MetricPoint, MetricResource, StringMapEntry};
+use serviceradar_metric_proto::pb::{
+    Metric, MetricBatch, MetricPoint, MetricResource, StringMapEntry,
+};
 use snapshot_client::{NatsSnapshotWatcher, SnapshotName, SnapshotRegistry};
 use tokio::sync::watch;
 use tracing::{debug, warn};
@@ -36,6 +37,8 @@ use super::{
     WriterConfig,
 };
 
+const CUTOVER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(super) struct ReplicaServices {
     pub(super) config: WriterConfig,
     pub(super) snapshots: Arc<SnapshotRegistry>,
@@ -47,7 +50,9 @@ pub(super) struct ReplicaServices {
 
 impl ReplicaServices {
     pub(super) async fn run(mut self) -> Result<()> {
-        let Some(client) = connect_until_shutdown(&self.config, "replica", &mut self.shutdown_rx).await else {
+        let Some(client) =
+            connect_until_shutdown(&self.config, "replica", &mut self.shutdown_rx).await
+        else {
             return Ok(());
         };
         let mut stop = self.shutdown_rx.clone();
@@ -111,10 +116,16 @@ impl ReplicaServices {
             .iter()
             .map(|d| d.snapshot_key())
             .collect();
-        let required: Vec<_> = SnapshotName::ALL.into_iter()
-            .filter(|name| active.iter().any(|key| snapshot_client::required_snapshots_for_dataset(key).contains(name)))
+        let required: Vec<_> = SnapshotName::ALL
+            .into_iter()
+            .filter(|name| {
+                active
+                    .iter()
+                    .any(|key| snapshot_client::required_snapshots_for_dataset(key).contains(name))
+            })
             .collect();
         let mut snapshot_tick = tokio::time::interval(Duration::from_millis(500));
+        snapshot_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut publish_tick = tokio::time::interval(self.config.health_publish_interval);
         publish_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut settings_version = None;
@@ -123,6 +134,28 @@ impl ReplicaServices {
         loop {
             tokio::select! {
                 _ = snapshot_tick.tick() => {
+                    if !self.cutover_gate.is_open() {
+                        match tokio::time::timeout(
+                            CUTOVER_PROBE_TIMEOUT,
+                            self.cutover_gate.probe_kv(
+                                &js,
+                                &self.config.cutover_marker_bucket,
+                                &self.config.cutover_marker_key,
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(_) => {
+                                warn!(
+                                    bucket = %self.config.cutover_marker_bucket,
+                                    key = %self.config.cutover_marker_key,
+                                    timeout = ?CUTOVER_PROBE_TIMEOUT,
+                                    "cutover marker KV probe timed out"
+                                );
+                            }
+                        }
+                    }
                     let due = last_refresh
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
                     if due {
@@ -133,15 +166,6 @@ impl ReplicaServices {
                     if version != settings_version {
                         settings_version = version;
                         self.epochs.bump();
-                    }
-                    if !self.cutover_gate.is_open() {
-                        self.cutover_gate
-                            .probe_kv(
-                                &js,
-                                &self.config.cutover_marker_bucket,
-                                &self.config.cutover_marker_key,
-                            )
-                            .await;
                     }
                 }
                 _ = publish_tick.tick() => {
@@ -198,7 +222,11 @@ impl ReplicaServices {
 async fn refresh_snapshots(watcher: &NatsSnapshotWatcher, required: &[SnapshotName]) {
     for &name in required {
         if let Err(err) = watcher.load_initial(&[name]).await {
-            debug!(snapshot = name.as_str(), error = %err, "snapshot refresh failed");
+            if watcher.registry().is_snapshot_ready(name) {
+                debug!(snapshot = name.as_str(), error = %err, "snapshot refresh failed");
+            } else {
+                warn!(snapshot = name.as_str(), error = %err, "snapshot not yet ready; refresh failed");
+            }
         }
     }
 }
@@ -267,11 +295,22 @@ fn runtime_batch(subject: &str, replica: &str, now: u64, data: &serde_json::Valu
         }),
         ..Default::default()
     };
-    let mut tags = vec![StringMapEntry { key: "replica_id".into(), value: replica.into() }];
+    let mut tags = vec![StringMapEntry {
+        key: "replica_id".into(),
+        value: replica.into(),
+    }];
     if let Some(backend) = data["backend"].as_str() {
-        tags.push(StringMapEntry { key: "backend".into(), value: backend.into() });
+        tags.push(StringMapEntry {
+            key: "backend".into(),
+            value: backend.into(),
+        });
     }
-    append(&mut batch, subject.trim_start_matches("metrics."), data, &tags);
+    append(
+        &mut batch,
+        subject.trim_start_matches("metrics."),
+        data,
+        &tags,
+    );
     batch
 }
 
@@ -280,14 +319,28 @@ fn runtime_reports_use_metric_v1_outside_the_health_channel() {
     use crate::arena::ScratchArena;
     use crate::tables::{DatasetId, TableId};
     use crate::transforms::logs::tests::{msg, ndjson_sinks, rows};
-    use crate::transforms::{TransformContext, TransformOutcome, TransformOutputs, dispatch_dataset};
+    use crate::transforms::{
+        TransformContext, TransformOutcome, TransformOutputs, dispatch_dataset,
+    };
 
     let registry = SnapshotRegistry::new();
-    let context = TransformContext { snapshots: &registry, starrocks_enabled: true, msg_idx: 0 };
+    let context = TransformContext {
+        snapshots: &registry,
+        starrocks_enabled: true,
+        msg_idx: 0,
+    };
     assert!(!REPLICA_HEALTH_SUBJECT.starts_with("metrics."));
     for (subject, data, name) in [
-        (METRICS_WAREHOUSE_SUBJECT, serde_json::json!({"rows_stored": 7}), "event_writer.warehouse.rows_stored"),
-        (METRICS_INGESTION_LANES_SUBJECT, serde_json::json!({"workers":[{"worker_id":2,"rows":7}]}), "ingestion_lanes.workers.rows"),
+        (
+            METRICS_WAREHOUSE_SUBJECT,
+            serde_json::json!({"rows_stored": 7}),
+            "event_writer.warehouse.rows_stored",
+        ),
+        (
+            METRICS_INGESTION_LANES_SUBJECT,
+            serde_json::json!({"workers":[{"worker_id":2,"rows":7}]}),
+            "ingestion_lanes.workers.rows",
+        ),
     ] {
         let bytes = runtime_batch(subject, "example", 123, &data).encode_to_vec();
         let batch = MetricBatch::decode(bytes.as_slice()).unwrap();
@@ -295,12 +348,20 @@ fn runtime_reports_use_metric_v1_outside_the_health_channel() {
         assert_eq!(batch.metrics.len(), 1);
         assert_eq!(batch.metrics[0].name, name);
         assert_eq!(batch.metrics[0].points[0].value, 7.0);
-        assert_eq!(batch.metrics[0].points[0].observed_at_unix_nano, 123_000_000);
+        assert_eq!(
+            batch.metrics[0].points[0].observed_at_unix_nano,
+            123_000_000
+        );
         let mut sinks = ndjson_sinks();
         let result = dispatch_dataset(
-            DatasetId::Metrics, &msg(subject, &bytes), &context, &mut ScratchArena::with_defaults(),
-            &mut sinks, &mut TransformOutputs::default(),
-        ).unwrap();
+            DatasetId::Metrics,
+            &msg(subject, &bytes),
+            &context,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut TransformOutputs::default(),
+        )
+        .unwrap();
         assert_eq!(result, TransformOutcome::Stored);
         assert_eq!(rows(&sinks, TableId::TimeseriesMetrics).len(), 1);
     }

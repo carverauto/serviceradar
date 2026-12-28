@@ -306,12 +306,25 @@ impl<T> SnapshotSlot<T> {
     }
 }
 
+/// Default upper bound on a single NATS KV or Object Store fetch.
+pub const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn with_timeout<T, F>(timeout: Duration, action: &str, fut: F) -> Result<T, SnapshotError>
+where
+    F: std::future::Future<Output = Result<T, SnapshotError>>,
+{
+    tokio::time::timeout(timeout, fut).await.map_err(|_| {
+        SnapshotError::Store(format!("timed out after {timeout:?} fetching {action}"))
+    })?
+}
+
 /// Watches the NATS KV manifest bucket and fetches snapshot payloads from KV or Object Store.
 pub struct NatsSnapshotWatcher {
     jetstream: jetstream::Context,
     manifest_bucket: String,
     registry: Arc<SnapshotRegistry>,
     max_payload_bytes: u64,
+    fetch_timeout: Duration,
 }
 
 impl NatsSnapshotWatcher {
@@ -325,12 +338,19 @@ impl NatsSnapshotWatcher {
             manifest_bucket: manifest_bucket.into(),
             registry,
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            fetch_timeout: DEFAULT_FETCH_TIMEOUT,
         }
     }
 
     /// Overrides the largest payload a single snapshot may carry.
     pub fn with_max_payload_bytes(mut self, max_payload_bytes: u64) -> Self {
         self.max_payload_bytes = max_payload_bytes;
+        self
+    }
+
+    /// Overrides the timeout applied to individual NATS KV or Object Store fetches.
+    pub fn with_fetch_timeout(mut self, timeout: Duration) -> Self {
+        self.fetch_timeout = timeout.max(Duration::from_millis(1));
         self
     }
 
@@ -346,42 +366,51 @@ impl NatsSnapshotWatcher {
     ) -> Result<Bytes, SnapshotError> {
         match storage {
             SnapshotStorage::Kv { bucket, key } => {
-                let store =
-                    self.jetstream.get_key_value(bucket).await.map_err(|err| {
+                let location = format!("kv '{bucket}/{key}'");
+                with_timeout(self.fetch_timeout, &location, async {
+                    let store = self.jetstream.get_key_value(bucket).await.map_err(|err| {
                         SnapshotError::Store(format!("kv bucket '{bucket}': {err}"))
                     })?;
-                let value = store
-                    .get(key)
-                    .await
-                    .map_err(|err| SnapshotError::Store(format!("kv get '{bucket}/{key}': {err}")))?
-                    .ok_or_else(|| SnapshotError::NotFound {
-                        name: snapshot_name.to_string(),
-                    })?;
-                check_payload_len(
-                    value.len(),
-                    self.max_payload_bytes,
-                    &format!("{bucket}/{key}"),
-                )?;
-                Ok(value)
+                    let value = store
+                        .get(key)
+                        .await
+                        .map_err(|err| {
+                            SnapshotError::Store(format!("kv get '{bucket}/{key}': {err}"))
+                        })?
+                        .ok_or_else(|| SnapshotError::NotFound {
+                            name: snapshot_name.to_string(),
+                        })?;
+                    check_payload_len(
+                        value.len(),
+                        self.max_payload_bytes,
+                        &format!("{bucket}/{key}"),
+                    )?;
+                    Ok(value)
+                })
+                .await
             }
             SnapshotStorage::ObjectStore { bucket, object } => {
-                let store = self
-                    .jetstream
-                    .get_object_store(bucket)
-                    .await
-                    .map_err(|err| {
-                        SnapshotError::Store(format!("object store '{bucket}': {err}"))
+                let location = format!("object '{bucket}/{object}'");
+                with_timeout(self.fetch_timeout, &location, async {
+                    let store = self
+                        .jetstream
+                        .get_object_store(bucket)
+                        .await
+                        .map_err(|err| {
+                            SnapshotError::Store(format!("object store '{bucket}': {err}"))
+                        })?;
+                    let reader = store.get(object).await.map_err(|err| {
+                        SnapshotError::Store(format!("object get '{bucket}/{object}': {err}"))
                     })?;
-                let reader = store.get(object).await.map_err(|err| {
-                    SnapshotError::Store(format!("object get '{bucket}/{object}': {err}"))
-                })?;
-                let buf = read_bounded(
-                    reader,
-                    self.max_payload_bytes,
-                    &format!("{bucket}/{object}"),
-                )
-                .await?;
-                Ok(Bytes::from(buf))
+                    let buf = read_bounded(
+                        reader,
+                        self.max_payload_bytes,
+                        &format!("{bucket}/{object}"),
+                    )
+                    .await?;
+                    Ok(Bytes::from(buf))
+                })
+                .await
             }
         }
     }
@@ -410,24 +439,36 @@ impl NatsSnapshotWatcher {
 
     /// Performs an initial load for each requested snapshot from the manifest KV bucket.
     pub async fn load_initial(&self, snapshots: &[SnapshotName]) -> Result<(), SnapshotError> {
-        let store = self
-            .jetstream
-            .get_key_value(&self.manifest_bucket)
-            .await
-            .map_err(|err| {
-                SnapshotError::Store(format!("manifest bucket '{}': {err}", self.manifest_bucket))
-            })?;
+        let bucket_label = format!("manifest bucket '{}'", self.manifest_bucket);
+        let store = with_timeout(self.fetch_timeout, &bucket_label, async {
+            self.jetstream
+                .get_key_value(&self.manifest_bucket)
+                .await
+                .map_err(|err| {
+                    SnapshotError::Store(format!(
+                        "manifest bucket '{}': {err}",
+                        self.manifest_bucket
+                    ))
+                })
+        })
+        .await?;
 
         for snapshot in snapshots {
             let key = snapshot.manifest_key();
-            let raw = store
-                .get(key)
-                .await
-                .map_err(|err| SnapshotError::Store(format!("manifest get '{key}': {err}")))?
-                .ok_or_else(|| SnapshotError::NotFound {
-                    name: snapshot.as_str().to_string(),
-                })?;
+            let key_label = format!("manifest '{key}'");
+            let raw = with_timeout(self.fetch_timeout, &key_label, async {
+                store
+                    .get(key)
+                    .await
+                    .map_err(|err| SnapshotError::Store(format!("manifest get '{key}': {err}")))?
+                    .ok_or_else(|| SnapshotError::NotFound {
+                        name: snapshot.as_str().to_string(),
+                    })
+            })
+            .await?;
             let manifest = decode_manifest(key, &raw)?;
+            // `load_manifest` delegates all async I/O to `fetch_payload`, which applies
+            // `self.fetch_timeout` and records any timeout rejection on the snapshot slot.
             self.load_manifest(&manifest).await?;
         }
         Ok(())
@@ -438,17 +479,27 @@ impl NatsSnapshotWatcher {
         &self,
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), SnapshotError> {
-        let store = self
-            .jetstream
-            .get_key_value(&self.manifest_bucket)
-            .await
-            .map_err(|err| {
-                SnapshotError::Store(format!("manifest bucket '{}': {err}", self.manifest_bucket))
-            })?;
+        let bucket_label = format!("manifest bucket '{}'", self.manifest_bucket);
+        let store = with_timeout(self.fetch_timeout, &bucket_label, async {
+            self.jetstream
+                .get_key_value(&self.manifest_bucket)
+                .await
+                .map_err(|err| {
+                    SnapshotError::Store(format!(
+                        "manifest bucket '{}': {err}",
+                        self.manifest_bucket
+                    ))
+                })
+        })
+        .await?;
 
-        let mut watch = store.watch_all().await.map_err(|err| {
-            SnapshotError::Store(format!("manifest watch '{}': {err}", self.manifest_bucket))
-        })?;
+        let watch_label = format!("manifest watch '{}'", self.manifest_bucket);
+        let mut watch = with_timeout(self.fetch_timeout, &watch_label, async {
+            store.watch_all().await.map_err(|err| {
+                SnapshotError::Store(format!("manifest watch '{}': {err}", self.manifest_bucket))
+            })
+        })
+        .await?;
 
         loop {
             tokio::select! {
@@ -493,5 +544,48 @@ impl NatsSnapshotWatcher {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    struct PendingReader;
+
+    impl AsyncRead for PendingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_object_read_returns_timeout_error() {
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            with_timeout(Duration::from_millis(20), "object 'b/o'", async {
+                let buf = read_bounded(PendingReader, 16, "b/o").await?;
+                Ok(Bytes::from(buf))
+            }),
+        )
+        .await
+        .expect("bounded fetch must not hang");
+
+        let err = result.expect_err("stalled read must return timeout error");
+        assert!(
+            matches!(
+                err,
+                SnapshotError::Store(ref msg)
+                    if msg.contains("timed out") && msg.contains("object 'b/o'")
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 }
