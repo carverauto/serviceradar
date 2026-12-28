@@ -153,15 +153,42 @@ fn full_snapshots_may_be_empty_but_malformed_frames_never_replace_inventory() {
     ] {
         let raw = frames::endpoints(&addressless);
         let mut out = TransformOutputs::default();
-        let outcome = dispatch(&direct_msg(Kind::Endpoints, &raw), Kind::Endpoints, &mut out);
+        let outcome = dispatch(
+            &direct_msg(Kind::Endpoints, &raw),
+            Kind::Endpoints,
+            &mut out,
+        );
         assert_dead_letter(&outcome, "invalid_k8s_snapshot");
         assert!(out.state_inputs.is_empty());
     }
 }
 
+pub(super) fn synthetic_trivy(mut value: serde_json::Value) -> serde_json::Value {
+    let fields = value.as_object_mut().unwrap();
+    for (key, default) in [
+        ("cluster_id", "cluster-example"),
+        ("event_id", "event-example"),
+        ("name", "scan-example"),
+        ("observed_at", "2025-06-15T15:06:40Z"),
+        ("resource_version", "8"),
+        ("uid", "report-01"),
+    ] {
+        fields.entry(key).or_insert_with(|| default.into());
+    }
+    value
+}
+
+#[test]
+fn trivy_rejects_a_json_array() {
+    let (res, out) = run_raw_trivy(b"[1,2]");
+    assert_dead_letter(&res, "invalid_report_fields");
+    assert!(out.state_inputs.is_empty());
+}
+
 #[test]
 fn nested_reports_remain_binary_through_the_state_queue() {
     let value = json!({"report_kind":"ConfigAuditReport","report":{"report":{"checks":[{"success":false,"severity":"high"},{"success":true,"severity":"critical"}]}}});
+    let value = synthetic_trivy(value);
     let bytes = frames::fields(&value);
     let (result, out) = run_raw_trivy(&bytes);
     assert_eq!(result, TransformOutcome::Stored);
@@ -213,11 +240,25 @@ fn malformed_endpoint_headers_never_become_a_direct_replacement() {
 
 #[test]
 fn collector_reports_reject_duplicate_empty_and_unsorted_keys_recursively() {
+    let header = frames::fields(&json!({
+        "cluster_id": "cluster-example",
+        "event_id": "event-example",
+        "name": "scan-example",
+        "observed_at": "2025-06-15T15:06:40Z",
+    }));
+    let tail = frames::fields(&json!({"uid": "report-01"}));
+    let version = kv_entry("resource_version", &str_any("8"));
+    let frame = |part: &[u8]| [header.as_slice(), part, tail.as_slice()].concat();
     let valid_base = frames::fields(&json!({
         "report": {"report": {}},
         "report_kind": "VulnerabilityReport",
+        "resource_version": "8",
         "summary": {"highCount": 1}
     }));
+    assert_eq!(
+        run_raw_trivy(&frame(&valid_base)).0,
+        TransformOutcome::Stored
+    );
     let mut dup_top = valid_base.clone();
     let dup_summary = kvlist_any(&frames::fields(&json!({"criticalCount": 2})));
     dup_top.extend_from_slice(&kv_entry("summary", &dup_summary));
@@ -243,6 +284,9 @@ fn collector_reports_reject_duplicate_empty_and_unsorted_keys_recursively() {
 
     let mut unsorted = kv_entry("report_kind", &str_any("VulnerabilityReport"));
     unsorted.extend_from_slice(&kv_entry("report", &kvlist_any(&[])));
+    for part in [&mut nested_dup, &mut nested_empty, &mut unsorted] {
+        part.extend_from_slice(&version);
+    }
 
     let reg = SnapshotRegistry::new();
     let ctx = TransformContext {
@@ -255,7 +299,7 @@ fn collector_reports_reject_duplicate_empty_and_unsorted_keys_recursively() {
         let mut sinks = make_sinks();
         let mut out = TransformOutputs::default();
         let outcome = transform_trivy(
-            &base_msg("trivy.report.vuln", bad),
+            &base_msg("trivy.report.vuln", &frame(bad)),
             &ctx,
             &mut arena,
             &mut sinks,
@@ -270,7 +314,7 @@ fn collector_reports_reject_duplicate_empty_and_unsorted_keys_recursively() {
 
 #[test]
 fn trivy_log_projection_replaces_embedded_nul_in_nested_keys_and_values() {
-    let payload = frames::fields(&json!({
+    let payload = frames::fields(&synthetic_trivy(json!({
         "report_kind": "VulnerabilityReport",
         "cluster_id": "cluster-example",
         "namespace": "ns\0example",
@@ -283,7 +327,7 @@ fn trivy_log_projection_replaces_embedded_nul_in_nested_keys_and_values() {
                 }]
             }
         }
-    }));
+    })));
     let reg = SnapshotRegistry::new();
     for format in [SinkFormat::StarRocksNdJson, SinkFormat::CnpgBinaryCopy] {
         let ctx = TransformContext {
@@ -334,7 +378,7 @@ fn deep_collector_reports_do_not_change_ordinary_otel_attribute_ids() {
                 json!({"field":x})
             };
         }
-        json!({"report_kind": "TrivyReport", "report": x})
+        synthetic_trivy(json!({"report_kind": "TrivyReport", "report": x}))
     };
     let data = make(30, "retained");
     let raw = frames::fields(&data);
@@ -362,7 +406,7 @@ fn deep_collector_reports_do_not_change_ordinary_otel_attribute_ids() {
         json!({"report_kind":"TrivyReport"}),
         json!({"report_kind":"", "report":{}}),
     ] {
-        let (result, out) = run_raw_trivy(&frames::fields(&wrong));
+        let (result, out) = run_raw_trivy(&frames::fields(&synthetic_trivy(wrong)));
         assert_dead_letter(&result, "invalid_report_fields");
         assert!(out.state_inputs.is_empty());
     }

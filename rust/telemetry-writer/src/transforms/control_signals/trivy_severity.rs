@@ -42,6 +42,14 @@ type Counts = [u64; 6];
 #[derive(Clone, Copy, Default)]
 pub(super) struct Fields<'a>(pub(super) &'a [u8]);
 
+pub(super) struct ReportIdentity<'a> {
+    pub(super) event_id: &'a str,
+    pub(super) cluster_id: &'a str,
+    pub(super) report_kind: &'a str,
+    pub(super) name: &'a str,
+    pub(super) observed_at_us: i64,
+}
+
 impl<'a> Fields<'a> {
     fn get(self, name: &str) -> Option<Value<'a>> {
         let mut r = WireReader::new(self.0);
@@ -68,11 +76,49 @@ impl<'a> Fields<'a> {
         }
     }
 
-    pub(super) fn valid_report(self) -> bool {
-        matches!(self.get("report"), Some(Value::KvList(_)))
-            && self
-                .text("report_kind")
-                .is_some_and(|kind| !kind.trim().is_empty())
+    // A prefix ending at a field boundary is still a valid KeyValueList.
+    // Require the complete identity emitted by the Trivy collector before
+    // projecting a row or letting the report advance the findings state.
+    pub(super) fn report_identity(self) -> Option<ReportIdentity<'a>> {
+        let mut reader = WireReader::new(self.0);
+        let (mut event_id, mut cluster_id, mut name, mut report_kind) = (None, None, None, None);
+        let (mut uid, mut version, mut observed_at, mut report) = (None, None, None, None);
+        while let Some((1, WIRE_LEN_DELIM)) = reader.next_tag().ok()? {
+            let (key, value) = read_otlp_kv(reader.read_len_delimited().ok()?).ok()?;
+            let field = match key {
+                "event_id" => &mut event_id,
+                "cluster_id" => &mut cluster_id,
+                "name" => &mut name,
+                "report_kind" => &mut report_kind,
+                "uid" => &mut uid,
+                "resource_version" => &mut version,
+                "observed_at" => &mut observed_at,
+                "report" => {
+                    let Value::KvList(_) = last_any_value(value?).ok()?? else {
+                        return None;
+                    };
+                    report = Some(());
+                    continue;
+                }
+                _ => continue,
+            };
+            let Value::Str(s) = last_any_value(value?).ok()?? else {
+                return None;
+            };
+            *field = Some(s.trim()).filter(|s| !s.is_empty());
+        }
+        report?;
+        uid?;
+        version?;
+        Some(ReportIdentity {
+            event_id: event_id?,
+            cluster_id: cluster_id?,
+            name: name?,
+            report_kind: report_kind?,
+            observed_at_us: chrono::DateTime::parse_from_rfc3339(observed_at?)
+                .ok()?
+                .timestamp_micros(),
+        })
     }
 }
 

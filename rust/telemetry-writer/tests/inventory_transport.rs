@@ -85,6 +85,56 @@ fn collector_frames_retain_membership_and_values(tc: TestCase) {
 }
 
 #[test]
+fn a_complete_key_boundary_cannot_truncate_a_trivy_report() {
+    let mut writer = Writer::new();
+    let good = inventory::trivy_payload(2);
+    let complete = input(DatasetId::Trivy, 2, 443);
+    assert_eq!(
+        writer.run(DatasetId::Trivy, &complete),
+        TransformOutcome::Stored
+    );
+    let mut cut = good.clone();
+    cut.as_object_mut()
+        .unwrap()
+        .retain(|key, _| key.as_str() <= "report_kind");
+    let truncated = inventory::frames::fields(&cut);
+    assert!(complete.starts_with(&truncated) && complete.len() > truncated.len());
+    let mut invalid = vec![truncated];
+    for field in [
+        "event_id",
+        "cluster_id",
+        "name",
+        "uid",
+        "resource_version",
+        "observed_at",
+        "report_kind",
+    ] {
+        let mut missing = good.clone();
+        missing.as_object_mut().unwrap().remove(field).unwrap();
+        invalid.push(inventory::frames::fields(&missing));
+        for bad in [serde_json::json!("  "), serde_json::json!(true)] {
+            let mut wrong = good.clone();
+            wrong[field] = bad;
+            invalid.push(inventory::frames::fields(&wrong));
+        }
+    }
+    let mut bad_time = good;
+    bad_time["observed_at"] = "not-a-time".into();
+    invalid.push(inventory::frames::fields(&bad_time));
+    for bytes in invalid {
+        assert!(matches!(writer.run(DatasetId::Trivy,&bytes),
+            TransformOutcome::DeadLetter { ref reason, .. } if reason=="invalid_report_fields"
+        ));
+        assert!(writer.outputs.state_inputs.is_empty());
+        assert_eq!(writer.rows(), 0);
+    }
+    assert_eq!(
+        writer.run(DatasetId::Trivy, &complete),
+        TransformOutcome::Stored
+    );
+}
+
+#[test]
 fn warmed_dispatch_reuses_all_state_buffers() {
     for dataset in INPUTS {
         let mut writer = Writer::new();

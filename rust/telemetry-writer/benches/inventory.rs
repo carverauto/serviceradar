@@ -18,6 +18,7 @@ mod inventory;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use inventory::{INPUTS, Writer, input};
+use serviceradar_telemetry_writer::tables::DatasetId;
 use serviceradar_telemetry_writer::transforms::TransformOutcome;
 use std::hint::black_box;
 
@@ -28,6 +29,7 @@ fn inventory_bench(c: &mut Criterion) {
             let frame = input(dataset, n, 443);
             let mut writer = Writer::new();
             assert_eq!(writer.run(dataset, &frame), TransformOutcome::Stored);
+            assert_eq!(writer.rows(), usize::from(dataset == DatasetId::Trivy));
             group.throughput(Throughput::Elements(n as u64));
             group.bench_with_input(BenchmarkId::from_parameter(n), &frame, |b, bytes| {
                 b.iter(|| black_box(writer.run(dataset, black_box(bytes))));

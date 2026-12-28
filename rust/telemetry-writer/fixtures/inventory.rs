@@ -15,7 +15,7 @@
 //! Test-only input builder and reusable writer dispatch for the collector handoff.
 
 #[path = "../src/test_collectors.rs"]
-mod frames;
+pub mod frames;
 
 use serde_json::json;
 use serviceradar_telemetry_writer::arena::{ScratchArena, SinkFormat, TableRowSink};
@@ -46,15 +46,21 @@ pub fn input(dataset: DatasetId, n: usize, port: u16) -> Vec<u8> {
             })).collect::<Vec<_>>().into();
             frames::endpoints(&snap)
         }
-        DatasetId::Trivy => frames::fields(&json!({
-            "cluster_id": "example", "report_kind": "ConfigAuditReport",
-            "name":"synthetic", "namespace":"example",
-            "observed_at":"2030-01-01T00:00:00Z",
-            "summary":{"highCount": n},
-            "report":{"report":{"checks":vec![json!({"severity":"high", "success":false}); n]}}
-        })),
+        DatasetId::Trivy => frames::fields(&trivy_payload(n)),
         _ => unreachable!(),
     }
+}
+
+pub fn trivy_payload(n: usize) -> serde_json::Value {
+    json!({
+        "event_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "api_version":"example.org/v1","uid":"report-01","resource_version":"8",
+        "cluster_id": "example", "report_kind": "ConfigAuditReport",
+        "name":"synthetic", "namespace":"example",
+        "observed_at":"2030-01-01T00:00:00Z",
+        "summary":{"highCount": n},
+        "report":{"report":{"checks":vec![json!({"severity":"high", "success":false}); n]}}
+    })
 }
 
 pub struct Writer {
@@ -75,6 +81,10 @@ impl Writer {
                 .collect(),
             outputs: TransformOutputs::with_capacity(4),
         }
+    }
+
+    pub fn rows(&self) -> usize {
+        self.sinks.iter().map(TableRowSink::row_count).sum()
     }
 
     pub fn run(&mut self, dataset: DatasetId, payload: &[u8]) -> TransformOutcome {
