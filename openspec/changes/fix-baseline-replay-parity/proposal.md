@@ -31,8 +31,8 @@ baseline, and the only baseline check compared `pg_dump` schema output.
 - The committed baseline is regenerated at the same `included_through`; only the two new
   sections change.
 - `SchemaBootstrap` no longer seeds rows of its own; the baseline carries them.
-- The freshness contract test fails when a covered migration inserts literal rows the baseline
-  does not carry, or configures compression or retention the baseline does not restore.
+- The [replay parity scenario](specs/database-bootstrap/spec.md#scenario-a-baseline-missing-covered-state-fails-the-replay-comparison)
+  covers persisted seed rows and TimescaleDB policies.
 - The bootstrap integration test compares a baseline-created database with the lane's replayed
   database for TimescaleDB compression settings and policy jobs, and checks the seeded rows.
 - Databases already created from a baseline without this state are repaired after startup by
