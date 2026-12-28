@@ -406,10 +406,7 @@ allowed to settle, and their outcome SHALL be recorded normally.
 ### Requirement: Alerts created outside the stateful engine SHALL be deduplicated and suppressed at the notification layer
 Alerts created by paths that bypass the stateful alert engine SHALL still be
 routed through `ServiceRadar.Notifications.Suppression` and through
-notification-layer deduplication before any delivery is attempted. Two such
-paths exist today and create alerts with no deduplication at all:
-`LogPromotion.update_alert_counts/2` (`log_promotion.ex:711-717`) and
-`TrivyReports.maybe_create_priority_alert/3` (`trivy_reports.ex:992`).
+notification-layer deduplication before any delivery is attempted.
 
 When such an alert carries no `{rule_id, group_key}` incident identity, the
 platform SHALL derive a deterministic `dedupe_key` from the matching
@@ -419,16 +416,15 @@ same `dedupe_key` inside the route `throttle_seconds` window SHALL produce one
 notification and `:suppressed` delivery rows with
 `suppression_reason: :throttled` for the rest.
 
-Device-state suppression SHALL be re-checked here even though
-`add-device-active-lifecycle` owns suppressing device-scoped alert generation,
-because these paths bypass that gate.
+The notification layer SHALL re-check device state as specified in the
+notification-platform device out-of-service requirement.
 
-#### Scenario: Trivy report floods alerts for one resource
-- **GIVEN** a Trivy report that promotes two hundred high-severity findings for the same resource
-- **WHEN** `maybe_create_priority_alert/3` creates alerts for each finding
+#### Scenario: Distinct Critical Trivy transitions share a route key
+- **GIVEN** separate Critical transitions have created alerts for the same resource
+- **AND** a route template groups those alerts under one `dedupe_key`
+- **WHEN** the alerts reach that route within its `throttle_seconds` window
 - **THEN** the notification layer SHALL deliver one notification for the derived `dedupe_key`
 - **AND** the remaining decisions SHALL be recorded as `:suppressed` with `suppression_reason: :throttled`
-- **AND** no operator SHALL receive two hundred pages
 
 #### Scenario: Log promotion alert for an out-of-service device
 - **GIVEN** a device whose `is_active` is false

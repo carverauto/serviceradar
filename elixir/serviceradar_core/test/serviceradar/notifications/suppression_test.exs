@@ -106,10 +106,7 @@ defmodule ServiceRadar.Notifications.SuppressionTest do
     end
 
     test "the check is defence in depth for alerts created off the stateful engine" do
-      # LogPromotion.update_alert_counts/2 and
-      # TrivyReports.maybe_create_priority_alert/3 create alerts with no dedup
-      # and no device-activity filter, so the notification layer re-checks
-      # rather than trusting that the alert was already filtered.
+      # A device can leave service between alert creation and routing.
       trivy_alert = %{id: @alert_id, status: :pending, device_uid: "dev-1"}
 
       context =

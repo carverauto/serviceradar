@@ -106,7 +106,7 @@ Consumer stream config in `elixir/serviceradar_core/config/runtime.exs`:
 | `EVENTS` (stream `events`) | `events.>` | Events | 1539-1550 |
 | `PDNS_OCSF` (`events`) | `pdns.ocsf` | PowerDNS | 1552-1558 |
 | `FALCO` (`events`) | `falco.logs` | FalcoEvents | 1560-1567 |
-| `TRIVY` (`trivy_reports`) | `trivy.report.>` | TrivyReports | 1568-1575 |
+| `TRIVY` (`trivy_reports`) | `trivy.report.>` | Rust telemetry writer | [Stream ownership](../changes/add-rust-telemetry-writer/streams.md) |
 | `OTEL_METRICS` | `otel.metrics.>` | OtelMetrics | 1576-1582 |
 | `OTEL_TRACES` | `otel.traces.>` | OtelTraces | 1583-1589 |
 | `LOGS` (`events`) | `logs.>` | Logs | 1590-1597 |

@@ -143,10 +143,6 @@ func TestProcessReportAddsPodIdentityToCorrelation(t *testing.T) {
 		},
 	}
 
-	scheme := runtime.NewScheme()
-	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, pod)
-
-	pub := &fakePublisher{}
 	cfg := Config{
 		ClusterID:            "cluster-a",
 		NATSSubjectPrefix:    "trivy.report",
@@ -155,50 +151,95 @@ func TestProcessReportAddsPodIdentityToCorrelation(t *testing.T) {
 		PublishRetryDelay:    10 * time.Millisecond,
 		PublishRetryMaxDelay: 20 * time.Millisecond,
 	}
-
-	svc := NewService(cfg, nil, dynamicClient, pub, NewMetrics())
 	kind := ReportKind{Kind: "VulnerabilityReport", Resource: "vulnerabilityreports", SubjectSuffix: "vulnerability", Namespaced: true}
 
-	report := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "aquasecurity.github.io/v1alpha1",
-		"kind":       "VulnerabilityReport",
-		"metadata": map[string]any{
-			"name":            "report-1",
-			"namespace":       "demo",
-			"uid":             "report-uid-1",
-			"resourceVersion": "21",
-			"labels": map[string]any{
+	cases := []struct {
+		name            string
+		uid             string
+		resourceVersion string
+		extraLabels     map[string]any
+		wantAgentID     string
+	}{
+		{
+			name:            "node-only enrichment omits agent_id",
+			uid:             "report-uid-1",
+			resourceVersion: "21",
+		},
+		{
+			name:            "explicit agent_id label survives pod enrichment",
+			uid:             "report-uid-2",
+			resourceVersion: "22",
+			extraLabels: map[string]any{
+				"serviceradar.agent_id": "agent-explicit-1",
+			},
+			wantAgentID: "agent-explicit-1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod.DeepCopy())
+			pub := &fakePublisher{}
+			svc := NewService(cfg, nil, dynamicClient, pub, NewMetrics())
+
+			labels := map[string]any{
 				"trivy-operator.resource.kind":      "Pod",
 				"trivy-operator.resource.name":      "target-pod",
 				"trivy-operator.resource.namespace": "demo",
-			},
-		},
-	}}
+			}
+			for key, value := range tc.extraLabels {
+				labels[key] = value
+			}
 
-	if err := svc.processReport(context.Background(), kind, report); err != nil {
-		t.Fatalf("processReport failed: %v", err)
-	}
+			report := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "aquasecurity.github.io/v1alpha1",
+				"kind":       "VulnerabilityReport",
+				"metadata": map[string]any{
+					"name":            "report-1",
+					"namespace":       "demo",
+					"uid":             tc.uid,
+					"resourceVersion": tc.resourceVersion,
+					"labels":          labels,
+				},
+			}}
 
-	if len(pub.payloads) != 1 {
-		t.Fatalf("expected one published payload, got %d", len(pub.payloads))
-	}
+			if err := svc.processReport(context.Background(), kind, report); err != nil {
+				t.Fatalf("processReport failed: %v", err)
+			}
 
-	correlation := reportField(t, readReport(t, pub.payloads[0]), "correlation").GetKvlistValue()
+			if len(pub.payloads) != 1 {
+				t.Fatalf("expected one published payload, got %d", len(pub.payloads))
+			}
 
-	if reportField(t, correlation, "pod_ip").GetStringValue() != "10.42.0.10" {
-		t.Fatalf("expected pod IP to be resolved, got %q", reportField(t, correlation, "pod_ip").GetStringValue())
-	}
+			correlation := reportField(t, readReport(t, pub.payloads[0]), "correlation").GetKvlistValue()
 
-	if reportField(t, correlation, "node_name").GetStringValue() != "worker-1" {
-		t.Fatalf("expected nodeName=worker-1, got %q", reportField(t, correlation, "node_name").GetStringValue())
-	}
+			if reportField(t, correlation, "pod_ip").GetStringValue() != "10.42.0.10" {
+				t.Fatalf("expected pod IP to be resolved, got %q", reportField(t, correlation, "pod_ip").GetStringValue())
+			}
 
-	if reportField(t, correlation, "agent_id").GetStringValue() != "agent-worker-1" {
-		t.Fatalf("expected agent_id=agent-worker-1, got %q", reportField(t, correlation, "agent_id").GetStringValue())
-	}
+			if reportField(t, correlation, "host_ip").GetStringValue() != "192.168.1.12" {
+				t.Fatalf("expected host IP to be resolved, got %q", reportField(t, correlation, "host_ip").GetStringValue())
+			}
 
-	if reportField(t, correlation, "pod_uid").GetStringValue() != "pod-uid-1" {
-		t.Fatalf("expected pod UID to be resolved, got %q", reportField(t, correlation, "pod_uid").GetStringValue())
+			if reportField(t, correlation, "node_name").GetStringValue() != "worker-1" {
+				t.Fatalf("expected nodeName=worker-1, got %q", reportField(t, correlation, "node_name").GetStringValue())
+			}
+
+			if reportField(t, correlation, "pod_uid").GetStringValue() != "pod-uid-1" {
+				t.Fatalf("expected pod UID to be resolved, got %q", reportField(t, correlation, "pod_uid").GetStringValue())
+			}
+
+			agentID, hasAgentID := lookupReportField(correlation, "agent_id")
+			if tc.wantAgentID == "" {
+				if hasAgentID {
+					t.Fatalf("expected agent_id to be omitted without explicit label, got %q", agentID.GetStringValue())
+				}
+			} else if !hasAgentID || agentID.GetStringValue() != tc.wantAgentID {
+				t.Fatalf("expected explicit agent_id=%q, got present=%v value=%q", tc.wantAgentID, hasAgentID, agentID.GetStringValue())
+			}
+		})
 	}
 }
 
@@ -211,12 +252,19 @@ func readReport(t *testing.T, b []byte) *otlp.KeyValueList {
 	return &fields
 }
 
-func reportField(t *testing.T, fields *otlp.KeyValueList, name string) *otlp.AnyValue {
-	t.Helper()
+func lookupReportField(fields *otlp.KeyValueList, name string) (*otlp.AnyValue, bool) {
 	for _, kv := range fields.GetValues() {
 		if kv.Key == name {
-			return kv.Value
+			return kv.Value, true
 		}
+	}
+	return nil, false
+}
+
+func reportField(t *testing.T, fields *otlp.KeyValueList, name string) *otlp.AnyValue {
+	t.Helper()
+	if value, ok := lookupReportField(fields, name); ok {
+		return value
 	}
 	t.Fatalf("missing report field %q", name)
 	return nil

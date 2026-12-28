@@ -1,9 +1,8 @@
 # Change: EventWriter processor contributions
 
 ## Why
-EventWriter currently knows integration names directly. Core aliases modules such as
-`ServiceRadar.EventWriter.Processors.PowerDNS`, `FalcoEvents`, and `TrivyReports`,
-subscribes to their subjects, and maps batchers to their modules. That makes every new
+EventWriter hard-codes integration subjects and maps batchers to processor
+modules. That makes every new
 add-on or sidecar a core-code change and blocks third-party integrations from shipping
 their own ingestion behavior.
 

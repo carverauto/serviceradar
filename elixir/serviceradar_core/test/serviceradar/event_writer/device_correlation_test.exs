@@ -1,20 +1,17 @@
 defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
   use ServiceRadar.DataCase, async: true
 
+  import ServiceRadar.TestSupport.DeviceCorrelationFixtures
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.EventWriter.DeviceCorrelation
   alias ServiceRadar.EventWriter.DeviceCorrelationCache
-  alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
-  alias ServiceRadar.EventWriter.Processors.TrivyReports
-  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Ingestion.RuntimeMetrics
+  alias ServiceRadar.Ingestion.TelemetryFields
   alias ServiceRadar.Inventory.Device
-  alias ServiceRadar.Inventory.DeviceIdentifier
-  alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
-
-  require Ash.Query
+  alias ServiceRadar.TestSupport.TrivyReportFixtures
 
   @moduletag :integration
 
@@ -201,32 +198,10 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     device = create_device!(actor, "sr:no-inferred-device-#{unique}")
     create_agent!(actor, "agent-#{node_name}", device.uid)
 
-    trivy_row =
-      TrivyReports.parse_message(%{
-        data: %{
-          "event_id" => "trivy-no-inferred-#{unique}",
-          "report_kind" => "VulnerabilityReport",
-          "cluster_id" => "cluster-example",
-          "namespace" => "app-example",
-          "name" => "trivy-report-#{unique}",
-          "uid" => "trivy-uid-#{unique}",
-          "observed_at" => "2026-03-03T18:40:00Z",
-          "summary" => %{"highCount" => 1},
-          "correlation" => %{
-            "resource_kind" => "Pod",
-            "resource_name" => "app-#{unique}",
-            "resource_namespace" => "app-example",
-            "node_name" => node_name
-          },
-          "report" => %{
-            "report" => %{
-              "scanner" => %{"name" => "Trivy", "version" => "0.60.0"},
-              "summary" => %{"highCount" => 1}
-            }
-          }
-        },
-        metadata: %{subject: "trivy.report.vulnerability"}
-      })
+    key = Ecto.UUID.generate()
+    input = TrivyReportFixtures.scan(key, 1, 4, correlation: %{"node_name" => node_name})
+    {:ok, report} = TelemetryFields.decode(input.report_fields)
+    trivy_row = TrivyReportFixtures.transition(report, key, 4, 1)
 
     assert trivy_row.metadata["service_radar"]["agent_id"] == nil
     assert trivy_row.metadata["service_radar"]["device_uid"] == nil
@@ -276,39 +251,24 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
       agent_id: agent_id,
       container_id: "trivy-container-#{unique}",
       pod_uid: pod_uid,
-      pod_namespace: "demo",
+      pod_namespace: "example",
       pod_name: pod_name
     )
 
-    row =
-      TrivyReports.parse_message(%{
-        data: %{
-          "event_id" => "trivy-event-#{unique}",
-          "report_kind" => "VulnerabilityReport",
-          "cluster_id" => "demo-cluster",
-          "namespace" => "demo",
-          "name" => "trivy-report-#{unique}",
-          "uid" => "trivy-report-uid-#{unique}",
-          "observed_at" => "2026-03-03T18:40:00Z",
-          "summary" => %{"highCount" => 1},
-          "correlation" => %{
-            "partition" => partition,
-            "resource_kind" => "Pod",
-            "resource_name" => pod_name,
-            "resource_namespace" => "demo",
-            "pod_name" => pod_name,
-            "pod_namespace" => "demo",
-            "pod_uid" => pod_uid
-          },
-          "report" => %{
-            "report" => %{
-              "scanner" => %{"name" => "Trivy", "version" => "0.60.0"},
-              "summary" => %{"highCount" => 1}
-            }
-          }
-        },
-        metadata: %{subject: "trivy.report.vulnerability"}
-      })
+    key = Ecto.UUID.generate()
+
+    input =
+      TrivyReportFixtures.scan(key, 1, 4,
+        correlation: %{
+          "partition" => partition,
+          "pod_name" => pod_name,
+          "pod_namespace" => "example",
+          "pod_uid" => pod_uid
+        }
+      )
+
+    {:ok, report} = TelemetryFields.decode(input.report_fields)
+    row = TrivyReportFixtures.transition(report, key, 4, 1)
 
     assert row.metadata["service_radar"]["device_uid"] == device.uid
     assert row.metadata["service_radar"]["pod_uid"] == pod_uid
@@ -427,343 +387,6 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     end
   end
 
-  describe "merge-aware SNMP and canonical resolution (tasks 7.6 and 7.8)" do
-    test "SNMP anomaly resolves to survivor after merge when survivor holds the target IP", %{
-      actor: actor,
-      partition: partition,
-      unique: unique
-    } do
-      target_ip = "192.0.2.#{rem(unique, 200) + 1}"
-      if_index = 10 + rem(unique, 100)
-      metric_name = "ifHCInOctets"
-
-      source =
-        create_device!(actor, "sr:snmp-merge-a-#{unique}",
-          partition: partition,
-          ip: target_ip,
-          hostname: "edge-a-#{unique}.example.com"
-        )
-
-      survivor =
-        create_device!(actor, "sr:snmp-merge-b-#{unique}",
-          partition: partition,
-          hostname: "edge-b-#{unique}.example.com"
-        )
-
-      insert_snmp_metric!(source.uid,
-        partition: partition,
-        target_device_ip: target_ip,
-        metric_name: metric_name,
-        if_index: if_index,
-        agent_id: "agent-snmp-#{unique}"
-      )
-
-      assert :ok =
-               IdentityReconciler.merge_devices(source.uid, survivor.uid,
-                 actor: actor,
-                 reason: "manual_test_merge"
-               )
-
-      DeviceCorrelationCache.clear()
-
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               device_uid: "agent-snmp-#{unique}",
-               target_device_ip: target_ip,
-               partition: partition,
-               metric_name: metric_name,
-               if_index: if_index
-             }) == survivor.uid
-
-      payload = %{
-        "event_id" => "snmp-merge-case-a-#{unique}",
-        "signal_type" => "prediction",
-        "event_type" => "anomaly",
-        "class_uid" => 2004,
-        "time" => 1_812_456_000_000,
-        "severity_id" => 4,
-        "device_uid" => "agent-snmp-#{unique}",
-        "agent_id" => "agent-snmp-#{unique}",
-        "partition" => partition,
-        "target_device_ip" => target_ip,
-        "anomaly" => %{
-          "series_key" => "snmp:#{target_ip}:#{if_index}",
-          "metric_class" => "snmp.interface",
-          "metric_name" => metric_name,
-          "if_index" => if_index,
-          "state" => "anomaly_open",
-          "target_device_ip" => target_ip,
-          "partition" => partition
-        }
-      }
-
-      row =
-        AnalyticsSignals.parse_message(%{
-          data: Jason.encode!(payload),
-          metadata: %{
-            subject: "signals.analytics.predictions.snmp.#{unique}.#{if_index}",
-            received_at: DateTime.utc_now()
-          }
-        })
-
-      assert row
-      assert row.device["uid"] == survivor.uid
-      assert row.metadata["service_radar"]["device_uid"] == survivor.uid
-    end
-
-    test "SNMP metric tuple resolves to live survivor after merge when survivor has a different IP",
-         %{actor: actor, partition: partition, unique: unique} do
-      ip_a = "192.0.2.#{rem(unique, 200) + 1}"
-      ip_b = "198.51.100.#{rem(unique, 200) + 1}"
-      if_index = 20 + rem(unique, 100)
-      metric_name = "ifHCOutOctets"
-
-      source =
-        create_device!(actor, "sr:snmp-diff-a-#{unique}",
-          partition: partition,
-          ip: ip_a,
-          hostname: "router-a-#{unique}.example.com"
-        )
-
-      survivor =
-        create_device!(actor, "sr:snmp-diff-b-#{unique}",
-          partition: partition,
-          ip: ip_b,
-          hostname: "router-b-#{unique}.example.com"
-        )
-
-      insert_snmp_metric!(source.uid,
-        partition: partition,
-        target_device_ip: ip_a,
-        metric_name: metric_name,
-        if_index: if_index,
-        agent_id: "agent-diff-#{unique}"
-      )
-
-      assert :ok =
-               IdentityReconciler.merge_devices(source.uid, survivor.uid,
-                 actor: actor,
-                 reason: "manual_test_merge"
-               )
-
-      DeviceCorrelationCache.clear()
-
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               device_uid: source.uid,
-               target_device_ip: ip_a,
-               partition: partition,
-               metric_name: metric_name,
-               if_index: if_index
-             }) == survivor.uid
-
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               device_uid: survivor.uid,
-               partition: partition,
-               metric_name: metric_name,
-               if_index: if_index
-             }) == survivor.uid
-    end
-
-    test "SNMP metric lookup returns nil for an operator-deleted non-merged device", %{
-      actor: actor,
-      partition: partition,
-      unique: unique
-    } do
-      target_ip = "198.51.100.#{rem(unique, 200) + 1}"
-      if_index = 30 + rem(unique, 100)
-
-      deleted =
-        create_device!(actor, "sr:snmp-deleted-#{unique}",
-          partition: partition,
-          ip: target_ip,
-          hostname: "deleted-#{unique}.example.com"
-        )
-
-      insert_snmp_metric!(deleted.uid,
-        partition: partition,
-        target_device_ip: target_ip,
-        metric_name: "ifHCInOctets",
-        if_index: if_index,
-        agent_id: "agent-deleted-#{unique}"
-      )
-
-      {:ok, _} = Device.soft_delete(deleted, "ui_delete", "test-operator", actor: actor)
-      DeviceCorrelationCache.clear()
-
-      assert DeviceCorrelation.resolve_snmp_interface_metric(%{
-               device_uid: deleted.uid,
-               target_device_ip: target_ip,
-               partition: partition,
-               metric_name: "ifHCInOctets",
-               if_index: if_index
-             }) == nil
-    end
-
-    test "agent and workload correlation redirect merged tombstones and drop operator-deleted tombstones",
-         %{actor: actor, partition: partition, unique: unique} do
-      source = create_device!(actor, "sr:agent-merge-a-#{unique}", partition: partition)
-      survivor = create_device!(actor, "sr:agent-merge-b-#{unique}", partition: partition)
-
-      assert :ok =
-               IdentityReconciler.merge_devices(source.uid, survivor.uid,
-                 actor: actor,
-                 reason: "manual_test_merge"
-               )
-
-      # Simulate an agent whose device_uid remained on the merged tombstone
-      # (for example after an anchor conflict blocked reassignment).
-      stale_agent_id = "agent-stale-merged-#{unique}"
-      stale_pod_uid = "pod-stale-merged-#{unique}"
-      create_agent!(actor, stale_agent_id, source.uid)
-
-      insert_workload_identity!(partition,
-        agent_id: stale_agent_id,
-        container_id: "container-stale-merged-#{unique}",
-        pod_uid: stale_pod_uid,
-        pod_namespace: "demo",
-        pod_name: "stale-api-#{unique}"
-      )
-
-      deleted = create_device!(actor, "sr:agent-deleted-#{unique}", partition: partition)
-      deleted_agent_id = "agent-op-deleted-#{unique}"
-      deleted_pod_uid = "pod-op-deleted-#{unique}"
-      create_agent!(actor, deleted_agent_id, deleted.uid)
-
-      insert_workload_identity!(partition,
-        agent_id: deleted_agent_id,
-        container_id: "container-op-deleted-#{unique}",
-        pod_uid: deleted_pod_uid,
-        pod_namespace: "demo",
-        pod_name: "deleted-api-#{unique}"
-      )
-
-      {:ok, _} = Device.soft_delete(deleted, "ui_delete", "test-operator", actor: actor)
-      DeviceCorrelationCache.clear()
-
-      assert DeviceCorrelation.resolve(%{agent_id: stale_agent_id}) == survivor.uid
-
-      assert DeviceCorrelation.resolve(%{partition: partition, pod_uid: stale_pod_uid}) ==
-               survivor.uid
-
-      assert DeviceCorrelation.resolve(%{agent_id: deleted_agent_id}) == nil
-
-      assert DeviceCorrelation.resolve(%{partition: partition, pod_uid: deleted_pod_uid}) == nil
-    end
-
-    test "merge tombstones source as merged and reassigns identifiers so correlation hits survivor",
-         %{actor: actor, partition: partition, unique: unique} do
-      ip = "192.0.2.#{rem(unique + 17, 200) + 1}"
-      hostname = "precond-source-#{unique}.example.com"
-      ident_agent_id = "agent-precond-#{unique}"
-
-      source =
-        create_device!(actor, "sr:precond-a-#{unique}",
-          partition: partition,
-          ip: ip,
-          hostname: hostname
-        )
-
-      survivor =
-        create_device!(actor, "sr:precond-b-#{unique}",
-          partition: partition,
-          hostname: nil
-        )
-
-      DeviceIdentifier
-      |> Ash.Changeset.for_create(:upsert, %{
-        device_id: source.uid,
-        identifier_type: :agent_id,
-        identifier_value: ident_agent_id,
-        partition: partition,
-        confidence: :strong,
-        source: "test"
-      })
-      |> Ash.create!(actor: actor)
-
-      assert :ok =
-               IdentityReconciler.merge_devices(source.uid, survivor.uid,
-                 actor: actor,
-                 reason: "manual_test_merge"
-               )
-
-      {:ok, reloaded_source} = Device.get_by_uid(source.uid, true, actor: actor)
-      assert %DateTime{} = reloaded_source.deleted_at
-      assert reloaded_source.deleted_reason == "merged"
-
-      {:ok, [reassigned_ident]} =
-        DeviceIdentifier
-        |> Ash.Query.filter(identifier_type == :agent_id and identifier_value == ^ident_agent_id)
-        |> Ash.read(actor: actor)
-
-      assert reassigned_ident.device_id == survivor.uid
-
-      DeviceCorrelationCache.clear()
-
-      assert DeviceCorrelation.resolve(%{partition: partition, ip: ip}) == survivor.uid
-
-      assert DeviceCorrelation.resolve(%{partition: partition, hostname: hostname}) ==
-               survivor.uid
-    end
-
-    test "cached survivor-side SNMP miss is invalidated on merge without clearing the cache", %{
-      actor: actor,
-      partition: partition,
-      unique: unique
-    } do
-      ip_a = "192.0.2.#{rem(unique + 41, 200) + 1}"
-      ip_b = "198.51.100.#{rem(unique + 41, 200) + 1}"
-      if_index = 60 + rem(unique, 100)
-      metric_name = "ifHCOutOctets"
-
-      source =
-        create_device!(actor, "sr:snmp-cache-a-#{unique}",
-          partition: partition,
-          ip: ip_a,
-          hostname: "cache-source-#{unique}.example.com"
-        )
-
-      survivor =
-        create_device!(actor, "sr:snmp-cache-b-#{unique}",
-          partition: partition,
-          ip: ip_b,
-          hostname: "cache-survivor-#{unique}.example.com"
-        )
-
-      insert_snmp_metric!(source.uid,
-        partition: partition,
-        target_device_ip: ip_a,
-        metric_name: metric_name,
-        if_index: if_index,
-        agent_id: "agent-cache-#{unique}"
-      )
-
-      survivor_candidate = %{
-        device_uid: survivor.uid,
-        partition: partition,
-        metric_name: metric_name,
-        if_index: if_index
-      }
-
-      survivor_key = DeviceCorrelation.snmp_interface_metric_cache_key(survivor_candidate)
-      assert survivor_key
-
-      # Prime the negative cache entry on survivor B before the merge.
-      assert DeviceCorrelation.resolve_snmp_interface_metric(survivor_candidate) == nil
-      assert DeviceCorrelationCache.lookup(survivor_key) == :negative
-
-      assert :ok =
-               IdentityReconciler.merge_devices(source.uid, survivor.uid,
-                 actor: actor,
-                 reason: "manual_test_merge"
-               )
-
-      # Drain the identity-transition notification without clearing the cache.
-      _ = :sys.get_state(DeviceCorrelationCache)
-      assert DeviceCorrelationCache.lookup(survivor_key) == :miss
-
-      assert DeviceCorrelation.resolve_snmp_interface_metric(survivor_candidate) == survivor.uid
-    end
-  end
-
   defp database_calls(fun) do
     session = :trace.session_create(__MODULE__, self(), [])
 
@@ -812,118 +435,5 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
       [{_key, count}] -> count
       [] -> 0
     end
-  end
-
-  defp insert_workload_identity!(partition, attrs) do
-    Repo.query!(
-      """
-      INSERT INTO platform.workload_identity_current (
-        observed_at,
-        inserted_at,
-        updated_at,
-        partition,
-        agent_id,
-        gateway_id,
-        container_id,
-        pod_uid,
-        pod_namespace,
-        pod_name,
-        container_name,
-        image,
-        runtime_source,
-        confidence,
-        identity
-      )
-      VALUES (
-        now(),
-        now(),
-        now(),
-        $1,
-        $2,
-        'gateway-test',
-        $3,
-        $4,
-        $5,
-        $6,
-        $7,
-        'registry.example/app:latest',
-        'Containerd',
-        'High',
-        '{}'::jsonb
-      )
-      """,
-      [
-        partition,
-        Keyword.fetch!(attrs, :agent_id),
-        Keyword.fetch!(attrs, :container_id),
-        Keyword.get(attrs, :pod_uid),
-        Keyword.get(attrs, :pod_namespace),
-        Keyword.get(attrs, :pod_name),
-        Keyword.get(attrs, :container_name, "app")
-      ]
-    )
-  end
-
-  defp create_device!(actor, uid, overrides \\ []) do
-    now = DateTime.utc_now()
-
-    attrs =
-      Map.merge(
-        %{
-          uid: uid,
-          hostname: "#{uid}.local",
-          type_id: 0,
-          is_available: true,
-          first_seen_time: now,
-          last_seen_time: now
-        },
-        Map.new(overrides)
-      )
-
-    Device
-    |> Ash.Changeset.for_create(:create, attrs, actor: actor)
-    |> Ash.create!(actor: actor)
-  end
-
-  defp create_agent!(actor, agent_id, device_uid) do
-    Agent
-    |> Ash.Changeset.for_create(
-      :register_connected,
-      %{
-        uid: agent_id,
-        name: agent_id,
-        type_id: 0,
-        device_uid: device_uid,
-        capabilities: ["trivy", "falco"]
-      },
-      actor: actor
-    )
-    |> Ash.create!(actor: actor)
-  end
-
-  defp insert_snmp_metric!(device_id, opts) do
-    metric_name = Keyword.fetch!(opts, :metric_name)
-    if_index = Keyword.fetch!(opts, :if_index)
-    partition = Keyword.get(opts, :partition, "default")
-    target_device_ip = Keyword.get(opts, :target_device_ip)
-    agent_id = Keyword.get(opts, :agent_id)
-
-    Repo.query!(
-      """
-      INSERT INTO platform.timeseries_metrics
-        ("timestamp", gateway_id, metric_name, metric_type, device_id, value,
-         partition, target_device_ip, if_index, series_key, agent_id)
-      VALUES (now(), 'test-gateway', $1, 'snmp', $2, 42.0, $3, $4, $5, $6, $7)
-      """,
-      [
-        metric_name,
-        device_id,
-        partition,
-        target_device_ip,
-        if_index,
-        "#{device_id}:#{metric_name}:#{if_index}",
-        agent_id
-      ]
-    )
   end
 end

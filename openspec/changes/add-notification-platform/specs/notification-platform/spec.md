@@ -565,17 +565,16 @@ the alert's subject device has `is_active == false` on
 `ServiceRadar.Inventory.Device`.
 
 This check SHALL be performed at the notification layer independently of any
-suppression performed at alert generation time, because alert-creation paths
-exist that bypass the stateful alert engine, specifically
-`LogPromotion.update_alert_counts/2` and
-`TrivyReports.maybe_create_priority_alert/3`.
+suppression performed at alert generation time, including for alerts created
+outside the stateful alert engine.
 
 The notification layer SHALL NOT assume that an alert reaching it was already
 filtered for device activity state.
 
 #### Scenario: Inactive device suppresses notification for a bypass-path alert
 
-- **GIVEN** an alert created by `TrivyReports.maybe_create_priority_alert/3` for a device with `is_active == false`
+- **GIVEN** a Critical Trivy transition created an alert for an active device
+- **AND** the device now has `is_active == false`
 - **WHEN** routing produces a candidate dispatch
 - **THEN** the system SHALL write a `NotificationDelivery` row with `state: :suppressed`
 - **AND** `suppression_reason` SHALL be `:device_out_of_service`

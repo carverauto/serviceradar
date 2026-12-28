@@ -384,7 +384,7 @@ need, core publishes:
 |---|---|
 | Rule set (compiled by `rust/rule-index`) | 5 s TTL reads of event, metric and promotion rules |
 | Zen rule bundle | the NIF's per-call rule copy |
-| Device attribution (addresses, agents, interface indexes, plugin assignments); resolves a device by confirmed source address and network partition (overlapping address space, not a tenant) | per-batch reads in `Metrics`, `FalcoEvents`, `TrivyReports` |
+| Device attribution (addresses, agents, interface indexes, plugin assignments); resolves a device by confirmed source address and network partition (overlapping address space, not a tenant) | per-batch reads in `Metrics` and `FalcoEvents`. Trivy workload correlation stays in Core (`TrivyOwner.ReportRows`). |
 | OUI table | one query per MAC per flow row |
 | Flow application rules | one Ash read per flow batch |
 | Provider, prefix-tag and geo tries | the trie NIF and its SQL fallback |

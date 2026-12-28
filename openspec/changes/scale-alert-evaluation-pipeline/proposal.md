@@ -96,8 +96,7 @@ ones.
   `docker-compose-stack`.
 - Affected code: `ServiceRadar.Observability.StatefulAlertEngine.*`,
   `StatefulEvaluationLedger`, `LogPromotion`, the alert/rule Ash resources and
-  migrations, every EventWriter processor that evaluates (`Events`,
-  `FalcoEvents`, `TrivyReports`, `AnalyticsSignals`, `Logs`, `Metrics`),
+  migrations, every EventWriter processor that evaluates alerts,
   `EventWriter.Config`, `Pipeline` and `ConsumerReconciler`, the StarRocks
   `Destination`, the notification routing outbox, web-ng alert actions, the
   flowgger NATS output, Helm NATS profiles and `buildbuddy.yaml`.

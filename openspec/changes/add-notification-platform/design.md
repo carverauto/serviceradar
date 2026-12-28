@@ -281,10 +281,8 @@ Three properties are load-bearing:
 2. **Defense in depth for device state.** `openspec/changes/add-device-active-lifecycle`
    already owns suppressing device-scoped *event and alert generation* for
    inactive devices, and this change does not duplicate that. The notification
-   layer re-checks anyway, because two alert-creation paths bypass the stateful
-   engine entirely and create alerts with no deduplication:
-   `LogPromotion.update_alert_counts/2` (`log_promotion.ex:711-717`) and
-   `TrivyReports.maybe_create_priority_alert/3` (`trivy_reports.ex:992`).
+   layer re-checks device state at dispatch time because it can change after
+   alert creation, including for alerts created outside the stateful engine.
 3. **Recorded once per distinct decision, not once per evaluation.** Every
    dispatch decision that withholds a notification is recorded - there are no
    silent drops - but a repeat of an *identical* decision does not insert a

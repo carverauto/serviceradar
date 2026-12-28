@@ -1,8 +1,7 @@
 defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
   @moduledoc """
   Builds and upserts the CNPG `platform.trivy_reports` / `platform.trivy_findings`
-  rows for one `TrivyReportInput`, using the same columns, conflict targets and
-  finding fingerprint as `ServiceRadar.EventWriter.Processors.TrivyReports`.
+  rows for one `TrivyReportInput`.
 
   `report_fields` contains OTLP protobuf fields. `report_key` is the report
   UUID the Rust writer derived for it. `last_promoted_digest` is never written
@@ -114,8 +113,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
          {:ok, payload} <- TelemetryFields.decode(get(input, :report_fields)) do
       payload = FieldParser.replace_nul(payload)
       observed_at = observed_at(get(input, :observed_at_ns))
-      report = report_row(input, payload, report_uuid, observed_at)
-      findings = finding_rows(input, payload, report_uuid, observed_at)
+      context = context(input, payload)
+      report = report_row(input, payload, report_uuid, observed_at, context)
+      findings = finding_rows(input, payload, report_uuid, observed_at, context)
 
       repo.transaction(fn ->
         previous = previous_digest(repo, report_uuid)
@@ -132,7 +132,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
           returning: false
         )
 
-        %{previous_promoted_digest: previous, report: payload}
+        %{previous_promoted_digest: previous, report: payload, context: context}
       end)
     end
   end
@@ -147,8 +147,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
     end
   end
 
-  defp report_row(input, payload, report_uuid, observed_at) do
-    context = context(payload)
+  defp report_row(input, payload, report_uuid, observed_at, context) do
     report = map(payload["report"])
     report_payload = map(report["report"])
     summary = map(payload["summary"])
@@ -181,8 +180,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
     })
   end
 
-  defp finding_rows(input, payload, report_uuid, observed_at) do
-    context = context(payload)
+  defp finding_rows(input, payload, report_uuid, observed_at, context) do
     report_payload = map(get_in(payload, ["report", "report"]))
     artifact = map(report_payload["artifact"])
     now = DateTime.utc_now()
@@ -198,8 +196,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
           str(get(input, :report_kind)) || str(payload["report_kind"]) || "TrivyReport",
         cluster_id: str(get(input, :cluster_id)) || str(payload["cluster_id"]),
         namespace: str(get(input, :namespace)) || str(payload["namespace"]),
-        agent_id: agent_id(context),
-        device_uid: device_uid(input, payload, context),
+        agent_id: context["agent_id"],
+        device_uid: context["device_uid"],
         image_repository: str(artifact["repository"]),
         image_tag: str(artifact["tag"]),
         image_digest: str(artifact["digest"]),
@@ -289,7 +287,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
     Map.put(row, :fingerprint, Base.encode16(:crypto.hash(:sha256, source), case: :lower))
   end
 
-  defp context(payload) do
+  @doc false
+  def context(input, payload) do
     correlation = map(payload["correlation"])
     labels = map(get_in(payload, ["report", "metadata", "labels"]))
     owner = map(payload["owner_ref"])
@@ -323,25 +322,30 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
         end
       ])
 
-    %{
-      "agent_id" => first([correlation["agent_id"], payload["agent_id"]]),
-      "device_uid" => first([correlation["device_uid"], payload["device_uid"]]),
-      "partition" => first([correlation["partition"], payload["partition"]]),
-      "resource_kind" => resource_kind,
-      "resource_name" => resource_name,
-      "resource_namespace" => resource_namespace,
-      "container_name" => first([correlation["container_name"]]),
-      "owner_kind" => owner_kind,
-      "owner_name" => owner_name,
-      "owner_uid" => owner_uid,
-      "pod_name" => pod_name,
-      "pod_namespace" =>
-        first([correlation["pod_namespace"], if(pod_name, do: resource_namespace)]),
-      "pod_uid" => first([correlation["pod_uid"], if(pod?(owner_kind), do: owner_uid)]),
-      "pod_ip" => first([correlation["pod_ip"]]),
-      "host_ip" => first([correlation["host_ip"]]),
-      "node_name" => first([correlation["node_name"]])
-    }
+    then(
+      %{
+        "agent_id" => first([correlation["agent_id"], payload["agent_id"]]),
+        "device_uid" => first([correlation["device_uid"], payload["device_uid"]]),
+        "partition" => first([correlation["partition"], payload["partition"]]),
+        "resource_kind" => resource_kind,
+        "resource_name" => resource_name,
+        "resource_namespace" => resource_namespace,
+        "container_name" => first([correlation["container_name"]]),
+        "owner_kind" => owner_kind,
+        "owner_name" => owner_name,
+        "owner_uid" => owner_uid,
+        "pod_name" => pod_name,
+        "pod_namespace" =>
+          first([correlation["pod_namespace"], if(pod_name, do: resource_namespace)]),
+        "pod_uid" => first([correlation["pod_uid"], if(pod?(owner_kind), do: owner_uid)]),
+        "pod_ip" => first([correlation["pod_ip"]]),
+        "host_ip" => first([correlation["host_ip"]]),
+        "node_name" => first([correlation["node_name"]])
+      },
+      fn context ->
+        Map.put(context, "device_uid", device_uid(input, payload, context))
+      end
+    )
   end
 
   defp context_columns(context) do
@@ -349,15 +353,6 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
                   pod_ip host_ip node_name container_name owner_kind owner_name owner_uid),
         into: %{},
         do: {String.to_existing_atom(key), context[key]}
-  end
-
-  defp agent_id(context) do
-    case {str(context["agent_id"]), context["node_name"]} do
-      {agent, _} when is_binary(agent) -> agent
-      {nil, nil} -> nil
-      {nil, "agent-" <> _ = node} -> node
-      {nil, node} -> "agent-#{node}"
-    end
   end
 
   defp device_uid(input, payload, context) do
@@ -369,7 +364,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
 
     DeviceCorrelation.resolve(%{
       device_uid: explicit,
-      agent_id: agent_id(context),
+      agent_id: context["agent_id"],
       pod_uid: context["pod_uid"],
       pod_namespace: context["pod_namespace"],
       pod_name: context["pod_name"],
@@ -400,9 +395,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows do
       pick(map(v["pkgIdentifier"]), ["purl", "PURL"])
   end
 
-  defp status_id(_severity_id, 0), do: OCSF.status_success()
-  defp status_id(0, _count), do: OCSF.status_other()
-  defp status_id(_severity_id, _count), do: OCSF.status_failure()
+  @doc false
+  def status_id(_severity_id, 0), do: OCSF.status_success()
+  def status_id(0, _count), do: OCSF.status_other()
+  def status_id(_severity_id, _count), do: OCSF.status_failure()
 
   @doc """
   Deterministic RFC 9562 UUIDv7 log link matching Rust `trivy_k8s.rs`

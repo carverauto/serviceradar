@@ -2,8 +2,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
   @moduledoc """
   Block-leased core state owner for `STATE_FAMILY_TRIVY_REPORT`.
 
-  Enforces the exact Trivy commit ordering invariant from Task 0.6 and
-  `ServiceRadar.EventWriter.Processors.TrivyReports`:
+  Applies a report from the Rust writer in the following order.
 
     1. Upsert `trivy_reports` / `trivy_findings` **without** advancing
        `last_promoted_digest`.
@@ -22,9 +21,9 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
 
   alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.OCSF
-  alias ServiceRadar.EventWriter.Processors.TrivyReports
   alias ServiceRadar.Monitoring.AlertGenerator
   alias ServiceRadar.NATS.JetStreamPublish
+  alias ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.Event
   alias ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner.ReportRows
 
   @transition_subject "events.trivy.transition"
@@ -109,7 +108,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
            alert_created?: false
          }}
       else
-        payload = Map.put(payload, :report, Map.get(stored, :report))
+        payload =
+          payload
+          |> Map.put(:report, Map.get(stored, :report))
+          |> Map.put(:context, Map.get(stored, :context))
 
         event =
           build_transition_event(payload, report_key, kind, prev_digest, next_digest, subject)
@@ -184,12 +186,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
   @doc """
   Builds the OCSF finding event for a Trivy transition.
 
-  The base row comes from `TrivyReports.parse_message/1` on the decoded map, so
-  it carries every OCSF field the legacy processor wrote (`class_uid`,
-  `category_uid`, `activity_id`, `type_uid`, `severity_id`, `status_id`, `time`,
-  `metadata`, `device`, `observables`, ...). The transition overrides the id,
-  activity, type, message and `metadata.service_radar` transition fields exactly
-  as the legacy transition rows did. `:id` is a canonical UUID string.
+  Projects the decoded report only for a transition. The writer's severity,
+  count and observation identity also drive storage and digest advancement.
   """
   @spec build_transition_event(
           map(),
@@ -240,14 +238,21 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
   end
 
   defp base_event_row(payload, report_key, subject) do
-    message = %{
-      data: get_field(payload, :report),
-      metadata: %{subject: non_empty_or_nil(subject) || "trivy.report"}
-    }
+    case get_field(payload, :report) do
+      report when is_map(report) ->
+        context = get_field(payload, :context) || ReportRows.context(payload, report)
 
-    case is_map(message.data) && TrivyReports.parse_message(message) do
-      %{} = row -> Map.put(row, :id, report_key)
-      _ -> minimal_event_row(payload, report_key)
+        Event.build(report, context, %{
+          id: report_key,
+          observation_id: get_field(payload, :observation_id),
+          time: ns_to_datetime(get_field(payload, :observed_at_ns)),
+          subject: non_empty_or_nil(subject) || "trivy.report",
+          severity_id: get_field(payload, :severity_id) || 0,
+          count: get_field(payload, :finding_count) || 0
+        })
+
+      _ ->
+        minimal_event_row(payload, report_key)
     end
   end
 
