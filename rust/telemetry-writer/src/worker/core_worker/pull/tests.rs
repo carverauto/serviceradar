@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use jetstream_pull::PullCapacity;
 
-use super::budget::{PullBudgetUsage, binding_is_eligible, build_bindings, pull_grant_for_binding};
+use super::budget::{
+    PullBudgetUsage, binding_is_eligible, build_bindings, idle_pull_caps, pull_grant_for_binding,
+};
 use crate::tables::DatasetId;
 use crate::worker::routing::DEFAULT_CONSUMER_BASE;
 
@@ -192,6 +194,41 @@ fn four_idle_reservations_leave_room_for_a_fifth_binding() {
     let (messages, bytes) = pull_grant_for_binding(1024, 32 << 20, usage, 1024, 8 << 20, 0, 0);
     assert!(messages > 0 && bytes >= 1 << 20);
     assert!(usage.total_bytes() + bytes <= 32 << 20);
+}
+
+#[test]
+fn hundreds_of_idle_bindings_leave_full_batch_capacity_for_busy_bindings() {
+    let worker_msgs = 4096usize;
+    let worker_bytes = 32 << 20;
+    let max_msgs = 256usize;
+    let max_bytes = 8 << 20;
+    let total_bindings = 330usize;
+    let mut usage = PullBudgetUsage {
+        reservation_shares: total_bindings,
+        ..Default::default()
+    };
+    let mut idle: Vec<_> = (0..total_bindings - 1)
+        .map(|_| PullCapacity::new(max_msgs, max_bytes))
+        .collect();
+    for cap in &mut idle {
+        let (cap_m, cap_b) = idle_pull_caps(worker_bytes, usage.reservation_shares, max_msgs, max_bytes);
+        let (messages, bytes) = pull_grant_for_binding(
+            worker_msgs, worker_bytes, usage, cap_m, cap_b, 0, 0,
+        );
+        assert_eq!(messages, 1);
+        assert!(bytes > 0 && bytes <= 64 * 1024);
+        cap.begin_pull(messages, bytes, Duration::from_secs(5), Duration::from_secs(1), Instant::now())
+            .unwrap();
+        let active = cap.active_pull().unwrap();
+        usage.pending_pull_messages += active.remaining_messages;
+        usage.pending_pull_bytes += active.remaining_bytes;
+    }
+    usage.reservation_shares = 1;
+    let (busy_msgs, busy_bytes) = pull_grant_for_binding(
+        worker_msgs, worker_bytes, usage, max_msgs, max_bytes, 0, 0,
+    );
+    assert_eq!(busy_msgs, max_msgs);
+    assert_eq!(busy_bytes, max_bytes);
 }
 
 #[tokio::test]

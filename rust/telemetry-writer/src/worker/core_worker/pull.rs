@@ -24,7 +24,9 @@ use jetstream_pull::{BindOnlyConsumer, PullConfig, PullError, PullSettlementReas
 use tracing::{debug, info, warn};
 
 pub(super) use self::budget::{BindingState, build_bindings};
-use self::budget::{PullBudgetUsage, binding_is_eligible, pull_grant_for_binding};
+use self::budget::{
+    PullBudgetUsage, binding_is_eligible, idle_pull_caps, pull_grant_for_binding,
+};
 use super::{CoreWorker, Io};
 
 use futures::FutureExt;
@@ -368,16 +370,25 @@ impl CoreWorker {
                 usage.in_flight_bytes += in_flight_bytes + self.pending_pubs.pending_bytes();
                 usage.reservation_shares += 1;
                 usage.reserve_for_large_pull(session.capacity(), true);
-                let idle = self.bindings[bi].pending.1 == 0;
-                if !idle {
+                let idle = self.bindings[bi].pending.1 == 0
+                    && session.capacity().oversize_floor().is_none();
+                let (cap_msgs, cap_bytes) = if !idle {
                     usage.reservation_shares = 1;
-                }
+                    (max_msgs, max_bytes)
+                } else {
+                    idle_pull_caps(
+                        self.worker_max_in_flight_bytes,
+                        usage.reservation_shares,
+                        max_msgs,
+                        max_bytes,
+                    )
+                };
                 let (grant_msgs, grant_bytes) = pull_grant_for_binding(
                     self.worker_max_in_flight_messages,
                     self.worker_max_in_flight_bytes,
                     usage,
-                    max_msgs,
-                    max_bytes,
+                    cap_msgs,
+                    cap_bytes,
                     in_flight_msgs,
                     in_flight_bytes,
                 );

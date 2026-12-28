@@ -20,10 +20,13 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   require Logger
 
   @default_pull_interval_ms 500
+  @default_max_idle_interval_ms 5_000
+  @default_lease_held_backoff_ms 5_000
   @default_retry_ms 5_000
   @default_batch_size 64
+  @default_edge_batch_size 128
   @default_expires_ms 2_000
-  @default_max_concurrency 4
+  @default_max_concurrency 6
   @stream StateStreamSpec.state_stream_name()
 
   defstruct [
@@ -36,9 +39,14 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     :expires_ms,
     :pull_interval_ms,
     :retry_ms,
+    edge_batch_size: @default_edge_batch_size,
+    max_idle_interval_ms: @default_max_idle_interval_ms,
+    lease_held_backoff_ms: @default_lease_held_backoff_ms,
     max_concurrency: @default_max_concurrency,
     polling: %{},
+    priority_waiting: :queue.new(),
     waiting: :queue.new(),
+    idle_streaks: %{},
     acked: 0,
     nacked: 0
   ]
@@ -120,8 +128,13 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       holder_id: Keyword.get(opts, :holder_id, LeaseManager.default_holder_id()),
       durables: durables,
       batch_size: Keyword.get(opts, :batch_size, @default_batch_size),
+      edge_batch_size: Keyword.get(opts, :edge_batch_size, @default_edge_batch_size),
       expires_ms: Keyword.get(opts, :expires_ms, @default_expires_ms),
       pull_interval_ms: Keyword.get(opts, :pull_interval_ms, @default_pull_interval_ms),
+      max_idle_interval_ms:
+        Keyword.get(opts, :max_idle_interval_ms, @default_max_idle_interval_ms),
+      lease_held_backoff_ms:
+        Keyword.get(opts, :lease_held_backoff_ms, @default_lease_held_backoff_ms),
       retry_ms: Keyword.get(opts, :retry_ms, @default_retry_ms),
       max_concurrency: max_concurrency
     }
@@ -144,11 +157,25 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
 
   @impl true
   def handle_info(:poll, state) do
-    {:noreply, start_pulls(%{state | waiting: :queue.from_list(state.durables)})}
+    {shared, leased} = Enum.split_with(state.durables, &(Map.get(&1, :mode) != :leased_block))
+
+    {:noreply,
+     start_pulls(%{
+       state
+       | priority_waiting: :queue.from_list(shared),
+         waiting: :queue.from_list(leased)
+     })}
   end
 
   def handle_info({:ready, spec}, state) do
-    {:noreply, start_pulls(%{state | waiting: :queue.in(spec, state.waiting)})}
+    next =
+      if Map.get(spec, :mode) == :leased_block do
+        %{state | waiting: :queue.in(spec, state.waiting)}
+      else
+        %{state | priority_waiting: :queue.in(spec, state.priority_waiting)}
+      end
+
+    {:noreply, start_pulls(next)}
   end
 
   def handle_info({ref, :offline}, state) when is_map_key(state.polling, ref) do
@@ -158,23 +185,33 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     {:noreply, start_pulls(%{state | polling: polling})}
   end
 
+  def handle_info({ref, :lease_held}, state) when is_map_key(state.polling, ref) do
+    Process.demonitor(ref, [:flush])
+    {spec, polling} = Map.pop!(state.polling, ref)
+    Process.send_after(self(), {:ready, spec}, state.lease_held_backoff_ms)
+    {:noreply, start_pulls(%{state | polling: polling})}
+  end
+
   def handle_info({ref, {acked, nacked}}, state) when is_map_key(state.polling, ref) do
     Process.demonitor(ref, [:flush])
     {spec, polling} = Map.pop!(state.polling, ref)
 
-    waiting =
+    {priority_waiting, idle_streaks} =
       if acked > 0 do
-        :queue.in(spec, state.waiting)
+        {:queue.in(spec, state.priority_waiting),
+         Map.delete(state.idle_streaks, spec.durable_name)}
       else
-        Process.send_after(self(), {:ready, spec}, state.pull_interval_ms)
-        state.waiting
+        {delay, next_streaks} = idle_delay(spec, nacked, state)
+        Process.send_after(self(), {:ready, spec}, delay)
+        {state.priority_waiting, next_streaks}
       end
 
     {:noreply,
      start_pulls(%{
        state
        | polling: polling,
-         waiting: waiting,
+         priority_waiting: priority_waiting,
+         idle_streaks: idle_streaks,
          acked: state.acked + acked,
          nacked: state.nacked + nacked
      })}
@@ -192,14 +229,29 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
   defp start_pulls(state) when map_size(state.polling) >= state.max_concurrency, do: state
 
   defp start_pulls(state) do
-    case :queue.out(state.waiting) do
-      {:empty, _} -> state
-      {{:value, spec}, rest} -> start_pull(spec, %{state | waiting: rest})
+    case :queue.out(state.priority_waiting) do
+      {{:value, spec}, rest} ->
+        start_pull(spec, %{state | priority_waiting: rest})
+
+      {:empty, _} ->
+        case :queue.out(state.waiting) do
+          {:empty, _} -> state
+          {{:value, spec}, rest} -> start_pull(spec, %{state | waiting: rest})
+        end
     end
   end
 
   defp start_pull(spec, state) do
-    opts = Map.take(state, [:route_fun, :lease_manager, :holder_id, :batch_size, :expires_ms])
+    opts =
+      Map.take(state, [
+        :route_fun,
+        :lease_manager,
+        :holder_id,
+        :batch_size,
+        :edge_batch_size,
+        :expires_ms
+      ])
+
     connect = state.connect_fun
 
     task =
@@ -238,7 +290,11 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
           reason: inspect(reason)
         )
 
-        {0, 0}
+        case reason do
+          {:lease_held, _} -> :lease_held
+          :lease_conflict -> :lease_held
+          _ -> {0, 0}
+        end
     end
   end
 
@@ -251,9 +307,16 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
     inbox = "_INBOX.state_v1.#{durable}.#{Ash.UUIDv7.generate()}"
     request_subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream}.#{durable}"
 
+    batch =
+      cond do
+        preacquired_lease -> 1
+        edge -> state.edge_batch_size
+        true -> state.batch_size
+      end
+
     payload =
       Jason.encode!(%{
-        batch: if(preacquired_lease, do: 1, else: state.batch_size),
+        batch: batch,
         expires: state.expires_ms * 1_000_000,
         no_wait: true
       })
@@ -264,7 +327,7 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
           case Gnat.pub(conn, request_subject, payload, reply_to: inbox) do
             :ok ->
               if edge do
-                messages = collect_edge(state.batch_size, [])
+                messages = collect_edge(batch, [])
                 results = Router.route_edge_batch(Enum.map(messages, & &1.body))
 
                 messages
@@ -373,6 +436,18 @@ defmodule ServiceRadar.TelemetryWriter.StateConsumer do
       {:error, _} = err ->
         err
     end
+  end
+
+  defp idle_delay(%{mode: :leased_block, durable_name: durable_name}, 0, state) do
+    base = state.pull_interval_ms || @default_pull_interval_ms
+    cap = max(state.max_idle_interval_ms || @default_max_idle_interval_ms, base)
+    streak = Map.get(state.idle_streaks, durable_name, 0) + 1
+    factor = Bitwise.bsl(1, min(streak - 1, 4))
+    {min(base * factor, cap), Map.put(state.idle_streaks, durable_name, streak)}
+  end
+
+  defp idle_delay(_spec, _nacked, state) do
+    {state.pull_interval_ms || @default_pull_interval_ms, state.idle_streaks}
   end
 
   defp normalize_durable(%{durable_name: _} = spec), do: spec
