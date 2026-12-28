@@ -162,10 +162,14 @@ and merge rules so preview and compilation always agree:
      `load_template_oids/2` returns a non-empty OID list (so
      `MissingOIDs.missing?/2` is false and the profile is NOT marked
      **No OIDs**), but `compile_template_oids/3` rejects a canonical OID
-     defined with conflicting names, types, scales, delta flags or modes and
-     returns `compiled_oids = []`. Preview MUST report the conflicting OID
-     and each source (`template_oid_conflict/2`) and direct the operator to
-     resolve the conflict rather than attaching another template.
+     with different compiled definitions and returns `compiled_oids = []`.
+     Preview retains the ID and name of each source template alongside
+     its definitions before `load_template_oids/2` flattens them. The
+     message from `template_oid_conflict/2` deduplicates counter names
+     and cannot identify both templates when names match. Use the
+     canonical OID to show the sources and differing fields so the
+     operator can resolve the conflict. Keep source IDs out of the
+     compiled maps used for equality and deduplication.
 - **Shared query profiles and matched vs. effective impact**: Attaching a
   template to an enabled query profile changes compiled OIDs only for
   matched query targets that are not superseded by an explicit `SNMPTarget`
@@ -199,10 +203,10 @@ and merge rules so preview and compilation always agree:
 Preview and apply share the same compiler validation (`SNMPCompiler.compile_oids/1`
 plus GET/WALK mode validation for scalars and table columns, target-limit or
 capacity checks, and before-and-after coverage checks). Merge identical OID
-definitions once, reject conflicting definitions (differing name, data type,
-scale, delta or mode on the same canonical OID) with the source of each
-conflict (distinguishing conflicts from empty template input), and leave
-working configs intact on failure. Existing `shared-oids/v1` deduplication
+definitions once. For a canonical OID, compare the complete compiled maps,
+including name, data type, scale, delta, mode and the effective WALK bounds
+(`max_rows` and `walk_timeout_seconds` when present). Reject conflicting
+definitions, report each source and leave working configs intact on failure. Existing `shared-oids/v1` deduplication
 (`SNMPCompiler.shared_oids_document/1`) continues to key on each compiled
 target's effective OID list unchanged. Templates share the profile's
 `poll_interval`; do not promise per-OID schedules. Use existing config

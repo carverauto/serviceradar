@@ -50,6 +50,12 @@ ServiceRadar SHALL preview and apply device SNMP monitoring changes through exis
 - **AND** a conflicting-OID profile is distinguished from **No OIDs**, identifies the conflicting OID and its sources, and directs the operator to resolve the conflict instead of attaching another template
 - **AND** missing prerequisites (such as no eligible profile, unreachable host or missing credentials) are reported without modifying active polling or exposing secret material
 
+#### Scenario: Identical column names with different WALK bounds
+- **GIVEN** two templates define the same canonical OID and counter name with different compiled `max_rows` or `walk_timeout_seconds` values
+- **WHEN** an operator previews or applies the combination
+- **THEN** preview identifies both source template IDs and names, the OID and the differing bounds, and apply rejects the conflict without changing polling
+- **AND** identical compiled definitions from distinct templates still produce one poll
+
 #### Scenario: Rollback restores original source and mutations are RBAC-checked and audited
 - **WHEN** a caller without profile management permission submits a mutation, an authorized operator saves a valid change, or an operator rolls back newly created versus pre-existing resources
 - **THEN** unauthorized requests are rejected without modifying configuration or disclosing credentials
