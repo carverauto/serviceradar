@@ -29,15 +29,12 @@ import (
 // Ingest probe: observation and fault injection inside the core release.
 //
 // installIngestProbe starts an Agent registered as :vslice_edge_record_probe
-// in the core node and installs the EdgeRecord processor's test-only hook
-// (see "Test-only ingest hook" in ServiceRadar.EventWriter.Processors.
-// EdgeRecord's moduledoc). Every hook call is recorded as (event_id, point,
-// n), where n counts that event's calls at that point, so n == 2 at the same
-// point is a second delivery of the event. A plan armed for one (event_id,
-// point, n) makes that single call hold until released, raise, or both.
-// Nothing here changes how the production consumer receives, NAKs or
-// redelivers a message: a raise fails the batch the way any processor
-// exception does.
+// in Core and sets the hook read by EdgeLedgerOwner.apply_batch/2. Each
+// observation records (event_id, point, n), where n counts calls for that
+// event at that point. A plan targets one such call, so the probe can hold
+// or fail the first delivery without affecting the redelivery.
+// Raising before commit rolls back the transaction. Raising after commit
+// leaves the rows in place for the StateConsumer redelivery to replay.
 // ---------------------------------------------------------------------------
 
 const (
@@ -50,8 +47,7 @@ const (
 )
 
 // ingestProbeInstallExpr is evaluated once in the core node. A hold that is
-// never released (a failed subtest) ends after 60s, below the durable's 120s
-// AckWait, so a stuck probe cannot wedge the consumer for the rest of the run.
+// never released by a failed subtest expires independently of AckWait.
 const ingestProbeInstallExpr = `
 if Process.whereis(:vslice_edge_record_probe) == nil do
   {:ok, _pid} = Agent.start(fn -> %{plans: %{}, obs: []} end, name: :vslice_edge_record_probe)

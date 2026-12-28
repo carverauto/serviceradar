@@ -29,8 +29,7 @@ import (
 // TestStartEmbeddedNATSJetStreamRoundTrip proves the JWT trust chain
 // actually works: a real nats.go client authenticates with the generated
 // .creds file, creates a JetStream stream, publishes, and reads the message
-// back, exactly the capability AGENT_GATEWAY_NATS_CREDS_FILE /
-// EVENT_WRITER_NATS_CREDS_FILE need in the real harness.
+// back using the same credentials as the composed harness clients.
 func TestStartEmbeddedNATSJetStreamRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 

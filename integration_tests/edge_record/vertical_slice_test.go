@@ -20,7 +20,7 @@
 // composed path:
 //
 //	record -> agent spool -> mTLS gRPC -> gateway -> JetStream PubAck
-//	       -> Rust telemetry writer -> Core edge ledger -> idempotent CNPG transaction -> query
+//	       -> Rust telemetry writer -> STATE_V1 -> Core edge ledger -> idempotent CNPG transaction -> query
 //
 // using a real embedded JetStream-enabled NATS broker (natsjwt.go), a real
 // synthetic mTLS PKI (certs.go), the REAL serviceradar_agent_gateway and
@@ -37,7 +37,7 @@
 // earlier group creates.
 //
 // What is proven exactly, and what is a documented approximation, is called
-// out per group below -- see each t.Run's doc comment. Groups E and F make
+// out in the comments on each group's handler. Groups E and F make
 // claims about a request that is still outstanding, so they read the lane
 // accountant's credit ledger (PublisherPool.ledger/1) from inside the gateway
 // node over release `rpc` (ledgerwatch.go) while the gateway's NATS proxy

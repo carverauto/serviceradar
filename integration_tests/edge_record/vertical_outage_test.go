@@ -47,7 +47,7 @@ import (
 //     absent from CNPG until JetStream is re-enabled. Then it lands.
 //  2. RedeliveryAfterEventWriterRollback publishes a fresh fixture. The ingest
 //     probe raises inside its FIRST CNPG transaction, after every write
-//     succeeded, so the transaction really rolls back. The writer must not
+//     succeeded, so the transaction really rolls back. Core must not
 //     ACK it: the probe sees a second delivery of the SAME stored message and
 //     holds it inside its transaction. The hold keeps a pooled connection
 //     checked out, and DBConnection disconnects a checkout older than the

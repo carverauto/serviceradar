@@ -28,7 +28,7 @@ import (
 
 // newHarness brings up the complete real composed path once per top-level
 // test. It is intentionally NOT reused across TestVerticalSlice invocations
-// (there is exactly one) -- every subtest below shares this single instance.
+// (there is exactly one) -- every acceptance group shares this single instance.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 

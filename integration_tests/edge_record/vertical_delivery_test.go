@@ -60,9 +60,8 @@ func (h *harness) testGroupA(t *testing.T) {
 		t.Fatalf("event_ledger row already present before send (count=%d) -- fixture ids not fresh", n)
 	}
 
-	// Hold the delivery after its transaction commits and before the writer
-	// acknowledges it, so Group B can compare the stored body: the WorkQueue
-	// source stream removes the message once acknowledged.
+	// Hold Core's acknowledgment after commit so Group B can read the
+	// ledger input before WorkQueue retention removes it from STATE_V1.
 	h.armIngestProbe(t, fx.EventID, probeTransactionResult, 1, probeHold)
 
 	receipt := h.appendAgentSpool(t, fx)
@@ -238,13 +237,11 @@ func (h *harness) testMismatchedIdentityControl(t *testing.T, fx *FixtureRecord)
 // ---------------------------------------------------------------------------
 // Group B: exact bytes.
 //
-// Proves: the exact bytes Group A handed to RecordSpool.AppendPrepared equal the exact
-// bytes JetStream stored for the SAME committed record, read independently
-// over a fresh NATS connection while the probe held that delivery
-// committed but unacknowledged (see testGroupA). The agent's sender read the record back through the
-// spool's public read path to send it, and the sender reclaims a record
-// once its acceptance is persisted, so the JetStream copy is what that read
-// returned: a verbatim match proves the spool stored and read it unchanged.
+// Compare the bytes passed to RecordSpool.AppendPrepared with decoded_payload
+// from the Rust writer's STATE_V1 ledger input. Group A captures that payload
+// while Core holds the delivery after commit. The sender reads through the
+// spool's public API and can reclaim the record once acceptance is persisted,
+// so this comparison includes the spool read even after local reclamation.
 // ---------------------------------------------------------------------------
 func (h *harness) testGroupB(t *testing.T) {
 	fx := h.groupAFixture
@@ -263,7 +260,7 @@ func (h *harness) testGroupB(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Group C: idempotent CNPG transaction.
 //
-// Both sub-probes go through the production JetStream consumer, and neither
+// Both sub-probes go through Core's STATE_V1 consumer, and neither
 // calls a processor function directly:
 //
 //  1. Redelivery. A fresh fixture is published once over a real gRPC session.
