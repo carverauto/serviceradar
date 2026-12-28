@@ -900,7 +900,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       }
     ])
 
-    {:ok, _lv, html} = live(conn, ~p"/devices?limit=10")
+    {:ok, lv, _html} = live(conn, ~p"/devices?limit=10")
+    html = render_async(lv, 10_000)
 
     assert html =~ "Managed device advisory limit exceeded"
     assert html =~ "configured advisory limit of 1"
@@ -930,7 +931,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       }
     ])
 
-    {:ok, _lv, html} = live(conn, ~p"/devices?limit=10")
+    {:ok, lv, _html} = live(conn, ~p"/devices?limit=10")
+    html = render_async(lv, 10_000)
 
     refute html =~ "Managed device advisory limit exceeded"
   end

@@ -11,7 +11,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexRefresh do
 
   @default_limit 20
   @max_limit 100
-  @device_pubsub_refresh_debounce_ms 1_000
+  @device_pubsub_refresh_debounce_ms 5_000
 
   # Keep page/cursor so a later PubSub refresh reloads the same list window
   # instead of jumping back to the head.
@@ -46,12 +46,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexRefresh do
     {default_limit, max_limit} = list_limits(socket)
 
     socket =
-      socket
-      |> SRQLPage.load_list(params, uri, :devices,
+      SRQLPage.load_list(socket, params, uri, :devices,
         default_limit: default_limit,
         max_limit: max_limit
       )
-      |> assign_managed_device_limit_advisory()
 
     scope = Map.get(socket.assigns, :current_scope)
     query = Map.get(socket.assigns.srql || %{}, :query, "")
@@ -153,32 +151,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexRefresh do
     Logger.warning("Device #{kind} task failed: #{inspect(reason)}")
   end
 
-  defp assign_managed_device_limit_advisory(socket) do
-    if Phoenix.LiveView.connected?(socket) do
-      assign_managed_device_limit_from_usage(socket)
-    else
-      socket
-      |> assign(:managed_device_limit, nil)
-      |> assign(:managed_device_count, nil)
-      |> assign(:managed_device_limit_exceeded, false)
-    end
-  end
-
-  defp assign_managed_device_limit_from_usage(socket) do
+  defp load_managed_device_limit_advisory do
     case RuntimeLimits.managed_device_limit() do
       limit when is_integer(limit) ->
         managed_device_count = TenantUsage.managed_device_count()
 
-        socket
-        |> assign(:managed_device_limit, limit)
-        |> assign(:managed_device_count, managed_device_count)
-        |> assign(:managed_device_limit_exceeded, managed_device_count > limit)
+        %{
+          managed_device_limit: limit,
+          managed_device_count: managed_device_count,
+          managed_device_limit_exceeded: managed_device_count > limit
+        }
 
       _ ->
-        socket
-        |> assign(:managed_device_limit, nil)
-        |> assign(:managed_device_count, nil)
-        |> assign(:managed_device_limit_exceeded, false)
+        %{
+          managed_device_limit: nil,
+          managed_device_count: nil,
+          managed_device_limit_exceeded: false
+        }
     end
   end
 
@@ -202,7 +191,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexRefresh do
     |> assign(:device_stats_task, task)
     |> start_async(task, fn ->
       srql = srql_module()
-      IndexData.load_device_stats(srql, scope)
+      stats = IndexData.load_device_stats(srql, scope)
+      advisory = load_managed_device_limit_advisory()
+      {stats, advisory}
     end)
   end
 
@@ -250,6 +241,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexRefresh do
   def apply_device_icmp(socket, token, icmp) do
     if socket.assigns[:device_enrichment_token] == token do
       {:noreply, assign(socket, icmp_sparklines: icmp.icmp_sparklines, icmp_error: icmp.icmp_error)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def apply_device_stats(socket, token, {stats, advisory}) do
+    if socket.assigns[:device_enrichment_token] == token do
+      {:noreply,
+       assign(socket,
+         device_stats: stats,
+         device_stats_loading: false,
+         device_stats_loaded: true,
+         managed_device_limit: advisory.managed_device_limit,
+         managed_device_count: advisory.managed_device_count,
+         managed_device_limit_exceeded: advisory.managed_device_limit_exceeded
+       )}
     else
       {:noreply, socket}
     end

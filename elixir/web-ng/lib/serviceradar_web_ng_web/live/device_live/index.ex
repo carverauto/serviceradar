@@ -150,8 +150,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
     {:noreply, schedule_device_refresh(socket)}
   end
 
-  def handle_info({:device_updated, _uid, _device}, socket) do
-    {:noreply, schedule_device_refresh(socket)}
+  def handle_info({:device_updated, uid, _device}, socket) do
+    if displayed_device_uid?(socket, uid) do
+      {:noreply, schedule_device_refresh(socket)}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_info({:availability_history_stored, _uids}, socket), do: {:noreply, socket}
@@ -319,4 +323,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Index do
   end
 
   defp maybe_open_import_from_params(socket, _params), do: socket
+
+  defp displayed_device_uid?(socket, uid) when is_binary(uid) do
+    socket.assigns
+    |> Map.get(:devices, [])
+    |> Enum.any?(fn device ->
+      is_map(device) and (Map.get(device, "uid") == uid or Map.get(device, "id") == uid)
+    end)
+  end
+
+  defp displayed_device_uid?(_socket, _uid), do: false
 end

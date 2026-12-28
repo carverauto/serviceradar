@@ -1,26 +1,32 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Stats do
   @moduledoc false
 
-  alias ServiceRadar.Inventory.Device
+  import Ecto.Query
+
   alias ServiceRadarWebNG.Devices.DeletedStillSeen
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.Repo
 
-  require Ash.Query
   require Logger
 
   # Load device stats for cards using SRQL GROUP BY queries
   def load_device_stats(srql_module, scope) do
-    default_device_stats()
-    |> Map.merge(load_inventory_summary(srql_module, scope))
-    |> Map.merge(load_new_device_counts(scope))
-    |> Map.merge(deleted_still_seen(scope))
+    base = Map.merge(default_device_stats(), load_inventory_summary(srql_module, scope))
+
+    case RBAC.authorize_current(scope, ["devices.view"]) do
+      {:ok, authorized_scope} ->
+        base
+        |> Map.merge(load_new_device_counts())
+        |> Map.merge(deleted_still_seen(authorized_scope))
+
+      {:error, _reason} ->
+        base
+    end
   end
 
   defp deleted_still_seen(scope) do
-    with {:ok, scope} <- RBAC.authorize_current(scope, ["devices.view"]),
-         {:ok, %{open: open, kept: kept}} <- DeletedStillSeen.summary(scope) do
-      %{deleted_still_seen: open, deleted_kept: kept}
-    else
+    case DeletedStillSeen.summary(scope) do
+      {:ok, %{open: open, kept: kept}} -> %{deleted_still_seen: open, deleted_kept: kept}
       {:error, _reason} -> %{deleted_still_seen: 0, deleted_kept: 0}
     end
   end
@@ -111,31 +117,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Stats do
     }
   end
 
-  defp load_new_device_counts(scope) do
-    Map.new(new_device_windows(), fn window ->
-      {window.key, count_first_seen_between(scope, window.since, window.until)}
-    end)
+  # Counts the inventory as operators see it, like the rollups: records marked
+  # source_retired are left out. One bounded scan over `ocsf_devices_live_first_seen_idx`.
+  defp load_new_device_counts do
+    now = DateTime.truncate(DateTime.utc_now(), :second)
+
+    [
+      %{key: :new_today, since: today_start, until: ^now},
+      %{key: :new_last_7d, since: last_7d_start, until: ^now},
+      %{key: :new_last_30d, since: last_30d_start, until: ^now}
+    ] = new_device_windows(now)
+
+    query =
+      from(d in "ocsf_devices",
+        where:
+          is_nil(d.deleted_at) and is_nil(d.source_retired_at) and
+            d.first_seen_time >= ^last_30d_start and d.first_seen_time <= ^now,
+        select: %{
+          new_today: filter(count(), d.first_seen_time >= ^today_start and d.first_seen_time <= ^now),
+          new_last_7d: filter(count(), d.first_seen_time >= ^last_7d_start and d.first_seen_time <= ^now),
+          new_last_30d: count()
+        }
+      )
+
+    case Repo.one(query, prefix: "platform") do
+      %{new_today: _, new_last_7d: _, new_last_30d: _} = counts -> counts
+      _ -> %{new_today: 0, new_last_7d: 0, new_last_30d: 0}
+    end
   rescue
     e ->
       Logger.warning("New device counts failed: #{inspect(e)}")
       %{new_today: 0, new_last_7d: 0, new_last_30d: 0}
-  end
-
-  # Counts the inventory as operators see it, like the rollups: records marked
-  # source_retired are left out.
-  defp count_first_seen_between(scope, start_at, end_at) do
-    Device
-    |> Ash.Query.for_read(:inventory, %{}, scope: scope)
-    |> Ash.Query.filter(first_seen_time >= ^start_at and first_seen_time <= ^end_at)
-    |> Ash.count(scope: scope)
-    |> case do
-      {:ok, count} when is_integer(count) ->
-        count
-
-      {:error, reason} ->
-        Logger.warning("New device count failed: #{inspect(reason)}")
-        0
-    end
   end
 
   defp parse_rollup_grouped_items(items, key) when is_list(items) do
