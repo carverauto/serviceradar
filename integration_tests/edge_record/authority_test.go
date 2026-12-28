@@ -46,7 +46,7 @@ Application.put_env(:serviceradar_agent_gateway, :cluster_core_node_basename, %q
 :ok = ServiceRadarAgentGateway.EdgeRecordTrustRefresh.refresh_now()
 IO.puts("TRUST_READY")
 `, h.coreProc.NodeName, h.coreProc.Cookie, strings.Split(h.coreProc.NodeName, "@")[0])
-	out, err := h.gwProc.RPC(expr, rpcTimeout)
+	out, err := h.gwProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil || !strings.Contains(out, "TRUST_READY") {
 		t.Fatalf("connect gateway to core and refresh live trust: %v, output=%s", err, out)
 	}
@@ -117,7 +117,7 @@ func (h *harness) prepareFixture(t *testing.T, fx *FixtureRecord) {
 		t.Fatal(err)
 	}
 	expr := strings.ReplaceAll(prepareFixtureExpr, "__INPUT__", fmt.Sprintf("%q", base64.StdEncoding.EncodeToString(input)))
-	out, err := h.coreProc.RPC(expr, rpcTimeout)
+	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil {
 		t.Fatalf("schedule fixture execution: %v", err)
 	}
@@ -194,7 +194,7 @@ func (h *harness) prepareFixture(t *testing.T, fx *FixtureRecord) {
 	fx.ExecutionID, fx.ExecutionShard, fx.AssignmentEpoch = batch.ExecutionId, batch.ExecutionShard, batch.AssignmentEpoch
 
 	// This is the production refresher, not a direct snapshot installation.
-	_, err = h.gwProc.RPC(":ok = ServiceRadarAgentGateway.EdgeRecordTrustRefresh.refresh_now()", rpcTimeout)
+	_, err = h.gwProc.RPC(t.Context(), ":ok = ServiceRadarAgentGateway.EdgeRecordTrustRefresh.refresh_now()", rpcTimeout)
 	if err != nil {
 		t.Fatalf("refresh newly issued assignment trust: %v", err)
 	}
@@ -202,7 +202,7 @@ func (h *harness) prepareFixture(t *testing.T, fx *FixtureRecord) {
 	// Publish the newly created partition's scope_id -> slug mapping into the
 	// edge_grants snapshot immediately so serviceradar-telemetry-writer has it
 	// before the fixture frame arrives.
-	syncOut, err := h.coreProc.RPC(`
+	syncOut, err := h.coreProc.RPC(t.Context(), `
 case ServiceRadar.TelemetryWriter.SnapshotSyncWorker.sync() do
   {:ok, %{versions: versions}} -> IO.puts("TW_EDGE_GRANTS_VER:" <> to_string(Map.get(versions, "edge_grants", 0)))
   {:error, reason} -> raise "snapshot sync failed: #{inspect(reason)}"
@@ -277,10 +277,10 @@ func (h *harness) testLiveAuthorityRevocation(t *testing.T) {
 	beforeSeq := h.edgeRecordLastSeq(t)
 	expr := fmt.Sprintf(`{:ok, 1} = ServiceRadar.SweepJobs.ProducerAssignments.revoke_agents(%q, [%q])`,
 		uuidText(fx.Batch.SweepGroupId), h.certSet.AgentComponentID)
-	if _, err := h.coreProc.RPC(expr, rpcTimeout); err != nil {
+	if _, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout); err != nil {
 		t.Fatalf("revoke scheduled producer: %v", err)
 	}
-	if _, err := h.gwProc.RPC(":ok = ServiceRadarAgentGateway.EdgeRecordTrustRefresh.refresh_now()", rpcTimeout); err != nil {
+	if _, err := h.gwProc.RPC(t.Context(), ":ok = ServiceRadarAgentGateway.EdgeRecordTrustRefresh.refresh_now()", rpcTimeout); err != nil {
 		t.Fatalf("refresh revoked producer fence: %v", err)
 	}
 	spoolID, err := edgerecord.NewUUIDv7()

@@ -45,7 +45,7 @@ import (
 //     it, which means the gateway withheld its durability ack. The entry
 //     stays above the local reclaim watermark, readable on the spool, and
 //     absent from CNPG until JetStream is re-enabled. Then it lands.
-//  2. RedeliveryAfterLedgerRollback publishes a fresh fixture. The ingest
+//  2. RedeliveryAfterEventWriterRollback publishes a fresh fixture. The ingest
 //     probe raises inside its FIRST CNPG transaction, after every write
 //     succeeded, so the transaction really rolls back. The writer must not
 //     ACK it: the probe sees a second delivery of the SAME stored message and
@@ -87,7 +87,7 @@ func (h *harness) testGroupD(t *testing.T) {
 
 	t.Run("NATSCutAfterSpoolCommit", h.testNATSCutAfterSpoolCommit)
 
-	t.Run("RedeliveryAfterLedgerRollback", h.testRedeliveryAfterLedgerRollback)
+	t.Run("RedeliveryAfterEventWriterRollback", h.testRedeliveryAfterLedgerRollback)
 
 	t.Run("RedeliveryAfterCoreKill", h.testRedeliveryAfterCoreKill)
 
@@ -280,6 +280,7 @@ func (h *harness) testRedeliveryAfterCoreKill(t *testing.T) {
 
 	coreTarPath := mustRlocation(t, coreReleaseTarRlocation)
 	restarted, err := StartRelease(
+		t.Context(),
 		coreTarPath, "serviceradar_core_elx", filepath.Join(h.dir, "core-restart"),
 		h.coreEnv, fmt.Sprintf("http://127.0.0.1:%d/health", h.coreEnv.MetricsPort), 90*time.Second,
 	)

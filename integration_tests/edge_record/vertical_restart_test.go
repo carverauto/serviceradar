@@ -194,11 +194,12 @@ func (h *harness) testGroupE(t *testing.T) {
 // probeHealth is a single bounded HTTP health check, used post-chaos to
 // confirm the release did not crash.
 func probeHealth(ctx context.Context, url string, timeout time.Duration) error {
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(timeout)
 	var lastErr error
-	for time.Now().Before(deadline) {
-		resp, err := getHealth(ctx, client, url)
+	for probeCtx.Err() == nil {
+		resp, err := getHealth(probeCtx, client, url)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -208,7 +209,15 @@ func probeHealth(ctx context.Context, url string, timeout time.Duration) error {
 		} else {
 			lastErr = err
 		}
-		time.Sleep(200 * time.Millisecond)
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-probeCtx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	if lastErr == nil {
+		return probeCtx.Err()
 	}
 	return lastErr
 }

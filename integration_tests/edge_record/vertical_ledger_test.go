@@ -92,8 +92,9 @@ func (h *harness) startLedgerWatcher(t *testing.T, name string, watched, killWhe
 
 	expr := buildLedgerWatchExpr(w.dir, watched, killWhenActive, ledgerWatchDeadline.Milliseconds())
 	gw := h.gwProc
+	ctx := t.Context()
 	go func() {
-		out, err := gw.RPC(expr, ledgerWatchDeadline+rpcTimeout)
+		out, err := gw.RPC(ctx, expr, ledgerWatchDeadline+rpcTimeout)
 		w.result <- ledgerWatchResult{out: out, err: err}
 	}()
 	// A subtest that fails early must not leave the watcher sampling until

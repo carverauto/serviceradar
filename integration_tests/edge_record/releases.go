@@ -27,8 +27,10 @@ package verticalslice
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +39,18 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+)
+
+const (
+	releaseStopTimeout        = 10 * time.Second
+	releaseStopCommandTimeout = 5 * time.Second
+	releaseCmdWaitDelay       = 2 * time.Second
+)
+
+var (
+	errReleaseExited      = errors.New("verticalslice: release exited early")
+	errReleaseUnhealthy   = errors.New("verticalslice: release did not become healthy")
+	errReleaseBinNotFound = errors.New("verticalslice: release binary not found")
 )
 
 // ReleaseProcess is one running Elixir Mix release, started as a real
@@ -88,6 +102,7 @@ func ExtractRelease(releaseTarPath, releaseName, workDir string) (string, error)
 // that carries them out of workDir (the tails in a startup-failure error, the
 // harness's preserved test outputs) scrubs cfg.Secrets() first.
 func StartRelease(
+	ctx context.Context,
 	releaseTarPath, releaseName, workDir string,
 	cfg ReleaseEnv,
 	healthURL string,
@@ -97,11 +112,12 @@ func StartRelease(
 	if err != nil {
 		return nil, err
 	}
-	return StartExtractedRelease(extractDir, releaseName, workDir, cfg, healthURL, timeout)
+	return StartExtractedRelease(ctx, extractDir, releaseName, workDir, cfg, healthURL, timeout)
 }
 
 // StartExtractedRelease starts a release already unpacked by ExtractRelease.
 func StartExtractedRelease(
+	ctx context.Context,
 	extractDir, releaseName, workDir string,
 	cfg ReleaseEnv,
 	healthURL string,
@@ -134,7 +150,7 @@ func StartExtractedRelease(
 		return nil, fmt.Errorf("verticalslice: create stderr log: %w", err)
 	}
 
-	cmd := exec.Command(binPath, "start")
+	cmd := exec.CommandContext(context.Background(), binPath, "start")
 	cmd.Env = env
 	cmd.Stdout = stdoutFile
 	cmd.Stderr = stderrFile
@@ -164,7 +180,7 @@ func StartExtractedRelease(
 		close(p.exited)
 	}()
 
-	if err := p.waitHealthy(timeout); err != nil {
+	if err := p.waitHealthy(ctx, timeout); err != nil {
 		p.Stop()
 		return nil, err
 	}
@@ -172,33 +188,57 @@ func StartExtractedRelease(
 	return p, nil
 }
 
-func (p *ReleaseProcess) waitHealthy(timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+func (p *ReleaseProcess) earlyExitError() error {
+	var state any
+	if p.cmd != nil {
+		state = p.cmd.ProcessState
+	}
+	return fmt.Errorf(
+		"%w: %s (%v)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
+		errors.Join(errReleaseExited, p.waitErr), p.Name, state,
+		tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
+	)
+}
+
+func (p *ReleaseProcess) waitHealthy(ctx context.Context, timeout time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
 
-	for time.Now().Before(deadline) {
+	for waitCtx.Err() == nil {
 		select {
 		case <-p.exited:
-			return fmt.Errorf(
-				"verticalslice: %s exited early: %v (%s)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
-				p.Name, p.waitErr, p.cmd.ProcessState, tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
-			)
+			return p.earlyExitError()
 		default:
 		}
 
-		resp, err := client.Get(p.HealthURL)
+		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, p.HealthURL, nil)
+		if err != nil {
+			return fmt.Errorf("verticalslice: build health request for %s: %w", p.Name, err)
+		}
+		resp, err := client.Do(req)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-p.exited:
+			timer.Stop()
+			return p.earlyExitError()
+		case <-waitCtx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 
 	return fmt.Errorf(
-		"verticalslice: %s did not become healthy at %s within timeout\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
-		p.Name, p.HealthURL, tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
+		"%w: %s at %s within %s\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
+		errors.Join(errReleaseUnhealthy, waitCtx.Err()), p.Name, p.HealthURL, timeout,
+		tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
 	)
 }
 
@@ -209,44 +249,34 @@ func (p *ReleaseProcess) waitHealthy(timeout time.Duration) error {
 // introspection/kill (Process.whereis/Process.exit against the names
 // elixir/serviceradar_agent_gateway/lib/serviceradar_agent_gateway/lane_supervisor.ex's
 // via/1 registers) -- there is no other black-box admin surface for either.
-func (p *ReleaseProcess) RPC(expr string, timeout time.Duration) (string, error) {
+func (p *ReleaseProcess) RPC(ctx context.Context, expr string, timeout time.Duration) (string, error) {
 	binPath, err := findReleaseBin(p.RootDir, p.Name)
 	if err != nil {
 		return "", err
 	}
 
-	cmd := exec.Command(binPath, "rpc", expr)
+	rpcCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(rpcCtx, binPath, "rpc", expr)
+	cmd.WaitDelay = releaseCmdWaitDelay
 	cmd.Env = mergedEnv(nil, map[string]string{
 		"RELEASE_NODE":         p.NodeName,
 		"RELEASE_COOKIE":       p.Cookie,
 		"RELEASE_DISTRIBUTION": "name",
 	})
 
-	done := make(chan struct{})
 	var out, errOut strings.Builder
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
 
-	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("verticalslice: rpc start: %w", err)
-	}
-
-	var waitErr error
-	go func() {
-		waitErr = cmd.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		if waitErr != nil {
-			return "", fmt.Errorf("verticalslice: rpc %q failed: %w\nstderr: %s", expr, waitErr, errOut.String())
+	if err := cmd.Run(); err != nil {
+		if ctxErr := rpcCtx.Err(); ctxErr != nil {
+			return "", fmt.Errorf("verticalslice: rpc %q timed out or canceled after %s: %w\nstderr: %s", expr, timeout, ctxErr, errOut.String())
 		}
-		return strings.TrimSpace(out.String()), nil
-	case <-time.After(timeout):
-		_ = cmd.Process.Kill()
-		return "", fmt.Errorf("verticalslice: rpc %q timed out after %s", expr, timeout)
+		return "", fmt.Errorf("verticalslice: rpc %q failed: %w\nstderr: %s", expr, err, errOut.String())
 	}
+	return strings.TrimSpace(out.String()), nil
 }
 
 // Stop sends the release's own graceful "bin/<releaseName> stop", then kills
@@ -255,21 +285,55 @@ func (p *ReleaseProcess) Stop() {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
+	select {
+	case <-p.exited:
+		return
+	default:
+	}
 
-	binPath, err := findReleaseBin(p.RootDir, p.Name)
-	if err == nil {
-		stopCmd := exec.Command(binPath, "stop")
+	stopTimedOut := false
+	if binPath, err := findReleaseBin(p.RootDir, p.Name); err == nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), releaseStopCommandTimeout)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			select {
+			case <-p.exited:
+				cancel()
+			case <-stopCtx.Done():
+			}
+		}()
+
+		stopCmd := exec.CommandContext(stopCtx, binPath, "stop")
+		stopCmd.WaitDelay = releaseCmdWaitDelay
 		stopCmd.Env = mergedEnv(nil, map[string]string{
 			"RELEASE_NODE":         p.NodeName,
 			"RELEASE_COOKIE":       p.Cookie,
 			"RELEASE_DISTRIBUTION": "name",
 		})
 		_ = stopCmd.Run()
+		stopTimedOut = errors.Is(stopCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		<-done
 	}
 
 	select {
 	case <-p.exited:
-	case <-time.After(10 * time.Second):
+		return
+	default:
+	}
+
+	if stopTimedOut {
+		_ = p.cmd.Process.Kill()
+		<-p.exited
+		return
+	}
+
+	timer := time.NewTimer(releaseStopTimeout)
+	defer timer.Stop()
+	select {
+	case <-p.exited:
+	case <-timer.C:
 		_ = p.cmd.Process.Kill()
 		<-p.exited
 	}
@@ -298,7 +362,7 @@ func findReleaseBin(extractDir, releaseName string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("verticalslice: could not find bin/%s under %s", releaseName, extractDir)
+	return "", fmt.Errorf("%w: bin/%s under %s", errReleaseBinNotFound, releaseName, extractDir)
 }
 
 func extractTarGz(tarGzPath, destDir string) error {
@@ -306,18 +370,18 @@ func extractTarGz(tarGzPath, destDir string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return fmt.Errorf("gzip reader: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

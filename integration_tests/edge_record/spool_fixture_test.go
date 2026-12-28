@@ -85,7 +85,7 @@ func (h *harness) appendAgentSpool(t *testing.T, fixture *FixtureRecord) spool.R
  {:ok, trust} = ServiceRadar.Edge.RecordTrust.agent_snapshot(%q, partition.slug)
  IO.puts("FIXTURE_TRUST:" <> Base.encode64(Jason.encode!(trust)))
  `, base64.StdEncoding.EncodeToString(fixture.NetworkScopeID), h.certSet.AgentComponentID)
-	out, err := h.coreProc.RPC(expr, rpcTimeout)
+	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil {
 		t.Fatalf("read core fixture trust: %v", err)
 	}

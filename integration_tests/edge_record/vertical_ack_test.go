@@ -162,16 +162,18 @@ func (h *harness) pipelineDiagnostics(t *testing.T) string {
 
 	if h.twProc != nil {
 		client := &http.Client{Timeout: 2 * time.Second}
-		if resp, err := getHealth(t.Context(), client, h.twProc.HealthURL); err != nil {
+		diagCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		if resp, err := getHealth(diagCtx, client, h.twProc.HealthURL); err != nil {
 			fmt.Fprintf(&b, "telemetry-writer readyz: unavailable: %v\n", err)
 		} else {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			fmt.Fprintf(&b, "telemetry-writer readyz (%d): %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
+		cancel()
 	}
 
-	if out, err := h.coreProc.RPC(`IO.puts("state_consumer|" <> inspect(ServiceRadar.TelemetryWriter.StateConsumer.stats()))`, rpcTimeout); err != nil {
+	if out, err := h.coreProc.RPC(t.Context(), `IO.puts("state_consumer|" <> inspect(ServiceRadar.TelemetryWriter.StateConsumer.stats()))`, rpcTimeout); err != nil {
 		fmt.Fprintf(&b, "core state_consumer: unavailable: %v\n", err)
 	} else {
 		for _, line := range strings.Split(out, "\n") {

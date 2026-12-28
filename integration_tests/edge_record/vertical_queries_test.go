@@ -54,7 +54,7 @@ func (h *harness) rpcQueryCount(t *testing.T, sql string) int {
 		`%%Postgrex.Result{rows: [[n]]} = ServiceRadar.Repo.query!(%q, []); IO.puts(n)`,
 		sql,
 	)
-	out, err := h.coreProc.RPC(expr, rpcTimeout)
+	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil {
 		t.Fatalf("rpc query count failed: %v\nsql: %s", err, sql)
 	}
@@ -75,7 +75,7 @@ func (h *harness) rpcQueryRow(t *testing.T, sql string) string {
 		`case ServiceRadar.Repo.query!(%q, []) do %%Postgrex.Result{rows: [row]} -> IO.puts(inspect(row)); %%Postgrex.Result{rows: []} -> IO.puts("NONE") end`,
 		sql,
 	)
-	out, err := h.coreProc.RPC(expr, rpcTimeout)
+	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil {
 		t.Fatalf("rpc query row failed: %v\nsql: %s", err, sql)
 	}
@@ -119,7 +119,7 @@ func (h *harness) snapshotFixtureRows(t *testing.T, fx *FixtureRecord, spoolID [
 		fmt.Sprintf("SELECT count(*) FROM platform.sweep_group_executions WHERE id = %s", uuidLiteral(fx.ExecutionID)),
 		fmt.Sprintf("SELECT count(*) FROM platform.sweep_host_results WHERE execution_id = %s", uuidLiteral(fx.ExecutionID)),
 	)
-	out, err := h.coreProc.RPC(expr, rpcTimeout)
+	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil {
 		t.Fatalf("rpc fixture row snapshot: %v", err)
 	}

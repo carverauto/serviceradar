@@ -144,6 +144,7 @@ func newHarness(t *testing.T) *harness {
 	}()
 
 	coreProc, err := StartRelease(
+		t.Context(),
 		coreTarPath, "serviceradar_core_elx", filepath.Join(dir, "core"),
 		h.coreEnv, fmt.Sprintf("http://127.0.0.1:%d/health", coreMetricsPort), 90*time.Second,
 	)
@@ -162,6 +163,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatalf("extract gateway release: %v", gwExtract.err)
 	}
 	gwProc, err := StartExtractedRelease(
+		t.Context(),
 		gwExtract.dir, "serviceradar_agent_gateway", filepath.Join(dir, "gateway"),
 		h.gatewayEnv, fmt.Sprintf("http://127.0.0.1:%d/health", gwMetricsPort), 90*time.Second,
 	)
@@ -176,6 +178,7 @@ func newHarness(t *testing.T) *harness {
 	h.ensureCutoverMarker(t)
 
 	twProc, err := StartTelemetryWriter(
+		t.Context(),
 		twBinaryPath, filepath.Join(dir, "telemetry-writer"),
 		TelemetryWriterConfig{
 			NATSURL:           natsH.URL,
@@ -236,7 +239,7 @@ EdgeIssuerKeyRecord
 {:ok, ^key} = IssuerKey.configured()
 IO.puts("ISSUER_KEY_SEEDED")
 `, base64.StdEncoding.EncodeToString(fixtureIssuerSeed()))
-	out, err := proc.RPC(expr, rpcTimeout)
+	out, err := proc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil || !strings.Contains(out, "ISSUER_KEY_SEEDED") {
 		t.Fatalf("seed synthetic edge issuer key: %v\n%s", err, out)
 	}
@@ -257,7 +260,7 @@ ServiceRadar.Repo.query!("DELETE FROM platform.edge_contract_registry_epochs", [
 {:ok, %{state: :active}} = ContractRegistry.active_epoch()
 IO.puts("REGISTRY_EPOCH_ACTIVE")
 `
-	out, err := proc.RPC(expr, rpcTimeout)
+	out, err := proc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil || !strings.Contains(out, "REGISTRY_EPOCH_ACTIVE") {
 		t.Fatalf("record core's registry epoch: %v\n%s", err, out)
 	}

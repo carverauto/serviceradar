@@ -123,7 +123,7 @@ func (h *harness) assertCommittedFixtureValues(t *testing.T, fx *FixtureRecord, 
 		`[%q, %q, %q] |> Enum.map(fn sql -> case ServiceRadar.Repo.query!(sql, []) do %%Postgrex.Result{rows: [row]} -> inspect(row, limit: :infinity); %%Postgrex.Result{rows: []} -> "NONE" end end) |> Enum.join("\n---ROW---\n") |> IO.puts()`,
 		ledgerSQL, slotSQL, batchSQL,
 	)
-	out, err := h.coreProc.RPC(expr, rpcTimeout)
+	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil {
 		t.Fatalf("rpc committed fixture values failed: %v", err)
 	}

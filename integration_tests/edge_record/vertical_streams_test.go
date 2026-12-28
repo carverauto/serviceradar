@@ -70,11 +70,12 @@ func (h *harness) ensureCutoverMarker(t *testing.T) {
 // report until snapshot name has loaded at least version.
 func (h *harness) waitTelemetryWriterSnapshot(t *testing.T, name string, version uint64) {
 	t.Helper()
+	waitCtx, cancel := context.WithTimeout(t.Context(), pollTimeout)
+	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(pollTimeout)
 	var lastVersion uint64
-	for time.Now().Before(deadline) {
-		resp, err := getHealth(t.Context(), client, h.twProc.HealthURL)
+	for waitCtx.Err() == nil {
+		resp, err := getHealth(waitCtx, client, h.twProc.HealthURL)
 		if err == nil {
 			var report struct {
 				Snapshots []struct {
@@ -96,7 +97,12 @@ func (h *harness) waitTelemetryWriterSnapshot(t *testing.T, name string, version
 				}
 			}
 		}
-		time.Sleep(pollInterval)
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 	t.Fatalf("telemetry-writer snapshot %q never reached version %d within %s (last=%d)", name, version, pollTimeout, lastVersion)
 }
