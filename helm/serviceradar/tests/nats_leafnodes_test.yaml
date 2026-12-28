@@ -9,15 +9,6 @@ templates:
 release:
   namespace: sr-leaf-test
 tests:
-  - it: serves the hub JetStream domain used for managed rule lookups
-    template: templates/nats.yaml
-    asserts:
-      - matchRegex:
-          path: spec.template.spec.containers[0].args[0]
-          pattern: 'jetstream\s*\{\s*domain:\s*hub\s'
-        documentSelector:
-          path: kind
-          value: StatefulSet
   - it: renders no leafnode listener, port or route by default
     template: templates/nats.yaml
     asserts:

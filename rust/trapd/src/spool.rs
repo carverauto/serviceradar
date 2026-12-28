@@ -178,21 +178,42 @@ impl DiskSpool {
             .collect()
     }
 
+    pub fn encoded_size(batch: &SpooledBatch) -> Result<u64> {
+        let msg_id_len = u16::try_from(batch.msg_id.len()).context("msg_id exceeds u16")?;
+        let subject_len = u16::try_from(batch.subject.len()).context("subject exceeds u16")?;
+        Ok((HEADER_FIXED_BYTES
+            + usize::from(msg_id_len)
+            + usize::from(subject_len)
+            + batch.payload.len()) as u64)
+    }
+
     #[cfg(test)]
     pub fn enqueue(&mut self, block_idx: u8, batch: &SpooledBatch) -> Result<u64> {
-        self.enqueue_at(block_idx, batch, false)
+        self.enqueue_at(block_idx, batch, false, 0)
     }
 
     /// Return the sequence after the file and its directory entry are synced.
     /// A failed live publish goes before any batches that arrived during it.
-    pub fn enqueue_at(&mut self, block_idx: u8, batch: &SpooledBatch, front: bool) -> Result<u64> {
+    pub fn enqueue_at(
+        &mut self,
+        block_idx: u8,
+        batch: &SpooledBatch,
+        front: bool,
+        reserved_bytes: u64,
+    ) -> Result<u64> {
         let encoded = encode_batch(batch)?;
         let size = encoded.len() as u64;
-        if self.total_bytes.saturating_add(size) > self.max_bytes {
+        if self
+            .total_bytes
+            .saturating_add(reserved_bytes)
+            .saturating_add(size)
+            > self.max_bytes
+        {
             anyhow::bail!(
-                "spool full: {} + {} > {} bytes",
+                "spool full: {} + {} (+ {} reserved) > {} bytes",
                 self.total_bytes,
                 size,
+                reserved_bytes,
                 self.max_bytes
             );
         }
@@ -326,15 +347,15 @@ impl DiskSpool {
 }
 
 fn encode_batch(batch: &SpooledBatch) -> Result<Vec<u8>> {
+    let capacity = usize::try_from(DiskSpool::encoded_size(batch)?)
+        .context("encoded spool batch exceeds usize")?;
     let msg_id_bytes = batch.msg_id.as_bytes();
     let subject_bytes = batch.subject.as_bytes();
     let msg_id_len = u16::try_from(msg_id_bytes.len()).context("msg_id exceeds u16")?;
     let subject_len = u16::try_from(subject_bytes.len()).context("subject exceeds u16")?;
     let records = u32::try_from(batch.records).unwrap_or(u32::MAX);
 
-    let mut out = Vec::with_capacity(
-        HEADER_FIXED_BYTES + msg_id_bytes.len() + subject_bytes.len() + batch.payload.len(),
-    );
+    let mut out = Vec::with_capacity(capacity);
     out.extend_from_slice(HEADER_MAGIC);
     out.push(HEADER_VERSION);
     out.push(OTLP_ZSTD);

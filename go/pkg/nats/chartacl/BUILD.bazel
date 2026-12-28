@@ -13,6 +13,7 @@ go_test(
         "rule_bucket_test.go",
     ],
     data = [
+        "//docker/compose:nats.docker.conf",
         "//helm/serviceradar:Chart.yaml",
         "//helm/serviceradar:chart_files",
         "//helm/serviceradar:helm_unittest_binary",
@@ -24,6 +25,7 @@ go_test(
     env = {
         "SERVICERADAR_BMP_COLLECTOR_BINARY": "$(rlocationpath //rust/bmp-collector)",
         "SERVICERADAR_CHART_YAML": "$(rlocationpath //helm/serviceradar:Chart.yaml)",
+        "SERVICERADAR_COMPOSE_NATS_CONF": "$(rlocationpath //docker/compose:nats.docker.conf)",
         "SERVICERADAR_FLOW_COLLECTOR_BINARY": "$(rlocationpath //rust/flow-collector)",
         "SERVICERADAR_LOG_COLLECTOR_BINARY": "$(rlocationpath //rust/log-collector)",
         "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rlocationpath //helm/serviceradar:helm_unittest_binary)",

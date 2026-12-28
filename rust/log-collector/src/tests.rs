@@ -40,6 +40,15 @@ nats_timeout_ms = 5000
 
 #[cfg(feature = "syslog")]
 async fn flowgger_table(base_toml: &str, pinned: Option<&str>) -> toml::Table {
+    flowgger_table_with_subject(base_toml, "logs.normalized.syslog", pinned).await
+}
+
+#[cfg(feature = "syslog")]
+async fn flowgger_table_with_subject(
+    base_toml: &str,
+    env_subject: &str,
+    pinned: Option<&str>,
+) -> toml::Table {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("flowgger.toml");
     std::fs::write(&base, base_toml).unwrap();
@@ -52,7 +61,7 @@ async fn flowgger_table(base_toml: &str, pinned: Option<&str>) -> toml::Table {
         listen: Some("127.0.0.1:1514".to_string()),
         nats_url: Some("tls://nats.example.com:4222".to_string()),
         nats_creds_file: Some("/creds/fg.creds".to_string()),
-        nats_subject: Some("logs.normalized.syslog".to_string()),
+        nats_subject: Some(env_subject.to_string()),
         nats_stream: Some("custom-events".to_string()),
     };
     let loaded = load_flowgger_config(base.to_str().unwrap(), &overrides, pinned_path)
@@ -137,8 +146,9 @@ async fn flowgger_listen_override_leaves_non_udp_primary_alone() {
 #[cfg(feature = "syslog")]
 #[tokio::test]
 async fn pinned_flowgger_settings_win_over_env_overrides() {
-    let table = flowgger_table(
+    let table = flowgger_table_with_subject(
         FLOWGGER_BASE,
+        "logs.env.override",
         Some(
             r#"
 [input]

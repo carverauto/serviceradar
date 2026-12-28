@@ -46,7 +46,6 @@ py_test(
         "flow-collector.docker.json",
         "flowgger.docker.toml",
         "log-collector.docker.toml",
-        "nats.docker.conf",
         "otel.docker.toml",
         "trapd.docker.json",
         "//:docker-compose.yml",

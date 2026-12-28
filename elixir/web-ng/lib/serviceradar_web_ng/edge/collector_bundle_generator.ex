@@ -22,10 +22,11 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
       ├── update.sh                # Script to copy files and restart service
       └── README.md                # Installation instructions
 
-  `update.sh` copies `certs/` only when all three files are in the bundle.
-  README.md lists those certificate files, and the mTLS note, only when the
-  files are in the bundle. A package marked ready with NATS credentials and
-  no PEMs still downloads.
+  `update.sh` installs `certs/` when the bundle includes all three certificate
+  files. When a package has no TLS material, `create_tarball/4` omits `certs/`
+  and `update.sh` requires `/etc/serviceradar/certs/{collector.pem,collector-key.pem,ca-chain.pem}`
+  to be provisioned on the host before stopping the service or installing
+  configuration. Partial TLS certificate sets are rejected during generation.
 
   Falcosidekick is the Kubernetes exception: its bundle ships Helm values and
   a deploy script, and it expects the cluster-wide `serviceradar-runtime-certs`
@@ -80,36 +81,57 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator do
   def create_tarball(package, nats_creds, tls_key_pem, opts) do
     package_dir = "collector-package-#{short_id(package.id)}"
 
-    files =
-      case package.collector_type do
-        :falcosidekick ->
-          # Falcosidekick deploys via Helm in k8s and reuses the shared
-          # serviceradar-runtime-certs secret that already exists in-cluster.
-          [
-            {"#{package_dir}/creds/nats.creds", nats_creds},
-            {"#{package_dir}/#{Configuration.filename(package)}", Configuration.render(package, opts)},
-            {"#{package_dir}/deploy.sh", BundleFiles.generate_falcosidekick_deploy_script(package)},
-            {"#{package_dir}/README.md", BundleFiles.generate_readme(package)}
-          ]
+    case package.collector_type do
+      :falcosidekick ->
+        # Falcosidekick deploys via Helm in k8s and reuses the shared
+        # serviceradar-runtime-certs secret that already exists in-cluster.
+        files = [
+          {"#{package_dir}/creds/nats.creds", nats_creds},
+          {"#{package_dir}/#{Configuration.filename(package)}", Configuration.render(package, opts)},
+          {"#{package_dir}/deploy.sh", BundleFiles.generate_falcosidekick_deploy_script(package)},
+          {"#{package_dir}/README.md", BundleFiles.generate_readme(package)}
+        ]
 
-        _ ->
+        create_tar_gz(Enum.reject(files, fn {_name, content} -> is_nil(content) end))
+
+      _ ->
+        with {:ok, tls_files} <- tls_bundle_files(package_dir, package, tls_key_pem) do
           configs =
             for {name, content} <- Configuration.download_files(package, opts) do
               {"#{package_dir}/config/#{name}", content}
             end
 
-          [
-            {"#{package_dir}/creds/nats.creds", nats_creds},
-            {"#{package_dir}/certs/collector.pem", package.tls_cert_pem},
-            {"#{package_dir}/certs/collector-key.pem", tls_key_pem},
-            {"#{package_dir}/certs/ca-chain.pem", package.ca_chain_pem},
-            {"#{package_dir}/update.sh", BundleFiles.generate_update_script(package)},
-            {"#{package_dir}/README.md", BundleFiles.generate_readme(package, tls_key_pem)}
-          ] ++ configs
-      end
+          files =
+            [
+              {"#{package_dir}/creds/nats.creds", nats_creds},
+              {"#{package_dir}/update.sh", BundleFiles.generate_update_script(package)},
+              {"#{package_dir}/README.md", BundleFiles.generate_readme(package, tls_key_pem)}
+            ] ++ tls_files ++ configs
 
-    create_tar_gz(Enum.reject(files, fn {_name, content} -> is_nil(content) end))
+          create_tar_gz(Enum.reject(files, fn {_name, content} -> is_nil(content) end))
+        end
+    end
   end
+
+  defp tls_bundle_files(package_dir, package, tls_key_pem) do
+    entries = [
+      {"#{package_dir}/certs/collector.pem", non_blank(package.tls_cert_pem)},
+      {"#{package_dir}/certs/collector-key.pem", non_blank(tls_key_pem)},
+      {"#{package_dir}/certs/ca-chain.pem", non_blank(package.ca_chain_pem)}
+    ]
+
+    case Enum.count(entries, fn {_path, content} -> not is_nil(content) end) do
+      0 -> {:ok, []}
+      3 -> {:ok, entries}
+      _ -> {:error, :incomplete_tls_certificates}
+    end
+  end
+
+  defp non_blank(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp non_blank(_), do: nil
 
   @doc """
   Returns the bundle filename for a collector package.

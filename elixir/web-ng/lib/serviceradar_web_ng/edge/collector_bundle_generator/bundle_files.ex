@@ -128,6 +128,32 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
         exit 1
     fi
 
+    BUNDLE_CERTS=0
+    for cert in collector.pem collector-key.pem ca-chain.pem; do
+        if [ -e "$SCRIPT_DIR/certs/$cert" ]; then
+            if [ ! -s "$SCRIPT_DIR/certs/$cert" ]; then
+                echo "Error: Bundled TLS certificate $SCRIPT_DIR/certs/$cert is empty." >&2
+                exit 1
+            fi
+            BUNDLE_CERTS=$((BUNDLE_CERTS + 1))
+        fi
+    done
+
+    if [ "$BUNDLE_CERTS" -ne 0 ] && [ "$BUNDLE_CERTS" -ne 3 ]; then
+        echo "Error: Bundle contains an incomplete TLS certificate set in $SCRIPT_DIR/certs." >&2
+        exit 1
+    fi
+
+    if [ "$BUNDLE_CERTS" -eq 0 ]; then
+        for cert in collector.pem collector-key.pem ca-chain.pem; do
+            if [ ! -s "$CERTS_DIR/$cert" ]; then
+                echo "Error: Bundle does not include TLS certificates and required host certificate $CERTS_DIR/$cert is missing or empty." >&2
+                echo "Provision $CERTS_DIR/collector.pem, $CERTS_DIR/collector-key.pem, and $CERTS_DIR/ca-chain.pem before running update.sh." >&2
+                exit 1
+            fi
+        done
+    fi
+
     echo "Stopping $SERVICE_NAME..."
     systemctl stop "$SERVICE_NAME" || true
 
@@ -138,7 +164,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     cp "$SCRIPT_DIR/creds/nats.creds" "$CREDS_DIR/"
     chmod 600 "$CREDS_DIR/nats.creds"
 
-    if [ -f "$SCRIPT_DIR/certs/collector.pem" ] && [ -f "$SCRIPT_DIR/certs/collector-key.pem" ] && [ -f "$SCRIPT_DIR/certs/ca-chain.pem" ]; then
+    if [ "$BUNDLE_CERTS" -eq 3 ]; then
         echo "Installing certificates..."
         cp "$SCRIPT_DIR/certs/collector.pem" "$CERTS_DIR/"
         cp "$SCRIPT_DIR/certs/collector-key.pem" "$CERTS_DIR/"
@@ -306,7 +332,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     # RHEL/CentOS
     sudo dnf install serviceradar-#{service}
     ```
-
+    #{readme_cert_prerequisite(cert_contents)}
     ## Quick Start
 
     Prefer the enrollment command from the UI (token required):
@@ -375,8 +401,22 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     end
   end
 
-  defp bundle_readme_line(nil, _line), do: nil
-  defp bundle_readme_line(_content, line), do: line
+  defp bundle_readme_line(content, line) when is_binary(content) do
+    if String.trim(content) == "", do: nil, else: line
+  end
+
+  defp bundle_readme_line(_content, _line), do: nil
+
+  defp readme_cert_prerequisite("") do
+    """
+
+    This bundle does not include TLS certificates. Provision the host mTLS files at
+    `/etc/serviceradar/certs/collector.pem`, `/etc/serviceradar/certs/collector-key.pem`,
+    and `/etc/serviceradar/certs/ca-chain.pem` before running `sudo ./update.sh`.
+    """
+  end
+
+  defp readme_cert_prerequisite(_cert_contents), do: ""
 
   defp readme_security_notes(tls_key_pem, cert_contents) do
     credential_line =
@@ -389,14 +429,18 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
     lines = [
       credential_line,
       "- Credentials authenticate this collector to your NATS account",
-      "- All messages are scoped to this deployment's account"
+      "- All messages are scoped to this deployment's account",
+      "- mTLS ensures encrypted, authenticated communication"
     ]
 
     lines =
       if cert_contents == "" do
-        lines
+        lines ++
+          [
+            "- Host-provisioned mTLS certificates in /etc/serviceradar/certs/ are required before running update.sh"
+          ]
       else
-        lines ++ ["- mTLS ensures encrypted, authenticated communication"]
+        lines
       end
 
     Enum.join(lines, "\n") <> "\n"

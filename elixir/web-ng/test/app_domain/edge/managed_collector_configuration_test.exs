@@ -223,25 +223,36 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
       }
 
       assert {:ok, bytes} = CollectorBundleGenerator.create_tarball(package, "example-creds", nil, nats_url: url)
-      assert {:ok, entries} = :erl_tar.extract({:binary, bytes}, [:compressed, :memory])
-      files = Map.new(entries, fn {path, data} -> {Path.basename(to_string(path)), data} end)
-      config = Jason.decode!(Map.fetch!(files, "flow-collector.json"))
+      assert {:error, {status, _output, failed_dir}} = install_bundle(bytes, "serviceradar-flow-collector", false)
+      assert status != 0
+      refute File.exists?(Path.join(failed_dir, "flow-collector.json"))
+
+      assert {:ok, installed} = install_bundle(bytes, "serviceradar-flow-collector", true)
+      config = installed |> Path.join("flow-collector.json") |> File.read!() |> Jason.decode!()
 
       assert config["nats_url"] == url
       assert config["nats_domain"] == domain
       assert config["stream_name"] == "flows"
       assert config["partition"] == "example-partition"
       assert config["security"]["mode"] == "mtls"
-      assert config["security"]["tls"]["cert_file"] =~ "/collector.pem"
-      assert config["nats_creds_file"] =~ "/nats.creds"
+      assert config["security"]["tls"]["cert_file"] == "/etc/serviceradar/certs/collector.pem"
+      assert config["security"]["tls"]["key_file"] == "/etc/serviceradar/certs/collector-key.pem"
+      assert config["security"]["tls"]["ca_file"] == "/etc/serviceradar/certs/ca-chain.pem"
+      assert config["nats_creds_file"] == "/etc/serviceradar/creds/nats.creds"
+      assert File.read!(Path.join(installed, "creds/nats.creds")) == "example-creds"
+
+      for path <- Map.values(config["security"]["tls"]) do
+        "/etc/serviceradar/" <> relative = path
+        assert File.regular?(Path.join(installed, relative))
+      end
 
       assert config["listeners"] == [
                %{"protocol" => to_string(type), "listen_addr" => addr, "subject" => "flows.raw.#{type}"}
              ]
 
-      assert files["update.sh"] =~ "serviceradar-flow-collector"
-      assert files["update.sh"] =~ "$CONFIG_DIR/flow-collector.json"
-      assert files["README.md"] =~ "apt install serviceradar-flow-collector"
+      log = File.read!(Path.join(installed, "systemctl.log"))
+      assert log =~ "stop serviceradar-flow-collector"
+      assert log =~ "start serviceradar-flow-collector"
 
       assert ManagedComponentNatsPermissions.for_package(package) == %{
                publish_allow: [
@@ -273,6 +284,76 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
                ],
                subscribe_allow: ["_INBOX.>"]
              }
+    end
+  end
+
+  defp install_bundle(tarball, service, host_certs?) do
+    root = Path.join(System.tmp_dir!(), "managed-collector-update-#{System.unique_integer([:positive])}")
+    bundle = Path.join(root, "bundle")
+    config = Path.join(root, "etc")
+    bin = Path.join(root, "bin")
+    log = Path.join(config, "systemctl.log")
+
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    File.mkdir_p!(bundle)
+    File.mkdir_p!(bin)
+    File.mkdir_p!(config)
+    File.write!(log, "")
+
+    if host_certs? do
+      certs = Path.join(config, "certs")
+      File.mkdir_p!(certs)
+      File.write!(Path.join(certs, "collector.pem"), "host-cert-pem\n")
+      File.write!(Path.join(certs, "collector-key.pem"), "host-key-pem\n")
+      File.write!(Path.join(certs, "ca-chain.pem"), "host-ca-pem\n")
+    end
+
+    {:ok, entries} = :erl_tar.extract({:binary, tarball}, [:compressed, :memory])
+
+    Enum.each(entries, fn {name, content} ->
+      relative = name |> to_string() |> String.split("/", parts: 2) |> List.last()
+      dest = Path.join(bundle, relative)
+      File.mkdir_p!(Path.dirname(dest))
+      File.write!(dest, IO.iodata_to_binary(content))
+    end)
+
+    script_path = Path.join(bundle, "update.sh")
+
+    script =
+      script_path
+      |> File.read!()
+      |> String.replace(~s([ "$EUID" -ne 0 ]), ~s([ "${SR_TEST_EUID:-$EUID}" -ne 0 ]))
+      |> String.replace(~s(CONFIG_DIR="/etc/serviceradar"), ~s(CONFIG_DIR="#{config}"))
+
+    File.write!(script_path, script)
+
+    systemctl = """
+    #!/bin/bash
+    printf '%s\\n' "$*" >> "#{log}"
+    if [ "$1" = "list-unit-files" ]; then
+      echo "#{service}.service enabled"
+    fi
+    exit 0
+    """
+
+    File.write!(Path.join(bin, "systemctl"), systemctl)
+    File.write!(Path.join(bin, "id"), "#!/bin/bash\nexit 1\n")
+    File.chmod!(Path.join(bin, "systemctl"), 0o755)
+    File.chmod!(Path.join(bin, "id"), 0o755)
+
+    env =
+      System.get_env()
+      |> Map.put("PATH", bin <> ":" <> System.get_env("PATH", ""))
+      |> Map.put("SR_TEST_EUID", "0")
+      |> Map.to_list()
+
+    {output, status} = System.cmd("bash", [script_path], env: env, stderr_to_stdout: true)
+
+    if status == 0 do
+      {:ok, config}
+    else
+      {:error, {status, output, config}}
     end
   end
 

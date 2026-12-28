@@ -17,7 +17,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use prost::bytes::Bytes;
 use serviceradar_cert_policy::nats::Guard as CertPolicyGuard;
 use snmp_trap::{BatchId, Block};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -102,6 +102,7 @@ impl BatchTransport for JetStreamTransport {
 #[derive(Clone, Copy)]
 struct LiveBatch {
     id: BatchId,
+    seq: u64,
     inform_deadline: Option<tokio::time::Instant>,
 }
 
@@ -137,6 +138,8 @@ pub async fn run_publisher(
     metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
 
     let mut in_flight: HashSet<u8> = HashSet::new();
+    let mut live_reserved: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut next_live_seq: u64 = 0;
     let mut tasks: FuturesUnordered<Pin<Box<dyn Future<Output = PublishResult> + Send>>> =
         FuturesUnordered::new();
     let mut replay_ticker = tokio::time::interval(REPLAY_TICK);
@@ -179,7 +182,6 @@ pub async fn run_publisher(
                 match maybe_batch {
                     Some(pending) => {
                         let idx = pending.block.as_u8();
-                        let live = LiveBatch {id: pending.batch_id, inform_deadline: pending.inform_deadline};
                         let spooled_form = SpooledBatch {
                             block: pending.block,
                             subject: pending.subject,
@@ -188,8 +190,33 @@ pub async fn run_publisher(
                             payload: pending.payload,
                         };
                         if in_flight.contains(&idx) || spool.has_block(idx) {
-                            receipts.persist(&mut spool, &spooled_form, live, false, &metrics);
+                            let live = LiveBatch {
+                                id: pending.batch_id,
+                                seq: 0,
+                                inform_deadline: pending.inform_deadline,
+                            };
+                            let older_reserved = live_reserved
+                                .values()
+                                .copied()
+                                .fold(0u64, u64::saturating_add);
+                            receipts.persist(
+                                &mut spool,
+                                &spooled_form,
+                                live,
+                                false,
+                                older_reserved,
+                                &metrics,
+                            );
                         } else {
+                            let seq = next_live_seq;
+                            next_live_seq += 1;
+                            let reserved = DiskSpool::encoded_size(&spooled_form).unwrap_or(0);
+                            live_reserved.insert(seq, reserved);
+                            let live = LiveBatch {
+                                id: pending.batch_id,
+                                seq,
+                                inform_deadline: pending.inform_deadline,
+                            };
                             in_flight.insert(idx);
                             tasks.push(spawn_publish(
                                 Arc::clone(&transport),
@@ -219,6 +246,7 @@ pub async fn run_publisher(
                         metrics.set_spool_level(spool.total_bytes(), spool.total_batches());
                     }
                     (BatchOrigin::Live(live), Ok(())) => {
+                        live_reserved.remove(&live.seq);
                         metrics
                             .published
                             .fetch_add(done.batch.records as u64, Ordering::Relaxed);
@@ -234,11 +262,23 @@ pub async fn run_publisher(
                         );
                     }
                     (BatchOrigin::Live(live), Err(err)) => {
+                        live_reserved.remove(&live.seq);
+                        let older_reserved = live_reserved
+                            .range(..live.seq)
+                            .map(|(_, &bytes)| bytes)
+                            .fold(0u64, u64::saturating_add);
                         log::warn!(
                             "publish failed for block b{:03}; spooling: {err:#}",
                             done.block_idx
                         );
-                        receipts.persist(&mut spool, &done.batch, live, true, &metrics);
+                        receipts.persist(
+                            &mut spool,
+                            &done.batch,
+                            live,
+                            true,
+                            older_reserved,
+                            &metrics,
+                        );
                     }
                 }
             }
@@ -268,10 +308,11 @@ impl Receipts {
         batch: &SpooledBatch,
         live: LiveBatch,
         front: bool,
+        reserved_bytes: u64,
         metrics: &Metrics,
     ) {
         let block = batch.block.as_u8();
-        let outcome = match spool.enqueue_at(block, batch, front) {
+        let outcome = match spool.enqueue_at(block, batch, front, reserved_bytes) {
             Ok(seq) => {
                 metrics
                     .spooled
