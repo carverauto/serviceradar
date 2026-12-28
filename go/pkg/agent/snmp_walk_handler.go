@@ -50,9 +50,16 @@ const (
 )
 
 var (
-	errSNMPWalkVarbindLimit = errors.New("snmp walk max_varbinds reached")
-	errSNMPWalkByteLimit    = errors.New("snmp walk byte budget reached")
-	errSNMPWalkTimeout      = errors.New("snmp walk timeout reached")
+	errSNMPWalkVarbindLimit       = errors.New("snmp walk max_varbinds reached")
+	errSNMPWalkByteLimit          = errors.New("snmp walk byte budget reached")
+	errSNMPWalkTimeout            = errors.New("snmp walk timeout reached")
+	errSNMPWalkInvalidTargetIP    = errors.New("invalid target_ip")
+	errSNMPWalkV3AuthRequired     = errors.New("snmpv3 requires v3_auth with username")
+	errSNMPWalkMissingCommunity   = errors.New("missing snmp community credential")
+	errSNMPWalkRootOIDRequired    = errors.New("root_oid is required")
+	errSNMPWalkEmptyOIDArc        = errors.New("invalid root_oid: empty arc")
+	errSNMPWalkNonNumericOIDArc   = errors.New("invalid root_oid: non-numeric arc")
+	errSNMPWalkUnsupportedVersion = errors.New("unsupported snmp version")
 )
 
 type snmpWalkPayload struct {
@@ -184,7 +191,7 @@ func (p *PushLoop) handleSNMPWalk(ctx context.Context, cmd *proto.CommandRequest
 func normalizeSNMPWalkRequest(payload snmpWalkPayload) (snmpWalkRequest, error) {
 	targetIP := strings.TrimSpace(payload.TargetIP)
 	if net.ParseIP(targetIP) == nil {
-		return snmpWalkRequest{}, fmt.Errorf("invalid target_ip")
+		return snmpWalkRequest{}, errSNMPWalkInvalidTargetIP
 	}
 
 	rootOID, err := validateSNMPWalkRootOID(payload.RootOID)
@@ -216,10 +223,10 @@ func normalizeSNMPWalkRequest(payload snmpWalkPayload) (snmpWalkRequest, error) 
 
 	if version == snmp.Version3 {
 		if req.V3Auth == nil || strings.TrimSpace(req.V3Auth.Username) == "" {
-			return snmpWalkRequest{}, fmt.Errorf("snmpv3 requires v3_auth with username")
+			return snmpWalkRequest{}, errSNMPWalkV3AuthRequired
 		}
 	} else if strings.TrimSpace(req.Community) == "" {
-		return snmpWalkRequest{}, fmt.Errorf("missing snmp community credential")
+		return snmpWalkRequest{}, errSNMPWalkMissingCommunity
 	}
 
 	return req, nil
@@ -228,17 +235,17 @@ func normalizeSNMPWalkRequest(payload snmpWalkPayload) (snmpWalkRequest, error) 
 func validateSNMPWalkRootOID(raw string) (string, error) {
 	trimmed := strings.TrimPrefix(strings.TrimSpace(raw), ".")
 	if trimmed == "" {
-		return "", fmt.Errorf("root_oid is required")
+		return "", errSNMPWalkRootOIDRequired
 	}
 
 	parts := strings.Split(trimmed, ".")
 	for _, part := range parts {
 		if part == "" {
-			return "", fmt.Errorf("invalid root_oid: empty arc")
+			return "", errSNMPWalkEmptyOIDArc
 		}
 		for _, r := range part {
 			if r < '0' || r > '9' {
-				return "", fmt.Errorf("invalid root_oid: non-numeric arc")
+				return "", errSNMPWalkNonNumericOIDArc
 			}
 		}
 	}
@@ -255,7 +262,7 @@ func normalizeSNMPWalkVersion(raw string) (snmp.SNMPVersion, error) {
 	case "3", "v3":
 		return snmp.Version3, nil
 	default:
-		return "", fmt.Errorf("unsupported snmp version")
+		return "", errSNMPWalkUnsupportedVersion
 	}
 }
 
@@ -403,6 +410,18 @@ func snmpPDUTypeLabel(t gosnmp.Asn1BER) string {
 		return "NoSuchInstance"
 	case gosnmp.EndOfMibView:
 		return "EndOfMibView"
+	case gosnmp.Uinteger32:
+		return "Uinteger32"
+	case gosnmp.ObjectDescription:
+		return "ObjectDescription"
+	case gosnmp.NsapAddress:
+		return "NsapAddress"
+	case gosnmp.OpaqueFloat:
+		return "OpaqueFloat"
+	case gosnmp.OpaqueDouble:
+		return "OpaqueDouble"
+	case gosnmp.EndOfContents:
+		return "Unknown"
 	default:
 		return fmt.Sprintf("Type(%d)", t)
 	}
@@ -430,6 +449,20 @@ func formatSNMPWalkValue(pdu gosnmp.SnmpPDU) string {
 		return gosnmp.ToBigInt(pdu.Value).String()
 	case gosnmp.Null, gosnmp.NoSuchObject, gosnmp.NoSuchInstance, gosnmp.EndOfMibView:
 		return ""
+	case gosnmp.EndOfContents,
+		gosnmp.Boolean,
+		gosnmp.BitString,
+		gosnmp.ObjectDescription,
+		gosnmp.IPAddress,
+		gosnmp.Opaque,
+		gosnmp.NsapAddress,
+		gosnmp.Uinteger32,
+		gosnmp.OpaqueFloat,
+		gosnmp.OpaqueDouble:
+		if pdu.Value == nil {
+			return ""
+		}
+		return fmt.Sprintf("%v", pdu.Value)
 	default:
 		if pdu.Value == nil {
 			return ""

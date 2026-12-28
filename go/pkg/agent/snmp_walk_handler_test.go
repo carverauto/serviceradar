@@ -18,7 +18,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -125,11 +124,11 @@ func TestNormalizeSNMPWalkRequest_ClampsLimitsAndMapsVersions(t *testing.T) {
 
 	// Rejects missing credentials & invalid version / IP
 	_, err = normalizeSNMPWalkRequest(snmpWalkPayload{TargetIP: "192.0.2.10", RootOID: "1.3.6.1"})
-	assert.Error(t, err)
+	require.Error(t, err)
 	_, err = normalizeSNMPWalkRequest(snmpWalkPayload{TargetIP: "not-an-ip", Community: "c", RootOID: "1.3.6.1"})
-	assert.Error(t, err)
+	require.Error(t, err)
 	_, err = normalizeSNMPWalkRequest(snmpWalkPayload{TargetIP: "192.0.2.10", Version: "v4", Community: "c", RootOID: "1.3.6.1"})
-	assert.Error(t, err)
+	require.Error(t, err)
 }
 
 func TestExecuteSNMPWalk_V1WalkVsV2cBulkWalkAndTruncation(t *testing.T) {
@@ -217,7 +216,7 @@ func TestSanitizeSNMPWalkError_RedactsSecrets(t *testing.T) {
 		V3Auth:    v3,
 	}
 
-	raw := errors.New("auth failed for " + comm + " / " + v3.AuthPassword + " / " + v3.PrivPassword)
+	raw := fmt.Errorf("%w: %s / %s / %s", errSNMPWalkTimeout, comm, v3.AuthPassword, v3.PrivPassword)
 	cleaned := sanitizeSNMPWalkError(raw, req)
 	assert.NotContains(t, cleaned, comm)
 	assert.NotContains(t, cleaned, v3.AuthPassword)
