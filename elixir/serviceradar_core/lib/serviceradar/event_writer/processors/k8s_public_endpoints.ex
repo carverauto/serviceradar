@@ -1,16 +1,8 @@
 defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
   @moduledoc """
-  Ingests full-cluster public endpoint inventory snapshots from
-  `serviceradar-k8s-inventory` (NATS subject `inventory.k8s.public_endpoints`).
-
-  Each message is a JSON snapshot:
-
-      {
-        "cluster_id": "demo",
-        "generated_at": "...",
-        "endpoints": [ ... ],
-        "correlation_hints": [ ... ]
-      }
+  Applies decoded public endpoint snapshots from the Core state owner and
+  the edge projector. Keep the authenticated metadata with the snapshot so
+  agent-forwarded replacements are checked against the cluster binding.
 
   Rows are upserted into `platform.public_endpoints_current`. Endpoints for the
   same cluster that are absent from the snapshot are soft-deleted

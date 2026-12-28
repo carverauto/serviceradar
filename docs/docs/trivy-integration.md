@@ -13,15 +13,11 @@ your telemetry.
 
 ## What It Does
 
-The integration runs Trivy as a sidecar scanner alongside your workloads. It scans
-container images for known CVEs and misconfigurations, then publishes the results as
-structured vulnerability reports.
+Trivy Operator scans workloads for vulnerabilities and misconfigurations.
+The ServiceRadar sidecar watches the resulting Kubernetes report resources.
 
-- **Scanning**: Trivy inspects container images and produces vulnerability findings
-  (CVE ID, severity, affected package, fixed version).
 - The sidecar publishes each existing report as a protobuf OTLP `KeyValueList`
-  on `trivy.report.>` in NATS JetStream. Upgrade the sidecar, Rust telemetry
-  writer and Core together.
+  on `trivy.report.>` in NATS JetStream.
 - The Rust telemetry writer projects the log row and forwards the original
   protobuf fields to Core. Core updates `trivy_reports` and `trivy_findings`
   in CNPG and evaluates report transitions.
@@ -33,6 +29,10 @@ structured vulnerability reports.
   current state stays in `trivy_reports` and its findings in `trivy_findings`.
 - **Querying**: Once ingested, vulnerability data is available for review through the
   ServiceRadar UI and SRQL like any other dataset.
+
+Before upgrading, pause the sidecar and let the existing consumer drain pending
+JSON reports. Upgrade the sidecar, Rust telemetry writer and Core together
+before resuming publication. The writer rejects JSON reports.
 
 ## Kubernetes Setup With Helm
 

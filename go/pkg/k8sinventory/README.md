@@ -33,13 +33,8 @@ Given a public flow destination such as `198.51.100.10:22`:
 
 ## JetStream delivery
 
-The collector sends deterministic protobuf snapshots. Public endpoints use
-`serviceradar.edge.v1.K8sPublicEndpointsSnapshotV1` and nodes use
-`serviceradar.collector.v1.NodeSnapshot`. Build the publisher, telemetry writer
-and Core from the same revision. The writer validates a complete replacement
-and passes the frame to Core. A dated empty list clears the current rows for
-its cluster. A missing frame or an inconsistent count cannot clear them.
-The local stdout and agent spool formats are unchanged.
+See the [inventory architecture](../../../docs/docs/k8s-public-endpoint-inventory.md#architecture)
+for snapshot formats, replacement rules and upgrade order.
 
 ## Tests (no cluster / no NATS)
 

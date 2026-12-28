@@ -184,7 +184,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner do
   @doc """
   Builds the OCSF finding event for a Trivy transition.
 
-  The base row comes from `TrivyReports.parse_message/1` on the raw report, so
+  The base row comes from `TrivyReports.parse_message/1` on the decoded map, so
   it carries every OCSF field the legacy processor wrote (`class_uid`,
   `category_uid`, `activity_id`, `type_uid`, `severity_id`, `status_id`, `time`,
   `metadata`, `device`, `observables`, ...). The transition overrides the id,

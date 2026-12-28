@@ -940,9 +940,8 @@ both tables.
 `0020` deletes the extra Trivy rows in `events`, keeping each report id's latest
 row. A Trivy report's event used to keep its id across rescans while its time
 moved forward, so the `(id, time)` key kept every rescan; `0020` clears what
-accumulated. EventWriter no longer rewrites Trivy events: it appends one event
-per change of a report's promoted state, each with its own id (see
-`ServiceRadar.EventWriter.Processors.TrivyReports`). Only
+accumulated. For current event semantics, see the
+[Trivy integration guide](../../docs/docs/trivy-integration.md#what-it-does). Only
 `log_provider = 'trivy'` rows are touched, and a rerun is a no-op.
 
 `0021` creates `otel_metrics` and `otel_metric_points`, with the column names

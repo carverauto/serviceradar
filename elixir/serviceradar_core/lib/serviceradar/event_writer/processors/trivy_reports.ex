@@ -1,13 +1,10 @@
 defmodule ServiceRadar.EventWriter.Processors.TrivyReports do
   @moduledoc """
-  Processor for Trivy Operator report envelopes published by `trivy-sidecar`.
+  Builds OCSF rows from decoded Trivy reports. The telemetry writer handles
+  JetStream ingestion and log storage. See
+  `ServiceRadar.TelemetryWriter.StateOwners.TrivyOwner` for transition ordering.
 
-  Logs and events are each written to the one store they are read from: the
-  warehouse when the dataset is routed there (`Destination.warehouse?/1`),
-  CNPG otherwise. Reports and findings are current state and stay in CNPG.
-  - Persist all Trivy payloads as `logs` raw observability records.
-  - Append an OCSF finding event when a report's promoted state changes.
-  - Auto-create alerts for critical promoted events.
+  The following batch behavior applies only to direct calls to `process_batch/1`.
 
   ## Finding events are transitions
 

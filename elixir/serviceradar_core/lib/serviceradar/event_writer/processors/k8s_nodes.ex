@@ -1,7 +1,6 @@
 defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
   @moduledoc """
-  Ingests Kubernetes Node snapshots from `serviceradar-k8s-inventory`
-  (NATS subject `inventory.k8s.nodes`).
+  Applies decoded Kubernetes node snapshots from the Core state owner.
 
   Rows are upserted into `platform.k8s_nodes_current`. Ready-condition
   flips emit internal logs (`node.not_ready` / `node.ready`) for the
@@ -64,7 +63,7 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
   def parse_message(message), do: parse_snapshot(message)
 
   @doc """
-  Applies a single parsed or encoded Kubernetes node snapshot message directly
+  Applies a single decoded Kubernetes node snapshot message directly
   for the telemetry-writer Core state owner.
   """
   @spec ingest_snapshot(map()) :: {:ok, non_neg_integer()} | {:error, term()}

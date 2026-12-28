@@ -62,7 +62,7 @@ the security design review with the customer platform team.
 Today the polished path is **co-located**: install ServiceRadar *into* the
 customer’s Kubernetes cluster (or a dedicated observability namespace in that
 cluster) and enable inventory there. The collector then publishes into that
-cluster’s ServiceRadar NATS → core. That is the supported production shape.
+cluster via the [direct JetStream path](#architecture).
 
 ```text
 Customer cluster (or “workload cluster”)
@@ -157,8 +157,8 @@ Notes:
 ### What customers should *not* expect
 
 - **Not** “install this one binary outside ServiceRadar and get full product UI.”  
-  Inventory is a **sensor** that feeds ServiceRadar core. Without NATS → core →
-  SRQL/web-ng, you only have the collector’s `/snapshot` JSON.
+  The collector alone exposes JSON at `/snapshot`. The [inventory pipeline](#architecture)
+  makes that inventory available through SRQL and web-ng.
 - **Not** packet-level visibility of “cluster-wide traffic.”  
   NetFlow/sFlow still come from routers/exporters; process attribution still
   comes from **netprobe on nodes**. Inventory only answers *who owns the VIP*.
@@ -189,9 +189,9 @@ Customer cluster (no full ServiceRadar)
 └─────────┼──────────────────────────────────────┘
           ▼
    agent-gateway  (central or serviceradar.cloud)
-          │ JetStream inventory.k8s.public_endpoints
-          ▼
-   Rust telemetry writer -> Core -> public_endpoints_current
+          | grant-bound edge record
+          v
+   Core edge projector -> public_endpoints_current
           │
           └─► SRQL / Attributed Flows (cluster_id disambiguates)
 ```
@@ -291,8 +291,12 @@ writer validates each full snapshot and forwards its original bytes in a state
 message. Core checks the cluster, observation time and record count before
 applying the replacement. An empty list in a valid newer snapshot can retire
 all current entries for that cluster. A missing or malformed frame cannot.
-Upgrade the collector, telemetry writer and Core together. The HTTP snapshot
-view and local agent spool keep their existing formats.
+
+Before upgrading, pause direct publishers and let the existing consumers drain
+pending JSON deliveries. Upgrade the collector, telemetry writer and Core
+together before resuming publication. The writer rejects JSON on both inventory
+subjects. The HTTP snapshot view, operator stdout and local agent spool keep
+their existing formats.
 
 ```text
 kube-apiserver
