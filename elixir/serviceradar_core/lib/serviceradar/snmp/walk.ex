@@ -21,6 +21,7 @@ defmodule ServiceRadar.SNMP.Walk do
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Inventory.DeviceAgentAvailability
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.SNMP.MibCatalogLoader
   alias ServiceRadar.SNMP.MibTranslator
@@ -84,7 +85,7 @@ defmodule ServiceRadar.SNMP.Walk do
            ),
          {:ok, device} <- load_device(scope, device_uid, opts),
          {:ok, target_ip} <- validate_device_ip(device),
-         {:ok, agent_id} <- resolve_agent_id(device),
+         {:ok, agent_id} <- resolve_agent_id(device, params, opts),
          {:ok, resolution} <- resolve_credentials(device, agent_id, opts),
          {:ok, credential_payload, version} <- build_credential_payload(resolution.credential) do
       port = resolve_port(resolution.profile)
@@ -167,6 +168,7 @@ defmodule ServiceRadar.SNMP.Walk do
        %{
          command_id: to_string(command.id),
          status: Atom.to_string(command.status),
+         agent_id: result["agent_id"] || payload["agent_id"] || Map.get(command, :agent_id),
          device_uid: context["device_uid"] || payload["device_uid"],
          target_ip: result["target_ip"] || payload["target_ip"] || context["target_ip"],
          root_oid: result["root_oid"] || payload["root_oid"] || context["root_oid"],
@@ -199,26 +201,68 @@ defmodule ServiceRadar.SNMP.Walk do
 
       with {:ok, devices} <- lister.(scope, trimmed, limit) do
         entries =
-          Enum.map(devices, fn device ->
-            desc = describer.(device.uid)
-            profile_name = desc.profile && Map.get(desc.profile, :name)
+          if length(devices) > 1 do
+            devices
+            |> Task.async_stream(
+              fn device -> build_walkable_device(device, describer) end,
+              max_concurrency: 8,
+              ordered: true,
+              timeout: 15_000,
+              on_timeout: :kill_task
+            )
+            |> Enum.zip(devices)
+            |> Enum.map(fn
+              {{:ok, entry}, _device} ->
+                entry
 
-            %{
-              uid: device.uid,
-              hostname: device.hostname || device.name || device.uid,
-              ip: device.ip,
-              partition: device.partition || "default",
-              agent_id: device.agent_id || device.availability_source_agent_id,
-              credential_configured?: desc.credential_configured? == true,
-              snmp_version: desc.version && Atom.to_string(desc.version),
-              credential_source: to_string(desc.source || :none),
-              profile_name: profile_name
-            }
-          end)
+              {{:exit, _reason}, device} ->
+                build_walkable_device_entry(device, empty_credential_desc())
+            end)
+          else
+            Enum.map(devices, &build_walkable_device(&1, describer))
+          end
 
         {:ok, entries}
       end
     end
+  end
+
+  @doc """
+  Loads a single managed device and annotates it with its metadata-only SNMP
+  credential status for pre-selection in the MIB Browser and API callers.
+  """
+  @spec get_walkable_device(term(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def get_walkable_device(scope, device_uid, opts \\ []) do
+    with :ok <- authorize(scope),
+         {:ok, trimmed_uid} <- validate_device_uid(device_uid),
+         {:ok, device} <- load_device(scope, trimmed_uid, opts) do
+      describer = Keyword.get(opts, :credential_describer, &default_describe_credentials/1)
+      {:ok, build_walkable_device(device, describer)}
+    end
+  end
+
+  defp build_walkable_device(device, describer) do
+    build_walkable_device_entry(device, describer.(device.uid))
+  end
+
+  defp build_walkable_device_entry(device, desc) do
+    profile_name = desc.profile && Map.get(desc.profile, :name)
+
+    %{
+      uid: device.uid,
+      hostname: Map.get(device, :hostname) || Map.get(device, :name) || device.uid,
+      ip: Map.get(device, :ip),
+      partition: Map.get(device, :partition) || "default",
+      agent_id: Map.get(device, :agent_id) || Map.get(device, :availability_source_agent_id),
+      credential_configured?: desc.credential_configured? == true,
+      snmp_version: desc.version && Atom.to_string(desc.version),
+      credential_source: to_string(desc.source || :none),
+      profile_name: profile_name
+    }
+  end
+
+  defp empty_credential_desc do
+    %{source: :none, profile: nil, version: nil, credential_configured?: false}
   end
 
   defp authorize(scope) do
@@ -327,20 +371,135 @@ defmodule ServiceRadar.SNMP.Walk do
 
   defp validate_device_ip(_), do: {:error, :missing_device_ip}
 
-  defp resolve_agent_id(device) do
-    candidate = Map.get(device, :agent_id) || Map.get(device, :availability_source_agent_id)
+  defp resolve_agent_id(device, params, opts) do
+    case normalize_blank(Map.get(params, "agent_id")) do
+      agent_id when is_binary(agent_id) ->
+        {:ok, agent_id}
 
-    case candidate do
-      id when is_binary(id) ->
-        case String.trim(id) do
-          "" -> {:error, :no_agent_for_device}
-          trimmed -> {:ok, trimmed}
-        end
-
-      _ ->
-        {:error, :no_agent_for_device}
+      nil ->
+        resolve_agent_from_sessions(device, opts)
     end
   end
+
+  defp resolve_agent_from_sessions(device, opts) do
+    session_lister = Keyword.get(opts, :session_lister, &default_list_online_agents/0)
+    device_partition = normalize_blank(Map.get(device, :partition)) || "default"
+    primary_agent = normalize_blank(Map.get(device, :agent_id))
+    availability_agent = normalize_blank(Map.get(device, :availability_source_agent_id))
+
+    partition_sessions =
+      session_lister.()
+      |> List.wrap()
+      |> Enum.filter(fn session ->
+        is_map(session) and not is_nil(session_agent_id(session)) and
+          session_partition(session) == device_partition
+      end)
+
+    case partition_sessions do
+      [] ->
+        case primary_agent || availability_agent do
+          id when is_binary(id) -> {:ok, id}
+          nil -> {:error, :no_agent_for_device}
+        end
+
+      sessions ->
+        pick_online_agent(device, primary_agent, availability_agent, sessions, opts)
+    end
+  end
+
+  defp pick_online_agent(device, primary_agent, availability_agent, sessions, opts) do
+    online_ids = MapSet.new(sessions, &session_agent_id/1)
+    snmp_sessions = Enum.filter(sessions, &snmp_capable?/1)
+    snmp_ids = MapSet.new(snmp_sessions, &session_agent_id/1)
+
+    cond do
+      is_binary(primary_agent) and MapSet.member?(online_ids, primary_agent) ->
+        {:ok, primary_agent}
+
+      is_binary(availability_agent) and MapSet.member?(online_ids, availability_agent) ->
+        {:ok, availability_agent}
+
+      observed = pick_observed_online_agent(device, online_ids, snmp_ids, opts) ->
+        {:ok, observed}
+
+      true ->
+        candidates = if snmp_sessions == [], do: sessions, else: snmp_sessions
+
+        best =
+          Enum.min_by(candidates, fn session ->
+            {
+              if(Map.get(session, :canonical_principal?) == true, do: 0, else: 1),
+              if(snmp_capable?(session), do: 0, else: 1),
+              session_agent_id(session)
+            }
+          end)
+
+        {:ok, session_agent_id(best)}
+    end
+  end
+
+  defp pick_observed_online_agent(device, online_ids, snmp_ids, opts) do
+    device_uid = normalize_blank(Map.get(device, :uid))
+
+    if is_binary(device_uid) do
+      observation_loader =
+        Keyword.get(opts, :observation_loader, &default_load_device_observations/1)
+
+      observed_online =
+        device_uid
+        |> observation_loader.()
+        |> List.wrap()
+        |> Enum.map(fn obs -> normalize_blank(Map.get(obs, :agent_id)) end)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.filter(&MapSet.member?(online_ids, &1))
+
+      Enum.find(observed_online, &MapSet.member?(snmp_ids, &1)) || List.first(observed_online)
+    end
+  end
+
+  defp session_agent_id(session), do: normalize_blank(Map.get(session, :agent_id))
+
+  defp session_partition(session) do
+    normalize_blank(Map.get(session, :partition_id)) ||
+      normalize_blank(get_in(session, [:metadata, :partition_id])) ||
+      "default"
+  end
+
+  defp snmp_capable?(session) do
+    caps = Map.get(session, :capabilities) || get_in(session, [:metadata, :capabilities]) || []
+
+    caps
+    |> List.wrap()
+    |> Enum.any?(fn cap -> to_string(cap) == "snmp" end)
+  end
+
+  defp default_list_online_agents do
+    AgentCommandBus.list_online_agents()
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
+  end
+
+  defp default_load_device_observations(device_uid) do
+    case DeviceAgentAvailability.list_by_device(device_uid, actor: SystemActor.system(:snmp_walk)) do
+      {:ok, rows} when is_list(rows) -> rows
+      _ -> []
+    end
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
+  end
+
+  defp normalize_blank(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_blank(_), do: nil
 
   defp resolve_credentials(device, agent_id, opts) do
     resolver = Keyword.get(opts, :credential_resolver, &default_resolve_credentials/2)
@@ -452,7 +611,7 @@ defmodule ServiceRadar.SNMP.Walk do
   defp default_describe_credentials(device_uid) do
     case CredentialResolver.describe_for_device(device_uid, SystemActor.system(:snmp_walk)) do
       {:ok, desc} -> desc
-      _ -> %{source: :none, profile: nil, version: nil, credential_configured?: false}
+      _ -> empty_credential_desc()
     end
   end
 

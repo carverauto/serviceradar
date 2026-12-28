@@ -31,6 +31,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel do
       open?: false,
       device_query: "",
       devices: [],
+      loading_devices?: false,
       selected_device: nil,
       root_oid: "1.3.6.1.2.1.1",
       max_varbinds: 250,
@@ -58,6 +59,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel do
       |> assign(:max_varbind_options, @max_varbind_options)
       |> assign(:timeout_options, @timeout_options)
       |> assign(:running?, assigns.walk.status == :running)
+      |> assign(:loading_devices?, Map.get(assigns.walk, :loading_devices?, false))
 
     ~H"""
     <section
@@ -156,7 +158,16 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel do
             </div>
 
             <div
-              :if={is_nil(@walk.selected_device) and @walk.devices != []}
+              :if={is_nil(@walk.selected_device) and @loading_devices?}
+              id="mib-walk-devices-loading"
+              class="flex items-center gap-2 rounded-sr-control border border-sr-line bg-sr-surface px-3 py-2.5 text-xs text-sr-muted"
+            >
+              <.ui_spinner size="xs" />
+              <span>Loading devices…</span>
+            </div>
+
+            <div
+              :if={is_nil(@walk.selected_device) and not @loading_devices? and @walk.devices != []}
               id="mib-walk-device-list"
               class="max-h-40 divide-y divide-sr-line/60 overflow-y-auto rounded-sr-control border border-sr-line bg-sr-surface"
             >
@@ -184,7 +195,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel do
             </div>
 
             <p
-              :if={is_nil(@walk.selected_device) and @walk.devices == []}
+              :if={is_nil(@walk.selected_device) and not @loading_devices? and @walk.devices == []}
               class="text-[11px] text-sr-muted"
             >
               No matching managed devices with an IP address found.
@@ -337,16 +348,31 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel do
         <div
           :if={@running? and is_nil(@walk.result)}
           id="mib-walk-loading"
-          class="space-y-2 rounded-sr-control border border-sr-line bg-sr-surface p-4"
+          class="space-y-3 rounded-sr-control border border-sr-brand/30 bg-sr-brand/5 p-5"
         >
-          <div class="flex items-center justify-between text-xs text-sr-muted">
-            <span>Dispatching walk to agent and awaiting varbinds…</span>
-            <span class="font-mono tabular-nums">{format_elapsed(@walk.elapsed_ms)}</span>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <.ui_spinner size="sm" />
+              <div>
+                <p class="text-sm font-medium text-sr-ink">
+                  Running SNMP walk against {running_device_label(@walk.selected_device)} from OID <span class="font-mono">{@walk.root_oid}</span>…
+                </p>
+                <p class="text-xs text-sr-muted">
+                  Awaiting varbinds from the executing agent.
+                </p>
+              </div>
+            </div>
+            <span
+              id="mib-walk-loading-elapsed"
+              class="rounded-sr-control border border-sr-line bg-sr-surface px-2 py-0.5 font-mono text-xs font-medium text-sr-ink tabular-nums"
+            >
+              {format_elapsed(@walk.elapsed_ms)}
+            </span>
           </div>
           <div class="space-y-2 pt-1">
-            <div class="h-6 animate-pulse rounded bg-sr-subtle/60" />
-            <div class="h-6 animate-pulse rounded bg-sr-subtle/50" />
-            <div class="h-6 animate-pulse rounded bg-sr-subtle/40" />
+            <div class="h-5 animate-pulse rounded bg-sr-subtle/60" />
+            <div class="h-5 animate-pulse rounded bg-sr-subtle/50" />
+            <div class="h-5 animate-pulse rounded bg-sr-subtle/40" />
           </div>
         </div>
 
@@ -375,6 +401,14 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkPanel do
 
   defp selected_oid_label(_oid, %{name: name}) when is_binary(name) and name != "", do: name
   defp selected_oid_label(oid, _), do: ".#{oid}"
+
+  defp running_device_label(%{hostname: hostname, ip: ip})
+       when is_binary(hostname) and hostname != "" and is_binary(ip) and ip != "", do: "#{hostname} (#{ip})"
+
+  defp running_device_label(%{hostname: hostname}) when is_binary(hostname) and hostname != "", do: hostname
+
+  defp running_device_label(%{ip: ip}) when is_binary(ip) and ip != "", do: ip
+  defp running_device_label(_), do: "device"
 
   defp format_elapsed(ms) when is_integer(ms) and ms >= 1000, do: "#{Float.round(ms / 1000, 1)}s"
 

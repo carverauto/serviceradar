@@ -32,27 +32,75 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkEvents do
   end
 
   def toggle_panel(socket) do
+    if socket.assigns.walk.open? do
+      assign(socket, :walk, %{socket.assigns.walk | open?: false})
+    else
+      open_panel(socket)
+    end
+  end
+
+  def open_panel(socket) do
     walk = socket.assigns.walk
-    opening? = not walk.open?
 
-    walk =
-      if opening? do
-        devices = load_devices(socket.assigns.current_scope, walk.device_query)
-
-        root_oid =
-          if is_binary(socket.assigns.selected_oid) and socket.assigns.selected_oid != "" do
-            socket.assigns.selected_oid
-          else
-            walk.root_oid
-          end
-
-        %{walk | open?: true, devices: devices, root_oid: root_oid}
+    root_oid =
+      if is_binary(socket.assigns.selected_oid) and socket.assigns.selected_oid != "" do
+        socket.assigns.selected_oid
       else
-        %{walk | open?: false}
+        walk.root_oid
       end
+
+    needs_load? = is_nil(walk.selected_device) and walk.devices == []
+
+    if needs_load? do
+      send(self(), {:load_walk_devices, walk.device_query})
+    end
+
+    walk = %{
+      walk
+      | open?: true,
+        root_oid: root_oid,
+        loading_devices?: needs_load?
+    }
 
     assign(socket, :walk, walk)
   end
+
+  def finish_loading_devices(socket, query) do
+    walk = socket.assigns.walk
+    normalized_query = query || ""
+
+    if walk.device_query == normalized_query do
+      devices = load_devices(socket.assigns.current_scope, normalized_query)
+      assign(socket, :walk, %{walk | devices: devices, loading_devices?: false})
+    else
+      socket
+    end
+  end
+
+  def preselect_device(socket, device_uid) when is_binary(device_uid) do
+    trimmed = String.trim(device_uid)
+
+    if trimmed == "" do
+      socket
+    else
+      case walk_module().get_walkable_device(socket.assigns.current_scope, trimmed) do
+        {:ok, %{} = device} ->
+          walk = socket.assigns.walk
+
+          assign(socket, :walk, %{
+            walk
+            | selected_device: device,
+              error: nil,
+              error_code: nil
+          })
+
+        _ ->
+          socket
+      end
+    end
+  end
+
+  def preselect_device(socket, _device_uid), do: socket
 
   def sync_selected_oid(socket, oid) when is_binary(oid) and oid != "" do
     walk = socket.assigns.walk
@@ -69,7 +117,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkEvents do
   def search_devices(socket, query) do
     trimmed = String.trim(query || "")
     devices = load_devices(socket.assigns.current_scope, trimmed)
-    walk = %{socket.assigns.walk | device_query: trimmed, devices: devices}
+    walk = %{socket.assigns.walk | device_query: trimmed, devices: devices, loading_devices?: false}
     assign(socket, :walk, walk)
   end
 
@@ -88,12 +136,13 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkEvents do
   end
 
   def clear_device(socket) do
-    devices = load_devices(socket.assigns.current_scope, socket.assigns.walk.device_query)
+    walk = socket.assigns.walk
+    send(self(), {:load_walk_devices, walk.device_query})
 
     walk = %{
-      socket.assigns.walk
+      walk
       | selected_device: nil,
-        devices: devices,
+        loading_devices?: true,
         error: nil,
         error_code: nil
     }
@@ -275,6 +324,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MibWalkEvents do
   defp format_error(:missing_device_ip), do: "This device has no reachable IP address."
   defp format_error(:device_not_found), do: "Selected device was not found."
   defp format_error({:agent_busy, _}), do: "The assigned agent is busy with other SNMP walks. Try again shortly."
+  defp format_error({:agent_offline, agent_id}), do: "Agent #{agent_id} is offline and cannot execute an SNMP walk."
   defp format_error(:raw_credentials_not_allowed), do: "Raw SNMP credentials are not allowed; use CNPG profiles."
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: "SNMP walk failed: #{inspect(reason)}"

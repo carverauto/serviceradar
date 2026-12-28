@@ -133,7 +133,18 @@ defmodule ServiceRadarWebNGWeb.Api.SnmpMibControllerTest do
     assert html =~ "down (2)"
     assert html =~ "[REDACTED]"
     assert html =~ "/devices/dev-synth-01"
+    assert html =~ "/diagnostics/mibs?oid=1.3.6.1.6.3.1.1.5.3&amp;device_uid=dev-synth-01"
     refute html =~ "INTEGER: 2"
+
+    override_html =
+      render_component(&SnmpTrapPanel.panel/1,
+        log: %{},
+        trap_view: %{trap_view | device_uid: nil},
+        device_uid: "dev-override-02",
+        show_raw_oids: false
+      )
+
+    assert override_html =~ "/diagnostics/mibs?oid=1.3.6.1.6.3.1.1.5.3&amp;device_uid=dev-override-02"
 
     raw_html = render_component(&SnmpTrapPanel.panel/1, log: %{}, trap_view: trap_view, show_raw_oids: true)
     assert raw_html =~ "1.3.6.1.2.1.2.2.1.8.7"

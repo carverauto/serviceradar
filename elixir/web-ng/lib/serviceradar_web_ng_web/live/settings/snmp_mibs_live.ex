@@ -22,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SnmpMibsLive do
      socket
      |> assign(:page_title, "SNMP MIB Uploads")
      |> assign(:can_manage?, can_manage?)
-     |> assign(:uploads, [])
+     |> assign(:mib_uploads, [])
      |> assign(:catalog_status, nil)
      |> assign(:error, nil)
      |> assign(:upload_form, to_form(%{"filename" => "", "content" => ""}, as: :upload))}
@@ -173,10 +173,13 @@ defmodule ServiceRadarWebNGWeb.Settings.SnmpMibsLive do
 
           <section class="rounded-sr-surface border border-sr-line bg-sr-surface p-5 shadow-sr-surface space-y-3">
             <h2 class="text-sm font-semibold text-sr-ink">Uploaded Modules</h2>
-            <p :if={@uploads == []} id="snmp-mib-uploads-empty" class="text-sm text-sr-muted">
+            <p :if={@mib_uploads == []} id="snmp-mib-uploads-empty" class="text-sm text-sr-muted">
               No operator MIB uploads recorded yet.
             </p>
-            <div :if={@uploads != []} class="overflow-x-auto rounded-sr-control border border-sr-line">
+            <div
+              :if={@mib_uploads != []}
+              class="overflow-x-auto rounded-sr-control border border-sr-line"
+            >
               <table
                 id="snmp-mib-uploads-table"
                 class="min-w-full divide-y divide-sr-line text-left text-sm"
@@ -192,7 +195,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SnmpMibsLive do
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-sr-line">
-                  <tr :for={upload <- @uploads} id={"mib-upload-#{upload.id}"}>
+                  <tr :for={upload <- @mib_uploads} id={"mib-upload-#{upload.id}"}>
                     <td class="px-3 py-2 font-mono text-xs text-sr-ink">{upload.filename}</td>
                     <td class="px-3 py-2">
                       <.ui_badge variant={status_variant(upload.status)}>{upload.status}</.ui_badge>
@@ -256,7 +259,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SnmpMibsLive do
       end
 
     socket
-    |> assign(:uploads, uploads)
+    |> assign(:mib_uploads, uploads)
     |> assign(:catalog_status, status)
     |> assign(:error, nil)
   end
