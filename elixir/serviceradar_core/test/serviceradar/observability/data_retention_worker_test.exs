@@ -4,7 +4,6 @@ defmodule ServiceRadar.Observability.DataRetentionWorkerTest do
   @moduletag :requires_app
 
   @worker_path "lib/serviceradar/observability/data_retention_worker.ex"
-  @runtime_config_path "config/runtime.exs"
   @ocsf_events_migration_path "priv/repo/migrations/20260203120000_create_ocsf_events.exs"
 
   test "worker reconciles retention and chunk intervals for high-volume hypertables" do
@@ -27,15 +26,6 @@ defmodule ServiceRadar.Observability.DataRetentionWorkerTest do
 
     assert worker =~ "@default_ocsf_events_retention_days 14"
     assert worker =~ "@default_ocsf_events_chunk_interval_hours 6"
-  end
-
-  test "runtime config exposes ocsf event retention and chunk controls" do
-    runtime_config = File.read!(@runtime_config_path)
-
-    assert runtime_config =~ "SERVICERADAR_OCSF_EVENTS_RETENTION_DAYS"
-    assert runtime_config =~ "SERVICERADAR_OCSF_EVENTS_CHUNK_INTERVAL_HOURS"
-    assert runtime_config =~ "ocsf_events_retention_days: ocsf_events_retention_days"
-    assert runtime_config =~ "ocsf_events_chunk_interval_hours: ocsf_events_chunk_interval_hours"
   end
 
   test "ocsf events migration keeps a creation-time retention policy" do

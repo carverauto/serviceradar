@@ -83,7 +83,33 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     assert config[:nats][:creds_file] == @base_env["NATS_CREDS_FILE"]
   end
 
-  defp event_writer_config(overrides \\ %{}) do
+  test "runtime configs retain their delivery limits and share the default subscription definitions" do
+    defaults = ServiceRadar.EventWriter.Config.default_streams()
+
+    assert %{
+             consumer_pull_batch_size: 64,
+             consumer_max_deliver: 5,
+             stream_duplicate_window: 120_000_000_000
+           } =
+             Enum.find(defaults, &(&1.name == "METRICS"))
+
+    for {path, limit} <- [{"config/runtime.exs", 5}, {@runtime_config, -1}] do
+      streams = event_writer_config(%{}, path)[:streams]
+
+      assert [%{consumer_pull_batch_size: 4, consumer_max_deliver: ^limit} = metrics] =
+               Enum.filter(streams, &(&1.name == "METRICS"))
+
+      refute Map.has_key?(metrics, :stream_duplicate_window)
+
+      non_metrics = fn list ->
+        list |> Enum.reject(&(&1.name == "METRICS")) |> Enum.sort_by(& &1.name)
+      end
+
+      assert non_metrics.(streams) == non_metrics.(defaults)
+    end
+  end
+
+  defp event_writer_config(overrides \\ %{}, path \\ @runtime_config) do
     env = Map.merge(@base_env, overrides)
     previous = Map.new(env, fn {key, _value} -> {key, System.get_env(key)} end)
 
@@ -96,7 +122,7 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
       end)
     end)
 
-    Config.Reader.read!(@runtime_config, env: :prod)[:serviceradar_core][
+    Config.Reader.read!(path, env: :prod)[:serviceradar_core][
       ServiceRadar.EventWriter
     ]
   end
