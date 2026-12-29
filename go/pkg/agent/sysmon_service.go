@@ -83,7 +83,7 @@ type SysmonService struct {
 	configHash   string        // Hash of current config for change detection
 	stopRefresh  chan struct{} // Signal to stop refresh loop
 	refreshDone  chan struct{} // Signal that refresh loop has stopped
-	configSource string        // Source of current config (local/cache/default)
+	configSource string        // Host settings source, independent of local cgroup selectors
 
 	// Test support
 	testConfig *sysmon.Config // Override config for testing (uses faster intervals)

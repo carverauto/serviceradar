@@ -107,10 +107,9 @@ On the device detail page, the **System Monitoring** section shows:
 
 ### Local Override Badge
 
-If an agent is using a local configuration file instead of the centrally managed profile, a "Local Override" badge appears. This indicates:
-- The agent has a `sysmon.json` file in its config directory
-- Local configuration takes precedence over remote profiles
-- The device is opted-out of centralized management
+The "Local Override" badge identifies a local source for the host settings.
+A device using a gateway profile can still have local
+[workload selectors](#workload-metrics-on-linux).
 
 ## SRQL Filtering
 
@@ -132,17 +131,15 @@ type:Server AND config_source:local
 
 ## Configuration Resolution
 
-When an agent requests its sysmon configuration, ServiceRadar resolves it in this order:
+On Linux and macOS the agent first looks for `sysmon.json` in `/etc/serviceradar` and,
+on macOS, also in `/usr/local/etc/serviceradar`. It then checks the agent
+config directory before falling back to cached settings or defaults.
 
-1. **Local config file** (highest priority)
-   - Linux: `/etc/serviceradar/sysmon.json`
-   - macOS: `/usr/local/etc/serviceradar/sysmon.json`
-
-2. **SRQL targeting**
-   - Profiles with `target_query` evaluated by priority (highest first)
-
-3. **No match**
-   - Sysmon config is disabled until a profile matches
+The gateway evaluates SRQL profile targets in priority order, highest first.
+If no profile matches, the gateway disables sysmon. Once applied, the gateway
+configuration controls host settings and the master enable switch. The agent
+still reads cgroup selectors from the local file and never restores them
+from the cache.
 
 ## Profile Settings Reference
 
@@ -178,11 +175,12 @@ Collection is off by default.
 }
 ```
 
-Roots are absolute directories under `/sys/fs/cgroup`. An empty list selects
-only the hierarchy root. Explicit roots enable subtree traversal. Patterns
-match hierarchy paths, where `*` stays within one path segment. Exclusions
-prune entire subtrees. Avoid summing parent and child usage because a parent
-can include its descendants.
+Each root, include or exclude list accepts up to 32 entries of at most
+512 bytes each. Roots are absolute directories under `/sys/fs/cgroup`.
+An empty root list selects only the hierarchy root. Explicit roots enable
+subtree traversal. Patterns match hierarchy paths, where `*` stays within
+one path segment. Exclusions prune entire subtrees. Avoid summing parent
+and child usage because a parent can include its descendants.
 
 The agent samples up to 32 groups by default and accepts a limit up to 128.
 Discovery considers at most 1,024 directories and 2,048 entries per directory.
@@ -190,28 +188,41 @@ Narrow the roots if groups are missing. Check the agent log for invalid
 selectors, unavailable controllers or unreadable files. Host metrics continue
 when a workload cannot be read.
 
-A gateway profile still controls whether sysmon runs. The agent reads workload
-selectors locally on startup and refreshes them about every five minutes.
-For Docker hosts without cgroup v2, a compatible Workload Identity add-on can
-supply a separate Docker resource snapshot. Enable only one source per node.
-With cgroup collection enabled, sysmon ignores Docker resource snapshots.
+The agent reads workload selectors locally on startup and refreshes
+them about every five minutes.
+
+### Docker hosts and NAS devices
+
+On a Docker host, enable resource collection in a compatible
+[Workload Identity add-on](./workload-identity.md#docker-and-docker-compose-model)
+and leave `collect_cgroups` off. Only the add-on needs Docker socket access.
+When cgroup collection is enabled, sysmon ignores Docker snapshots.
+
+The agent looks for `resource-metrics.json` beside the inventory snapshot.
+Inventory alone does not supply resource readings. The file must be at most
+1 MiB and contain at most 128 containers. Both the snapshot and each container
+observation must be at most five minutes old. The agent uses each container's
+original observation time and skips snapshots it already consumed during
+the current run.
 
 ### Find a busy workload
 
-Open the device's metrics tab and look for **Workloads**. The table uses up to
-4,096 recent points from the last 15 minutes and shows up to 50 workloads,
+Open the device's metrics tab. **Workloads** appears only when the query
+returns usable rows. The table uses up to 4,096 recent points from the
+last 15 minutes and shows up to 50 workloads,
 ordered by CPU cores used. One fully occupied core reads as 1.00. Memory and
 task count are the latest readings. Disk throughput and CPU require two samples
 from the same instance within five minutes. A dash means the value is unavailable.
 A restart, a counter decrease or a missing controller can leave a rate blank.
 
 The authenticated `GET /api/devices/:uid/workloads` endpoint returns the same
-summary. Both device and metrics read permissions are required. Workload labels
-describe the observed device and never grant access.
+summary in its `data` array. Unavailable values are `null`. Both device and
+metrics read permissions are required. Workload labels describe
+the observed device and never grant access.
 
 Use SRQL to inspect the underlying series for one device. The tags identify
-the cgroup path or container ID. Metadata includes the reset anchor and exact
-integer value.
+the cgroup path or container ID. Use `metadata.reset_anchor` to distinguish instances
+and `metadata.raw_value` for the exact unsigned integer as a decimal string.
 
 ```text
 in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:"workload.cpu.usage_usec" time:last_15m limit:128

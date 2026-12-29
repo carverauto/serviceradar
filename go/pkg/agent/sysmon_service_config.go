@@ -31,8 +31,8 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/sysmon"
 )
 
-// loadConfig loads the sysmon configuration from local file or defaults.
-// It also tracks the source of the config for logging/debugging.
+// A cached host profile can restore sampling, but only a local file can
+// opt this node into cgroup collection.
 func (s *SysmonService) loadConfig() (sysmon.Config, string) {
 	if cfg, source := s.localConfig(); source != "" {
 		return cfg, source
@@ -41,7 +41,7 @@ func (s *SysmonService) loadConfig() (sysmon.Config, string) {
 }
 
 func (s *SysmonService) localConfig() (sysmon.Config, string) {
-	// Try local config file first (highest priority)
+	// Check the platform path before the agent config directory.
 	localPath := s.getLocalConfigPath()
 	if localPath != "" {
 		if cfg, err := sysmon.LoadConfigFromFile(localPath); err == nil {
