@@ -241,6 +241,20 @@ defmodule ServiceRadar.Application.Children do
           ServiceRadar.ProcessRegistry.child_specs()
         end
 
+      config_children =
+        if repo_enabled?() do
+          [
+            # Agent config server (compilation orchestration)
+            ServiceRadar.AgentConfig.ConfigServer,
+            # Coalesced config rebuilds. The task supervisor caps concurrent
+            # compiles so a LiveView toggle storm cannot run them in-process.
+            config_invalidator_task_supervisor_child(),
+            ServiceRadar.AgentConfig.ConfigInvalidator
+          ]
+        else
+          []
+        end
+
       process_registry_specs ++
         [
           # Gateway tracker (ETS-based)
@@ -254,14 +268,8 @@ defmodule ServiceRadar.Application.Children do
           # Last warning per subject, so a persistent config warning logs once (ETS-based)
           ServiceRadar.AgentConfig.WarningLedger,
           # Recent catalog-driven agent config diagnostics
-          ServiceRadar.AgentConfig.DependencyDiagnostics,
-          # Agent config server (compilation orchestration)
-          ServiceRadar.AgentConfig.ConfigServer,
-          # Coalesced config rebuilds. The task supervisor caps concurrent
-          # compiles so a LiveView toggle storm cannot run them in-process.
-          config_invalidator_task_supervisor_child(),
-          ServiceRadar.AgentConfig.ConfigInvalidator
-        ]
+          ServiceRadar.AgentConfig.DependencyDiagnostics
+        ] ++ config_children
     else
       []
     end

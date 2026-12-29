@@ -6,6 +6,7 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
 
   alias ServiceRadar.AgentConfig.ConfigInvalidator
   alias ServiceRadar.AgentConfig.ConfigServer
+  alias ServiceRadar.Application.Children
 
   test "scheduled scopes are unioned and a fleet invalidation dominates" do
     parent = self()
@@ -435,6 +436,86 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidatorTest do
     refute_received {:scope_pushed, :snmp, :all_online}
     assert Process.alive?(pid)
   end
+
+  test "repo_enabled: false skips agent:registrations subscription and omits repo-backed children" do
+    parent = self()
+    previous_repo = Application.fetch_env(:serviceradar_core, :repo_enabled)
+    previous_registries = Application.fetch_env(:serviceradar_core, :registries_enabled)
+
+    on_exit(fn ->
+      restore_env(:repo_enabled, previous_repo)
+      restore_env(:registries_enabled, previous_registries)
+    end)
+
+    Application.put_env(:serviceradar_core, :repo_enabled, false)
+    Application.put_env(:serviceradar_core, :registries_enabled, true)
+
+    no_repo_children = Children.registry_children()
+    assert ServiceRadar.AgentConfig.ConfigCache in no_repo_children
+    refute ConfigServer in no_repo_children
+    refute ConfigInvalidator in no_repo_children
+
+    refute config_invalidator_supervisor_in?(no_repo_children)
+
+    Application.put_env(:serviceradar_core, :repo_enabled, true)
+    repo_children = Children.registry_children()
+    assert ConfigServer in repo_children
+    assert ConfigInvalidator in repo_children
+    assert config_invalidator_supervisor_in?(repo_children)
+
+    Application.put_env(:serviceradar_core, :repo_enabled, false)
+
+    if !Process.whereis(ServiceRadar.PubSub) do
+      start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+    end
+
+    {pid, server} =
+      start_invalidator(parent,
+        partition_cache: fn type, partition, agents ->
+          send(parent, {:cache_partition, type, partition, agents})
+          :ok
+        end,
+        push: fn type, scope -> send(parent, {:scope_pushed, type, scope}) end
+      )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_registered, %{agent_id: "agent-01", partition_id: "part-a"}}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_connected_in_partition, "agent-02", "part-b"}
+    )
+
+    Phoenix.PubSub.broadcast(
+      ServiceRadar.PubSub,
+      "agent:registrations",
+      {:agent_disconnected_in_partition, "agent-01", "part-a"}
+    )
+
+    _ = :sys.get_state(server)
+    refute_received {:timer, _}
+    refute_received {:cache_partition, _, _, _}
+    refute_received {:scope_pushed, _, _}
+    assert Process.alive?(pid)
+  end
+
+  defp config_invalidator_supervisor_in?(children) do
+    Enum.any?(children, fn
+      {Task.Supervisor, opts} ->
+        Keyword.get(opts, :name) ==
+          ServiceRadar.AgentConfig.ConfigInvalidator.TaskSupervisor
+
+      _ ->
+        false
+    end)
+  end
+
+  defp restore_env(key, {:ok, value}), do: Application.put_env(:serviceradar_core, key, value)
+  defp restore_env(key, :error), do: Application.delete_env(:serviceradar_core, key)
 
   defp fire_when_scheduled(server) do
     _ = :sys.get_state(server)
