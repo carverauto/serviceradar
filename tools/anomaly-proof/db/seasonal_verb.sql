@@ -1,6 +1,6 @@
--- The real SRQL `profile_hour_of_week` verb SQL (build_profile_hour_of_week_query,
--- rust/srql/src/query/timeseries_metrics.rs:1112-1214), CTEs verbatim; the bind
--- placeholders are filled with the seasonal Source's literal scope/filters
+-- Adapted from build_profile_hour_of_week_query in
+-- rust/srql/src/query/timeseries_metrics/profiles.rs for the seasonal proof.
+-- The bind placeholders are filled with the seasonal Source's literal scope/filters
 -- (metric_type sysmon.cpu, metric_name cpu.usage_percent, timezone UTC) and the
 -- final SELECT emits the kernel's SeasonalRow CSV columns instead of the jsonb payload.
 WITH hourly AS (
