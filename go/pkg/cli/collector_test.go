@@ -144,7 +144,7 @@ func (ca *syntheticCA) signCSR(t *testing.T, csrPEM string, serial int64, notBef
 
 func (ca *syntheticCA) issueClientCert(t *testing.T, dir, certName string, subject pkix.Name, serial int64, notBefore, notAfter time.Time) {
 	t.Helper()
-	keyPEM, csrPEM, _, err := generateCollectorKeyAndCSR(subject)
+	keyPEM, csrPEM, err := generateCollectorKeyAndCSR(subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestCollectorEnrollKubernetesHappyPath(t *testing.T) {
 		t.Fatalf("OU = %v, want [Kubernetes]", leaf.Subject.OrganizationalUnit)
 	}
 
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != authOSWindows {
 		if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("key %s perm = %v (err=%v), want 0600", keyPath, info.Mode().Perm(), err)
 		}
@@ -525,7 +525,7 @@ func TestCollectorRenewMTLSAndAtomicSwap(t *testing.T) {
 		ReloadPIDFile: pidFile,
 		ReloadSignal:  "SIGHUP",
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == authOSWindows {
 		cfg.ReloadPIDFile = ""
 	}
 
@@ -567,7 +567,7 @@ func TestCollectorRenewMTLSAndAtomicSwap(t *testing.T) {
 	if gotReq.Token != "fresh-sa-token" || gotReq.InstanceID != "pod-uid-1234" {
 		t.Fatalf("unexpected renew payload: %+v", gotReq)
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != authOSWindows {
 		_, keyPath, _, _ := collectorCertPaths(certDir, "log_collector")
 		if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("renewed key perm = %v (err=%v), want 0600", info.Mode().Perm(), err)

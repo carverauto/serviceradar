@@ -17,9 +17,7 @@
 package cli
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -93,7 +91,7 @@ func runCollectorEnrollWithPolicy(ctx context.Context, cfg *CollectorConfig, pol
 	}
 
 	subject := buildCollectorSubject(cfg.CollectorType, instanceID, cfg.Mode)
-	keyPEM, csrPEM, _, err := generateCollectorKeyAndCSR(subject)
+	keyPEM, csrPEM, err := generateCollectorKeyAndCSR(subject)
 	if err != nil {
 		return err
 	}
@@ -107,7 +105,7 @@ func runCollectorEnrollWithPolicy(ctx context.Context, cfg *CollectorConfig, pol
 	if strings.TrimSpace(resp.CertificatePEM) == "" {
 		return errCollectorEmptyCert
 	}
-	if _, err := verifyCertMatchesKey([]byte(resp.CertificatePEM), keyPEM); err != nil {
+	if err := verifyCertMatchesKey([]byte(resp.CertificatePEM), keyPEM); err != nil {
 		return err
 	}
 
@@ -131,7 +129,7 @@ func resolveEnrollmentToken(inlineToken, tokenFile string) (string, error) {
 		}
 		trimmed := strings.TrimSpace(string(data))
 		if trimmed == "" {
-			return "", fmt.Errorf("enrollment token file %s is empty", tokenFile)
+			return "", fmt.Errorf("%w: %s", errCollectorTokenFileEmpty, tokenFile)
 		}
 		return trimmed, nil
 	}
@@ -212,7 +210,7 @@ func enrollWithRetry(
 			ImageDigest:   cfg.ImageDigest,
 		}
 
-		resp, callErr := doCollectorEnrollRequest(ctx, client, endpoint, reqPayload)
+		resp, callErr := doCollectorJSONRequest[collectorEnrollRequest, collectorEnrollResponse](ctx, client, endpoint, "enroll", reqPayload)
 		if callErr == nil {
 			return resp, nil
 		}
@@ -246,34 +244,4 @@ func enrollWithRetry(
 
 		delay = nextBackoffDelay(delay, maxDelay)
 	}
-}
-
-func doCollectorEnrollRequest(ctx context.Context, client *http.Client, endpoint string, payload collectorEnrollRequest) (*collectorEnrollResponse, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("encode enroll request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("build enroll request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("request %s: %w", endpoint, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, parseCollectorAPIError(resp.StatusCode, resp.Body)
-	}
-
-	var result collectorEnrollResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode enroll response: %w", err)
-	}
-	return &result, nil
 }

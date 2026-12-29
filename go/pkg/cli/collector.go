@@ -17,6 +17,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -65,15 +67,17 @@ const (
 	collectorHTTPTimeout       = 30 * time.Second
 )
 
-var validCollectorTypes = []string{
-	"flow_collector",
-	"log_collector",
-	"trapd",
-	"bmp",
-	"gnmi",
-	"k8s_inventory",
-	"trivy_sidecar",
-	"falcosidekick",
+func validCollectorTypes() []string {
+	return []string{
+		"flow_collector",
+		"log_collector",
+		"trapd",
+		"bmp",
+		"gnmi",
+		"k8s_inventory",
+		"trivy_sidecar",
+		"falcosidekick",
+	}
 }
 
 // CollectorConfig holds configuration for `srctl collector enroll|renew`.
@@ -347,7 +351,7 @@ func normalizeCollectorCoreURL(raw string) (string, error) {
 		return "", fmt.Errorf("invalid --core-url %q: %w", raw, err)
 	}
 	if parsed.Host == "" {
-		return "", fmt.Errorf("invalid --core-url %q: missing host", raw)
+		return "", fmt.Errorf("%w: %q", errCollectorCoreURLHost, raw)
 	}
 
 	switch strings.ToLower(parsed.Scheme) {
@@ -359,7 +363,7 @@ func normalizeCollectorCoreURL(raw string) (string, error) {
 		}
 		return "", fmt.Errorf("%w: %s", errCollectorInsecureURL, raw)
 	default:
-		return "", fmt.Errorf("invalid --core-url scheme %q (expected https)", parsed.Scheme)
+		return "", fmt.Errorf("%w: %q", errCollectorCoreURLScheme, parsed.Scheme)
 	}
 }
 
@@ -375,8 +379,9 @@ func validateCollectorType(collectorType string) error {
 	if collectorType == "" {
 		return errCollectorTypeRequired
 	}
-	if !slices.Contains(validCollectorTypes, collectorType) {
-		return fmt.Errorf("%w: %q (supported: %s)", errCollectorTypeInvalid, collectorType, strings.Join(validCollectorTypes, ", "))
+	types := validCollectorTypes()
+	if !slices.Contains(types, collectorType) {
+		return fmt.Errorf("%w: %q (supported: %s)", errCollectorTypeInvalid, collectorType, strings.Join(types, ", "))
 	}
 	return nil
 }
@@ -399,7 +404,7 @@ func buildCollectorTLSConfig(caFile string) (*tls.Config, error) {
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(caPEM) {
-			return nil, fmt.Errorf("parse CA file %s: no valid PEM certificates found", caFile)
+			return nil, fmt.Errorf("%w: %s", errCollectorCAParseFailed, caFile)
 		}
 		tlsConfig.RootCAs = pool
 	}
@@ -422,15 +427,15 @@ func newCollectorHTTPClient(caFile string, clientCert *tls.Certificate) (*http.C
 	}, nil
 }
 
-func generateCollectorKeyAndCSR(subject pkix.Name) (keyPEM, csrPEM []byte, privKey *ecdsa.PrivateKey, err error) {
-	privKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+func generateCollectorKeyAndCSR(subject pkix.Name) (keyPEM, csrPEM []byte, err error) {
+	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("generate ECDSA P-256 key: %w", err)
+		return nil, nil, fmt.Errorf("generate ECDSA P-256 key: %w", err)
 	}
 
 	keyDER, err := x509.MarshalPKCS8PrivateKey(privKey)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("marshal private key: %w", err)
+		return nil, nil, fmt.Errorf("marshal private key: %w", err)
 	}
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 
@@ -439,11 +444,11 @@ func generateCollectorKeyAndCSR(subject pkix.Name) (keyPEM, csrPEM []byte, privK
 		SignatureAlgorithm: x509.ECDSAWithSHA256,
 	}, privKey)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create CSR: %w", err)
+		return nil, nil, fmt.Errorf("create CSR: %w", err)
 	}
 	csrPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
 
-	return keyPEM, csrPEM, privKey, nil
+	return keyPEM, csrPEM, nil
 }
 
 func buildCollectorSubject(collectorType, instanceID, mode string) pkix.Name {
@@ -474,16 +479,45 @@ func shortInstanceID(instanceID string) string {
 	return b.String()
 }
 
-func verifyCertMatchesKey(certPEM, keyPEM []byte) (*x509.Certificate, error) {
+func verifyCertMatchesKey(certPEM, keyPEM []byte) error {
 	tlsPair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return nil, fmt.Errorf("issued certificate does not match generated private key: %w", err)
+		return fmt.Errorf("issued certificate does not match generated private key: %w", err)
 	}
-	leaf, err := x509.ParseCertificate(tlsPair.Certificate[0])
+	if _, err := x509.ParseCertificate(tlsPair.Certificate[0]); err != nil {
+		return fmt.Errorf("parse issued leaf certificate: %w", err)
+	}
+	return nil
+}
+
+func doCollectorJSONRequest[Req, Resp any](ctx context.Context, client *http.Client, endpoint, opName string, payload Req) (*Resp, error) {
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("parse issued leaf certificate: %w", err)
+		return nil, fmt.Errorf("encode %s request: %w", opName, err)
 	}
-	return leaf, nil
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("build %s request: %w", opName, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request %s: %w", endpoint, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return nil, parseCollectorAPIError(resp.StatusCode, resp.Body)
+	}
+
+	var result Resp
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode %s response: %w", opName, err)
+	}
+	return &result, nil
 }
 
 func writeCollectorFilesAtomic(outputDir, certName string, keyPEM, certPEM, caChainPEM []byte) error {
@@ -620,7 +654,7 @@ func readLeafCert(certPath string) (*x509.Certificate, error) {
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, fmt.Errorf("decode certificate PEM %s: no PEM block found", certPath)
+		return nil, fmt.Errorf("%w: %s", errCollectorCertPEMMissing, certPath)
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {

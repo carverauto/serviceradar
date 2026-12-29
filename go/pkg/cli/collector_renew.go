@@ -17,14 +17,11 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -187,7 +184,7 @@ func performCollectorRenewal(ctx context.Context, endpoint string, cfg *Collecto
 
 	instanceID := resolveRenewInstanceID(certDir, cfg.InstanceID)
 	subject := renewalSubject(leaf, cfg.CollectorType, instanceID)
-	keyPEM, csrPEM, _, err := generateCollectorKeyAndCSR(subject)
+	keyPEM, csrPEM, err := generateCollectorKeyAndCSR(subject)
 	if err != nil {
 		return err
 	}
@@ -199,7 +196,7 @@ func performCollectorRenewal(ctx context.Context, endpoint string, cfg *Collecto
 		Token:      token,
 	}
 
-	resp, err := doCollectorRenewRequest(ctx, client, endpoint, payload)
+	resp, err := doCollectorJSONRequest[collectorRenewRequest, collectorRenewResponse](ctx, client, endpoint, "renew", payload)
 	if err != nil {
 		return err
 	}
@@ -207,7 +204,7 @@ func performCollectorRenewal(ctx context.Context, endpoint string, cfg *Collecto
 	if strings.TrimSpace(resp.CertificatePEM) == "" {
 		return errCollectorEmptyCert
 	}
-	if _, err := verifyCertMatchesKey([]byte(resp.CertificatePEM), keyPEM); err != nil {
+	if err := verifyCertMatchesKey([]byte(resp.CertificatePEM), keyPEM); err != nil {
 		return err
 	}
 
@@ -260,36 +257,6 @@ func readOptionalTokenFile(path string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func doCollectorRenewRequest(ctx context.Context, client *http.Client, endpoint string, payload collectorRenewRequest) (*collectorRenewResponse, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("encode renew request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("build renew request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("request %s: %w", endpoint, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, parseCollectorAPIError(resp.StatusCode, resp.Body)
-	}
-
-	var result collectorRenewResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode renew response: %w", err)
-	}
-	return &result, nil
-}
-
 func sendReloadSignal(pidFile, signalName string) error {
 	raw, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -297,7 +264,7 @@ func sendReloadSignal(pidFile, signalName string) error {
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil || pid <= 0 {
-		return fmt.Errorf("invalid PID %q", strings.TrimSpace(string(raw)))
+		return fmt.Errorf("%w: %q", errCollectorInvalidPID, strings.TrimSpace(string(raw)))
 	}
 	sig, err := parseReloadSignal(signalName)
 	if err != nil {

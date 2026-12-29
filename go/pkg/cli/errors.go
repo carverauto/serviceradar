@@ -102,6 +102,12 @@ var (
 	errCollectorCertNameReq     = errors.New("--cert-name or --collector-type is required")
 	errCollectorEmptyCert       = errors.New("core response contained an empty certificate_pem")
 	errCollectorSignalInvalid   = errors.New("unsupported --reload-signal")
+	errCollectorCoreURLHost     = errors.New("invalid --core-url: missing host")
+	errCollectorCoreURLScheme   = errors.New("invalid --core-url scheme (expected https)")
+	errCollectorCAParseFailed   = errors.New("no valid PEM certificates found in CA file")
+	errCollectorCertPEMMissing  = errors.New("no PEM block found in certificate")
+	errCollectorTokenFileEmpty  = errors.New("enrollment token file is empty")
+	errCollectorInvalidPID      = errors.New("invalid PID")
 )
 
 // ErrUnknownAdminResource returns a wrapped error for unknown admin resources.
