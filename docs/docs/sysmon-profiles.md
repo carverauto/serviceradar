@@ -175,6 +175,10 @@ Collection is off by default.
 }
 ```
 
+Omit any of these five settings to use its default. If you set any of them
+to JSON `null`, the agent logs the field name and disables cgroup collection.
+Enabled host metrics continue to be collected.
+
 Each root, include or exclude list accepts up to 32 entries of at most
 512 bytes each. Roots are absolute directories under `/sys/fs/cgroup`.
 An empty root list selects only the hierarchy root. Explicit roots enable
