@@ -107,10 +107,9 @@ On the device detail page, the **System Monitoring** section shows:
 
 ### Local Override Badge
 
-If an agent is using a local configuration file instead of the centrally managed profile, a "Local Override" badge appears. This indicates:
-- The agent has a `sysmon.json` file in its config directory
-- Local configuration takes precedence over remote profiles
-- The device is opted-out of centralized management
+The "Local Override" badge identifies a local source for the host settings.
+A device using a gateway profile can still have local
+[workload selectors](#workload-metrics-on-linux).
 
 ## SRQL Filtering
 
@@ -132,17 +131,15 @@ type:Server AND config_source:local
 
 ## Configuration Resolution
 
-When an agent requests its sysmon configuration, ServiceRadar resolves it in this order:
+On Linux and macOS the agent first looks for `sysmon.json` in `/etc/serviceradar` and,
+on macOS, also in `/usr/local/etc/serviceradar`. It then checks the agent
+config directory before falling back to cached settings or defaults.
 
-1. **Local config file** (highest priority)
-   - Linux: `/etc/serviceradar/sysmon.json`
-   - macOS: `/usr/local/etc/serviceradar/sysmon.json`
-
-2. **SRQL targeting**
-   - Profiles with `target_query` evaluated by priority (highest first)
-
-3. **No match**
-   - Sysmon config is disabled until a profile matches
+The gateway evaluates SRQL profile targets in priority order, highest first.
+If no profile matches, the gateway disables sysmon. Once applied, the gateway
+configuration controls host settings and the master enable switch. The agent
+still reads cgroup selectors from the local file and never restores them
+from the cache.
 
 ## Profile Settings Reference
 
@@ -161,6 +158,84 @@ When an agent requests its sysmon configuration, ServiceRadar resolves it in thi
 | `thresholds.cpu_critical` | CPU critical threshold (%) | `"90"` |
 | `thresholds.memory_warning` | Memory warning threshold (%) | `"80"` |
 | `thresholds.memory_critical` | Memory critical threshold (%) | `"95"` |
+
+## Workload metrics on Linux
+
+Enable sysmon for the agent. To measure systemd services on a cgroup v2
+host, merge these keys into the agent's existing `/etc/serviceradar/sysmon.json`.
+Collection is off by default.
+
+```json
+{
+  "collect_cgroups": true,
+  "cgroup_roots": ["/sys/fs/cgroup/system.slice"],
+  "cgroup_include": ["/system.slice/*.service"],
+  "cgroup_exclude": ["/system.slice/example.service"],
+  "cgroup_limit": 32
+}
+```
+
+Omit any of these five settings to use its default. If you set any of them
+to JSON `null`, the agent logs the field name and disables cgroup collection.
+Enabled host metrics continue to be collected.
+
+Each root, include or exclude list accepts up to 32 entries of at most
+512 bytes each. Roots are absolute directories under `/sys/fs/cgroup`.
+An empty root list selects only the hierarchy root. Explicit roots enable
+subtree traversal. Patterns match hierarchy paths, where `*` stays within
+one path segment. Exclusions prune entire subtrees. Avoid summing parent
+and child usage because a parent can include its descendants.
+
+The agent samples up to 32 groups by default and accepts a limit up to 128.
+Discovery considers at most 1,024 directories and 2,048 entries per directory.
+Narrow the roots if groups are missing. Check the agent log for invalid
+selectors, an unavailable hierarchy or unreadable files. Missing optional
+controller files are skipped silently. Host metrics continue when a workload
+cannot be read.
+
+The agent reads workload selectors at startup and checks for changes
+[on each refresh](#config-changes-not-propagating), even if sysmon starts disabled.
+
+### Docker hosts and NAS devices
+
+On a Docker host, enable resource collection in a compatible
+[Workload Identity add-on](./workload-identity.md#docker-and-docker-compose-model)
+and leave `collect_cgroups` off. Only the add-on needs Docker socket access.
+When cgroup collection is enabled, sysmon ignores Docker snapshots.
+
+The agent looks for `resource-metrics.json` beside the inventory snapshot.
+Inventory alone does not supply resource readings. The file must be at most
+1 MiB and contain at most 128 containers. Both the snapshot and each container
+observation must be at most five minutes old. The agent uses each container's
+original observation time and skips snapshots it already consumed during
+the current run.
+
+### Find a busy workload
+
+Open the device's **Details** tab. **Workloads** appears only when the query
+returns usable rows. A workload task count alone is enough, even if the agent
+reports no host metrics. The table uses up to 4,096 recent points from the
+last 15 minutes and shows up to 50 workloads,
+ordered by CPU cores used. One fully occupied core reads as 1.00. Memory and
+task count are the latest readings. Disk throughput and CPU require two samples
+from the same instance within five minutes. A dash means the value is unavailable.
+A restart, a counter decrease or a missing controller can leave a rate blank.
+
+The authenticated `GET /api/devices/:uid/workloads` endpoint returns the same
+summary in its `data` array. Unavailable values are `null`. Both device and
+metrics read permissions are required. Workload labels describe
+the observed device and never grant access.
+
+Use SRQL to inspect the underlying series for one device. The tags identify
+the cgroup path or container ID. Use `metadata.reset_anchor` to distinguish instances
+and `metadata.raw_value` for the exact unsigned integer as a decimal string.
+
+```text
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:"workload.cpu.usage_usec" time:last_15m limit:128
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:"workload.memory.current" time:last_15m limit:128
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:"workload.pids.current" time:last_15m limit:128
+in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metric_name:("workload.io.rbytes","workload.io.wbytes") time:last_15m limit:128
+```
 
 ## Best Practices
 
@@ -183,10 +258,10 @@ When an agent requests its sysmon configuration, ServiceRadar resolves it in thi
    - Enable network metrics on hypervisors when you need host and guest-port
      counters for [topology link traffic](./network-topology.md#link-traffic)
 
-5. **Use local override sparingly** - Local config files:
-   - Are harder to audit and manage at scale
-   - Should be reserved for air-gapped networks or compliance requirements
-   - Take precedence over any centralized configuration
+5. **Prefer profiles for host settings** - Local settings are harder to audit
+   at scale. Reserve local host settings for air-gapped networks or compliance
+   requirements. See [Configuration Resolution](#configuration-resolution) for how
+   local workload selectors interact with gateway profiles.
 
 ## Troubleshooting
 
@@ -194,7 +269,7 @@ When an agent requests its sysmon configuration, ServiceRadar resolves it in thi
 
 1. Check the device's effective profile in the detail page
 2. Verify the profile SRQL query matches the device
-3. Check if a local config file exists (shows "Local Override" badge)
+3. Check the [Local Override badge](#local-override-badge) to identify the source of the host settings
 4. Verify the agent has the `sysmon` capability
 
 ### Metrics Not Appearing

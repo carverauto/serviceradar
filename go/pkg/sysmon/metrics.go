@@ -17,6 +17,8 @@
 package sysmon
 
 import (
+	"bytes"
+	"encoding/json"
 	"time"
 )
 
@@ -56,9 +58,61 @@ type MetricSample struct {
 	// Processes contains top process metrics.
 	Processes []ProcessMetric `json:"processes"`
 
+	// Cgroups holds optional per-workload resource measurements.
+	Cgroups []CgroupMetric `json:"cgroups,omitempty"`
+
 	// ProcessCount is the total number of processes observed before the top-N
 	// Processes list is capped.
 	ProcessCount int `json:"process_count,omitempty"`
+}
+
+// CgroupMetric records one workload instance. Keys absent from a map were
+// unavailable. Counter values are raw, cumulative and tied to ResetAnchor.
+// The agent can also carry a Docker snapshot taken outside the sysmon cycle.
+type CgroupMetric struct {
+	Path               string            `json:"path,omitempty"`
+	ResetAnchor        string            `json:"reset_anchor"`
+	Slice              string            `json:"slice,omitempty"`
+	ContainerID        string            `json:"container_id,omitempty"`
+	PodUID             string            `json:"pod_uid,omitempty"`
+	ContainerName      string            `json:"container_name,omitempty"`
+	ComposeProject     string            `json:"compose_project,omitempty"`
+	ComposeService     string            `json:"compose_service,omitempty"`
+	ObservedAtUnixNano uint64            `json:"observed_at_unix_nano,omitempty"`
+	Counters           map[string]uint64 `json:"counters,omitempty"`
+	Gauges             map[string]uint64 `json:"gauges,omitempty"`
+}
+
+func (m *CgroupMetric) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	type cgroupMetricAlias CgroupMetric
+	raw := struct {
+		*cgroupMetricAlias
+		Counters map[string]*uint64 `json:"counters,omitempty"`
+		Gauges   map[string]*uint64 `json:"gauges,omitempty"`
+	}{cgroupMetricAlias: (*cgroupMetricAlias)(m)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.Counters = compactUint64Map(raw.Counters)
+	m.Gauges = compactUint64Map(raw.Gauges)
+	return nil
+}
+
+func compactUint64Map(in map[string]*uint64) map[string]uint64 {
+	var out map[string]uint64
+	for k, v := range in {
+		if v == nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]uint64, len(in))
+		}
+		out[k] = *v
+	}
+	return out
 }
 
 // CPUMetric represents CPU utilization for a single core.

@@ -19,14 +19,8 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/rand"
-	"os"
-	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -72,22 +66,25 @@ type sysmonStatusSummary struct {
 
 // SysmonService wraps the sysmon collector as an agent Service.
 type SysmonService struct {
-	mu        sync.RWMutex
-	collector sysmon.Collector
-	config    *sysmon.ParsedConfig
-	agentID   string
-	partition string
-	logger    logger.Logger
-	started   bool
-	configDir string
-	cachePath string
+	mu                    sync.RWMutex
+	collector             sysmon.Collector
+	config                *sysmon.ParsedConfig
+	agentID               string
+	partition             string
+	logger                logger.Logger
+	started               bool
+	configDir             string
+	cachePath             string
+	lastDockerObservation int64
+	dockerCutoff          int64
 
 	// Config refresh
-	rawConfig    sysmon.Config // Original config for hash comparison
-	configHash   string        // Hash of current config for change detection
-	stopRefresh  chan struct{} // Signal to stop refresh loop
+	rawConfig    sysmon.Config   // Original config for hash comparison
+	configHash   string          // Hash of current config for change detection
+	runCtx       context.Context // Lifetime shared by refresh and collectors enabled after boot
+	stopRefresh  context.CancelFunc
 	refreshDone  chan struct{} // Signal that refresh loop has stopped
-	configSource string        // Source of current config (local/cache/default)
+	configSource string        // Host settings source, independent of local cgroup selectors
 
 	// Test support
 	testConfig *sysmon.Config // Override config for testing (uses faster intervals)
@@ -150,25 +147,23 @@ func (s *SysmonService) Start(ctx context.Context) error {
 		config, source = s.loadConfig()
 	}
 
-	// Check if sysmon is enabled
-	if !config.Enabled {
-		s.rawConfig = config
-		s.configHash = computeConfigHash(config)
-		s.configSource = source
-		s.logger.Info().Msg("Sysmon is disabled in configuration")
-		return nil
-	}
-
-	// Parse the config
-	parsed, err := config.Parse()
+	parsed, err := parseServiceConfig(config)
 	if err != nil {
 		return fmt.Errorf("failed to parse sysmon config: %w", err)
 	}
 
+	s.recordCgroupCutoffLocked(s.config, parsed)
 	s.config = parsed
 	s.rawConfig = config
 	s.configHash = computeConfigHash(config)
 	s.configSource = source
+
+	// Keep watching for local enablement without creating a collector while disabled.
+	if !parsed.Enabled {
+		s.startConfigRefresh(ctx)
+		s.logger.Info().Msg("Sysmon is disabled in configuration")
+		return nil
+	}
 
 	// Create the collector
 	collector, err := sysmon.NewCollector(parsed, s.collectorOptions()...)
@@ -188,12 +183,8 @@ func (s *SysmonService) Start(ctx context.Context) error {
 		s.logger.Warn().Err(err).Msg("Failed to cache sysmon config")
 	}
 
-	// Initialize and start the config refresh loop
-	s.stopRefresh = make(chan struct{})
-	s.refreshDone = make(chan struct{})
-	go s.configRefreshLoop(ctx)
+	s.startConfigRefresh(ctx)
 
-	s.started = true
 	s.logger.Info().
 		Str("source", source).
 		Str("config_hash", s.configHash[:min(8, len(s.configHash))]).
@@ -218,23 +209,20 @@ func (s *SysmonService) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	// Mark as stopping to prevent concurrent Stop() calls from re-entering
-	// and attempting to close an already-closed channel
+	// Detach this run before waiting. A subsequent disabled start must
+	// never return samples from, or reconfigure, a stopped collector.
 	s.started = false
-
-	// Stop the config refresh loop
 	if s.stopRefresh != nil {
-		close(s.stopRefresh)
+		s.stopRefresh()
 	}
+	done, collector := s.refreshDone, s.collector
+	s.collector = nil
+	s.recordCgroupCutoffLocked(s.config, nil)
 	s.mu.Unlock()
 
-	awaitConfigRefreshLoop(ctx, s.refreshDone, s.logger, "Timeout waiting for config refresh loop to stop")
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.collector != nil {
-		if err := s.collector.Stop(); err != nil {
+	awaitConfigRefreshLoop(ctx, done, s.logger, "Timeout waiting for config refresh loop to stop")
+	if collector != nil {
+		if err := collector.Stop(); err != nil {
 			return fmt.Errorf("failed to stop sysmon collector: %w", err)
 		}
 	}
@@ -250,7 +238,7 @@ func (s *SysmonService) GetStatus(ctx context.Context) (*proto.StatusResponse, e
 
 	start := time.Now()
 
-	if !s.started || s.collector == nil {
+	if !s.enabledLocked() || s.collector == nil {
 		return &proto.StatusResponse{
 			Available:    false,
 			ServiceName:  SysmonServiceName,
@@ -328,297 +316,6 @@ func (s *SysmonService) InjectSyntheticSpike(metric string, value float64, sampl
 	return injector.InjectSpike(metric, value, samples)
 }
 
-// loadConfig loads the sysmon configuration from local file or defaults.
-// It also tracks the source of the config for logging/debugging.
-func (s *SysmonService) loadConfig() (sysmon.Config, string) {
-	// Try local config file first (highest priority)
-	localPath := s.getLocalConfigPath()
-	if localPath != "" {
-		if cfg, err := sysmon.LoadConfigFromFile(localPath); err == nil {
-			s.logger.Info().Str("path", localPath).Msg("Loaded sysmon config from local file")
-			return *cfg, "local:" + localPath
-		}
-	}
-
-	// Try config directory if specified
-	if s.configDir != "" {
-		configPath := filepath.Join(s.configDir, "sysmon.json")
-		if cfg, err := sysmon.LoadConfigFromFile(configPath); err == nil {
-			s.logger.Info().Str("path", configPath).Msg("Loaded sysmon config from config directory")
-			return *cfg, "local:" + configPath
-		}
-	}
-
-	// Try cached config
-	cachePath := s.getCachePath()
-	if cachePath != "" {
-		if cfg, err := sysmon.LoadConfigFromFile(cachePath); err == nil {
-			s.logger.Info().Str("path", cachePath).Msg("Loaded sysmon config from cache")
-			return *cfg, "cache:" + cachePath
-		}
-	}
-
-	// Fall back to defaults
-	s.logger.Info().Msg("Using default sysmon configuration")
-	return sysmon.DefaultConfig(), configSourceDefault
-}
-
-// cacheConfig writes the current config to the cache file for resilience.
-func (s *SysmonService) cacheConfig(cfg sysmon.Config) error {
-	cachePath := s.getCachePath()
-	if cachePath == "" {
-		return nil
-	}
-
-	// Ensure cache directory exists
-	cacheDir := filepath.Dir(cachePath)
-	if err := os.MkdirAll(cacheDir, 0755); err != nil {
-		return fmt.Errorf("failed to create cache directory: %w", err)
-	}
-
-	// Marshal config to JSON
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal config: %w", err)
-	}
-
-	// Write to cache file
-	if err := os.WriteFile(cachePath, data, 0644); err != nil {
-		return fmt.Errorf("failed to write cache file: %w", err)
-	}
-
-	s.logger.Debug().Str("path", cachePath).Msg("Cached sysmon config")
-	return nil
-}
-
-// computeConfigHash generates a hash of the config for change detection.
-func computeConfigHash(cfg sysmon.Config) string {
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		return ""
-	}
-	hash := sha256.Sum256(data)
-	return hex.EncodeToString(hash[:])
-}
-
-// configRefreshLoop periodically checks for config updates.
-func (s *SysmonService) configRefreshLoop(ctx context.Context) {
-	defer close(s.refreshDone)
-
-	// Add jitter to avoid thundering herd
-	jitter := time.Duration(rand.Int63n(int64(refreshJitterMax)))
-	interval := defaultRefreshInterval + jitter
-
-	s.logger.Info().
-		Dur("interval", interval).
-		Dur("jitter", jitter).
-		Msg("Starting sysmon config refresh loop")
-
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			s.logger.Debug().Msg("Config refresh loop stopping due to context cancellation")
-			return
-		case <-s.stopRefresh:
-			s.logger.Debug().Msg("Config refresh loop stopping due to stop signal")
-			return
-		case <-ticker.C:
-			s.checkConfigUpdate()
-		}
-	}
-}
-
-// checkConfigUpdate checks for config changes and reconfigures if needed.
-func (s *SysmonService) checkConfigUpdate() {
-	s.mu.RLock()
-	currentHash := s.configHash
-	currentSource := s.configSource
-	s.mu.RUnlock()
-
-	if currentSource == configSourceRemote {
-		s.logger.Debug().Msg("Skipping sysmon config refresh while remote config is active")
-		return
-	}
-
-	// Load fresh config
-	newConfig, source := s.loadConfig()
-
-	// Compute hash of new config
-	newHash := computeConfigHash(newConfig)
-
-	// Check if config changed
-	if newHash == currentHash {
-		s.logger.Debug().Msg("Sysmon config unchanged")
-		return
-	}
-
-	s.logger.Info().
-		Str("source", source).
-		Str("old_hash", currentHash[:min(8, len(currentHash))]).
-		Str("new_hash", newHash[:min(8, len(newHash))]).
-		Msg("Sysmon config changed, reconfiguring")
-
-	// Parse new config
-	parsed, err := newConfig.Parse()
-	if err != nil {
-		s.logger.Error().Err(err).Msg("Failed to parse new config")
-		return
-	}
-
-	// Check if sysmon should be disabled
-	if !parsed.Enabled {
-		s.logger.Info().Msg("Sysmon disabled in new config")
-		// Don't stop the collector here, just log - let admin explicitly stop if needed
-	}
-
-	// Reconfigure the collector
-	if err := s.Reconfigure(parsed); err != nil {
-		s.logger.Error().Err(err).Msg("Failed to reconfigure collector")
-		return
-	}
-
-	// Update stored state
-	s.mu.Lock()
-	s.rawConfig = newConfig
-	s.configHash = newHash
-	s.configSource = source
-	s.mu.Unlock()
-
-	// Cache the new config (best effort)
-	if err := s.cacheConfig(newConfig); err != nil {
-		s.logger.Warn().Err(err).Msg("Failed to cache new config")
-	}
-}
-
-// getLocalConfigPath returns the platform-specific local config path.
-func (s *SysmonService) getLocalConfigPath() string {
-	switch runtime.GOOS {
-	case "darwin":
-		// Try Linux path first, then macOS-specific path
-		if _, err := os.Stat(linuxConfigPath); err == nil {
-			return linuxConfigPath
-		}
-		return darwinConfigPath
-	case goosWindows:
-		return filepath.Join(defaultConfigDir(), "sysmon.json")
-	default:
-		return linuxConfigPath
-	}
-}
-
-// getCachePath returns the platform-specific cache path.
-func (s *SysmonService) getCachePath() string {
-	if s.cachePath != "" {
-		return s.cachePath
-	}
-
-	switch runtime.GOOS {
-	case "darwin":
-		return darwinCachePath
-	case goosWindows:
-		return filepath.Join(defaultStateDir(), "cache", "sysmon-config.json")
-	default:
-		return linuxCachePath
-	}
-}
-
-// Reconfigure updates the sysmon configuration at runtime.
-func (s *SysmonService) Reconfigure(config *sysmon.ParsedConfig) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.collector == nil {
-		return ErrCollectorNotInitialized
-	}
-
-	if err := s.collector.Reconfigure(config); err != nil {
-		return fmt.Errorf("failed to reconfigure collector: %w", err)
-	}
-
-	s.config = config
-	s.logger.Info().Msg("Sysmon service reconfigured")
-	return nil
-}
-
-// ApplyRemoteConfig updates the collector from gateway config and records remote ownership.
-func (s *SysmonService) ApplyRemoteConfig(config sysmon.Config) error {
-	parsed, err := config.Parse()
-	if err != nil {
-		return fmt.Errorf("failed to parse remote sysmon config: %w", err)
-	}
-
-	newHash := computeConfigHash(config)
-
-	s.mu.Lock()
-	if s.collector == nil {
-		if !parsed.Enabled {
-			s.config = parsed
-			s.rawConfig = config
-			s.configHash = newHash
-			s.configSource = configSourceRemote
-			s.mu.Unlock()
-
-			if err := s.cacheConfig(config); err != nil {
-				s.logger.Warn().Err(err).Msg("Failed to cache sysmon config")
-			}
-
-			return nil
-		}
-
-		collector, err := sysmon.NewCollector(parsed, s.collectorOptions()...)
-		if err != nil {
-			s.mu.Unlock()
-			return fmt.Errorf("failed to create sysmon collector: %w", err)
-		}
-
-		if err := collector.Start(context.Background()); err != nil {
-			s.mu.Unlock()
-			return fmt.Errorf("failed to start sysmon collector: %w", err)
-		}
-
-		s.collector = collector
-		s.config = parsed
-		s.rawConfig = config
-		s.configHash = newHash
-		s.configSource = configSourceRemote
-		s.started = true
-		s.mu.Unlock()
-
-		if err := s.cacheConfig(config); err != nil {
-			s.logger.Warn().Err(err).Msg("Failed to cache sysmon config")
-		}
-
-		s.logger.Info().Msg("Sysmon service started from remote config")
-		return nil
-	}
-
-	if s.configSource == configSourceRemote && s.configHash == newHash {
-		s.mu.Unlock()
-		return nil
-	}
-
-	if err := s.collector.Reconfigure(parsed); err != nil {
-		s.mu.Unlock()
-		return fmt.Errorf("failed to reconfigure collector: %w", err)
-	}
-
-	s.config = parsed
-	s.rawConfig = config
-	s.configHash = newHash
-	s.configSource = configSourceRemote
-	s.mu.Unlock()
-
-	if err := s.cacheConfig(config); err != nil {
-		s.logger.Warn().Err(err).Msg("Failed to cache sysmon config")
-	}
-
-	s.logger.Info().Msg("Sysmon service reconfigured")
-	return nil
-}
-
 func (s *SysmonService) collectorOptions() []sysmon.CollectorOption {
 	opts := []sysmon.CollectorOption{
 		sysmon.WithLogger(s.logger),
@@ -636,7 +333,11 @@ func (s *SysmonService) collectorOptions() []sysmon.CollectorOption {
 func (s *SysmonService) IsEnabled() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.started && s.config != nil && s.config.Enabled
+	return s.enabledLocked()
+}
+
+func (s *SysmonService) enabledLocked() bool {
+	return s.started && s.config != nil && s.config.Enabled && (s.runCtx == nil || s.runCtx.Err() == nil)
 }
 
 // GetLatestSample returns the most recent metric sample.
@@ -652,13 +353,15 @@ func (s *SysmonService) GetLatestSample() *sysmon.MetricSample {
 
 // DrainMetrics returns all buffered metric samples since the last call.
 func (s *SysmonService) DrainMetrics() []*sysmon.MetricSample {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if s.collector == nil {
 		return nil
 	}
-	return s.collector.Drain()
+	samples := s.collector.Drain()
+	s.appendDockerResources(samples)
+	return samples
 }
 
 // GetConfigSource returns the source of the current configuration.

@@ -147,6 +147,9 @@ and omits commands, environment, paths, unrelated labels and health logs from
 this snapshot. Docker socket access is privileged even with a read-only bind
 mount. Keep it out of the base agent, WASM plugins and remote listeners.
 
+For Docker CPU, memory, task and disk readings, see
+[Docker hosts and NAS devices](./sysmon-profiles.md#docker-hosts-and-nas-devices).
+
 ## Security model
 
 Workload Identity needs access to sensitive local runtime metadata. Treat it as a
