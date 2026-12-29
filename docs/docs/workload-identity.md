@@ -185,7 +185,10 @@ in inventory order. It waits at least 10 seconds between refreshes.
 For partial results, the add-on logs counts only. `timeouts` includes reads
 canceled at the 10-second deadline. `request_or_decode_errors` counts failed
 requests and undecodable replies. `invalid_or_empty` counts decoded replies
-with an invalid time, mismatched ID or no usable measurements.
+with an invalid time, mismatched ID or no usable measurements. At the end
+of the pass, the collector also counts and drops individual readings dated
+after completion or more than five minutes before it. Other verified readings
+remain in the snapshot.
 `unverified_instance` counts re-inspections that could not confirm the same
 running instance. `skipped` counts containers left unqueried because of
 invalid or missing start times, the container limit or the deadline.
@@ -204,13 +207,11 @@ CPU time in microseconds and block I/O bytes and operations are cumulative
 measurements as unavailable, never as zero. For
 example, a host may report CPU and memory without PID or block I/O data.
 
-The Go agent reads the local snapshot and publishes workload metrics to
-JetStream through sysmon. Enable sysmon and leave `collect_cgroups` off.
-Direct cgroup collection takes precedence over the entire Docker snapshot.
-If you change `spool_dir`, put the full path to `latest.json` in the agent's
-`workload-identity-snapshot.path` configuration file. The agent
-ignores snapshots and observations older than five minutes. After a refresh, check for recent
-memory samples in SRQL and match the host and container ID.
+The Go agent publishes workload metrics to JetStream through sysmon.
+If you change `spool_dir`, put the full path to `latest.json` in
+`workload-identity-snapshot.path` in the agent's configuration directory.
+After a refresh, check for recent memory samples in SRQL and match the host
+and container ID.
 
 ```text
 in:timeseries_metrics metric_type:sysmon.workload metric_name:workload.memory.current time:last_15m limit:20
