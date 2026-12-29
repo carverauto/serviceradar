@@ -424,7 +424,7 @@ defmodule ServiceRadarAgentGateway.CertIssuerTest do
     assert :ok = generate_ca_bundle(ca_cert, ca_key)
     [{:Certificate, issuer_der, _}] = :public_key.pem_decode(File.read!(ca_cert))
 
-    for type <- [:log_collector, :flow_collector, :bmp_collector, :trapd] do
+    for type <- [:log_collector, :flow_collector, :bmp_collector, :gnmi_collector, :trapd] do
       csr =
         generate_csr_der!(
           ["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "/dev/null"],

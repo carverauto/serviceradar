@@ -323,11 +323,11 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
       })
 
     gnmi_leaf =
-      ManagedComponentNatsPermissions.for_component(%{
+      ManagedComponentNatsPermissions.for_component(%ServiceRadar.Edge.ManagedComponent{
         component_id: "col-gnmi-leaf",
         component_type: "gnmi-collector",
         edge_site_id: site,
-        metadata: %{"pool_id" => "edge-a"}
+        nats_permissions: %{"pool_id" => "edge-a"}
       })
 
     k8s =
@@ -357,9 +357,12 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     refute Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "logs.normalized.syslog"))
     refute Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "flows.raw.netflow"))
 
+    assert "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_leaf.publish
+    assert "$JS.API.STREAM.CREATE.KV_gnmi_block_leases" in gnmi_leaf.publish
     assert "$JS.edge_00000000000040008000000000000123.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_leaf.publish
 
     assert "$JS.edge_00000000000040008000000000000123.API.STREAM.CREATE.KV_gnmi_block_leases" in gnmi_leaf.publish
+    assert "serviceradar.control.gnmi.probe.edge-a" in gnmi_leaf.subscribe
 
     assert Enum.any?(k8s.publish, &nats_subject_allows?(&1, "inventory.k8s.public_endpoints"))
     assert Enum.any?(k8s.publish, &nats_subject_allows?(&1, "inventory.k8s.nodes"))
