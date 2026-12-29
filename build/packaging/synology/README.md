@@ -85,13 +85,6 @@ stored outside the data directory are unaffected.
 
 ## Optional remote agents
 
-Use a matching Compose release that provisions a persistent enrollment signing
-key through config-updater. For remote enrollment, the builder rejects archives
-that lack this setup or override the key file with an inline setting, even
-an empty one. It stops before writing the SPK. This check applies even
-when remote agents and ingestion listeners are enabled together. Local-only
-and listener-only builds do not require enrollment signing.
-
 Set `NAS_LAN_IPV4` to the private IPv4 address of the NAS. Add
 `--agent-host monitor.example.com` and `--lan-ip "$NAS_LAN_IPV4"` to the
 build command, substituting your DNS name. If you also enable
@@ -103,6 +96,13 @@ to HTTP on 127.0.0.1 port 18080. Preserve the Host header and enable
 WebSockets. Restrict inbound access to intended clients. The site-specific
 build accepts the configured HTTPS origin and the SSH tunnel at
 `http://localhost:18080` or `http://127.0.0.1:18080`.
+
+Use a matching Compose release that provisions a persistent enrollment signing
+key through config-updater. For remote enrollment, the builder rejects archives
+that lack this setup or override the key file with an inline setting, even
+an empty one. It stops before writing the SPK. This check applies even
+when remote agents and ingestion listeners are enabled together. Local-only
+and listener-only builds do not require enrollment signing.
 
 Use that HTTPS origin when creating an agent package. The remote agent
 downloads its bundle over HTTPS and connects to the same DNS name on

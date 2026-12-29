@@ -4,6 +4,7 @@ load("@rules_python//python:py_test.bzl", "py_test")
 py_binary(
     name = "spk",
     srcs = [
+        "ingest.py",
         "spk.py",
         "wizard.py",
     ],
@@ -24,6 +25,7 @@ py_test(
     name = "spk_test",
     size = "small",
     srcs = [
+        "ingest.py",
         "spk.py",
         "spk_test.py",
         "wizard.py",
@@ -41,6 +43,34 @@ py_test(
         "MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)",
         "RELEASE_VERSION": "$(rlocationpath //:VERSION)",
     },
+    deps = [
+        "@pyyaml//:yaml",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+py_test(
+    name = "ingest_test",
+    size = "small",
+    srcs = [
+        "ingest.py",
+        "ingest_test.py",
+        "spk.py",
+        "wizard.py",
+    ],
+    args = [
+        "$(rootpath //docker/compose:release_archive)",
+        "$(rootpath //:VERSION)",
+    ],
+    data = [
+        "MDEx-LICENSE.txt",
+        "PACKAGE_ICON.PNG",
+        "PACKAGE_ICON_256.PNG",
+        "//:VERSION",
+        "//docker/compose:release_archive",
+        "@mdex_native_nif_legacy_cpu//file",
+    ],
+    env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},
     deps = [
         "@pyyaml//:yaml",
         "@rules_python//python/runfiles",
