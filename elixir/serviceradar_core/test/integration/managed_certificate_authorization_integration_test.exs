@@ -46,6 +46,50 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     :ok = :gen_tcp.close(listener)
   end
 
+  test "client startup failures report sanitized reasons without credentials" do
+    {:ok, _} = Application.ensure_all_started(:gnat)
+    secret_seed = "SUAA_SYNTHETIC_SECRET_SEED"
+    opts = %{nkey_seed: secret_seed, auth_required: true}
+
+    refused =
+      assert_raise ExUnit.AssertionError, fn ->
+        Broker.connect!(Broker.free_port(), opts)
+      end
+
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, packet: :line])
+
+    {:ok, port} = :inet.port(listener)
+
+    peer =
+      Task.async(fn ->
+        {:ok, first} = :gen_tcp.accept(listener, 5_000)
+        {:error, :closed} = :gen_tcp.recv(first, 0, 5_000)
+        {:ok, second} = :gen_tcp.accept(listener, 5_000)
+        {:error, :closed} = :gen_tcp.recv(second, 0, 5_000)
+        {:error, :timeout} = :gen_tcp.accept(listener, 200)
+        :ok
+      end)
+
+    timed_out =
+      assert_raise ExUnit.AssertionError, fn ->
+        Broker.connect!(port, opts)
+      end
+
+    for {message, expected} <- [
+          {refused.message, "econnrefused"},
+          {timed_out.message, "timed out waiting for info"}
+        ] do
+      assert message =~ expected
+      refute message =~ secret_seed
+      refute message =~ "nkey_seed"
+      refute message =~ "{:child,"
+    end
+
+    assert :ok = Task.await(peer)
+    :ok = :gen_tcp.close(listener)
+  end
+
   @tag timeout: 120_000
   test "signed grants follow stored permissions and deny a certificate without them" do
     previous = Application.get_env(:serviceradar_core, Connection)
@@ -270,6 +314,8 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
 
     bridge_left = Broker.connect!(left_spoke.port)
     bridge_right = Broker.connect!(right_spoke.port)
+    left_ref = Process.monitor(bridge_left)
+    right_ref = Process.monitor(bridge_right)
     subject = "serviceradar.control.example.managed.leaf"
     {:ok, _sid} = Gnat.sub(bridge_right, self(), subject)
     Process.sleep(300)
@@ -291,8 +337,24 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     assert Broker.await_leaf_members(sys, [right.fingerprint], log_path, [left.fingerprint])
     assert System.monotonic_time(:millisecond) - revoked_at < 5_000
     :ok = Gnat.pub(bridge_left, subject, "after")
-    refute_receive {:msg, %{body: "after", topic: ^subject}}, 1_000
+    assert_no_bridged_delivery!(subject, bridge_left, left_ref, bridge_right, right_ref)
     assert Broker.stable_leaf_split(sys, left.fingerprint, right.fingerprint, log_path)
+  end
+
+  defp assert_no_bridged_delivery!(subject, bridge_left, left_ref, bridge_right, right_ref) do
+    receive do
+      {:msg, %{body: "after", topic: ^subject}} ->
+        flunk("revoked leaf still bridged message on #{subject}")
+
+      {:DOWN, ^left_ref, :process, ^bridge_left, reason} ->
+        flunk("left bridge client exited unexpectedly: #{inspect(reason)}")
+
+      {:DOWN, ^right_ref, :process, ^bridge_right, reason} ->
+        flunk("right bridge client exited unexpectedly: #{inspect(reason)}")
+    after
+      1_000 ->
+        :ok
+    end
   end
 
   defp start_supervised_authorizer! do

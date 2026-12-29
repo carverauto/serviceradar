@@ -14,6 +14,7 @@ defmodule ServiceRadar.TestSupport.ManagedCertificateBroker do
   @connz_request_budget_ms 4_000
   @connz_max_retries 1
   @account "EDGE"
+  @sensitive_keys [:nkey_seed, :jwt, :password, :token, :user, :key, :keyfile, :ssl_opts]
 
   def account, do: @account
 
@@ -34,8 +35,10 @@ defmodule ServiceRadar.TestSupport.ManagedCertificateBroker do
       {:ok, client} ->
         client
 
-      {:error, _reason} ->
-        flunk("Gnat could not start a client for the local broker on port #{port}")
+      {:error, reason} ->
+        flunk(
+          "Gnat could not start a client for the local broker on port #{port}: #{format_startup_reason(reason)}"
+        )
     end
   end
 
@@ -426,6 +429,47 @@ defmodule ServiceRadar.TestSupport.ManagedCertificateBroker do
       end
     end
   end
+
+  defp format_startup_reason({reason, child})
+       when is_tuple(child) and tuple_size(child) > 0 and elem(child, 0) == :child do
+    format_startup_reason(reason)
+  end
+
+  defp format_startup_reason({reason, [{mod, fun, _, loc} | _]})
+       when is_atom(mod) and is_atom(fun) and is_list(loc) do
+    format_startup_reason(reason)
+  end
+
+  defp format_startup_reason(reason) when is_binary(reason), do: reason
+  defp format_startup_reason(reason), do: reason |> sanitize_reason() |> inspect()
+
+  defp sanitize_reason({reason, [{mod, fun, _, loc} | _]})
+       when is_atom(mod) and is_atom(fun) and is_list(loc) do
+    sanitize_reason(reason)
+  end
+
+  defp sanitize_reason({key, _value}) when key in @sensitive_keys, do: {key, :"[redacted]"}
+  defp sanitize_reason(term) when is_atom(term) or is_binary(term) or is_number(term), do: term
+
+  defp sanitize_reason(term) when is_tuple(term) do
+    if tuple_size(term) > 0 and elem(term, 0) == :child do
+      :"[child_spec]"
+    else
+      term |> Tuple.to_list() |> Enum.map(&sanitize_reason/1) |> List.to_tuple()
+    end
+  end
+
+  defp sanitize_reason(%mod{}), do: mod
+  defp sanitize_reason(term) when is_map(term), do: :"[redacted]"
+  defp sanitize_reason([]), do: []
+
+  defp sanitize_reason([head | tail] = list) do
+    if List.ascii_printable?(list),
+      do: list,
+      else: [sanitize_reason(head) | sanitize_reason(tail)]
+  end
+
+  defp sanitize_reason(_term), do: :"[redacted]"
 
   defp log_tail(path) do
     case File.read(path) do
