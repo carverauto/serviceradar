@@ -257,6 +257,9 @@ defmodule ServiceRadar.EventWriter.Telemetry do
       String.starts_with?(subject, "logs.") ->
         "logs"
 
+      String.starts_with?(subject, "traps.snmp.") ->
+        "snmp_traps"
+
       String.starts_with?(subject, "events.") ->
         "events"
 
