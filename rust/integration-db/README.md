@@ -47,19 +47,24 @@ replay, independent OS-process orchestration, or the cold-baseline lock budget. 
 ordinary reaper excludes the `sr_tpl_` namespace. Merely compiling this target does not
 execute database operations.
 
-This crate owns the lifecycle of the `serviceradar_core` integration database -- prepare the
-schema generation, clone per-run databases from it, tear them down, sweep what earlier runs
-leaked, and reclaim expired generations. It reaches
-CNPG entirely through environment variables, and **those variables are supplied differently by
-each of the three environments the suite runs in**.
+## Rust fixture connections
 
-This document exists because the CA is delivered as PEM *content* in an environment variable
+The [lifecycle client](src/connection.rs) and the SRQL test harness share the
+[fixture resolver](src/fixture_dns.rs) for administrative connections. For a single
+TCP hostname with at most one port, a failed or empty lookup gets up to three
+attempts in total, with waits of 250 ms and 500 ms. The resolver keeps every unique
+address, the original hostname for TLS and the selected database. Explicit addresses,
+IP literals, Unix sockets and multi-host or multi-port configurations pass through
+unchanged. DNS recovery never retries connection setup, authentication, advisory
+locks or SQL.
+
+## The three environments
+
+The CA is delivered as PEM *content* in an environment variable
 after being fetched from a live source (the cert-manager Secret or
 `https://srql-fixture-ca.carverauto.dev/ca.crt`). Anything that swaps the delivery
 mechanism has to satisfy every row of the tables below, or it will break one environment
 while leaving the other two green — which is exactly how earlier failures reached `staging`.
-
-## The three environments
 
 | | local dev | GitHub ARC (carverauto) | BuildBuddy Workflow |
 |---|---|---|---|
@@ -82,7 +87,7 @@ on their fixture-reachable runners while eligible compilation remains remote and
 | `SRQL_TEST_ADMIN_URL` | DSN | same |
 | `SRQL_TEST_DATABASE_CA_CERT` | **PEM content** | not a path |
 | `SRQL_TEST_DATABASE_SERVER_NAME` | DNS name | Postgrex certificate verification |
-| `PGSSLSERVERNAME` | DNS name | Rust certificate verification |
+| `PGSSLSERVERNAME` | DNS name | Ignored by the guarded Rust lifecycle |
 
 `SRQL_FIXTURE_SSLMODE` is an input knob shared by both DSN paths and defaults to
 `verify-full`:
@@ -135,26 +140,19 @@ from the canonical `SRQL_TEST_*` base.
 
 Do not assume a value that works in one place parses in another.
 
-`tokio-postgres` accepts only `disable|prefer|require`, while libpq and Postgrex also accept
-`verify-ca` and `verify-full`. This crate therefore normalizes those two verified modes to
-`require` only while parsing its private `tokio-postgres::Config`. It does not rewrite the
-shared DSN. The Rust connection still uses `srql::db::PgRustlsConnect` with the supplied fixture
-CA, and `PGSSLSERVERNAME` supplies the certificate DNS name when the DSN addresses a NodePort IP.
-The Elixir consumers see the original `verify-ca`/`verify-full` value and enable `verify_peer`.
+`tokio-postgres` rejects the libpq modes `verify-ca` and `verify-full`. The
+[shared parser](../srql/src/db.rs) strips `sslmode` from its private input and
+leaves the shared DSN intact. The lifecycle client builds the rustls connector
+from the typed TLS mode, fixture CA and configured server name.
 
-Without that parser-boundary normalization, the kubectl setup path's `verify-full` default
-aborts `teardown_db` and `sweep_stale_dbs` before they can connect.
-A pure Rust lifecycle regression covers both verified libpq modes.
-
-**The Elixir consumers do depend on it**, and both must treat "nothing named a mode" as
-"a CA was supplied, so TLS was intended". Defaulting to plaintext there is what produced two of
-the four failures below.
+Both Elixir consumers must enable TLS when a CA is supplied and no mode is
+specified. Defaulting to plaintext in that case caused two of the failures below.
 
 ## Who reads what
 
-This crate (`src/lib.rs`): `SRQL_TEST_DATABASE_URL`, `SRQL_TEST_ADMIN_URL`,
-`SERVICERADAR_TEST_ADMIN_URL`, `SRQL_TEST_DATABASE_CA_CERT`, `SERVICERADAR_TEST_DATABASE_OWNER`,
-`PGSSLROOTCERT`, `PGSSLSERVERNAME`.
+For the guarded Rust lifecycle, `SERVICERADAR_ENV=ci` selects the
+[typed fixture configuration](src/config/mod.rs). The legacy URL and TLS
+environment overrides above do not select the lifecycle endpoint or TLS policy.
 
 The per-run database name is NOT an environment variable. It is read from the declared input
 `//build:run_id_file` (staged at `build/run_id_file.txt` in runfiles), written from
@@ -280,9 +278,8 @@ document is meant to prevent.
 
 Check all of it:
 
-1. If you add or change `sslmode`, preserve the parser-boundary normalization for libpq
-   `verify-ca`/`verify-full`; do not rewrite the shared DSN or weaken the rustls verification
-   path.
+1. If you add or change `sslmode`, preserve the
+   [Rust parsing and verification contract](#sslmode-is-not-portable-across-the-three-consumers).
 2. The CA contract does not depend on a runner-local filesystem path and remains safe if action
    placement changes.
 3. Every new variable is added to the opt-in `//.bazelrc` `test:database_env --test_env=` profile.

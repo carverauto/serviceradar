@@ -47,11 +47,8 @@ pub mod generation;
 pub use connection::{admin_url, connect_admin, database_owner, parse_pg_config, strip_sslmode};
 pub(crate) use extensions::install_extensions;
 
-/// Prefix every database this crate is willing to create or drop must carry.
-///
-/// Load-bearing, not cosmetic: [`assert_disposable`] refuses any other name, which is what
-/// stops a misconfigured environment from pointing teardown or the sweep at the shared
-/// fixture itself. Concurrent pull requests use that fixture.
+/// Run teardown requires this prefix to protect the shared fixture. The
+/// stale sweep also handles workstation databases with unrelated names.
 pub const DISPOSABLE_PREFIX: &str = "sr_core_test_";
 
 /// PostgreSQL's identifier limit. A name over this is silently truncated by the server,
@@ -107,10 +104,8 @@ const REQUIRED_EXTENSIONS: &[&str] = &[
 /// AGE graphs the application expects to exist.
 const REQUIRED_GRAPHS: &[&str] = &["serviceradar_topology", "serviceradar", "platform_graph"];
 
-/// Names the shared fixture itself plus Postgres templates. The sweep will
-/// drop any other database older than the cutoff: cancelled CI clones are
-/// `sr_core_test_*`, but workstation leftovers use other prefixes and used to
-/// accumulate until Timescale workers exhausted the instance.
+/// Fixed exclusions for the stale sweep. The selector also skips templates,
+/// schema generations and databases outside the default tablespace.
 /// Keep these exclusions in sync with `go/pkg/srqlfixture/reaper`.
 const PROTECTED_DATABASES: &[&str] = &["postgres", "template0", "template1", "srql_fixture"];
 
@@ -390,7 +385,7 @@ pub(crate) fn quote_literal(value: &str) -> String {
 ///
 /// `DISPOSABLE_PREFIX` contains underscores, and `_` is a single-character wildcard in
 /// `LIKE`. Unescaped, `sr_core_test_%` also matches names like `srXcoreYtestZ...`. Nothing
-/// is named that way today, so this is not a live bug -- but the sweep's job is dropping
+/// is named that way today, so this is not a live bug -- but teardown drops
 /// databases, and a pattern that is looser than it looks is the wrong thing to leave in a
 /// DROP path. [`assert_disposable`] still re-checks every name it returns.
 pub(crate) fn like_prefix(value: &str) -> String {
