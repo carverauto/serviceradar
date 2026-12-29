@@ -284,7 +284,22 @@ func (h *harness) testRedeliveryAfterCoreKill(t *testing.T) {
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		t.Fatalf("create restart log directory: %v", err)
 	}
+	// Register before the kill so a failed exit, boot or later assertion
+	// still identifies how much of the restart and observation ran.
+	var obs ledgerPoll
+	var readyAt time.Time
 	killedAt := time.Now()
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		end := readyAt
+		if end.IsZero() {
+			end = time.Now()
+		}
+		t.Logf("sequence %d: ready=%t, queries=%d, held=%s, restart=%s, observation=%s, ack wait=%s",
+			storedSeq, !readyAt.IsZero(), obs.attempts, killedAt.Sub(deliveredAt), end.Sub(killedAt), obs.elapsed, retryAt.Sub(deliveredAt))
+	}()
 	if err := core.cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL core release: %v", err)
 	}
@@ -308,17 +323,15 @@ func (h *harness) testRedeliveryAfterCoreKill(t *testing.T) {
 	// Groups E and F) would then hit a node that no longer exists.
 	h.t.Cleanup(restarted.Stop)
 	h.coreProc = restarted
-	readyAt := time.Now()
+	readyAt = time.Now()
 	sql := eventLedgerExistsSQL(fx4.NetworkScopeID, fx4.EventID)
-	var obs ledgerPoll
 	// Later groups use the gateway and probe. This redelivery already lives in
 	// STATE_V1 and needs neither, so observe it before doing either setup RPC.
 	defer h.installIngestProbe(t)
 	defer h.connectTrustCore(t)
 	defer func() {
 		if obs.count != 1 {
-			t.Errorf("sequence %d after Core restart: ledger rows=%d, queries=%d, held=%s, restart=%s, observation=%s, ack wait=%s\n%s",
-				storedSeq, obs.count, obs.attempts, killedAt.Sub(deliveredAt), readyAt.Sub(killedAt), obs.elapsed, retryAt.Sub(deliveredAt), h.pipelineDiagnostics(t))
+			t.Errorf("sequence %d after Core restart: ledger rows=%d\n%s", storedSeq, obs.count, h.pipelineDiagnostics(t))
 		}
 	}()
 	pollLedgerRow(retryAt, &obs, func() int {
