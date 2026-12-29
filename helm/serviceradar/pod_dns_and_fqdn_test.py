@@ -413,10 +413,10 @@ class PodDnsAndFqdnTest(unittest.TestCase):
             demo_values["analytics"]["starrocks"]["catalog"]["jdbcUri"],
             "jdbc:postgresql://cnpg-rw.demo.svc.cluster.local:5432/serviceradar?ssl=true&sslmode=require",
         )
-        self.assertEqual(
-            demo_values["core"]["extraEnv"]["EVENT_WRITER_NATS_URL"],
-            "tls://serviceradar-nats.demo.svc.cluster.local:4222",
-        )
+        # Core must use the release namespace even with demo values.
+        core_overrides = demo_values["core"].get("extraEnv") or {}
+        self.assertNotIn("NATS_URL", core_overrides)
+        self.assertNotIn("EVENT_WRITER_NATS_URL", core_overrides)
         self.assertEqual(
             demo_values["faker"]["simulation"]["bgp"]["gobgpApiAddress"],
             "serviceradar-gobgp.demo.svc.cluster.local:50051",
