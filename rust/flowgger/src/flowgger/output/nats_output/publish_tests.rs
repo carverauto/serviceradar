@@ -122,20 +122,123 @@ fn bench_normalized_path_publish_preparation() {
 
 #[tokio::test]
 async fn invalid_publisher_settings_fail_before_stream_setup_with_unlimited_retries() {
-    let mut broker = Broker::start();
-    let js = broker.connect().await;
-    let url = broker.url.replacen("://", "://synthetic@", 1);
-    let (mut worker, records) = worker(&url, 2, 4096);
+    const AUTH_ONLY: &str = r#"
+authorization {
+  users = [
+    { user: owner, password: synthetic }
+  ]
+}
+"#;
+    let mut auth_broker = Broker::start_with_store::<&str>(5_000_000_000, AUTH_ONLY, &[]);
+    let auth_js = auth_broker
+        .connect_with(|| ConnectOptions::with_user_and_password("owner".into(), "synthetic".into()))
+        .await;
+    let rejected_url = auth_broker.url.replacen("://", "://synthetic:wrong@", 1);
+    let (mut auth_worker, records) = worker(&rejected_url, 2, 4096);
     drop(records);
-    worker.cfg.connect_attempts = 0;
-    worker.cfg.connect_initial_backoff = Duration::from_millis(250);
-    worker.cfg.connect_max_backoff = Duration::from_millis(250);
-    let err = timeout(Duration::from_secs(3), worker.run())
+    auth_worker.cfg.connect_attempts = 0;
+    auth_worker.cfg.connect_initial_backoff = Duration::from_millis(250);
+    auth_worker.cfg.connect_max_backoff = Duration::from_millis(250);
+    let err = timeout(Duration::from_secs(3), auth_worker.run())
         .await
         .expect("invalid endpoint should not enter reconnect loop")
-        .expect_err("publisher must reject inline auth");
+        .expect_err("publisher must reject inline auth before connecting");
     assert!(err.contains("userinfo"), "unexpected error: {err}");
+    assert_eq!(auth_js.query_account().await.unwrap().streams, 0);
+
+    let mut broker = Broker::start();
+    let js = broker.connect().await;
+    let long_stream = "S".repeat(jetstream_push::slots::MAX_META_LEN + 1);
+    let long_domain = "D".repeat(jetstream_push::slots::MAX_META_LEN + 1);
+    let bad_creds = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(bad_creds.path(), "not-a-nats-creds-file").unwrap();
+
+    let cases: [(&str, Box<dyn Fn(&mut NATSConfig)>); 8] = [
+        (
+            "1..=128",
+            Box::new({
+                let stream = long_stream.clone();
+                move |cfg| cfg.stream = stream.clone()
+            }),
+        ),
+        (
+            "printable ASCII",
+            Box::new(|cfg| cfg.stream = "bad stream".into()),
+        ),
+        ("1..=128", Box::new(|cfg| cfg.domain = Some(String::new()))),
+        (
+            "1..=128",
+            Box::new({
+                let domain = long_domain.clone();
+                move |cfg| cfg.domain = Some(domain.clone())
+            }),
+        ),
+        (
+            "printable ASCII",
+            Box::new(|cfg| cfg.domain = Some("bad domain".into())),
+        ),
+        (
+            "no CA certificate",
+            Box::new(|cfg| cfg.url = cfg.url.replacen("nats://", "tls://", 1)),
+        ),
+        (
+            "managed NATS TLS requires a CA file",
+            Box::new(|cfg| {
+                cfg.cert_policy_file = Some(PathBuf::from("/synthetic/absent/nats-policy.json"));
+            }),
+        ),
+        (
+            "NATS USER JWT",
+            Box::new({
+                let creds = bad_creds.path().to_path_buf();
+                move |cfg| cfg.creds_file = Some(creds.clone())
+            }),
+        ),
+    ];
+
+    for (expected, mutate) in cases {
+        let (mut worker, records) = worker(&broker.url, 2, 4096);
+        drop(records);
+        mutate(&mut worker.cfg);
+        worker.cfg.connect_attempts = 0;
+        worker.cfg.connect_initial_backoff = Duration::from_millis(250);
+        worker.cfg.connect_max_backoff = Duration::from_millis(250);
+        let err = timeout(Duration::from_secs(3), worker.run())
+            .await
+            .expect("invalid publisher setting entered unlimited retry loop")
+            .expect_err("invalid publisher setting must fail startup");
+        assert!(
+            err.contains(expected),
+            "expected error containing {expected:?}, got: {err}"
+        );
+    }
     assert_eq!(js.query_account().await.unwrap().streams, 0);
+}
+
+#[tokio::test]
+async fn pre_enqueue_invalid_input_fails_without_retrying() {
+    let mut broker = Broker::start();
+    let _js = broker.connect().await;
+    let (mut worker, _) = worker(&broker.url, 2, 4096);
+    worker.cfg.connect_attempts = 0;
+    let publisher = NATSPublisher { cfg: worker.cfg };
+    let shared = AsyncMutex::new(Arc::new(publisher.connect_with_retry().await.unwrap()));
+    let message = Message::new(
+        Batch {
+            payload: vec![1, 2, 3],
+            ruleset: "bad\nruleset".into(),
+            records: 1,
+        },
+        &mut IngressIdGenerator::new(),
+    );
+    let err = timeout(
+        Duration::from_secs(3),
+        publisher.publish_with_retry(&shared, &message),
+    )
+    .await
+    .expect("pre-enqueue InvalidInput must not retry indefinitely")
+    .expect_err("invalid header value must fail publish");
+    assert!(err.contains("invalid input"), "unexpected error: {err}");
 }
 
 #[test]
