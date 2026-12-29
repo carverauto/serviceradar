@@ -334,9 +334,11 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
           {"<?xml", "?>"},
           {"<script>", "</script>"}
         ],
-        document <- render_both("    #{code}\n\n# Upgrade\n\n- [x] ready\n\n#{closer}") do
+        document <-
+          render_both("    #{code}\n\n# Upgrade\n\n [One](/one)\n\n  [Docs](/docs)\n\n   - [x] ready\n\n  #{closer}") do
       assert document |> LazyHTML.query("pre > code") |> LazyHTML.text() == code <> "\n"
       assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Upgrade"
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["/one", "/docs"]
       assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
     end
   end
@@ -383,13 +385,18 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
       assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
 
       text = LazyHTML.text(document)
-      assert text =~ "<!-- example"
-      assert text =~ "![hidden](/hidden.svg)"
-      assert text =~ "[hidden](https://example.org/hidden)"
-      assert text =~ "![cdata](/cdata.svg)"
-      assert text =~ "![pi](/pi.svg)"
-      assert text =~ ~s{const a = "![script-a](/a.svg)";}
-      assert text =~ ~s{const b = "[script-b](https://example.org/b)";}
+
+      for expected <- [
+            "<!-- example",
+            "![hidden](/hidden.svg)",
+            "[hidden](https://example.org/hidden)",
+            "![cdata](/cdata.svg)",
+            "![pi](/pi.svg)",
+            ~s{const a = "![script-a](/a.svg)";},
+            ~s{const b = "[script-b](https://example.org/b)";}
+          ] do
+        assert text =~ expected
+      end
     end
   end
 
@@ -400,6 +407,16 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
 
     > > <span
     > > title="[hidden](https://example.org/hidden)">Nested</span>
+
+    - > <span
+      > title="![bullet](/bullet.svg)">Bullet</span>
+
+    1. > <span
+       > title="[ordered](https://example.org/ordered)">Ordered</span>
+
+    - outer
+      - > > <span
+        > > title="![nested](/nested.svg)">Deep</span>
 
     > <!-- note
     >
@@ -412,18 +429,36 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     > - [x] verified
     >
     > [Ref](https://example.org/ref)
+    > <https://example.org/notes>
+    > <o'brien@example.org>
+    > <tel:+15550100>
     """
 
     for document <- render_both(content) do
       assert Enum.empty?(LazyHTML.query(document, "img"))
-      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/ref"]
+
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
+               "https://example.org/ref",
+               "https://example.org/notes",
+               "mailto:o'brien@example.org",
+               "tel:+15550100"
+             ]
+
       assert document |> LazyHTML.query("blockquote h1") |> LazyHTML.text() == "Quoted"
       assert [_] = Enum.to_list(LazyHTML.query(document, "blockquote li input[disabled][checked]"))
 
       text = LazyHTML.text(document)
-      assert text =~ ~s{title="![hidden](/hidden.svg)">Label</span>}
-      assert text =~ ~s{title="[hidden](https://example.org/hidden)">Nested</span>}
-      assert text =~ "![quoted](/quoted.svg)"
+
+      for expected <- [
+            ~s{title="![hidden](/hidden.svg)">Label</span>},
+            ~s{title="[hidden](https://example.org/hidden)">Nested</span>},
+            ~s{title="![bullet](/bullet.svg)">Bullet</span>},
+            ~s{title="[ordered](https://example.org/ordered)">Ordered</span>},
+            ~s{title="![nested](/nested.svg)">Deep</span>},
+            "![quoted](/quoted.svg)"
+          ] do
+        assert text =~ expected
+      end
     end
   end
 
@@ -455,13 +490,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   end
 
   test "indented list prose keeps raw attributes literal" do
-    for {indent, space} <- [
-          {"    ", " "},
-          {"    ", "\n    "},
-          {"    ", "\n  "},
-          {"  ", "\n    "},
-          {"\t", "\n  "}
-        ],
+    for {indent, space} <- [{"    ", " "}, {"    ", "\n    "}, {"    ", "\n  "}, {"  ", "\n    "}, {"\t", "\n  "}],
         document <- render_both("- Item\n\n#{indent}<span#{space}title=\"![hidden](/hidden.svg)\">Label</span>") do
       assert Enum.empty?(LazyHTML.query(document, "img"))
       assert LazyHTML.text(document) =~ ~s{title="![hidden](/hidden.svg)">Label</span>}
@@ -469,21 +498,11 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   end
 
   test "multiline indented code blocks preserve de-indented HTML lines" do
-    content = """
-        <span
-        title="example">
-          body
-        </span>
-
-    # Upgrade
-
-    - [x] ready
-    """
+    content = "    <span\n    title=\"example\">\n      body\n    </span>\n\n# Upgrade\n\n- [x] ready\n"
 
     for document <- render_both(content) do
-      assert document |> LazyHTML.query("pre > code") |> LazyHTML.text() ==
-               "<span\ntitle=\"example\">\n  body\n</span>\n"
-
+      expected = "<span\ntitle=\"example\">\n  body\n</span>\n"
+      assert document |> LazyHTML.query("pre > code") |> LazyHTML.text() == expected
       assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Upgrade"
       assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
     end
