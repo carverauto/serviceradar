@@ -53,10 +53,9 @@ async fn lost_storage_reply_retries_identical_scan_and_jetstream_deduplicates() 
             let decoded = addon_sdk::ocsf::decode(&first.payload)?;
             assert_eq!(decoded["class_uid"], 6007);
             assert_eq!(decoded["activity_id"], 6);
-            assert_eq!(headers.get("Nats-Msg-Id").unwrap().as_str(), decoded["id"]);
-            assert_eq!(
-                headers.get("Nats-Expected-Stream").unwrap().as_str(),
-                "events"
+            assert_event_headers(
+                &headers,
+                decoded["id"].as_str().context("missing event ID")?,
             );
             let ack = broker
                 .client

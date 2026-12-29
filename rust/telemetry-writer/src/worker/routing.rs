@@ -253,11 +253,6 @@ pub(super) fn logical_subject<'a>(
     let Some((prefix, tail)) = partition(raw) else {
         return raw.into();
     };
-    // The gNMI validator checks the device against the broker-authorized block.
-    // Stripping the block here makes every real MetricBatch fail that check.
-    if prefix == "metrics" && (tail == "gnmi" || has_child(tail, "gnmi")) {
-        return raw.into();
-    }
     if logical.push_str(prefix) && logical.push_byte(b'.') && logical.push_str(tail) {
         logical.as_str().into()
     } else {

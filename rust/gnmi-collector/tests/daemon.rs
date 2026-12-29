@@ -222,18 +222,29 @@ mod tunnels;
 #[path = "daemon/rotation.rs"]
 mod rotation;
 
+fn assert_event_headers(headers: &async_nats::HeaderMap, id: &str) {
+    assert_eq!(headers.get("Nats-Msg-Id").unwrap().as_str(), id);
+    assert_eq!(
+        headers.get("Nats-Expected-Stream").unwrap().as_str(),
+        "events"
+    );
+    assert!(
+        !headers.iter().any(|(k, _)| {
+            let name = AsRef::<str>::as_ref(k);
+            name.eq_ignore_ascii_case("Sr-Otlp-Signal")
+                || name.eq_ignore_ascii_case("Content-Type")
+        }),
+        "gNMI OCSF events must omit OTLP export headers: {headers:?}"
+    );
+}
+
 fn decode_event(raw: &jetstream::message::StreamMessage) -> Result<serde_json::Value> {
     assert_eq!(raw.subject.as_str(), OCSF_EVENT_SUBJECT);
     assert!(serde_json::from_slice::<serde_json::Value>(&raw.payload).is_err());
     let value = addon_sdk::ocsf::decode(&raw.payload)?;
     let id = value["id"].as_str().context("missing event ID")?;
     assert_eq!(uuid::Uuid::parse_str(id)?.get_version_num(), 7);
-    assert_eq!(raw.headers.get("Nats-Msg-Id").unwrap().as_str(), id);
-    assert_eq!(
-        raw.headers.get("Nats-Expected-Stream").unwrap().as_str(),
-        "events"
-    );
-    assert!(raw.headers.get("Otlp-Signal").is_none());
+    assert_event_headers(&raw.headers, id);
     assert_eq!(value["metadata"]["version"], "1.7.0");
     Ok(value)
 }

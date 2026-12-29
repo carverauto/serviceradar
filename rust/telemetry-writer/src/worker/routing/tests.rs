@@ -152,17 +152,9 @@ fn explicit_extensions_get_one_durable_per_concrete_subject(tc: hegel::TestCase)
 }
 
 #[test]
-fn gnmi_preserves_authoritative_metric_block_and_selects_the_event_codec_before_export_headers() {
+fn gnmi_selects_the_event_codec_before_export_headers() {
     use crate::transforms::logs::wire::StackStr;
-    use DatasetId::{Events, Metrics};
-    let mut scratch = StackStr::new();
-    let metric = "metrics.v1.b022.gnmi.cmFjay5h.cmVhZGVyKzE.ZGV2aWNlLzc";
-    let subject = logical_subject(metric, &mut scratch);
-    assert_eq!(subject, metric);
-    assert_eq!(
-        delivery_dataset(Metrics, metric, &subject, None, None, 0, None),
-        Ok(Metrics)
-    );
+    use DatasetId::Events;
 
     for (raw, expected) in [
         ("events.v1.b000.ocsf.gnmi", "events.ocsf.gnmi"),
@@ -172,7 +164,12 @@ fn gnmi_preserves_authoritative_metric_block_and_selects_the_event_codec_before_
         let mut scratch = StackStr::new();
         let subject = logical_subject(raw, &mut scratch);
         assert_eq!(subject, expected);
-        for (content, signal) in [(None, None), (Some("application/x-protobuf"), Some("logs"))] {
+        for (content, signal) in [
+            (None, None),
+            (Some("application/x-protobuf"), None),
+            (None, Some("logs")),
+            (Some("application/x-protobuf"), Some("logs")),
+        ] {
             assert_eq!(
                 delivery_dataset(Events, raw, &subject, content, signal, 0, None),
                 Ok(Events)
