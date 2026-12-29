@@ -3,7 +3,7 @@
 This target wraps a trusted, checksummed ServiceRadar Compose release from
 the same source version. It is for fresh installations on x86_64 DSM 7.2.1-69057+
 with Container Manager 20.10.23-1432+. It does not migrate pre-existing
-Compose projects or include optional Compose profiles.
+Compose projects. Optional collectors are disabled by default.
 The result is unsigned. Do not disable DSM signature checks or change global
 trust settings to install it.
 
@@ -100,8 +100,45 @@ TCP 50052 with mTLS, verifying the gateway certificate using the
 agent-gateway.serviceradar identity bundled by the server. Test from a
 second host. Confirm enrollment, configuration delivery and new telemetry
 after startup. External enrollment has not yet been verified on DSM.
-No other backend ports are published. External syslog, OTLP, flow and
-trap ingestion are outside this trial. Flows require StarRocks.
+Enabling the gateway alone leaves remote ingestion disabled.
+
+## Optional ingestion listeners
+
+Choose only the listeners you need when building the SPK. Set
+`NAS_LAN_IPV4` to a stable, private IPv4 address assigned to the NAS
+(RFC 1918). For example, to include all three listeners, run
+
+```sh
+bazel run --config=remote --platforms=@platforms//host //build/packaging/synology:spk -- \
+  "$PWD/serviceradar-compose-$(cat VERSION).tar.gz" --revision 2 \
+  --lan-ip "$NAS_LAN_IPV4" --syslog-port 5514 --otlp-port 14317 --trap-port 1162
+```
+
+Omit any unwanted port flag. Each host port must be in 1-65535 and unique
+per transport. If you also specify `--agent-host`, the gateway reserves
+TCP 50052 on the same address. The builder cannot check which ports DSM
+already uses. Before installing, verify the ports are free and restrict
+access to known senders with a site firewall. The SPK adds no firewall rules.
+
+| Option | Sender requirements |
+| --- | --- |
+| `--syslog-port` | Send one message per UDP datagram or one line per TCP message. Both transports use the selected host port and reach port 1514 inside the project. Syslog is plaintext. |
+| `--otlp-port` | Use OTLP/gRPC over TCP with mutual TLS. The collector listens internally on 4317. OTLP/HTTP is unavailable. |
+| `--trap-port` | Send SNMPv1 or v2c traps or v2c informs over UDP. This enables trapd on internal port 1162 with a persistent spool in private package storage. Polling on UDP 161 is separate. |
+
+For OTLP, configure the sender to trust the deployment CA (`root.pem`)
+and verify the collector's certificate as `log-collector.serviceradar`.
+Use this TLS server name when connecting to the NAS address. Each sender
+needs its own client certificate signed by the deployment CA and the
+corresponding private key. Provision these separately. The SPK does not
+enroll OTLP clients. Never distribute CA or collector private keys.
+
+The package tests check rendered configuration. Live ingestion still
+needs verification on DSM. After installation, send one synthetic log
+or trap per selected transport and check `in:logs time:last_15m` for
+the new message or trap OID with its timestamp. Confirm unselected
+ports remain unpublished in Container Manager. NetFlow, IPFIX and sFlow
+require StarRocks and are unavailable in this package.
 
 ## DSM compatibility
 

@@ -12,9 +12,8 @@ import re
 import tarfile
 
 import yaml
-from python.runfiles import runfiles
 
-from build.packaging.synology import wizard
+from build.packaging.synology import ingest, wizard
 
 
 # Container Manager owns the project. The package account needs no Docker access.
@@ -46,6 +45,8 @@ def pack(files):
 
 
 def install_mdex(files, web):
+    from python.runfiles import runfiles
+
     # The standard NIF can SIGILL before the web endpoint starts on non-AVX
     # CPUs. Mount upstream's same-version portable build at Rustler's path.
     archive = runfiles.Create().Rlocation(os.environ["MDEX_LEGACY"])
@@ -111,7 +112,7 @@ def bind_storage(project):
             mounts[index] = f"{wizard.DATA_ROOT}/{key}:{target}"
 
     # Bind mounts lack Docker's image-directory ownership initialization.
-    owned = {"datasvc-data", "device-enrichment-rules", "log-collector-data", "logs"}
+    owned = {"datasvc-data", "device-enrichment-rules", "log-collector-data", "logs", "trapd-data"}
     paths = {
         parts[0]
         for service in services.values()
@@ -163,7 +164,7 @@ def agent_access(services, host, lan_ip):
     web["environment"] = env + [f"{key}={value}" for key, value in settings.items()]
 
 
-def project_files(data, version, *, agent_host=None, lan_ip=None):
+def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners()):
     files = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for item in archive:
@@ -183,6 +184,11 @@ def project_files(data, version, *, agent_host=None, lan_ip=None):
     # Fresh installations have no PG16 data. Never grant containers the NAS socket.
     del services["cnpg-migrator"]
     for name, service in list(services.items()):
+        if name == "trapd":
+            if listeners.trap is None:
+                del services[name]
+                continue
+            service.pop("profiles", None)
         if service.get("profiles"):
             del services[name]
             continue
@@ -214,7 +220,10 @@ def project_files(data, version, *, agent_host=None, lan_ip=None):
             source = mount if isinstance(mount, str) else mount.get("source", "") if isinstance(mount, dict) else ""
             if isinstance(source, str) and "docker.sock" in source:
                 raise ValueError(f"{name}: Docker socket mount")
-    agent_access(services, agent_host, lan_ip)
+    if listeners.selected:
+        listeners.publish(files, services, lan_ip, agent_host)
+    if agent_host is not None or not listeners.selected:
+        agent_access(services, agent_host, lan_ip)
     bind_storage(project)
     if version == "1.15.1":
         if not services["web-ng"]["image"].endswith(":v" + version):
@@ -226,8 +235,8 @@ def project_files(data, version, *, agent_host=None, lan_ip=None):
     return files
 
 
-def package(source, version, revision, *, agent_host=None, lan_ip=None):
-    project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip)
+def package(source, version, revision, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners()):
+    project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip, listeners=listeners)
     payload = gzip.compress(pack(project), mtime=0)
     resource = {"docker-project": {"projects": [{
         "name": "serviceradar",
@@ -264,11 +273,14 @@ startable="yes"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--revision", type=int, default=1)
     parser.add_argument("--agent-host", help="DNS name served by the trusted DSM HTTPS reverse proxy")
-    parser.add_argument("--lan-ip", help="NAS LAN IPv4 address for the mTLS gateway on TCP 50052")
+    parser.add_argument("--lan-ip", help="NAS LAN IPv4 address for selected listeners or the agent gateway")
+    parser.add_argument("--syslog-port", type=int, help="publish syslog on this TCP and UDP port")
+    parser.add_argument("--otlp-port", type=int, help="publish OTLP/gRPC with mTLS on this TCP port")
+    parser.add_argument("--trap-port", type=int, help="enable trapd and publish this UDP port")
     args = parser.parse_args()
     source = args.archive
     match = re.fullmatch(r"serviceradar-compose-(\d+\.\d+\.\d+)\.tar\.gz", source.name)
@@ -280,7 +292,12 @@ def main():
         parser.error("invalid release archive checksum")
     version = match[1]
     output = source.with_name(f"ServiceRadar-{version}-{args.revision:04d}.spk")
-    content = package(data, version, args.revision, agent_host=args.agent_host, lan_ip=args.lan_ip)
+    listeners = ingest.Listeners(syslog=args.syslog_port, otlp=args.otlp_port, trap=args.trap_port)
+    try:
+        content = package(data, version, args.revision, agent_host=args.agent_host,
+                          lan_ip=args.lan_ip, listeners=listeners)
+    except ValueError as error:
+        parser.error(str(error))
     output.write_bytes(content)
     output.with_suffix(".spk.sha256").write_text(f"{hashlib.sha256(content).hexdigest()}  {output.name}\n")
     print(output)
