@@ -56,17 +56,35 @@ func expectedCollectorConfigs(primary, override string) ([]string, error) {
 	return names, nil
 }
 
+func (dest *collectorInstall) checkAccessibleDir(dir string) (string, error) {
+	cur, err := existingDestinationDir(dir, errCollectorDestinationInvalid)
+	if err != nil {
+		return "", err
+	}
+	if !dest.owner.canTraverseDir(cur) {
+		return "", fmt.Errorf("%w: collector service user cannot traverse directory %s", errCollectorDestinationInvalid, cur)
+	}
+	return cur, nil
+}
+
 func (dest *collectorInstall) checkDestinations(probe bool) error {
 	for _, dir := range []string{dest.configDir, filepath.Dir(dest.credsPath)} {
-		if err := checkDestinationDir(dir, probe, errCollectorDestinationInvalid); err != nil {
+		cur, err := dest.checkAccessibleDir(dir)
+		if err != nil {
 			return err
 		}
+		if probe {
+			if err := probeDestinationDir(cur, dir, errCollectorDestinationInvalid); err != nil {
+				return err
+			}
+		}
 	}
-	if err := checkDestinationDir(dest.certsDir, false, errCollectorDestinationInvalid); err != nil {
+	certsExisting, err := dest.checkAccessibleDir(dest.certsDir)
+	if err != nil {
 		return err
 	}
 	if probe {
-		certsWriteErr := checkDestinationDir(dest.certsDir, true, errCollectorDestinationInvalid)
+		certsWriteErr := probeDestinationDir(certsExisting, dest.certsDir, errCollectorDestinationInvalid)
 		if certsWriteErr != nil && dest.hostCerts != hostCertsComplete {
 			return certsWriteErr
 		}

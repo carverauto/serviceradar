@@ -8,3 +8,7 @@ import "os"
 func (owner fileOwner) canReadCert(_ string, _ os.FileInfo) bool {
 	return !owner.assign
 }
+
+func (owner fileOwner) canTraverseDir(_ string) bool {
+	return !owner.assign
+}

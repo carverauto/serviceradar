@@ -265,3 +265,64 @@ func TestCollectorRequiresCertificateAccessForServiceOwner(t *testing.T) {
 	require.NoError(t, os.Chmod(dir, 0o755))
 	check(hostCertsComplete)
 }
+
+func TestCollectorPreflightRequiresServiceDirectoryTraversal(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Chmod(".", 0o755))
+	for _, dir := range []string{"config", "creds", "certs"} {
+		require.NoError(t, os.Mkdir(dir, 0o755))
+	}
+	info, err := os.Stat("certs")
+	require.NoError(t, err)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	require.True(t, ok)
+	owner := fileOwner{uid: int(stat.Uid) + 1, gid: int(stat.Gid), assign: true}
+
+	newDest := func(cfg, creds, certs string) collectorInstall {
+		return collectorInstall{
+			configDir: cfg,
+			certsDir:  certs,
+			credsPath: filepath.Join(creds, defaultCollectorNATSCredsName),
+			configs:   []string{"trapd.json"},
+			hostCerts: hostCertsAbsent,
+			owner:     owner,
+		}
+	}
+
+	dest := newDest("config", "creds", "certs")
+	require.NoError(t, dest.checkDestinations(true))
+	require.NoError(t, dest.checkDestinations(false))
+
+	for _, dir := range []string{"config", "creds", "certs"} {
+		t.Run(dir, func(t *testing.T) {
+			require.NoError(t, os.Chmod(dir, 0o700))
+			t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o755)) })
+
+			for _, probe := range []bool{true, false} {
+				err := dest.checkDestinations(probe)
+				require.ErrorIs(t, err, errCollectorDestinationInvalid)
+			}
+
+			nested := newDest("config", "creds", "certs")
+			switch dir {
+			case "config":
+				nested.configDir = filepath.Join(dir, "nested")
+			case "creds":
+				nested.credsPath = filepath.Join(dir, "nested", defaultCollectorNATSCredsName)
+			case "certs":
+				nested.certsDir = filepath.Join(dir, "nested")
+			}
+			require.ErrorIs(t, nested.checkDestinations(true), errCollectorDestinationInvalid)
+		})
+	}
+
+	require.NoError(t, os.MkdirAll(filepath.Join("private", "certs"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("private", "certs"), "certs-link"))
+	require.NoError(t, os.Chmod("private", 0o700))
+	t.Cleanup(func() { require.NoError(t, os.Chmod("private", 0o755)) })
+
+	linked := newDest("config", "creds", "certs-link")
+	require.ErrorIs(t, linked.checkDestinations(true), errCollectorDestinationInvalid)
+	require.NoError(t, os.Chmod("private", 0o755))
+	require.NoError(t, linked.checkDestinations(true))
+}

@@ -48,15 +48,6 @@ func preflightAgentDestinations(opts EnrollOptions) error {
 		return err
 	}
 
-	if overridesPath := strings.TrimSpace(opts.OverridesPath); overridesPath != "" {
-		if err := checkDestinationDir(filepath.Dir(overridesPath), true, errAgentDestinationInvalid); err != nil {
-			return err
-		}
-		if err := checkDestinationTarget(overridesPath, nil, errAgentDestinationInvalid, false); err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 
@@ -79,13 +70,32 @@ func checkAgentTrustDestination(configDir string) error {
 	return nil
 }
 
+func resolveAgentCertDir(certDir string) (string, error) {
+	trimmed := strings.TrimSpace(certDir)
+	if trimmed == "" {
+		return "", nil
+	}
+	absCertDir, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("resolve certificate directory %s: %w", certDir, err)
+	}
+	return absCertDir, nil
+}
+
 func checkAgentCertDestination(certDir string) error {
-	if err := checkDestinationDir(certDir, true, errAgentDestinationInvalid); err != nil {
+	absCertDir, err := resolveAgentCertDir(certDir)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errAgentDestinationInvalid, err)
+	}
+	if absCertDir == "" {
+		return fmt.Errorf("%w: certificate directory is required", errAgentDestinationInvalid)
+	}
+	if err := checkDestinationDir(absCertDir, true, errAgentDestinationInvalid); err != nil {
 		return err
 	}
 	hasExisting := false
 	for _, name := range agentCertNames() {
-		target := filepath.Join(certDir, name)
+		target := filepath.Join(absCertDir, name)
 		if err := checkDestinationTarget(target, nil, errAgentDestinationInvalid, false); err != nil {
 			return err
 		}
@@ -107,10 +117,6 @@ func checkAgentCertDestination(certDir string) error {
 		hasExisting = true
 	}
 	if hasExisting {
-		absCertDir, err := filepath.Abs(certDir)
-		if err != nil {
-			return fmt.Errorf("%w: resolve certificate directory %s: %w", errAgentDestinationInvalid, certDir, err)
-		}
 		if err := checkDestinationDir(filepath.Dir(absCertDir), true, errAgentDestinationInvalid); err != nil {
 			return err
 		}
@@ -133,13 +139,17 @@ func backupFile(path string) (string, error) {
 // The certificate directory can be a separate mount shared with collectors.
 // Snapshot only the agent files, leaving every active file in place.
 func backupAgentCertificates(certDir string) (string, error) {
-	backup := backupName(certDir)
+	absCertDir, err := resolveAgentCertDir(certDir)
+	if err != nil {
+		return "", err
+	}
+	backup := backupName(absCertDir)
 	if backup == "" {
 		return "", nil
 	}
 	created := false
 	for _, name := range agentCertNames() {
-		src := filepath.Join(certDir, name)
+		src := filepath.Join(absCertDir, name)
 		data, err := os.ReadFile(src)
 		if os.IsNotExist(err) {
 			continue
@@ -164,7 +174,7 @@ func backupAgentCertificates(certDir string) (string, error) {
 	if !created {
 		return "", nil
 	}
-	pruneOldBackups(certDir)
+	pruneOldBackups(absCertDir)
 	return backup, nil
 }
 

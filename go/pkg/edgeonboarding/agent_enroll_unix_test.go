@@ -195,3 +195,102 @@ func TestEnrollAgentRejectsBlockedHostTrustBeforeRedemption(t *testing.T) {
 		})
 	}
 }
+
+func TestEnrollAgentRelativeCertDirMatchesPreflightAndSnapshot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory write permissions")
+	}
+	t.Setenv(onboardingTokenPrivateKeyEnv, testOnboardingTokenPrivateKey)
+	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
+
+	root := t.TempDir()
+	parent := filepath.Join(root, "mount")
+	certDir := filepath.Join(parent, "certs")
+	require.NoError(t, os.MkdirAll(certDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("prior-cert"), 0o600))
+	for _, ts := range []string{
+		"20260101-000001", "20260101-000002", "20260101-000003",
+		"20260101-000004", "20260101-000005", "20260101-000006",
+	} {
+		require.NoError(t, os.Mkdir(certDir+".bak."+ts, 0o700))
+	}
+
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, err := testAgentBundle(t, "").WriteTo(w)
+		require.NoError(t, err)
+	}))
+	defer server.Close()
+
+	token, err := EncodeToken("pkg-relative", "download-token", server.URL)
+	require.NoError(t, err)
+	opts := EnrollOptions{
+		Token:          token,
+		ConfigPath:     filepath.Join(root, "agent.json"),
+		CertDir:        ".",
+		HTTPClient:     server.Client(),
+		RestartService: noopRestartService,
+	}
+
+	t.Chdir(certDir)
+	require.NoError(t, os.Chmod(parent, 0o555))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(parent, 0o700)) })
+
+	err = EnrollAgentFromToken(t.Context(), opts)
+	require.ErrorIs(t, err, errAgentDestinationInvalid)
+	require.Zero(t, requests.Load(), "read-only snapshot parent for '.' spent a single-use token")
+
+	require.NoError(t, os.Chmod(parent, 0o700))
+	require.NoError(t, EnrollAgentFromToken(t.Context(), opts))
+	require.EqualValues(t, 1, requests.Load())
+
+	inPlace, err := filepath.Glob(filepath.Join(certDir, "..bak.*"))
+	require.NoError(t, err)
+	require.Empty(t, inPlace)
+
+	backups, err := filepath.Glob(certDir + ".bak.*")
+	require.NoError(t, err)
+	require.Len(t, backups, maxAgentAssetBackups)
+	require.NoDirExists(t, certDir+".bak.20260101-000001")
+	require.NoDirExists(t, certDir+".bak.20260101-000002")
+	require.DirExists(t, certDir+".bak.20260101-000003")
+
+	latest, err := os.ReadFile(filepath.Join(backups[len(backups)-1], "component.pem"))
+	require.NoError(t, err)
+	require.Equal(t, "prior-cert", string(latest))
+}
+
+func TestEnrollAgentIgnoresUnusedReadOnlyOverridesPath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory write permissions")
+	}
+	t.Setenv(onboardingTokenPrivateKeyEnv, testOnboardingTokenPrivateKey)
+	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
+
+	root := t.TempDir()
+	overridesDir := filepath.Join(root, "readonly-overrides")
+	require.NoError(t, os.Mkdir(overridesDir, 0o555))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(overridesDir, 0o700)) })
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := testAgentBundle(t, "").WriteTo(w)
+		require.NoError(t, err)
+	}))
+	defer server.Close()
+
+	token, err := EncodeToken("pkg-overrides", "download-token", server.URL)
+	require.NoError(t, err)
+	configPath := filepath.Join(root, "agent.json")
+	certDir := filepath.Join(root, "certs")
+	require.NoError(t, EnrollAgentFromToken(t.Context(), EnrollOptions{
+		Token:          token,
+		ConfigPath:     configPath,
+		CertDir:        certDir,
+		OverridesPath:  filepath.Join(overridesDir, "kv-overrides.env"),
+		HTTPClient:     server.Client(),
+		RestartService: noopRestartService,
+	}))
+	require.FileExists(t, configPath)
+	require.FileExists(t, filepath.Join(certDir, "component.pem"))
+}

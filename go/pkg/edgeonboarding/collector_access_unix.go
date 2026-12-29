@@ -15,7 +15,7 @@ func (owner fileOwner) canReadCert(path string, info os.FileInfo) bool {
 	if !owner.assign {
 		return true
 	}
-	if !owner.hasPermission(info, 0o4) || !owner.canTraverse(filepath.Dir(path)) {
+	if !owner.hasPermission(info, 0o4) || !owner.canTraverseDir(filepath.Dir(path)) {
 		return false
 	}
 	resolved, err := filepath.EvalSymlinks(path)
@@ -24,6 +24,21 @@ func (owner fileOwner) canReadCert(path string, info os.FileInfo) bool {
 	}
 	dir := filepath.Dir(resolved)
 	return dir == filepath.Dir(path) || owner.canTraverse(dir)
+}
+
+func (owner fileOwner) canTraverseDir(dir string) bool {
+	if !owner.assign {
+		return true
+	}
+	clean := filepath.Clean(dir)
+	if !owner.canTraverse(clean) {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return false
+	}
+	return resolved == clean || owner.canTraverse(resolved)
 }
 
 func (owner fileOwner) canTraverse(dir string) bool {

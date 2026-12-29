@@ -65,38 +65,47 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-func checkDestinationDir(dir string, probe bool, invalid error) error {
+func existingDestinationDir(dir string, invalid error) (string, error) {
 	for cur := filepath.Clean(dir); ; cur = filepath.Dir(cur) {
 		info, err := os.Stat(cur)
 		if err == nil {
 			if !info.IsDir() {
-				return fmt.Errorf("%w: %s is not a directory", invalid, cur)
+				return "", fmt.Errorf("%w: %s is not a directory", invalid, cur)
 			}
-			if !probe {
-				return nil
-			}
-			// Probe the nearest existing directory with the same operation
-			// as writeFile. Mode bits alone miss read-only mounts.
-			file, err := os.CreateTemp(cur, ".srctl-check-*")
-			if err == nil {
-				err = errors.Join(file.Close(), os.Remove(file.Name()))
-			}
-			if err != nil {
-				return fmt.Errorf("%w: write directory %s: %w", invalid, dir, err)
-			}
-			return nil
+			return cur, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: check directory %s: %w", invalid, dir, err)
+			return "", fmt.Errorf("%w: check directory %s: %w", invalid, dir, err)
 		}
 		if _, lerr := os.Lstat(cur); lerr == nil {
-			return fmt.Errorf("%w: %s is not a directory", invalid, cur)
+			return "", fmt.Errorf("%w: %s is not a directory", invalid, cur)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return fmt.Errorf("%w: check directory %s: %w", invalid, dir, err)
+			return "", fmt.Errorf("%w: check directory %s: %w", invalid, dir, err)
 		}
 	}
+}
+
+func probeDestinationDir(existingDir, requestedDir string, invalid error) error {
+	// Probe the nearest existing directory with the same operation
+	// as writeFile. Mode bits alone miss read-only mounts.
+	file, err := os.CreateTemp(existingDir, ".srctl-check-*")
+	if err == nil {
+		err = errors.Join(file.Close(), os.Remove(file.Name()))
+	}
+	if err != nil {
+		return fmt.Errorf("%w: write directory %s: %w", invalid, requestedDir, err)
+	}
+	return nil
+}
+
+func checkDestinationDir(dir string, probe bool, invalid error) error {
+	cur, err := existingDestinationDir(dir, invalid)
+	if err != nil || !probe {
+		return err
+	}
+	return probeDestinationDir(cur, dir, invalid)
 }
 
 func checkDestinationTarget(target string, conflict, invalid error, skipOverwrite bool) error {
