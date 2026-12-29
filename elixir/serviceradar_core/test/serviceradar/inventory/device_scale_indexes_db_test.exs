@@ -119,13 +119,19 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     )
 
     assert_plan_uses_index(
-      ~s|in:devices ip:"10.0.10.0/24" limit:100|,
+      "in:devices limit:100",
+      "ocsf_devices_default_list_order_live_idx",
+      ["Index Only Scan", "Index Scan"]
+    )
+
+    assert_plan_uses_index(
+      ~s|in:devices ip:"10.0.10.0/24" sort:hostname:asc limit:100|,
       "ocsf_devices_primary_ip_inet_gist_idx",
       ["Bitmap Index Scan", "Index Scan"]
     )
 
     assert_plan_uses_index(
-      "in:devices ip:10.0.10.10-10.0.10.50 limit:100",
+      "in:devices ip:10.0.10.10-10.0.10.50 sort:hostname:asc limit:100",
       "ocsf_devices_primary_ip_inet_gist_idx",
       ["Bitmap Index Scan", "Index Scan"]
     )
