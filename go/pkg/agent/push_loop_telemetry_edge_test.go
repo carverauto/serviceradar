@@ -194,9 +194,9 @@ func TestPushAddonTelemetryCoalescesDrainedEnvelopesIntoOneRecord(t *testing.T) 
 		wantDropped += uint64(i % 3)
 	}
 	require.EqualValues(t, count, batches[0].GetCounters().GetReceived())
-	require.EqualValues(t, wantFiltered, batches[0].GetCounters().GetFiltered())
+	require.Equal(t, wantFiltered, batches[0].GetCounters().GetFiltered())
 	require.EqualValues(t, count, batches[0].GetCounters().GetEmitted())
-	require.EqualValues(t, wantDropped, batches[0].GetCounters().GetDropped())
+	require.Equal(t, wantDropped, batches[0].GetCounters().GetDropped())
 	require.EqualValues(t, count-1, batches[0].GetCounters().GetQueueDepth(), "queue_depth keeps the latest gauge value")
 
 	// Input batch must not have been mutated by coalescing.

@@ -100,8 +100,6 @@ func (item telemetryEdgeItem) records() int {
 	return len(item.batch.GetRecords())
 }
 
-var deterministicTelemetryMarshal = proto.MarshalOptions{Deterministic: true}
-
 // coalesceTelemetryItems merges items that share the same producer identity and
 // source into fresh TelemetryBatch structs so the spool packs as many records
 // as fit per EdgeRecordV1 instead of fsyncing one record per drained envelope.
@@ -148,7 +146,7 @@ func coalesceTelemetryItems(items []telemetryEdgeItem) []telemetryEdgeItem {
 }
 
 func telemetryCoalesceKey(item telemetryEdgeItem) (string, bool) {
-	sourceBytes, err := deterministicTelemetryMarshal.Marshal(item.batch.GetSource())
+	sourceBytes, err := (proto.MarshalOptions{Deterministic: true}).Marshal(item.batch.GetSource())
 	if err != nil {
 		return "", false
 	}

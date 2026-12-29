@@ -17,14 +17,14 @@
 package agent
 
 import (
-	"errors"
+	"context"
 	"math"
 	"testing"
 	"time"
 )
 
 func TestNextManagedCertificatePolicyBackoff(t *testing.T) {
-	errBoom := errors.New("policy signature invalid")
+	errBoom := context.DeadlineExceeded
 
 	cases := []struct {
 		name    string
