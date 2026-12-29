@@ -235,6 +235,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     {:noreply, InterfaceRuntime.flush_interface_metrics(socket, token, srql_module())}
   end
 
+  def handle_info({:refresh_gnmi_interface_metrics, uid}, socket) do
+    socket = assign(socket, :gnmi_metrics_refresh_timer, nil)
+
+    if uid == socket.assigns.device_uid and
+         socket.assigns.active_tab == "interfaces" and
+         DeviceTabRuntime.gnmi_streaming_active?(socket.assigns.network_interfaces) do
+      {:noreply, DeviceTabRuntime.begin_interface_metrics_refresh(socket, uid, srql_module())}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_info(msg, socket) do
     Logger.debug(fn ->
       "[DeviceLive.Show] unhandled message summary: " <> inspect(summarize_unhandled_msg(msg))
@@ -376,7 +388,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
          favorited_count: MapSet.size(socket.assigns.favorited_interfaces)
        })
        |> assign(:interface_metrics_loading, false)
-       |> assign(:interface_metrics_request_ref, nil)}
+       |> assign(:interface_metrics_request_ref, nil)
+       |> DeviceTabRuntime.schedule_gnmi_live_refresh()}
     else
       {:noreply, socket}
     end
@@ -1308,9 +1321,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:has_mtr, false)
     |> assign(:discovery_job, nil)
     |> assign(:favorited_interfaces, MapSet.new())
+    |> DeviceTabRuntime.cancel_gnmi_live_refresh()
     |> assign(:interface_metrics, nil)
     |> assign(:interface_metrics_loading, false)
     |> assign(:interface_metrics_request_ref, nil)
+    |> assign(:interface_metrics_time_range, nil)
     |> assign(:metrics_enabled_interfaces, MapSet.new())
     |> assign(:ip_aliases, [])
     |> assign(:ip_alias_error, nil)
@@ -1690,6 +1705,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
     socket =
       socket
+      |> then(fn s -> if tab == "interfaces", do: s, else: DeviceTabRuntime.cancel_gnmi_live_refresh(s) end)
       |> DeviceTabRuntime.reload_for_active_tab(tab, uid, nil, srql_module(), tab_runtime_opts())
       |> DeviceTabRuntime.maybe_load_mtr_for_active_tab(tab)
 
@@ -1698,6 +1714,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
      |> assign(:active_tab, tab)
      |> assign(:srql, srql)
      |> push_patch(to: path, replace: true)}
+  end
+
+  def handle_event("set_interface_metrics_time_range", %{"range" => range}, socket)
+      when range in ~w(last_15m last_1h last_6h last_24h) do
+    socket =
+      socket
+      |> assign(:interface_metrics_time_range, range)
+      |> DeviceTabRuntime.begin_interface_metrics_refresh(
+        socket.assigns.device_uid,
+        srql_module(),
+        force: true
+      )
+
+    {:noreply, socket}
+  end
+
+  def handle_event("set_interface_metrics_time_range", _params, socket) do
+    {:noreply, socket}
   end
 
   def handle_event("run_mtr", _params, socket) do

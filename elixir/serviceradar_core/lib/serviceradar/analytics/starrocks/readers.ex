@@ -196,7 +196,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
         :flows
 
       e
-      when e in ~w(timeseries_metrics timeseries snmp_metrics snmp rperf_metrics rperf netperf_metrics netperf
+      when e in ~w(timeseries_metrics timeseries snmp_metrics snmp gnmi_metrics gnmi_metric gnmi rperf_metrics rperf netperf_metrics netperf
                    timeseries_metric_interface_hourly timeseries_metrics_interface_hourly
                    interface_timeseries_metrics_hourly interface_metrics_hourly
                    timeseries_metric_disk_hourly timeseries_metrics_disk_hourly

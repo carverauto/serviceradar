@@ -87,6 +87,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:interface_metrics, nil)
     |> assign(:interface_metrics_loading, false)
     |> assign(:interface_metrics_request_ref, nil)
+    |> assign(:interface_metrics_time_range, nil)
+    |> assign(:gnmi_metrics_refresh_timer, nil)
     |> assign(:metrics_enabled_interfaces, MapSet.new())
     |> assign(:interface_metrics_busy, false)
     |> assign(:interface_metrics_pending, %{})

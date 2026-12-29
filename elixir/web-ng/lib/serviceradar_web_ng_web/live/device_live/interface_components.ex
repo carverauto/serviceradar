@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:device_uid, :string, required: true)
   attr(:timezone, :string, required: true)
   attr(:interface_metrics, :map, default: nil)
+  attr(:interface_metrics_time_range, :string, default: nil)
   attr(:loading, :boolean, default: false)
   attr(:metrics_loading, :boolean, default: false)
   attr(:discovery_job, :any, default: nil)
@@ -82,6 +83,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
     <.gnmi_telemetry_card
       :if={!@loading}
       device_uid={@device_uid}
+      interfaces={@interfaces}
       gnmi_context={@gnmi_context}
       can_probe_gnmi={@can_probe_gnmi}
       gnmi_probe_loading={@gnmi_probe_loading}
@@ -94,6 +96,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
     <InterfaceMetricsSection.interface_metrics_section
       :if={!@loading && @interface_metrics}
       metrics={@interface_metrics}
+      time_range={@interface_metrics_time_range}
       can_edit={@can_edit}
       device_uid={@device_uid}
       timezone={@timezone}
@@ -431,6 +434,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   end
 
   attr(:device_uid, :string, required: true)
+  attr(:interfaces, :list, default: [])
   attr(:gnmi_context, :map, default: nil)
   attr(:can_probe_gnmi, :boolean, default: false)
   attr(:gnmi_probe_loading, :boolean, default: false)
@@ -443,6 +447,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
     assignment = get_in(assigns.gnmi_context || %{}, [:assignment])
     capabilities = assigns.gnmi_probe_result || (assigns.gnmi_context && assigns.gnmi_context[:capabilities])
     has_caps = is_map(capabilities) and map_size(capabilities) > 0
+    streaming = gnmi_streaming_summary(assigns.interfaces)
 
     assigns =
       assigns
@@ -450,10 +455,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
       |> assign(:assignment, assignment)
       |> assign(:capabilities, capabilities)
       |> assign(:has_caps, has_caps)
+      |> assign(:streaming, streaming)
 
     ~H"""
     <div
-      :if={@candidate || @assignment || @can_probe_gnmi || @has_caps || @gnmi_probe_error}
+      :if={
+        @candidate || @assignment || @can_probe_gnmi || @has_caps || @gnmi_probe_error ||
+          @streaming.count > 0
+      }
       id="device-gnmi-panel"
       class="mb-4 rounded-xl border border-sr-line bg-sr-surface p-4 space-y-3"
     >
@@ -461,6 +470,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
         <div class="flex flex-wrap items-center gap-2">
           <.icon name="hero-cpu-chip" class="size-4 text-sr-brand" />
           <span class="text-sm font-semibold">gNMI Streaming Telemetry</span>
+          <.ui_badge
+            :if={@streaming.count > 0}
+            id="gnmi-streaming-live-badge"
+            variant="success"
+            size="xs"
+          >
+            Streaming · {@streaming.count} interface(s) · {@streaming.metric_count} metric(s)
+          </.ui_badge>
           <.ui_badge
             :if={@candidate}
             id="gnmi-candidate-badge"
@@ -471,7 +488,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
             gNMI Candidate <span :if={@candidate["port"]}> · :{@candidate["port"]}</span>
           </.ui_badge>
           <.ui_badge
-            :if={@assignment}
+            :if={@assignment && !(@assignment.sync_status == :pending && @streaming.count > 0)}
             id="gnmi-assignment-status-badge"
             variant={gnmi_sync_variant(@assignment.sync_status)}
             size="xs"
@@ -511,8 +528,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
         </div>
       </div>
 
-      <div :if={@assignment} class="flex flex-wrap items-center gap-4 text-xs text-sr-muted">
-        <span :if={@assignment.last_puback_at}>
+      <div
+        :if={@assignment || @streaming.last_observed_at}
+        class="flex flex-wrap items-center gap-4 text-xs text-sr-muted"
+      >
+        <span :if={@streaming.last_observed_at}>
+          Last sample:
+          <.user_time
+            id={"device-gnmi-sample-#{@device_uid}"}
+            value={@streaming.last_observed_at}
+            timezone={@timezone}
+            style={:compact}
+          />
+        </span>
+        <span :if={@assignment && @assignment.last_puback_at}>
           Last PubAck:
           <.user_time
             id={"device-gnmi-puback-#{@device_uid}"}
@@ -521,10 +550,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
             style={:compact}
           />
         </span>
-        <span :if={@assignment.gap_count > 0} class="text-warning">
+        <span :if={@assignment && @assignment.gap_count > 0} class="text-warning">
           Gaps: {@assignment.gap_count}
         </span>
-        <span :if={@assignment.redacted_error} class="text-error">
+        <span :if={@assignment && @assignment.redacted_error} class="text-error">
           {@assignment.redacted_error}
         </span>
       </div>
@@ -604,6 +633,38 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   defp gnmi_sync_variant(:failed), do: "error"
   defp gnmi_sync_variant(:pending), do: "warning"
   defp gnmi_sync_variant(_), do: "ghost"
+
+  defp gnmi_streaming_summary(interfaces) when is_list(interfaces) do
+    gnmi_ifaces =
+      Enum.filter(interfaces, fn iface ->
+        is_map(iface) and
+          (Map.get(iface, "gnmi_available") == true or
+             Map.get(iface, "telemetry_source") in ["gnmi", :gnmi])
+      end)
+
+    metric_count =
+      gnmi_ifaces
+      |> Enum.flat_map(&List.wrap(Map.get(&1, "gnmi_metrics_available")))
+      |> Enum.map(&to_string/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+      |> length()
+
+    last_observed_at =
+      gnmi_ifaces
+      |> Enum.map(&Map.get(&1, "gnmi_last_observed_at"))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.sort(:desc)
+      |> List.first()
+
+    %{
+      count: length(gnmi_ifaces),
+      metric_count: metric_count,
+      last_observed_at: last_observed_at
+    }
+  end
+
+  defp gnmi_streaming_summary(_), do: %{count: 0, metric_count: 0, last_observed_at: nil}
 
   defp cap_val(map, key) when is_map(map) do
     Map.get(map, key) || Map.get(map, Atom.to_string(key))

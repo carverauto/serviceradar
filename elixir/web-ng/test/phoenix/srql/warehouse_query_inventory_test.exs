@@ -210,6 +210,17 @@ defmodule ServiceRadarWebNGWeb.SRQL.WarehouseQueryInventoryTest do
        fn -> capture(fn -> InterfaceData.load_interfaces(CapturingSRQL, @device, @scope) end) end},
       {"InterfaceLive.MetricsQuery.build_snmp_counter_query/4",
        fn -> [MetricsQuery.build_snmp_counter_query(@device, 3, ["ifHCInOctets", "ifHCOutOctets"], [])] end},
+      {"InterfaceLive.MetricsQuery gNMI counter and gauge queries",
+       fn ->
+         [
+           MetricsQuery.build_gnmi_counter_query(@device, "Ethernet1/1", [
+             "gnmi.interface.in_octets",
+             "gnmi.interface.out_octets"
+           ]),
+           MetricsQuery.build_gnmi_errors_query(@device, "Ethernet1/1"),
+           MetricsQuery.build_gnmi_gauge_query(@device, "Ethernet1/1", ["gnmi.interface.mtu"])
+         ]
+       end},
       {"DeviceLive.SysmonMetrics.load_metric_sections/4 and load_process_metrics/3",
        fn ->
          filters = [~s|uid:"#{@device}"|]

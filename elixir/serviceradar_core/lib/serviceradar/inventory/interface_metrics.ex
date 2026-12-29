@@ -207,10 +207,15 @@ defmodule ServiceRadar.Inventory.InterfaceMetrics do
   def event_severity(config), do: Map.get(@severity_names, event_severity_id(config), "unknown")
 
   @doc "The metric source that owns a chart group, by its stored counter names."
-  @spec group_source(map()) :: :sysmon | :snmp
+  @spec group_source(map()) :: :sysmon | :gnmi | :snmp
   def group_source(group) do
     metrics = group["metrics"] || group[:metrics] || []
-    if metrics != [] and Enum.all?(metrics, &agent_counter?/1), do: :sysmon, else: :snmp
+
+    cond do
+      metrics != [] and Enum.all?(metrics, &agent_counter?/1) -> :sysmon
+      metrics != [] and Enum.all?(metrics, &String.starts_with?(to_string(&1), "gnmi.")) -> :gnmi
+      true -> :snmp
+    end
   end
 
   @doc "Whether the caller set the SNMP selection, as opposed to inheriting create defaults."

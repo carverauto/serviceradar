@@ -152,6 +152,20 @@
       ]
     },
     {
+      "id": "metrics.gnmi.rate_by_metric_name.one_device",
+      "query": "in:gnmi_metrics {window_main} device_id:\"sr:parity-dev-a\" interface:\"Ethernet1/1\" metric_name:[\"gnmi.interface.in_octets\",\"gnmi.interface.out_octets\"] bucket:5m agg:rate series:metric_name limit:500",
+      "sources": [
+        "elixir/web-ng/lib/serviceradar_web_ng_web/live/interface_live/metrics_query.ex"
+      ]
+    },
+    {
+      "id": "metrics.gnmi.avg_by_metric_name.one_device",
+      "query": "in:gnmi_metrics {window_main} device_id:\"sr:parity-dev-a\" interface:\"Ethernet1/1\" metric_name:[\"gnmi.interface.mtu\"] bucket:5m agg:avg series:metric_name limit:500",
+      "sources": [
+        "elixir/web-ng/lib/serviceradar_web_ng_web/live/interface_live/metrics_query.ex"
+      ]
+    },
+    {
       "id": "metrics.sysmon.legacy_cpu.rows",
       "query": "in:cpu {window_main} host_id:host01.example.com core_id:0 sort:host_id:asc,timestamp:desc limit:20"
     },
