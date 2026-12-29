@@ -184,6 +184,41 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     end
   end
 
+  test "recognizes quoted attributes, multiline raw tags, and multiline code spans once" do
+    content = """
+    Example <span title="<!-- draft -->">
+
+    <script
+     type="text/plain">
+
+    ![hidden](/hidden.svg)
+
+    </script>
+
+    Use `foo
+    <!--` here.
+
+    # Upgrade
+
+    [Docs](https://example.org/docs)
+
+    -->
+    """
+
+    for document <- render_both(content) do
+      assert Enum.empty?(LazyHTML.query(document, "img, script, span"))
+      assert document |> LazyHTML.query("h1") |> Enum.map(&LazyHTML.text/1) == ["Upgrade"]
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/docs"]
+      assert document |> LazyHTML.query("code") |> LazyHTML.text() == "foo <!--"
+
+      text = LazyHTML.text(document)
+      refute text =~ "SRMD"
+      assert text =~ ~s{Example <span title="<!-- draft -->">}
+      assert text =~ ~s{type="text/plain">}
+      assert text =~ "![hidden](/hidden.svg)"
+    end
+  end
+
   test "renders checkboxes for both tight and loose task lists" do
     content = """
     - [X] **tight done**

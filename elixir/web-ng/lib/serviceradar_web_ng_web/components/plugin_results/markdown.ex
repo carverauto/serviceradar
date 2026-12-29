@@ -1,9 +1,7 @@
 defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @moduledoc false
 
-  alias EarmarkParser.AstRenderer
   alias EarmarkParser.Block
-  alias EarmarkParser.Context
   alias EarmarkParser.Options
   alias EarmarkParser.Parser
   alias Phoenix.HTML.Safe
@@ -14,15 +12,11 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @line_break ~r/\r?\n/
   @quote_marker ~r/\A[ ]{0,3}>(?: )?/
   @list_prefix ~r/\A[ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/
+  @leading_ws ~r/\A[ \t]++/
+  @tag_start ~r/\A<[A-Za-z][A-Za-z0-9-]*+(?:\s|\/[A-Za-z_:]|\/?>)/
   @comment_closer ~r/-->/
   @cdata_closer ~r/\]\]>/
   @pi_closer ~r/\?>/
-  @raw_open_line ~r"""
-  \A<(script|style|textarea)
-  (?:(?:\s++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
-    (?:\s*+=\s*+(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s"'=<>`]++))?
-  )*+\h*+>
-  """ix
   @raw_element_name ~r/\A<(script|style|textarea)(?=[\s\/>])/i
   @raw_closers %{
     "script" => ~r/<\/script[ \t]*+>/i,
@@ -34,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @html_open_tag ~r"""
   \A<[A-Za-z][A-Za-z0-9-]*+
   (?:(?:\s++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
-    (?:\s*+=\s*+(?:"[^"]*+"|'[^']*+'|[^\s"'=<>`]++))?
+    (?:\s*+=\s*+(?:"(?:(?!\r?\n\h*+\r?\n)[^"])*+"|'(?:(?!\r?\n\h*+\r?\n)[^'])*+'|[^\s"'=<>`]++))?
   )*+\s*+\/?+>
   """x
   @uri_autolink ~r/\A<((?:https?:\/\/|mailto:|tel:)[^\x00-\x20<>]++)>/i
@@ -45,42 +39,26 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     (?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)++
   )>
   """x
-  @plain_chunk ~r/\A[^<`\\]++/
+  @plain_chunk ~r/\A[^\n<`\\]++/
+  @safe_url_prefixes ["#", "/", "http://", "https://", "mailto:", "tel:"]
 
   def to_html(content) when is_binary(content) do
     options = Options.normalize(%Options{breaks: true, gfm_tables: true})
-    raw_lines = String.split(content, ~r/\r\n?|\n/)
+    {first_blocks, _, _, _} = content |> String.split(~r/\r\n?|\n/) |> Parser.parse(options, true)
+    code_lines = collect_code_lines(first_blocks, MapSet.new())
+    {source, tokens} = protect_source(content, code_lines)
+
+    case EarmarkParser.as_ast(source, breaks: true, gfm_tables: true) do
+      {:ok, nodes, _} -> {:safe, Enum.map(nodes, &render_node(&1, tokens, :prose))}
+      {:error, _, _} -> Phoenix.HTML.html_escape(content)
+    end
+  end
+
+  defp protect_source(content, code_lines) do
     prefix = unique_token_prefix(content, 0)
-    {first_blocks, links, footnotes, first_options} = Parser.parse(raw_lines, options, true)
-
-    state = %{
-      code_lines: collect_code_lines(first_blocks, MapSet.new()),
-      prefix: prefix,
-      tokens: %{},
-      missing: MapSet.new()
-    }
-
-    {blocks, links, footnotes, final_options, tokens} =
-      case shield_delimited_lines(Enum.with_index(raw_lines, 1), state, []) do
-        {^raw_lines, tokens} ->
-          {first_blocks, links, footnotes, first_options, tokens}
-
-        {shielded_lines, tokens} ->
-          {parsed_blocks, parsed_links, parsed_footnotes, parsed_options} = Parser.parse(shielded_lines, options, true)
-          {parsed_blocks, parsed_links, parsed_footnotes, parsed_options, tokens}
-      end
-
-    {blocks, tokens} = protect_blocks(blocks, prefix, tokens)
-
-    context =
-      %Context{options: final_options, links: links}
-      |> Context.update_context()
-      |> Map.put(:footnotes, footnotes)
-      |> Map.put(:options, final_options)
-
-    rendered = AstRenderer.render(blocks, context)
-    token_state = %{regex: ~r/#{prefix}\d+X/, entries: tokens}
-    {:safe, Enum.map(rendered.value, &render_node(&1, token_state, :prose))}
+    state = %{code_lines: code_lines, prefix: prefix, tokens: %{}, missing: MapSet.new()}
+    {chunks, state} = scan_source(content, 1, true, {0, 0}, state, [])
+    {chunks |> Enum.reverse() |> IO.iodata_to_binary(), %{regex: ~r/#{prefix}\d+X/, entries: state.tokens}}
   end
 
   defp unique_token_prefix(content, n) do
@@ -107,317 +85,309 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     end)
   end
 
-  defp shield_delimited_lines([], %{tokens: tokens}, acc), do: {Enum.reverse(acc), tokens}
+  defp scan_source("", _lnb, _line_start?, _ctx, state, acc), do: {acc, state}
 
-  defp shield_delimited_lines([{line, lnb} | rest], state, acc) do
-    if MapSet.member?(state.code_lines, lnb) or not String.contains?(line, "<") do
-      shield_delimited_lines(rest, state, [line | acc])
+  defp scan_source(rest, lnb, true, _ctx, state, acc) do
+    if MapSet.member?(state.code_lines, lnb) do
+      {line, sep, tail} = split_first_line(rest)
+      scan_source(tail, if(sep == "", do: lnb, else: lnb + 1), true, {0, 0}, state, [sep, line | acc])
     else
-      shield_line_openers(line, rest, state, container_metrics(line), [], acc)
+      {prefix_str, body, ctx} = parse_container_prefix(rest)
+      scan_source(body, lnb, false, ctx, state, if(prefix_str == "", do: acc, else: [prefix_str | acc]))
     end
   end
 
-  defp shield_line_openers(rest_line, rest_lines, state, {q, ind} = metrics, line_acc, acc) do
-    case scan_delimited_in_line(rest_line, state.prefix, line_acc, state.tokens) do
-      {:done, line_chunks, tokens} ->
-        out_line = line_chunks |> Enum.reverse() |> IO.iodata_to_binary()
-        shield_delimited_lines(rest_lines, %{state | tokens: tokens}, [out_line | acc])
+  defp scan_source(<<"\\\\", t::binary>>, l, false, c, s, a), do: scan_source(t, l, false, c, s, ["\\\\" | a])
+  defp scan_source(<<"\\`", t::binary>>, l, false, c, s, a), do: scan_source(t, l, false, c, s, ["\\`" | a])
+  defp scan_source(<<"\\", t::binary>>, l, false, c, s, a), do: scan_source(t, l, false, c, s, ["\\" | a])
+  defp scan_source(<<"\n", t::binary>>, l, false, _c, s, a), do: scan_source(t, l + 1, true, {0, 0}, s, ["\n" | a])
 
-      {:open, line_chunks, open_tail, fallback_raw, closer_regex, tokens} ->
-        case find_closing_line(rest_lines, closer_regex, q, state.missing) do
-          {:ok, middle, {close_prefix, close_body, close_end}, after_lines} ->
-            {line_chunks, tokens} = put_entry({:literal, open_tail}, state.prefix, line_chunks, tokens)
-            first_line = line_chunks |> Enum.reverse() |> IO.iodata_to_binary()
-            {acc, tokens} = emit_middle_lines(middle, ind, state.prefix, [first_line | acc], tokens)
-            {close_head, suffix} = split_at_byte(close_body, close_end)
-            {close_chunks, tokens} = shield_prefixed_chunk(close_prefix, close_head, ind, state.prefix, tokens)
-            shield_line_openers(suffix, after_lines, %{state | tokens: tokens}, metrics, close_chunks, acc)
+  defp scan_source(<<"`", _::binary>> = rest, lnb, false, ctx, state, acc) do
+    chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
+    {shielded, state} = shield_code_span(chunk, state)
+    next_lnb = lnb + count_newlines(chunk)
+    scan_source(drop_prefix(rest, chunk), next_lnb, String.ends_with?(chunk, "\n"), ctx, state, [shielded | acc])
+  end
 
-          :none ->
-            missing = if q == 0, do: MapSet.put(state.missing, closer_regex), else: state.missing
-            after_fallback = drop_prefix(open_tail, fallback_raw)
-            next_state = %{state | tokens: tokens, missing: missing}
-            shield_line_openers(after_fallback, rest_lines, next_state, metrics, [fallback_raw | line_chunks], acc)
+  defp scan_source(<<"<", _::binary>> = rest, lnb, false, ctx, state, acc) do
+    {raw, entry, state} = match_angle_token(rest, ctx, state)
+    {acc, state} = put_token(entry, ctx, state, acc)
+    next_lnb = lnb + count_newlines(raw)
+    scan_source(drop_prefix(rest, raw), next_lnb, String.ends_with?(raw, "\n"), ctx, state, acc)
+  end
+
+  defp scan_source(rest, lnb, false, ctx, state, acc) do
+    chunk = run_match(@plain_chunk, rest)
+    scan_source(drop_prefix(rest, chunk), lnb, false, ctx, state, [chunk | acc])
+  end
+
+  defp shield_code_span(chunk, state) do
+    if String.contains?(chunk, "\n") and String.contains?(chunk, "<") do
+      {[key], state} = put_entry({:literal, "<"}, state, [])
+      {String.replace(chunk, "<", key), state}
+    else
+      {chunk, state}
+    end
+  end
+
+  defp match_angle_token(rest, ctx, state) do
+    case Regex.run(@uri_autolink, rest) do
+      [raw, url] -> {raw, {:autolink, raw, url, url}, state}
+      nil -> match_html_or_email(rest, ctx, state)
+    end
+  end
+
+  defp match_html_or_email(<<"<!--", _::binary>> = r, c, s), do: match_delimited(r, 4, @comment_closer, "<", c, s)
+  defp match_html_or_email(<<"<![CDATA[", _::binary>> = r, c, s), do: match_delimited(r, 9, @cdata_closer, "<", c, s)
+  defp match_html_or_email(<<"<?", _::binary>> = r, c, s), do: match_delimited(r, 2, @pi_closer, "<", c, s)
+
+  defp match_html_or_email(rest, ctx, state) do
+    case run_match(@html_decl, rest) || run_match(@html_close_tag, rest) do
+      raw when is_binary(raw) -> {raw, {:literal, raw}, state}
+      nil -> match_open_tag_or_email(rest, ctx, state)
+    end
+  end
+
+  defp match_open_tag_or_email(rest, ctx, state) do
+    case match_open_tag(rest, ctx) do
+      open_tag when is_binary(open_tag) ->
+        maybe_match_raw_element(rest, open_tag, ctx, state)
+
+      nil ->
+        case Regex.run(@email_autolink, rest) do
+          [raw, email] -> {raw, {:autolink, raw, "mailto:" <> email, email}, state}
+          nil -> {"<", {:literal, "<"}, state}
         end
     end
   end
 
-  defp scan_delimited_in_line("", _prefix, acc, tokens), do: {:done, acc, tokens}
-  defp scan_delimited_in_line(<<"\\\\", t::binary>>, p, acc, tk), do: scan_delimited_in_line(t, p, ["\\\\" | acc], tk)
-  defp scan_delimited_in_line(<<"\\`", t::binary>>, p, acc, tk), do: scan_delimited_in_line(t, p, ["\\`" | acc], tk)
-  defp scan_delimited_in_line(<<"\\", t::binary>>, p, acc, tk), do: scan_delimited_in_line(t, p, ["\\" | acc], tk)
-
-  defp scan_delimited_in_line(<<"`", _::binary>> = rest, prefix, acc, tokens) do
-    chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
-    scan_delimited_in_line(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
+  defp maybe_match_raw_element(rest, open_tag, ctx, state) do
+    with false <- String.ends_with?(open_tag, "/>"),
+         [_, tag] <- Regex.run(@raw_element_name, open_tag) do
+      closer = Map.fetch!(@raw_closers, String.downcase(tag))
+      match_delimited(rest, byte_size(open_tag), closer, open_tag, ctx, state)
+    else
+      _ -> {open_tag, {:literal, open_tag}, state}
+    end
   end
 
-  defp scan_delimited_in_line(<<"<", _::binary>> = rest, prefix, acc, tokens) do
-    case match_delimited_opener(rest) do
-      {:closed, raw} ->
-        {acc, tokens} = put_entry({:literal, raw}, prefix, acc, tokens)
-        scan_delimited_in_line(drop_prefix(rest, raw), prefix, acc, tokens)
-
-      {:open, fallback_raw, closer_regex} ->
-        {:open, acc, rest, fallback_raw, closer_regex, tokens}
+  defp match_delimited(rest, open_len, closer_regex, fallback, {quotes, _} = ctx, state) do
+    case find_delimited(rest, open_len, closer_regex, ctx, state) do
+      {:ok, raw} ->
+        {raw, {:literal, raw}, state}
 
       :none ->
-        scan_delimited_in_line(drop_prefix(rest, "<"), prefix, ["<" | acc], tokens)
+        missing = if quotes == 0, do: MapSet.put(state.missing, closer_regex), else: state.missing
+        {fallback, {:literal, fallback}, %{state | missing: missing}}
     end
   end
 
-  defp scan_delimited_in_line(rest, prefix, acc, tokens) do
-    chunk = run_match(@plain_chunk, rest)
-    scan_delimited_in_line(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
-  end
+  defp match_open_tag(rest, {quotes, _} = ctx) do
+    if Regex.match?(@tag_start, rest) do
+      {first_line, sep, _tail} = split_first_line(rest)
 
-  defp match_delimited_opener(<<"<!--", _::binary>> = rest) do
-    match_same_line_close(rest, 4, @comment_closer, "<!--")
-  end
-
-  defp match_delimited_opener(<<"<![CDATA[", _::binary>> = rest) do
-    match_same_line_close(rest, 9, @cdata_closer, "<![CDATA[")
-  end
-
-  defp match_delimited_opener(<<"<?", _::binary>> = rest) do
-    match_same_line_close(rest, 2, @pi_closer, "<?")
-  end
-
-  defp match_delimited_opener(rest) do
-    case Regex.run(@raw_open_line, rest) do
-      [open_tag, tag] ->
-        closer = Map.fetch!(@raw_closers, String.downcase(tag))
-        match_same_line_close(rest, byte_size(open_tag), closer, open_tag)
-
-      nil ->
-        :none
-    end
-  end
-
-  defp match_same_line_close(rest, open_len, closer_regex, fallback_raw) do
-    after_open = binary_part(rest, open_len, byte_size(rest) - open_len)
-
-    case Regex.run(closer_regex, after_open, return: :index) do
-      [{start, len} | _] -> {:closed, binary_part(rest, 0, open_len + start + len)}
-      nil -> {:open, fallback_raw, closer_regex}
-    end
-  end
-
-  defp find_closing_line([], _closer_regex, _open_quotes, _missing), do: :none
-
-  defp find_closing_line(lines, closer_regex, open_quotes, missing) do
-    if open_quotes == 0 and MapSet.member?(missing, closer_regex) do
-      :none
-    else
-      do_find_closing_line(lines, closer_regex, open_quotes, false, [])
-    end
-  end
-
-  defp do_find_closing_line([], _closer_regex, _open_quotes, _prev_blank?, _acc), do: :none
-
-  defp do_find_closing_line([{line, _lnb} | rest], closer_regex, open_quotes, prev_blank?, acc) do
-    {quote_prefix, body, q_count} = take_quote_markers(line, open_quotes, [], 0)
-    blank? = String.trim(body) == ""
-
-    if open_quotes > 0 and q_count < open_quotes and (prev_blank? or blank?) do
-      :none
-    else
-      case Regex.run(closer_regex, body, return: :index) do
-        [{start, len} | _] -> {:ok, Enum.reverse(acc), {quote_prefix, body, start + len}, rest}
-        nil -> do_find_closing_line(rest, closer_regex, open_quotes, blank?, [{quote_prefix, body} | acc])
+      case run_match(@html_open_tag, first_line) do
+        match when is_binary(match) -> match
+        nil when sep == "" -> nil
+        nil when quotes == 0 -> run_match(@html_open_tag, rest)
+        nil -> match_quoted_open_tag(rest, ctx)
       end
     end
   end
 
-  defp emit_middle_lines(middle, open_indent, prefix, acc, tokens) do
-    Enum.reduce(middle, {acc, tokens}, fn
-      {quote_prefix, ""}, {acc, tokens} ->
-        {[quote_prefix | acc], tokens}
+  defp match_quoted_open_tag(rest, ctx) do
+    {first_line, sep, tail} = split_first_line(rest)
+    segments = collect_quote_tag_lines(tail, ctx, [{sep, 0}, {first_line, 0}])
+    stripped = segments |> Enum.map(&elem(&1, 0)) |> IO.iodata_to_binary()
 
-      {quote_prefix, body}, {acc, tokens} ->
-        {chunks, tokens} = shield_prefixed_chunk(quote_prefix, body, open_indent, prefix, tokens)
-        {[chunks |> Enum.reverse() |> IO.iodata_to_binary() | acc], tokens}
-    end)
+    case run_match(@html_open_tag, stripped) do
+      nil -> nil
+      match -> binary_part(rest, 0, map_stripped_length(segments, byte_size(match), 0))
+    end
   end
 
-  defp shield_prefixed_chunk(quote_prefix, body, open_indent, prefix, tokens) do
-    {indent_prefix, content} = do_split_indent(body, open_indent, [])
-    full_prefix = IO.iodata_to_binary([quote_prefix, indent_prefix])
-    base = if full_prefix == "", do: [], else: [full_prefix]
-    if content == "", do: {base, tokens}, else: put_entry({:literal, content}, prefix, base, tokens)
+  defp collect_quote_tag_lines("", _ctx, acc), do: Enum.reverse(acc)
+
+  defp collect_quote_tag_lines(rest, ctx, acc) do
+    {line, sep, tail} = split_first_line(rest)
+    {prefix, body, _q} = strip_continuation_prefix(line, ctx)
+
+    if String.trim(body) == "" do
+      Enum.reverse(acc)
+    else
+      acc = [{body, byte_size(prefix)} | acc]
+      if sep == "", do: Enum.reverse(acc), else: collect_quote_tag_lines(tail, ctx, [{sep, 0} | acc])
+    end
   end
 
-  defp container_metrics(line) do
-    {_quote_prefix, after_quotes, quotes} = take_quote_markers(line, :infinity, [], 0)
-    {quotes, byte_size(run_match(@list_prefix, after_quotes) || "")}
+  defp map_stripped_length(_segments, 0, orig_len), do: orig_len
+
+  defp map_stripped_length([{chunk, prefix_len} | rest], remaining, orig_len) do
+    chunk_len = byte_size(chunk)
+
+    if remaining <= chunk_len do
+      orig_len + prefix_len + remaining
+    else
+      map_stripped_length(rest, remaining - chunk_len, orig_len + prefix_len + chunk_len)
+    end
   end
 
-  defp take_quote_markers(rest, 0, acc, depth), do: {IO.iodata_to_binary(acc), rest, depth}
+  defp find_delimited(rest, open_len, closer_regex, {quotes, _} = ctx, state) do
+    after_open = binary_part(rest, open_len, byte_size(rest) - open_len)
+    {first_rest, sep, tail} = split_first_line(after_open)
+
+    case Regex.run(closer_regex, first_rest, return: :index) do
+      [{start, len} | _] ->
+        {:ok, binary_part(rest, 0, open_len + start + len)}
+
+      nil when sep == "" ->
+        :none
+
+      nil ->
+        if quotes == 0 and MapSet.member?(state.missing, closer_regex) do
+          :none
+        else
+          offset = open_len + byte_size(first_rest) + byte_size(sep)
+          find_delimited_lines(rest, tail, offset, closer_regex, ctx, false)
+        end
+    end
+  end
+
+  defp find_delimited_lines(_rest, "", _offset, _closer, _ctx, _prev_blank?), do: :none
+
+  defp find_delimited_lines(rest, remaining, offset, closer_regex, {quotes, _} = ctx, prev_blank?) do
+    {line, sep, tail} = split_first_line(remaining)
+    {line_prefix, body, q_count} = strip_continuation_prefix(line, ctx)
+    blank? = String.trim(body) == ""
+
+    if quotes > 0 and q_count < quotes and (prev_blank? or blank?) do
+      :none
+    else
+      case Regex.run(closer_regex, body, return: :index) do
+        [{start, len} | _] ->
+          {:ok, binary_part(rest, 0, offset + byte_size(line_prefix) + start + len)}
+
+        nil when sep == "" ->
+          :none
+
+        nil ->
+          next_offset = offset + byte_size(line) + byte_size(sep)
+          find_delimited_lines(rest, tail, next_offset, closer_regex, ctx, blank?)
+      end
+    end
+  end
+
+  defp put_token({:literal, raw} = entry, ctx, state, acc) do
+    if String.contains?(raw, "\n") do
+      {acc, state, _} =
+        @line_break
+        |> Regex.split(raw, include_captures: true)
+        |> Enum.with_index()
+        |> Enum.reduce({acc, state, false}, &shield_literal_part(&1, &2, ctx))
+
+      {acc, state}
+    else
+      put_entry(entry, state, acc)
+    end
+  end
+
+  defp put_token(entry, _ctx, state, acc), do: put_entry(entry, state, acc)
+
+  defp shield_literal_part({sep, _}, {acc, s, b?}, _ctx) when sep in ["\n", "\r\n"], do: {[sep | acc], s, b?}
+
+  defp shield_literal_part({line, 0}, {acc, state, _b?}, _ctx) do
+    {acc, state} = put_nonempty_literal(line, state, acc)
+    {acc, state, false}
+  end
+
+  defp shield_literal_part({line, _}, {acc, state, prev_blank?}, {_quotes, list_indent} = ctx) do
+    {container_prefix, body, _q} = strip_continuation_prefix(line, ctx)
+
+    cond do
+      String.trim(body) == "" ->
+        {prepend_nonempty(acc, container_prefix), state, true}
+
+      prev_blank? and list_indent == 0 ->
+        {acc, state} = put_nonempty_literal(body, state, prepend_nonempty(acc, container_prefix))
+        {acc, state, false}
+
+      true ->
+        ws = run_match(@leading_ws, body) || ""
+        acc = prepend_nonempty(acc, container_prefix <> ws)
+        {acc, state} = put_nonempty_literal(drop_prefix(body, ws), state, acc)
+        {acc, state, false}
+    end
+  end
+
+  defp prepend_nonempty(acc, ""), do: acc
+  defp prepend_nonempty(acc, prefix), do: [prefix | acc]
+
+  defp put_nonempty_literal("", state, acc), do: {acc, state}
+  defp put_nonempty_literal(text, state, acc), do: put_entry({:literal, text}, state, acc)
+
+  defp put_entry(entry, state, acc) do
+    key = "#{state.prefix}#{map_size(state.tokens)}X"
+    {[key | acc], %{state | tokens: Map.put(state.tokens, key, entry)}}
+  end
+
+  defp parse_container_prefix(rest) do
+    {prefix, body, quotes, indent} = take_container_markers(rest, [], 0, 0)
+    {IO.iodata_to_binary(prefix), body, {quotes, indent}}
+  end
+
+  defp take_container_markers(rest, acc, quotes, indent) do
+    case run_match(@quote_marker, rest) do
+      marker when is_binary(marker) ->
+        take_container_markers(drop_prefix(rest, marker), [acc, marker], quotes + 1, indent)
+
+      nil when quotes == 0 ->
+        case run_match(@list_prefix, rest) do
+          marker when is_binary(marker) ->
+            next_indent = indent + byte_size(String.replace(marker, "\t", "    "))
+            take_container_markers(drop_prefix(rest, marker), [acc, marker], 0, next_indent)
+
+          nil ->
+            {acc, rest, 0, indent}
+        end
+
+      nil ->
+        {acc, rest, quotes, indent}
+    end
+  end
+
+  defp strip_continuation_prefix(line, {quote_depth, list_indent}) do
+    {indent_io, after_indent} = take_spaces(line, list_indent, [])
+    {quote_io, body, q_count} = take_quote_markers(after_indent, quote_depth, [], 0)
+    {IO.iodata_to_binary([indent_io, quote_io]), body, q_count}
+  end
+
+  defp take_quote_markers(rest, 0, acc, depth), do: {acc, rest, depth}
 
   defp take_quote_markers(rest, max_quotes, acc, depth) do
-    case Regex.run(@quote_marker, rest) do
-      [marker] ->
-        next_max = if max_quotes == :infinity, do: :infinity, else: max_quotes - 1
-        take_quote_markers(drop_prefix(rest, marker), next_max, [acc, marker], depth + 1)
+    case run_match(@quote_marker, rest) do
+      marker when is_binary(marker) ->
+        take_quote_markers(drop_prefix(rest, marker), max_quotes - 1, [acc, marker], depth + 1)
 
       nil ->
-        {IO.iodata_to_binary(acc), rest, depth}
+        {acc, rest, depth}
     end
   end
 
-  defp do_split_indent(<<" ", tail::binary>>, rem, acc) when rem > 0, do: do_split_indent(tail, rem - 1, [acc, " "])
-  defp do_split_indent(<<"\t", tail::binary>>, rem, acc) when rem >= 4, do: do_split_indent(tail, rem - 4, [acc, "\t"])
-  defp do_split_indent(rest, _rem, acc), do: {acc, rest}
+  defp take_spaces(<<" ", tail::binary>>, rem, acc) when rem > 0, do: take_spaces(tail, rem - 1, [acc, " "])
+  defp take_spaces(<<"\t", tail::binary>>, rem, acc) when rem >= 4, do: take_spaces(tail, rem - 4, [acc, "\t"])
+  defp take_spaces(rest, _rem, acc), do: {acc, rest}
 
-  defp protect_blocks(blocks, prefix, tokens) do
-    Enum.map_reduce(blocks, tokens, &protect_block(&1, prefix, &2))
-  end
+  defp count_newlines(binary), do: byte_size(binary) - byte_size(String.replace(binary, "\n", ""))
 
-  defp protect_block(%Block.Code{} = block, _prefix, tokens), do: {block, tokens}
-
-  defp protect_block(%Block.BlockQuote{blocks: inner} = block, prefix, tokens) do
-    {inner, tokens} = protect_blocks(inner, prefix, tokens)
-    {%{block | blocks: inner}, tokens}
-  end
-
-  defp protect_block(%Block.List{blocks: items} = block, prefix, tokens) do
-    {items, tokens} =
-      Enum.map_reduce(items, tokens, fn %Block.ListItem{blocks: inner} = item, acc ->
-        {inner, acc} = protect_blocks(inner, prefix, acc)
-        {%{item | blocks: inner}, acc}
-      end)
-
-    {%{block | blocks: items}, tokens}
-  end
-
-  defp protect_block(%Block.Heading{content: content} = block, prefix, tokens) do
-    {content, tokens} = protect_inline(content, prefix, tokens)
-    {%{block | content: content}, tokens}
-  end
-
-  defp protect_block(%Block.Table{header: header, rows: rows} = block, prefix, tokens) do
-    {header, tokens} = protect_table_row(header, prefix, tokens)
-    {rows, tokens} = Enum.map_reduce(rows, tokens, &protect_table_row(&1, prefix, &2))
-    {%{block | header: header, rows: rows}, tokens}
-  end
-
-  defp protect_block(%Block.Para{lines: lines} = block, prefix, tokens) do
-    {protected, tokens} = protect_inline(join_lines(lines), prefix, tokens)
-    {%{block | lines: [protected]}, tokens}
-  end
-
-  defp protect_block(%Block.Text{line: line} = block, prefix, tokens) do
-    {protected, tokens} = protect_inline(join_lines(line), prefix, tokens)
-    {%{block | line: protected}, tokens}
-  end
-
-  defp protect_block(block, _prefix, tokens), do: {block, tokens}
-
-  defp protect_table_row(nil, _prefix, tokens), do: {nil, tokens}
-  defp protect_table_row(cells, prefix, tokens), do: Enum.map_reduce(cells, tokens, &protect_inline(&1, prefix, &2))
-
-  defp protect_inline(text, prefix, tokens) do
-    {chunks, tokens} = scan_inline(text, prefix, [], tokens)
-    {chunks |> Enum.reverse() |> IO.iodata_to_binary(), tokens}
-  end
-
-  defp scan_inline("", _prefix, acc, tokens), do: {acc, tokens}
-  defp scan_inline(<<"\\\\", tail::binary>>, p, acc, t), do: scan_inline(tail, p, ["\\\\" | acc], t)
-  defp scan_inline(<<"\\`", tail::binary>>, p, acc, t), do: scan_inline(tail, p, ["\\`" | acc], t)
-  defp scan_inline(<<"\\", tail::binary>>, p, acc, t), do: scan_inline(tail, p, ["\\" | acc], t)
-
-  defp scan_inline(<<"`", _::binary>> = rest, prefix, acc, tokens) do
-    chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
-    scan_inline(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
-  end
-
-  defp scan_inline(<<"<", _::binary>> = rest, prefix, acc, tokens) do
-    {raw, entry} = match_angle_token(rest)
-    {acc, tokens} = put_token(entry, prefix, acc, tokens)
-    scan_inline(drop_prefix(rest, raw), prefix, acc, tokens)
-  end
-
-  defp scan_inline(rest, prefix, acc, tokens) do
-    chunk = run_match(@plain_chunk, rest)
-    scan_inline(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
-  end
-
-  defp match_angle_token(rest) do
-    case Regex.run(@uri_autolink, rest) do
-      [raw, url] -> {raw, {:autolink, raw, url, url}}
-      nil -> match_html_or_email(rest)
+  defp split_first_line(binary) do
+    case Regex.run(@line_break, binary, return: :index) do
+      [{s, l} | _] -> {binary_part(binary, 0, s), binary_part(binary, s, l), drop_prefix(binary, s + l)}
+      nil -> {binary, "", ""}
     end
   end
 
-  defp match_html_or_email(rest) do
-    case run_match(@html_decl, rest) || run_match(@html_close_tag, rest) do
-      raw when is_binary(raw) -> {raw, {:literal, raw}}
-      nil -> match_open_tag_or_email(rest)
-    end
-  end
-
-  defp match_open_tag_or_email(rest) do
-    case run_match(@html_open_tag, rest) do
-      open_tag when is_binary(open_tag) ->
-        raw = expand_inline_raw_element(rest, open_tag)
-        {raw, {:literal, raw}}
-
-      nil ->
-        case Regex.run(@email_autolink, rest) do
-          [raw, email] -> {raw, {:autolink, raw, "mailto:" <> email, email}}
-          nil -> {"<", {:literal, "<"}}
-        end
-    end
-  end
-
-  defp expand_inline_raw_element(rest, open_tag) do
-    case Regex.run(@raw_element_name, open_tag) do
-      [_, tag] ->
-        closer = Map.fetch!(@raw_closers, String.downcase(tag))
-        open_len = byte_size(open_tag)
-        after_open = binary_part(rest, open_len, byte_size(rest) - open_len)
-
-        case Regex.run(closer, after_open, return: :index) do
-          [{start, len} | _] -> binary_part(rest, 0, open_len + start + len)
-          nil -> open_tag
-        end
-
-      nil ->
-        open_tag
-    end
-  end
-
-  defp put_token({:literal, raw}, prefix, acc, tokens), do: shield_text(raw, prefix, acc, tokens)
-  defp put_token(entry, prefix, acc, tokens), do: put_entry(entry, prefix, acc, tokens)
-
-  defp shield_text(raw, prefix, acc, tokens) do
-    if String.contains?(raw, "\n") do
-      @line_break
-      |> Regex.split(raw, include_captures: true)
-      |> Enum.reduce({acc, tokens}, fn
-        sep, {acc, tokens} when sep in ["\n", "\r\n"] -> {[sep | acc], tokens}
-        "", {acc, tokens} -> {acc, tokens}
-        line, {acc, tokens} -> put_entry({:literal, line}, prefix, acc, tokens)
-      end)
-    else
-      put_entry({:literal, raw}, prefix, acc, tokens)
-    end
-  end
-
-  defp put_entry(entry, prefix, acc, tokens) do
-    key = "#{prefix}#{map_size(tokens)}X"
-    {[key | acc], Map.put(tokens, key, entry)}
-  end
-
-  defp join_lines(lines) when is_list(lines), do: Enum.join(lines, "\n")
-  defp join_lines(line) when is_binary(line), do: line
-
-  defp split_at_byte(binary, pos), do: {binary_part(binary, 0, pos), binary_part(binary, pos, byte_size(binary) - pos)}
-
-  defp drop_prefix(binary, prefix) do
-    size = byte_size(prefix)
-    binary_part(binary, size, byte_size(binary) - size)
-  end
+  defp drop_prefix(binary, prefix) when is_binary(prefix), do: drop_prefix(binary, byte_size(prefix))
+  defp drop_prefix(binary, size), do: binary_part(binary, size, byte_size(binary) - size)
 
   defp run_match(regex, binary), do: List.first(Regex.run(regex, binary) || [])
 
@@ -427,17 +397,13 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     ["<pre><code>", Enum.map(lines, &render_node(&1, tokens, :literal)), "\n</code></pre>"]
   end
 
-  defp render_node({"code", _, children, _}, tokens, _mode) do
-    ["<code>", Enum.map(children, &render_node(&1, tokens, :literal)), "</code>"]
-  end
+  defp render_node({"code", _, c, _}, t, _m), do: ["<code>", Enum.map(c, &render_node(&1, t, :literal)), "</code>"]
 
   defp render_node({"ol", attrs, children, _}, tokens, mode) do
     ["<ol", ordered_list_attributes(attrs), ">", Enum.map(children, &render_node(&1, tokens, mode)), "</ol>"]
   end
 
-  defp render_node({"li", _, children, _}, tokens, mode) do
-    ["<li>", render_list_item(children, tokens, mode), "</li>"]
-  end
+  defp render_node({"li", _, c, _}, t, m), do: ["<li>", render_list_item(c, t, m), "</li>"]
 
   defp render_node({tag, _, children, _}, tokens, mode) when tag in @containers do
     ["<", tag, ">", Enum.map(children, &render_node(&1, tokens, mode)), "</", tag, ">"]
@@ -535,21 +501,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   end
 
   defp safe_markdown_url?(url) when is_binary(url) do
-    normalized =
-      url
-      |> String.trim()
-      |> String.downcase()
-      |> String.replace(~r/[\x00-\x20]+/u, "")
-
-    cond do
-      normalized == "" -> true
-      String.starts_with?(normalized, "#") -> true
-      String.starts_with?(normalized, "/") -> true
-      String.starts_with?(normalized, "http://") -> true
-      String.starts_with?(normalized, "https://") -> true
-      String.starts_with?(normalized, "mailto:") -> true
-      String.starts_with?(normalized, "tel:") -> true
-      true -> false
-    end
+    normalized = url |> String.trim() |> String.downcase() |> String.replace(~r/[\x00-\x20]+/u, "")
+    normalized == "" or Enum.any?(@safe_url_prefixes, &String.starts_with?(normalized, &1))
   end
 end
