@@ -79,6 +79,17 @@ copy_file(
 )
 
 js_test(
+    name = "device_snmp_test",
+    size = "small",
+    entry_point = "tests/device_snmp.test.mjs",
+    data = [
+        ":edge_cli_dist",
+        "bin/serviceradar-cli.js",
+        "package.json",
+    ],
+)
+
+js_test(
     name = "edge_test",
     size = "medium",
     entry_point = "tests/edge.test.mjs",

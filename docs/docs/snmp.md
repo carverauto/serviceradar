@@ -75,13 +75,44 @@ Create log alert or promotion rules using the source `snmp` and fields such as
 available from your MIB catalog. Trap severity is determined during translation.
 The syslog Zen editor has no role in trap processing.
 
-## Validate Collection
+## Validate collection
 
-- Use `serviceradarctl gateway check` to run ad-hoc queries against new devices.
-- Inspect SRQL queries such as `SELECT * FROM snmp.interfaces WHERE device = '<hostname>' LIMIT 10;` to verify ingestion.
-- Set up baseline alerts once metrics stabilize—see the [Troubleshooting Guide](./troubleshooting-guide.md#snmp) for common failure modes.
+Open **Devices**, select the device and choose **SNMP**. The tab shows
+the latest stored values for the device, even if it has no interfaces.
+IF-MIB port counters stay under **Interfaces**. **Refresh** reads the stored
+observations without starting a new walk.
 
----
+A scalar has an empty index. Each table reading shows its full index, so
+drives with indexes `2.1` and `2.10` stay distinct. A label appears when
+the corresponding name was collected in the same sampling window. Check the
+raw code beside a decoded state and the units beside each measurement.
+For volume size and usage, a byte count appears only when the matching
+allocation unit is available.
+
+The profile and timestamp identify the source of the last reading. A value
+is stale after two intervals of the source profile. A disabled profile or
+an unknown interval is shown separately. If the tab is empty, confirm that
+the agent has received a profile with a matching credential and selected
+OIDs, then wait for a polling interval. An absent reading does not prove that
+the device lacks the sensor.
+
+The tab and API require both `devices.view` and `observability.metrics.view`.
+For CLI access, an administrator must enable CLI login and add `snmp.read`
+to **Allowed scopes** at `/settings/cli-auth`. Keep any other grants needed
+by existing clients. Then log in with that scope and replace the example URL
+and device UID with your own.
+
+```sh
+serviceradar-cli auth login --instance https://monitor.example.org --scope snmp.read
+serviceradar-cli devices snmp --instance https://monitor.example.org --uid sr:example --page 1 --json
+```
+
+`GET /api/devices/{uid}/snmp?page=1` returns up to 50 observations in
+`data`. Advance the page while `pagination.has_more` is true. Use `oid` for
+the full instance, `base_oid` for its normalized object and `oid_index` for
+the row. `value` and derived `capacity_bytes` are strings to preserve large
+integers. Treat missing metadata as unknown. The `snmp.read` scope grants
+access only to this read route and cannot start a walk or change a profile.
 
 ## Embedded Agent SNMP
 

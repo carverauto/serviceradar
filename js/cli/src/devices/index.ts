@@ -1,6 +1,7 @@
 // `serviceradar-cli devices` subcommand group: dispatcher.
 
 import {importDevicesCommand, templateCommand} from "./import.js"
+import {deviceSnmpCommand} from "./snmp.js"
 
 export async function dispatchDevices(
   subcommand: string,
@@ -10,6 +11,8 @@ export async function dispatchDevices(
   switch (subcommand) {
     case "import":
       return importDevicesCommand(options)
+    case "snmp":
+      return deviceSnmpCommand(options)
     case "template":
       return templateCommand(options)
     case "help":

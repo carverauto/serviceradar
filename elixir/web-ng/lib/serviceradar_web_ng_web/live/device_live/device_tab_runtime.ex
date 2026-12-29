@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   @valid_tabs ~w(
     details
     software
+    snmp
     interfaces
     flows
     logs

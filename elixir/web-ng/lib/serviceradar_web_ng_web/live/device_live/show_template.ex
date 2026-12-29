@@ -35,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.NorthboundActionComponents,
     only: [northbound_action_history: 1, northbound_action_modal: 1]
 
+  alias ServiceRadarWebNG.Devices.SNMPReadings
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
   alias ServiceRadarWebNGWeb.DeviceLive.DeletionSightingsComponents
@@ -195,6 +196,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             device_row={@device_row}
             active_tab={@active_tab}
             software_tab_visible={@software_tab_visible}
+            snmp_visible={SNMPReadings.authorize(@current_scope) == :ok}
             has_virtualization_guests={@has_virtualization_guests}
             has_ifaces={@has_ifaces}
             has_flows={@has_flows}
@@ -417,6 +419,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               timezone={@current_scope.user.timezone || "Etc/UTC"}
             />
           </div>
+
+          <.live_component
+            :if={@active_tab == "snmp" and is_map(@device_row)}
+            module={ServiceRadarWebNGWeb.DeviceLive.SNMPPanel}
+            id={"device-snmp-#{@device_uid}"}
+            device_uid={@device_uid}
+            current_scope={@current_scope}
+          />
 
           <div :if={@active_tab == "interfaces" and (@has_ifaces or @details_loading)}>
             <.interfaces_tab_content
