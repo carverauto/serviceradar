@@ -17,26 +17,39 @@ import (
 
 const localRefreshSource = "local"
 
+// Keep platform lookups, the profile cache, and optional Docker snapshots
+// under the fixture directory even when an agent is installed on this host.
+func isolatedSysmonService(t *testing.T, dir string) *SysmonService {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "workload-identity-snapshot.path"), []byte(filepath.Join(dir, "latest.json")), 0600))
+	svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: filepath.Join(dir, "cache.json")})
+	require.NoError(t, err)
+	svc.platformConfigPath = func() string { return filepath.Join(dir, "platform.json") }
+	t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
+	return svc
+}
+
 func TestSysmonRefreshAfterDisabledBoot(t *testing.T) {
 	for _, source := range []string{localRefreshSource, "gateway"} {
 		t.Run(source, func(t *testing.T) {
 			dir := t.TempDir()
 			local := filepath.Join(dir, "sysmon.json")
+			platform := filepath.Join(dir, "platform.json")
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: filepath.Join(dir, "cache.json")})
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
+				svc := isolatedSysmonService(t, dir)
 
-				// Disabled startup must not require valid sampling options.
-				require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"sample_interval":"unused"}`), 0600))
+				// A disabled platform profile wins even with an unused interval.
+				require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m"}`), 0600))
+				require.NoError(t, os.WriteFile(platform, []byte(`{"enabled":false,"sample_interval":"unused"}`), 0600))
 				require.NoError(t, svc.Start(ctx))
+				require.Equal(t, "local:"+platform, svc.GetConfigSource())
 				require.False(t, svc.IsEnabled())
 				synctest.Wait()
 
 				if source == localRefreshSource {
-					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m"}`), 0600))
+					require.NoError(t, os.Remove(platform))
 					time.Sleep(defaultRefreshInterval + refreshJitterMax)
 					require.Equal(t, "local:"+local, svc.GetConfigSource())
 				} else {
@@ -65,9 +78,8 @@ func TestSysmonRefreshAfterRestartIntoDisabledConfig(t *testing.T) {
 	dir := t.TempDir()
 	local := filepath.Join(dir, "sysmon.json")
 	synctest.Test(t, func(t *testing.T) {
-		svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: filepath.Join(dir, "cache.json")})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
+		svc := isolatedSysmonService(t, dir)
+
 		writeConfig := func(enabled bool) {
 			t.Helper()
 			body := `{"enabled":false}`
@@ -101,9 +113,7 @@ func TestSysmonDisableRefreshIgnoresUnusedSamplingOptions(t *testing.T) {
 			dir := t.TempDir()
 			local := filepath.Join(dir, "sysmon.json")
 			synctest.Test(t, func(t *testing.T) {
-				svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: filepath.Join(dir, "cache.json")})
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
+				svc := isolatedSysmonService(t, dir)
 
 				require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m"}`), 0600))
 				require.NoError(t, svc.Start(t.Context()))
