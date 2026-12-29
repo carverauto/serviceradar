@@ -164,10 +164,8 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 	bearer := fs.String("bearer", "", "Bearer token for authenticating with core (when provisioning gNMI collector packages)")
 	hostIP := fs.String("host-ip", "", "Override detected host IP (agent enrollment only)")
 	configPath := fs.String("config", defaults.ConfigPath, "Agent config path")
-	configDir := fs.String("config-dir", defaults.ConfigDir, "Collector config directory")
+	addCollectorDirectoryFlags(fs, cfg, defaults)
 	configFile := fs.String("config-file", "", "Expected collector config filename (primary file for --collector-bundle)")
-	certDir := fs.String("cert-dir", defaults.CertDir, "Certificate directory")
-	credsDir := fs.String("creds-dir", defaults.CredsDir, "Collector credentials directory")
 	force := fs.Bool("force", false, "Replace existing configuration, certificates and credentials")
 	caFile := fs.String("ca-file", "", "CA bundle path for verifying the core API TLS cert")
 	output := fs.String("output", outputFormatText, "Output format for gNMI collector enrollment: text, json, or env")
@@ -177,12 +175,6 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 		return fmt.Errorf("parsing enroll flags: %w", err)
 	}
 
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "config-dir" {
-			cfg.EnrollConfigDirSet = true
-		}
-	})
-
 	cfg.EnrollToken = *token
 	cfg.EnrollCollectorBundle = *bundle
 	cfg.EnrollCoreURL = *coreURL
@@ -191,10 +183,7 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 	cfg.BearerToken = strings.TrimSpace(*bearer)
 	cfg.EnrollHostIP = *hostIP
 	cfg.EnrollConfigPath = *configPath
-	cfg.EnrollConfigDir = *configDir
 	cfg.EnrollConfigFile = *configFile
-	cfg.EnrollCertDir = *certDir
-	cfg.EnrollCredsDir = *credsDir
 	cfg.EnrollForce = *force
 	cfg.EnrollCAFile = *caFile
 	cfg.GNMIOutputFormat = strings.ToLower(strings.TrimSpace(*output))
