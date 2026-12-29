@@ -158,6 +158,10 @@ impl Publisher {
         self.inner.borrow().slots.generation()
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.inner.borrow().is_connected()
+    }
+
     pub fn in_flight(&self) -> usize {
         self.inner.borrow().slots.in_flight()
     }
@@ -233,12 +237,25 @@ impl Publisher {
     /// Fails all pending slots from the previous generation, opens a fresh
     /// connection, and returns the new generation number.
     pub async fn reconnect(&self) -> Result<u64, PublishError> {
+        struct ReconnectGuard<'a>(&'a Publisher);
+        impl Drop for ReconnectGuard<'_> {
+            fn drop(&mut self) {
+                let notify = {
+                    let mut inner = self.0.inner.borrow_mut();
+                    inner.reconnecting = false;
+                    Rc::clone(&inner.reconnect_done)
+                };
+                notify.notify_waiters();
+            }
+        }
         let (config, next_gen) = {
             let mut inner = self.inner.borrow_mut();
+            inner.reconnecting = true;
             inner.disconnect_with(|| PublishError::Disconnected);
             let next_gen = inner.slots.advance_generation();
             (inner.config.clone(), next_gen)
         };
+        let _guard = ReconnectGuard(self);
         let hs = handshake(&config, next_gen).await?;
         let mut inner = self.inner.borrow_mut();
         if inner.slots.generation() != next_gen {
@@ -246,6 +263,18 @@ impl Publisher {
         }
         inner.install_handshake(hs)?;
         Ok(next_gen)
+    }
+
+    /// Waits for an in-progress [`Self::reconnect`] handshake on this publisher to finish.
+    pub async fn wait_reconnecting(&self) {
+        let notify = {
+            let inner = self.inner.borrow();
+            if !inner.reconnecting {
+                return;
+            }
+            Rc::clone(&inner.reconnect_done)
+        };
+        notify.notified().await;
     }
 
     /// Validates and queues a JetStream `HPUB` without allocating or awaiting.
@@ -393,6 +422,8 @@ impl Publisher {
     /// space, and `needed_write_bytes` of buffer space are available, the
     /// connection closes, or `ack_timeout` expires. Success reserves no capacity,
     /// so retry the enqueue.
+    /// A reconnect invalidates the wait and returns [`PublishError::Disconnected`],
+    /// even if the new connection already has capacity.
     ///
     /// Use [`Self::header_overhead_bound_with_headers`] for extra headers or
     /// [`Self::header_overhead_bound`] otherwise. For inline writes, add the
@@ -402,7 +433,7 @@ impl Publisher {
     /// preallocated waiter slots are occupied, this returns [`PublishError::QueueFull`]
     /// immediately.
     pub async fn wait_capacity(&self, needed_write_bytes: usize) -> Result<(), PublishError> {
-        let (ack_timeout, waiter_id) = {
+        let (ack_timeout, waiter_id, start_gen) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_connected() {
                 return Err(PublishError::Disconnected);
@@ -414,7 +445,11 @@ impl Publisher {
                 return Ok(());
             }
             let waiter_id = inner.register_capacity_waiter(needed_write_bytes)?;
-            (inner.config.ack_timeout, waiter_id)
+            (
+                inner.config.ack_timeout,
+                waiter_id,
+                inner.slots.generation(),
+            )
         };
         let guard = CapacityWaiterGuard {
             publisher: self,
@@ -423,11 +458,13 @@ impl Publisher {
         let sleep = tokio::time::sleep(ack_timeout);
         tokio::pin!(sleep);
         std::future::poll_fn(|cx| {
-            let poll = guard.publisher.inner.borrow_mut().poll_capacity(
-                guard.waiter_id,
-                needed_write_bytes,
-                cx,
-            );
+            let poll = {
+                let mut inner = guard.publisher.inner.borrow_mut();
+                if inner.slots.generation() != start_gen {
+                    return Poll::Ready(Err(PublishError::Disconnected));
+                }
+                inner.poll_capacity(guard.waiter_id, needed_write_bytes, cx)
+            };
             if poll.is_ready() {
                 return poll;
             }

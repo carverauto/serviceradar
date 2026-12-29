@@ -223,6 +223,14 @@ impl DesiredTarget {
             .unwrap_or(&self.device_uid)
     }
 
+    pub fn dialout_peer_identity(&self) -> &str {
+        self.server_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.dialout_lookup_key())
+    }
+
     pub fn compile_profile(&self, default_batch: BatchConfig) -> Result<CompiledProfile> {
         ensure!(
             default_batch.max_bytes > 0,
@@ -321,15 +329,30 @@ pub struct DesiredWatcher {
 }
 
 impl DesiredWatcher {
+    /// Deliver existing targets through `next_event`, followed by live changes.
     pub async fn bind(
         js: &async_nats::jetstream::Context,
         bucket: &str,
         pool_id: &str,
     ) -> Result<Self> {
-        let (watcher, _) = Self::bind_with_snapshot(js, bucket, pool_id).await?;
-        Ok(watcher)
+        let store = js
+            .get_key_value(bucket)
+            .await
+            .with_context(|| format!("bind desired KV bucket '{bucket}'"))?;
+        let pattern = target_watch_pattern(pool_id);
+        let watch = store
+            .watch_with_history(&pattern)
+            .await
+            .with_context(|| format!("watch desired KV pattern '{pattern}'"))?;
+        Ok(Self {
+            pool_id: pool_id.to_owned(),
+            watch,
+        })
     }
 
+    /// Return existing targets separately from the live stream. The watch starts
+    /// before the snapshot scan, so callers must use KV revisions to ignore
+    /// overlapping updates.
     pub async fn bind_with_snapshot(
         js: &async_nats::jetstream::Context,
         bucket: &str,
@@ -341,7 +364,7 @@ impl DesiredWatcher {
             .with_context(|| format!("bind desired KV bucket '{bucket}'"))?;
         let pattern = target_watch_pattern(pool_id);
         let watch = store
-            .watch_with_history(&pattern)
+            .watch(&pattern)
             .await
             .with_context(|| format!("watch desired KV pattern '{pattern}'"))?;
 

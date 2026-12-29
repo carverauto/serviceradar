@@ -631,3 +631,46 @@ async fn concurrent_drive_idle_rejects_second_driver_without_clobbering_first() 
     server.await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn wait_capacity_returns_disconnected_when_generation_advances() -> Result<()> {
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        let (mut sock0, _) = listener.accept().await?;
+        mock_handshake(&mut sock0, 1_048_576).await?;
+        let _ = read_hpub_replies(&mut sock0, 2).await?;
+        let (mut sock1, _) = listener.accept().await?;
+        mock_handshake(&mut sock1, 1_048_576).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let mut cfg = PublisherConfig::plain(addr);
+    cfg.max_in_flight = 2;
+    cfg.ack_timeout = Duration::from_secs(5);
+    let publisher = Publisher::connect(cfg).await?;
+    let payload = [0x44u8; 16];
+    let _t1 = publisher.enqueue_slice(b"metrics.v1.g", b"metrics", None, b"g1", &payload)?;
+    let _t2 = publisher.enqueue_slice(b"metrics.v1.g", b"metrics", None, b"g2", &payload)?;
+    let needed = payload.len() + publisher.header_overhead_bound(b"metrics.v1.g".len(), 7, 2);
+
+    let wait = publisher.wait_capacity(needed);
+    tokio::pin!(wait);
+    let (w_hits, w_waker) = count_waker();
+    let mut w_cx = Context::from_waker(&w_waker);
+    assert!(wait.as_mut().poll(&mut w_cx).is_pending());
+
+    let new_gen = timeout(Duration::from_secs(2), publisher.reconnect()).await??;
+    assert_eq!(new_gen, 2);
+    assert!(publisher.is_connected());
+    assert!(w_hits.0.load(Ordering::Relaxed) >= 1);
+    assert!(matches!(
+        wait.as_mut().poll(&mut w_cx),
+        Poll::Ready(Err(PublishError::Disconnected))
+    ));
+    srv.abort();
+    Ok(())
+}

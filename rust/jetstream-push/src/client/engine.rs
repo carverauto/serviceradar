@@ -3,7 +3,7 @@
 
 //! Zero-allocation write coalescing, vectored flushing, and frame dispatch.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 use bytes::Bytes;
 
@@ -49,6 +49,8 @@ pub(super) struct PublisherInner {
     pub(super) io_owner: Option<IoOwner>,
     pub(super) flush_pending: bool,
     pub(super) coalesce_yielded: bool,
+    pub(super) reconnecting: bool,
+    pub(super) reconnect_done: Rc<tokio::sync::Notify>,
 }
 
 impl PublisherInner {
@@ -92,6 +94,8 @@ impl PublisherInner {
             io_owner: None,
             flush_pending: false,
             coalesce_yielded: false,
+            reconnecting: false,
+            reconnect_done: Rc::new(tokio::sync::Notify::new()),
         })
     }
 

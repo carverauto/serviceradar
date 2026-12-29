@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use bytes::{Bytes, BytesMut};
-use jetstream_push::{PublishTicket, Publisher};
+use jetstream_push::{ConfirmedAck, PublishTicket, Publisher};
 use serde::{Deserialize, Serialize};
 use tokio::time::Sleep;
 
@@ -1192,6 +1192,78 @@ impl Default for SessionConfig {
     }
 }
 
+/// Compact inline string avoiding heap allocation for short event values and attributes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SmallStr {
+    Inline { len: u8, buf: [u8; 64] },
+    Heap(Box<str>),
+}
+
+impl SmallStr {
+    pub const fn empty() -> Self {
+        Self::Inline {
+            len: 0,
+            buf: [0u8; 64],
+        }
+    }
+
+    #[inline]
+    pub fn from_text(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= 64 {
+            let mut buf = [0u8; 64];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline {
+                len: bytes.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(s.into())
+        }
+    }
+
+    #[inline]
+    pub fn from_u64(v: u64) -> Self {
+        let mut tmp = [0u8; 20];
+        let digits = crate::batch_wire::format_u64(v, &mut tmp);
+        let mut buf = [0u8; 64];
+        buf[..digits.len()].copy_from_slice(digits);
+        Self::Inline {
+            len: digits.len() as u8,
+            buf,
+        }
+    }
+
+    #[inline]
+    pub fn from_bool(b: bool) -> Self {
+        if b {
+            Self::from_text("true")
+        } else {
+            Self::from_text("false")
+        }
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { len, buf } => {
+                std::str::from_utf8(&buf[..usize::from(*len)]).expect("valid UTF-8 SmallStr")
+            }
+            Self::Heap(s) => s.as_ref(),
+        }
+    }
+}
+
+impl std::ops::Deref for SmallStr {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Synchronized,
@@ -1206,8 +1278,9 @@ pub enum Event {
     NotificationEvent {
         kind: OnChangeEventKind,
         timestamp_ns: u64,
-        value: String,
-        attrs: Vec<(String, String)>,
+        value: SmallStr,
+        attrs: [(&'static str, SmallStr); projection::MAX_POINT_ATTRS],
+        attr_len: u8,
     },
 }
 
@@ -1258,15 +1331,21 @@ pub(crate) fn build_request(interval_ns: u64, leaves: LeafSelection) -> gnmi::Su
     }
 }
 
+/// Allocate a `BytesMut` pre-promoted to `KIND_ARC` so `freeze()` -> `try_into_mut()`
+/// cycles stay unique in place without allocating or freeing `Box<Shared>`.
+#[inline]
+pub fn alloc_promoted_buf(cap: usize) -> BytesMut {
+    let mut b = BytesMut::with_capacity(cap);
+    let p = b.split_off(0);
+    drop(b);
+    p
+}
+
 pub(crate) fn init_buf_pool(buf_cap: usize, max_in_flight: usize) -> Vec<BytesMut> {
     let pool_len = max_in_flight + 1;
     let mut pool = Vec::with_capacity(pool_len);
     for _ in 0..pool_len {
-        let promoted = BytesMut::with_capacity(buf_cap)
-            .freeze()
-            .try_into_mut()
-            .unwrap_or_else(|_| BytesMut::with_capacity(buf_cap));
-        pool.push(promoted);
+        pool.push(alloc_promoted_buf(buf_cap));
     }
     pool
 }
@@ -1296,7 +1375,8 @@ pub(crate) fn unix_nanos() -> Result<u64> {
 }
 
 pub(crate) struct PendingBatch {
-    pub(crate) ticket: PublishTicket,
+    pub(crate) ticket: Option<PublishTicket>,
+    pub(crate) confirmed: Option<ConfirmedAck>,
     pub(crate) points: usize,
     pub(crate) body: Bytes,
     pub(crate) msg_id: [u8; 32],
@@ -1308,6 +1388,7 @@ pub(crate) struct PendingBatch {
 
 pub(crate) struct FailGuard<'a> {
     pub(crate) pending: &'a mut VecDeque<PendingBatch>,
+    pub(crate) completed_events: &'a mut VecDeque<Event>,
     pub(crate) builder: &'a mut BatchBuilder,
     pub(crate) stats: &'a mut SessionStats,
     pub(crate) buf_pool: &'a mut Vec<BytesMut>,
@@ -1324,9 +1405,14 @@ impl Drop for FailGuard<'_> {
         }
         let mut unconfirmed = self.builder.len();
         self.builder.clear();
+        self.completed_events.clear();
         while let Some(item) = self.pending.pop_front() {
-            unconfirmed = unconfirmed.saturating_add(item.points);
-            self.publisher.cancel(item.ticket);
+            if item.confirmed.is_none() {
+                unconfirmed = unconfirmed.saturating_add(item.points);
+            }
+            if let Some(ticket) = item.ticket {
+                self.publisher.cancel(ticket);
+            }
             recycle_buffer(self.buf_pool, item.body, self.buf_cap);
         }
         if unconfirmed > 0 {
@@ -1343,7 +1429,7 @@ impl Drop for FailGuard<'_> {
 pub(crate) fn recycle_buffer(pool: &mut Vec<BytesMut>, body: Bytes, cap: usize) {
     let mut buf = body
         .try_into_mut()
-        .unwrap_or_else(|_| BytesMut::with_capacity(cap));
+        .unwrap_or_else(|_| alloc_promoted_buf(cap));
     buf.clear();
     if pool.len() < pool.capacity() {
         pool.push(buf);

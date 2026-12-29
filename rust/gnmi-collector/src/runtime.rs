@@ -20,7 +20,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::Context as JsContext;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use futures::{StreamExt, future::join_all};
 use jetstream_push::{
     AuthConfig, IngressIdGenerator, Publisher, PublisherConfig, TlsConfig as PushTlsConfig,
@@ -34,18 +34,21 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     batch::{BatchBuilder, BatchConfig, BatchPushError, Route},
-    client::{Subscription, probe_capabilities},
-    config::{CapabilitiesReport, Event, MetricId},
+    client::{ReconnectGate, Subscription, is_fatal_publish_error, probe_capabilities},
+    config::{CapabilitiesReport, Event, MetricId, OnChangeEventKind, SmallStr, sync_sleep},
     credentials::{CredentialLease, RedeemCredentialRequest, RedeemError, redeem_credential},
     desired::{
         CredentialGrantRef, DEFAULT_DESIRED_BUCKET, DesiredEvent, DesiredTarget, DesiredWatcher,
         TargetConnectMode,
     },
-    dialout::{DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, run_dialout_listener},
+    dialout::{
+        DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, attach_dialout_channel,
+        run_dialout_listener,
+    },
     leases::{DEFAULT_LEASE_BUCKET, LeaseOwnershipMask, PoolLeaseManager, validate_pool_id},
     ocsf::{
-        build_capabilities_probe_event, build_lifecycle_gap_event, build_notification_ocsf_event,
-        publish_ocsf_event,
+        OcsfIdGenerator, publish_ocsf_bytes, write_capabilities_probe_event,
+        write_lifecycle_gap_event, write_notification_ocsf_event,
     },
     projection::{MappedSample, SampleValue},
 };
@@ -55,6 +58,17 @@ pub const PROBE_REQUEST_SCHEMA_V1: &str = "serviceradar.gnmi.capabilities_probe_
 
 const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const CREDENTIAL_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+const OCSF_BUF_CAP: usize = 64 * 1024;
+const OCSF_REFILL_THRESHOLD: usize = 4096;
+const MAX_CONCURRENT_PROBES: usize = 16;
+const MAX_PROBE_TIMEOUT_MS: u64 = 60_000;
+const DESIRED_FANOUT_QUEUE_CAP: usize = 1024;
+const LEASE_EXPIRY_JITTER_GUARD: Duration = Duration::from_millis(1);
+const SELF_TELEMETRY_BATCH_CONFIG: BatchConfig = BatchConfig {
+    max_points: 16,
+    max_bytes: 4096,
+    max_age: Duration::from_secs(1),
+};
 const SYSTEM_CA_PATHS: [&str; 3] = [
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
@@ -182,6 +196,157 @@ struct WorkerCounters {
     last_puback_latency_ns: u64,
 }
 
+enum WorkerDesiredMsg {
+    Snapshot(Vec<(String, u64, DesiredTarget)>),
+    Event(DesiredEvent),
+}
+
+struct OcsfEmitter {
+    id_gen: OcsfIdGenerator,
+    buf: BytesMut,
+}
+
+impl OcsfEmitter {
+    fn new() -> Self {
+        Self {
+            id_gen: OcsfIdGenerator::new(),
+            buf: BytesMut::with_capacity(OCSF_BUF_CAP),
+        }
+    }
+
+    #[inline]
+    fn prepare_buf(&mut self) {
+        self.buf.clear();
+        if self.buf.capacity() < OCSF_REFILL_THRESHOLD {
+            self.buf.reserve(OCSF_BUF_CAP);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_lifecycle(
+        &mut self,
+        pool_id: &str,
+        replica_id: &str,
+        device_uid: &str,
+        endpoint: Option<&str>,
+        activity_id: i32,
+        severity_id: i32,
+        status_id: i32,
+        message: &str,
+        reason: &str,
+        dropped_points: usize,
+    ) -> Bytes {
+        self.prepare_buf();
+        write_lifecycle_gap_event(
+            &mut self.buf,
+            &mut self.id_gen,
+            pool_id,
+            replica_id,
+            device_uid,
+            endpoint,
+            activity_id,
+            severity_id,
+            status_id,
+            message,
+            reason,
+            dropped_points,
+        );
+        self.buf.split().freeze()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_notification(
+        &mut self,
+        pool_id: &str,
+        replica_id: &str,
+        device_uid: &str,
+        endpoint: Option<&str>,
+        kind: OnChangeEventKind,
+        timestamp_ns: u64,
+        value: &str,
+        attrs: &[(&'static str, SmallStr); crate::projection::MAX_POINT_ATTRS],
+        attr_len: usize,
+    ) -> Bytes {
+        let mut stack_attrs = [("", ""); crate::projection::MAX_POINT_ATTRS];
+        let count = attr_len.min(crate::projection::MAX_POINT_ATTRS);
+        for (dst, (k, v)) in stack_attrs[..count].iter_mut().zip(attrs[..count].iter()) {
+            *dst = (*k, v.as_str());
+        }
+        self.prepare_buf();
+        write_notification_ocsf_event(
+            &mut self.buf,
+            &mut self.id_gen,
+            pool_id,
+            replica_id,
+            device_uid,
+            endpoint,
+            kind,
+            timestamp_ns,
+            value,
+            &stack_attrs[..count],
+        );
+        self.buf.split().freeze()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn emit_lifecycle_ocsf(
+    ocsf: &Rc<RefCell<OcsfEmitter>>,
+    nats: &async_nats::Client,
+    pool_id: &str,
+    replica_id: &str,
+    device_uid: &str,
+    endpoint: Option<&str>,
+    activity_id: i32,
+    severity_id: i32,
+    status_id: i32,
+    message: &str,
+    reason: &str,
+    dropped_points: usize,
+) {
+    let payload = ocsf.borrow_mut().encode_lifecycle(
+        pool_id,
+        replica_id,
+        device_uid,
+        endpoint,
+        activity_id,
+        severity_id,
+        status_id,
+        message,
+        reason,
+        dropped_points,
+    );
+    publish_ocsf_bytes(nats, payload).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn emit_notification_ocsf(
+    ocsf: &Rc<RefCell<OcsfEmitter>>,
+    nats: &async_nats::Client,
+    pool_id: &str,
+    replica_id: &str,
+    device_uid: &str,
+    endpoint: Option<&str>,
+    kind: OnChangeEventKind,
+    timestamp_ns: u64,
+    value: &str,
+    attrs: &[(&'static str, SmallStr); crate::projection::MAX_POINT_ATTRS],
+    attr_len: usize,
+) {
+    let payload = ocsf.borrow_mut().encode_notification(
+        pool_id,
+        replica_id,
+        device_uid,
+        endpoint,
+        kind,
+        timestamp_ns,
+        value,
+        attrs,
+        attr_len,
+    );
+    publish_ocsf_bytes(nats, payload).await;
+}
+
 struct ActiveSessionGuard(Rc<RefCell<WorkerCounters>>);
 
 impl ActiveSessionGuard {
@@ -203,12 +368,14 @@ impl Drop for ActiveSessionGuard {
 
 struct DialOutTunnelHandle {
     tunnel_target_id: String,
-    channel: tonic::transport::Channel,
+    peer_identity: String,
+    channel: Rc<RefCell<Option<tonic::transport::Channel>>>,
     tunnel_cancel: watch::Sender<bool>,
 }
 
 struct ActiveTarget {
     desired: DesiredTarget,
+    effective_max_bytes: usize,
     cancel_tx: watch::Sender<bool>,
     grant_tx: watch::Sender<Option<CredentialGrantRef>>,
     dialout: Option<DialOutTunnelHandle>,
@@ -374,10 +541,15 @@ impl CollectorDaemon {
 
         let mut worker_txs = Vec::with_capacity(worker_count);
         let mut worker_rxs = Vec::with_capacity(worker_count);
+        let mut desired_txs = Vec::with_capacity(worker_count);
+        let mut desired_rxs = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             let (tx, rx) = mpsc::channel::<DialOutArrival>(256);
             worker_txs.push(tx);
             worker_rxs.push(rx);
+            let (dtx, drx) = mpsc::channel::<WorkerDesiredMsg>(DESIRED_FANOUT_QUEUE_CAP);
+            desired_txs.push(dtx);
+            desired_rxs.push(drx);
         }
 
         let dialout_tls = match (
@@ -425,6 +597,7 @@ impl CollectorDaemon {
                         ctrl_mask,
                         ctrl_index,
                         worker_txs,
+                        desired_txs,
                         ctrl_shutdown_tx,
                         ctrl_stop,
                     )))
@@ -433,11 +606,12 @@ impl CollectorDaemon {
             handles.push(("gnmi-control".to_owned(), handle));
         }
 
-        for (worker_id, dialout_rx) in worker_rxs.into_iter().enumerate() {
+        for (worker_id, (dialout_rx, desired_rx)) in
+            worker_rxs.into_iter().zip(desired_rxs).enumerate()
+        {
             let w_cfg = config.clone();
             let w_nats = nats_cfg.clone();
             let w_mask = Arc::clone(&lease_mask);
-            let w_index = Arc::clone(&dialout_index);
             let w_stop = shutdown_rx.clone();
             let w_exit = exit_tx.clone();
             let name = format!("gnmi-core-{worker_id}");
@@ -452,7 +626,7 @@ impl CollectorDaemon {
                         .with_context(|| format!("build {tname} current_thread runtime"))?;
                     let local = LocalSet::new();
                     rt.block_on(local.run_until(run_worker(
-                        worker_id, w_cfg, w_nats, w_mask, w_index, dialout_rx, w_stop,
+                        worker_id, w_cfg, w_nats, w_mask, dialout_rx, desired_rx, w_stop,
                     )))
                 })
                 .with_context(|| format!("spawn {name} thread"))?;
@@ -502,6 +676,7 @@ async fn run_control_plane(
     lease_mask: Arc<LeaseOwnershipMask>,
     dialout_index: Arc<DialOutTargetIndex>,
     worker_txs: Vec<mpsc::Sender<DialOutArrival>>,
+    desired_txs: Vec<mpsc::Sender<WorkerDesiredMsg>>,
     shutdown_tx: watch::Sender<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<()> {
@@ -514,15 +689,32 @@ async fn run_control_plane(
         })
     };
 
+    let desired_task = {
+        let cfg = config.clone();
+        let nats = nats_cfg.clone();
+        let index = Arc::clone(&dialout_index);
+        let stop = shutdown_rx.clone();
+        tokio::task::spawn_local(async move {
+            run_desired_fanout(&cfg, &nats, index, desired_txs, stop).await;
+        })
+    };
+
+    let dialout_err: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
     let dialout_task = match (config.dialout_listen_addr, dialout_tls) {
         (Some(addr), Some(tls)) => {
             let stop = shutdown_rx.clone();
+            let err_slot = Rc::clone(&dialout_err);
+            let fatal_tx = shutdown_tx.clone();
             Some(tokio::task::spawn_local(async move {
+                let stop_check = stop.clone();
                 if let Err(err) =
                     run_dialout_listener(addr, tls, lease_mask, dialout_index, worker_txs, stop)
                         .await
+                    && !*stop_check.borrow()
                 {
                     error!(error = %format!("{err:#}"), "dialout listener exited");
+                    *err_slot.borrow_mut() = Some(err);
+                    let _ = fatal_tx.send(true);
                 }
             }))
         }
@@ -539,12 +731,191 @@ async fn run_control_plane(
     }
 
     let deadline = Instant::now() + config.shutdown_drain_timeout;
-    let mut control_tasks = vec![probe_task];
+    let mut control_tasks = vec![probe_task, desired_task];
     if let Some(dt) = dialout_task {
         control_tasks.push(dt);
     }
     terminate_tasks_concurrently(control_tasks, deadline).await;
-    Ok(())
+    match dialout_err.borrow_mut().take() {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn route_desired_snapshot(
+    worker_count: usize,
+    dialout_index: &DialOutTargetIndex,
+    owner_by_key: &mut HashMap<String, (u64, usize)>,
+    snapshot: Vec<(String, u64, DesiredTarget)>,
+) -> Vec<Vec<(String, u64, DesiredTarget)>> {
+    dialout_index.replace_all(&snapshot);
+    owner_by_key.clear();
+    let mut per_worker: Vec<Vec<(String, u64, DesiredTarget)>> =
+        (0..worker_count).map(|_| Vec::new()).collect();
+    for (key, kv_rev, target) in snapshot {
+        let worker_id = usize::from(target.block_id()) % worker_count;
+        owner_by_key.insert(key.clone(), (kv_rev, worker_id));
+        per_worker[worker_id].push((key, kv_rev, target));
+    }
+    per_worker
+}
+
+fn route_desired_event(
+    worker_count: usize,
+    dialout_index: &DialOutTargetIndex,
+    owner_by_key: &mut HashMap<String, (u64, usize)>,
+    ev: DesiredEvent,
+) -> Vec<(usize, DesiredEvent)> {
+    let mut out = Vec::with_capacity(2);
+    match ev {
+        DesiredEvent::Upsert {
+            key,
+            kv_revision,
+            target,
+        } => {
+            if let Some(&(prev_rev, _)) = owner_by_key.get(&key)
+                && kv_revision <= prev_rev
+            {
+                return out;
+            }
+            dialout_index.upsert_rev(&key, kv_revision, &target);
+            let new_worker = usize::from(target.block_id()) % worker_count;
+            if let Some((_, old_worker)) = owner_by_key.remove(&key)
+                && old_worker != new_worker
+            {
+                out.push((
+                    old_worker,
+                    DesiredEvent::Delete {
+                        key: key.clone(),
+                        kv_revision,
+                    },
+                ));
+            }
+            owner_by_key.insert(key.clone(), (kv_revision, new_worker));
+            out.push((
+                new_worker,
+                DesiredEvent::Upsert {
+                    key,
+                    kv_revision,
+                    target,
+                },
+            ));
+        }
+        DesiredEvent::Delete { key, kv_revision } => {
+            let should_remove = owner_by_key
+                .get(&key)
+                .is_some_and(|&(prev_rev, _)| kv_revision >= prev_rev);
+            if should_remove {
+                dialout_index.remove_by_key_rev(&key, kv_revision);
+                if let Some((_, old_worker)) = owner_by_key.remove(&key) {
+                    out.push((old_worker, DesiredEvent::Delete { key, kv_revision }));
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn run_desired_fanout(
+    config: &DaemonConfig,
+    nats_cfg: &ValidatedNatsEndpoint,
+    dialout_index: Arc<DialOutTargetIndex>,
+    desired_txs: Vec<mpsc::Sender<WorkerDesiredMsg>>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let worker_count = desired_txs.len().max(1);
+    let mut owner_by_key: HashMap<String, (u64, usize)> = HashMap::new();
+    let Some(client) = connect_nats_until_shutdown(config, nats_cfg, "desired", &mut stop).await
+    else {
+        return;
+    };
+    let js: JsContext = async_nats::jetstream::new(client);
+    let mut watcher: Option<DesiredWatcher> = None;
+    let mut retry_tick = tokio::time::interval(Duration::from_secs(2));
+    retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        if watcher.is_none() {
+            match tokio::select! {
+                biased;
+                _ = stop.wait_for(|&s| s) => return,
+                res = DesiredWatcher::bind_with_snapshot(
+                    &js,
+                    &config.desired_bucket,
+                    &config.pool_id,
+                ) => res,
+            } {
+                Ok((w, snapshot)) => {
+                    let per_worker = route_desired_snapshot(
+                        worker_count,
+                        &dialout_index,
+                        &mut owner_by_key,
+                        snapshot,
+                    );
+                    for (worker_id, entries) in per_worker.into_iter().enumerate() {
+                        if let Some(tx) = desired_txs.get(worker_id) {
+                            tokio::select! {
+                                biased;
+                                _ = stop.wait_for(|&s| s) => return,
+                                res = tx.send(WorkerDesiredMsg::Snapshot(entries)) => {
+                                    if res.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    watcher = Some(w);
+                }
+                Err(err) => {
+                    warn!(bucket = %config.desired_bucket, error = %err, "desired KV bucket unavailable; will retry");
+                    tokio::select! {
+                        biased;
+                        _ = stop.wait_for(|&s| s) => return,
+                        _ = retry_tick.tick() => continue,
+                    }
+                }
+            }
+        }
+
+        let ev = tokio::select! {
+            biased;
+            _ = stop.wait_for(|&s| s) => return,
+            ev = async {
+                match watcher.as_mut() {
+                    Some(w) => w.next_event().await,
+                    None => std::future::pending().await,
+                }
+            } => ev,
+        };
+        match ev {
+            Some(ev) => {
+                for (worker_id, routed) in
+                    route_desired_event(worker_count, &dialout_index, &mut owner_by_key, ev)
+                {
+                    if let Some(tx) = desired_txs.get(worker_id) {
+                        tokio::select! {
+                            biased;
+                            _ = stop.wait_for(|&s| s) => return,
+                            res = tx.send(WorkerDesiredMsg::Event(routed)) => {
+                                if res.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                watcher = None;
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|&s| s) => return,
+                    _ = retry_tick.tick() => {}
+                }
+            }
+        }
+    }
 }
 
 async fn run_probe_responder(
@@ -573,6 +944,7 @@ async fn run_probe_responder(
             }
         };
         info!(subject = %subject, queue_group = %queue_group, "listening for gNMI Capabilities probe requests");
+        let probe_sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
         loop {
             let msg = tokio::select! {
                 biased;
@@ -583,9 +955,27 @@ async fn run_probe_responder(
                 }
             };
             let reply_to = msg.reply.clone();
+            let Ok(permit) = probe_sem.clone().try_acquire_owned() else {
+                if let Some(reply) = reply_to {
+                    let body = serde_json::to_vec(&ProbeErrorResponse {
+                        supported: false,
+                        has_proto: false,
+                        openconfig_interfaces_supported: false,
+                        supported_models: Vec::new(),
+                        gnmi_version: String::new(),
+                        latency_ms: 0,
+                        error_code: "probe_busy".to_owned(),
+                        error_detail: "max concurrent gNMI Capabilities probes reached".to_owned(),
+                    })
+                    .unwrap_or_default();
+                    let _ = client.publish(reply, body.into()).await;
+                }
+                continue;
+            };
             let cfg = config.clone();
             let nats_client = client.clone();
             tokio::task::spawn_local(async move {
+                let _permit = permit;
                 handle_probe_message(&cfg, &nats_client, &msg.payload, reply_to).await;
             });
         }
@@ -597,7 +987,11 @@ pub async fn run_probe_and_emit(
     nats_client: &async_nats::Client,
     req: &ProbeRequest,
 ) -> CapabilitiesReport {
-    let timeout_dur = Duration::from_millis(req.timeout_ms.unwrap_or(5_000).max(100));
+    let timeout_dur = Duration::from_millis(
+        req.timeout_ms
+            .unwrap_or(5_000)
+            .clamp(100, MAX_PROBE_TIMEOUT_MS),
+    );
     let started = Instant::now();
     let report = match execute_probe_request(config, nats_client, req, timeout_dur).await {
         Ok(r) => r,
@@ -618,13 +1012,17 @@ pub async fn run_probe_and_emit(
         },
     };
 
-    let ocsf_ev = build_capabilities_probe_event(
+    let mut id_gen = OcsfIdGenerator::new();
+    let mut buf = BytesMut::with_capacity(2048);
+    write_capabilities_probe_event(
+        &mut buf,
+        &mut id_gen,
         &config.pool_id,
         &config.replica_id,
         req.device_uid.as_deref(),
         &report,
     );
-    publish_ocsf_event(nats_client, &ocsf_ev).await;
+    publish_ocsf_bytes(nats_client, buf.freeze()).await;
     report
 }
 
@@ -748,7 +1146,7 @@ fn effective_batch_max_bytes(
     Ok(effective)
 }
 
-fn build_self_telemetry_builder(route: &Route, batch: BatchConfig) -> BatchBuilder {
+fn build_self_telemetry_builder(route: &Route, max_bytes_cap: usize) -> BatchBuilder {
     let mut mask = [false; MetricId::COUNT];
     mask[MetricId::CollectorActiveSessions.index()] = true;
     mask[MetricId::CollectorPublishQueueDepth.index()] = true;
@@ -756,6 +1154,10 @@ fn build_self_telemetry_builder(route: &Route, batch: BatchConfig) -> BatchBuild
     mask[MetricId::CollectorDroppedPoints.index()] = true;
     mask[MetricId::CollectorGapEvents.index()] = true;
     mask[MetricId::CollectorPubackLatencyNs.index()] = true;
+    let batch = BatchConfig {
+        max_bytes: SELF_TELEMETRY_BATCH_CONFIG.max_bytes.min(max_bytes_cap),
+        ..SELF_TELEMETRY_BATCH_CONFIG
+    };
     BatchBuilder::for_compiled_profile(route, batch, mask)
 }
 
@@ -765,8 +1167,8 @@ async fn run_worker(
     mut config: DaemonConfig,
     nats_cfg: ValidatedNatsEndpoint,
     lease_mask: Arc<LeaseOwnershipMask>,
-    dialout_index: Arc<DialOutTargetIndex>,
     mut dialout_rx: mpsc::Receiver<DialOutArrival>,
+    mut desired_rx: mpsc::Receiver<WorkerDesiredMsg>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let Some(nats_client) =
@@ -777,10 +1179,11 @@ async fn run_worker(
     };
     let js: JsContext = async_nats::jetstream::new(nats_client.clone());
 
-    let mut publisher = match connect_push_publisher(&nats_cfg, &mut stop).await {
+    let publisher = match connect_push_publisher(&nats_cfg, &mut stop).await {
         Some(p) => p,
         None => return Ok(()),
     };
+    let reconnect_gate = ReconnectGate::default();
     let base_max_bytes = config.batch.max_bytes;
     config.batch.max_bytes =
         effective_batch_max_bytes(base_max_bytes, &publisher, &config.metrics_stream)?;
@@ -799,87 +1202,63 @@ async fn run_worker(
     let mut desired_by_key: HashMap<String, (u64, DesiredTarget)> = HashMap::new();
     let mut key_by_device: HashMap<String, String> = HashMap::new();
     let counters = Rc::new(RefCell::new(WorkerCounters::default()));
-
-    let mut watcher = match DesiredWatcher::bind_with_snapshot(
-        &js,
-        &config.desired_bucket,
-        &config.pool_id,
-    )
-    .await
-    {
-        Ok((w, snapshot)) => {
-            apply_desired_snapshot(
-                worker_id,
-                &config,
-                &leases,
-                &lease_mask,
-                &dialout_index,
-                &publisher,
-                &nats_client,
-                &counters,
-                &mut desired_by_key,
-                &mut key_by_device,
-                &mut active_targets,
-                snapshot,
-            )
-            .await;
-            Some(w)
-        }
-        Err(err) => {
-            warn!(worker_id, bucket = %config.desired_bucket, error = %err, "desired KV bucket unavailable on startup; will retry");
-            None
-        }
-    };
+    let ocsf_emitter = Rc::new(RefCell::new(OcsfEmitter::new()));
 
     let mut reconcile_tick = tokio::time::interval(Duration::from_secs(1));
     reconcile_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut desired_retry_tick = tokio::time::interval(Duration::from_secs(2));
-    desired_retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut self_telemetry_tick = tokio::time::interval(config.self_telemetry_interval);
     self_telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut self_id_gen = IngressIdGenerator::new();
-    let mut self_buf = BytesMut::with_capacity(4096);
+    let mut self_buf = BytesMut::with_capacity(SELF_TELEMETRY_BATCH_CONFIG.max_bytes);
     let self_device = format!("gnmi-collector:{}:{}", config.pool_id, config.replica_id);
     let self_route = Route::new(&config.partition, &config.replica_id, &self_device).ok();
     let mut self_builder = self_route
         .as_ref()
-        .map(|r| build_self_telemetry_builder(r, config.batch));
+        .map(|r| build_self_telemetry_builder(r, config.batch.max_bytes));
     let worker_label = format!("core-{worker_id}");
+
+    let mut pub_backoff = Duration::from_millis(250);
+    let mut next_pub_reconnect: Option<Instant> = None;
+    let pub_reconnect_sleep = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(pub_reconnect_sleep);
+    let mut pub_reconnect_armed_at: Option<Instant> = None;
     let mut reconnect_stop = stop.clone();
+    let mut last_pub_gen = publisher.generation();
+    let mut fatal_err: Option<anyhow::Error> = None;
 
     loop {
+        sync_sleep(
+            pub_reconnect_sleep.as_mut(),
+            &mut pub_reconnect_armed_at,
+            next_pub_reconnect,
+        );
         tokio::select! {
             biased;
             _ = stop.wait_for(|&s| s) => {
                 info!(worker_id, "worker received shutdown; closing active subscriptions and releasing block leases");
                 break;
             }
-            Some(arrival) = dialout_rx.recv() => {
-                handle_dialout_arrival(
-                    &config,
-                    &leases,
-                    &lease_mask,
-                    &publisher,
-                    &nats_client,
-                    &counters,
-                    &desired_by_key,
-                    &key_by_device,
-                    &mut active_targets,
-                    arrival,
-                )
-                .await;
-            }
-            ev = async {
-                match watcher.as_mut() {
-                    Some(w) => w.next_event().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                match ev {
-                    Some(DesiredEvent::Upsert { key, kv_revision, target }) => {
-                        if worker_id == 0 {
-                            dialout_index.upsert_rev(&key, kv_revision, &target);
-                        }
+            Some(msg) = desired_rx.recv() => {
+                match msg {
+                    WorkerDesiredMsg::Snapshot(snapshot) => {
+                        apply_desired_snapshot(
+                            worker_id,
+                            &config,
+                            &leases,
+                            &lease_mask,
+                            &publisher,
+                            &reconnect_gate,
+                            &nats_client,
+                            &ocsf_emitter,
+                            &counters,
+                            &mut desired_by_key,
+                            &mut key_by_device,
+                            &mut active_targets,
+                            snapshot,
+                        )
+                        .await;
+                    }
+                    WorkerDesiredMsg::Event(DesiredEvent::Upsert { key, kv_revision, target }) => {
                         if let Some((prev_rev, _)) = desired_by_key.get(&key)
                             && kv_revision <= *prev_rev
                         {
@@ -912,7 +1291,9 @@ async fn run_worker(
                                 &leases,
                                 &lease_mask,
                                 &publisher,
+                                &reconnect_gate,
                                 &nats_client,
+                                &ocsf_emitter,
                                 &counters,
                                 &mut active_targets,
                                 *target,
@@ -920,10 +1301,7 @@ async fn run_worker(
                             .await;
                         }
                     }
-                    Some(DesiredEvent::Delete { key, kv_revision }) => {
-                        if worker_id == 0 {
-                            dialout_index.remove_by_key_rev(&key, kv_revision);
-                        }
+                    WorkerDesiredMsg::Event(DesiredEvent::Delete { key, kv_revision }) => {
                         let should_remove = desired_by_key
                             .get(&key)
                             .is_some_and(|(prev_rev, _)| kv_revision >= *prev_rev);
@@ -934,36 +1312,54 @@ async fn run_worker(
                             stop_active_target(&mut active_targets, &old.device_uid).await;
                         }
                     }
-                    None => {
-                        watcher = None;
-                    }
                 }
             }
-            _ = desired_retry_tick.tick(), if watcher.is_none() => {
-                if let Ok((w, snapshot)) =
-                    DesiredWatcher::bind_with_snapshot(&js, &config.desired_bucket, &config.pool_id)
-                        .await
-                {
-                    apply_desired_snapshot(
-                        worker_id,
-                        &config,
-                        &leases,
-                        &lease_mask,
-                        &dialout_index,
-                        &publisher,
-                        &nats_client,
-                        &counters,
-                        &mut desired_by_key,
-                        &mut key_by_device,
-                        &mut active_targets,
-                        snapshot,
-                    )
-                    .await;
-                    watcher = Some(w);
-                }
+            Some(arrival) = dialout_rx.recv() => {
+                handle_dialout_arrival(
+                    &config,
+                    &leases,
+                    &lease_mask,
+                    &publisher,
+                    &reconnect_gate,
+                    &nats_client,
+                    &ocsf_emitter,
+                    &counters,
+                    &desired_by_key,
+                    &key_by_device,
+                    &mut active_targets,
+                    arrival,
+                )
+                .await;
             }
             _ = reconcile_tick.tick() => {
                 prune_finished_targets(&mut active_targets);
+
+                let cur_pub_gen = publisher.generation();
+                if cur_pub_gen != last_pub_gen && publisher.is_connected() {
+                    last_pub_gen = cur_pub_gen;
+                    if let Err(err) = apply_reconnected_max_bytes(
+                        worker_id,
+                        base_max_bytes,
+                        &mut config,
+                        &publisher,
+                        &leases,
+                        &lease_mask,
+                        &reconnect_gate,
+                        &nats_client,
+                        &ocsf_emitter,
+                        &counters,
+                        &desired_by_key,
+                        &key_by_device,
+                        &mut active_targets,
+                        self_route.as_ref(),
+                        &mut self_builder,
+                    )
+                    .await
+                    {
+                        fatal_err = Some(err);
+                        break;
+                    }
+                }
 
                 let expired_first = leases.prune_expired(&lease_mask);
                 if !expired_first.is_empty() {
@@ -972,36 +1368,52 @@ async fn run_worker(
                 }
 
                 let kv_budget = config.lease_renew_interval.min(Duration::from_secs(5));
-                let (acquired, mut lost) = match tokio::time::timeout(
-                    kv_budget,
-                    leases.reconcile(&js, &lease_mask),
-                )
-                .await
-                {
-                    Ok(res) => res,
-                    Err(_) => {
-                        warn!(worker_id, "lease reconcile timed out; pruning expired leases");
-                        (Vec::new(), leases.prune_expired(&lease_mask))
+                let mut acquired = Vec::new();
+                let mut lost = Vec::new();
+                let mut reconcile_timed_out = false;
+                match tokio::time::timeout(kv_budget, leases.reconcile(&js, &lease_mask)).await {
+                    Ok((a, l)) => {
+                        acquired.extend(a);
+                        lost.extend(l);
                     }
-                };
+                    Err(_) => {
+                        reconcile_timed_out = true;
+                        warn!(worker_id, "lease reconcile timed out; recovering pending events and pruning expired leases");
+                        leases.take_pending(&mut acquired, &mut lost);
+                        lost.extend(leases.prune_expired(&lease_mask));
+                    }
+                }
                 match tokio::time::timeout(kv_budget, leases.renew_due(&lease_mask)).await {
                     Ok(renew_lost) => lost.extend(renew_lost),
                     Err(_) => {
-                        warn!(worker_id, "lease renewal timed out; pruning expired leases");
+                        warn!(worker_id, "lease renewal timed out; recovering pending events and pruning expired leases");
+                        leases.take_pending(&mut acquired, &mut lost);
                         lost.extend(leases.prune_expired(&lease_mask));
                     }
                 }
                 lost.extend(leases.prune_expired(&lease_mask));
+                lost.extend(leases.draining.iter().copied());
+                lost.sort_unstable();
+                lost.dedup();
 
                 if !lost.is_empty() {
                     stop_targets_for_blocks(&mut active_targets, &lost, TASK_STOP_TIMEOUT).await;
-                    leases.release_draining(&lease_mask).await;
                 }
-                if !acquired.is_empty() {
+                if !leases.draining.is_empty() {
+                    let _ =
+                        tokio::time::timeout(kv_budget, leases.release_draining(&lease_mask)).await;
+                }
+                if reconcile_timed_out || !acquired.is_empty() {
                     let acq_set: HashSet<u16> = acquired.into_iter().collect();
                     let to_start: Vec<DesiredTarget> = desired_by_key
                         .values()
-                        .filter(|(_, t)| acq_set.contains(&t.block_id()))
+                        .filter(|(_, t)| {
+                            acq_set.contains(&t.block_id())
+                                || (reconcile_timed_out
+                                    && t.enabled
+                                    && t.connection_mode == TargetConnectMode::DialIn
+                                    && leases.holds_block(t.block_id()))
+                        })
                         .map(|(_, t)| t.clone())
                         .collect();
                     for t in to_start {
@@ -1011,7 +1423,9 @@ async fn run_worker(
                             &leases,
                             &lease_mask,
                             &publisher,
+                            &reconnect_gate,
                             &nats_client,
+                            &ocsf_emitter,
                             &counters,
                             &mut active_targets,
                             t,
@@ -1023,59 +1437,125 @@ async fn run_worker(
             _ = self_telemetry_tick.tick() => {
                 if let (Some(route), Some(builder)) = (self_route.as_ref(), self_builder.as_mut()) {
                     let snapshot = *counters.borrow();
-                    emit_self_telemetry(
-                        route,
-                        builder,
-                        &publisher,
-                        &config.metrics_stream,
-                        &worker_label,
-                        &snapshot,
-                        &mut self_id_gen,
-                        &mut self_buf,
-                    )
-                    .await;
+                    tokio::select! {
+                        biased;
+                        _ = reconnect_stop.wait_for(|&s| s) => break,
+                        () = emit_self_telemetry(
+                            route,
+                            builder,
+                            &publisher,
+                            &config.metrics_stream,
+                            &worker_label,
+                            &snapshot,
+                            &mut self_id_gen,
+                            &mut self_buf,
+                        ) => {}
+                    }
                 }
             }
-            idle_res = publisher.drive_idle() => {
-                if let Err(err) = idle_res {
-                    warn!(worker_id, error = %err, "jetstream-push publisher disconnected; reconnecting");
-                    stop_all_active_targets(&mut active_targets, Instant::now() + TASK_STOP_TIMEOUT)
-                        .await;
-                    let Some(new_pub) = connect_push_publisher(&nats_cfg, &mut reconnect_stop).await
-                    else {
-                        break;
-                    };
-                    let new_max_bytes = match effective_batch_max_bytes(
-                        base_max_bytes,
-                        &new_pub,
-                        &config.metrics_stream,
-                    ) {
-                        Ok(v) => v,
-                        Err(err) => {
-                            error!(worker_id, error = %err, "invalid broker max_payload after reconnect");
-                            return Err(err);
-                        }
-                    };
-                    publisher = new_pub;
-                    config.batch.max_bytes = new_max_bytes;
-                    self_builder = self_route
-                        .as_ref()
-                        .map(|r| build_self_telemetry_builder(r, config.batch));
-                    let existing: Vec<DesiredTarget> =
-                        desired_by_key.values().map(|(_, t)| t.clone()).collect();
-                    for t in existing {
-                        reconcile_single_target(
+            _ = pub_reconnect_sleep.as_mut(), if pub_reconnect_armed_at.is_some() => {
+                pub_reconnect_armed_at = None;
+                next_pub_reconnect = None;
+                let res = tokio::select! {
+                    biased;
+                    _ = reconnect_stop.wait_for(|&s| s) => break,
+                    r = reconnect_gate.reconnect_once(&publisher) => r,
+                };
+                match res {
+                    Ok(()) => {
+                        pub_backoff = Duration::from_millis(250);
+                        last_pub_gen = publisher.generation();
+                        match apply_reconnected_max_bytes(
                             worker_id,
-                            &config,
+                            base_max_bytes,
+                            &mut config,
+                            &publisher,
                             &leases,
                             &lease_mask,
-                            &publisher,
+                            &reconnect_gate,
                             &nats_client,
+                            &ocsf_emitter,
                             &counters,
+                            &desired_by_key,
+                            &key_by_device,
                             &mut active_targets,
-                            t,
+                            self_route.as_ref(),
+                            &mut self_builder,
                         )
-                        .await;
+                        .await
+                        {
+                            Ok(()) => {}
+                            Err(err) => {
+                                fatal_err = Some(err);
+                                break;
+                            }
+                        }
+                    }
+                    Err(err) if is_fatal_publish_error(&err) => {
+                        error!(worker_id, error = %err, "unrecoverable publisher auth/protocol error");
+                        fatal_err = Some(anyhow::Error::msg(err));
+                        break;
+                    }
+                    Err(err) => {
+                        warn!(worker_id, error = %err, retry_ms = pub_backoff.as_millis() as u64, "in-place publisher reconnect failed; retrying");
+                        next_pub_reconnect = Some(Instant::now() + pub_backoff);
+                        pub_backoff = (pub_backoff * 2).min(Duration::from_secs(10));
+                    }
+                }
+            }
+            idle_res = publisher.drive_idle(), if next_pub_reconnect.is_none() => {
+                if let Err(err) = idle_res {
+                    if is_fatal_publish_error(&err) {
+                        error!(worker_id, error = %err, "fatal publisher error; stopping worker targets");
+                        fatal_err = Some(anyhow::Error::msg(err));
+                        break;
+                    }
+                    warn!(worker_id, error = %err, "jetstream-push publisher disconnected; reconnecting in-place without tearing down healthy gNMI streams");
+                    let res = tokio::select! {
+                        biased;
+                        _ = reconnect_stop.wait_for(|&s| s) => break,
+                        r = reconnect_gate.reconnect_once(&publisher) => r,
+                    };
+                    match res {
+                        Ok(()) => {
+                            pub_backoff = Duration::from_millis(250);
+                            last_pub_gen = publisher.generation();
+                            match apply_reconnected_max_bytes(
+                                worker_id,
+                                base_max_bytes,
+                                &mut config,
+                                &publisher,
+                                &leases,
+                                &lease_mask,
+                                &reconnect_gate,
+                                &nats_client,
+                                &ocsf_emitter,
+                                &counters,
+                                &desired_by_key,
+                                &key_by_device,
+                                &mut active_targets,
+                                self_route.as_ref(),
+                                &mut self_builder,
+                            )
+                            .await
+                            {
+                                Ok(()) => {}
+                                Err(err) => {
+                                    fatal_err = Some(err);
+                                    break;
+                                }
+                            }
+                        }
+                        Err(err) if is_fatal_publish_error(&err) => {
+                            error!(worker_id, error = %err, "unrecoverable publisher auth/protocol error");
+                            fatal_err = Some(anyhow::Error::msg(err));
+                            break;
+                        }
+                        Err(err) => {
+                            warn!(worker_id, error = %err, retry_ms = pub_backoff.as_millis() as u64, "in-place publisher reconnect failed; scheduling retry");
+                            next_pub_reconnect = Some(Instant::now() + pub_backoff);
+                            pub_backoff = (pub_backoff * 2).min(Duration::from_secs(10));
+                        }
                     }
                 }
             }
@@ -1088,6 +1568,68 @@ async fn run_worker(
     leases
         .release_all_with_deadline(deadline, &lease_mask)
         .await;
+    match fatal_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_reconnected_max_bytes(
+    worker_id: usize,
+    base_max_bytes: usize,
+    config: &mut DaemonConfig,
+    publisher: &Publisher,
+    leases: &PoolLeaseManager,
+    lease_mask: &Arc<LeaseOwnershipMask>,
+    reconnect_gate: &ReconnectGate,
+    nats_client: &async_nats::Client,
+    ocsf_emitter: &Rc<RefCell<OcsfEmitter>>,
+    counters: &Rc<RefCell<WorkerCounters>>,
+    desired_by_key: &HashMap<String, (u64, DesiredTarget)>,
+    key_by_device: &HashMap<String, String>,
+    active_targets: &mut HashMap<String, ActiveTarget>,
+    self_route: Option<&Route>,
+    self_builder: &mut Option<BatchBuilder>,
+) -> Result<()> {
+    let new_max_bytes =
+        effective_batch_max_bytes(base_max_bytes, publisher, &config.metrics_stream)?;
+    if new_max_bytes < config.batch.max_bytes {
+        warn!(
+            worker_id,
+            prev_max_bytes = config.batch.max_bytes,
+            new_max_bytes,
+            "broker lowered max_payload after reconnect; re-clamping affected targets"
+        );
+        config.batch.max_bytes = new_max_bytes;
+        *self_builder = self_route.map(|r| build_self_telemetry_builder(r, new_max_bytes));
+        let affected: Vec<DesiredTarget> = active_targets
+            .iter()
+            .filter(|(_, entry)| entry.effective_max_bytes > new_max_bytes)
+            .filter_map(|(dev, _)| {
+                key_by_device
+                    .get(dev)
+                    .and_then(|k| desired_by_key.get(k))
+                    .map(|(_, t)| t.clone())
+            })
+            .collect();
+        for t in affected {
+            reconcile_single_target(
+                worker_id,
+                config,
+                leases,
+                lease_mask,
+                publisher,
+                reconnect_gate,
+                nats_client,
+                ocsf_emitter,
+                counters,
+                active_targets,
+                t,
+            )
+            .await;
+        }
+    }
     Ok(())
 }
 
@@ -1097,18 +1639,16 @@ async fn apply_desired_snapshot(
     config: &DaemonConfig,
     leases: &PoolLeaseManager,
     lease_mask: &Arc<LeaseOwnershipMask>,
-    dialout_index: &Arc<DialOutTargetIndex>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &async_nats::Client,
+    ocsf_emitter: &Rc<RefCell<OcsfEmitter>>,
     counters: &Rc<RefCell<WorkerCounters>>,
     desired_by_key: &mut HashMap<String, (u64, DesiredTarget)>,
     key_by_device: &mut HashMap<String, String>,
     active_targets: &mut HashMap<String, ActiveTarget>,
     snapshot: Vec<(String, u64, DesiredTarget)>,
 ) {
-    if worker_id == 0 {
-        dialout_index.replace_all(&snapshot);
-    }
     let mut next_by_key: HashMap<String, (u64, DesiredTarget)> = HashMap::new();
     let mut next_by_device: HashMap<String, String> = HashMap::new();
     for (key, kv_rev, target) in snapshot {
@@ -1153,7 +1693,9 @@ async fn apply_desired_snapshot(
             leases,
             lease_mask,
             publisher,
+            reconnect_gate,
             nats_client,
+            ocsf_emitter,
             counters,
             active_targets,
             target,
@@ -1168,7 +1710,9 @@ async fn handle_dialout_arrival(
     leases: &PoolLeaseManager,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &async_nats::Client,
+    ocsf_emitter: &Rc<RefCell<OcsfEmitter>>,
     counters: &Rc<RefCell<WorkerCounters>>,
     desired_by_key: &HashMap<String, (u64, DesiredTarget)>,
     key_by_device: &HashMap<String, String>,
@@ -1191,23 +1735,33 @@ async fn handle_dialout_arrival(
         || desired.connection_mode != TargetConnectMode::DialOutGrpctunnel
         || desired.device_uid != arrival.device_uid
         || desired.dialout_lookup_key() != arrival.tunnel_target_id
+        || desired.dialout_peer_identity() != arrival.desired.dialout_peer_identity()
     {
         let _ = arrival.cancel_tx.send(true);
         return;
     }
+    let peer_identity = arrival.desired.dialout_peer_identity().to_owned();
     stop_active_target(active_targets, &arrival.device_uid).await;
     spawn_dialout_target_task(
         config,
         lease_mask,
         publisher,
+        reconnect_gate,
         nats_client,
+        ocsf_emitter,
         counters,
         active_targets,
         desired,
         arrival.tunnel_target_id,
-        arrival.channel,
+        peer_identity,
+        DialOutSource::Duplex(arrival.tunnel_io),
         arrival.cancel_tx,
     );
+}
+
+enum DialOutSource {
+    Duplex(tokio::io::DuplexStream),
+    Attached(tonic::transport::Channel),
 }
 
 fn prune_finished_targets(active_targets: &mut HashMap<String, ActiveTarget>) {
@@ -1233,7 +1787,9 @@ async fn reconcile_single_target(
     leases: &PoolLeaseManager,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &async_nats::Client,
+    ocsf_emitter: &Rc<RefCell<OcsfEmitter>>,
     counters: &Rc<RefCell<WorkerCounters>>,
     active_targets: &mut HashMap<String, ActiveTarget>,
     desired: DesiredTarget,
@@ -1256,8 +1812,13 @@ async fn reconcile_single_target(
         return;
     }
 
+    let desired_max_bytes = desired
+        .profile
+        .max_bytes
+        .map_or(config.batch.max_bytes, |b| b.min(config.batch.max_bytes));
     if let Some(existing) = active_targets.get_mut(&device_uid)
         && existing.desired.stream_config_eq(&desired)
+        && existing.effective_max_bytes <= config.batch.max_bytes
     {
         if existing.desired.credential_grant != desired.credential_grant {
             let _ = existing.grant_tx.send(desired.credential_grant.clone());
@@ -1270,10 +1831,10 @@ async fn reconcile_single_target(
         if let Some(mut entry) = active_targets.remove(&device_uid) {
             let same_dialout_identity = entry.desired.connection_mode
                 == TargetConnectMode::DialOutGrpctunnel
-                && entry
-                    .dialout
-                    .as_ref()
-                    .is_some_and(|t| t.tunnel_target_id == desired.dialout_lookup_key());
+                && entry.dialout.as_ref().is_some_and(|t| {
+                    t.tunnel_target_id == desired.dialout_lookup_key()
+                        && t.peer_identity == desired.dialout_peer_identity()
+                });
             let mut dialout = entry.dialout.take();
             let _ = entry.cancel_tx.send(true);
             if !same_dialout_identity && let Some(ref tunnel) = dialout {
@@ -1283,22 +1844,28 @@ async fn reconcile_single_target(
             if same_dialout_identity && dialout.as_ref().is_some_and(|t| !*t.tunnel_cancel.borrow())
             {
                 let tunnel = dialout.take().expect("checked present");
-                debug!(worker_id, device_uid = %device_uid, "restarting dial-out gNMI Subscribe on live tunnel with updated profile");
-                spawn_dialout_target_task(
-                    config,
-                    lease_mask,
-                    publisher,
-                    nats_client,
-                    counters,
-                    active_targets,
-                    desired,
-                    tunnel.tunnel_target_id,
-                    tunnel.channel,
-                    tunnel.tunnel_cancel,
-                );
-                return;
-            }
-            if let Some(tunnel) = dialout {
+                let attached = tunnel.channel.borrow().clone();
+                if let Some(channel) = attached {
+                    debug!(worker_id, device_uid = %device_uid, "restarting dial-out gNMI Subscribe on live tunnel with updated profile");
+                    spawn_dialout_target_task(
+                        config,
+                        lease_mask,
+                        publisher,
+                        reconnect_gate,
+                        nats_client,
+                        ocsf_emitter,
+                        counters,
+                        active_targets,
+                        desired,
+                        tunnel.tunnel_target_id,
+                        tunnel.peer_identity,
+                        DialOutSource::Attached(channel),
+                        tunnel.tunnel_cancel,
+                    );
+                    return;
+                }
+                let _ = tunnel.tunnel_cancel.send(true);
+            } else if let Some(tunnel) = dialout {
                 let _ = tunnel.tunnel_cancel.send(true);
             }
         }
@@ -1306,12 +1873,14 @@ async fn reconcile_single_target(
     }
 
     stop_active_target(active_targets, &device_uid).await;
-    debug!(worker_id, device_uid = %device_uid, "starting dial-in gNMI target task");
+    debug!(worker_id, device_uid = %device_uid, max_bytes = desired_max_bytes, "starting dial-in gNMI target task");
     spawn_dialin_target_task(
         config,
         lease_mask,
         publisher,
+        reconnect_gate,
         nats_client,
+        ocsf_emitter,
         counters,
         active_targets,
         desired,
@@ -1391,11 +1960,14 @@ async fn stop_all_active_targets(
     stop_entries_concurrently(entries, deadline, true).await;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_dialin_target_task(
     config: &DaemonConfig,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &async_nats::Client,
+    ocsf_emitter: &Rc<RefCell<OcsfEmitter>>,
     counters: &Rc<RefCell<WorkerCounters>>,
     active_targets: &mut HashMap<String, ActiveTarget>,
     desired: DesiredTarget,
@@ -1403,10 +1975,16 @@ fn spawn_dialin_target_task(
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let (grant_tx, grant_rx) = watch::channel(desired.credential_grant.clone());
     let device_uid = desired.device_uid.clone();
+    let effective_max_bytes = desired
+        .profile
+        .max_bytes
+        .map_or(config.batch.max_bytes, |b| b.min(config.batch.max_bytes));
     let cfg = config.clone();
     let mask = Arc::clone(lease_mask);
     let pub_handle = publisher.clone();
+    let gate = reconnect_gate.clone();
     let nats = nats_client.clone();
+    let ocsf = Rc::clone(ocsf_emitter);
     let ctrs = Rc::clone(counters);
     let desired_clone = desired.clone();
 
@@ -1416,7 +1994,9 @@ fn spawn_dialin_target_task(
             desired_clone,
             mask,
             pub_handle,
+            gate,
             nats,
+            ocsf,
             ctrs,
             cancel_rx,
             grant_rx,
@@ -1428,6 +2008,7 @@ fn spawn_dialin_target_task(
         device_uid,
         ActiveTarget {
             desired,
+            effective_max_bytes,
             cancel_tx,
             grant_tx,
             dialout: None,
@@ -1441,24 +2022,38 @@ fn spawn_dialout_target_task(
     config: &DaemonConfig,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &async_nats::Client,
+    ocsf_emitter: &Rc<RefCell<OcsfEmitter>>,
     counters: &Rc<RefCell<WorkerCounters>>,
     active_targets: &mut HashMap<String, ActiveTarget>,
     desired: DesiredTarget,
     tunnel_target_id: String,
-    channel: tonic::transport::Channel,
+    peer_identity: String,
+    source: DialOutSource,
     tunnel_cancel: watch::Sender<bool>,
 ) {
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let (grant_tx, grant_rx) = watch::channel(desired.credential_grant.clone());
     let device_uid = desired.device_uid.clone();
+    let effective_max_bytes = desired
+        .profile
+        .max_bytes
+        .map_or(config.batch.max_bytes, |b| b.min(config.batch.max_bytes));
     let cfg = config.clone();
     let mask = Arc::clone(lease_mask);
     let pub_handle = publisher.clone();
+    let gate = reconnect_gate.clone();
     let nats = nats_client.clone();
+    let ocsf = Rc::clone(ocsf_emitter);
     let ctrs = Rc::clone(counters);
     let desired_clone = desired.clone();
-    let session_channel = channel.clone();
+    let session_peer_identity = peer_identity.clone();
+    let channel_slot = Rc::new(RefCell::new(match &source {
+        DialOutSource::Duplex(_) => None,
+        DialOutSource::Attached(ch) => Some(ch.clone()),
+    }));
+    let session_channel_slot = Rc::clone(&channel_slot);
     let session_tunnel_cancel = tunnel_cancel.clone();
     let mut arrival_cancel = tunnel_cancel.subscribe();
 
@@ -1471,14 +2066,51 @@ fn spawn_dialout_target_task(
             }
             let _ = merged_tx.send(true);
         });
+        let channel = match source {
+            DialOutSource::Attached(ch) => ch,
+            DialOutSource::Duplex(tunnel_io) => {
+                let stream_win = desired_clone
+                    .profile
+                    .stream_window_bytes
+                    .unwrap_or(256 * 1024);
+                let conn_win = desired_clone
+                    .profile
+                    .connection_window_bytes
+                    .unwrap_or(1024 * 1024);
+                let mut attach_cancel = merged_rx.clone();
+                let res = tokio::select! {
+                    biased;
+                    _ = attach_cancel.wait_for(|&c| c) => {
+                        merger.abort();
+                        return;
+                    }
+                    r = attach_dialout_channel(tunnel_io, stream_win, conn_win) => r,
+                };
+                match res {
+                    Ok(ch) => {
+                        *session_channel_slot.borrow_mut() = Some(ch.clone());
+                        ch
+                    }
+                    Err(err) => {
+                        warn!(device_uid = %desired_clone.device_uid, error = %format!("{err:#}"), "dial-out HTTP/2 attach on worker failed");
+                        let _ = session_tunnel_cancel.send(true);
+                        merger.abort();
+                        return;
+                    }
+                }
+            }
+        };
         run_dialout_session(
             cfg,
             desired_clone,
+            session_peer_identity,
             mask,
-            session_channel,
+            channel,
             session_tunnel_cancel,
             pub_handle,
+            gate,
             nats,
+            ocsf,
             ctrs,
             merged_rx,
             grant_rx,
@@ -1491,11 +2123,13 @@ fn spawn_dialout_target_task(
         device_uid,
         ActiveTarget {
             desired,
+            effective_max_bytes,
             cancel_tx,
             grant_tx,
             dialout: Some(DialOutTunnelHandle {
                 tunnel_target_id,
-                channel,
+                peer_identity,
+                channel: channel_slot,
                 tunnel_cancel,
             }),
             task,
@@ -1530,9 +2164,12 @@ async fn redeem_grant_into_lease(
 
 async fn wait_for_lease_expiry(lease_mask: &LeaseOwnershipMask, block_id: u16) {
     loop {
-        match lease_mask.deadline(block_id) {
-            Some(dl) => tokio::time::sleep_until(dl.into()).await,
-            None => return,
+        let now = Instant::now();
+        match lease_mask.deadline_at(block_id, now) {
+            Some(dl) if dl.saturating_duration_since(now) > LEASE_EXPIRY_JITTER_GUARD => {
+                tokio::time::sleep_until(dl.into()).await;
+            }
+            _ => return,
         }
     }
 }
@@ -1550,6 +2187,7 @@ async fn require_and_redeem_grant(
     lease_mask: &LeaseOwnershipMask,
     block_id: u16,
     nats: &async_nats::Client,
+    ocsf: &Rc<RefCell<OcsfEmitter>>,
     grant_rx: &mut watch::Receiver<Option<CredentialGrantRef>>,
     cancel: &mut watch::Receiver<bool>,
 ) -> GrantAcquireResult {
@@ -1560,7 +2198,9 @@ async fn require_and_redeem_grant(
         let current_grant = grant_rx.borrow_and_update().clone();
         let Some(grant) = current_grant.filter(|g| !g.grant_id.trim().is_empty()) else {
             warn!(device_uid = %desired.device_uid, "missing gNMI credential grant; refusing to subscribe");
-            let ev = build_lifecycle_gap_event(
+            emit_lifecycle_ocsf(
+                ocsf,
+                nats,
                 &config.pool_id,
                 &config.replica_id,
                 &desired.device_uid,
@@ -1571,8 +2211,8 @@ async fn require_and_redeem_grant(
                 "gNMI credential grant missing; refusing to subscribe",
                 "missing_credential_grant",
                 0,
-            );
-            publish_ocsf_event(nats, &ev).await;
+            )
+            .await;
             tokio::select! {
                 biased;
                 _ = cancel.wait_for(|&c| c) => return GrantAcquireResult::Stopped,
@@ -1597,7 +2237,9 @@ async fn require_and_redeem_grant(
             Ok(lease) => return GrantAcquireResult::Ready(grant, Box::new(lease)),
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %err, "credential grant redemption failed");
-                let ev = build_lifecycle_gap_event(
+                emit_lifecycle_ocsf(
+                    ocsf,
+                    nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -1608,8 +2250,8 @@ async fn require_and_redeem_grant(
                     "gNMI credential grant redemption failed",
                     "credential_redeem_failed",
                     0,
-                );
-                publish_ocsf_event(nats, &ev).await;
+                )
+                .await;
                 return GrantAcquireResult::RetryAfterBackoff;
             }
         }
@@ -1622,7 +2264,9 @@ async fn run_dialin_target_loop(
     desired: DesiredTarget,
     lease_mask: Arc<LeaseOwnershipMask>,
     publisher: Publisher,
+    reconnect_gate: ReconnectGate,
     nats: async_nats::Client,
+    ocsf: Rc<RefCell<OcsfEmitter>>,
     counters: Rc<RefCell<WorkerCounters>>,
     mut cancel: watch::Receiver<bool>,
     mut grant_rx: watch::Receiver<Option<CredentialGrantRef>>,
@@ -1657,6 +2301,7 @@ async fn run_dialin_target_loop(
             &lease_mask,
             block_id,
             &nats,
+            &ocsf,
             &mut grant_rx,
             &mut cancel,
         )
@@ -1775,7 +2420,9 @@ async fn run_dialin_target_loop(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "gNMI connect/subscribe failed");
                 counters.borrow_mut().reconnects += 1;
-                let ev = build_lifecycle_gap_event(
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -1786,8 +2433,8 @@ async fn run_dialin_target_loop(
                     "gNMI dial-in subscription setup failed",
                     "subscribe_setup_failed",
                     0,
-                );
-                publish_ocsf_event(&nats, &ev).await;
+                )
+                .await;
                 let jitter = Duration::from_millis((attempt.wrapping_mul(37)) % 250);
                 attempt += 1;
                 tokio::select! {
@@ -1801,9 +2448,10 @@ async fn run_dialin_target_loop(
             }
         };
         sub.set_lease_guard(Arc::clone(&lease_mask), block_id);
+        sub.set_reconnect_gate(reconnect_gate.clone());
         let _active_guard = ActiveSessionGuard::acquire(&counters);
+        let session_started = Instant::now();
 
-        backoff = Duration::from_millis(250);
         let outcome = drive_subscription_with_credentials(
             &config,
             &desired,
@@ -1812,6 +2460,7 @@ async fn run_dialin_target_loop(
             sub,
             &publisher,
             &nats,
+            &ocsf,
             &counters,
             &mut cred_lease,
             current_grant,
@@ -1825,7 +2474,9 @@ async fn run_dialin_target_loop(
         match outcome {
             SessionLoopOutcome::Cancelled | SessionLoopOutcome::LeaseExpired => return,
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                let ev = build_lifecycle_gap_event(
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -1836,8 +2487,8 @@ async fn run_dialin_target_loop(
                     "gNMI credential expired or revoked; session torn down",
                     "credential_expired_or_revoked",
                     0,
-                );
-                publish_ocsf_event(&nats, &ev).await;
+                )
+                .await;
                 tokio::select! {
                     biased;
                     _ = cancel.wait_for(|&c| c) => return,
@@ -1848,6 +2499,9 @@ async fn run_dialin_target_loop(
             }
             SessionLoopOutcome::ReconnectRequested => {
                 counters.borrow_mut().reconnects += 1;
+                if session_started.elapsed() >= Duration::from_secs(30) {
+                    backoff = Duration::from_millis(250);
+                }
                 let jitter = Duration::from_millis((attempt.wrapping_mul(37)) % 250);
                 attempt += 1;
                 tokio::select! {
@@ -1862,10 +2516,26 @@ async fn run_dialin_target_loop(
     }
 }
 
-struct TunnelCloseGuard(watch::Sender<bool>);
+struct TunnelCloseGuard {
+    tx: watch::Sender<bool>,
+    armed: bool,
+}
+
+impl TunnelCloseGuard {
+    fn new(tx: watch::Sender<bool>) -> Self {
+        Self { tx, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
 impl Drop for TunnelCloseGuard {
     fn drop(&mut self) {
-        let _ = self.0.send(true);
+        if self.armed {
+            let _ = self.tx.send(true);
+        }
     }
 }
 
@@ -1873,16 +2543,25 @@ impl Drop for TunnelCloseGuard {
 async fn run_dialout_session(
     config: DaemonConfig,
     desired: DesiredTarget,
+    authenticated_peer_identity: String,
     lease_mask: Arc<LeaseOwnershipMask>,
     channel: tonic::transport::Channel,
     tunnel_cancel: watch::Sender<bool>,
     publisher: Publisher,
+    reconnect_gate: ReconnectGate,
     nats: async_nats::Client,
+    ocsf: Rc<RefCell<OcsfEmitter>>,
     counters: Rc<RefCell<WorkerCounters>>,
     mut cancel: watch::Receiver<bool>,
     mut grant_rx: watch::Receiver<Option<CredentialGrantRef>>,
 ) {
-    let _close_on_exit = TunnelCloseGuard(tunnel_cancel);
+    let tunnel_cancel_check = tunnel_cancel.clone();
+    let mut close_guard = TunnelCloseGuard::new(tunnel_cancel);
+    if desired.dialout_peer_identity() != authenticated_peer_identity
+        || *tunnel_cancel_check.borrow()
+    {
+        return;
+    }
     let block_id = desired.block_id();
     if Route::new(
         &desired.partition_id,
@@ -1897,8 +2576,20 @@ async fn run_dialout_session(
         return;
     };
 
+    let mut backoff = Duration::from_millis(250);
+    let mut attempt = 0u64;
+
     loop {
-        if *cancel.borrow() || !lease_mask.holds(block_id) {
+        if *tunnel_cancel_check.borrow() {
+            return;
+        }
+        if *cancel.borrow() {
+            if !*tunnel_cancel_check.borrow() {
+                close_guard.disarm();
+            }
+            return;
+        }
+        if !lease_mask.holds(block_id) {
             return;
         }
         let (current_grant, mut cred_lease) = match require_and_redeem_grant(
@@ -1907,15 +2598,45 @@ async fn run_dialout_session(
             &lease_mask,
             block_id,
             &nats,
+            &ocsf,
             &mut grant_rx,
             &mut cancel,
         )
         .await
         {
             GrantAcquireResult::Ready(g, l) => (g, *l),
-            GrantAcquireResult::Stopped | GrantAcquireResult::RetryAfterBackoff => return,
+            GrantAcquireResult::Stopped => {
+                if *cancel.borrow() && !*tunnel_cancel_check.borrow() {
+                    close_guard.disarm();
+                }
+                return;
+            }
+            GrantAcquireResult::RetryAfterBackoff => {
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|&c| c) => {
+                        if !*tunnel_cancel_check.borrow() {
+                            close_guard.disarm();
+                        }
+                        return;
+                    }
+                    () = wait_for_lease_expiry(&lease_mask, block_id) => return,
+                    _ = grant_rx.changed() => {
+                        backoff = Duration::from_millis(250);
+                        continue;
+                    }
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+                continue;
+            }
         };
 
+        if desired.dialout_peer_identity() != authenticated_peer_identity
+            || *tunnel_cancel_check.borrow()
+        {
+            return;
+        }
         let auth = cred_lease.cred.grpc_auth();
         let route = Route::new(
             &desired.partition_id,
@@ -1925,7 +2646,12 @@ async fn run_dialout_session(
         .expect("already validated");
         let open_res = tokio::select! {
             biased;
-            _ = cancel.wait_for(|&c| c) => return,
+            _ = cancel.wait_for(|&c| c) => {
+                if !*tunnel_cancel_check.borrow() {
+                    close_guard.disarm();
+                }
+                return;
+            }
             () = wait_for_lease_expiry(&lease_mask, block_id) => return,
             res = Subscription::open_on_channel(
                 channel.clone(),
@@ -1941,7 +2667,9 @@ async fn run_dialout_session(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "dial-out reverse Subscribe failed; closing tunnel for replacement registration");
                 counters.borrow_mut().reconnects += 1;
-                let ev = build_lifecycle_gap_event(
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -1952,13 +2680,15 @@ async fn run_dialout_session(
                     "gNMI dial-out reverse Subscribe failed",
                     "dialout_subscribe_failed",
                     0,
-                );
-                publish_ocsf_event(&nats, &ev).await;
+                )
+                .await;
                 return;
             }
         };
         sub.set_lease_guard(Arc::clone(&lease_mask), block_id);
+        sub.set_reconnect_gate(reconnect_gate.clone());
         let _active_guard = ActiveSessionGuard::acquire(&counters);
+        let session_started = Instant::now();
 
         let outcome = drive_subscription_with_credentials(
             &config,
@@ -1968,6 +2698,7 @@ async fn run_dialout_session(
             sub,
             &publisher,
             &nats,
+            &ocsf,
             &counters,
             &mut cred_lease,
             current_grant,
@@ -1981,10 +2712,32 @@ async fn run_dialout_session(
         match outcome {
             SessionLoopOutcome::ReconnectRequested => {
                 counters.borrow_mut().reconnects += 1;
-                continue;
+                if session_started.elapsed() >= Duration::from_secs(30) {
+                    backoff = Duration::from_millis(250);
+                }
+                let jitter = Duration::from_millis((attempt.wrapping_mul(37)) % 250);
+                attempt += 1;
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|&c| c) => {
+                        if !*tunnel_cancel_check.borrow() {
+                            close_guard.disarm();
+                        }
+                        return;
+                    }
+                    () = wait_for_lease_expiry(&lease_mask, block_id) => return,
+                    _ = grant_rx.changed() => {
+                        backoff = Duration::from_millis(250);
+                    }
+                    _ = tokio::time::sleep(backoff + jitter) => {
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                    }
+                }
             }
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                let ev = build_lifecycle_gap_event(
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -1995,11 +2748,17 @@ async fn run_dialout_session(
                     "gNMI dial-out credential expired or revoked; closing tunnel",
                     "credential_expired_or_revoked",
                     0,
-                );
-                publish_ocsf_event(&nats, &ev).await;
+                )
+                .await;
                 return;
             }
-            SessionLoopOutcome::Cancelled | SessionLoopOutcome::LeaseExpired => return,
+            SessionLoopOutcome::Cancelled => {
+                if !*tunnel_cancel_check.borrow() {
+                    close_guard.disarm();
+                }
+                return;
+            }
+            SessionLoopOutcome::LeaseExpired => return,
         }
     }
 }
@@ -2011,6 +2770,7 @@ enum SessionLoopOutcome {
     ReconnectRequested,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum InnerStepAction {
     Close(SessionLoopOutcome),
     Stepped(Result<Event>),
@@ -2047,6 +2807,7 @@ async fn drive_subscription_with_credentials(
     mut sub: Subscription,
     publisher: &Publisher,
     nats: &async_nats::Client,
+    ocsf: &Rc<RefCell<OcsfEmitter>>,
     counters: &Rc<RefCell<WorkerCounters>>,
     cred_lease: &mut CredentialLease,
     mut active_grant: CredentialGrantRef,
@@ -2057,14 +2818,39 @@ async fn drive_subscription_with_credentials(
     let mut prev_gaps = 0u64;
     let mut next_cred_check = cred_lease.renew_at.min(cred_lease.expires_at);
 
+    // Hoist timers and any in-flight credential redemption outside the per-batch loop
+    // so step_fut keeps driving Publisher::io_owner uninterrupted during renewal/rotation.
+    type RedeemFuture<'a> = std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::result::Result<CredentialLease, RedeemError>>
+                + 'a,
+        >,
+    >;
+    struct InFlightRedeem<'a> {
+        grant: CredentialGrantRef,
+        is_rotation: bool,
+        old_fp: [u8; 32],
+        fut: RedeemFuture<'a>,
+    }
+
+    let cred_sleep = tokio::time::sleep_until(next_cred_check.into());
+    tokio::pin!(cred_sleep);
+    let mut cred_armed_at: Option<Instant> = Some(next_cred_check);
+    let lease_sleep = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(lease_sleep);
+    let mut lease_armed_at: Option<Instant> = None;
+    let mut in_flight_redeem: Option<InFlightRedeem<'_>> = None;
+
     loop {
         let now = Instant::now();
-        if !lease_mask.holds(block_id) {
+        let Some(lease_dl) = lease_mask.deadline_at(block_id, now) else {
             sub.close(publisher);
             let unconfirmed =
                 sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
             if unconfirmed > 0 {
-                let ev = build_lifecycle_gap_event(
+                emit_lifecycle_ocsf(
+                    ocsf,
+                    nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -2075,41 +2861,51 @@ async fn drive_subscription_with_credentials(
                     "gNMI lease expired with unconfirmed batches",
                     "lease_expired_unconfirmed",
                     unconfirmed,
-                );
-                publish_ocsf_event(nats, &ev).await;
+                )
+                .await;
             }
             return SessionLoopOutcome::LeaseExpired;
-        }
+        };
         if cred_lease.is_expired(now) {
             sub.close(publisher);
             let _ = sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
             return SessionLoopOutcome::CredentialRevokedOrExpired;
         }
+        sync_sleep(lease_sleep.as_mut(), &mut lease_armed_at, Some(lease_dl));
+        sync_sleep(
+            cred_sleep.as_mut(),
+            &mut cred_armed_at,
+            Some(if in_flight_redeem.is_some() {
+                cred_lease.expires_at
+            } else {
+                next_cred_check
+            }),
+        );
 
         let action = {
-            let step_fut = sub.step(publisher, &config.metrics_stream);
+            let step_fut = sub.step_managed(publisher, &config.metrics_stream);
             tokio::pin!(step_fut);
 
-            let cred_sleep = tokio::time::sleep_until(next_cred_check.into());
-            tokio::pin!(cred_sleep);
-            let mut inner_cancel = cancel.clone();
-
             loop {
-                let lease_dl = match lease_mask.deadline(block_id) {
-                    Some(dl) => dl,
-                    None => break InnerStepAction::Close(SessionLoopOutcome::LeaseExpired),
-                };
-                let lease_sleep = tokio::time::sleep_until(lease_dl.into());
-                tokio::pin!(lease_sleep);
-
                 tokio::select! {
                     biased;
                     _ = cancel.wait_for(|&c| c) => {
                         break InnerStepAction::Close(SessionLoopOutcome::Cancelled);
                     }
-                    _ = &mut lease_sleep => {
-                        if !lease_mask.holds(block_id) {
-                            break InnerStepAction::Close(SessionLoopOutcome::LeaseExpired);
+                    _ = lease_sleep.as_mut(), if lease_armed_at.is_some() => {
+                        lease_armed_at = None;
+                        let check_now = Instant::now();
+                        match lease_mask.deadline_at(block_id, check_now) {
+                            None => break InnerStepAction::Close(SessionLoopOutcome::LeaseExpired),
+                            Some(dl)
+                                if dl.saturating_duration_since(check_now)
+                                    <= LEASE_EXPIRY_JITTER_GUARD =>
+                            {
+                                break InnerStepAction::Close(SessionLoopOutcome::LeaseExpired);
+                            }
+                            Some(dl) => {
+                                sync_sleep(lease_sleep.as_mut(), &mut lease_armed_at, Some(dl));
+                            }
                         }
                     }
                     res = grant_rx.changed() => {
@@ -2118,54 +2914,39 @@ async fn drive_subscription_with_credentials(
                         }
                         let next_grant = grant_rx.borrow_and_update().clone();
                         match next_grant {
-                            Some(new_grant) if new_grant == active_grant => {}
+                            Some(new_grant) if new_grant == active_grant => {
+                                if in_flight_redeem.as_ref().is_some_and(|r| r.is_rotation) {
+                                    in_flight_redeem = None;
+                                    next_cred_check = cred_lease.renew_at.min(cred_lease.expires_at);
+                                    sync_sleep(
+                                        cred_sleep.as_mut(),
+                                        &mut cred_armed_at,
+                                        Some(next_cred_check),
+                                    );
+                                }
+                            }
                             Some(new_grant) => {
                                 let old_fp = cred_lease.fingerprint;
-                                let redeem_res = tokio::select! {
-                                    biased;
-                                    _ = inner_cancel.wait_for(|&c| c) => {
-                                        break InnerStepAction::Close(SessionLoopOutcome::Cancelled);
-                                    }
-                                    () = wait_for_lease_expiry(lease_mask, block_id) => {
-                                        break InnerStepAction::Close(SessionLoopOutcome::LeaseExpired);
-                                    }
-                                    r = redeem_grant_into_lease(config, desired, &new_grant, nats) => r,
-                                };
-                                match redeem_res {
-                                    Ok(new_lease) => {
-                                        let changed = old_fp != new_lease.fingerprint;
-                                        active_grant = new_grant;
-                                        *cred_lease = new_lease;
-                                        next_cred_check =
-                                            cred_lease.renew_at.min(cred_lease.expires_at);
-                                        cred_sleep.as_mut().reset(next_cred_check.into());
-                                        if changed {
-                                            info!(device_uid = %desired.device_uid, "gNMI KV credential rotated; replacing session");
-                                            break InnerStepAction::Close(
-                                                SessionLoopOutcome::ReconnectRequested,
-                                            );
-                                        }
-                                    }
-                                    Err(RedeemError::Denied(reason)) => {
-                                        warn!(device_uid = %desired.device_uid, reason = %reason, "KV grant re-redemption denied; tearing down session");
-                                        break InnerStepAction::Close(
-                                            SessionLoopOutcome::CredentialRevokedOrExpired,
-                                        );
-                                    }
-                                    Err(RedeemError::Transport(err)) => {
-                                        warn!(device_uid = %desired.device_uid, error = %err, "KV grant re-redemption transport error");
-                                        active_grant = new_grant;
-                                        if cred_lease.is_expired(Instant::now()) {
-                                            break InnerStepAction::Close(
-                                                SessionLoopOutcome::CredentialRevokedOrExpired,
-                                            );
-                                        }
-                                        next_cred_check = (Instant::now()
-                                            + CREDENTIAL_RETRY_INTERVAL)
-                                            .min(cred_lease.expires_at);
-                                        cred_sleep.as_mut().reset(next_cred_check.into());
-                                    }
-                                }
+                                let grant_for_fut = new_grant.clone();
+                                in_flight_redeem = Some(InFlightRedeem {
+                                    grant: new_grant,
+                                    is_rotation: true,
+                                    old_fp,
+                                    fut: Box::pin(async move {
+                                        redeem_grant_into_lease(
+                                            config,
+                                            desired,
+                                            &grant_for_fut,
+                                            nats,
+                                        )
+                                        .await
+                                    }),
+                                });
+                                sync_sleep(
+                                    cred_sleep.as_mut(),
+                                    &mut cred_armed_at,
+                                    Some(cred_lease.expires_at),
+                                );
                             }
                             None => {
                                 break InnerStepAction::Close(
@@ -2174,60 +2955,105 @@ async fn drive_subscription_with_credentials(
                             }
                         }
                     }
-                    _ = &mut cred_sleep => {
+                    redeem_res = async {
+                        in_flight_redeem
+                            .as_mut()
+                            .expect("guarded by is_some")
+                            .fut
+                            .as_mut()
+                            .await
+                    }, if in_flight_redeem.is_some() => {
+                        let finished = in_flight_redeem.take().expect("checked present");
+                        match redeem_res {
+                            Ok(new_lease) => {
+                                let changed = finished.old_fp != new_lease.fingerprint;
+                                if finished.is_rotation {
+                                    active_grant = finished.grant;
+                                }
+                                *cred_lease = new_lease;
+                                next_cred_check = cred_lease.renew_at.min(cred_lease.expires_at);
+                                sync_sleep(
+                                    cred_sleep.as_mut(),
+                                    &mut cred_armed_at,
+                                    Some(next_cred_check),
+                                );
+                                if changed {
+                                    info!(device_uid = %desired.device_uid, "gNMI credential rotated; replacing session");
+                                    break InnerStepAction::Close(
+                                        SessionLoopOutcome::ReconnectRequested,
+                                    );
+                                }
+                            }
+                            Err(RedeemError::Denied(reason)) => {
+                                warn!(device_uid = %desired.device_uid, reason = %reason, "credential redemption denied; tearing down session immediately");
+                                break InnerStepAction::Close(
+                                    SessionLoopOutcome::CredentialRevokedOrExpired,
+                                );
+                            }
+                            Err(RedeemError::Transport(err)) => {
+                                warn!(device_uid = %desired.device_uid, error = %err, "credential redemption transport error");
+                                if finished.is_rotation {
+                                    active_grant = finished.grant;
+                                }
+                                let retry_now = Instant::now();
+                                if cred_lease.is_expired(retry_now) {
+                                    break InnerStepAction::Close(
+                                        SessionLoopOutcome::CredentialRevokedOrExpired,
+                                    );
+                                }
+                                next_cred_check = (retry_now + CREDENTIAL_RETRY_INTERVAL)
+                                    .min(cred_lease.expires_at);
+                                sync_sleep(
+                                    cred_sleep.as_mut(),
+                                    &mut cred_armed_at,
+                                    Some(next_cred_check),
+                                );
+                            }
+                        }
+                    }
+                    _ = cred_sleep.as_mut(), if cred_armed_at.is_some() => {
+                        cred_armed_at = None;
                         let now = Instant::now();
                         if cred_lease.is_expired(now) {
                             break InnerStepAction::Close(
                                 SessionLoopOutcome::CredentialRevokedOrExpired,
                             );
                         }
-                        if cred_lease.needs_renewal(now) {
+                        if in_flight_redeem.is_none()
+                            && (cred_lease.needs_renewal(now)
+                                || cred_lease.grant_id != active_grant.grant_id)
+                        {
                             let old_fp = cred_lease.fingerprint;
-                            let redeem_res = tokio::select! {
-                                biased;
-                                _ = inner_cancel.wait_for(|&c| c) => {
-                                    break InnerStepAction::Close(SessionLoopOutcome::Cancelled);
-                                }
-                                () = wait_for_lease_expiry(lease_mask, block_id) => {
-                                    break InnerStepAction::Close(SessionLoopOutcome::LeaseExpired);
-                                }
-                                r = redeem_grant_into_lease(config, desired, &active_grant, nats) => r,
-                            };
-                            match redeem_res {
-                                Ok(new_lease) => {
-                                    let changed = old_fp != new_lease.fingerprint;
-                                    *cred_lease = new_lease;
-                                    next_cred_check =
-                                        cred_lease.renew_at.min(cred_lease.expires_at);
-                                    cred_sleep.as_mut().reset(next_cred_check.into());
-                                    if changed {
-                                        info!(device_uid = %desired.device_uid, "gNMI credential rotated; replacing session");
-                                        break InnerStepAction::Close(
-                                            SessionLoopOutcome::ReconnectRequested,
-                                        );
-                                    }
-                                }
-                                Err(RedeemError::Denied(reason)) => {
-                                    warn!(device_uid = %desired.device_uid, reason = %reason, "proactive credential renewal denied; tearing down session immediately");
-                                    break InnerStepAction::Close(
-                                        SessionLoopOutcome::CredentialRevokedOrExpired,
-                                    );
-                                }
-                                Err(RedeemError::Transport(err)) => {
-                                    warn!(device_uid = %desired.device_uid, error = %err, "proactive credential renewal transport error");
-                                    if cred_lease.is_expired(Instant::now()) {
-                                        break InnerStepAction::Close(
-                                            SessionLoopOutcome::CredentialRevokedOrExpired,
-                                        );
-                                    }
-                                    next_cred_check = (Instant::now() + CREDENTIAL_RETRY_INTERVAL)
-                                        .min(cred_lease.expires_at);
-                                    cred_sleep.as_mut().reset(next_cred_check.into());
-                                }
-                            }
+                            let grant_for_fut = active_grant.clone();
+                            in_flight_redeem = Some(InFlightRedeem {
+                                grant: active_grant.clone(),
+                                is_rotation: false,
+                                old_fp,
+                                fut: Box::pin(async move {
+                                    redeem_grant_into_lease(config, desired, &grant_for_fut, nats)
+                                        .await
+                                }),
+                            });
+                            sync_sleep(
+                                cred_sleep.as_mut(),
+                                &mut cred_armed_at,
+                                Some(cred_lease.expires_at),
+                            );
                         } else {
-                            next_cred_check = cred_lease.renew_at.min(cred_lease.expires_at);
-                            cred_sleep.as_mut().reset(next_cred_check.into());
+                            let target_dl = if in_flight_redeem.is_some() {
+                                cred_lease.expires_at
+                            } else {
+                                cred_lease
+                                    .renew_at
+                                    .min(cred_lease.expires_at)
+                                    .max(now + LEASE_EXPIRY_JITTER_GUARD)
+                            };
+                            next_cred_check = target_dl;
+                            sync_sleep(
+                                cred_sleep.as_mut(),
+                                &mut cred_armed_at,
+                                Some(next_cred_check),
+                            );
                         }
                     }
                     step_res = &mut step_fut => {
@@ -2243,7 +3069,9 @@ async fn drive_subscription_with_credentials(
                 let unconfirmed =
                     sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
                 if unconfirmed > 0 {
-                    let ev = build_lifecycle_gap_event(
+                    emit_lifecycle_ocsf(
+                        ocsf,
+                        nats,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -2254,8 +3082,8 @@ async fn drive_subscription_with_credentials(
                         "gNMI session closed with unconfirmed batches",
                         "unconfirmed_batches_on_close",
                         unconfirmed,
-                    );
-                    publish_ocsf_event(nats, &ev).await;
+                    )
+                    .await;
                 }
                 return outcome;
             }
@@ -2265,7 +3093,9 @@ async fn drive_subscription_with_credentials(
 
                 match step_res {
                     Ok(Event::Synchronized) => {
-                        let ev = build_lifecycle_gap_event(
+                        emit_lifecycle_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -2276,15 +3106,17 @@ async fn drive_subscription_with_credentials(
                             "gNMI subscription synchronized",
                             "synchronized",
                             0,
-                        );
-                        publish_ocsf_event(nats, &ev).await;
+                        )
+                        .await;
                     }
                     Ok(Event::Stored { .. }) => {}
                     Ok(Event::Gap {
                         dropped_points,
                         reason,
                     }) => {
-                        let ev = build_lifecycle_gap_event(
+                        emit_lifecycle_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -2295,26 +3127,30 @@ async fn drive_subscription_with_credentials(
                             "gNMI subscription gap detected",
                             reason,
                             dropped_points,
-                        );
-                        publish_ocsf_event(nats, &ev).await;
+                        )
+                        .await;
                     }
                     Ok(Event::NotificationEvent {
                         kind,
                         timestamp_ns,
                         value,
                         attrs,
+                        attr_len,
                     }) => {
-                        let ev = build_notification_ocsf_event(
+                        emit_notification_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
                             Some(&desired.endpoint),
                             kind,
                             timestamp_ns,
-                            &value,
+                            value.as_str(),
                             &attrs,
-                        );
-                        publish_ocsf_event(nats, &ev).await;
+                            usize::from(attr_len),
+                        )
+                        .await;
                     }
                     Err(err) => {
                         sub.close(publisher);
@@ -2333,7 +3169,9 @@ async fn drive_subscription_with_credentials(
                             return SessionLoopOutcome::LeaseExpired;
                         }
                         warn!(device_uid = %desired.device_uid, unconfirmed_points = total_unconfirmed, error = %format!("{err:#}"), "gNMI session error; marking gap and reconnecting");
-                        let ev = build_lifecycle_gap_event(
+                        emit_lifecycle_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -2344,8 +3182,8 @@ async fn drive_subscription_with_credentials(
                             "gNMI stream disconnected",
                             "stream_error",
                             total_unconfirmed,
-                        );
-                        publish_ocsf_event(nats, &ev).await;
+                        )
+                        .await;
                         return SessionLoopOutcome::ReconnectRequested;
                     }
                 }
@@ -2686,5 +3524,95 @@ mod tests {
         let parsed = ValidatedNatsEndpoint::parse(&plain).unwrap();
         assert!(!parsed.use_tls);
         assert_eq!(parsed.sanitized_url, "nats://127.0.0.1:4222");
+    }
+
+    #[test]
+    fn desired_fanout_routes_authoritatively_to_owning_worker_and_updates_dialout_index() {
+        use crate::desired::{DESIRED_SCHEMA_V1, DesiredProfile};
+
+        let make_target = |dev: &str, mode: TargetConnectMode, tid: Option<&str>| DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
+            revision: 1,
+            pool_id: "pool-f".into(),
+            partition_id: "p1".into(),
+            device_uid: dev.into(),
+            connection_mode: mode,
+            endpoint: "127.0.0.1:6030".into(),
+            server_name: None,
+            tunnel_target_id: tid.map(str::to_owned),
+            tls: None,
+            ca_pem: None,
+            profile: DesiredProfile::default(),
+            block_id: None,
+            enabled: true,
+            credential_grant: None,
+        };
+
+        let dialout_index = DialOutTargetIndex::new();
+        let mut owner_by_key = HashMap::new();
+        let workers = 3usize;
+        let t_a = make_target(
+            "dev-alpha",
+            TargetConnectMode::DialOutGrpctunnel,
+            Some("t-a"),
+        );
+        let w_a = usize::from(t_a.block_id()) % workers;
+        let snap = vec![("pool.pool-f.target.a".into(), 10, t_a.clone())];
+        let per_worker = route_desired_snapshot(workers, &dialout_index, &mut owner_by_key, snap);
+        assert_eq!(per_worker[w_a].len(), 1);
+        for (idx, bucket) in per_worker.iter().enumerate() {
+            if idx != w_a {
+                assert!(bucket.is_empty());
+            }
+        }
+        assert!(dialout_index.resolve("t-a").is_some());
+
+        // Move same key to a device owned by another worker: emits Delete to old worker + Upsert to new.
+        let t_b = (0..100)
+            .map(|i| {
+                make_target(
+                    &format!("dev-move-{i}"),
+                    TargetConnectMode::DialOutGrpctunnel,
+                    Some("t-b"),
+                )
+            })
+            .find(|t| usize::from(t.block_id()) % workers != w_a)
+            .expect("distinct worker");
+        let w_b = usize::from(t_b.block_id()) % workers;
+        let routed = route_desired_event(
+            workers,
+            &dialout_index,
+            &mut owner_by_key,
+            DesiredEvent::Upsert {
+                key: "pool.pool-f.target.a".into(),
+                kv_revision: 11,
+                target: Box::new(t_b),
+            },
+        );
+        assert_eq!(routed.len(), 2);
+        assert!(matches!(
+            &routed[0],
+            (w, DesiredEvent::Delete { key, kv_revision: 11 }) if *w == w_a && key == "pool.pool-f.target.a"
+        ));
+        assert!(matches!(
+            &routed[1],
+            (w, DesiredEvent::Upsert { key, kv_revision: 11, .. }) if *w == w_b && key == "pool.pool-f.target.a"
+        ));
+        assert!(dialout_index.resolve("t-a").is_none());
+        assert!(dialout_index.resolve("t-b").is_some());
+
+        // Delete routes only to current owner w_b.
+        let del = route_desired_event(
+            workers,
+            &dialout_index,
+            &mut owner_by_key,
+            DesiredEvent::Delete {
+                key: "pool.pool-f.target.a".into(),
+                kv_revision: 12,
+            },
+        );
+        assert_eq!(del.len(), 1);
+        assert_eq!(del[0].0, w_b);
+        assert!(dialout_index.resolve("t-b").is_none());
     }
 }

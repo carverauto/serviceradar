@@ -53,7 +53,9 @@ The collector SHALL support both dial-in gNMI `STREAM` subscriptions (`Capabilit
 #### Scenario: Dial-out grpctunnel lease enforcement
 - **WHEN** a switch registers a `tunnel_target_id` over mTLS to `--dialout-listen-addr`
 - **THEN** the collector authenticates the client certificate, resolves `device_uid` from `serviceradar-gnmi-desired`, and verifies it holds the active `gnmi_block_leases` lease for `block_for_key(device_uid)`
-- **AND** if a peer replica holds the block lease, the collector rejects or closes the tunnel session cleanly (`Unavailable`) so the switch connects to the lease owner; otherwise it opens the reverse gNMI `Subscribe` RPC over the tunnel
+- **AND** if the collector does not hold the lease, it rejects registration with `accept: false` so the switch can register with the lease owner
+- **AND** if the collector loses the lease between registration and tunnel attachment, it rejects the `Tunnel` RPC with `FailedPrecondition`
+- **AND** after successful tunnel attachment, the collector opens the reverse gNMI `Subscribe` RPC over the tunnel
 
 ### Requirement: Two-stage zero-touch gNMI discovery
 The platform SHALL provide two-stage zero-touch discovery combining passive DPI `gnmi.candidate` detection in `rust/netprobe` with RBAC-protected targeted unary gNMI `Capabilities` probing.

@@ -1020,3 +1020,108 @@ fn capabilities_validation_derives_required_models_from_compiled_subscriptions()
             .is_err()
     );
 }
+
+#[test]
+fn visit_compiled_validates_delete_paths_when_tag_5_precedes_prefix_tag_2() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, ProfilePreset,
+        projection::{CompiledVisitOutcome, MAX_PATH_ELEMS, visit_compiled},
+    };
+
+    let compiled =
+        CompiledProfile::from_preset(ProfilePreset::AiFabricFull, Duration::from_secs(10)).unwrap();
+
+    // Build a Notification where field 5 (delete) is encoded BEFORE field 2 (prefix).
+    let encode_del_before_prefix = |prefix: GnmiPath, delete: GnmiPath| {
+        let mut raw = Notification {
+            timestamp: 1_800_000_000_000_000_000,
+            delete: vec![delete],
+            ..Default::default()
+        }
+        .encode_to_vec();
+        Notification {
+            prefix: Some(prefix),
+            ..Default::default()
+        }
+        .encode(&mut raw)
+        .unwrap();
+        let mut wrapped = vec![0x0a];
+        prost::encoding::encode_varint(raw.len() as u64, &mut wrapped);
+        wrapped.extend_from_slice(&raw);
+        wrapped
+    };
+
+    // Valid relative delete combined with prefix succeeds.
+    let valid = encode_del_before_prefix(
+        GnmiPath {
+            origin: "openconfig".into(),
+            elem: vec![PathElem {
+                name: "interfaces".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        GnmiPath {
+            elem: vec![PathElem {
+                name: "interface".into(),
+                key: [("name".into(), "eth0".into())].into_iter().collect(),
+            }],
+            ..Default::default()
+        },
+    );
+    let outcome = visit_compiled(&valid, &compiled, &mut |_| Ok(()), &mut |_| Ok(())).unwrap();
+    assert!(matches!(
+        outcome,
+        CompiledVisitOutcome::Notification { deletes: 1, .. }
+    ));
+
+    // Conflicting origin between prefix (tag 2) and preceding delete (tag 5) MUST be rejected.
+    let bad_origin = encode_del_before_prefix(
+        GnmiPath {
+            origin: "openconfig".into(),
+            elem: vec![PathElem {
+                name: "interfaces".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        GnmiPath {
+            origin: "vendor".into(),
+            elem: vec![PathElem {
+                name: "interface".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        visit_compiled(&bad_origin, &compiled, &mut |_| Ok(()), &mut |_| Ok(())),
+        Err("conflicting gNMI origin")
+    );
+
+    // Combined prefix + delete depth > MAX_PATH_ELEMS MUST be rejected.
+    let half = MAX_PATH_ELEMS / 2 + 1;
+    let elems = |n| {
+        (0..n)
+            .map(|i| PathElem {
+                name: format!("e{i}"),
+                ..Default::default()
+            })
+            .collect()
+    };
+    let too_deep = encode_del_before_prefix(
+        GnmiPath {
+            origin: "openconfig".into(),
+            elem: elems(half),
+            ..Default::default()
+        },
+        GnmiPath {
+            elem: elems(half),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        visit_compiled(&too_deep, &compiled, &mut |_| Ok(()), &mut |_| Ok(())),
+        Err("gNMI path exceeds max depth")
+    );
+}

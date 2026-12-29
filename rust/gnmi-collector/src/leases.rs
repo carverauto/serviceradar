@@ -190,7 +190,7 @@ impl LeaseOwnershipMask {
     }
 
     #[inline]
-    pub fn deadline(&self, block_id: u16) -> Option<Instant> {
+    pub fn deadline_at(&self, block_id: u16, now: Instant) -> Option<Instant> {
         let raw = self
             .deadlines_ms
             .get(usize::from(block_id))?
@@ -199,12 +199,22 @@ impl LeaseOwnershipMask {
             return None;
         }
         let dl = self.base + Duration::from_millis(raw - 1);
-        (Instant::now() < dl).then_some(dl)
+        (now < dl).then_some(dl)
+    }
+
+    #[inline]
+    pub fn deadline(&self, block_id: u16) -> Option<Instant> {
+        self.deadline_at(block_id, Instant::now())
     }
 
     #[inline]
     pub fn deadline_for_device(&self, device_uid: &str) -> Option<Instant> {
         self.deadline(block_for_device(device_uid))
+    }
+
+    #[inline]
+    pub fn holds_at(&self, block_id: u16, now: Instant) -> bool {
+        self.deadline_at(block_id, now).is_some()
     }
 
     #[inline]
@@ -567,6 +577,8 @@ pub struct PoolLeaseManager {
     client: Option<PoolKvLeaseClient>,
     pub held: HashMap<u16, BlockLease>,
     pub draining: Vec<u16>,
+    pending_acquired: Vec<u16>,
+    pending_lost: Vec<u16>,
     fencing: FencingGuard,
     last_renew: Instant,
     last_bind_attempt: Option<Instant>,
@@ -601,11 +613,20 @@ impl PoolLeaseManager {
             client: None,
             held: HashMap::new(),
             draining: Vec::new(),
+            pending_acquired: Vec::new(),
+            pending_lost: Vec::new(),
             fencing: FencingGuard::new(),
             last_renew: Instant::now(),
             last_bind_attempt: None,
             last_acquire_attempt: None,
         }
+    }
+
+    /// Drains blocks acquired or lost since the last call, preserving events recorded
+    /// before an async `reconcile` or `renew_due` future was cancelled by a timeout.
+    pub fn take_pending(&mut self, acquired: &mut Vec<u16>, lost: &mut Vec<u16>) {
+        acquired.append(&mut self.pending_acquired);
+        lost.append(&mut self.pending_lost);
     }
 
     pub fn assigned_blocks(&self) -> &[u16] {
@@ -684,27 +705,42 @@ impl PoolLeaseManager {
 
     /// Refreshes active replica membership, balances blocks, acquires desired
     /// unheld blocks, and marks rebalanced blocks in `self.draining`.
-    /// Returns `(acquired_blocks, lost_or_draining_blocks)`.
+    /// Cancel-safe: every state mutation appends to internal `pending_acquired` /
+    /// `pending_lost` buffers immediately, recoverable via [`Self::take_pending`]
+    /// if the future is dropped by a timeout.
     pub async fn reconcile(
         &mut self,
         js: &Context,
         mask: &LeaseOwnershipMask,
     ) -> (Vec<u16>, Vec<u16>) {
-        let mut lost = self.prune_expired(mask);
+        let expired = self.prune_expired(mask);
+        self.pending_lost.extend(expired);
         if self.assigned_blocks.is_empty() {
-            return (Vec::new(), lost);
+            return (
+                std::mem::take(&mut self.pending_acquired),
+                std::mem::take(&mut self.pending_lost),
+            );
         }
         if self
             .last_acquire_attempt
             .is_some_and(|t| t.elapsed() < ACQUIRE_RETRY_INTERVAL.min(self.config.renew_interval))
         {
-            return (Vec::new(), lost);
+            return (
+                std::mem::take(&mut self.pending_acquired),
+                std::mem::take(&mut self.pending_lost),
+            );
         }
         if !self.ensure_bound(js).await {
-            return (Vec::new(), lost);
+            return (
+                std::mem::take(&mut self.pending_acquired),
+                std::mem::take(&mut self.pending_lost),
+            );
         }
         let Some(client) = self.client.clone() else {
-            return (Vec::new(), lost);
+            return (
+                std::mem::take(&mut self.pending_acquired),
+                std::mem::take(&mut self.pending_lost),
+            );
         };
         self.last_acquire_attempt = Some(Instant::now());
 
@@ -712,7 +748,10 @@ impl PoolLeaseManager {
             Ok(active) => active,
             Err(err) => {
                 warn!(owner = %self.config.owner_id, error = %err, "lease membership refresh failed");
-                return (Vec::new(), lost);
+                return (
+                    std::mem::take(&mut self.pending_acquired),
+                    std::mem::take(&mut self.pending_lost),
+                );
             }
         };
 
@@ -721,16 +760,15 @@ impl PoolLeaseManager {
         for &held_id in self.held.keys() {
             if !desired.contains(&held_id) {
                 self.draining.push(held_id);
+                self.pending_lost.push(held_id);
             }
         }
-        lost.extend(self.draining.iter().copied());
 
         let to_acquire: Vec<u16> = desired
             .into_iter()
             .filter(|id| !self.held.contains_key(id))
             .collect();
 
-        let mut acquired = Vec::new();
         let mut requests = futures::stream::iter(to_acquire)
             .map(|id| {
                 let c = client.clone();
@@ -759,7 +797,7 @@ impl PoolLeaseManager {
                     let deadline = lease.expires_at_mono;
                     self.held.insert(block_id, lease);
                     mask.set_deadline(block_id, deadline);
-                    acquired.push(block_id);
+                    self.pending_acquired.push(block_id);
                 }
                 Err(LeaseError::Contended { holder, .. }) => {
                     debug!(block_id, ?holder, "gNMI block lease contended");
@@ -774,18 +812,24 @@ impl PoolLeaseManager {
             }
         }
 
-        (acquired, lost)
+        (
+            std::mem::take(&mut self.pending_acquired),
+            std::mem::take(&mut self.pending_lost),
+        )
     }
 
     /// Renews held leases when due; returns any blocks whose ownership was lost or fenced.
+    /// Cancel-safe: revoked blocks are appended to `pending_lost` immediately and
+    /// recoverable via [`Self::take_pending`] if the future is dropped by a timeout.
     pub async fn renew_due(&mut self, mask: &LeaseOwnershipMask) -> Vec<u16> {
-        let mut lost = self.prune_expired(mask);
+        let expired = self.prune_expired(mask);
+        self.pending_lost.extend(expired);
         if self.held.is_empty() || self.last_renew.elapsed() < self.config.renew_interval {
-            return lost;
+            return std::mem::take(&mut self.pending_lost);
         }
         self.last_renew = Instant::now();
         let Some(client) = self.client.clone() else {
-            return lost;
+            return std::mem::take(&mut self.pending_lost);
         };
         let mut snapshot: Vec<BlockLease> = self.held.values().cloned().collect();
         snapshot.sort_unstable_by_key(|l| l.expires_at_unix_ms);
@@ -793,12 +837,60 @@ impl PoolLeaseManager {
         let mut renewals = futures::stream::iter(snapshot)
             .map(|lease| {
                 let c = client.clone();
-                async move { (lease.block_id, c.renew(&lease).await) }
+                async move {
+                    let res = c.renew(&lease).await;
+                    (lease, res)
+                }
             })
             .buffer_unordered(16);
 
-        while let Some((block_id, res)) = renewals.next().await {
-            match res {
+        while let Some((lease, res)) = renewals.next().await {
+            let block_id = lease.block_id;
+            let resolved = match res {
+                Err(LeaseError::Contended {
+                    holder: Some(ref holder),
+                    ..
+                }) if holder == &self.config.owner_id => {
+                    // A prior renew may have committed on the server before a client timeout
+                    // cancelled the future; check if the KV entry is still self-owned with our
+                    // fencing token and refresh revision instead of self-revoking.
+                    let key = block_lease_key(&self.config.pool_id, block_id);
+                    match client.read_entry(&key).await {
+                        Ok(Some(entry)) if entry.operation == Operation::Put => {
+                            match serde_json::from_slice::<BlockLeaseRecord>(&entry.value) {
+                                Ok(rec)
+                                    if rec.owner_id == self.config.owner_id
+                                        && rec.fencing_token == lease.fencing_token
+                                        && !rec.handoff_requested
+                                        && entry.revision > lease.revision =>
+                                {
+                                    let mut refreshed = lease.clone();
+                                    refreshed.revision = entry.revision;
+                                    refreshed.expires_at_unix_ms = rec.expires_at_unix_ms;
+                                    match client.renew(&refreshed).await {
+                                        Ok(renewed) => Ok(renewed),
+                                        Err(LeaseError::Io(io_err)) => {
+                                            warn!(block_id, error = %io_err, "refreshed self-owned lease revision; retry renew failed with I/O");
+                                            Ok(refreshed)
+                                        }
+                                        Err(err) => Err(err),
+                                    }
+                                }
+                                _ => Err(LeaseError::Contended {
+                                    block_id,
+                                    holder: Some(holder.clone()),
+                                }),
+                            }
+                        }
+                        _ => Err(LeaseError::Contended {
+                            block_id,
+                            holder: Some(holder.clone()),
+                        }),
+                    }
+                }
+                other => other,
+            };
+            match resolved {
                 Ok(renewed) => {
                     if let Err(err) = self
                         .fencing
@@ -807,7 +899,7 @@ impl PoolLeaseManager {
                         warn!(block_id, error = %err, "renewed gNMI block lease failed fencing");
                         self.held.remove(&block_id);
                         mask.clear(block_id);
-                        lost.push(block_id);
+                        self.pending_lost.push(block_id);
                     } else {
                         let deadline = renewed.expires_at_mono;
                         self.held.insert(block_id, renewed);
@@ -818,35 +910,36 @@ impl PoolLeaseManager {
                     warn!(block_id, error = %err, "gNMI block lease renew failed; revoking");
                     self.held.remove(&block_id);
                     mask.clear(block_id);
-                    lost.push(block_id);
+                    self.pending_lost.push(block_id);
                 }
             }
         }
-        lost.extend(self.prune_expired(mask));
-        lost
+        let expired_after = self.prune_expired(mask);
+        self.pending_lost.extend(expired_after);
+        std::mem::take(&mut self.pending_lost)
     }
 
     /// Releases draining blocks after sessions for those blocks have been closed.
     pub async fn release_draining(&mut self, mask: &LeaseOwnershipMask) {
-        let Some(client) = self.client.as_ref() else {
-            for id in self.draining.drain(..) {
-                self.held.remove(&id);
-                mask.clear(id);
-            }
-            return;
-        };
+        let mut to_release = Vec::with_capacity(self.draining.len());
         for block_id in self.draining.drain(..) {
             mask.clear(block_id);
             if let Some(lease) = self.held.remove(&block_id) {
-                match client.release_handoff(&lease).await {
-                    Ok(()) => info!(
-                        block_id,
-                        token = lease.fencing_token,
-                        "released rebalanced gNMI block lease handoff"
-                    ),
-                    Err(err) => {
-                        warn!(block_id, error = %err, "gNMI block lease handoff failed");
-                    }
+                to_release.push(lease);
+            }
+        }
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        for lease in to_release {
+            match client.release_handoff(&lease).await {
+                Ok(()) => info!(
+                    block_id = lease.block_id,
+                    token = lease.fencing_token,
+                    "released rebalanced gNMI block lease handoff"
+                ),
+                Err(err) => {
+                    warn!(block_id = lease.block_id, error = %err, "gNMI block lease handoff failed");
                 }
             }
         }
@@ -858,15 +951,14 @@ impl PoolLeaseManager {
         deadline: Instant,
         mask: &LeaseOwnershipMask,
     ) {
+        let leases: Vec<BlockLease> = self.held.drain().map(|(_, l)| l).collect();
+        for lease in &leases {
+            mask.clear(lease.block_id);
+        }
         let Some(client) = self.client.as_ref() else {
-            for (id, _) in self.held.drain() {
-                mask.clear(id);
-            }
             return;
         };
-        let leases: Vec<BlockLease> = self.held.drain().map(|(_, l)| l).collect();
         for lease in leases {
-            mask.clear(lease.block_id);
             if Instant::now() >= deadline {
                 break;
             }

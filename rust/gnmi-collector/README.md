@@ -13,8 +13,9 @@ metrics stream and credential redemption service are available. Set
 assignment pool with `GNMI_POOL_ID` and give each replica a unique
 `GNMI_REPLICA_ID` (defaults to `HOSTNAME`).
 
-Workers watch `serviceradar-gnmi-desired` and compete for 128 fenced blocks
-in `gnmi_block_leases`. For assigned devices they redeem scoped grants over
+Each replica watches `serviceradar-gnmi-desired` once and routes each target
+to its worker. Replicas compete for 128 fenced blocks in `gnmi_block_leases`.
+For assigned devices, workers redeem scoped grants over
 `serviceradar.control.gnmi.credentials.redeem`, keep device credentials in
 memory and renew them before expiry.
 
