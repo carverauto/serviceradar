@@ -37,6 +37,10 @@ spec:
       {{- include "serviceradar.podSecurityContext" . | nindent 6 }}
       serviceAccountName: {{ (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "trapd")) }}
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      initContainers:
+      {{- include "serviceradar.collectorEnrollmentInitContainers" (dict "root" . "collectorType" "trapd" "certName" "trapd") | nindent 6 }}
+      {{- end }}
       containers:
       - name: trapd
         image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-trapd" "service" "trapd") }}
@@ -102,11 +106,15 @@ spec:
       - name: serviceradar-config
         configMap:
           name: serviceradar-config
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      {{- include "serviceradar.collectorEnrollmentVolumes" . | nindent 6 }}
+      {{- else }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
           items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "trapd.pem" "trapd-key.pem") | indent 12 }}
+      {{- end }}
       - name: trapd-state
         {{- if $gate8.existingClaim }}
         persistentVolumeClaim:

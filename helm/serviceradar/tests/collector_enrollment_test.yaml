@@ -1,0 +1,586 @@
+suite: unified collector enrollment
+templates:
+  - templates/collector-enrollment-rbac.yaml
+  - templates/collector-attestation-policy-configmap.yaml
+  - templates/core.yaml
+  - templates/web.yaml
+  - templates/flow-collector.yaml
+  - templates/log-collector.yaml
+  - templates/trapd.yaml
+  - templates/bmp-collector.yaml
+  - templates/k8s-inventory.yaml
+  - templates/trivy-sidecar.yaml
+  - templates/nats.yaml
+  - templates/cert-generator-job.yaml
+release:
+  namespace: sr-enroll-test
+set:
+  analytics:
+    starrocks:
+      enabled: true
+      catalog:
+        fePasswordSecretName: sr-fe-password
+tests:
+  - it: defaults to legacy_static without rendering enrollment RBAC or attestation policy
+    template: templates/collector-enrollment-rbac.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: defaults to legacy_static without rendering attestation policy ConfigMap
+    template: templates/collector-attestation-policy-configmap.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: preserves static Secret mounts and omits enrollment env vars in legacy_static mode
+    template: templates/flow-collector.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      flowCollector.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            secret:
+              secretName: serviceradar-runtime-certs
+              items:
+                - key: root.pem
+                  path: root.pem
+                - key: ca.crt
+                  path: ca.crt
+                - key: flow-collector.pem
+                  path: flow-collector.pem
+                - key: flow-collector-key.pem
+                  path: flow-collector-key.pem
+      - notContains:
+          path: spec.template.spec.initContainers
+          content:
+            name: enroll-collector
+          any: true
+
+  - it: preserves static NATS collector users in legacy_static mode
+    template: templates/nats.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      flowCollector.enabled: true
+      k8sInventory.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-flow-collector,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-log-collector,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-trapd,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-bmp-collector,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-k8s-inventory,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-trivy-sidecar,'
+
+  - it: omits attestation policy env var on core and web-ng in legacy_static mode
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_COLLECTOR_ATTESTATION_POLICY_FILE
+          any: true
+
+  - it: creates minimal TokenReview ClusterRole and binding for core and web-ng when enrolled
+    template: templates/collector-enrollment-rbac.yaml
+    set:
+      collectors.enrollment.mode: enrolled
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentIndex: 0
+        isKind:
+          of: ClusterRole
+      - documentIndex: 0
+        equal:
+          path: metadata.name
+          value: serviceradar-core-tokenreview-sr-enroll-test
+      - documentIndex: 0
+        equal:
+          path: rules
+          value:
+            - apiGroups: ["authentication.k8s.io"]
+              resources: ["tokenreviews"]
+              verbs: ["create"]
+      - documentIndex: 1
+        isKind:
+          of: ClusterRoleBinding
+      - documentIndex: 1
+        equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: serviceradar-core-tokenreview-sr-enroll-test
+      - documentIndex: 1
+        equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: serviceradar-core
+              namespace: sr-enroll-test
+            - kind: ServiceAccount
+              name: serviceradar-web-ng
+              namespace: sr-enroll-test
+
+  - it: renders collector attestation policy ConfigMap for all enabled collectors when enrolled
+    template: templates/collector-attestation-policy-configmap.yaml
+    set:
+      collectors.enrollment.mode: enrolled
+      flowCollector.enabled: true
+      bmpCollector.enabled: true
+      k8sInventory.enabled: true
+      trivySidecar.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: serviceradar-collector-attestation-policy
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'audience: serviceradar-collector-enrollment'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'certificate_ttl: 24h'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'collector_type: flow_collector'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'collector_type: log_collector'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'collector_type: trapd'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'collector_type: bmp'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'collector_type: k8s_inventory'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'collector_type: trivy_sidecar'
+
+  - it: mounts attestation policy ConfigMap read-only on core when enrolled
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_COLLECTOR_ATTESTATION_POLICY_FILE
+            value: /etc/serviceradar/attestation/collector-attestation-policy.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: collector-attestation-policy
+            mountPath: /etc/serviceradar/attestation
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: collector-attestation-policy
+            configMap:
+              name: serviceradar-collector-attestation-policy
+
+  - it: mounts attestation policy ConfigMap read-only on web-ng when enrolled
+    template: templates/web.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_COLLECTOR_ATTESTATION_POLICY_FILE
+            value: /etc/serviceradar/attestation/collector-attestation-policy.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: collector-attestation-policy
+            mountPath: /etc/serviceradar/attestation
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: collector-attestation-policy
+            configMap:
+              name: serviceradar-collector-attestation-policy
+
+  - it: configures enrolled flow-collector with memory emptyDir, root-only CA, projected token, enroll initContainer, and renew sidecar
+    template: templates/flow-collector.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+      flowCollector.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            emptyDir:
+              medium: Memory
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: root-ca
+            secret:
+              secretName: serviceradar-runtime-certs
+              items:
+                - key: root.pem
+                  path: root.pem
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: enrollment-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    audience: serviceradar-collector-enrollment
+                    expirationSeconds: 600
+                    path: token
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: enroll-collector
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: ["/usr/local/bin/serviceradar-cli"]
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: flow_collector
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: POD_UID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.uid
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: renew-collector
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+      - contains:
+          path: spec.template.spec.initContainers[1].args
+          content: renew
+
+  - it: configures enrolled log-collector with memory emptyDir and enrollment sidecars
+    template: templates/log-collector.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            emptyDir:
+              medium: Memory
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: root-ca
+            secret:
+              secretName: serviceradar-runtime-certs
+              items:
+                - key: root.pem
+                  path: root.pem
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: enroll-collector
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: log_collector
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: renew-collector
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+
+  - it: configures enrolled trapd with memory emptyDir and enrollment sidecars
+    template: templates/trapd.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            emptyDir:
+              medium: Memory
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: root-ca
+            secret:
+              secretName: serviceradar-runtime-certs
+              items:
+                - key: root.pem
+                  path: root.pem
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: enroll-collector
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: trapd
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: renew-collector
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+
+  - it: configures enrolled bmp-collector with memory emptyDir and enrollment sidecars
+    template: templates/bmp-collector.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+      bmpCollector.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            emptyDir:
+              medium: Memory
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: root-ca
+            secret:
+              secretName: serviceradar-runtime-certs
+              items:
+                - key: root.pem
+                  path: root.pem
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: enroll-collector
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: bmp
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: renew-collector
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+
+  - it: configures enrolled k8s-inventory with memory emptyDir, root.pem CA env, and enrollment sidecars
+    template: templates/k8s-inventory.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+      k8sInventory.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            emptyDir:
+              medium: Memory
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_CACERTFILE
+            value: /etc/serviceradar/certs/root.pem
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: enroll-collector
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: k8s_inventory
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: renew-collector
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+
+  - it: configures enrolled trivy-sidecar with memory emptyDir, root.pem CA env, and enrollment sidecars
+    template: templates/trivy-sidecar.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+      trivySidecar.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: cert-data
+            emptyDir:
+              medium: Memory
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_CACERTFILE
+            value: /etc/serviceradar/certs/root.pem
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: enroll-collector
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: trivy_sidecar
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: renew-collector
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+
+  - it: honors custom collectors.enrollment.cliImage override
+    template: templates/trapd.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collectors.enrollment.mode: enrolled
+      collectors.enrollment.cliImage.repository: registry.example.com/custom/srctl
+      collectors.enrollment.cliImage.tag: v9.9.9
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: registry.example.com/custom/srctl:v9.9.9
+      - equal:
+          path: spec.template.spec.initContainers[1].image
+          value: registry.example.com/custom/srctl:v9.9.9
+
+  - it: excludes enrolled collectors and legacy aliases from static NATS users while retaining core platform identities
+    template: templates/nats.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      collectors.enrollment.mode: enrolled
+      flowCollector.enabled: true
+      k8sInventory.enabled: true
+      trivySidecar.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-flow-collector,'
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-netflow-collector,'
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-log-collector,'
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-otel,'
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-trapd,'
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-bmp-collector,'
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-k8s-inventory,'
+      - notMatchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-trivy-sidecar,'
+      - notMatchRegex:
+          path: data["chart-identities.yaml"]
+          pattern: 'CN=serviceradar-(flow-collector|log-collector|trapd|bmp-collector|k8s-inventory|trivy-sidecar),'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-core,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-web-ng,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-agent-gateway,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-datasvc,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-telemetry-writer,'
+      - matchRegex:
+          path: data["static-users.yaml"]
+          pattern: 'CN=serviceradar-tools,'
+
+  - it: omits enrolled collector static cert checks from cert-generator-job when enrolled
+    template: templates/cert-generator-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      collectors.enrollment.mode: enrolled
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: trivy-sidecar-key.pem
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: k8s-inventory-key.pem
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: flow-collector.pem
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: log-collector.pem
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: trapd.pem
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: bmp-collector.pem
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: core.pem
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: tools.pem
+
+  - it: fails fast on invalid collectors.enrollment.mode
+    template: templates/web.yaml
+    set:
+      collectors.enrollment.mode: invalid_mode
+    asserts:
+      - failedTemplate:
+          errorMessage: 'collectors.enrollment.mode must be "legacy_static" or "enrolled", got "invalid_mode"'

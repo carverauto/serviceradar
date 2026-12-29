@@ -124,6 +124,19 @@ argocdImageUpdater:
 tools:
   enabled: true
 
+collectors:
+  enrollment:
+    # Supported modes: "legacy_static" (transition default) or "enrolled" (zero-touch TokenReview per-pod enrollment).
+    # Wave 3 flips default to "enrolled" alongside nats.certificateAuthorization.enabled: true once control-plane endpoints land.
+    mode: legacy_static
+    audience: serviceradar-collector-enrollment
+    tokenExpirationSeconds: 600
+    certificateTtl: "24h"
+    coreUrl: "" # defaults to https://serviceradar-web-ng.<ns>.svc.cluster.local:4000
+    cliImage:
+      repository: "" # defaults to serviceradar-tools image (which ships serviceradar-cli)
+      tag: ""
+
 trivySidecar:
   enabled: false
   replicaCount: 1
