@@ -65,7 +65,14 @@ defmodule ServiceRadar.Edge.Projectors.SweepObservation do
              record.projected_row_count
            ) do
       if primary? do
-        case SweepProjection.project(repo, record, batch) do
+        apply_current_state? = Map.get(context, :apply_current_state?, true)
+
+        projection_opts = [
+          late_primary?: Map.get(context, :late_primary?, false),
+          apply_current_state?: apply_current_state?
+        ]
+
+        case SweepProjection.project(repo, record, batch, projection_opts) do
           {:ok, progress} ->
             SweepHostGauges.mark(
               repo,
@@ -75,7 +82,9 @@ defmodule ServiceRadar.Edge.Projectors.SweepObservation do
               Map.get(context, :gateway_id)
             )
 
-            record_service_state(repo, progress, Map.get(context, :gateway_id))
+            if apply_current_state? do
+              record_service_state(repo, progress, Map.get(context, :gateway_id))
+            end
 
           {:error, reason} ->
             repo.rollback(reason)

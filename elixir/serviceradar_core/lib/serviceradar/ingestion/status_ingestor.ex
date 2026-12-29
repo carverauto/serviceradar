@@ -130,6 +130,9 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
       otel_log_record?(record) ->
         publish_otel_log_telemetry_record(record, batch, metadata, opts)
 
+      discovery_record?(record) and not Keyword.get(opts, :current_state, true) ->
+        count_unpublished_payload_kind(record, metadata, :superseded_by_newer_state)
+
       discovery_record?(record) ->
         case DiscoveryIngestor.ingest(record.payload, metadata) do
           {:error, reason} -> maybe_return_transport_error(reason, opts)

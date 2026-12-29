@@ -106,19 +106,15 @@ defmodule ServiceRadar.Edge.Projectors.UnleasedSweepResults do
 
     lock_execution!(repo, batch.execution_id)
 
-    with :ok <-
-           OutputGrants.check_current(
-             Ecto.UUID.load!(producer.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             network_scope_id,
-             producer.authority_epoch
-           ),
+    with :ok <- OutputGrants.authorize_record(record, Map.get(context, :late_primary?, false)),
          %Partition{slug: partition} <- repo.get(Partition, network_scope_id),
          {:ok, gateway_id} <- SweepServiceState.gateway(repo, agent_id, context.gateway_id) do
       batch
       |> status(agent_id, gateway_id, partition)
-      |> ResultIngestor.process_and_publish(repo: repo)
+      |> ResultIngestor.process_and_publish(
+        repo: repo,
+        current_state: Map.get(context, :apply_current_state?, true)
+      )
       |> classify_ingest_outcome()
     else
       nil -> {:error, :sweep_partition_not_found}

@@ -84,7 +84,10 @@ defmodule ServiceRadar.Edge.Projectors.ScheduledMtrTrace do
 
     case prepare(repo, record, batch, opts) do
       {:ok, payload, status} ->
-        MtrProcessor.persist_outside_ledger([%{payload: payload, status: status, broadcast: nil}])
+        MtrProcessor.persist_outside_ledger(
+          [%{payload: payload, status: status, broadcast: nil}],
+          skip_graph: not Keyword.get(opts, :apply_current_state?, true)
+        )
 
       {:error, {:refused, reason}} ->
         {:refused, reason}
@@ -105,11 +108,15 @@ defmodule ServiceRadar.Edge.Projectors.ScheduledMtrTrace do
         %AgentScheduledMtrTraceBatchV1{} = batch,
         %{primary?: true} = context
       ) do
-    with {:ok, payload, status} <- prepare(repo, record, batch, gateway_id: context.gateway_id),
+    opts = [
+      gateway_id: context.gateway_id,
+      late_primary?: Map.get(context, :late_primary?, false)
+    ]
+
+    with {:ok, payload, status} <- prepare(repo, record, batch, opts),
          :ok <-
            MtrProcessor.persist_ledger_rows([%{payload: payload, status: status, broadcast: nil}]),
-         :ok <- ServiceStateRegistry.upsert_from_status_strict(status) do
-      NotificationQueue.after_commit(fn -> ServiceStatusPubSub.broadcast_update(status) end)
+         :ok <- maybe_record_service_state(status, Map.get(context, :apply_current_state?, true)) do
       :ok
     else
       {:error, _reason} = error -> error
@@ -118,19 +125,21 @@ defmodule ServiceRadar.Edge.Projectors.ScheduledMtrTrace do
 
   def project(_repo, _record, _batch, _context), do: :ok
 
+  defp maybe_record_service_state(_status, false), do: :ok
+
+  defp maybe_record_service_state(status, true) do
+    with :ok <- ServiceStateRegistry.upsert_from_status_strict(status) do
+      NotificationQueue.after_commit(fn -> ServiceStatusPubSub.broadcast_update(status) end)
+      :ok
+    end
+  end
+
   defp prepare(repo, %EdgeRecordV1{} = record, batch, opts) do
     producer = record.producer_context
     network_scope_id = Ecto.UUID.load!(record.network_scope_id)
     agent_id = producer.origin_principal_id
 
-    with :ok <-
-           OutputGrants.check_current(
-             Ecto.UUID.load!(producer.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             network_scope_id,
-             producer.authority_epoch
-           ),
+    with :ok <- OutputGrants.authorize_record(record, Keyword.get(opts, :late_primary?, false)),
          %Partition{slug: partition} <- repo.get(Partition, network_scope_id),
          {:ok, gateway_id} <- mtr_gateway(repo, agent_id, Keyword.get(opts, :gateway_id)) do
       payload = to_ingestor_payload(batch)

@@ -13,22 +13,20 @@ defmodule ServiceRadar.Edge.Projectors.DiscoveryCommon do
 
   @doc """
   Re-checks the record's standing grant and runs `fun` when it is current.
-  A grant that is not current refuses the record; any other lookup error
-  fails the batch so the record is redelivered.
+  When `opts[:late_primary?]` is `true`, core's verified signed late-admission
+  grant replaces `OutputGrants.check_current/5`. A grant that is not current
+  refuses the record; any other lookup error fails the batch so the record is
+  redelivered.
   """
-  @spec with_current_grant(EdgeRecordV1.t(), (String.t() -> :ok | {:error, term()})) ::
-          :ok | {:refused, term()} | {:error, term()}
-  def with_current_grant(%EdgeRecordV1{} = record, fun) do
-    context = record.producer_context
-    agent_id = context.origin_principal_id
+  @spec with_current_grant(
+          EdgeRecordV1.t(),
+          (String.t() -> :ok | {:error, term()}),
+          keyword()
+        ) :: :ok | {:refused, term()} | {:error, term()}
+  def with_current_grant(%EdgeRecordV1{} = record, fun, opts \\ []) do
+    agent_id = record.producer_context.origin_principal_id
 
-    case OutputGrants.check_current(
-           Ecto.UUID.load!(context.producer_assignment_id),
-           agent_id,
-           record.output_contract.contract_id,
-           Ecto.UUID.load!(record.network_scope_id),
-           context.authority_epoch
-         ) do
+    case OutputGrants.authorize_record(record, Keyword.get(opts, :late_primary?, false)) do
       :ok -> fun.(agent_id)
       {:error, :output_grant_not_current} -> {:refused, :output_grant_not_current}
     end

@@ -104,14 +104,7 @@ defmodule ServiceRadar.Edge.Projectors.OtlpRelay do
     agent_id = context.origin_principal_id
     network_scope_id = Ecto.UUID.load!(record.network_scope_id)
 
-    with :ok <-
-           OutputGrants.check_current(
-             Ecto.UUID.load!(context.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             network_scope_id,
-             context.authority_epoch
-           ),
+    with :ok <- OutputGrants.authorize_record(record, Keyword.get(opts, :late_primary?, false)),
          {:ok, %Partition{slug: partition_slug}} <- fetch_partition(network_scope_id) do
       metadata = %{partition_id: partition_slug, agent_id: agent_id}
       base_headers = base_headers(partition_slug, agent_id)
@@ -143,19 +136,10 @@ defmodule ServiceRadar.Edge.Projectors.OtlpRelay do
   and partition row remain valid.
   """
   @impl true
-  def project(repo, %EdgeRecordV1{} = record, %OtlpRelayFrame{}, %{primary?: true}) do
-    producer = record.producer_context
+  def project(repo, %EdgeRecordV1{} = record, %OtlpRelayFrame{}, %{primary?: true} = context) do
     network_scope_id = Ecto.UUID.load!(record.network_scope_id)
-    agent_id = producer.origin_principal_id
 
-    with :ok <-
-           OutputGrants.check_current(
-             Ecto.UUID.load!(producer.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             network_scope_id,
-             producer.authority_epoch
-           ),
+    with :ok <- OutputGrants.authorize_record(record, Map.get(context, :late_primary?, false)),
          %Partition{} <- repo.get(Partition, network_scope_id) do
       :ok
     else

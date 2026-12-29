@@ -51,17 +51,21 @@ defmodule ServiceRadar.Edge.Projectors.BumblebeeScan do
   def decode(%EdgeRecordV1{}), do: {:error, :bumblebee_scan_source_authorization}
 
   @impl true
-  def publish(%EdgeRecordV1{} = record, %BumblebeeScanPayloadV1{} = scan, _opts) do
-    project(record, scan)
+  def publish(%EdgeRecordV1{} = record, %BumblebeeScanPayloadV1{} = scan, opts) do
+    project(record, scan, opts)
   end
 
-  def project(%EdgeRecordV1{} = record, %BumblebeeScanPayloadV1{} = scan) do
-    DiscoveryCommon.with_current_grant(record, fn agent_id ->
-      scan
-      |> scan_payload(agent_id)
-      |> BumblebeeIngestor.ingest_scan()
-      |> classify_ingest_result()
-    end)
+  def project(%EdgeRecordV1{} = record, %BumblebeeScanPayloadV1{} = scan, opts \\ []) do
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn agent_id ->
+        scan
+        |> scan_payload(agent_id)
+        |> BumblebeeIngestor.ingest_scan()
+        |> classify_ingest_result()
+      end,
+      opts
+    )
   end
 
   @doc false

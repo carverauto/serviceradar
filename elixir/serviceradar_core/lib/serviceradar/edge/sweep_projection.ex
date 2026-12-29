@@ -41,15 +41,22 @@ defmodule ServiceRadar.Edge.SweepProjection do
   @doc """
   Project a correlated scheduled batch in the caller's database transaction.
 
+  When `opts[:late_primary?]` is `true`, core's verified signed late-admission grant replaces
+  the check that the sweep assignment is active at the record's epoch; slot, lease, plan, range,
+  and missed-slot reopen checks still apply. When `opts[:apply_current_state?]` is `false`,
+  host results are written as history without updating current inventory state.
+
   Returns the execution's progress after the batch: its agent, partition, sweep group and
   execution, the targets the plan holds (`total_hosts`), the hosts swept so far and how many of
   them were available, whether the execution is complete, and the batch's observation time.
   """
-  def project(repo, record, batch) do
+  def project(repo, record, batch, opts \\ []) do
     execution_id = Ecto.UUID.cast!(batch.execution_id)
+    late_primary? = Keyword.get(opts, :late_primary?, false)
+    apply_current_state? = Keyword.get(opts, :apply_current_state?, true)
 
     with :ok <- terminal_window(batch),
-         :ok <- current_assignment(repo, record),
+         :ok <- maybe_current_assignment(repo, record, late_primary?),
          slot =
            repo.one(
              from(s in SweepExecutionSlot, where: s.id == ^execution_id, lock: "FOR UPDATE")
@@ -60,17 +67,18 @@ defmodule ServiceRadar.Edge.SweepProjection do
          {:ok, header} <- authorized_plan(slot, record, batch) do
       results = results(batch)
 
-      opts = [
+      ingest_opts = [
         sweep_group_id: slot.sweep_group_id,
         agent_id: slot.agent_id,
         authenticated_agent_id: slot.agent_id,
         authenticated_partition_id: partition,
         expected_total_hosts: header.total_target_count,
-        is_final: false
+        is_final: false,
+        current_state: apply_current_state?
       ]
 
-      ingest!(results, execution_id, opts)
-      {swept, available} = finish_if_complete(repo, execution_id, header, opts)
+      ingest!(results, execution_id, ingest_opts)
+      {swept, available} = finish_if_complete(repo, execution_id, header, ingest_opts)
 
       {:ok,
        %{
@@ -192,6 +200,9 @@ defmodule ServiceRadar.Edge.SweepProjection do
 
     :ok
   end
+
+  defp maybe_current_assignment(_repo, _record, true), do: :ok
+  defp maybe_current_assignment(repo, record, false), do: current_assignment(repo, record)
 
   defp current_assignment(repo, record) do
     context = record.producer_context

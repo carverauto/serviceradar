@@ -95,14 +95,15 @@ defmodule ServiceRadar.EventWriter.Processors.Mtr do
   @doc """
   The part of `persist_all/2` that leaves the database: a StarRocks Stream Load
   when that backend is enabled, and the graph projection either way. It writes
-  no CNPG rows.
+  no CNPG rows. `skip_graph: true` leaves the current path graph untouched for
+  late traces older than their producer's watermark.
   """
   @spec persist_outside_ledger([map()], keyword()) :: :ok | {:error, term()}
   def persist_outside_ledger(parsed, opts \\ []) when is_list(parsed) do
-    if starrocks_enabled?(opts) do
-      persist_warehouse(parsed, opts)
-    else
-      project_graphs(parsed, opts)
+    cond do
+      starrocks_enabled?(opts) -> persist_warehouse(parsed, opts)
+      Keyword.get(opts, :skip_graph, false) -> :ok
+      true -> project_graphs(parsed, opts)
     end
   end
 
@@ -227,7 +228,10 @@ defmodule ServiceRadar.EventWriter.Processors.Mtr do
 
   defp project_and_announce({parsed, %{results: results}}, opts) do
     project = Keyword.get(opts, :project, &MtrGraph.project_traces/2)
-    if results != [], do: project.(results, parsed.status)
+
+    if results != [] and not Keyword.get(opts, :skip_graph, false),
+      do: project.(results, parsed.status)
+
     announce(Map.get(parsed, :broadcast), opts)
   end
 

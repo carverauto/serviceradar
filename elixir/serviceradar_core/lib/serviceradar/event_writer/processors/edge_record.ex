@@ -85,6 +85,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   alias ServiceRadar.Edge.IssuerKey
   alias ServiceRadar.Edge.LateAdmission
   alias ServiceRadar.Edge.PipelineStats
+  alias ServiceRadar.Edge.ProjectionWatermark
   alias ServiceRadar.Edge.PublicationIdentity
   alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.Edge.WireDecode
@@ -344,9 +345,10 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
          :ok <- check_slot_matches_record(slot, record),
          {:ok, late} <-
            late_admission(repo, header_set, provenance, record, record_sha256, route),
-         delivery = delivery(provenance, late, header_set.gateway_id),
-         {:ok, projector} <- projector_for(record),
+         {:ok, projector, projection_mode} <- projector_for(record),
          {:ok, body} <- projector.decode(record),
+         delivery =
+           build_delivery(repo, provenance, late, header_set.gateway_id, projection_mode, record),
          {:ok, publish_disposition} <-
            publish_fresh(
              repo,
@@ -448,14 +450,30 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   end
 
   # How this delivery is ingested: its transport slot, whether it is an audit delivery (ledger
-  # only), its late-admission decision, and the publishing gateway.
-  defp delivery(provenance, late, gateway_id) do
+  # only), its late-admission decision, whether it is a late PRIMARY delivery, its contract's
+  # projection mode, whether current-state writes should run, and the publishing gateway.
+  defp build_delivery(repo, provenance, late, gateway_id, projection_mode, record) do
+    audit? =
+      provenance.delivery_mode == PublicationIdentity.mode_late_fenced() or
+        match?(%{publication: :audit}, late)
+
+    late_primary? = match?(%{publication: :primary}, late)
+
+    apply_current_state? =
+      if late_primary? and projection_mode in [:current_state_only, :mixed] do
+        produced_at = LateAdmission.produced_at(record.event_id)
+        not ProjectionWatermark.superseded?(repo, record, produced_at)
+      else
+        true
+      end
+
     %{
       slot: provenance.slot,
-      audit?:
-        provenance.delivery_mode == PublicationIdentity.mode_late_fenced() or
-          match?(%{publication: :audit}, late),
+      audit?: audit?,
       late: late,
+      late_primary?: late_primary?,
+      projection_mode: projection_mode,
+      apply_current_state?: apply_current_state?,
       gateway_id: gateway_id
     }
   end
@@ -474,13 +492,15 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
     end
   end
 
-  # The record's contract selects its projector from the catalog; the processor names no
-  # contract. An uncataloged contract is refused.
+  # The record's contract selects its projector and projection mode from the catalog; the
+  # processor names no contract. An uncataloged contract is refused.
   defp projector_for(%EdgeRecordV1{
          output_contract: %{contract_id: id, contract_version: version}
        }) do
-    case ContractCatalog.projector({id, version}) do
-      {:ok, projector} -> {:ok, projector}
+    with {:ok, projector} <- ContractCatalog.projector({id, version}),
+         {:ok, mode} <- ContractCatalog.projection_mode({id, version}) do
+      {:ok, projector, mode}
+    else
       :error -> {:error, :unsupported_payload_family}
     end
   end
@@ -490,10 +510,16 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
   # A projector's side effect outside the database runs before the ledger transaction, so the
   # transaction never holds a connection across a network round trip. It runs only for a fresh
   # primary delivery: not for a record the ledger already holds (a replay) and not for an audit
-  # delivery. A refusal is returned like a projection refusal; any other failure
-  # raises, so the record fails and JetStream redelivers it.
-  defp publish_opts(repo, opts) do
-    [repo: repo, gateway_id: Keyword.get(opts, :gateway_id)] ++
+  # delivery. A superseded late PRIMARY record of a `:current_state_only` contract settles
+  # without calling `publish/3`. A refusal is returned like a projection refusal; any other
+  # failure raises, so the record fails and JetStream redelivers it.
+  defp publish_opts(repo, delivery, opts) do
+    [
+      repo: repo,
+      gateway_id: Keyword.get(opts, :gateway_id),
+      late_primary?: delivery.late_primary?,
+      apply_current_state?: delivery.apply_current_state?
+    ] ++
       Keyword.take(opts, [
         :request,
         :flow_attribution_publisher,
@@ -511,17 +537,20 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
 
   defp publish_fresh(repo, delivery, record, projector, body, opts) do
     cond do
-      not function_exported?(projector, :publish, 3) ->
-        {:ok, :projected}
-
       delivery.audit? ->
         {:ok, :projected}
 
       fetch_ledger(repo, record.network_scope_id, record.event_id) != nil ->
         {:ok, :projected}
 
+      superseded_current_state?(delivery) ->
+        {:ok, :settled}
+
+      not function_exported?(projector, :publish, 3) ->
+        {:ok, :projected}
+
       true ->
-        case projector.publish(record, body, publish_opts(repo, opts)) do
+        case projector.publish(record, body, publish_opts(repo, delivery, opts)) do
           :ok -> {:ok, :projected}
           {:settled, _reason} -> {:ok, :settled}
           {:refused, reason} -> {:error, EdgeRecordRefusedError.normalize_reason(reason)}
@@ -529,6 +558,15 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
         end
     end
   end
+
+  defp superseded_current_state?(%{
+         late_primary?: true,
+         projection_mode: :current_state_only,
+         apply_current_state?: false
+       }),
+       do: true
+
+  defp superseded_current_state?(_delivery), do: false
 
   # A failure that wraps a transient Dgraph error (a timeout or a leader election), a
   # transient sync-ingest queue refusal (full, busy, unavailable), or a resumable
@@ -618,10 +656,11 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
                    record_sha256,
                    delivery
                  ),
+               tx_delivery = gate_current_state(repo, delivery, record, ledger_outcome),
                {:ok, outcome} <-
                  transaction_projection_step(
                    repo,
-                   delivery,
+                   tx_delivery,
                    record,
                    projector,
                    body,
@@ -629,48 +668,97 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
                    ledger_outcome
                  ) do
             run_test_hook(test_hook, :before_commit, event_id, {:ok, hook_outcome(outcome)})
-            outcome
+            {tx_delivery, outcome}
           else
             {:error, reason} -> repo.rollback(reason)
           end
         end)
       end)
 
-    run_test_hook(test_hook, :transaction_result, event_id, normalize_hook_result(result))
-
     case result do
-      {:ok, {:deferred, _state}} = deferred ->
-        deferred
+      {:ok, {tx_delivery, outcome}} ->
+        run_test_hook(
+          test_hook,
+          :transaction_result,
+          event_id,
+          normalize_hook_result({:ok, outcome})
+        )
 
-      {:ok, {disposition, ledger_outcome}} when disposition in [:projected, :settled] ->
-        if primary?(delivery, ledger_outcome) and function_exported?(projector, :committed, 3) do
-          projector.committed(record, body, %{
-            ledger: ledger_outcome,
-            primary?: true,
-            audit?: false,
-            gateway_id: delivery.gateway_id,
-            projection: disposition,
-            projector_opts: opts
-          })
-        end
+        handle_transaction_outcome(tx_delivery, record, projector, body, outcome, opts)
 
-        {:ok, disposition, ledger_outcome}
+      {:error, _reason} = error ->
+        run_test_hook(test_hook, :transaction_result, event_id, normalize_hook_result(error))
+        handle_transaction_error(event_id, error)
+    end
+  end
 
-      {:error, {:__projector_refused__, normalized_reason}} ->
-        {:error, normalized_reason}
+  defp handle_transaction_outcome(
+         tx_delivery,
+         record,
+         projector,
+         body,
+         {:deferred, _state} = deferred,
+         _opts
+       ) do
+    _ = {tx_delivery, record, projector, body}
+    {:ok, deferred}
+  end
 
-      {:error, %EdgeRecordTransientError{} = transient} ->
-        raise transient
+  defp handle_transaction_outcome(
+         tx_delivery,
+         record,
+         projector,
+         body,
+         {disposition, ledger_outcome},
+         opts
+       )
+       when disposition in [:projected, :settled] do
+    if primary?(tx_delivery, ledger_outcome) and function_exported?(projector, :committed, 3) do
+      projector.committed(record, body, %{
+        ledger: ledger_outcome,
+        primary?: true,
+        audit?: false,
+        gateway_id: tx_delivery.gateway_id,
+        late_primary?: tx_delivery.late_primary?,
+        apply_current_state?: tx_delivery.apply_current_state?,
+        projection: disposition,
+        projector_opts: opts
+      })
+    end
 
-      {:error, :rollback} ->
-        raise "edge record transaction #{inspect(event_id)} rolled back"
+    {:ok, disposition, ledger_outcome}
+  end
 
-      {:error, reason} ->
-        if write_failure?(reason) do
-          raise "edge record transaction #{inspect(event_id)} failed: #{describe_failure(reason)}"
-        else
-          {:error, EdgeRecordRefusedError.normalize_reason(reason)}
-        end
+  defp handle_transaction_error(_event_id, {:error, {:__projector_refused__, normalized_reason}}),
+    do: {:error, normalized_reason}
+
+  defp handle_transaction_error(_event_id, {:error, %EdgeRecordTransientError{} = transient}),
+    do: raise(transient)
+
+  defp handle_transaction_error(event_id, {:error, :rollback}),
+    do: raise("edge record transaction #{inspect(event_id)} rolled back")
+
+  defp handle_transaction_error(event_id, {:error, reason}) do
+    if write_failure?(reason) do
+      raise "edge record transaction #{inspect(event_id)} failed: #{describe_failure(reason)}"
+    else
+      {:error, EdgeRecordRefusedError.normalize_reason(reason)}
+    end
+  end
+
+  defp gate_current_state(repo, delivery, record, ledger_outcome) do
+    if primary?(delivery, ledger_outcome) and
+         delivery.projection_mode in [:current_state_only, :mixed] do
+      produced_at = LateAdmission.produced_at(record.event_id)
+      superseded? = ProjectionWatermark.upsert_and_check!(repo, record, produced_at)
+
+      if delivery.late_primary? do
+        %{delivery | apply_current_state?: not superseded?}
+      else
+        %{delivery | apply_current_state?: true}
+      end
+    else
+      delivery
     end
   end
 
@@ -695,10 +783,14 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
          :projected,
          ledger_outcome
        ) do
-    projection_outcome(
-      project(repo, delivery, record, projector, body, ledger_outcome),
-      ledger_outcome
-    )
+    if primary?(delivery, ledger_outcome) and superseded_current_state?(delivery) do
+      {:ok, {:settled, ledger_outcome}}
+    else
+      projection_outcome(
+        project(repo, delivery, record, projector, body, ledger_outcome),
+        ledger_outcome
+      )
+    end
   end
 
   defp hook_outcome({disposition, ledger_outcome}) when disposition in [:projected, :settled],
@@ -741,7 +833,9 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
         ledger: ledger_outcome,
         primary?: primary?(delivery, ledger_outcome),
         audit?: delivery.audit?,
-        gateway_id: delivery.gateway_id
+        gateway_id: delivery.gateway_id,
+        late_primary?: delivery.late_primary?,
+        apply_current_state?: delivery.apply_current_state?
       })
     else
       :ok

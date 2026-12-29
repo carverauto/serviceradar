@@ -35,6 +35,8 @@ defmodule ServiceRadar.Edge.Projector do
           required(:primary?) => boolean(),
           required(:audit?) => boolean(),
           required(:gateway_id) => String.t() | nil,
+          optional(:late_primary?) => boolean(),
+          optional(:apply_current_state?) => boolean(),
           optional(:projection) => :projected | :settled,
           optional(:projector_opts) => keyword()
         }

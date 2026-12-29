@@ -101,21 +101,21 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
   """
   @impl true
   def publish(%EdgeRecordV1{} = record, {%Batch{} = batch, producer}, opts) do
-    context = record.producer_context
-    agent_id = context.origin_principal_id
-    check_grant_fn = Keyword.get(opts, :check_grant_fn, &OutputGrants.check_current/5)
+    agent_id = record.producer_context.origin_principal_id
+    apply_current_state? = Keyword.get(opts, :apply_current_state?, true)
 
-    with :ok <-
-           check_grant_fn.(
-             Ecto.UUID.load!(context.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             Ecto.UUID.load!(record.network_scope_id),
-             context.authority_epoch
-           ),
+    with :ok <- authorize(record, opts),
          {:ok, partition} <- partition(record.network_scope_id, opts),
          :ok <- publish_metrics(record, batch, producer, agent_id, partition, opts),
-         :ok <- publish_external_topology(record, batch, producer, agent_id, opts),
+         :ok <-
+           maybe_publish_external_topology(
+             apply_current_state?,
+             record,
+             batch,
+             producer,
+             agent_id,
+             opts
+           ),
          :ok <- route_batch(record, batch, producer, agent_id, partition, opts) do
       emit_spool_counters(batch, producer, agent_id)
     else
@@ -124,6 +124,29 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp authorize(record, opts) do
+    if Keyword.get(opts, :late_primary?, false) do
+      :ok
+    else
+      context = record.producer_context
+      check_grant_fn = Keyword.get(opts, :check_grant_fn, &OutputGrants.check_current/5)
+
+      check_grant_fn.(
+        Ecto.UUID.load!(context.producer_assignment_id),
+        context.origin_principal_id,
+        record.output_contract.contract_id,
+        Ecto.UUID.load!(record.network_scope_id),
+        context.authority_epoch
+      )
+    end
+  end
+
+  defp maybe_publish_external_topology(false, _record, _batch, _producer, _agent_id, _opts),
+    do: :ok
+
+  defp maybe_publish_external_topology(true, record, batch, producer, agent_id, opts),
+    do: publish_external_topology(record, batch, producer, agent_id, opts)
 
   defp publish_metrics(record, batch, producer, agent_id, partition, opts) do
     event_id = Ecto.UUID.load!(record.event_id)
@@ -237,8 +260,11 @@ defmodule ServiceRadar.Edge.Projectors.TelemetryBatch do
       }
 
       route_opts =
-        [return_transport_errors: true, msg_id_for: &derived_msg_id(event_id, &1)] ++
-          Keyword.take(opts, [:request])
+        [
+          return_transport_errors: true,
+          current_state: Keyword.get(opts, :apply_current_state?, true),
+          msg_id_for: &derived_msg_id(event_id, &1)
+        ] ++ Keyword.take(opts, [:request])
 
       case StatusIngestor.publish_batch(batch, metadata, route_opts) do
         :ok -> :ok

@@ -56,26 +56,30 @@ defmodule ServiceRadar.Edge.Projectors.WorkloadIdentity do
   grant is still current.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %WorkloadIdentitySnapshotV1{} = snap, _opts \\ []) do
-    project(record, snap)
+  def publish(%EdgeRecordV1{} = record, %WorkloadIdentitySnapshotV1{} = snap, opts \\ []) do
+    project(record, snap, opts)
   end
 
-  @spec project(EdgeRecordV1.t(), WorkloadIdentitySnapshotV1.t()) ::
+  @spec project(EdgeRecordV1.t(), WorkloadIdentitySnapshotV1.t(), keyword()) ::
           :ok | {:refused, term()} | {:error, term()}
-  def project(%EdgeRecordV1{} = record, %WorkloadIdentitySnapshotV1{} = snap) do
-    DiscoveryCommon.with_current_grant(record, fn agent_id ->
-      with {:ok, partition} <- partition_slug(record.network_scope_id) do
-        message = snap |> snapshot_payload() |> Jason.encode!()
+  def project(%EdgeRecordV1{} = record, %WorkloadIdentitySnapshotV1{} = snap, opts \\ []) do
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn agent_id ->
+        with {:ok, partition} <- partition_slug(record.network_scope_id) do
+          message = snap |> snapshot_payload() |> Jason.encode!()
 
-        %{
-          message: message,
-          agent_id: agent_id,
-          partition: partition
-        }
-        |> WorkloadIdentityStore.persist_snapshot()
-        |> classify_persist_result()
-      end
-    end)
+          %{
+            message: message,
+            agent_id: agent_id,
+            partition: partition
+          }
+          |> WorkloadIdentityStore.persist_snapshot()
+          |> classify_persist_result()
+        end
+      end,
+      opts
+    )
   end
 
   @doc false

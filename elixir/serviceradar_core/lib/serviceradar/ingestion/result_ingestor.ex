@@ -61,7 +61,7 @@ defmodule ServiceRadar.Ingestion.ResultIngestor do
     # No per-message log here — hot path. Breadcrumbs come from the OTel span.
     case process(status, opts) do
       :ok ->
-        publish_service_state(status, opts)
+        maybe_publish_service_state(status, opts)
 
       {:declined, reason} = declined ->
         Logger.warning("Results processing declined: #{inspect(reason)}")
@@ -71,6 +71,12 @@ defmodule ServiceRadar.Ingestion.ResultIngestor do
         Logger.warning("Results processing failed: #{inspect(reason)}")
         error
     end
+  end
+
+  defp maybe_publish_service_state(status, opts) do
+    if Keyword.get(opts, :current_state, true),
+      do: publish_service_state(status, opts),
+      else: :ok
   end
 
   @doc """
@@ -131,7 +137,8 @@ defmodule ServiceRadar.Ingestion.ResultIngestor do
             is_cancelled: is_cancelled,
             cancel_marker: status[:cancel_marker],
             marker_chunk_indexes: status[:marker_chunk_indexes],
-            repo: Keyword.get(ingest_opts, :repo)
+            repo: Keyword.get(ingest_opts, :repo),
+            current_state: Keyword.get(ingest_opts, :current_state)
           ],
           fn {_key, value} -> is_nil(value) or value == "" end
         )
