@@ -2,7 +2,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -10,7 +10,7 @@ use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serviceradar_workload_identity::{
     CriContainerLookup, CriEndpoint, CriRuntimeClient, DockerEndpoint, DockerRuntimeClient,
-    discover_cri_endpoint, discover_docker_endpoint, docker::stats, rooted_path,
+    discover_cri_endpoint, discover_docker_endpoint, docker::stats, now_unix_nano, rooted_path,
 };
 
 const DEFAULT_CONFIG_PATH: &str =
@@ -422,13 +422,6 @@ fn publish(spool_dir: &Path, name: &str, data: &[u8]) -> Result<()> {
 
 fn refresh_interval(seconds: u64) -> Duration {
     Duration::from_secs(seconds.max(MIN_REFRESH_INTERVAL_S))
-}
-
-fn now_unix_nano() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
 }
 
 fn default_enabled() -> bool {

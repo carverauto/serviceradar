@@ -324,8 +324,7 @@ mod docker_status_tests {
             }
             (
                 200,
-                json!({"id":id,"read":rfc3339_offset(-5),"pids_stats":{"current":1}})
-                    .to_string(),
+                json!({"id":id,"read":rfc3339_offset(-5),"pids_stats":{"current":1}}).to_string(),
             )
         });
         collect_once(&cfg).await.unwrap();
