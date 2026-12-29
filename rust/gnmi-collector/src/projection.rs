@@ -1185,19 +1185,34 @@ fn trim_ascii_ws(mut bytes: &[u8]) -> &[u8] {
 }
 
 #[inline]
-fn strip_json_quotes(bytes: &[u8]) -> &[u8] {
-    if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
-        &bytes[1..bytes.len() - 1]
-    } else {
-        bytes
+fn decode_json_plain_string(trimmed: &[u8]) -> Parsed<&str> {
+    if trimmed.len() < 2 || trimmed[0] != b'"' || trimmed[trimmed.len() - 1] != b'"' {
+        return Err("invalid JSON string");
     }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    for &b in inner {
+        if b == b'\\' {
+            return Err("unsupported escaped JSON string");
+        }
+        if b == b'"' || b < 0x20 {
+            return Err("invalid JSON string");
+        }
+    }
+    std::str::from_utf8(inner).map_err(|_| "invalid JSON UTF-8")
 }
 
 fn decode_json_scalar_metric(raw: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue> {
-    let trimmed = strip_json_quotes(trim_ascii_ws(raw));
-    let s = std::str::from_utf8(trimmed).map_err(|_| "invalid JSON UTF-8")?;
+    let trimmed = trim_ascii_ws(raw);
+    let s = if trimmed.starts_with(b"\"") {
+        decode_json_plain_string(trimmed)?
+    } else {
+        std::str::from_utf8(trimmed).map_err(|_| "invalid JSON UTF-8")?
+    };
     match spec {
         ValueTypeSpec::Uint64 | ValueTypeSpec::Uint16 => {
+            if s.starts_with('+') {
+                return Err("invalid JSON uint metric");
+            }
             let v = s.parse::<u64>().map_err(|_| "invalid JSON uint metric")?;
             if matches!(spec, ValueTypeSpec::Uint16) && v > u64::from(u16::MAX) {
                 return Err("out-of-range MTU");
@@ -1220,14 +1235,15 @@ fn decode_json_scalar_event(raw: &[u8]) -> Parsed<EventValue<'_>> {
     if trimmed == b"false" {
         return Ok(EventValue::Bool(false));
     }
-    if trimmed.len() >= 2 && trimmed[0] == b'"' && trimmed[trimmed.len() - 1] == b'"' {
-        let inner = std::str::from_utf8(&trimmed[1..trimmed.len() - 1])
-            .map_err(|_| "invalid JSON UTF-8")?;
-        return Ok(EventValue::Text(inner));
+    if trimmed.starts_with(b"\"") {
+        return Ok(EventValue::Text(decode_json_plain_string(trimmed)?));
     }
     let s = std::str::from_utf8(trimmed).map_err(|_| "invalid JSON UTF-8")?;
-    if let Ok(v) = s.parse::<u64>() {
-        return Ok(EventValue::Uint64(v));
+    if !s.starts_with('+') {
+        return s
+            .parse::<u64>()
+            .map(EventValue::Uint64)
+            .map_err(|_| "unsupported gNMI JSON event value");
     }
     Err("unsupported gNMI JSON event value")
 }

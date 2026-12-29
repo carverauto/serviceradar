@@ -5,6 +5,8 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
   alias Serviceradar.Agent.Netprobe.V1.DpiEventBatch
   alias ServiceRadar.Credentials.CredentialSecretBuilder
   alias ServiceRadar.Credentials.NativeDescriptors
+  alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ManagedComponent
   alias ServiceRadar.Edge.ManagedComponentCertificateIssuer
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.ManagedComponentRegistration
@@ -363,14 +365,14 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
 
       component =
         Map.put(
-          %ServiceRadar.Edge.ManagedComponent{
+          %ManagedComponent{
             component_id: "collector-struct-01",
             component_type: "gnmi-collector",
             blocked: false,
             nats_permissions: %{}
           },
           :collector,
-          %ServiceRadar.Edge.CollectorPackage{config_overrides: %{"pool_id" => "pool-synth-01"}}
+          %CollectorPackage{config_overrides: %{"pool_id" => "pool-synth-01"}}
         )
 
       grant = %{
@@ -447,10 +449,10 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       domain = ManagedComponentNatsPermissions.jetstream_domain(site_id)
 
       edge_perms =
-        ManagedComponentNatsPermissions.for_component(%{
+        ManagedComponentNatsPermissions.for_component(%ManagedComponent{
           component_type: "gnmi-collector",
           edge_site_id: site_id,
-          pool_id: "pool-edge-01"
+          nats_permissions: %{"pool_id" => "pool-edge-01"}
         })
 
       assert "metrics.v1.*.gnmi.>" in edge_perms.publish
@@ -469,8 +471,21 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       assert "serviceradar.control.gnmi.probe.pool-edge-01" in edge_perms.subscribe
       assert "$KV.gnmi_block_leases.>" in edge_perms.subscribe
 
+      hub_perms =
+        ManagedComponentNatsPermissions.for_component(%ManagedComponent{
+          component_type: "gnmi-collector"
+        })
+
+      for stream <- ["metrics", "events"],
+          action <- ["INFO", "CREATE", "UPDATE"] do
+        assert "$JS.API.STREAM.#{action}.#{stream}" in hub_perms.publish
+      end
+
+      assert "serviceradar.control.gnmi.probe.*" in hub_perms.subscribe
+      assert length(hub_perms.publish) == length(Enum.uniq(hub_perms.publish))
+
       pkg_perms =
-        ManagedComponentNatsPermissions.for_package(%{
+        ManagedComponentNatsPermissions.for_package(%CollectorPackage{
           collector_type: :gnmi,
           edge_site_id: site_id,
           config_overrides: %{"pool_id" => "pool-edge-01"}
@@ -481,8 +496,14 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       assert pkg_perms.allow_responses == true
       assert pkg_perms.max_responses == 16
 
+      for prefix <- ["$JS.API", "$JS.#{domain}.API"],
+          stream <- ["metrics", "events"],
+          action <- ["INFO", "CREATE", "UPDATE"] do
+        assert "#{prefix}.STREAM.#{action}.#{stream}" in pkg_perms.publish_allow
+      end
+
       leaf_perms =
-        ManagedComponentNatsPermissions.for_component(%{
+        ManagedComponentNatsPermissions.for_component(%ManagedComponent{
           component_type: "nats-leaf",
           edge_site_id: site_id
         })

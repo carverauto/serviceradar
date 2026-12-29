@@ -264,7 +264,7 @@ pub fn build_capabilities_report(
     let has_proto = caps
         .supported_encodings
         .contains(&(gnmi::Encoding::Proto as i32));
-    let has_supported_encoding = crate::config::select_supported_encoding(&caps).is_ok();
+    let has_supported_encoding = crate::config::select_supported_encoding(&caps).is_some();
     let supported_encodings = caps
         .supported_encodings
         .iter()

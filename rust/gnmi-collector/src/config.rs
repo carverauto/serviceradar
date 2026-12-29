@@ -711,7 +711,9 @@ impl CompiledProfile {
         &self,
         caps: &gnmi::CapabilityResponse,
     ) -> Result<gnmi::Encoding> {
-        let encoding = select_supported_encoding(caps)?;
+        let Some(encoding) = select_supported_encoding(caps) else {
+            anyhow::bail!("target lacks supported gNMI encoding (PROTO, JSON_IETF, or JSON)");
+        };
         let mut need_interfaces = false;
         let mut need_qos = false;
         let mut need_transceiver = false;
@@ -772,24 +774,24 @@ impl CompiledProfile {
     }
 }
 
-pub(crate) fn select_supported_encoding(caps: &gnmi::CapabilityResponse) -> Result<gnmi::Encoding> {
+pub(crate) fn select_supported_encoding(caps: &gnmi::CapabilityResponse) -> Option<gnmi::Encoding> {
     if caps
         .supported_encodings
         .contains(&(gnmi::Encoding::Proto as i32))
     {
-        Ok(gnmi::Encoding::Proto)
+        Some(gnmi::Encoding::Proto)
     } else if caps
         .supported_encodings
         .contains(&(gnmi::Encoding::JsonIetf as i32))
     {
-        Ok(gnmi::Encoding::JsonIetf)
+        Some(gnmi::Encoding::JsonIetf)
     } else if caps
         .supported_encodings
         .contains(&(gnmi::Encoding::Json as i32))
     {
-        Ok(gnmi::Encoding::Json)
+        Some(gnmi::Encoding::Json)
     } else {
-        anyhow::bail!("target lacks supported gNMI encoding (PROTO, JSON_IETF, or JSON)")
+        None
     }
 }
 

@@ -141,7 +141,7 @@ defmodule ServiceRadar.Gnmi.CredentialRedeemer do
   end
 
   defp validate_grant_pool(grant, component, req) do
-    grant_pool = get_in(grant.metadata || %{}, ["pool_id"]) || grant.agent_id
+    grant_pool = safe_map_get(grant.metadata, "pool_id") || grant.agent_id
     comp_pool = component_pool_id(component)
 
     cond do
@@ -256,8 +256,6 @@ defmodule ServiceRadar.Gnmi.CredentialRedeemer do
       component |> safe_map_get(:nats_permissions) |> safe_map_get("pool_id")
   end
 
-  defp safe_map_get(%_{} = struct, key) when is_atom(key), do: Map.get(struct, key)
-  defp safe_map_get(%_{}, _key), do: nil
   defp safe_map_get(map, key) when is_map(map), do: Map.get(map, key)
   defp safe_map_get(_, _), do: nil
 

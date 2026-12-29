@@ -1395,4 +1395,38 @@ fn decodes_json_ietf_and_json_scalar_metrics_and_events_zero_alloc() {
         ..Default::default()
     }));
     assert!(visit_compiled(&bad_mtu, &compiled, &mut |_| Ok(()), &mut |_| Ok(())).is_err());
+
+    for invalid_event in [
+        br#""\u0055P""#.as_slice(),
+        br#""UP\nDOWN""#.as_slice(),
+        br#""UP" "DOWN""#.as_slice(),
+        br#""UP"#.as_slice(),
+        b"\"UP\nDOWN\"".as_slice(),
+        br#"+42"#.as_slice(),
+    ] {
+        let bad_ev = frame(Body::Update(Notification {
+            timestamp: 1_800_000_000_000_000_000,
+            update: vec![Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("oper-status", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::JsonIetfVal(invalid_event.to_vec())),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        assert!(
+            visit_compiled(&bad_ev, &compiled, &mut |_| Ok(()), &mut |_| Ok(())).is_err(),
+            "expected rejected JSON event: {:?}",
+            String::from_utf8_lossy(invalid_event)
+        );
+    }
 }
