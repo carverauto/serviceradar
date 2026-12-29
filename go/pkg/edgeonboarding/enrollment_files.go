@@ -1,6 +1,7 @@
 package edgeonboarding
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,6 +63,56 @@ func (owner fileOwner) writeFile(path string, data []byte, mode os.FileMode) err
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+func checkDestinationDir(dir string, probe bool, invalid error) error {
+	for cur := filepath.Clean(dir); ; cur = filepath.Dir(cur) {
+		info, err := os.Stat(cur)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%w: %s is not a directory", invalid, cur)
+			}
+			if !probe {
+				return nil
+			}
+			// Probe the nearest existing directory with the same operation
+			// as writeFile. Mode bits alone miss read-only mounts.
+			file, err := os.CreateTemp(cur, ".srctl-check-*")
+			if err == nil {
+				err = errors.Join(file.Close(), os.Remove(file.Name()))
+			}
+			if err != nil {
+				return fmt.Errorf("%w: write directory %s: %w", invalid, dir, err)
+			}
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: check directory %s: %w", invalid, dir, err)
+		}
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			return fmt.Errorf("%w: %s is not a directory", invalid, cur)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return fmt.Errorf("%w: check directory %s: %w", invalid, dir, err)
+		}
+	}
+}
+
+func checkDestinationTarget(target string, conflict, invalid error, skipOverwrite bool) error {
+	info, err := os.Lstat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: check destination %s: %w", invalid, target, err)
+	case info.IsDir():
+		return fmt.Errorf("%w: %s is a directory", invalid, target)
+	case skipOverwrite && conflict != nil:
+		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", conflict, target)
+	default:
+		return nil
+	}
 }
 
 func lookupUserIDs(name string) (int, int, bool, error) {

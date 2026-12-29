@@ -1,6 +1,7 @@
 package edgeonboarding
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,93 @@ import (
 	"strings"
 	"time"
 )
+
+func agentCertNames() []string {
+	return []string{"component.pem", "component-key.pem", "ca-chain.pem"}
+}
+
+func preflightAgentDestinations(opts EnrollOptions) error {
+	configPath := strings.TrimSpace(opts.ConfigPath)
+	if configPath == "" {
+		return fmt.Errorf("%w: config path is required", errAgentDestinationInvalid)
+	}
+	if err := checkDestinationDir(filepath.Dir(configPath), true, errAgentDestinationInvalid); err != nil {
+		return err
+	}
+	if err := checkDestinationTarget(configPath, nil, errAgentDestinationInvalid, false); err != nil {
+		return err
+	}
+	live, err := readAgentConfigMap(configPath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errAgentDestinationInvalid, err)
+	}
+
+	natsCredsPath := resolveAgentNATSCredsPath(opts.NATSCredsPath)
+	for _, path := range legacyAgentNATSCredsCandidates(live, natsCredsPath) {
+		if !fileExists(path) {
+			continue
+		}
+		if err := checkDestinationDir(filepath.Dir(path), true, errAgentDestinationInvalid); err != nil {
+			return err
+		}
+	}
+
+	if certDir := strings.TrimSpace(opts.CertDir); certDir != "" {
+		if err := checkAgentCertDestination(certDir); err != nil {
+			return err
+		}
+	}
+
+	if overridesPath := strings.TrimSpace(opts.OverridesPath); overridesPath != "" {
+		if err := checkDestinationDir(filepath.Dir(overridesPath), true, errAgentDestinationInvalid); err != nil {
+			return err
+		}
+		if err := checkDestinationTarget(overridesPath, nil, errAgentDestinationInvalid, false); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func checkAgentCertDestination(certDir string) error {
+	if err := checkDestinationDir(certDir, true, errAgentDestinationInvalid); err != nil {
+		return err
+	}
+	hasExisting := false
+	for _, name := range agentCertNames() {
+		target := filepath.Join(certDir, name)
+		if err := checkDestinationTarget(target, nil, errAgentDestinationInvalid, false); err != nil {
+			return err
+		}
+		f, err := os.Open(target)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%w: read agent certificate %s: %w", errAgentDestinationInvalid, name, err)
+		}
+		info, statErr := f.Stat()
+		_ = f.Close()
+		if statErr != nil {
+			return fmt.Errorf("%w: stat agent certificate %s: %w", errAgentDestinationInvalid, name, statErr)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("%w: %s is a directory", errAgentDestinationInvalid, target)
+		}
+		hasExisting = true
+	}
+	if hasExisting {
+		absCertDir, err := filepath.Abs(certDir)
+		if err != nil {
+			return fmt.Errorf("%w: resolve certificate directory %s: %w", errAgentDestinationInvalid, certDir, err)
+		}
+		if err := checkDestinationDir(filepath.Dir(absCertDir), true, errAgentDestinationInvalid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func backupFile(path string) (string, error) {
 	backup := backupName(path)
@@ -29,7 +117,7 @@ func backupAgentCertificates(certDir string) (string, error) {
 		return "", nil
 	}
 	created := false
-	for _, name := range []string{"component.pem", "component-key.pem", "ca-chain.pem"} {
+	for _, name := range agentCertNames() {
 		src := filepath.Join(certDir, name)
 		data, err := os.ReadFile(src)
 		if os.IsNotExist(err) {

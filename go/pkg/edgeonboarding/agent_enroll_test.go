@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,15 +20,7 @@ import (
 
 func TestMergeEnvOverridesPreservesExistingEntries(t *testing.T) {
 	t.Parallel()
-
-	existing := []byte("# existing config\nOTHER_SETTING=keep\n")
-	updates := map[string]string{
-		"SAFE_SETTING": "new-value",
-	}
-
-	merged := mergeEnvOverrides(existing, updates)
-	text := string(merged)
-
+	text := string(mergeEnvOverrides([]byte("# existing config\nOTHER_SETTING=keep\n"), map[string]string{"SAFE_SETTING": "new-value"}))
 	assert.Contains(t, text, "# existing config\n")
 	assert.Contains(t, text, "OTHER_SETTING=keep\n")
 	assert.Contains(t, text, "SAFE_SETTING=new-value\n")
@@ -35,20 +28,13 @@ func TestMergeEnvOverridesPreservesExistingEntries(t *testing.T) {
 
 func TestMergeEnvOverridesAddsSafeSettingToEmptyFile(t *testing.T) {
 	t.Parallel()
-
-	merged := mergeEnvOverrides(nil, map[string]string{
-		"SAFE_SETTING": "value",
-	})
-
-	assert.Equal(t, "SAFE_SETTING=value\n", string(merged))
+	assert.Equal(t, "SAFE_SETTING=value\n", string(mergeEnvOverrides(nil, map[string]string{"SAFE_SETTING": "value"})))
 }
 
 func TestExtractBundleReadsOptionalOverridesFile(t *testing.T) {
 	t.Parallel()
-
 	payload, err := extractBundle(testAgentBundle(t, "SAFE_SETTING=test-key\n"))
 	require.NoError(t, err)
-
 	assert.Equal(t, "SAFE_SETTING=test-key\n", string(payload.EnvOverrides))
 }
 
@@ -182,7 +168,9 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 		return string(data)
 	}
 	ca := []byte("-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n")
+	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		_, err := testAgentBundleWith(t, withAgentConfig(`{"agent_id":"agent-enrolled","partition":"edge-a","host_ip":"203.0.113.10"}`), withCAChain(ca)).WriteTo(w)
 		assert.NoError(t, err)
 	}))
@@ -193,13 +181,36 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 	t.Run("failed certificate backup keeps active config", func(t *testing.T) {
 		dir := t.TempDir()
 		config, certs := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
-		require.NoError(t, os.WriteFile(config, []byte(`{"agent_id":"prior-agent"}`), 0o600))
+		creds := filepath.Join(dir, "creds", "nats-agent.creds")
+		require.NoError(t, os.MkdirAll(filepath.Dir(creds), 0o700))
+		require.NoError(t, os.WriteFile(creds, []byte("prior-creds"), 0o600))
+		priorCfg, err := json.Marshal(map[string]string{"agent_id": "prior-agent", "nats_creds_file": creds})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(config, priorCfg, 0o600))
 		require.NoError(t, os.MkdirAll(filepath.Join(certs, "component-key.pem"), 0o700))
-		err := EnrollAgentFromToken(t.Context(), EnrollOptions{
-			Token: token, ConfigPath: config, CertDir: certs, HTTPClient: server.Client(), RestartService: noopRestartService,
+		err = EnrollAgentFromToken(t.Context(), EnrollOptions{
+			Token: token, ConfigPath: config, CertDir: certs, NATSCredsPath: creds, HTTPClient: server.Client(), RestartService: noopRestartService,
 		})
 		require.ErrorContains(t, err, "component-key.pem")
-		require.JSONEq(t, `{"agent_id":"prior-agent"}`, readFile(t, config))
+		require.Zero(t, requests.Load())
+		require.JSONEq(t, string(priorCfg), readFile(t, config))
+		require.Equal(t, "prior-creds", readFile(t, creds))
+
+		bundleCfg, err := json.Marshal(map[string]any{"agent_id": "agent-enrolled", "gateway_security": map[string]string{"cert_dir": certs}})
+		require.NoError(t, err)
+		bundleServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, writeErr := testAgentBundleWith(t, withAgentConfig(string(bundleCfg)), withCAChain(ca)).WriteTo(w)
+			assert.NoError(t, writeErr)
+		}))
+		defer bundleServer.Close()
+		bundleToken, err := EncodeToken("pkg-bundle-cert", "download-token", bundleServer.URL)
+		require.NoError(t, err)
+		err = EnrollAgentFromToken(t.Context(), EnrollOptions{
+			Token: bundleToken, ConfigPath: config, NATSCredsPath: creds, HTTPClient: bundleServer.Client(), RestartService: noopRestartService,
+		})
+		require.ErrorContains(t, err, "component-key.pem")
+		require.JSONEq(t, string(priorCfg), readFile(t, config))
+		require.Equal(t, "prior-creds", readFile(t, creds))
 	})
 
 	for mode, skip := range map[string]bool{"force": false, "skip-overwrite": true} {
@@ -355,44 +366,29 @@ type agentBundleSpec struct {
 func withAgentConfig(body string) agentBundleOpt {
 	return func(s *agentBundleSpec) { s.config = body }
 }
-
 func withOverrides(content string) agentBundleOpt {
 	return func(s *agentBundleSpec) { s.overrides = content }
 }
-
 func withNATSCreds(content string) agentBundleOpt {
 	return func(s *agentBundleSpec) { s.natsCreds = content }
 }
-
-func withCAChain(body []byte) agentBundleOpt {
-	return func(s *agentBundleSpec) { s.caChain = body }
-}
+func withCAChain(body []byte) agentBundleOpt { return func(s *agentBundleSpec) { s.caChain = body } }
 
 func testAgentBundleWith(t *testing.T, options ...agentBundleOpt) *bytes.Reader {
 	t.Helper()
-
 	spec := &agentBundleSpec{}
 	for _, opt := range options {
 		opt(spec)
 	}
-
 	var archive bytes.Buffer
 	gzw := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gzw)
-
 	writeBundleFile := func(name string, body []byte) {
 		t.Helper()
-
-		hdr := &tar.Header{
-			Name: name,
-			Size: int64(len(body)),
-			Mode: 0o600,
-		}
-		require.NoError(t, tw.WriteHeader(hdr))
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Size: int64(len(body)), Mode: 0o600}))
 		_, err := tw.Write(body)
 		require.NoError(t, err)
 	}
-
 	config := spec.config
 	if config == "" {
 		config = `{"agent_id":"agent-1"}`
@@ -405,21 +401,14 @@ func testAgentBundleWith(t *testing.T, options ...agentBundleOpt) *bytes.Reader 
 		caChain = []byte("ca")
 	}
 	writeBundleFile("edge-package-test/certs/ca-chain.pem", caChain)
-
 	if spec.overrides != "" {
-		writeBundleFile(
-			"edge-package-test/config/agent-env-overrides.env",
-			[]byte(spec.overrides),
-		)
+		writeBundleFile("edge-package-test/config/agent-env-overrides.env", []byte(spec.overrides))
 	}
-
 	if spec.natsCreds != "" {
 		writeBundleFile("edge-package-test/creds/nats.creds", []byte(spec.natsCreds))
 	}
-
 	require.NoError(t, tw.Close())
 	require.NoError(t, gzw.Close())
-
 	return bytes.NewReader(archive.Bytes())
 }
 

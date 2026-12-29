@@ -31,6 +31,7 @@ go_test(
     name = "edgeonboarding_test",
     srcs = [
         "agent_enroll_test.go",
+        "agent_enroll_unix_test.go",
         "collector_bundle_test.go",
         "collector_enroll_test.go",
         "collector_install_test.go",

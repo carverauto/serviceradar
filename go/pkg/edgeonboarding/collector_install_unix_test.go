@@ -93,3 +93,127 @@ func TestCollectorRefusesReadOnlyDestinationsBeforeSendingToken(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectorPreservesReadOnlyHostCertsUnderForceAndRejectsUnreadableKey(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass file and directory permissions")
+	}
+	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
+
+	certFreeFiles := map[string]string{
+		"config/otel.toml":          otelSettings,
+		"config/log-collector.toml": otelLauncherSettings,
+		"creds/nats.creds":          "synthetic-creds",
+	}
+	bundledFiles := map[string]string{
+		"config/otel.toml":          otelSettings,
+		"config/log-collector.toml": otelLauncherSettings,
+		"certs/collector.pem":       "bundled-cert\n",
+		"certs/collector-key.pem":   "bundled-key\n",
+		"certs/ca-chain.pem":        "bundled-ca\n",
+		"creds/nats.creds":          "synthetic-creds",
+	}
+	certFreeBundle := buildCollectorTarball(t, certFreeFiles)
+	bundledBundle := buildCollectorTarball(t, bundledFiles)
+
+	writeHostCerts := func(t *testing.T, dir string, keyMode os.FileMode) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "collector.pem"), []byte("host-cert\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "collector-key.pem"), []byte("host-key\n"), keyMode))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "ca-chain.pem"), []byte("host-ca\n"), 0o644))
+	}
+
+	writeLocalBundle := func(t *testing.T, entries map[string]string) string {
+		t.Helper()
+		src := t.TempDir()
+		for name, body := range entries {
+			target := filepath.Join(src, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+			require.NoError(t, os.WriteFile(target, []byte(body), 0o600))
+		}
+		return src
+	}
+
+	t.Run("read-only complete certs allow cert-free package with force", func(t *testing.T) {
+		root := t.TempDir()
+		cfgDir, certsDir, credsDir := filepath.Join(root, "config"), filepath.Join(root, "certs"), filepath.Join(root, "creds")
+		require.NoError(t, os.MkdirAll(cfgDir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "otel.toml"), []byte("packaged-default"), 0o644))
+		writeHostCerts(t, certsDir, 0o600)
+		require.NoError(t, os.Chmod(certsDir, 0o555))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(certsDir, 0o700)) })
+
+		server, consumed := newSingleUseCollectorServer(t, certFreeBundle, false)
+		opts := CollectorEnrollOptions{
+			Token:      signedInstallToken(t, server.URL, "otel.toml"),
+			HTTPClient: server.Client(),
+			ConfigDir:  cfgDir,
+			CertsDir:   certsDir,
+			CredsDir:   credsDir,
+		}
+		require.NoError(t, EnrollCollectorFromToken(t.Context(), opts))
+		require.True(t, consumed.Load())
+		assertInstalledCollectorConfig(t, opts, "otel.toml", "otel.toml")
+		certData, err := os.ReadFile(filepath.Join(certsDir, "collector.pem"))
+		require.NoError(t, err)
+		require.Equal(t, "host-cert\n", string(certData))
+
+		offlineOpts := CollectorEnrollOptions{ConfigDir: cfgDir, CertsDir: certsDir, CredsDir: credsDir, ConfigFile: "otel.toml"}
+		require.NoError(t, InstallCollectorBundle(writeLocalBundle(t, certFreeFiles), offlineOpts))
+	})
+
+	t.Run("read-only complete certs preserve token for bundled-cert package with force", func(t *testing.T) {
+		root := t.TempDir()
+		cfgDir, certsDir, credsDir := filepath.Join(root, "config"), filepath.Join(root, "certs"), filepath.Join(root, "creds")
+		require.NoError(t, os.MkdirAll(cfgDir, 0o700))
+		packaged := filepath.Join(cfgDir, "otel.toml")
+		require.NoError(t, os.WriteFile(packaged, []byte("packaged-default"), 0o644))
+		writeHostCerts(t, certsDir, 0o600)
+		require.NoError(t, os.Chmod(certsDir, 0o555))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(certsDir, 0o700)) })
+
+		server, consumed := newSingleUseCollectorServer(t, bundledBundle, true)
+		err := EnrollCollectorFromToken(t.Context(), CollectorEnrollOptions{
+			Token:      signedInstallToken(t, server.URL, "otel.toml"),
+			HTTPClient: server.Client(),
+			ConfigDir:  cfgDir,
+			CertsDir:   certsDir,
+			CredsDir:   credsDir,
+		})
+		require.ErrorIs(t, err, errCollectorDestinationInvalid)
+		require.False(t, consumed.Load(), "unwritable cert replacement spent a single-use token")
+
+		err = InstallCollectorBundle(writeLocalBundle(t, bundledFiles), CollectorEnrollOptions{
+			ConfigDir: cfgDir, CertsDir: certsDir, CredsDir: credsDir, ConfigFile: "otel.toml",
+		})
+		require.ErrorIs(t, err, errCollectorDestinationInvalid)
+		got, readErr := os.ReadFile(packaged)
+		require.NoError(t, readErr)
+		require.Equal(t, "packaged-default", string(got))
+	})
+
+	t.Run("unreadable host key is rejected before cert-free redemption", func(t *testing.T) {
+		root := t.TempDir()
+		cfgDir, certsDir, credsDir := filepath.Join(root, "config"), filepath.Join(root, "certs"), filepath.Join(root, "creds")
+		writeHostCerts(t, certsDir, 0o000)
+		keyPath := filepath.Join(certsDir, "collector-key.pem")
+		t.Cleanup(func() { require.NoError(t, os.Chmod(keyPath, 0o600)) })
+
+		server, consumed := newSingleUseCollectorServer(t, certFreeBundle, false)
+		err := EnrollCollectorFromToken(t.Context(), CollectorEnrollOptions{
+			Token:      signedInstallToken(t, server.URL, "otel.toml"),
+			HTTPClient: server.Client(),
+			ConfigDir:  cfgDir,
+			CertsDir:   certsDir,
+			CredsDir:   credsDir,
+		})
+		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+		require.False(t, consumed.Load(), "unreadable host key spent a single-use token")
+
+		err = InstallCollectorBundle(writeLocalBundle(t, certFreeFiles), CollectorEnrollOptions{
+			ConfigDir: cfgDir, CertsDir: certsDir, CredsDir: credsDir, ConfigFile: "otel.toml",
+		})
+		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+	})
+}

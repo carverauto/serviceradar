@@ -101,6 +101,7 @@ type collectorInstall struct {
 	configs                        []string
 	configPaths                    map[string][]byte
 	hostCerts                      string
+	certsWriteErr                  error
 	owner                          fileOwner
 	skipOverwrite                  bool
 	logf                           func(string, ...any)
@@ -137,7 +138,7 @@ func prepareCollectorInstall(primary string, opts CollectorEnrollOptions) (*coll
 		return nil, fmt.Errorf("%w: %w", errCollectorDestinationInvalid, err)
 	}
 	// Refuse local conflicts before sending a single-use token to Core.
-	if err := dest.checkDestinations(opts.Token != ""); err != nil {
+	if err := dest.checkDestinations(true); err != nil {
 		return nil, err
 	}
 	dest.owner, err = collectorOwner(dest.certsDir, credsDir, dest.configDir)
@@ -231,7 +232,14 @@ func (dest *collectorInstall) validate(files bundleFiles) (bool, error) {
 	if err := dest.checkDestinations(false); err != nil {
 		return false, err
 	}
-	return validateCollectorCertificates(files, dest.certsDir, dest.skipOverwrite)
+	bundled, err := validateCollectorCertificates(files, dest.certsDir, dest.skipOverwrite)
+	if err != nil {
+		return false, err
+	}
+	if bundled && dest.certsWriteErr != nil {
+		return false, dest.certsWriteErr
+	}
+	return bundled, nil
 }
 
 func (dest *collectorInstall) install(files bundleFiles) error {
@@ -348,7 +356,7 @@ func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, b
 		return nil, err
 	}
 	req.Header.Set(hostCertsHeader, dest.hostCerts)
-	if opts.SkipOverwrite {
+	if opts.SkipOverwrite || dest.certsWriteErr != nil {
 		req.Header.Set(skipOverwriteHeader, "true")
 	} else {
 		req.Header.Set(skipOverwriteHeader, "false")
@@ -365,7 +373,7 @@ func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, b
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if preflightErr := collectorPreflightError(resp, dest.certsDir); preflightErr != nil {
+	if preflightErr := collectorPreflightError(resp, dest); preflightErr != nil {
 		return nil, preflightErr
 	}
 	if resp.StatusCode != http.StatusOK {

@@ -393,6 +393,34 @@ enabled = true`,
 				"config/flow-collector.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`,
 			},
 		},
+		{
+			name:    "flow-duplicate-legacy-then-scoped",
+			primary: "flow-collector.json",
+			configs: map[string]string{
+				"config/flow-collector.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
+			},
+		},
+		{
+			name:    "trapd-duplicate-legacy-then-scoped",
+			primary: "trapd.json",
+			configs: map[string]string{
+				"config/trapd.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
+			},
+		},
+		{
+			name:    "flow-duplicate-scoped",
+			primary: "flow-collector.json",
+			configs: map[string]string{
+				"config/flow-collector.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
+			},
+		},
+		{
+			name:    "trapd-duplicate-scoped",
+			primary: "trapd.json",
+			configs: map[string]string{
+				"config/trapd.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
+			},
+		},
 	}
 
 	for _, tc := range cases {

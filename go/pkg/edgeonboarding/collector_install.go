@@ -1,9 +1,11 @@
 package edgeonboarding
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,84 +53,35 @@ func expectedCollectorConfigs(primary, override string) ([]string, error) {
 }
 
 func (dest *collectorInstall) checkDestinations(probe bool) error {
-	// With --force the server may send replacement certificates. Without
-	// it, a complete host-provisioned set will only be read.
-	for _, dir := range []struct {
-		path     string
-		writable bool
-	}{
-		{dest.configDir, probe},
-		{filepath.Dir(dest.credsPath), probe},
-		{dest.certsDir, probe && (!dest.skipOverwrite || dest.hostCerts != hostCertsComplete)},
-	} {
-		if err := checkCollectorDir(dir.path, dir.writable); err != nil {
+	for _, dir := range []string{dest.configDir, filepath.Dir(dest.credsPath)} {
+		if err := checkDestinationDir(dir, probe, errCollectorDestinationInvalid); err != nil {
 			return err
 		}
+	}
+	if err := checkDestinationDir(dest.certsDir, false, errCollectorDestinationInvalid); err != nil {
+		return err
+	}
+	if probe {
+		certsWriteErr := checkDestinationDir(dest.certsDir, true, errCollectorDestinationInvalid)
+		if certsWriteErr != nil && dest.hostCerts != hostCertsComplete {
+			return certsWriteErr
+		}
+		dest.certsWriteErr = certsWriteErr
 	}
 	for _, name := range dest.configs {
-		if err := checkCollectorTarget(filepath.Join(dest.configDir, name), ErrCollectorConfigExists, dest.skipOverwrite); err != nil {
+		if err := checkDestinationTarget(filepath.Join(dest.configDir, name), ErrCollectorConfigExists, errCollectorDestinationInvalid, dest.skipOverwrite); err != nil {
 			return err
 		}
 	}
-	if err := checkCollectorTarget(dest.credsPath, ErrCollectorCredsExist, dest.skipOverwrite); err != nil {
+	if err := checkDestinationTarget(dest.credsPath, ErrCollectorCredsExist, errCollectorDestinationInvalid, dest.skipOverwrite); err != nil {
 		return err
 	}
 	for _, name := range collectorCertNames() {
-		if err := checkCollectorTarget(filepath.Join(dest.certsDir, name), nil, false); err != nil {
+		if err := checkDestinationTarget(filepath.Join(dest.certsDir, name), nil, errCollectorDestinationInvalid, false); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func checkCollectorDir(dir string, probe bool) error {
-	for cur := filepath.Clean(dir); ; cur = filepath.Dir(cur) {
-		info, err := os.Stat(cur)
-		if err == nil {
-			if !info.IsDir() {
-				return fmt.Errorf("%w: %s is not a directory", errCollectorDestinationInvalid, cur)
-			}
-			if !probe {
-				return nil
-			}
-			// Probe the nearest existing directory with the same operation
-			// as writeFile. Mode bits alone miss read-only mounts.
-			file, err := os.CreateTemp(cur, ".srctl-check-*")
-			if err == nil {
-				err = errors.Join(file.Close(), os.Remove(file.Name()))
-			}
-			if err != nil {
-				return fmt.Errorf("%w: write directory %s: %w", errCollectorDestinationInvalid, dir, err)
-			}
-			return nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: check directory %s: %w", errCollectorDestinationInvalid, dir, err)
-		}
-		if _, lerr := os.Lstat(cur); lerr == nil {
-			return fmt.Errorf("%w: %s is not a directory", errCollectorDestinationInvalid, cur)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return fmt.Errorf("%w: check directory %s: %w", errCollectorDestinationInvalid, dir, err)
-		}
-	}
-}
-
-func checkCollectorTarget(target string, conflict error, skipOverwrite bool) error {
-	info, err := os.Lstat(target)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("%w: check destination %s: %w", errCollectorDestinationInvalid, target, err)
-	case info.IsDir():
-		return fmt.Errorf("%w: %s is a directory", errCollectorDestinationInvalid, target)
-	case skipOverwrite && conflict != nil:
-		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", conflict, target)
-	default:
-		return nil
-	}
 }
 
 // Inspect only the NATS identity selected by each native input. Other
@@ -139,7 +92,7 @@ func validateCollectorConfig(primary, name string, data []byte, want string) err
 	var err error
 	switch name {
 	case "trapd.json", "flow-collector.json":
-		err = json.Unmarshal(data, &settings)
+		settings, err = decodeCollectorJSON(data)
 	default:
 		err = toml.Unmarshal(data, &settings)
 	}
@@ -168,6 +121,43 @@ func validateCollectorConfig(primary, name string, data []byte, want string) err
 	return nil
 }
 
+func decodeCollectorJSON(data []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("expected JSON object")
+	}
+	settings := make(map[string]any)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("expected JSON object key")
+		}
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		if _, exists := settings[key]; exists {
+			return nil, fmt.Errorf("duplicate JSON key %q", key)
+		}
+		settings[key] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected trailing JSON content")
+	}
+	return settings, nil
+}
+
 func collectorHostCertState(certsDir string) (string, error) {
 	names := collectorCertNames()
 	present := 0
@@ -181,7 +171,7 @@ func collectorHostCertState(certsDir string) (string, error) {
 		if err == nil {
 			present++
 		}
-		if nonEmptyFileExists(target) {
+		if readableNonEmptyFile(target) {
 			complete++
 		}
 	}
@@ -195,15 +185,18 @@ func collectorHostCertState(certsDir string) (string, error) {
 	}
 }
 
-func collectorPreflightError(resp *http.Response, certsDir string) error {
+func collectorPreflightError(resp *http.Response, dest *collectorInstall) error {
 	if resp.StatusCode != http.StatusPreconditionFailed {
 		return nil
 	}
 	switch strings.TrimSpace(resp.Header.Get(preflightErrorHeader)) {
 	case preflightHostCertsRequired:
-		return fmt.Errorf("%w: host certificates missing in %s", ErrCollectorBundleIncomplete, certsDir)
+		return fmt.Errorf("%w: host certificates missing in %s", ErrCollectorBundleIncomplete, dest.certsDir)
 	case preflightCertsExist:
-		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", ErrCollectorCertsExist, certsDir)
+		if !dest.skipOverwrite && dest.certsWriteErr != nil {
+			return dest.certsWriteErr
+		}
+		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", ErrCollectorCertsExist, dest.certsDir)
 	default:
 		return nil
 	}
@@ -253,7 +246,17 @@ func validateCollectorCertificates(files bundleFiles, certsDir string, skipOverw
 	return bundled > 0, nil
 }
 
-func nonEmptyFileExists(filePath string) bool {
-	info, err := os.Stat(filePath)
-	return err == nil && !info.IsDir() && info.Size() > 0
+func readableNonEmptyFile(filePath string) bool {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return false
+	}
+	var buf [1]byte
+	n, err := f.Read(buf[:])
+	return n > 0 && err == nil
 }
