@@ -108,7 +108,7 @@ fn verified_libpq_ssl_modes_parse_for_the_rust_lifecycle() {
     for mode in ["verify-ca", "verify-full", "VERIFY-FULL"] {
         let config = parse_pg_config(
             &format!(
-                "postgres://srql_test:p%40ss@192.0.2.10:30818/srql_fixture?\
+                "postgres://srql_test@192.0.2.10:30818/srql_fixture?\
                  application_name=integration&sslmode={mode}"
             ),
             "SRQL_TEST_DATABASE_URL",
@@ -130,8 +130,7 @@ fn verified_libpq_ssl_modes_parse_for_the_rust_lifecycle() {
 /// verification name would have become a silent second endpoint.
 #[test]
 fn the_config_manager_dsn_parses_where_the_libpq_shape_did_not() {
-    const BASE: &str =
-        "postgres://srql_test:p%40ss@192.0.2.10:30818/srql_fixture?sslmode=verify-full";
+    const BASE: &str = "postgres://srql_test@192.0.2.10:30818/srql_fixture?sslmode=verify-full";
 
     let parsed = parse_pg_config(BASE, "SRQL_TEST_ADMIN_URL").expect("current shape parses");
     assert_eq!(parsed.get_dbname(), Some("srql_fixture"));
