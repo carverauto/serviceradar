@@ -675,8 +675,7 @@ impl Subscription {
             if let Some(ev) = guard.completed_events.pop_front() {
                 break 'step ev;
             }
-            if guard.pending.front().is_some_and(|p| p.confirmed.is_some()) {
-                let item = guard.pending.pop_front().expect("checked non-empty");
+            if let Some(item) = guard.pending.pop_front_if(|p| p.confirmed.is_some()) {
                 let ack = item.confirmed.expect("checked some");
                 recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
                 break 'step Event::Stored {
@@ -1743,8 +1742,7 @@ async fn wait_or_retry_oldest(
         if let Some(ev) = guard.completed_events.pop_front() {
             return Ok(ev);
         }
-        if guard.pending.front().is_some_and(|p| p.confirmed.is_some()) {
-            let item = guard.pending.pop_front().expect("checked non-empty");
+        if let Some(item) = guard.pending.pop_front_if(|p| p.confirmed.is_some()) {
             let ack = item.confirmed.expect("checked some");
             recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
             return Ok(Event::Stored {
