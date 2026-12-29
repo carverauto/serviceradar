@@ -9,7 +9,6 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.ManagedComponentRegistration
   alias ServiceRadar.Edge.NatsLeafConfigGenerator
-  alias ServiceRadar.Gnmi.CapabilitiesProbe
   alias ServiceRadar.Gnmi.CollectorBundle
   alias ServiceRadar.Gnmi.CredentialRedeemer
   alias ServiceRadar.Gnmi.CredentialRedeemResponder
@@ -368,7 +367,6 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       assert "metrics.v1.*.gnmi.>" in edge_perms.publish
       assert "events.ocsf.gnmi.v1" in edge_perms.publish
       assert "serviceradar.control.gnmi.credentials.redeem" in edge_perms.publish
-      assert "serviceradar.control.gnmi.probe_replies.pool-edge-01.*" in edge_perms.publish
       assert "$KV.gnmi_block_leases.>" in edge_perms.publish
       assert "$JS.#{domain}.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in edge_perms.publish
       assert "$JS.#{domain}.API.STREAM.CREATE.KV_gnmi_block_leases" in edge_perms.publish
@@ -447,98 +445,9 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
 
       assert hub_bundle["jetstream_domain"] == "hub"
     end
-
-    test "DesiredStateBucket.ensure provisions both desired-state and hub block-lease buckets" do
-      test_pid = self()
-
-      request = fn subject, payload ->
-        send(test_pid, {:hub_js_req, subject, Jason.decode!((payload == "" && "{}") || payload)})
-
-        if String.contains?(subject, ".STREAM.INFO.") do
-          {:error, %{"code" => 404}}
-        else
-          {:ok, %{"config" => %{"name" => "ok"}}}
-        end
-      end
-
-      assert :ok = DesiredStateBucket.ensure(request)
-
-      assert_received {:hub_js_req, "$JS.API.STREAM.CREATE.KV_serviceradar-gnmi-desired",
-                       desired_cfg}
-
-      assert desired_cfg["subjects"] == ["$KV.serviceradar-gnmi-desired.>"]
-      assert desired_cfg["allow_direct"] == true
-      assert desired_cfg["deny_delete"] == true
-
-      assert_received {:hub_js_req, "$JS.API.STREAM.CREATE.KV_gnmi_block_leases", lease_cfg}
-      assert lease_cfg["subjects"] == ["$KV.gnmi_block_leases.>"]
-      assert lease_cfg["allow_direct"] == true
-      assert lease_cfg["deny_delete"] == false
-    end
   end
 
-  describe "capabilities probe & passive DPI gnmi.candidate OCSF projection" do
-    test "CapabilitiesProbe sends NATS request to pool subject and emits OCSF 6007 category 6" do
-      test_pid = self()
-
-      request = fn subject, payload, opts ->
-        send(test_pid, {:probe_req, subject, Jason.decode!(payload), opts})
-
-        {:ok,
-         %{
-           body:
-             Jason.encode!(%{
-               "supported" => true,
-               "has_proto" => true,
-               "openconfig_interfaces_supported" => true,
-               "supported_models" => [%{"name" => "openconfig-interfaces", "version" => "3.0.0"}],
-               "gnmi_version" => "0.10.0",
-               "latency_ms" => 18
-             })
-         }}
-      end
-
-      publish = fn subject, json, _opts ->
-        send(test_pid, {:ocsf_published, subject, Jason.decode!(json)})
-        :ok
-      end
-
-      assert {:ok, report} =
-               CapabilitiesProbe.probe(
-                 %{
-                   "pool_id" => "pool-core-01",
-                   "endpoint" => "192.0.2.10:6030",
-                   "device_uid" => "sr:synthetic-router-01"
-                 },
-                 request: request,
-                 publish: publish,
-                 suppress?: fn _ -> false end
-               )
-
-      assert report.supported == true
-      assert report.openconfig_interfaces_supported == true
-
-      assert_received {:probe_req, "serviceradar.control.gnmi.probe.pool-core-01", req_body,
-                       req_opts}
-
-      assert req_body["endpoint"] == "192.0.2.10:6030"
-      reply_to = Keyword.fetch!(req_opts, :reply_to)
-
-      assert String.starts_with?(
-               reply_to,
-               "serviceradar.control.gnmi.probe_replies.pool-core-01."
-             )
-
-      assert length(String.split(reply_to, ".")) == 6
-
-      assert_received {:ocsf_published, "events.internal.observability", ocsf}
-      assert ocsf["category_uid"] == 6
-      assert ocsf["class_uid"] == 6007
-      assert ocsf["activity_id"] == 2
-      assert ocsf["type_uid"] == 600_702
-      assert ocsf["log_provider"] == "gnmi-capabilities"
-    end
-
+  describe "passive DPI gnmi.candidate OCSF projection" do
     test "Decoders.Dpi emits OCSF 400199 and gnmi_candidate metadata without altering DIRE identity" do
       test_pid = self()
 

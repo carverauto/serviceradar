@@ -7074,6 +7074,7 @@ dependencies = [
 name = "serviceradar-gnmi-collector"
 version = "0.1.0"
 dependencies = [
+ "addon-sdk",
  "anyhow",
  "async-nats",
  "base64 0.23.1",

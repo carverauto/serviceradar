@@ -1,5 +1,6 @@
 use super::{DatasetId, logical_dataset};
 use crate::transforms::TransformOutcome;
+use crate::transforms::events::collector::{EventCodec, event_codec};
 
 fn otlp_dataset(
     subject: &str,
@@ -37,6 +38,12 @@ pub(crate) fn delivery_dataset(
 ) -> Result<DatasetId, TransformOutcome> {
     let shared = matches!(binding, DatasetId::Logs | DatasetId::Events);
     let protobuf = content_type.is_some_and(|v| v.eq_ignore_ascii_case("application/x-protobuf"));
+    // A gNMI KeyValueList is never an OTLP export. Headers cannot turn it
+    // into a different signal or bypass the event validator.
+    if shared && (signal.is_some() || protobuf) && event_codec(binding, subject) == EventCodec::Gnmi
+    {
+        return Ok(DatasetId::Events);
+    }
     if (shared || protobuf)
         && let Some(signal) = signal
     {

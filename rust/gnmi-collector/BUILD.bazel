@@ -67,6 +67,7 @@ rust_test(
         normal = True,
         normal_dev = True,
     ) + [
+        "//rust/addon-sdk:addon_sdk",
         "//rust/snapshot-client:snapshot_client",
         "//rust/telemetry-writer:serviceradar_telemetry_writer",
     ],
@@ -114,7 +115,7 @@ rust_test(
     srcs = [
         "tests/daemon.rs",
         "tests/support/peer.rs",
-    ],
+    ] + glob(["tests/daemon/*.rs"]),
     crate_root = "tests/daemon.rs",
     data = ["//third_party/binaries:nats_server_linux_amd64"],
     env = {"NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)"},
@@ -127,6 +128,7 @@ rust_test(
         normal = True,
         normal_dev = True,
     ) + [
+        "//rust/addon-sdk:addon_sdk",
         "//rust/snapshot-client:snapshot_client",
         "//rust/telemetry-writer:serviceradar_telemetry_writer",
     ],
@@ -240,4 +242,19 @@ rust_binary(
 rust_benchmark(
     name = "projection_bench",
     binary = ":projection_bench_bin",
+)
+
+rust_binary(
+    name = "ocsf_bench_bin",
+    srcs = ["benches/ocsf.rs"],
+    crate_root = "benches/ocsf.rs",
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "@crates//:criterion",
+    ],
+)
+
+rust_benchmark(
+    name = "ocsf_bench",
+    binary = ":ocsf_bench_bin",
 )

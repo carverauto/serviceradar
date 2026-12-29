@@ -227,9 +227,10 @@ queue, or central publisher.
   mTLS `grpctunnel` listener (`--dialout-listen-addr`). When a switch registers
   `tunnel_target_id`, the collector authenticates the switch client certificate,
   resolves `device_uid` from `serviceradar-gnmi-desired`, and verifies **this
-  replica holds `block_for_key(device_uid)`** in `gnmi_block_leases`. See the
-  [gNMI guide](../../../docs/docs/gnmi.md#dial-out-gnmidialout-over-grpctunnel--mtls)
-  for registration responses and tunnel limits.
+  replica holds `block_for_key(device_uid)`** in `gnmi_block_leases`. If a peer
+  replica owns the block lease, the listener rejects/closes the tunnel session
+  cleanly (`Unavailable`) so the switch connects to the lease owner; otherwise
+  it opens the reverse gNMI `Subscribe` RPC over the tunnel stream.
 
 ### 3.2 Two-Stage Zero-Touch Discovery
 1. **Stage 1 -- Passive DPI `gnmi.candidate` (`rust/netprobe` + Core)**:
@@ -321,9 +322,13 @@ existing format.
   `type_uid = class_uid * 100 + activity_id`, `severity_id`, `severity`,
   `status_id`, `status`, `metadata.version = "1.7.0"`, `device`, `observables`,
   `log_name`, `log_provider`.
-- See the [gNMI event table](../../../docs/docs/gnmi.md#ocsf-v170-events)
-  for class, activity, type and provider mappings. Preserve interface, device,
-  IP and port observables and `unmapped` drop and state details.
+- **Event Mapping**:
+  - See the [collector event mapping](../../../docs/docs/gnmi.md#ocsf-v170-events)
+    for classes, activity types and providers. WJH and `ON_CHANGE` events
+    carry typed observables and preserve state and attributes in `unmapped`.
+  - Passive DPI `gnmi.candidate` detections: **Network Activity**
+    (`category_uid: 4`, `class_uid: 4001`, `activity_id: 99`, `type_uid: 400199`,
+    `log_provider: "netprobe-dpi"`).
 
 ## 5. Publish with Bounded Credit (`jetstream-push`) and Writer Validation
 

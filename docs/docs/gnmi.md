@@ -51,8 +51,8 @@ flowchart TB
   C1 -.->|"redeem grant_id in RAM\nserviceradar.control.gnmi.credentials.redeem"| Core
   SW1 <-->|"TLS/ALPN h2 gNMI Subscribe"| C1
   SW2 -->|"mTLS grpctunnel reverse Subscribe"| C2
-  C1 -->|"MetricBatch + OCSF JSON\n(rust/jetstream-push)"| JS
-  C2 -->|"MetricBatch + OCSF JSON\n(rust/jetstream-push)"| JS
+  C1 -->|"MetricBatch + OCSF protobuf\n(rust/jetstream-push)"| JS
+  C2 -->|"MetricBatch + OCSF protobuf\n(rust/jetstream-push)"| JS
   JS --> TW --> SR
 ```
 
@@ -81,10 +81,9 @@ Key architectural properties:
   streams stay up without interruption.
 - **Shared-nothing worker runtime + `rust/jetstream-push`**: Each collector
   worker pins one OS thread, a Tokio `current_thread` `LocalSet`, and one
-  `jetstream_push::Publisher` socket per selected core. Each subscription
-  shares one point arena across its metric mappings, so point storage scales
-  with the batch byte limit. The warmed mapping loop decodes borrowed protobuf
-  frames without heap allocations.
+  `jetstream_push::Publisher` socket per selected core. Borrowed protobuf frame
+  decoding encodes `MetricBatch` payloads into reusable worker-local buffers
+  with zero steady-state heap allocations in the hot mapping loop.
 - **JetStream-first ingestion**: All gNMI metrics and OCSF events publish to
   JetStream first, pass `rust/telemetry-writer` boundary validation (which
   derives authoritative `partition`, `collector`, and `device` from the
@@ -92,25 +91,6 @@ Key architectural properties:
   otherwise. Collectors never write directly to CNPG or StarRocks.
 
 ## Deployment and Enrollment
-
-### Helm hub pool
-
-Set `gnmiCollector.enabled=true` to deploy the dial-in collector in the
-ServiceRadar chart. The base chart leaves it disabled and defaults to one
-replica when enabled. The demo overlay enables two replicas. Set
-`gnmiCollector.poolId` to match the gNMI profile (default `pool-core-01`).
-Each pod uses its name as the replica ID for lease coordination.
-
-The chart uses the collector's [runtime certificate](./tls-security.md#in-chart-certificate-generator)
-to authenticate to the chart's NATS broker. It sets `NATS_INBOX_PREFIX` to
-`_INBOX.gnmi-collector.<pool_id>` for request replies and publish acknowledgments.
-Core provisions both hub KV buckets during desired-state reconciliation.
-
-The dedicated NetworkPolicy allows DNS and NATS egress and no ingress by
-default. Add Kubernetes egress rules for the intended device addresses and
-ports under `gnmiCollector.networkPolicy.targetEgress`.
-
-### Package enrollment for hub or leaf collectors
 
 Enroll a `gnmi-collector` pool or HA pair using `srctl` (shipped in
 `serviceradar-cli`) and `edge-onboarding` against either the central `hub` or a
@@ -170,9 +150,11 @@ site `local-leaf` NATS domain:
    - Collectors on a `local-leaf` read desired state from the local mirror of
      `KV_serviceradar-gnmi-desired` and coordinate HA leases on local
      `KV_gnmi_block_leases`, eliminating WAN round-trips for lease renewals.
-   - `ManagedComponentNatsPermissions` grants enrolled collectors access to
-     telemetry publishing, desired-state watches, lease updates, credential
-     redemption and [capability probes](#stage-2-active-unary-capabilities-probe).
+   - `ManagedComponentNatsPermissions` scopes `"gnmi-collector"` to
+     `metrics.v1.b*.gnmi.>`, `events.ocsf.gnmi.>`, `events.v1.b*.ocsf.gnmi`,
+     `KV_serviceradar-gnmi-desired` read/watch, `KV_gnmi_block_leases` CAS,
+     `serviceradar.control.gnmi.credentials.redeem`, and
+     `serviceradar.control.gnmi.probe.<pool_id>`.
    - Raw telemetry subjects (`metrics.>`, `events.>`) remain denied on core-NATS
      leaf links; hub ingestion reads JetStream leaf streams through durable
      JetStream sourcing.
@@ -198,15 +180,22 @@ without altering DIRE identity resolution and records an OCSF Network Activity
 
 ### Stage 2: Active Unary `Capabilities` Probe
 
-From **Device Details > Interfaces** (or `POST /api/v1/gnmi/capabilities/probe`,
-or `serviceradar-gnmi-collector --probe-capabilities <host:port>`), operators
-can run a **Test Capabilities** check. For UI and API requests, Core sends the
-probe on `serviceradar.control.gnmi.probe.<pool_id>` and listens for the reply on
-`serviceradar.control.gnmi.probe_replies.<pool_id>.<token>` with a fresh token
-for each request. The collector verifies
-`PROTO` encoding and `openconfig-interfaces` (plus RoCEv2/transceiver models),
-emits an OCSF Scan Activity (`6007`, `category_uid: 6`) event, and returns
-latency, supported models, and gNMI version.
+Choose **Test Capabilities** under **Device Details > Interfaces** or call
+`POST /api/v1/gnmi/capabilities/probe`. Core sends the request to one
+collector on `serviceradar.control.gnmi.probe.<pool_id>`. For a direct probe,
+run `serviceradar-gnmi-collector --probe-capabilities <host:port>`. The CLI
+contacts the device itself and needs NATS to publish the scan.
+
+In both modes the collector checks
+`PROTO` and `openconfig-interfaces`, reports RoCEv2 and transceiver support,
+and returns the latency, supported models and gNMI version.
+
+The collector publishes one Scan Activity (`6007`) for each completed probe,
+including negative results. Core caches valid replies and reports transport
+errors separately. A capability report describes the device. It does not
+confirm storage of the scan. Check the collector log for delivery failures.
+The CLI prints the report and returns a nonzero status for an unsupported
+target or a failed delivery. The request, reply and CLI report remain JSON.
 
 ### 3-Step Operator Profile Workflow
 
@@ -239,22 +228,11 @@ mTLS tunnel listener (`--dialout-listen-addr`). When a switch registers its
 
 1. The collector authenticates the switch via mTLS client certificate.
 2. It resolves `tunnel_target_id` against `serviceradar-gnmi-desired`.
-3. It rejects registration with `accept: false` unless this replica holds
-   the `block_for_key(device_uid)` lease in `gnmi_block_leases`. The switch
-   must register with the lease owner. Each listener allows 1,024 pending
-   sessions. Re-registering a target replaces its pending session before
-   the listener checks the limit.
-4. The switch must send the first frame within 10 seconds of opening the
-   `Tunnel` RPC or the collector returns `DeadlineExceeded`. The collector
-   checks the session tag, peer certificate, current target and lease again
-   before starting the reverse gNMI `Subscribe` RPC.
-
-The collector can restart `Subscribe` on a live tunnel after a profile update.
-Changing the tunnel target ID or expected certificate identity requires fresh
-registration. The expected identity is the nonblank `server_name` if set,
-otherwise the tunnel target ID. Both dial-in and dial-out subscription
-retries use exponential backoff with a base delay from 250 ms to 30 seconds
-plus jitter.
+3. It checks `gnmi_block_leases` to confirm **this replica holds the
+   `block_for_key(device_uid)` lease**. If another replica owns the block, it
+   rejects the tunnel cleanly (`Unavailable`) so the switch connects to the
+   active owner; otherwise it initiates the reverse gNMI `Subscribe` RPC over
+   the tunnel stream.
 
 ### Preset Profiles and Telemetry Families
 
@@ -268,7 +246,7 @@ subscriptions and profile-driven `metric_mappings` per target:
 | **Interface State** | `/interfaces/interface[name=*]/state/{mtu,oper-status}` | `gnmi.interface.mtu` (`Gauge`, `By`); `oper-status` (`ON_CHANGE` -> OCSF `4001`) | `By` `Gauge` / OCSF event |
 | **RoCEv2 / Lossless QoS** | `/qos/interfaces/interface[interface-id=*]/state` | `gnmi.qos.ecn_marked`, `pfc_rx`, `pfc_tx`, `cnp_rx`, `cnp_tx`, `queue_drops` (`Sum`, `1`); `buffer_watermark` (`Gauge`, `By`) | Attributes: `interface`, optional `queue` / `traffic_class` |
 | **Optics / Transceiver DOM** | `/components/component[name=*]/transceiver/state` | `gnmi.transceiver.tx_power`, `rx_power` (`dBm`); `temperature` (`Cel`); `voltage` (`V`); `pre_fec_ber` (`1`); `post_fec_uncorrectable` (`Sum`, `1`) | Attributes: `component` / `interface` |
-| **Hardware Drop / WJH & BGP** | NVIDIA Cumulus/NVOS What Just Happened (WJH), `oper-status`, BGP `ON_CHANGE` | Reshaped into structured OCSF events (`4001` / `1008`) alongside time-series metrics | OCSF v1.7.0 JSON |
+| **Hardware Drop / WJH & BGP** | NVIDIA Cumulus/NVOS What Just Happened (WJH), `oper-status`, BGP `ON_CHANGE` | Reshaped into structured OCSF events (`4001` / `1008`) alongside time-series metrics | OCSF v1.7.0 protobuf |
 | **Collector Self-Telemetry** | Internal runtime instrumentation | `gnmi.collector.active_sessions`, `publish_queue_depth`, `puback_latency_ns` (`Gauge`); `reconnects`, `dropped_points`, `gap_events` (`Sum`) | `1` / `ns` |
 
 ### Why ServiceRadar vs. Standalone Go OTel Collectors (`otel-nv`)
@@ -308,26 +286,73 @@ metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(devi
   `"Cel"`, `"V"`, `"ns"`, `"1"`).
 - `rust/telemetry-writer` validates the physical NATS subject against the
   payload's `partition`, `collector`, and `device`, enforces profile semantics,
-  rejects reserved or duplicate fields and incorrect protobuf wire types for
-  known fields, and stores rows in `timeseries_metrics`
+  rejects reserved/duplicate fields, and stores rows in `timeseries_metrics`
   with `metric_type = "gnmi"`.
 
 ### OCSF v1.7.0 Events
 
-JSON OCSF events emitted by the collector publish to **`events.ocsf.gnmi.v1`**
-(or sharded **`events.v1.b{block:03}.ocsf.gnmi`**). They do **not** publish to
-`events.ocsf.collector.v1`, which is reserved exclusively for binary OTLP
-`KeyValueList` payloads from agents and plugins.
+The collector sends one OTLP `common.v1.KeyValueList` protobuf per event
+on **`events.ocsf.gnmi.v1`**. The Rust telemetry writer also handles the
+partitioned form `events.v1.bNNN.ocsf.gnmi` (blocks `000` through `127`).
+The writer uses `events.ocsf.gnmi` internally. Keep the existing publish
+subjects and grants. Agent and plugin events use `events.ocsf.collector.v1`.
 
 | Event Domain | OCSF Category & Class | `activity_id` / `type_uid` | `log_provider` |
 |---|---|---|---|
-| **Collector lifecycle, faults, gaps, and WJH drops** | System / Event Log Activity (`category_uid: 1`, `class_uid: 1008`) | `1` Synchronized (`100801`), `2` Fault, gap, or hardware drop (`100802`) | `gnmi-collector` |
-| **`ON_CHANGE` link/BGP transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `3` BGP session not established (`400103`), `4` Link down or absent (`400104`), `6` Other link state or established BGP session (`400106`) | `gnmi-collector` |
-| **Passive DPI `gnmi.candidate` detections** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `99` Scan (`400199`) with IP + Port observables | `netprobe-dpi` |
-| **Collector `Capabilities` probe results** | Application Activity / Scan Activity (`category_uid: 6`, `class_uid: 6007`) | `2` Supported (`600702`), `6` Unsupported or failed (`600706`) | `gnmi-capabilities` |
+| **Collector lifecycle, faults and gaps** | Event Log Activity (`1`, `1008`) | Synchronization `100801`, fault or gap `100802` | `gnmi-collector` |
+| **Hardware drops (WJH)** | Event Log Activity (`1`, `1008`) | `2` / `100802` | `gnmi-collector` |
+| **Link and BGP transitions** | Network Activity (`4`, `4001`) | BGP reset `400103`, link failure `400104`, traffic `400106` | `gnmi-collector` |
+| **Unary Capabilities probes** | Scan Activity (`6`, `6007`) | Completed `600702`, error `600706` | `gnmi-capabilities` |
 
-Every OCSF event carries an RFC 9562 UUIDv7 `id`, `time`, `metadata.version: "1.7.0"`,
-`device`, typed `observables`, and `log_name` / `log_provider`.
+Each event includes a UUIDv7 `id`, millisecond `time`, `metadata.version`
+(`1.7.0`), `device`, ordered `observables`, `log_name` and `log_provider`.
+Core continues to report passive DPI detections and probe transport errors
+on its existing path.
+
+### Confirm event delivery
+
+Set `GNMI_EVENTS_STREAM` (`--events-stream`, default `events`) to the local
+JetStream stream that stores the events. If the deployment uses a domain,
+supply `SERVICERADAR_GNMI_NATS_DOMAIN` (`--nats-domain`) for that store.
+The collector sets `Nats-Expected-Stream` and the event UUID as `Nats-Msg-Id`.
+It requires a PubAck with a positive sequence, the expected stream and any
+configured domain. A duplicate acknowledgement with those fields confirms
+that JetStream already stored the event.
+
+Each worker queues up to 24 messages and waits for up to eight acknowledgements
+at once. Each encoded event can use up to 64 KiB. A transient error permits
+up to three total attempts with identical bytes and ID, one second per attempt
+and four seconds overall including queue time. On refusal, a full queue or
+exhausted retries, check the collector log and the local stream's availability,
+capacity, subject binding and domain. The queue is in memory. Failed events
+do not have a durable local retry log.
+
+### Upgrade or roll back a gNMI pool
+
+The gNMI event payload changes from JSON to protobuf on the same subjects.
+The binary writer sends JSON on these routes to dead letter. Mixed versions
+can lose scans or count them twice.
+
+1. Pause scheduled and manual probes, including CLI probes. Stop all gNMI
+   collector replicas and let outstanding publications finish. Check each
+   replica's exit status and logs. If shutdown reports pending acknowledgements,
+   verify delivery in JetStream before proceeding. A pool probe can return
+   its report while its scan is still pending.
+2. Keep the current writer running. Check every leaf and the hub. Wait for
+   source or mirror lag to reach zero, then check that the writer has no
+   pending or unacknowledged gNMI deliveries through the last published
+   sequence. If a leaf is offline, restore it and verify the drain before
+   continuing. Keep the streams and consumer positions intact.
+3. Upgrade the Rust telemetry writer and Core while publishers are stopped.
+   Start one matching collector, run a pool probe and confirm a single `6007`
+   event for the target in SRQL. Check the collector log for delivery errors
+   and the dead-letter stream for rejected events before resuming the pool.
+4. To roll back, repeat steps 1 and 2 with the binary writer running.
+   Restore the previous writer and Core, then start one matching older
+   collector. Run a CLI probe (`--probe-capabilities`) to confirm a single
+   `6007` event in SRQL (a pool probe on the previous release publishes both
+   the collector scan and a second Core scan on a valid reply), and check
+   the dead-letter stream for rejected events before resuming the pool.
 
 ## Querying gNMI Data with SRQL
 

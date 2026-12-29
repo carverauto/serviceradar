@@ -3,11 +3,10 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
   Shared API-first domain service for one-click / targeted gNMI `Capabilities`
   probing.
 
-  Dispatches a NATS request-reply probe to `serviceradar.control.gnmi.probe.<pool_id>`
-  so an enrolled collector in the target pool executes the unary gNMI
-  `Capabilities` RPC, emits an OCSF v1.7.0 Scan Activity event (`category_uid: 6`,
-  `class_uid: 6007`, `activity_id: 2` Completed or `6` Error), and caches the
-  discovered capability summary on `GnmiTargetAssignment` when present.
+  The collector handles `serviceradar.control.gnmi.probe.<pool_id>` and
+  publishes the OCSF 6007 scan for each completed probe, including negative
+  results. Core caches the reply on the target assignment when present and
+  publishes a scan error only when the NATS request fails.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -48,8 +47,7 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
   end
 
   @doc """
-  Executes a gNMI `Capabilities` probe over NATS request-reply and emits an
-  OCSF `6007` (`category_uid: 6`) Scan Activity event.
+  Runs a targeted gNMI `Capabilities` probe over NATS request-reply.
   """
   @spec probe(map(), keyword()) :: {:ok, probe_result()} | {:error, term()}
   def probe(params, opts \\ []) when is_map(params) do
@@ -58,9 +56,6 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
     device_uid = param(params, :device_uid)
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
     request_fun = Keyword.get(opts, :request, &default_nats_request/3)
-    emit_ocsf = Keyword.get(opts, :publish_ocsf, &default_publish_ocsf/2)
-    cache_fun = Keyword.get(opts, :cache_capabilities, &default_cache_capabilities/4)
-    actor = Keyword.get(opts, :actor, SystemActor.system(:gnmi_capabilities_probe))
 
     cond do
       not present?(pool_id) ->
@@ -87,27 +82,20 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
           |> Enum.reject(fn {_k, v} -> is_nil(v) end)
           |> Map.new()
 
-        case request_fun.(subject, Jason.encode!(payload),
-               receive_timeout: timeout_ms,
-               reply_to: reply_to
-             ) do
-          {:ok, %{body: body}} ->
-            elapsed = max(System.monotonic_time(:millisecond) - started_ms, 0)
+        result =
+          request_fun.(subject, Jason.encode!(payload),
+            receive_timeout: timeout_ms,
+            reply_to: reply_to
+          )
 
-            handle_probe_reply(
-              body,
-              pool_id,
-              endpoint,
-              device_uid,
-              elapsed,
-              emit_ocsf,
-              cache_fun,
-              actor,
-              opts
-            )
+        elapsed = max(System.monotonic_time(:millisecond) - started_ms, 0)
+
+        case result do
+          {:ok, %{body: body}} ->
+            handle_probe_reply(body, pool_id, device_uid, elapsed, opts)
 
           {:error, reason} ->
-            elapsed = max(System.monotonic_time(:millisecond) - started_ms, 0)
+            emit_ocsf = Keyword.get(opts, :publish_ocsf, &default_publish_ocsf/2)
 
             report = %{
               supported: false,
@@ -195,17 +183,7 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
     }
   end
 
-  defp handle_probe_reply(
-         body,
-         pool_id,
-         endpoint,
-         device_uid,
-         elapsed,
-         emit_ocsf,
-         cache_fun,
-         actor,
-         opts
-       ) do
+  defp handle_probe_reply(body, pool_id, device_uid, elapsed, opts) do
     case Jason.decode(body) do
       {:ok, decoded} when is_map(decoded) ->
         report = %{
@@ -219,9 +197,9 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
           error_detail: decoded["error_detail"]
         }
 
-        _ = emit_ocsf.(build_ocsf_event(pool_id, endpoint, device_uid, report), opts)
-
-        if is_binary(device_uid) and device_uid != "" do
+        if present?(device_uid) do
+          cache_fun = Keyword.get(opts, :cache_capabilities, &default_cache_capabilities/4)
+          actor = Keyword.get(opts, :actor, SystemActor.system(:gnmi_capabilities_probe))
           _ = cache_fun.(pool_id, device_uid, report, actor)
         end
 

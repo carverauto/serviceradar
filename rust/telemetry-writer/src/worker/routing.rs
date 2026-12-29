@@ -243,7 +243,7 @@ pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
         return None;
     }
     let id = block.parse::<u16>().ok()?;
-    (id < 128).then_some((prefix, tail))
+    (id < u16::from(serviceradar_telemetry_proto::partition::BLOCK_COUNT)).then_some((prefix, tail))
 }
 
 pub(super) fn logical_subject<'a>(

@@ -15,6 +15,10 @@ use snapshot_client::SnapshotRegistry;
 
 #[path = "collector_fields/event.rs"]
 mod event;
+#[path = "collector_fields/gnmi.rs"]
+mod gnmi;
+#[path = "../fixtures/gnmi.rs"]
+mod gnmi_fixture;
 #[path = "collector_fields/otlp.rs"]
 mod otlp;
 use otlp::{nested_leaf, nested_object, otlp_log_with_fields, otlp_log_with_nested_attr};
@@ -436,11 +440,18 @@ fn collector_subjects_reject_text_and_broken_frames_without_writing() {
 #[test]
 fn steady_state_event_and_log_transforms_do_not_allocate() {
     let event = frame(&dns(json!({"cached":false,"labels":["ok",null,5]})));
+    let gnmi = frame(&gnmi_fixture::event(4001, 4, 4, "gnmi-collector"));
     let otlp = log();
     for format in [SinkFormat::StarRocksCsv, SinkFormat::CnpgBinaryCopy] {
         let mut p = Projector::new(format);
         for (dataset, subject, bytes, table) in [
             (DatasetId::PowerDns, "pdns.ocsf", &event, TableId::Events),
+            (
+                DatasetId::Events,
+                "events.ocsf.gnmi",
+                &gnmi,
+                TableId::Events,
+            ),
             (
                 DatasetId::Events,
                 "events.ocsf.collector.v1",

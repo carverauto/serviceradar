@@ -81,6 +81,14 @@ struct Cli {
     #[arg(long, env = "GNMI_METRICS_STREAM", default_value = "metrics")]
     metrics_stream: String,
 
+    /// Expected JetStream stream for OCSF events.
+    #[arg(long, env = "GNMI_EVENTS_STREAM", default_value = "events")]
+    events_stream: String,
+
+    /// Require event acknowledgements from this JetStream domain.
+    #[arg(long, env = "SERVICERADAR_GNMI_NATS_DOMAIN")]
+    nats_domain: Option<String>,
+
     /// Partition identifier for collector self-telemetry.
     #[arg(long, env = "GNMI_PARTITION", default_value = "default")]
     partition: String,
@@ -137,7 +145,7 @@ struct Cli {
     #[arg(long)]
     probe_credential_grant_id: Option<String>,
 
-    /// Timeout in milliseconds for `--probe-capabilities`.
+    /// Timeout in milliseconds applied separately to credential redemption and the Capabilities RPC.
     #[arg(long, default_value_t = 10_000)]
     probe_timeout_ms: u64,
 }
@@ -176,6 +184,8 @@ fn main() -> Result<()> {
         desired_bucket: cli.desired_bucket,
         lease_bucket: cli.lease_bucket,
         metrics_stream: cli.metrics_stream,
+        events_stream: cli.events_stream,
+        nats_domain: non_empty(cli.nats_domain),
         partition: cli.partition,
         workers,
         dialout_listen_addr: cli.dialout_listen_addr,
@@ -247,9 +257,9 @@ async fn run_cli_probe(
         ca_pem,
         timeout_ms: Some(timeout_ms),
     };
-    let report = run_probe_and_emit(config, &nats_client, &req).await;
-    let _ = nats_client.flush().await;
+    let (report, delivery) = run_probe_and_emit(config, &nats_client, &req).await;
     println!("{}", serde_json::to_string_pretty(&report)?);
+    delivery.context("gNMI probe completed but scan event delivery failed")?;
     if !report.supported {
         std::process::exit(1);
     }
