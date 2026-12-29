@@ -52,23 +52,29 @@ the stream and reads its duplicate window. The shared Rust `jetstream-push`
 publisher sends the encoded bytes on a dedicated connection. Each connection
 verifies its own broker when managed certificate policy is active.
 
-TLS requires `output.nats_tls_ca_file`. For authentication, use
-`output.nats_creds_file` or a client certificate and key. Managed certificate
-policy requires the CA file, `output.nats_tls_cert` and `output.nats_tls_key`.
+Set `output.nats_url` to one or more comma-separated broker addresses using
+`nats://` or `tls://` and a nonzero port. A trailing slash is allowed. Omit
+inline credentials, non-root paths, queries and fragments.
+
+For authentication, use `output.nats_creds_file` or supply both
+`output.nats_tls_cert` and `output.nats_tls_key`. TLS requires
+`output.nats_tls_ca_file`. Managed certificate policy requires all three TLS
+files. If you set `output.nats_cert_policy_local_leaf_file`, also set
+`output.nats_cert_policy_file` and specify exactly one broker whose host and
+port match the enrolled local leaf binding.
 
 Use 1 to 128 printable ASCII characters without whitespace or `.`, `*`, `>`,
 `/`, and `\` for `output.nats_stream` (default `events`) and, if set,
 `output.nats_domain`.
 Set `output.nats_threads` to a positive worker count (default `1`).
 Use nonnegative retry counts and delays. Zero connection attempts means
-unlimited retries. Set `output.nats_timeout` to a positive number of milliseconds (default
-`30000`). Use a nonzero broker port and supply both halves of a client
-certificate and key pair when using mTLS.
-Flowgger rejects violations of these limits and inline credentials in
-`output.nats_url` before connecting or changing the stream, even with
-unlimited connection retries.
+unlimited retries. Set `output.nats_timeout` to a positive number of
+milliseconds (default `30000`). Flowgger rejects invalid broker addresses,
+binding mismatches and violations of these limits before connecting or
+changing the stream, even with unlimited connection retries.
 
-Retries retain the original message ID, payload and admission slot. Each worker
+Retries retain the original message ID, payload, ruleset header (if present)
+and admission slot. Each worker
 coordinates reconnects and drains pending publishes when the input queue closes.
 Acknowledgments can arrive out of order. After a possible write, a retry must
 fit within the stream's duplicate window with time for a full publish timeout.
@@ -110,10 +116,9 @@ rules. The transport supplies `_remote_addr`.
 A batch closes at `output.nats_batch_max_records` records (default
 `256`), `output.nats_batch_max_bytes` bytes (default `262144`, capped at
 `output.nats_max_inflight_bytes`) or `output.nats_batch_max_age_ms` after its
-first record (default `100`). All three must be positive integers. A batch is
-retried with the bytes and message ID it was first sent with, and an open batch
-is published within the same drain as other admitted records when the output
-fails.
+first record (default `100`). All three must be positive integers. If the
+output fails, the worker includes the open batch in the same drain as other
+admitted records.
 
 ## Support
 This fork is maintained for ServiceRadar. We welcome contributions aligned with this use case but cannot support other applications.
