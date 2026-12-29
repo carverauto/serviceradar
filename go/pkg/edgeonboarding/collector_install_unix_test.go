@@ -223,7 +223,7 @@ func TestCollectorRequiresCertificateAccessForServiceOwner(t *testing.T) {
 	// Model the packaged service as another user in the files' group. This
 	// also exercises the case where srctl runs as root and can read anything.
 	t.Chdir(t.TempDir())
-	dir := "certs"
+	const dir = "certs"
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	for _, name := range collectorCertNames() {
 		path := filepath.Join(dir, name)
