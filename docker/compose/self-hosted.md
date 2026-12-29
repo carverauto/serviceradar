@@ -39,9 +39,7 @@ data filesystem as well as the directory holding the project.
 Use a dedicated Docker host or VM if service names or published ports collide.
 The database migration helper mounts the local Docker socket and has host-level
 Docker access. Only run a trusted release. Allow outbound access to GHCR,
-Docker Hub and Alpine package mirrors. Check image access before stopping a
-working installation. Include `telemetry-writer` in the default image access
-check. If you enable the `turn` profile, also verify access to the relay image.
+Docker Hub and Alpine package mirrors.
 
 ## First installation
 
@@ -75,7 +73,7 @@ fresh extraction, verify both writable directories have owner and group
 `10001:10001` and mode `750`. Run these checks in the extracted project.
 
 ```sh
-stat -c '%u:%g %a %n' logs docker/compose/rules/device-enrichment
+stat -c '%u:%g %a %n' logs docker/compose/rules/device-enrichment docker/compose/creds
 ```
 
 Non-root extraction can discard numeric ownership. On a standard rootful
@@ -83,7 +81,14 @@ Docker host, an administrator can correct the two empty directories with
 `chown 10001:10001 logs docker/compose/rules/device-enrichment` and
 `chmod 750 logs docker/compose/rules/device-enrichment`. For a share with
 ACLs or remapped container users, grant the mapped application user access
-and verify it before startup. Leave the seed directory and credentials alone.
+and verify it before startup. Repeat the checks after any correction.
+
+The credential seed directory (`docker/compose/creds`) should show
+`0:0 755` after extraction as root. A non-root extraction may leave it
+owned by the extracting user. Verify that the application UID cannot
+write there, including through share ACLs. If it can, stop and extract
+in a fresh directory as a different administrator. Never apply the
+ownership changes recursively or to the seed directory.
 
 Compare the rendered ports with host listeners and Docker port mappings.
 Changing the web ports leaves other listeners in place, including Dgraph
@@ -95,10 +100,13 @@ rendered configuration and bootstrap logs private.
 docker compose config --quiet
 docker compose config --images
 docker compose config
+ss -lntu
 docker ps --format '{{.Ports}}'
 docker compose pull
 ```
 
+If you plan to enable TURN, also run
+`docker compose --profile turn pull turn-relay`.
 If a pull fails, stop here. Check the named image, release tag, registry
 access and host architecture. A missing or denied telemetry writer image
 blocks a complete installation. Keep an existing stack running until
@@ -110,7 +118,7 @@ the new project's full pull succeeds.
 docker compose up -d --no-build
 docker compose ps -a
 docker compose logs config-updater
-curl -fsS http://127.0.0.1:18080/health/ready
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18080/health/ready
 ```
 
 Use the HTTP port from `.env`. Allow initialization to finish before the
@@ -149,9 +157,11 @@ agents also need trusted HTTPS for enrollment and a reachable mTLS gateway.
    directory. On a dedicated VM a powered-off full VM backup covers both when
    all data disks are included. On NAS systems include Docker's volume storage
    in addition to the project share. Verify the backup can be restored.
-3. Copy the saved .env, operator rules, logs and any configured seed directory
-   into the new project, preserving permissions. Keep the same project name,
-   volume prefix and Docker host. Repeat the configuration, pull and startup
+3. Copy the saved operator rules and logs into the prepared directories
+   without replacing the directories themselves. Preserve file permissions.
+   Copy any configured seed directory separately, preserving ownership and
+   permissions. Keep the same project name,
+   volume prefix and Docker host. Repeat the storage and startup
    checks above. Verify the existing login, inventory item and connected agent.
 4. If migration or verification fails, stop the new project, restore the full
    matching offline volume backup and old directory together and start the old

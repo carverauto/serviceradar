@@ -249,12 +249,13 @@ Before the GitHub release becomes public, verify that it contains:
 ### Check the public Compose images
 
 Before finalizing the release, download the draft Compose archive and
-sidecar. Follow the [installation preflight](../docker/compose/self-hosted.md#check-storage-and-listeners-before-startup)
+sidecar. Follow the [installation guide](../docker/compose/self-hosted.md#first-installation)
 in a fresh directory on a Linux AMD64 host using a Docker client without
 registry credentials. Verify the checksum and run `docker compose pull`
 with the sample settings and no optional profiles. No container startup
 is required. Confirm that all default images, including `telemetry-writer`,
-resolve through the public registry. If a pull is denied or the platform is
+resolve through the public registry. Check the guide's optional TURN pull
+separately before advertising relay support. If a pull is denied or the platform is
 missing, check replication and package visibility before publishing.
 Signing and verifying the images in Harbor alone cannot confirm anonymous
 access to the GHCR copies.
