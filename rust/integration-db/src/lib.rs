@@ -109,31 +109,21 @@ const REQUIRED_GRAPHS: &[&str] = &["serviceradar_topology", "serviceradar", "pla
 /// Keep these exclusions in sync with `go/pkg/srqlfixture/reaper`.
 const PROTECTED_DATABASES: &[&str] = &["postgres", "template0", "template1", "srql_fixture"];
 
-/// Read candidate database metadata so stale selection runs in one place.
+/// Find stale databases outside the protected set and template namespace.
 ///
 /// Every integration clone uses `pg_default`. The age comes from each candidate
 /// database's OID-derived `PG_VERSION` directory marker, which is written when
 /// `CREATE DATABASE` creates the directory and is not touched by ordinary
 /// relation activity.
-const STALE_CANDIDATE_QUERY: &str = "SELECT d.datname, \
-       d.datistemplate, \
-       t.spcname, \
-       CASE WHEN t.spcname = 'pg_default' \
-            THEN EXTRACT(EPOCH FROM ( \
-                now() - (pg_stat_file(format('base/%s/PG_VERSION', d.oid), true)).modification \
-            ))::double precision \
-            ELSE NULL \
-       END \
+const UNPROTECTED_STALE_QUERY: &str = "SELECT d.datname \
      FROM pg_database AS d \
      JOIN pg_tablespace AS t ON t.oid = d.dattablespace \
-     ORDER BY d.datname";
-
-struct StaleDatabaseCandidate {
-    name: String,
-    is_template: bool,
-    tablespace: String,
-    age_secs: Option<f64>,
-}
+     WHERE NOT d.datistemplate \
+       AND d.datname NOT IN ('postgres', 'template0', 'template1', 'srql_fixture') \
+       AND left(d.datname, 7) <> 'sr_tpl_' \
+       AND t.spcname = 'pg_default' \
+       AND (pg_stat_file(format('base/%s/PG_VERSION', d.oid), true)).modification \
+           < now() - make_interval(secs => $1::double precision)";
 
 /// The per-run database name, read from a declared build input.
 ///
@@ -311,23 +301,24 @@ pub async fn sweep_stale(max_age_secs: i64) -> Result<Vec<String>> {
     validate_stale_age(max_age_secs)?;
     let (admin, _task) = connect_admin(None).await?;
 
+    // pg_database has no creation timestamp, so age comes from each database directory's
+    // PG_VERSION marker. The OID-derived path is per database; using a pg_database relation path
+    // here would age the shared catalog file and classify every disposable database identically.
     let rows = admin
-        .query(STALE_CANDIDATE_QUERY, &[])
+        .query(UNPROTECTED_STALE_QUERY, &[&(max_age_secs as f64)])
         .await
         .context("failed to list stale databases")?;
 
-    let candidates: Vec<StaleDatabaseCandidate> = rows
-        .into_iter()
-        .map(|row| StaleDatabaseCandidate {
-            name: row.get(0),
-            is_template: row.get(1),
-            tablespace: row.get(2),
-            age_secs: row.get(3),
-        })
-        .collect();
-
     let mut dropped = Vec::new();
-    for name in select_stale_databases(&candidates, max_age_secs)? {
+    for row in rows {
+        let name: String = row.get(0);
+
+        // Belt and braces: the SQL already excludes these, but the guard is what
+        // makes a mistake in the query non-destructive.
+        if is_protected_database(&name) {
+            continue;
+        }
+
         match admin.batch_execute(&stale_drop_statement(&name)).await {
             Ok(()) => dropped.push(name),
             // A database another run is actively using is not this sweep's problem.
@@ -336,24 +327,6 @@ pub async fn sweep_stale(max_age_secs: i64) -> Result<Vec<String>> {
     }
 
     Ok(dropped)
-}
-
-fn select_stale_databases(
-    candidates: &[StaleDatabaseCandidate],
-    max_age_secs: i64,
-) -> Result<Vec<String>> {
-    validate_stale_age(max_age_secs)?;
-    let cutoff = max_age_secs as f64;
-    Ok(candidates
-        .iter()
-        .filter(|candidate| {
-            !candidate.is_template
-                && !is_protected_database(&candidate.name)
-                && candidate.tablespace == "pg_default"
-                && candidate.age_secs.is_some_and(|age| age.is_finite() && age > cutoff)
-        })
-        .map(|candidate| candidate.name.clone())
-        .collect())
 }
 
 fn is_protected_database(name: &str) -> bool {

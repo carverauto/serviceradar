@@ -106,7 +106,7 @@ func TestShouldDropReapsStaleScratchNames(t *testing.T) {
 	t.Parallel()
 
 	stale := []string{
-		"codex_mfreeman_123_456",
+		"scratch_lilac",
 		"cc_clean_1786682771_26851",
 		"serviceradar_bootstrap_test_8196",
 		"sr_core_test_a1b2c3d4_async",
@@ -189,12 +189,12 @@ func TestSafeIdentRejectsCatalogOddities(t *testing.T) {
 func TestDropStatementForcesAndQuotes(t *testing.T) {
 	t.Parallel()
 
-	got, err := DropStatement("codex_mfreeman_1")
+	got, err := DropStatement("scratch_cobalt")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if got != `DROP DATABASE IF EXISTS "codex_mfreeman_1" WITH (FORCE)` {
+	if got != `DROP DATABASE IF EXISTS "scratch_cobalt" WITH (FORCE)` {
 		t.Fatalf("unexpected statement: %s", got)
 	}
 
