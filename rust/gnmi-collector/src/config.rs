@@ -1330,10 +1330,8 @@ impl Drop for FailGuard<'_> {
             recycle_buffer(self.buf_pool, item.body, self.buf_cap);
         }
         if unconfirmed > 0 {
-            self.stats.dropped_points = self
-                .stats
-                .dropped_points
-                .saturating_add(unconfirmed as u64);
+            self.stats.dropped_points =
+                self.stats.dropped_points.saturating_add(unconfirmed as u64);
             self.stats.gap_events = self.stats.gap_events.saturating_add(1);
         }
         self.stats.synchronized = false;

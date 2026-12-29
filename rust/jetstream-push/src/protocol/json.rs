@@ -371,9 +371,8 @@ fn unescape_validated(raw: &str) -> String {
                 if (0xd800..=0xdbff).contains(&first) {
                     let low = parse_hex4(&bytes[i + 3..i + 7]);
                     i += 6;
-                    let code = 0x10000
-                        + ((u32::from(first) - 0xd800) << 10)
-                        + (u32::from(low) - 0xdc00);
+                    let code =
+                        0x10000 + ((u32::from(first) - 0xd800) << 10) + (u32::from(low) - 0xdc00);
                     out.push(char::from_u32(code).expect("validated surrogate pair"));
                 } else {
                     out.push(char::from_u32(u32::from(first)).expect("validated BMP scalar"));

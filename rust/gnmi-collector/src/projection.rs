@@ -396,7 +396,11 @@ where
         for (i, member) in inline_updates[..update_count].iter().enumerate() {
             samples[i] = decode_update(member, base_path, timestamp_ns)?;
         }
-        for (i, &sample) in samples[..update_count].iter().enumerate().skip(skip_updates) {
+        for (i, &sample) in samples[..update_count]
+            .iter()
+            .enumerate()
+            .skip(skip_updates)
+        {
             on_sample(i, sample)?;
         }
     } else {
@@ -602,7 +606,11 @@ where
         for (i, member) in updates[..update_count].iter().enumerate() {
             decoded[i] = decode_compiled_update(member, base_path, timestamp_ns, profile)?;
         }
-        for (i, item) in decoded[..update_count].iter().enumerate().skip(skip_updates) {
+        for (i, item) in decoded[..update_count]
+            .iter()
+            .enumerate()
+            .skip(skip_updates)
+        {
             match *item {
                 CompiledItem::Sample(s) => {
                     on_sample(i, s)?;

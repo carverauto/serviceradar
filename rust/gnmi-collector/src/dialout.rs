@@ -95,9 +95,7 @@ impl PeerIdentity {
             .tbs_certificate()
             .get_extension::<SubjectAltName>()
             .map_err(|_| {
-                Status::unauthenticated(
-                    "malformed SubjectAltName extension in client certificate",
-                )
+                Status::unauthenticated("malformed SubjectAltName extension in client certificate")
             })?
             .ok_or_else(|| {
                 Status::unauthenticated("client certificate missing SubjectAltName extension")
@@ -406,8 +404,9 @@ impl Tunnel for GnmiDialOutService {
                                                 accept: false,
                                                 target: tunnel_target_id,
                                                 target_type,
-                                                error: "client certificate not authorized for target"
-                                                    .into(),
+                                                error:
+                                                    "client certificate not authorized for target"
+                                                        .into(),
                                             })),
                                         }))
                                         .await;

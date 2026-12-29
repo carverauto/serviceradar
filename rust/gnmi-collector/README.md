@@ -1,41 +1,65 @@
 # Rust gNMI collector
 
-This is the first executable slice of
-[add-gnmi-collector](../../openspec/changes/add-gnmi-collector/design.md).
-It runs against a synthetic OpenConfig peer and a disposable JetStream
-server over portable TCP. There is no deployment, device credential input
-or database client.
+The `serviceradar-gnmi-collector` daemon streams OpenConfig telemetry to
+JetStream. Run the binary with `--help` for connection, TLS, worker and
+batch settings. The collector has no database client.
 
-The client dials the target with `tonic::transport::Endpoint::connect`,
-verifies the device certificate and HTTP/2 ALPN, checks Capabilities for
-PROTO and openconfig-interfaces, and opens a STREAM/SAMPLE subscription
-for interface in-octets. Each sample produces a binary MetricBatch with the
-exact decimal uint64 and the original observation time. The client waits for a
-confirmed PubAck before reading the next response. Failure or
-cancellation closes the session.
+## Run a collector pool
+
+Provision the desired-state and lease KV buckets, the metrics stream and
+the credential redemption service before starting the daemon. Set
+`NATS_URL` and the broker credentials for the collector, select the
+assignment pool with `GNMI_POOL_ID` and give each replica a unique
+`GNMI_REPLICA_ID` (defaults to `HOSTNAME`).
+
+Workers watch `serviceradar-gnmi-desired` and compete for 128 fenced blocks
+in `gnmi_block_leases`. For assigned devices they redeem scoped grants over
+`serviceradar.control.gnmi.credentials.redeem`, keep device credentials in
+memory and renew them before expiry.
+
+For device-initiated connections, set `GNMI_DIALOUT_LISTEN_ADDR` and provide
+the client CA, server certificate and server key through
+`GNMI_DIALOUT_CA_FILE`, `GNMI_DIALOUT_CERT_FILE` and `GNMI_DIALOUT_KEY_FILE`.
+The mTLS grpctunnel listener requires local ownership of the target block.
+
+The client checks Capabilities before opening STREAM subscriptions.
+[Profiles](src/config.rs) cover interface counters and MTU, AI Fabric
+RoCEv2 QoS and optics DOM. ON_CHANGE mappings include BGP state and WJH
+hardware drops. Events go to `events.ocsf.gnmi.v1`. Device metrics and
+collector self-telemetry use binary MetricBatch messages. The shared
+[JetStream publisher](../jetstream-push/src/lib.rs) tracks outstanding
+PubAcks. The [writer](../telemetry-writer/src/transforms/metrics/gnmi.rs)
+checks the gNMI route and metric profile before emitting rows.
+
+## Probe a device
+
+Run a unary Capabilities request without starting a subscription. The
+probe still needs NATS to publish the OCSF class 6007 result.
+
+```sh
+serviceradar-gnmi-collector --probe-capabilities host01.example.com:57400 \
+  --probe-ca-file device-ca.pem
+```
+
+For authenticated probes, supply `--probe-device-uid` and
+`--probe-credential-grant-id`. The CLI prints a JSON report and exits
+with status 1 if the report says the target is unsupported. A running
+pool also accepts requests on `serviceradar.control.gnmi.probe.<pool_id>`.
+
+## Transport
 
 - `projection` and `batch` are sans-I/O. They borrow a complete protobuf
   frame and encode into reserved storage. The mapping test counts Rust
   heap requests after warmup to enforce zero steady-state allocations.
   TLS, HTTP/2 and JetStream have separate costs.
-- `client` owns one stream, route and reusable output buffer on a single
-  current-thread Tokio worker. It accepts one update per notification and
-  rejects the entire notification if it contains multiple updates or any
-  delete until stateful delete handling is available. It rejects extensions
-  on both sync and sample responses.
-  Only the in-octets path is requested and published by the
-  active subscription. The projectors also cover out-octets and MTU. The
-  shared publisher extraction, retries, production batching, assignment
-  lifecycle and writer attribution checks remain open.
 - See the [transport decision](../../openspec/changes/add-gnmi-collector/design.md#6-portable-tcp-transport-and-io_uring-qualification-outcome)
   for the ARM64 comparison and the criteria for revisiting Longshore.
 
 ## TLS
 
-The executable tests install the AWS-LC provider before starting either
-endpoint. Tonic uses rustls for the handshake and TLS records and checks
-that the server negotiated h2. A future collector binary must install the
-same provider before initializing any TLS clients.
+The daemon and executable tests install the AWS-LC provider before
+initializing TLS. Tonic uses rustls for the handshake and TLS records and checks
+that the server negotiated h2.
 
 [Longshore M29](https://github.com/carverauto/longshore/blob/main/bench/results/m29-tls-providers.md)
 measured AWS-LC with caller-owned record buffers. Those numbers do not

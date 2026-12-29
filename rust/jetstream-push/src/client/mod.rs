@@ -268,10 +268,7 @@ impl Publisher {
     /// Drives socket reads and `PING`/`PONG` keepalives under the single `io_owner`
     /// protocol while no publish or capacity waiter owns the socket. Callers that
     /// stop polling `poll_idle` should call [`Self::release_idle`].
-    pub fn poll_idle(
-        &self,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<Result<(), PublishError>> {
+    pub fn poll_idle(&self, cx: &mut std::task::Context<'_>) -> Poll<Result<(), PublishError>> {
         self.inner.borrow_mut().poll_idle(cx)
     }
 

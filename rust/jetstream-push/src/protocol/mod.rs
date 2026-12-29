@@ -323,8 +323,8 @@ impl HpubHeaderMeta {
         let mut hdr_buf = [0u8; 20];
         let mut tot_buf = [0u8; 20];
         let tok_len = format_u64_hex_trimmed(token, &mut tok_buf).len();
-        let meta_len = hpub_meta_len(msg_id_len, expected_stream_len)
-            .ok_or(ProtocolError::BufferTooSmall)?;
+        let meta_len =
+            hpub_meta_len(msg_id_len, expected_stream_len).ok_or(ProtocolError::BufferTooSmall)?;
         let total_len = meta_len
             .checked_add(payload_len)
             .ok_or(ProtocolError::BufferTooSmall)?;

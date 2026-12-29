@@ -224,7 +224,10 @@ impl RedeemedCredential {
     }
 
     pub fn resolve_ttl(&self, now_unix_ms: u64) -> Result<Duration> {
-        ensure!(!self.is_denied_or_revoked(), "credential grant denied or revoked");
+        ensure!(
+            !self.is_denied_or_revoked(),
+            "credential grant denied or revoked"
+        );
 
         let mut abs_unix_ms: Option<u64> = None;
         if self.expires_at_unix_ms > 0 {
@@ -394,17 +397,21 @@ pub async fn redeem_credential(
     req: &RedeemCredentialRequest<'_>,
     timeout_dur: Duration,
 ) -> std::result::Result<(RedeemedCredential, Duration), RedeemError> {
-    let payload = serde_json::to_vec(req)
-        .map_err(|err| RedeemError::Transport(format!("encode credential redeem request: {err}")))?;
+    let payload = serde_json::to_vec(req).map_err(|err| {
+        RedeemError::Transport(format!("encode credential redeem request: {err}"))
+    })?;
     let resp = tokio::time::timeout(
         timeout_dur,
         client.request(CREDENTIAL_REDEEM_SUBJECT.to_owned(), payload.into()),
     )
     .await
     .map_err(|_| RedeemError::Transport("credential redeem request timed out".into()))?
-    .map_err(|err| RedeemError::Transport(format!("credential redeem NATS request failed: {err}")))?;
-    let cred: RedeemedCredential = serde_json::from_slice(&resp.payload)
-        .map_err(|err| RedeemError::Denied(format!("decode redeemed credential response: {err}")))?;
+    .map_err(|err| {
+        RedeemError::Transport(format!("credential redeem NATS request failed: {err}"))
+    })?;
+    let cred: RedeemedCredential = serde_json::from_slice(&resp.payload).map_err(|err| {
+        RedeemError::Denied(format!("decode redeemed credential response: {err}"))
+    })?;
     let ttl = cred.validate_for_request(req, now_unix_ms())?;
     Ok((cred, ttl))
 }

@@ -224,7 +224,10 @@ impl DesiredTarget {
     }
 
     pub fn compile_profile(&self, default_batch: BatchConfig) -> Result<CompiledProfile> {
-        ensure!(default_batch.max_bytes > 0, "zero effective max_bytes ceiling");
+        ensure!(
+            default_batch.max_bytes > 0,
+            "zero effective max_bytes ceiling"
+        );
         let default_interval =
             Duration::from_millis(self.profile.sample_interval_ms.unwrap_or(10_000).max(1));
         let max_bytes = self

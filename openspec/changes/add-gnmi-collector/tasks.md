@@ -1,11 +1,7 @@
 ## 1. First Rust vertical slice after approval
 
-The [collector harness](../../../rust/gnmi-collector/README.md) uses
-`async-nats` directly. Tasks 1.1 and 1.2 remain open for the standalone
-collector process and shared publisher extraction, respectively.
-
-- [ ] 1.1 Pin OpenConfig proto imports, generate Rust bindings and add Cargo and Bazel targets for the sans-I/O library, collector and synthetic TLS test peer.
-- [ ] 1.2 Drive one interface counter through Capabilities, STREAM, borrowed decoding, pooled MetricBatch encoding and the shared publisher to a real test JetStream. Decode independently and compare exact values.
+- [x] 1.1 Pin OpenConfig proto imports, generate Rust bindings and add Cargo and Bazel targets for the sans-I/O library, collector and synthetic TLS test peer.
+- [x] 1.2 Drive one interface counter through Capabilities, STREAM, borrowed decoding, pooled MetricBatch encoding and the shared publisher to a real test JetStream. Decode independently and compare exact values.
 - [x] 1.3 Use portable TCP via `tonic::transport::Endpoint::connect` with verified TLS (AWS-LC), ALPN h2, bounded HTTP/2 windows, deadlines, cancellation/reconnect coverage, Hegel property tests and Criterion benchmarks for borrowed projection and encoding (revisiting Longshore HTTP/2 only if ALPN and client interfaces become available).
 - [x] 1.4 Record the [ARM64 transport decision](design.md#6-portable-tcp-transport-and-io_uring-qualification-outcome) and remove the rejected prototype.
 

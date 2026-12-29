@@ -430,10 +430,8 @@ impl Subscription {
             recycle_buffer(&mut self.buf_pool, item.body, self.buf_cap);
         }
         if unconfirmed > 0 {
-            self.stats.dropped_points = self
-                .stats
-                .dropped_points
-                .saturating_add(unconfirmed as u64);
+            self.stats.dropped_points =
+                self.stats.dropped_points.saturating_add(unconfirmed as u64);
             self.stats.gap_events = self.stats.gap_events.saturating_add(1);
         }
         self.stats.synchronized = false;
@@ -608,7 +606,8 @@ impl Subscription {
                 }
             };
 
-            let is_atomic = projection::notification_is_atomic(&frame).map_err(anyhow::Error::msg)?;
+            let is_atomic =
+                projection::notification_is_atomic(&frame).map_err(anyhow::Error::msg)?;
             let started_empty = guard.builder.is_empty();
             let (batch_received_ns, batch_received_inst) = if started_empty {
                 (unix_nanos()?, Instant::now())
@@ -963,7 +962,10 @@ async fn wait_or_retry_oldest(
             Ok(Ok(ack)) => {
                 let item = guard.pending.pop_front().expect("checked non-empty");
                 guard.stats.last_puback_latency_ns =
-                    item.enqueued_at.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                    item.enqueued_at
+                        .elapsed()
+                        .as_nanos()
+                        .min(u128::from(u64::MAX)) as u64;
                 recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
                 return Ok(Event::Stored {
                     sequence: ack.sequence,
@@ -1028,8 +1030,7 @@ async fn enqueue_batch(
     {
         Ok(t) => t,
         Err(err) => {
-            guard.stats.dropped_points =
-                guard.stats.dropped_points.saturating_add(points as u64);
+            guard.stats.dropped_points = guard.stats.dropped_points.saturating_add(points as u64);
             guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
             recycle_buffer(guard.buf_pool, body, guard.buf_cap);
             return Err(err);

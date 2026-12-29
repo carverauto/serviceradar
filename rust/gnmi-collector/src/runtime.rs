@@ -36,9 +36,7 @@ use crate::{
     batch::{BatchBuilder, BatchConfig, BatchPushError, Route},
     client::{Subscription, probe_capabilities},
     config::{CapabilitiesReport, Event, MetricId},
-    credentials::{
-        CredentialLease, RedeemCredentialRequest, RedeemError, redeem_credential,
-    },
+    credentials::{CredentialLease, RedeemCredentialRequest, RedeemError, redeem_credential},
     desired::{
         CredentialGrantRef, DEFAULT_DESIRED_BUCKET, DesiredEvent, DesiredTarget, DesiredWatcher,
         TargetConnectMode,
@@ -274,8 +272,8 @@ impl ValidatedNatsEndpoint {
 
         let (ca_pem, client_cert_pem, client_key_pem) = if use_tls {
             let ca_bytes = if let Some(path) = config.nats_ca_file.as_deref() {
-                let bytes = std::fs::read(path)
-                    .with_context(|| format!("read NATS CA file '{path}'"))?;
+                let bytes =
+                    std::fs::read(path).with_context(|| format!("read NATS CA file '{path}'"))?;
                 ensure!(!bytes.is_empty(), "empty NATS CA file '{path}'");
                 bytes
             } else {
@@ -534,8 +532,7 @@ async fn run_probe_responder(
     let subject = probe_subject(&config.pool_id);
     let queue_group = probe_queue_group(&config.pool_id);
     loop {
-        let Some(client) =
-            connect_nats_until_shutdown(config, nats_cfg, "probe", &mut stop).await
+        let Some(client) = connect_nats_until_shutdown(config, nats_cfg, "probe", &mut stop).await
         else {
             return;
         };
@@ -749,13 +746,9 @@ async fn run_worker(
     mut dialout_rx: mpsc::Receiver<DialOutArrival>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
-    let Some(nats_client) = connect_nats_until_shutdown(
-        &config,
-        &nats_cfg,
-        &format!("core-{worker_id}"),
-        &mut stop,
-    )
-    .await
+    let Some(nats_client) =
+        connect_nats_until_shutdown(&config, &nats_cfg, &format!("core-{worker_id}"), &mut stop)
+            .await
     else {
         return Ok(());
     };
@@ -1067,8 +1060,7 @@ async fn run_worker(
     }
 
     let deadline = Instant::now() + config.shutdown_drain_timeout;
-    let target_stop_deadline =
-        (Instant::now() + config.shutdown_drain_timeout / 2).min(deadline);
+    let target_stop_deadline = (Instant::now() + config.shutdown_drain_timeout / 2).min(deadline);
     stop_all_active_targets(&mut active_targets, target_stop_deadline).await;
     leases
         .release_all_with_deadline(deadline, &lease_mask)
@@ -1198,7 +1190,8 @@ async fn handle_dialout_arrival(
 fn prune_finished_targets(active_targets: &mut HashMap<String, ActiveTarget>) {
     let finished: Vec<String> = active_targets
         .iter()
-        .filter_map(|(dev, entry)| entry.task.is_finished().then(|| dev.clone()))
+        .filter(|(_, entry)| entry.task.is_finished())
+        .map(|(dev, _)| dev.clone())
         .collect();
     for dev in finished {
         if let Some(entry) = active_targets.remove(&dev) {
@@ -1227,10 +1220,9 @@ async fn reconcile_single_target(
         .get(&device_uid)
         .is_some_and(|e| e.task.is_finished())
         && let Some(dead) = active_targets.remove(&device_uid)
+        && let Some(dialout) = dead.dialout
     {
-        if let Some(dialout) = dead.dialout {
-            let _ = dialout.tunnel_cancel.send(true);
-        }
+        let _ = dialout.tunnel_cancel.send(true);
     }
 
     if !desired.enabled
@@ -1261,16 +1253,11 @@ async fn reconcile_single_target(
                     .is_some_and(|t| t.tunnel_target_id == desired.dialout_lookup_key());
             let mut dialout = entry.dialout.take();
             let _ = entry.cancel_tx.send(true);
-            if !same_dialout_identity
-                && let Some(ref tunnel) = dialout
-            {
+            if !same_dialout_identity && let Some(ref tunnel) = dialout {
                 let _ = tunnel.tunnel_cancel.send(true);
             }
             terminate_task(entry.task, Instant::now() + TASK_STOP_TIMEOUT).await;
-            if same_dialout_identity
-                && dialout
-                    .as_ref()
-                    .is_some_and(|t| !*t.tunnel_cancel.borrow())
+            if same_dialout_identity && dialout.as_ref().is_some_and(|t| !*t.tunnel_cancel.borrow())
             {
                 let tunnel = dialout.take().expect("checked present");
                 debug!(worker_id, device_uid = %device_uid, "restarting dial-out gNMI Subscribe on live tunnel with updated profile");
@@ -1336,9 +1323,7 @@ async fn stop_entries_concurrently(
     let mut tasks = Vec::with_capacity(entries.len());
     for entry in entries {
         let _ = entry.cancel_tx.send(true);
-        if close_tunnels
-            && let Some(dialout) = entry.dialout
-        {
+        if close_tunnels && let Some(dialout) = entry.dialout {
             let _ = dialout.tunnel_cancel.send(true);
         }
         tasks.push(entry.task);
@@ -1346,10 +1331,7 @@ async fn stop_entries_concurrently(
     terminate_tasks_concurrently(tasks, deadline).await;
 }
 
-async fn stop_active_target(
-    active_targets: &mut HashMap<String, ActiveTarget>,
-    device_uid: &str,
-) {
+async fn stop_active_target(active_targets: &mut HashMap<String, ActiveTarget>, device_uid: &str) {
     if let Some(entry) = active_targets.remove(device_uid) {
         stop_entries_concurrently(vec![entry], Instant::now() + TASK_STOP_TIMEOUT, true).await;
     }
@@ -2235,12 +2217,8 @@ async fn drive_subscription_with_credentials(
         match action {
             InnerStepAction::Close(outcome) => {
                 sub.close(publisher);
-                let unconfirmed = sync_counters_and_drop_delta(
-                    &sub,
-                    counters,
-                    &mut prev_dropped,
-                    &mut prev_gaps,
-                );
+                let unconfirmed =
+                    sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
                 if unconfirmed > 0 {
                     let ev = build_lifecycle_gap_event(
                         &config.pool_id,
@@ -2259,12 +2237,8 @@ async fn drive_subscription_with_credentials(
                 return outcome;
             }
             InnerStepAction::Stepped(step_res) => {
-                let newly_dropped = sync_counters_and_drop_delta(
-                    &sub,
-                    counters,
-                    &mut prev_dropped,
-                    &mut prev_gaps,
-                );
+                let newly_dropped =
+                    sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
 
                 match step_res {
                     Ok(Event::Synchronized) => {
@@ -2391,7 +2365,10 @@ async fn flush_self_telemetry_batch(
             out_buf.clear();
         }
         Err(err) => {
-            warn!(error = err, "failed to encode collector self-telemetry batch");
+            warn!(
+                error = err,
+                "failed to encode collector self-telemetry batch"
+            );
             builder.clear();
             out_buf.clear();
         }
