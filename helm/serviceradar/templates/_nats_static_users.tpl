@@ -33,6 +33,10 @@ Add or change a built-in identity's subjects only here.
 _INBOX.media-worker
 {{- end -}}
 
+{{- define "serviceradar.gnmiCollectorNatsInboxPrefix" -}}
+_INBOX.gnmi-collector
+{{- end -}}
+
 {{- define "serviceradar.natsBuiltinUsers" -}}
 {{- $kvBucket := default "serviceradar-datasvc" .Values.kv.bucket -}}
 {{- /* ServiceRadar.Observability.Zen.RuleBucket.bucket/0 and the collector's
@@ -53,9 +57,8 @@ _INBOX.media-worker
 {{- $flowCollectorStream := default "flows" $flowCollectorConfig.stream_name -}}
 {{- $gnmiCollector := default (dict) .Values.gnmiCollector -}}
 {{- $gnmiCollectorEnabled := default false $gnmiCollector.enabled -}}
-{{- $gnmiPoolId := default "default" $gnmiCollector.poolId -}}
-{{- $gnmiDesiredBucket := default "serviceradar-gnmi-desired" $gnmiCollector.desiredBucket -}}
-{{- $gnmiLeaseBucket := default "gnmi_block_leases" $gnmiCollector.leaseBucket -}}
+{{- $gnmiPoolId := default "pool-core-01" $gnmiCollector.poolId -}}
+{{- $gnmiCollectorInbox := printf "%s.%s" (include "serviceradar.gnmiCollectorNatsInboxPrefix" .) $gnmiPoolId -}}
 {{- /* B-5 sub-issue 2: partition_id scopes the agent's config subjects. The
      top-level `.Values.partitionId` is the source of truth; agent.partitionId
      is honored as a fallback for releases that only set it under .agent. It
@@ -270,20 +273,21 @@ _INBOX.media-worker
       - "metrics.v1.*.gnmi.>"
       - "events.ocsf.gnmi.v1"
       - "serviceradar.control.gnmi.credentials.redeem"
-      - "_INBOX.>"
-      - "$KV.{{ $gnmiLeaseBucket }}.>"
-      - "$JS.API.STREAM.INFO.KV_{{ $gnmiLeaseBucket }}"
-      - "$JS.API.DIRECT.GET.KV_{{ $gnmiLeaseBucket }}.>"
-      - "$JS.API.STREAM.MSG.GET.KV_{{ $gnmiLeaseBucket }}"
-      - "$JS.API.STREAM.INFO.KV_{{ $gnmiDesiredBucket }}"
-      - "$JS.API.DIRECT.GET.KV_{{ $gnmiDesiredBucket }}.>"
-      - "$JS.API.STREAM.MSG.GET.KV_{{ $gnmiDesiredBucket }}"
-      - "$JS.API.CONSUMER.CREATE.KV_{{ $gnmiDesiredBucket }}"
-      - "$JS.API.CONSUMER.CREATE.KV_{{ $gnmiDesiredBucket }}.>"
-      - "$JS.API.CONSUMER.DELETE.KV_{{ $gnmiDesiredBucket }}.>"
-      - "$JS.FC.KV_{{ $gnmiDesiredBucket }}.>"
+      - "serviceradar.control.gnmi.probe_replies.{{ $gnmiPoolId }}.*"
+      - "$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.block.*"
+      - "$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.presence.*"
+      - "$JS.API.STREAM.INFO.KV_gnmi_block_leases"
+      - "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.block.*"
+      - "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.presence.*"
+      - "$JS.API.STREAM.INFO.KV_serviceradar-gnmi-desired"
+      - "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.$KV.serviceradar-gnmi-desired.pool.{{ $gnmiPoolId }}.target.*"
+      - "$JS.API.CONSUMER.CREATE.KV_serviceradar-gnmi-desired"
+      - "$JS.API.CONSUMER.CREATE.KV_serviceradar-gnmi-desired.>"
+      - "$JS.API.CONSUMER.DELETE.KV_serviceradar-gnmi-desired.>"
+      - "$JS.FC.KV_serviceradar-gnmi-desired.>"
     deny:
       - "logs.normalized.>"
+      - "$KV.serviceradar-gnmi-desired.>"
       - "$JS.API.STREAM.CREATE.>"
       - "$JS.API.STREAM.UPDATE.>"
       - "$JS.API.STREAM.DELETE.>"
@@ -297,7 +301,7 @@ _INBOX.media-worker
     {{- if $gnmiCollectorEnabled }}
     allow:
       - "serviceradar.control.gnmi.probe.{{ $gnmiPoolId }}"
-      - "_INBOX.>"
+      - "{{ $gnmiCollectorInbox }}.>"
     deny: ["$SYS.>"]
     {{- else }}
     allow: []

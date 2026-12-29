@@ -275,19 +275,29 @@ spec:
           case "${fetch_status}" in
             0)
               provision_signing
-              if python3 - "${CERT_DIR}" "${RUNTIME_CERT_LAYOUT_VERSION}" "$@" <<'CHECK_CERTS'
+              check_status=0
+              python3 - "${CERT_DIR}" "${RUNTIME_CERT_LAYOUT_VERSION}" "$@" <<'CHECK_CERTS' || check_status=$?
 {{ required "files/check-runtime-certs.py is required" (.Files.Get "files/check-runtime-certs.py") | indent 10 }}
           CHECK_CERTS
-              then
-                # The certificates are kept. The Secret is written only when the
-                # signing step added or repaired an entry, or a certificate was
-                # reissued to carry a new name.
-                reissue_for_names
-                if [ "${signing_changed}" = "1" ] || [ "${names_changed}" = "1" ]; then
+              case "${check_status}" in
+                0)
+                  # The certificates are kept. The Secret is written only when the
+                  # signing step added or repaired an entry, or a certificate was
+                  # reissued to carry a new name.
+                  reissue_for_names
+                  if [ "${signing_changed}" = "1" ] || [ "${names_changed}" = "1" ]; then
+                    upload_secret
+                  fi
+                  exit 0
+                  ;;
+                2)
+                  python3 /tmp/runtime-cert-rotation.py snapshot "${CERT_DIR}" /tmp/runtime-cert-snapshot.json
+                  bash /tmp/generate-certs.sh
+                  python3 /tmp/runtime-cert-rotation.py manifest "${CERT_DIR}" /tmp/runtime-cert-snapshot.json
                   upload_secret
-                fi
-                exit 0
-              fi
+                  exit 0
+                  ;;
+              esac
               ;;
             44)
               mkdir -p "${CERT_DIR}"

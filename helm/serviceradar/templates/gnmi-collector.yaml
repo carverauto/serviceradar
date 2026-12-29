@@ -2,30 +2,9 @@
 {{- $gnmi := default (dict) .Values.gnmiCollector -}}
 {{- $sa := include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "gnmiCollector") -}}
 {{- $saCfg := default (dict) $gnmi.serviceAccount -}}
-{{- if $saCfg.name -}}{{- $sa = $saCfg.name -}}{{- end -}}
 {{- $createSA := include "serviceradar.boolDefaultTrue" (list $saCfg "create") | eq "true" -}}
-{{- $imageCfg := default (dict) $gnmi.image -}}
-{{- $imageRepo := default (include "serviceradar.imageRepository" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-gnmi-collector")) $imageCfg.repository -}}
-{{- $imagePullPolicy := default (include "serviceradar.imagePullPolicy" .) $imageCfg.pullPolicy -}}
-{{- $natsCfg := default (dict) $gnmi.nats -}}
-{{- $natsUrl := default (printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace) $natsCfg.url -}}
 {{- $partition := coalesce $gnmi.partition .Values.partitionId (default (dict) .Values.agent).partitionId "default" -}}
-{{- $poolId := default "default" $gnmi.poolId -}}
-{{- $desiredBucket := default "serviceradar-gnmi-desired" $gnmi.desiredBucket -}}
-{{- $leaseBucket := default "gnmi_block_leases" $gnmi.leaseBucket -}}
-{{- $metricsStream := default "metrics" $gnmi.metricsStream -}}
-{{- $workers := int (default 0 $gnmi.workers) -}}
-{{- $batchCfg := default (dict) $gnmi.batch -}}
-{{- $dialout := default (dict) $gnmi.dialout -}}
-{{- $dialoutEnabled := default false $dialout.enabled -}}
-{{- $dialoutPort := int (default 9339 $dialout.port) -}}
-{{- $dialoutListenAddr := default (printf "0.0.0.0:%d" $dialoutPort) $dialout.listenAddr -}}
-{{- $dialoutCaFile := default "/etc/serviceradar/certs/root.pem" $dialout.caFile -}}
-{{- $dialoutCertFile := default "/etc/serviceradar/certs/gnmi-collector.pem" $dialout.certFile -}}
-{{- $dialoutKeyFile := default "/etc/serviceradar/certs/gnmi-collector-key.pem" $dialout.keyFile -}}
-{{- $svc := default (dict) $gnmi.service -}}
-{{- $pdb := default (dict) $gnmi.podDisruptionBudget -}}
-{{- $pdbEnabled := default false $pdb.enabled -}}
+{{- $poolId := default "pool-core-01" $gnmi.poolId -}}
 {{- $np := default (dict) $gnmi.networkPolicy -}}
 {{- $npEnabled := include "serviceradar.boolDefaultTrue" (list $np "enabled") | eq "true" -}}
 {{- $natsPort := int (default 4222 $np.natsPort) -}}
@@ -66,6 +45,9 @@ spec:
         app.kubernetes.io/part-of: serviceradar
         app.kubernetes.io/name: serviceradar-gnmi-collector
         app.kubernetes.io/component: gnmi-collector
+        {{- if $npEnabled }}
+        serviceradar.io/dedicated-network-policy: "true"
+        {{- end }}
       annotations:
         {{- include "serviceradar.runtimeCertRollAnnotations" . | nindent 8 }}
         {{- if .Values.global.forceRolloutOnUpgrade }}
@@ -102,102 +84,36 @@ spec:
           readOnly: true
       containers:
       - name: gnmi-collector
-        image: {{ $imageRepo }}{{ include "serviceradar.imageRefSuffix" (dict "Values" .Values "Chart" .Chart "service" "gnmiCollector") }}
-        imagePullPolicy: {{ $imagePullPolicy }}
+        image: {{ include "serviceradar.imageRepository" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-gnmi-collector") }}{{ include "serviceradar.imageRefSuffix" (dict "Values" .Values "Chart" .Chart "service" "gnmiCollector") }}
+        imagePullPolicy: {{ include "serviceradar.imagePullPolicy" . }}
         {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
-        {{- if $dialoutEnabled }}
-        ports:
-        - name: dialout
-          containerPort: {{ $dialoutPort }}
-          protocol: TCP
-        {{- end }}
         env:
         - name: RUST_LOG
           value: {{ default "info" $gnmi.logLevel | quote }}
         - name: NATS_URL
-          value: {{ $natsUrl | quote }}
+          value: {{ printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}
         - name: NATS_CA_FILE
           value: "/etc/serviceradar/certs/root.pem"
         - name: NATS_CERT_FILE
           value: "/etc/serviceradar/certs/gnmi-collector.pem"
         - name: NATS_KEY_FILE
           value: "/etc/serviceradar/certs/gnmi-collector-key.pem"
-        {{- if $natsCfg.tlsFirst }}
-        - name: NATS_TLS_FIRST
-          value: "true"
-        {{- end }}
-        {{- if $natsCfg.credsSecretName }}
-        - name: NATS_CREDS_FILE
-          value: {{ printf "/etc/serviceradar/creds/%s" (default "gnmi-collector.creds" $natsCfg.credsKey) | quote }}
-        {{- end }}
+        - name: NATS_INBOX_PREFIX
+          value: {{ printf "%s.%s" (include "serviceradar.gnmiCollectorNatsInboxPrefix" .) $poolId | quote }}
         - name: GNMI_POOL_ID
           value: {{ $poolId | quote }}
         - name: GNMI_REPLICA_ID
           valueFrom:
             fieldRef:
               fieldPath: metadata.name
-        - name: GNMI_DESIRED_BUCKET
-          value: {{ $desiredBucket | quote }}
-        - name: GNMI_LEASE_BUCKET
-          value: {{ $leaseBucket | quote }}
-        - name: GNMI_METRICS_STREAM
-          value: {{ $metricsStream | quote }}
         - name: GNMI_PARTITION
           value: {{ $partition | quote }}
-        - name: GNMI_WORKERS
-          value: {{ $workers | quote }}
-        {{- if hasKey $batchCfg "maxPoints" }}
-        - name: GNMI_BATCH_MAX_POINTS
-          value: {{ $batchCfg.maxPoints | quote }}
-        {{- end }}
-        {{- if hasKey $batchCfg "maxBytes" }}
-        - name: GNMI_BATCH_MAX_BYTES
-          value: {{ $batchCfg.maxBytes | quote }}
-        {{- end }}
-        {{- if hasKey $batchCfg "maxAgeMs" }}
-        - name: GNMI_BATCH_MAX_AGE_MS
-          value: {{ $batchCfg.maxAgeMs | quote }}
-        {{- end }}
-        {{- if $dialoutEnabled }}
-        - name: GNMI_DIALOUT_LISTEN_ADDR
-          value: {{ $dialoutListenAddr | quote }}
-        - name: GNMI_DIALOUT_CA_FILE
-          value: {{ $dialoutCaFile | quote }}
-        - name: GNMI_DIALOUT_CERT_FILE
-          value: {{ $dialoutCertFile | quote }}
-        - name: GNMI_DIALOUT_KEY_FILE
-          value: {{ $dialoutKeyFile | quote }}
-        livenessProbe:
-          tcpSocket:
-            port: dialout
-          initialDelaySeconds: 30
-          periodSeconds: 30
-          timeoutSeconds: 5
-          failureThreshold: 3
-        readinessProbe:
-          tcpSocket:
-            port: dialout
-          initialDelaySeconds: 10
-          periodSeconds: 10
-          timeoutSeconds: 5
-          failureThreshold: 3
-        {{- end }}
         resources:
           {{- toYaml $gnmi.resources | nindent 10 }}
         volumeMounts:
         - name: cert-data
           mountPath: /etc/serviceradar/certs
           readOnly: true
-        {{- if $natsCfg.credsSecretName }}
-        - name: nats-creds
-          mountPath: /etc/serviceradar/creds
-          readOnly: true
-        {{- end }}
-        {{- if and $dialoutEnabled $dialout.certsSecretName }}
-        - name: dialout-certs
-          mountPath: /etc/serviceradar/dialout-certs
-          readOnly: true
-        {{- end }}
         - name: logs
           mountPath: /var/log/serviceradar
       volumes:
@@ -206,73 +122,8 @@ spec:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
           items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "gnmi-collector.pem" "gnmi-collector-key.pem") | indent 12 }}
-      {{- if $natsCfg.credsSecretName }}
-      - name: nats-creds
-        secret:
-          secretName: {{ $natsCfg.credsSecretName | quote }}
-          optional: false
-          items:
-          - key: {{ default "gnmi-collector.creds" $natsCfg.credsKey | quote }}
-            path: {{ default "gnmi-collector.creds" $natsCfg.credsKey | quote }}
-      {{- end }}
-      {{- if and $dialoutEnabled $dialout.certsSecretName }}
-      - name: dialout-certs
-        secret:
-          secretName: {{ $dialout.certsSecretName | quote }}
-          optional: false
-      {{- end }}
       - name: logs
         emptyDir: {}
-{{- if $dialoutEnabled }}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: serviceradar-gnmi-collector
-  labels:
-    app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/name: serviceradar-gnmi-collector
-    app.kubernetes.io/component: gnmi-collector
-  {{- with $svc.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  type: {{ default "ClusterIP" $svc.type }}
-  {{- with $svc.externalTrafficPolicy }}
-  externalTrafficPolicy: {{ . }}
-  {{- end }}
-  {{- if $svc.loadBalancerIP }}
-  loadBalancerIP: {{ $svc.loadBalancerIP | quote }}
-  {{- end }}
-  selector:
-    app: serviceradar-gnmi-collector
-  ports:
-  - name: dialout
-    port: {{ default $dialoutPort $svc.port }}
-    targetPort: dialout
-    protocol: TCP
-{{- end }}
-{{- if $pdbEnabled }}
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: serviceradar-gnmi-collector-pdb
-  labels:
-    app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/name: serviceradar-gnmi-collector
-    app.kubernetes.io/component: gnmi-collector
-spec:
-  {{- if hasKey $pdb "maxUnavailable" }}
-  maxUnavailable: {{ $pdb.maxUnavailable }}
-  {{- else }}
-  minAvailable: {{ default 1 $pdb.minAvailable }}
-  {{- end }}
-  selector:
-    matchLabels:
-      app: serviceradar-gnmi-collector
-{{- end }}
 {{- if $npEnabled }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -290,21 +141,7 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if $dialoutEnabled }}
-  ingress:
-    - {{- with $np.dialoutAllowedCIDRs }}
-      from:
-        {{- range . }}
-        - ipBlock:
-            cidr: {{ . | quote }}
-        {{- end }}
-      {{- end }}
-      ports:
-        - protocol: TCP
-          port: {{ $dialoutPort }}
-  {{- else }}
   ingress: []
-  {{- end }}
   egress:
     - to:
         - namespaceSelector:

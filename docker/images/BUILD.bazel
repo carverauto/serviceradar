@@ -719,14 +719,10 @@ declare_service_container_amd64(
     name = "gnmi_collector_image_amd64",
     empty_dirs = [
         "etc/serviceradar/certs",
-        "etc/serviceradar/creds",
         "var/log/serviceradar",
         "var/lib/serviceradar",
     ],
     entrypoint = ["/usr/local/bin/serviceradar-gnmi-collector"],
-    exposed_ports = [
-        "9339/tcp",
-    ],
     files = {
         "//rust/gnmi-collector:serviceradar-gnmi-collector": "usr/local/bin/serviceradar-gnmi-collector",
     },

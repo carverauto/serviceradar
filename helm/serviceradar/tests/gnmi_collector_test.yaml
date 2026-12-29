@@ -1,9 +1,8 @@
-suite: gnmi-collector deployment, digest pin, cert identity, and dialout contract
+suite: gnmi-collector deployment, digest pin, demo overlay, and cert identity contract
 templates:
   - templates/gnmi-collector.yaml
   - templates/core.yaml
   - templates/cert-generator-job.yaml
-  - templates/cert-scripts-configmap.yaml
 release:
   namespace: sr-gnmi-test
 tests:
@@ -13,7 +12,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: renders a hardened multi-replica Deployment with downward replica ID and digest pin
+  - it: renders a hardened multi-replica Deployment with downward replica ID, digest pin, and dedicated policy label
     template: templates/gnmi-collector.yaml
     documentSelector:
       path: kind
@@ -22,11 +21,7 @@ tests:
       gnmiCollector:
         enabled: true
         replicaCount: 2
-        poolId: demo
         partition: fabric-a
-        workers: 4
-        nats:
-          credsSecretName: gnmi-creds
       image:
         registry: registry.example.test/serviceradar
         digests:
@@ -35,6 +30,9 @@ tests:
       - equal:
           path: spec.replicas
           value: 2
+      - equal:
+          path: spec.template.metadata.labels["serviceradar.io/dedicated-network-policy"]
+          value: "true"
       - equal:
           path: spec.template.spec.containers[0].image
           value: registry.example.test/serviceradar/serviceradar-gnmi-collector@sha256:0000000000000000000000000000000000000000000000000000000000000001
@@ -58,43 +56,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: GNMI_POOL_ID
-            value: demo
+            value: pool-core-01
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: GNMI_DESIRED_BUCKET
-            value: serviceradar-gnmi-desired
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: GNMI_LEASE_BUCKET
-            value: gnmi_block_leases
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: GNMI_METRICS_STREAM
-            value: metrics
+            name: NATS_INBOX_PREFIX
+            value: _INBOX.gnmi-collector.pool-core-01
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GNMI_PARTITION
             value: fabric-a
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: GNMI_WORKERS
-            value: "4"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: NATS_CREDS_FILE
-            value: /etc/serviceradar/creds/gnmi-collector.creds
       - isNull:
           path: spec.template.spec.containers[0].livenessProbe
       - isNull:
           path: spec.template.spec.containers[0].readinessProbe
 
-  - it: omits Service and keeps NetworkPolicy ingress empty when dialout is disabled
+  - it: renders ServiceAccount, Deployment, and empty-ingress NetworkPolicy when enabled
     template: templates/gnmi-collector.yaml
     set:
       gnmiCollector:
@@ -108,58 +86,33 @@ tests:
           path: kind
           value: NetworkPolicy
 
-  - it: renders dialout Service, env vars, and TCP probes when dialout is enabled
+  - it: enables a two-replica pool-core-01 deployment in values-demo.yaml
     template: templates/gnmi-collector.yaml
-    set:
-      gnmiCollector:
-        enabled: true
-        dialout:
-          enabled: true
-          port: 9339
+    values:
+      - ../values-demo.yaml
     documentSelector:
       path: kind
       value: Deployment
     asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - equal:
+          path: spec.template.metadata.labels["serviceradar.io/dedicated-network-policy"]
+          value: "true"
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^registry\.carverauto\.dev/serviceradar/serviceradar-gnmi-collector:'
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: GNMI_DIALOUT_LISTEN_ADDR
-            value: "0.0.0.0:9339"
-      - equal:
-          path: spec.template.spec.containers[0].readinessProbe.tcpSocket.port
-          value: dialout
-      - equal:
-          path: spec.template.spec.containers[0].livenessProbe.tcpSocket.port
-          value: dialout
-
-  - it: renders dialout Service when dialout is enabled
-    template: templates/gnmi-collector.yaml
-    set:
-      gnmiCollector:
-        enabled: true
-        dialout:
-          enabled: true
-          port: 9339
-    documentSelector:
-      path: kind
-      value: Service
-    asserts:
-      - equal:
-          path: spec.ports[0].name
-          value: dialout
-      - equal:
-          path: spec.ports[0].port
-          value: 9339
-
-  - it: adds gnmi-collector cert SAN, generator requirement, and core inventory projection when enabled
-    template: templates/cert-scripts-configmap.yaml
-    set:
-      gnmiCollector:
-        enabled: true
-    asserts:
-      - matchRegex:
-          path: data["generate-certs.sh"]
-          pattern: 'generate_cert "gnmi-collector" "serviceradar-gnmi-collector" "[^"]*DNS:serviceradar-gnmi-collector,DNS:gnmi-collector,[^"]*DNS:serviceradar-gnmi-collector\.sr-gnmi-test\.svc\.cluster\.local[,"]'
+            name: GNMI_POOL_ID
+            value: pool-core-01
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_INBOX_PREFIX
+            value: _INBOX.gnmi-collector.pool-core-01
 
   - it: requires gnmi-collector certificate pair in cert-generator-job when enabled
     template: templates/cert-generator-job.yaml

@@ -249,5 +249,7 @@ fn decode_event(raw: &jetstream::message::StreamMessage) -> Result<serde_json::V
     Ok(value)
 }
 
+#[path = "daemon/acl.rs"]
+mod acl;
 #[path = "daemon/delivery.rs"]
 mod delivery;
