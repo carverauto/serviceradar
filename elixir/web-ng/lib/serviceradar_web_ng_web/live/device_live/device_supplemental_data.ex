@@ -305,6 +305,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
     ]
 
     identities = SnmpTrapData.device_identities(device_ip, device_row)
+    log_hostnames = QueryData.device_hostnames(device_row)
 
     base_specs
     |> maybe_add_profile_spec(requested_tab, uid, scope, slow_device_task_ms)
@@ -332,7 +333,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       params: params,
       slow_device_task_ms: slow_device_task_ms,
       logs_limit: logs_limit,
-      identities: identities
+      identities: identities,
+      log_hostnames: log_hostnames
     })
     |> maybe_add_snmp_trap_probe_spec(
       srql_module,
@@ -407,7 +409,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
          params: params,
          slow_device_task_ms: slow_device_task_ms,
          logs_limit: logs_limit,
-         identities: identities
+         identities: identities,
+         log_hostnames: log_hostnames
        }) do
     specs ++
       [
@@ -418,7 +421,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
             scope,
             QueryData.normalize_cursor(Map.get(params, "cursor")),
             logs_limit,
-            identities
+            identities,
+            log_hostnames
           )
         end)
       ]

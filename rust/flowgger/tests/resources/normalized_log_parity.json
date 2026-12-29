@@ -16,7 +16,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a syslog record with no rules",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -35,7 +35,7 @@
     },
     "line": "<11>1 2030-01-02T03:04:05Z host02.example.com - - - -",
     "name": "a record with no application name or message",
-    "otlp": "CtYBEtMBEtABCQAycWTTQEcaEBMaBUVSUk9SKgMKAS0yJgoMX3JlbW90ZV9hZGRyEhYKFGRlZmF1bHQ6MjAwMTpkYjg6OjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyOAogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSFAoSaG9zdDAyLmV4YW1wbGUuY29tMi8KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEg4KDDIwMDE6ZGI4OjoxMFkA/Aug00BHGg==",
+    "otlp": "CvsBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMi5leGFtcGxlLmNvbRLTARLQAQkAMnFk00BHGhATGgVFUlJPUioDCgEtMiYKDF9yZW1vdGVfYWRkchIWChRkZWZhdWx0OjIwMDE6ZGI4OjoxMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MjgKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEhQKEmhvc3QwMi5leGFtcGxlLmNvbTIvCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIOCgwyMDAxOmRiODo6MTBZAPwLoNNARxo=",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "2001:db8::10",
     "rules": []
@@ -56,7 +56,7 @@
     },
     "line": "<13>1 2000-01-01T00:00:00.250Z host03.example.com app 4242 ID47 - synthetic message from 2000",
     "name": "an RFC 5424 time before 2001-09-09",
-    "otlp": "CtwBEtkBEtYBCYCyKWHPTCMNEAkaBElORk8qHQobc3ludGhldGljIG1lc3NhZ2UgZnJvbSAyMDAwMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkAlHjJz0wjDQ==",
+    "otlp": "CoECCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMy5leGFtcGxlLmNvbRLZARLWAQmAsilhz0wjDRAJGgRJTkZPKh0KG3N5bnRoZXRpYyBtZXNzYWdlIGZyb20gMjAwMDIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAJR4yc9MIw0=",
     "received_unix_nano": 946684802000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -77,7 +77,7 @@
     },
     "line": "<13>1 1970-01-01T00:00:00Z host04.example.com app 4242 ID47 - synthetic message at the epoch",
     "name": "an RFC 5424 time at the Unix epoch",
-    "otlp": "CtYBEtMBEtABEAkaBElORk8qIAoec3ludGhldGljIG1lc3NhZ2UgYXQgdGhlIGVwb2NoMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkAlDV3AAAAAA==",
+    "otlp": "CvsBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwNC5leGFtcGxlLmNvbRLTARLQARAJGgRJTkZPKiAKHnN5bnRoZXRpYyBtZXNzYWdlIGF0IHRoZSBlcG9jaDIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAJQ1dwAAAAA=",
     "received_unix_nano": 2000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -98,7 +98,7 @@
     },
     "line": "<13>1 1969-12-31T23:59:59.500Z host05.example.com app 4242 ID47 - synthetic message from 1969",
     "name": "an RFC 5424 time before 1970",
-    "otlp": "CrQCErECEq4CCQD8C6DTQEcaEAkaBElORk8qHQobc3ludGhldGljIG1lc3NhZ2UgZnJvbSAxOTY5MiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDI0Chpfc3lzbG9nX29yaWdpbmFsX3RpbWVzdGFtcBIWChQxOTY5LTEyLTMxVDIzOjU5OjU5WjIgChpfc3lzbG9nX3RpbWVzdGFtcF9mYWxsYmFjaxICEAEyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
+    "otlp": "CtkCCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwNS5leGFtcGxlLmNvbRKxAhKuAgkA/Aug00BHGhAJGgRJTkZPKh0KG3N5bnRoZXRpYyBtZXNzYWdlIGZyb20gMTk2OTIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyNAoaX3N5c2xvZ19vcmlnaW5hbF90aW1lc3RhbXASFgoUMTk2OS0xMi0zMVQyMzo1OTo1OVoyIAoaX3N5c2xvZ190aW1lc3RhbXBfZmFsbGJhY2sSAhABMikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -120,7 +120,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "severity set by a rule",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEA0aBFdBUk4qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhANGgRXQVJOKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -193,7 +193,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "severity text with no number",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaGgZub3RpY2UqEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhoGbm90aWNlKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -261,7 +261,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a level name in place of a number",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEA8aBFdBUk4qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAPGgRXQVJOKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -329,7 +329,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "an RFC 3164 time far from the receive time",
-    "otlp": "CqoCEqcCEqQCCQA8QoeRYUcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmMzMTY0MjQKGl9zeXNsb2dfb3JpZ2luYWxfdGltZXN0YW1wEhYKFDIwMzAtMDEtMDJUMDM6MDQ6MDVaMiAKGl9zeXNsb2dfdGltZXN0YW1wX2ZhbGxiYWNrEgIQATIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkAPEKHkWFHGg==",
+    "otlp": "Cs8CCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRKnAhKkAgkAPEKHkWFHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjMzE2NDI0Chpfc3lzbG9nX29yaWdpbmFsX3RpbWVzdGFtcBIWChQyMDMwLTAxLTAyVDAzOjA0OjA1WjIgChpfc3lzbG9nX3RpbWVzdGFtcF9mYWxsYmFjaxICEAEyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZADxCh5FhRxo=",
     "received_unix_nano": 1893589446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -397,7 +397,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "an RFC 3164 time near the receive time",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmMzMTY0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQBMaLh2Qkca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjMzE2NDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkATGi4dkJHGg==",
     "received_unix_nano": 1893555246000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -465,7 +465,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "attributes with nested and empty entries",
-    "otlp": "CrgCErUCErICCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MgoKBGZsYWcSAhABMi8KBm5lc3RlZBIlMiMKCgoEa2VwdBICGAEKFQoEbGlzdBINKgsKAhgBCgUKA3R3bzISCgVyYXRpbxIJIQAAAAAAAOA/MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwMhMKBHVzZXISCwoJc3ludGhldGljWQD8C6DTQEca",
+    "otlp": "Ct0CCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRK1AhKyAgmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIKCgRmbGFnEgIQATIvCgZuZXN0ZWQSJTIjCgoKBGtlcHQSAhgBChUKBGxpc3QSDSoLCgIYAQoFCgN0d28yEgoFcmF0aW8SCSEAAAAAAADgPzIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMDITCgR1c2VyEgsKCXN5bnRoZXRpY1kA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -533,7 +533,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "attributes given as JSON text",
-    "otlp": "Cu4BEusBEugBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MhoKB2RlY29kZWQSDzINCgsKBWRlcHRoEgIYAjIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
+    "otlp": "CpMCCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLrARLoAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIaCgdkZWNvZGVkEg8yDQoLCgVkZXB0aBICGAIyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -699,7 +699,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "camel case fields and other encodings",
-    "otlp": "CusCEugCChQKBW5hbWVkEgEyGggKAWsSAwoBdhLPAgmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDItCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIJCgdiaWxsaW5nMioKI3NlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV92ZXJzaW9uEgMKATkyIwoac2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2USBQoDd2FmMi4KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEg0KCzIwMDE6ZGI4OjoxShABAgMEBQYHCAkKCwwNDg8QUgi3rWtxaSAzMVkA/Aug00BHGmIPc3ludGhldGljLmNhbWVs",
+    "otlp": "CpADCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLoAgoUCgVuYW1lZBIBMhoICgFrEgMKAXYSzwIJgORXc9NARxoQCRoESU5GTyoTChFzeW50aGV0aWMgbWVzc2FnZTIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyLQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSCQoHYmlsbGluZzIqCiNzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfdmVyc2lvbhIDCgE5MiMKGnNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlEgUKA3dhZjIuCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBINCgsyMDAxOmRiODo6MUoQAQIDBAUGBwgJCgsMDQ4PEFIIt61rcWkgMzFZAPwLoNNARxpiD3N5bnRoZXRpYy5jYW1lbA==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -812,7 +812,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a structured body and a rule-set time",
-    "otlp": "CtwBEtkBEtYBCQDgTVmaQEcaEAkaBElORk8qHQobeyJldmVudCI6ImxvZ2luIiwib2siOnRydWV9MiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
+    "otlp": "CoECCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLZARLWAQkA4E1ZmkBHGhAJGgRJTkZPKh0KG3siZXZlbnQiOiJsb2dpbiIsIm9rIjp0cnVlfTIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -885,7 +885,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a rule that cannot be evaluated",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -998,7 +998,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a rule that removes the raw message",
-    "otlp": "CvABEu0BEuoBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MhwKBGtlcHQSFAoSaG9zdDAxLmV4YW1wbGUuY29tMikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CpUCCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLtARLqAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIcCgRrZXB0EhQKEmhvc3QwMS5leGFtcGxlLmNvbTIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1071,7 +1071,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a zoned time more than a day ahead of the receive time",
-    "otlp": "CqoCEqcCEqQCCQBAzRepo0YaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MjQKGl9zeXNsb2dfb3JpZ2luYWxfdGltZXN0YW1wEhYKFDIwMzAtMDEtMDJUMDM6MDQ6MDVaMiAKGl9zeXNsb2dfdGltZXN0YW1wX2ZhbGxiYWNrEgIQATIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkAQM0XqaNGGg==",
+    "otlp": "Cs8CCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRKnAhKkAgkAQM0XqaNGGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDI0Chpfc3lzbG9nX29yaWdpbmFsX3RpbWVzdGFtcBIWChQyMDMwLTAxLTAyVDAzOjA0OjA1WjIgChpfc3lzbG9nX3RpbWVzdGFtcF9mYWxsYmFjaxICEAEyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAEDNF6mjRho=",
     "received_unix_nano": 1893380640000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -1093,7 +1093,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a zoned time within a day ahead of the receive time",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQCAt/hL9UYa",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkAgLf4S/VGGg==",
     "received_unix_nano": 1893470400000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -1115,7 +1115,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a zoned time more than thirty days before the receive time",
-    "otlp": "CqoCEqcCEqQCCQD8nDjRxFAaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MjQKGl9zeXNsb2dfb3JpZ2luYWxfdGltZXN0YW1wEhYKFDIwMzAtMDEtMDJUMDM6MDQ6MDVaMiAKGl9zeXNsb2dfdGltZXN0YW1wX2ZhbGxiYWNrEgIQATIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Jw40cRQGg==",
+    "otlp": "Cs8CCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRKnAhKkAgkA/Jw40cRQGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDI0Chpfc3lzbG9nX29yaWdpbmFsX3RpbWVzdGFtcBIWChQyMDMwLTAxLTAyVDAzOjA0OjA1WjIgChpfc3lzbG9nX3RpbWVzdGFtcF9mYWxsYmFjaxICEAEyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPycONHEUBo=",
     "received_unix_nano": 1896231846000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -1137,7 +1137,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a zoned time delayed by less than thirty days",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQBAXrCmJ1Aa",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkAQF6wpidQGg==",
     "received_unix_nano": 1896059040000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -1159,7 +1159,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a zoned time a day ahead of the receive time to the second",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQAyItM+8kYa",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkAMiLTPvJGGg==",
     "received_unix_nano": 1893467045000000000,
     "remote_addr": "192.0.2.10",
     "rules": []
@@ -1181,7 +1181,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a rule that sets the level to a list",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAsaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhALGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1249,7 +1249,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a rule that sets the level to an object",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAsaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhALGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1317,7 +1317,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "attributes that are not an object",
-    "otlp": "CtIBEs8BEswBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1385,7 +1385,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a sender time nothing can read",
-    "otlp": "CtIBEs8BEswBCQD8C6DTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CvcBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLPARLMAQkA/Aug00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1458,7 +1458,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "values of the wrong type for text columns",
-    "otlp": "CtABEs0BEsoBCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MicKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgMKATcyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
+    "otlp": "CvUBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLNARLKAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDInCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIDCgE3Mi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1551,7 +1551,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "an address that is not one, and trace flags with no trace",
-    "otlp": "CqYBEqMBEqABCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyIgoMX3JlbW90ZV9hZGRyEhIKEGRlZmF1bHQ6MDEuMi4zLjQyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHBFAwAAAFkA/Aug00BHGg==",
+    "otlp": "CssBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRKjARKgAQmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMiIKDF9yZW1vdGVfYWRkchISChBkZWZhdWx0OjAxLjIuMy40MhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwRQMAAABZAPwLoNNARxo=",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1629,7 +1629,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "a severity number no column holds",
-    "otlp": "CtEBEs4BEssBCYDkV3PTQEcaGgVFUlJPUioTChFzeW50aGV0aWMgbWVzc2FnZTIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
+    "otlp": "CvYBCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLOARLLAQmA5Fdz00BHGhoFRVJST1IqEwoRc3ludGhldGljIG1lc3NhZ2UyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1702,7 +1702,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] synthetic message",
     "name": "an attribute with an empty name and an integer beyond 64 bits",
-    "otlp": "CosCEogCEoUCCYDkV3PTQEcaEAkaBElORk8qEwoRc3ludGhldGljIG1lc3NhZ2UyBBICGAEyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MhAKA2JpZxIJIQAAAAAAAPBDMgoKBGtlcHQSAhgCMhMKBm5lc3RlZBIJMgcKBRIDCgF4MikKIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgUKA2FwcDItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
+    "otlp": "CrACCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRKIAhKFAgmA5Fdz00BHGhAJGgRJTkZPKhMKEXN5bnRoZXRpYyBtZXNzYWdlMgQSAhgBMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDIQCgNiaWcSCSEAAAAAAADwQzIKCgRrZXB0EgIYAjITCgZuZXN0ZWQSCTIHCgUSAwoBeDIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1770,7 +1770,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app\u0000one 4242 ID47 [test@1 detail=\"synthetic\"] before\u0000after",
     "name": "a NUL in the message, the application name and an attribute",
-    "otlp": "CukBEuYBEuMBCYDkV3PTQEcaEAkaBElORk8qEAoOYmVmb3Jl77+9YWZ0ZXIyJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MhIKA2FwcBILCglhcHDvv71vbmUyLwogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSCwoJYXBw77+9b25lMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
+    "otlp": "Co4CCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRLmARLjAQmA5Fdz00BHGhAJGgRJTkZPKhAKDmJlZm9yZe+/vWFmdGVyMiQKDF9yZW1vdGVfYWRkchIUChJkZWZhdWx0OjE5Mi4wLjIuMTAyGwoOX3N5c2xvZ19mb3JtYXQSCQoHcmZjNTQyNDISCgNhcHASCwoJYXBw77+9b25lMi8KIHNlcnZpY2VyYWRhci5jb2x1bW4uc2VydmljZV9uYW1lEgsKCWFwcO+/vW9uZTItCh1zZXJ2aWNlcmFkYXIuY29sdW1uLnNvdXJjZV9pcBIMCgoxOTIuMC4yLjEwWQD8C6DTQEca",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
@@ -1838,7 +1838,7 @@
     },
     "line": "<13>1 2030-01-02T03:04:05.250Z host01.example.com app 4242 ID47 [test@1 detail=\"synthetic\"] {\"k\\u0000ey\": {\"in\\u0000ner\": [\"v\\u0000\"]}}",
     "name": "a NUL in the attribute names and values of JSON text",
-    "otlp": "CpICEo8CEowCCYDkV3PTQEcaEAkaBElORk8qLQoreyJrXHUwMDAwZXkiOiB7ImluXHUwMDAwbmVyIjogWyJ2XHUwMDAwIl19fTIkCgxfcmVtb3RlX2FkZHISFAoSZGVmYXVsdDoxOTIuMC4yLjEwMhsKDl9zeXNsb2dfZm9ybWF0EgkKB3JmYzU0MjQyJAoGa++/vWV5EhoyGAoWCghpbu+/vW5lchIKKggKBgoEdu+/vTIpCiBzZXJ2aWNlcmFkYXIuY29sdW1uLnNlcnZpY2VfbmFtZRIFCgNhcHAyLQodc2VydmljZXJhZGFyLmNvbHVtbi5zb3VyY2VfaXASDAoKMTkyLjAuMi4xMFkA/Aug00BHGg==",
+    "otlp": "CrcCCiMKIQoJaG9zdC5uYW1lEhQKEmhvc3QwMS5leGFtcGxlLmNvbRKPAhKMAgmA5Fdz00BHGhAJGgRJTkZPKi0KK3sia1x1MDAwMGV5IjogeyJpblx1MDAwMG5lciI6IFsidlx1MDAwMCJdfX0yJAoMX3JlbW90ZV9hZGRyEhQKEmRlZmF1bHQ6MTkyLjAuMi4xMDIbCg5fc3lzbG9nX2Zvcm1hdBIJCgdyZmM1NDI0MiQKBmvvv71leRIaMhgKFgoIaW7vv71uZXISCioICgYKBHbvv70yKQogc2VydmljZXJhZGFyLmNvbHVtbi5zZXJ2aWNlX25hbWUSBQoDYXBwMi0KHXNlcnZpY2VyYWRhci5jb2x1bW4uc291cmNlX2lwEgwKCjE5Mi4wLjIuMTBZAPwLoNNARxo=",
     "received_unix_nano": 1893553446000000000,
     "remote_addr": "192.0.2.10",
     "rules": [
