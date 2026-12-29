@@ -42,21 +42,11 @@ pub(crate) struct PendingPublish {
 }
 
 impl PendingPublish {
-    #[cfg(test)]
-    pub(crate) fn mark_attempted(self) -> Self {
-        self.mark_attempted_at(Instant::now())
-    }
-
     pub(crate) fn mark_attempted_at(mut self, at: Instant) -> Self {
         if self.first_attempt_at.is_none() {
             self.first_attempt_at = Some(at);
         }
         self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mark_ambiguous(self) -> Self {
-        self.mark_ambiguous_at(Instant::now())
     }
 
     pub(crate) fn mark_ambiguous_at(mut self, at: Instant) -> Self {

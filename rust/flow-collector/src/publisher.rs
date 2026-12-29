@@ -1835,15 +1835,12 @@ fn classify_push_error(err: &PushError) -> PublishDisposition {
         return PublishDisposition::StreamMissing;
     }
     match &err.kind {
-        PushErrorKind::NoResponders => PublishDisposition::StreamMissing,
         PushErrorKind::BrokerError {
             code,
             err_code,
             description,
         } => {
-            if matches!(*err_code, 10059 | 10060) {
-                PublishDisposition::StreamMissing
-            } else if matches!(*err_code, 10070 | 10071)
+            if matches!(*err_code, 10070 | 10071)
                 || (*code == 400 && description.contains("max_payload"))
             {
                 PublishDisposition::Permanent
@@ -1866,6 +1863,7 @@ fn classify_push_error(err: &PushError) -> PublishDisposition {
                 PublishDisposition::Transient
             }
         }
+        PushErrorKind::NoResponders => unreachable!("handled by PushError::is_stream_missing"),
     }
 }
 
@@ -3355,7 +3353,7 @@ mod tests {
     #[test]
     fn ever_ambiguous_preserves_horizon_after_clear() {
         let mut item = PendingPublish::new("flows.raw.netflow".into(), vec![1]);
-        item = item.mark_ambiguous();
+        item = item.mark_ambiguous_at(Instant::now());
         item = item.clear_attempt_if_certain();
         assert!(item.first_attempt_at.is_some());
         assert!(item.ever_ambiguous);
@@ -3841,7 +3839,7 @@ mod tests {
         let item = PendingPublish::new("flows.raw.netflow".into(), vec![1, 2, 3]);
         // 90s attempt horizon must not drop a never-attempted message immediately.
         assert!(!past_retry_horizon(&item, Duration::from_secs(90)));
-        let attempted = item.mark_attempted();
+        let attempted = item.mark_attempted_at(Instant::now());
         assert!(!past_retry_horizon(&attempted, Duration::from_secs(90)));
         // Zero window: after attempt, immediately past horizon.
         assert!(past_retry_horizon(&attempted, Duration::ZERO));
