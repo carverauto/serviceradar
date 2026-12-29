@@ -41,6 +41,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
           [
             js_api,
             "$JS.S.>",
+            "$JS.M.>",
             "$JSC.R.>",
             "$JS.FC.>",
             "$JS.ACK.>",
@@ -278,6 +279,15 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       end)
       |> Enum.uniq()
 
+    stream_subjects =
+      api_prefixes
+      |> Enum.flat_map(fn prefix ->
+        for stream <- ["metrics", "events"],
+            action <- ["INFO", "CREATE", "UPDATE"],
+            do: "#{prefix}.STREAM.#{action}.#{stream}"
+      end)
+      |> Enum.uniq()
+
     %{
       publish:
         [
@@ -290,8 +300,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
           "$JS.ACK.>",
           "_INBOX.>"
         ] ++
-          stream_requests(component, "metrics") ++
-          stream_requests(component, "events") ++
+          stream_subjects ++
           kv_subjects,
       publish_deny: ["$KV.#{@gnmi_desired_bucket}.>"],
       subscribe: [
@@ -309,7 +318,10 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       component |> safe_map_get(:metadata) |> safe_map_get("pool_id"),
       component |> safe_map_get(:config_overrides) |> safe_map_get("pool_id"),
       component |> safe_map_get(:nats_permissions) |> safe_map_get("pool_id"),
-      component |> safe_map_get(:collector) |> safe_map_get(:config_overrides) |> safe_map_get("pool_id")
+      component
+      |> safe_map_get(:collector)
+      |> safe_map_get(:config_overrides)
+      |> safe_map_get("pool_id")
     ]
 
     Enum.find_value(candidates, "*", fn
