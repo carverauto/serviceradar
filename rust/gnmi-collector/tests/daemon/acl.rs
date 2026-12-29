@@ -6,7 +6,8 @@ use super::*;
 #[tokio::test]
 async fn least_privilege_nats_acl_enforces_pool_isolation_and_custom_inbox_prefix() -> Result<()> {
     install_aws_lc();
-    timeout(Duration::from_secs(20), async {
+    tokio::task::LocalSet::new()
+        .run_until(timeout(Duration::from_secs(20), async {
         let dir = tempfile::tempdir()?;
 
         let mut ca_params = CertificateParams::default();
@@ -364,18 +365,30 @@ accounts {{
         // 6. Probe request using dedicated reply subject works without _INBOX.> publish.
         let reply_subject = "serviceradar.control.gnmi.probe_replies.pool-a.tok1";
         let mut reply_sub = core_client.subscribe(reply_subject).await?;
+        let probe_sub = gnmi_client
+            .queue_subscribe(probe_subject("pool-a"), probe_queue_group("pool-a"))
+            .await?;
         core_client.flush().await?;
-        handle_probe_message(
-            &gnmi_cfg,
-            &gnmi_client,
-            b"{invalid json",
-            Some(reply_subject.into()),
-        )
-        .await;
         gnmi_client.flush().await?;
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let probe_cfg = gnmi_cfg.clone();
+        let probe_client = gnmi_client.clone();
+        let probe_task = tokio::task::spawn_local(async move {
+            serve_probe_requests(&probe_cfg, &probe_client, probe_sub, &mut stop_rx).await
+        });
+        core_client
+            .publish_with_reply(
+                probe_subject("pool-a"),
+                reply_subject,
+                b"{invalid json".as_slice().into(),
+            )
+            .await?;
+        core_client.flush().await?;
         let reply_msg = timeout(Duration::from_secs(3), reply_sub.next())
             .await?
             .context("expected probe reply on dedicated subject")?;
+        let _ = stop_tx.send(true);
+        let _ = timeout(Duration::from_secs(2), probe_task).await;
         let reply_json: serde_json::Value = serde_json::from_slice(&reply_msg.payload)?;
         assert_eq!(reply_json["error_code"], "invalid_probe_request");
 
@@ -410,6 +423,6 @@ accounts {{
 
         redeem_task.abort();
         Ok(())
-    })
+    }))
     .await?
 }
