@@ -253,6 +253,10 @@ pub(super) fn logical_subject<'a>(
     let Some((prefix, tail)) = partition(raw) else {
         return raw.into();
     };
+    // The gNMI transform verifies the device ID against the block on the wire.
+    if prefix == "metrics" && (tail == "gnmi" || has_child(tail, "gnmi")) {
+        return raw.into();
+    }
     if logical.push_str(prefix) && logical.push_byte(b'.') && logical.push_str(tail) {
         logical.as_str().into()
     } else {

@@ -57,12 +57,20 @@ rust_binary(
     ) + [":serviceradar_telemetry_writer"] + _WORKSPACE_DEPS,
 )
 
+_WRITER_TEST_DEPS = all_crate_deps(
+    cargo_only = True,
+    normal_dev = True,
+) + [
+    "//rust/addon-sdk:addon_sdk",
+    "//rust/snmp-mib:snmp_mib",
+]
+
 rust_test(
     name = "serviceradar_telemetry_writer_test",
     crate = ":serviceradar_telemetry_writer",
     data = [
-        "//rust/log-collector:log-collector",
-        "//rust/trapd:trapd",
+        "//rust/log-collector",
+        "//rust/trapd",
         "@nats_server_linux_amd64//:nats_server",
     ],
     env = {
@@ -73,13 +81,19 @@ rust_test(
         "TRAPD_BIN": "$(rlocationpath //rust/trapd:trapd)",
         "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
     },
-    deps = all_crate_deps(
-        cargo_only = True,
-        normal_dev = True,
-    ) + [
-        "//rust/addon-sdk:addon_sdk",
-        "//rust/snmp-mib:snmp_mib",
+    deps = _WRITER_TEST_DEPS,
+)
+
+rust_test(
+    name = "gnmi_metric_route_bench",
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_gnmi_metric_route",
     ],
+    crate = ":serviceradar_telemetry_writer",
+    tags = ["benchmark"],
+    deps = _WRITER_TEST_DEPS,
 )
 
 _INTEGRATION_TEST_DEPS = all_crate_deps(
