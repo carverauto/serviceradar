@@ -49,6 +49,9 @@ struct Flow {
     transport_protocol: &'static str,
 }
 
+const GNMI_PORTS: [u16; 4] = [6030, 9339, 57400, 50051];
+const GNMI_TLS_ALPN_H2_CONFIDENCE: f32 = 0.97;
+
 impl DpiPipeline {
     pub fn phase2() -> Self {
         Self {
@@ -67,6 +70,11 @@ impl DpiPipeline {
                     id: "http1_start_line",
                     protocol: "http1",
                     classify: classify_http1,
+                },
+                Dissector {
+                    id: "gnmi_tls_alpn_h2",
+                    protocol: "gnmi.candidate",
+                    classify: classify_gnmi_tls_alpn_h2,
                 },
                 Dissector {
                     id: "tls_sni",
@@ -751,6 +759,20 @@ fn classify_http2(flow: &Flow, payload: &[u8]) -> Option<f32> {
     }
 }
 
+fn classify_gnmi_tls_alpn_h2(flow: &Flow, payload: &[u8]) -> Option<f32> {
+    if flow.transport_protocol != "tcp" {
+        return None;
+    }
+    if !GNMI_PORTS.contains(&flow.source_port) && !GNMI_PORTS.contains(&flow.destination_port) {
+        return None;
+    }
+    if crate::ja4::tls_client_hello_has_alpn(payload, b"h2") {
+        Some(GNMI_TLS_ALPN_H2_CONFIDENCE)
+    } else {
+        None
+    }
+}
+
 fn classify_tls(flow: &Flow, payload: &[u8]) -> Option<f32> {
     if flow.transport_protocol != "tcp" || payload.len() < 5 {
         return None;
@@ -1053,6 +1075,102 @@ mod tests {
                 .any(|w| w == b"top-secret")
         );
         assert!(!encoded.windows(b"internal".len()).any(|w| w == b"internal"));
+
+        let gnmi_events = pipeline.analyze_packet(
+            "eth0",
+            123,
+            LinkType::RawIp,
+            &tcp_packet(
+                49152,
+                6030,
+                &tls_client_hello_with_sni_and_alpn(b"secret-spine.example.com", &[b"h2"]),
+            ),
+        );
+        assert_eq!(gnmi_events.len(), 1);
+        assert_eq!(gnmi_events[0].protocol, "gnmi.candidate");
+        assert!(!format!("{:?}", gnmi_events[0]).contains("secret-spine"));
+        let gnmi_encoded = gnmi_events[0].encode_to_vec();
+        assert!(
+            !gnmi_encoded
+                .windows(b"secret-spine".len())
+                .any(|w| w == b"secret-spine")
+        );
+    }
+
+    #[test]
+    fn classifies_gnmi_candidate_on_gnmi_ports_with_alpn_h2_only() {
+        let pipeline = DpiPipeline::phase2();
+        let multi_alpn_hello =
+            tls_client_hello_with_sni_and_alpn(b"router-01.example.com", &[b"http/1.1", b"h2"]);
+        let h2_only_hello = tls_client_hello_with_sni_and_alpn(b"router-01.example.com", &[b"h2"]);
+
+        for port in [6030u16, 9339, 57400, 50051] {
+            for (src_port, dst_port) in [(49152, port), (port, 49152)] {
+                for hello in [&h2_only_hello, &multi_alpn_hello] {
+                    let events = pipeline.analyze_packet(
+                        "eth0",
+                        999,
+                        LinkType::RawIp,
+                        &tcp_packet(src_port, dst_port, hello),
+                    );
+                    assert_eq!(events.len(), 1, "port {src_port}->{dst_port}");
+                    let event = &events[0];
+                    assert_eq!(event.protocol, "gnmi.candidate");
+                    assert_eq!(event.dissector_id, "gnmi_tls_alpn_h2");
+                    assert!((event.confidence - 0.97).abs() < 1e-6);
+                    assert_eq!(event.source_port, u32::from(src_port));
+                    assert_eq!(event.destination_port, u32::from(dst_port));
+                    assert_eq!(event.transport_protocol, "tcp");
+                    assert_eq!(event.observed_at_unix_nano, 999);
+                }
+            }
+        }
+
+        // Negative control 1: port 443 with ALPN h2 stays tls, never gnmi.candidate.
+        let https_events = pipeline.analyze_packet(
+            "eth0",
+            999,
+            LinkType::RawIp,
+            &tcp_packet(49152, 443, &h2_only_hello),
+        );
+        assert_eq!(https_events.len(), 1);
+        assert_eq!(https_events[0].protocol, "tls");
+        assert_eq!(https_events[0].dissector_id, "tls_sni");
+
+        // Negative control 2: gNMI port with non-h2 ALPN stays tls, never gnmi.candidate.
+        let non_h2_hello =
+            tls_client_hello_with_sni_and_alpn(b"router-01.example.com", &[b"http/1.1"]);
+        let non_h2_events = pipeline.analyze_packet(
+            "eth0",
+            999,
+            LinkType::RawIp,
+            &tcp_packet(49152, 6030, &non_h2_hello),
+        );
+        assert_eq!(non_h2_events.len(), 1);
+        assert_eq!(non_h2_events[0].protocol, "tls");
+        assert_eq!(non_h2_events[0].dissector_id, "tls_sni");
+
+        // Negative control 3: cleartext HTTP/2 preface on gNMI ports stays http2, never gnmi.candidate.
+        for port in [6030u16, 50051] {
+            let h2c_events = pipeline.analyze_packet(
+                "eth0",
+                999,
+                LinkType::RawIp,
+                &tcp_packet(49152, port, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+            );
+            assert_eq!(h2c_events.len(), 1);
+            assert_eq!(h2c_events[0].protocol, "http2");
+            assert_eq!(h2c_events[0].dissector_id, "http2_cleartext_preface");
+        }
+
+        // Negative control 4: UDP on a gNMI port with ClientHello bytes never emits gnmi.candidate.
+        let udp_events = pipeline.analyze_packet(
+            "eth0",
+            999,
+            LinkType::RawIp,
+            &udp_packet(49152, 6030, &h2_only_hello),
+        );
+        assert!(udp_events.iter().all(|e| e.protocol != "gnmi.candidate"));
     }
 
     #[test]
@@ -1489,6 +1607,15 @@ mod tests {
                 packet: tcp_packet(49152, 443, &tls_client_hello_with_sni()),
             },
             DpiCase {
+                protocol: "gnmi.candidate",
+                dissector_id: "gnmi_tls_alpn_h2",
+                packet: tcp_packet(
+                    49152,
+                    6030,
+                    &tls_client_hello_with_sni_and_alpn(b"internal.test", &[b"h2"]),
+                ),
+            },
+            DpiCase {
                 protocol: "dns",
                 dissector_id: "dns_header",
                 packet: udp_packet(49152, 53, &dns_query_header()),
@@ -1594,6 +1721,10 @@ mod tests {
     }
 
     fn tls_client_hello_with_sni() -> Vec<u8> {
+        tls_client_hello_with_sni_and_alpn(b"internal.test", &[])
+    }
+
+    fn tls_client_hello_with_sni_and_alpn(sni_host: &[u8], alpn_protocols: &[&[u8]]) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&[0x03, 0x03]);
         body.extend_from_slice(&[0u8; 32]);
@@ -1603,15 +1734,30 @@ mod tests {
         body.push(1);
         body.push(0);
 
-        let mut sni = Vec::new();
-        sni.extend_from_slice(&16u16.to_be_bytes());
-        sni.push(0);
-        sni.extend_from_slice(&13u16.to_be_bytes());
-        sni.extend_from_slice(b"internal.test");
         let mut extensions = Vec::new();
-        extensions.extend_from_slice(&0u16.to_be_bytes());
-        extensions.extend_from_slice(&(sni.len() as u16).to_be_bytes());
-        extensions.extend_from_slice(&sni);
+        if !sni_host.is_empty() {
+            let mut sni = Vec::new();
+            sni.extend_from_slice(&((sni_host.len() + 3) as u16).to_be_bytes());
+            sni.push(0);
+            sni.extend_from_slice(&(sni_host.len() as u16).to_be_bytes());
+            sni.extend_from_slice(sni_host);
+            extensions.extend_from_slice(&0u16.to_be_bytes());
+            extensions.extend_from_slice(&(sni.len() as u16).to_be_bytes());
+            extensions.extend_from_slice(&sni);
+        }
+        if !alpn_protocols.is_empty() {
+            let mut list = Vec::new();
+            for proto in alpn_protocols {
+                list.push(proto.len() as u8);
+                list.extend_from_slice(proto);
+            }
+            let mut alpn = Vec::with_capacity(2 + list.len());
+            alpn.extend_from_slice(&(list.len() as u16).to_be_bytes());
+            alpn.extend_from_slice(&list);
+            extensions.extend_from_slice(&0x0010u16.to_be_bytes());
+            extensions.extend_from_slice(&(alpn.len() as u16).to_be_bytes());
+            extensions.extend_from_slice(&alpn);
+        }
         body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
         body.extend_from_slice(&extensions);
 

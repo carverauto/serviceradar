@@ -593,10 +593,15 @@ fn effective_external_flow_match_window_ms(configured: u32) -> u32 {
 #[allow(dead_code)]
 fn dpi_protocol_enabled(config: &DpiConfig, protocol: &str) -> bool {
     config.enabled
-        && config
-            .protocols
-            .iter()
-            .any(|candidate| normalize_dpi_protocol(candidate) == protocol)
+        && config.protocols.iter().any(|candidate| {
+            let normalized = normalize_dpi_protocol(candidate);
+            normalized == protocol
+                || (protocol == "gnmi.candidate"
+                    && matches!(
+                        normalized.as_str(),
+                        "gnmi.candidate" | "gnmi-candidate" | "gnmi" | "tls"
+                    ))
+        })
 }
 
 fn normalize_dpi_protocol(protocol: &str) -> String {
@@ -924,6 +929,46 @@ mod tests {
 
         assert_eq!(allowed.unwrap().profile_id, "profile-1");
         assert!(denied.is_none());
+    }
+
+    #[test]
+    fn dpi_gate_admits_gnmi_candidate_via_tls_or_gnmi_protocols() {
+        let tls_config = RuntimeConfig::new(&Config::default());
+        tls_config
+            .apply(VisibilityAgentConfig {
+                enabled: true,
+                dpi: Some(DpiConfig {
+                    enabled: true,
+                    protocols: vec!["tls".to_string()],
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let tls_gate = DpiEventGate::new(tls_config);
+        assert!(
+            tls_gate
+                .filter(dpi_event("192.0.2.10", "gnmi.candidate"))
+                .is_some()
+        );
+
+        let gnmi_config = RuntimeConfig::new(&Config::default());
+        gnmi_config
+            .apply(VisibilityAgentConfig {
+                enabled: true,
+                dpi: Some(DpiConfig {
+                    enabled: true,
+                    protocols: vec!["gnmi.candidate".to_string()],
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let gnmi_gate = DpiEventGate::new(gnmi_config);
+        assert!(
+            gnmi_gate
+                .filter(dpi_event("192.0.2.10", "gnmi.candidate"))
+                .is_some()
+        );
+        assert!(gnmi_gate.filter(dpi_event("192.0.2.10", "tls")).is_none());
     }
 
     #[test]
