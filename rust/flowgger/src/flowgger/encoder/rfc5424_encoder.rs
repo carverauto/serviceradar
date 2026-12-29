@@ -65,7 +65,7 @@ impl Encoder for RFC5424Encoder {
             res.push(' ');
         }
 
-        if let Some(sd_vec) = record.sd.filter(|fields| !fields.is_empty()) {
+        if let Some(sd_vec) = record.sd {
             for sd in &sd_vec {
                 res.push_str(&sd.to_string());
             }
