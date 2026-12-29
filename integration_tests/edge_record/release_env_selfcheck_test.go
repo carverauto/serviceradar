@@ -23,11 +23,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func TestCoreProvidesSnapshotAndLeaseConnection(t *testing.T) {
@@ -239,5 +243,173 @@ func TestReleaseStopRunsIndependentCleanupAndBoundsStalledStop(t *testing.T) {
 		default:
 			t.Fatal("Stop returned while process was still alive")
 		}
+	})
+}
+
+func TestFirstRetryEligibilityValidation(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name      string
+		info      *jetstream.ConsumerInfo
+		storedSeq uint64
+		wantErr   error
+	}{
+		{
+			name: "delivered sequence does not match held message",
+			info: &jetstream.ConsumerInfo{
+				Config:    jetstream.ConsumerConfig{AckWait: 5 * time.Second},
+				Delivered: jetstream.SequenceInfo{Stream: 8, Last: &now},
+			},
+			storedSeq: 7,
+			wantErr:   errConsumerDeliveryMismatch,
+		},
+		{
+			name: "missing delivery timestamp",
+			info: &jetstream.ConsumerInfo{
+				Config:    jetstream.ConsumerConfig{AckWait: 5 * time.Second},
+				Delivered: jetstream.SequenceInfo{Stream: 7},
+			},
+			storedSeq: 7,
+			wantErr:   errConsumerDeliveryTimeMissing,
+		},
+		{
+			name: "non-positive ack wait",
+			info: &jetstream.ConsumerInfo{
+				Config:    jetstream.ConsumerConfig{AckWait: 0},
+				Delivered: jetstream.SequenceInfo{Stream: 7, Last: &now},
+			},
+			storedSeq: 7,
+			wantErr:   errConsumerAckWaitInvalid,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := firstRetryEligibility(tc.info, tc.storedSeq); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("firstRetryEligibility() err = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("backoff overrides ack wait for first retry", func(t *testing.T) {
+		info := &jetstream.ConsumerInfo{
+			Config: jetstream.ConsumerConfig{
+				AckWait: 30 * time.Second,
+				BackOff: []time.Duration{5 * time.Second, 15 * time.Second},
+			},
+			Delivered: jetstream.SequenceInfo{Stream: 7, Last: &now},
+		}
+		deliveredAt, retryAt, err := firstRetryEligibility(info, 7)
+		if err != nil {
+			t.Fatalf("firstRetryEligibility: %v", err)
+		}
+		if !deliveredAt.Equal(now) || !retryAt.Equal(now.Add(5*time.Second)) {
+			t.Fatalf("got delivered=%s retry=%s, want %s and %s", deliveredAt, retryAt, now, now.Add(5*time.Second))
+		}
+	})
+}
+
+func TestLedgerObservationAcrossRestart(t *testing.T) {
+	const (
+		ackWait   = 5 * time.Second
+		storedSeq = uint64(42)
+	)
+	for _, tc := range []struct {
+		name           string
+		preKill        time.Duration
+		restart        time.Duration
+		availableAfter time.Duration
+		wantCount      int
+		wantMaxElapsed time.Duration
+	}{
+		{
+			name:           "slow boot outlasts the original deadline",
+			preKill:        2 * time.Second,
+			restart:        30 * time.Second,
+			availableAfter: 2 * time.Second,
+			wantCount:      1,
+			wantMaxElapsed: pollTimeout,
+		},
+		{
+			name:           "fast boot waits for remaining first retry eligibility after pre-kill hold",
+			preKill:        3 * time.Second,
+			restart:        time.Second,
+			availableAfter: pollTimeout + 500*time.Millisecond,
+			wantCount:      1,
+			wantMaxElapsed: pollTimeout + time.Second,
+		},
+		{
+			name:           "pre-kill hold does not extend retry eligibility to kill time",
+			preKill:        3 * time.Second,
+			restart:        time.Second,
+			availableAfter: pollTimeout + 2*time.Second,
+			wantCount:      0,
+			wantMaxElapsed: pollTimeout + time.Second,
+		},
+		{
+			name:           "no row stays a bounded failure after a slow boot",
+			preKill:        3 * time.Second,
+			restart:        30 * time.Second,
+			availableAfter: 2 * pollTimeout,
+			wantCount:      0,
+			wantMaxElapsed: pollTimeout,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				deliveredAt := time.Now().UTC()
+				info := &jetstream.ConsumerInfo{
+					Config:    jetstream.ConsumerConfig{AckWait: ackWait},
+					Delivered: jetstream.SequenceInfo{Stream: storedSeq, Last: &deliveredAt},
+				}
+				_, retryAt, err := firstRetryEligibility(info, storedSeq)
+				if err != nil {
+					t.Fatalf("firstRetryEligibility: %v", err)
+				}
+				time.Sleep(tc.preKill)
+				time.Sleep(tc.restart)
+				ready := time.Now()
+				var obs ledgerPoll
+				pollLedgerRow(retryAt, &obs, func() int {
+					elapsed := time.Since(ready)
+					if obs.attempts == 1 && elapsed != 0 {
+						t.Fatalf("first query delayed by %s after readiness", elapsed)
+					}
+					if elapsed >= tc.wantMaxElapsed {
+						t.Fatalf("query began at %s, deadline %s", elapsed, tc.wantMaxElapsed)
+					}
+					if elapsed < tc.availableAfter {
+						return 0
+					}
+					return 1
+				})
+				if obs.count != tc.wantCount || obs.attempts < 2 || obs.elapsed > tc.wantMaxElapsed {
+					t.Fatalf("count=%d attempts=%d elapsed=%s, want count=%d attempts>=2 elapsed<=%s",
+						obs.count, obs.attempts, obs.elapsed, tc.wantCount, tc.wantMaxElapsed)
+				}
+			})
+		})
+	}
+
+	t.Run("fatal query records attempt and elapsed duration before exit", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var obs ledgerPoll
+			var deferred ledgerPoll
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() { deferred = obs }()
+				calls := 0
+				pollLedgerRow(time.Time{}, &obs, func() int {
+					calls++
+					if calls == 3 {
+						runtime.Goexit()
+					}
+					return 0
+				})
+			}()
+			<-done
+			if deferred.attempts != 3 || deferred.elapsed != 2*pollInterval || deferred.count != 0 {
+				t.Fatalf("aborted poll recorded %+v, want count=0 attempts=3 elapsed=%s", deferred, 2*pollInterval)
+			}
+		})
 	})
 }
