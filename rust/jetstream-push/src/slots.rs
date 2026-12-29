@@ -251,11 +251,15 @@ impl SlotTable {
         if !slot.matches(token, generation) || matches!(slot.state, SlotState::Empty) {
             return false;
         }
-        if slot.waker.take().is_some() {
+        let waker = slot.waker.take();
+        if waker.is_some() {
             self.waker_count -= 1;
         }
         slot.clear();
         self.in_flight -= 1;
+        if let Some(waker) = waker {
+            waker.wake();
+        }
         true
     }
 
@@ -338,28 +342,19 @@ mod tests {
             table.expected(t1.token, t1.generation),
             Some((b"metrics".as_slice(), Some(b"hub".as_slice())))
         );
-        assert!(!table.resolve(
-            t1.token,
-            t1.generation + 1,
-            Ok(ConfirmedAck {
-                sequence: 1,
-                duplicate: false
-            })
-        ));
-        assert!(table.resolve(
-            t1.token,
-            t1.generation,
-            Ok(ConfirmedAck {
-                sequence: 42,
-                duplicate: true
-            })
-        ));
+        let stale_ack = ConfirmedAck {
+            sequence: 1,
+            duplicate: false,
+        };
+        let good_ack = ConfirmedAck {
+            sequence: 42,
+            duplicate: true,
+        };
+        assert!(!table.resolve(t1.token, t1.generation + 1, Ok(stale_ack)));
+        assert!(table.resolve(t1.token, t1.generation, Ok(good_ack)));
         assert_eq!(
             table.take_done(t1.token, t1.generation).unwrap().unwrap(),
-            ConfirmedAck {
-                sequence: 42,
-                duplicate: true
-            }
+            good_ack
         );
         assert_eq!(table.in_flight(), 1);
         assert!(table.cancel(t2.token, t2.generation));
@@ -446,7 +441,9 @@ mod tests {
         assert_eq!(c1.0.load(Ordering::Relaxed), 1);
 
         assert!(table.cancel(t2.token, t2.generation));
+        assert_eq!(c2.0.load(Ordering::Relaxed), 2);
         assert!(table.cancel(t1.token, t1.generation));
+        assert_eq!(c1.0.load(Ordering::Relaxed), 1);
         assert_eq!(table.waker_count, 0);
     }
 
