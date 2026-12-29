@@ -4,6 +4,7 @@ package edgeonboarding
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -214,12 +215,15 @@ func TestEnrollAgentRelativeCertDirMatchesPreflightAndSnapshot(t *testing.T) {
 	} {
 		require.NoError(t, os.Mkdir(certDir+".bak."+ts, 0o700))
 	}
+	bundle, err := io.ReadAll(testAgentBundle(t, ""))
+	require.NoError(t, err)
 
 	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		_, err := testAgentBundle(t, "").WriteTo(w)
-		require.NoError(t, err)
+		if _, err := w.Write(bundle); err != nil {
+			t.Errorf("write agent bundle: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -273,9 +277,12 @@ func TestEnrollAgentIgnoresUnusedReadOnlyOverridesPath(t *testing.T) {
 	require.NoError(t, os.Mkdir(overridesDir, 0o555))
 	t.Cleanup(func() { require.NoError(t, os.Chmod(overridesDir, 0o700)) })
 
+	bundle, err := io.ReadAll(testAgentBundle(t, ""))
+	require.NoError(t, err)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, err := testAgentBundle(t, "").WriteTo(w)
-		require.NoError(t, err)
+		if _, err := w.Write(bundle); err != nil {
+			t.Errorf("write agent bundle: %v", err)
+		}
 	}))
 	defer server.Close()
 

@@ -23,7 +23,7 @@ func preflightAgentDestinations(opts EnrollOptions) error {
 	if err := checkAgentTrustDestination(configDir); err != nil {
 		return err
 	}
-	if err := checkDestinationDir(configDir, true, errAgentDestinationInvalid); err != nil {
+	if err := checkDestinationDir(configDir, errAgentDestinationInvalid); err != nil {
 		return err
 	}
 	if err := checkDestinationTarget(configPath, nil, errAgentDestinationInvalid, false); err != nil {
@@ -39,7 +39,7 @@ func preflightAgentDestinations(opts EnrollOptions) error {
 		if !fileExists(path) {
 			continue
 		}
-		if err := checkDestinationDir(filepath.Dir(path), true, errAgentDestinationInvalid); err != nil {
+		if err := checkDestinationDir(filepath.Dir(path), errAgentDestinationInvalid); err != nil {
 			return err
 		}
 	}
@@ -59,7 +59,7 @@ func checkAgentTrustDestination(configDir string) error {
 		return fmt.Errorf("%w: %w", errAgentDestinationInvalid, err)
 	}
 	dir := filepath.Join(configDir, hostTrustDirName)
-	if err := checkDestinationDir(dir, true, errAgentDestinationInvalid); err != nil {
+	if err := checkDestinationDir(dir, errAgentDestinationInvalid); err != nil {
 		return err
 	}
 	for _, name := range []string{hostTrustCAName, hostTrustIdentityName} {
@@ -90,7 +90,7 @@ func checkAgentCertDestination(certDir string) error {
 	if absCertDir == "" {
 		return fmt.Errorf("%w: certificate directory is required", errAgentDestinationInvalid)
 	}
-	if err := checkDestinationDir(absCertDir, true, errAgentDestinationInvalid); err != nil {
+	if err := checkDestinationDir(absCertDir, errAgentDestinationInvalid); err != nil {
 		return err
 	}
 	hasExisting := false
@@ -117,7 +117,7 @@ func checkAgentCertDestination(certDir string) error {
 		hasExisting = true
 	}
 	if hasExisting {
-		if err := checkDestinationDir(filepath.Dir(absCertDir), true, errAgentDestinationInvalid); err != nil {
+		if err := checkDestinationDir(filepath.Dir(absCertDir), errAgentDestinationInvalid); err != nil {
 			return err
 		}
 	}

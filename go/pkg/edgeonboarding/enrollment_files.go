@@ -100,9 +100,9 @@ func probeDestinationDir(existingDir, requestedDir string, invalid error) error 
 	return nil
 }
 
-func checkDestinationDir(dir string, probe bool, invalid error) error {
+func checkDestinationDir(dir string, invalid error) error {
 	cur, err := existingDestinationDir(dir, invalid)
-	if err != nil || !probe {
+	if err != nil {
 		return err
 	}
 	return probeDestinationDir(cur, dir, invalid)
