@@ -16,8 +16,19 @@ load(":run_id.bzl", "run_id_file")
 
 package(default_visibility = ["//visibility:public"])
 
+py_test(
+    name = "benchmark_runner_test",
+    size = "small",
+    srcs = [
+        "benchmark_runner.py",
+        "benchmark_runner_test.py",
+    ],
+)
+
 exports_files(["recovery_assignment_schema.exs"])
+
 exports_files(["recovery_operation_schema.exs"])
+
 exports_files(["recovery_effect_schema.exs"])
 
 ex_unit_test(
