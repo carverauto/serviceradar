@@ -103,7 +103,16 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
     test "a job that hangs #{name} at its limit, and the next one runs", ctx do
       start_supervised!({JobHealthMonitor, oban: ctx.config})
 
-      start_supervised!({TimeLimit, oban_name: @oban, limit: fn _job -> 300 end, stop_grace: 100})
+      # The watchdog covers the database acknowledgement too. A slow write
+      # by the next job must not trigger the hanging worker's 300ms limit.
+      worker = Oban.Worker.to_string(HangingWorker)
+
+      limit = fn
+        %Job{worker: ^worker} -> 300
+        job -> TimeLimit.limit(job)
+      end
+
+      start_supervised!({TimeLimit, oban_name: @oban, limit: limit, stop_grace: 100})
 
       start_supervised!({Oban, ctx.config})
 
@@ -113,17 +122,25 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
       next = Oban.insert!(@oban, QuickWorker.new(%{}))
       assert_receive {:ran, id} when id == next.id, 10_000
 
+      # Oban records the failed attempt in a separate task. The next worker
+      # can send :ran before either job's state has been persisted.
+      assert eventually(fn -> Repo.reload!(next).state == "completed" end)
+      assert eventually(fn -> Repo.reload!(hung).state == "retryable" end)
+
       assert %Job{state: "retryable", attempt: 1, max_attempts: 3, errors: [error]} =
                Repo.reload!(hung)
 
       assert error["error"] =~ unquote(reason)
 
       # It counts towards the alert for jobs that are interrupted repeatedly.
-      send(JobHealthMonitor, :record)
-      :sys.get_state(JobHealthMonitor, 60_000)
+      assert eventually(fn ->
+               send(JobHealthMonitor, :record)
+               :sys.get_state(JobHealthMonitor, 60_000)
+               match?(%JobHealth{interruptions: 1}, Repo.get(JobHealth, worker))
+             end)
 
       assert %JobHealth{interruptions: 1, last_interruption: interruption} =
-               Repo.get!(JobHealth, Oban.Worker.to_string(HangingWorker))
+               Repo.get!(JobHealth, worker)
 
       assert interruption =~ unquote(reason)
     end

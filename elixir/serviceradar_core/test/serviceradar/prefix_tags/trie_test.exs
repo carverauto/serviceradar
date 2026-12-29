@@ -1,5 +1,6 @@
 defmodule ServiceRadar.PrefixTags.TrieTest do
-  use ExUnit.Case, async: true
+  # Store publishes process-wide snapshots and swap events.
+  use ExUnit.Case, async: false
 
   alias ServiceRadar.PrefixTags.Store
   alias ServiceRadar.PrefixTags.Trie
@@ -135,16 +136,17 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
     end
 
     test "concurrent first-time source registrations keep all sources" do
-      parent = self()
+      # Stop any outstanding writers before on_exit clears the shared store.
+      supervisor = start_supervised!(Task.Supervisor)
 
-      for src <- ["manual", "provider", "ti"] do
-        spawn(fn ->
-          Store.put_rows(src, [%{prefix: "10.0.0.0/8", tags: [src], source: src}])
-          send(parent, :done)
-        end)
-      end
+      writers =
+        for src <- ["manual", "provider", "ti"] do
+          Task.Supervisor.async(supervisor, fn ->
+            Store.put_rows(src, [%{prefix: "10.0.0.0/8", tags: [src], source: src}])
+          end)
+        end
 
-      for _ <- 1..3, do: assert_receive(:done, 2_000)
+      Task.await_many(writers, 10_000)
 
       sources = MapSet.new(Store.sources())
       assert MapSet.subset?(MapSet.new(["manual", "provider", "ti"]), sources)
@@ -235,29 +237,19 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
     end
 
     test "unchanged rows retain the active trie without another swap" do
-      handler_id = "prefix-tags-unchanged-swap-#{System.unique_integer([:positive])}"
-      test_pid = self()
-
-      :telemetry.attach(
-        handler_id,
-        [:serviceradar, :prefix_tags, :swap],
-        fn _event, _measurements, metadata, _config ->
-          send(test_pid, {:prefix_tags_swap, metadata})
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(handler_id) end)
+      event = [:serviceradar, :prefix_tags, :swap]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+      on_exit(fn -> :telemetry.detach(ref) end)
 
       rows = [
         %{prefix: "203.0.113.0/24", tags: ["provider:fixture"], source: "provider"}
       ]
 
       version = Store.put_rows("provider", rows)
-      assert_receive {:prefix_tags_swap, %{source: "provider", version: ^version}}
+      assert_received {^event, ^ref, _, %{source: "provider", version: ^version}}
 
       assert Store.put_rows("provider", rows) == version
-      refute_receive {:prefix_tags_swap, %{source: "provider"}}, 100
+      refute_received {^event, ^ref, _, %{source: "provider"}}
       assert [%{tags: ["provider:fixture"]}] = Store.lookup("203.0.113.10", "provider")
     end
 
