@@ -26,9 +26,12 @@ Falcosidekick should use the dedicated shared cert files:
 
 - **Falco** detects suspicious syscalls and k8s audit events on each node.
 - **Falcosidekick** forwards events to NATS (mTLS) and exports OTLP metrics.
-- The **ServiceRadar telemetry writer** stores raw Falco payloads in
-  `platform.logs` and promotes `Warning` and higher priorities to `platform.ocsf_events`.
-- **Core** evaluates `Critical` and higher promoted events with a seeded stateful alert rule.
+- The **ServiceRadar telemetry writer** writes every valid Falco JSON payload
+  as both a raw log and a promoted OCSF event in the active telemetry store:
+  `serviceradar.logs` and `serviceradar.events` when StarRocks is enabled, or
+  `platform.logs` and `platform.ocsf_events` in CNPG when StarRocks is disabled.
+- **Core** evaluates `Critical` and higher promoted events with a seeded
+  stateful alert rule and stores alert incidents in CNPG (`platform.alerts`).
 
 ## Incident-Based Alerting
 
@@ -310,25 +313,53 @@ kubectl -n <namespace> exec deploy/serviceradar-tools -- \
   nats --context serviceradar sub 'falco.logs'
 ```
 
-### Verify Promoted OCSF Events (Warning+)
+### Verify Promoted OCSF Events
+
+Every valid Falco JSON payload (including `Notice`, `Informational`, and
+`Debug`) is written as both a raw log and a promoted OCSF event. Telemetry is
+written only to the active telemetry store: check StarRocks when
+`analytics.starrocks.enabled` is `true` (CNPG telemetry tables do not receive
+new rows), or CNPG when StarRocks is disabled.
+
+On StarRocks-enabled deployments (`serviceradar.events`):
+
+```bash
+mysql -h <STARROCKS_FE_HOST> -P 9030 -u root -p \
+  -e "SELECT \`time\`, severity, status, message, log_name FROM serviceradar.events WHERE log_provider = 'falco' ORDER BY \`time\` DESC LIMIT 20;"
+```
+
+On CNPG-only deployments (`platform.ocsf_events`):
 
 ```bash
 kubectl -n <namespace> exec cnpg-1 -- psql -U serviceradar -d serviceradar \
-  -c "SELECT time, severity, status, message, log_name FROM ocsf_events WHERE log_provider = 'falco' ORDER BY time DESC LIMIT 20;"
+  -c "SELECT time, severity, status, message, log_name FROM platform.ocsf_events WHERE log_provider = 'falco' ORDER BY time DESC LIMIT 20;"
 ```
 
 ### Verify Raw Log Persistence
 
+On StarRocks-enabled deployments (`serviceradar.logs`):
+
+```bash
+mysql -h <STARROCKS_FE_HOST> -P 9030 -u root -p \
+  -e "SELECT \`timestamp\`, severity_text, body, source FROM serviceradar.logs WHERE source = 'falco' ORDER BY \`timestamp\` DESC LIMIT 20;"
+```
+
+On CNPG-only deployments (`platform.logs`):
+
 ```bash
 kubectl -n <namespace> exec cnpg-1 -- psql -U serviceradar -d serviceradar \
-  -c "SELECT timestamp, severity_text, body, source FROM logs WHERE source = 'falco' ORDER BY timestamp DESC LIMIT 20;"
+  -c "SELECT timestamp, severity_text, body, source FROM platform.logs WHERE source = 'falco' ORDER BY timestamp DESC LIMIT 20;"
 ```
 
 ### Verify Alert Incidents (Critical/Fatal)
 
+The seeded Falco stateful alert rule triggers on `Critical` and higher promoted
+events (`Critical`, `Alert`, and `Emergency`) and always stores alert incidents
+in CNPG (`platform.alerts`), even when StarRocks is enabled:
+
 ```bash
 kubectl -n <namespace> exec cnpg-1 -- psql -U serviceradar -d serviceradar \
-  -c "SELECT id, severity, title, status, metadata->>'incident_occurrence_count' AS occurrences, metadata->>'incident_last_seen_at' AS last_seen FROM alerts ORDER BY created_at DESC LIMIT 20;"
+  -c "SELECT id, severity, title, status, metadata->>'incident_occurrence_count' AS occurrences, metadata->>'incident_last_seen_at' AS last_seen FROM platform.alerts ORDER BY created_at DESC LIMIT 20;"
 ```
 
 ### Trigger a Real Falco Event
@@ -359,7 +390,9 @@ kubectl -n <namespace> logs deploy/serviceradar-log-collector --since=10m | \
 
 Use this path when the ServiceRadar control plane runs with `docker compose`.
 Falco still needs to run on the host or in a Kubernetes cluster that has
-kernel/runtime visibility; the Compose stack acts as the NATS/CNPG/UI sink.
+kernel/runtime visibility; the Compose stack acts as the NATS, telemetry
+storage (CNPG by default, or StarRocks when started with `--profile starrocks`
+and `STARROCKS_ENABLED=true`), and UI sink.
 
 ### Step 1: Start ServiceRadar
 
@@ -440,11 +473,28 @@ Point Falco at `http://127.0.0.1:2801/` if it runs on the Docker host, or at
 
 ### Step 4: Verify Compose Ingestion
 
+Check the JetStream stream and subject:
+
 ```bash
 docker compose exec tools nats --context serviceradar stream info events
 docker compose exec tools nats --context serviceradar sub 'falco.logs'
+```
+
+Then query the active telemetry store. On the default CNPG-only Compose stack
+(`platform.ocsf_events` and `platform.logs`):
+
+```bash
 docker compose exec cnpg psql -U serviceradar -d serviceradar \
   -c "SELECT time, severity, message FROM platform.ocsf_events WHERE log_provider = 'falco' ORDER BY time DESC LIMIT 20;"
+```
+
+When running Compose with `--profile starrocks` and `STARROCKS_ENABLED=true`,
+telemetry is written only to StarRocks (`serviceradar.events` and
+`serviceradar.logs`):
+
+```bash
+docker compose exec starrocks mysql -h 127.0.0.1 -P 9030 -u root -p \
+  -e "SELECT \`time\`, severity, message FROM serviceradar.events WHERE log_provider = 'falco' ORDER BY \`time\` DESC LIMIT 20;"
 ```
 
 ## Troubleshooting
