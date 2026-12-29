@@ -203,13 +203,6 @@ async fn handle_probe_message(
     }
 }
 
-fn remaining_budget(deadline: Instant, step: &str) -> Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .with_context(|| format!("probe timed out before {step}"))
-}
-
 async fn execute_probe_request(
     config: &DaemonConfig,
     nats_client: &async_nats::Client,
@@ -222,7 +215,6 @@ async fn execute_probe_request(
             "unexpected capabilities probe request schema '{schema}'"
         );
     }
-    let deadline = Instant::now() + timeout_dur;
     let redeemed = if let Some(grant_id) = req
         .credential_grant_id
         .as_deref()
@@ -235,8 +227,7 @@ async fn execute_probe_request(
             endpoint: &req.endpoint,
             pool_id: req.pool_id.as_deref().unwrap_or(&config.pool_id),
         };
-        let remaining = remaining_budget(deadline, "credential redemption")?;
-        let (cred, _ttl) = redeem_credential(nats_client, &redeem_req, remaining)
+        let (cred, _ttl) = redeem_credential(nats_client, &redeem_req, timeout_dur)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         Some(cred)
@@ -244,10 +235,8 @@ async fn execute_probe_request(
         None
     };
 
-    let remaining = remaining_budget(deadline, "target resolution")?;
-    let addr = tokio::time::timeout(remaining, tokio::net::lookup_host(&req.endpoint))
+    let addr = tokio::net::lookup_host(&req.endpoint)
         .await
-        .with_context(|| format!("timed out resolving probe target '{}'", req.endpoint))?
         .with_context(|| format!("resolve probe target '{}'", req.endpoint))?
         .next()
         .with_context(|| format!("no address resolved for '{}'", req.endpoint))?;
@@ -275,6 +264,13 @@ async fn execute_probe_request(
     let roots = load_root_store(inline_ca, config.nats_ca_file.as_deref())?;
     let identity = redeemed.as_ref().and_then(|r| r.client_identity_pem());
     let auth = redeemed.as_ref().and_then(|r| r.grpc_auth());
-    let remaining = remaining_budget(deadline, "gNMI Capabilities RPC")?;
-    probe_capabilities(addr, server_name, roots, identity, auth.as_ref(), remaining).await
+    probe_capabilities(
+        addr,
+        server_name,
+        roots,
+        identity,
+        auth.as_ref(),
+        timeout_dur,
+    )
+    .await
 }

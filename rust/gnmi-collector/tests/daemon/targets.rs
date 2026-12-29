@@ -205,19 +205,55 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
             }
         })
         .await??;
+        const POST_RENEWAL_TS_NS: i64 = 1_800_000_000_000_009_999;
+        const POST_RENEWAL_IN_ERRORS: u64 = 777;
+        let before_renewal_seq = metrics_stream.info().await?.state.last_sequence;
         let _ = push_tx.send(peer::ai_fabric_sample_notification_with_ts(
-            1_800_000_000_000_009_999,
-            777,
+            POST_RENEWAL_TS_NS,
+            POST_RENEWAL_IN_ERRORS,
         ));
-        timeout(Duration::from_secs(10), async {
+        let mut next_seq = before_renewal_seq + 1;
+        let post_renewal_seq = timeout(Duration::from_secs(10), async {
             loop {
-                if metrics_stream.info().await?.state.messages > before_renewal_msgs {
-                    break Ok::<_, anyhow::Error>(());
+                let last_seq = metrics_stream.info().await?.state.last_sequence;
+                while next_seq <= last_seq {
+                    let raw = metrics_stream.get_raw_message(next_seq).await?;
+                    let seq = next_seq;
+                    next_seq += 1;
+                    if !raw.subject.as_str().contains("ZGV2aWNlL2FpLTE") {
+                        continue;
+                    }
+                    let batch = <serviceradar_metric_proto::MetricBatch as prost::Message>::decode(
+                        raw.payload.as_ref(),
+                    )?;
+                    assert_eq!(
+                        raw.headers.get("Nats-Msg-Id").map(|v| v.as_str()),
+                        Some(batch.ingress_id.as_str())
+                    );
+                    let matched = batch.metrics.iter().any(|metric| {
+                        metric.name == "gnmi.interface.in_errors"
+                            && metric.points.iter().any(|point| {
+                                point.raw_value == POST_RENEWAL_IN_ERRORS.to_string()
+                                    && point.observed_at_unix_nano == POST_RENEWAL_TS_NS as u64
+                                    && point
+                                        .attributes
+                                        .iter()
+                                        .any(|a| a.key == "interface" && a.value == "Ethernet1/1")
+                            })
+                    });
+                    if matched {
+                        return Ok::<_, anyhow::Error>(seq);
+                    }
                 }
                 sleep(Duration::from_millis(30)).await;
             }
         })
         .await??;
+        assert!(post_renewal_seq > before_renewal_msgs);
+        assert!(
+            events_stream.info().await?.config.no_ack,
+            "post-renewal device batch must be stored before event ACKs are restored"
+        );
         assert_eq!(
             target.subscribe_calls.load(Ordering::SeqCst),
             1,

@@ -252,3 +252,177 @@ async fn wait_for_scans(stream: &mut jetstream::stream::Stream, count: u64) -> R
     })
     .await?
 }
+
+struct DelayedCapabilitiesTarget {
+    delay: Duration,
+}
+
+#[tonic::async_trait]
+impl serviceradar_gnmi_collector::gnmi::g_nmi_server::GNmi for DelayedCapabilitiesTarget {
+    async fn capabilities(
+        &self,
+        _: tonic::Request<serviceradar_gnmi_collector::gnmi::CapabilityRequest>,
+    ) -> std::result::Result<
+        tonic::Response<serviceradar_gnmi_collector::gnmi::CapabilityResponse>,
+        tonic::Status,
+    > {
+        sleep(self.delay).await;
+        Ok(tonic::Response::new(
+            serviceradar_gnmi_collector::gnmi::CapabilityResponse {
+                supported_models: vec![serviceradar_gnmi_collector::gnmi::ModelData {
+                    name: "openconfig-interfaces".into(),
+                    ..Default::default()
+                }],
+                supported_encodings: vec![
+                    serviceradar_gnmi_collector::gnmi::Encoding::Proto as i32,
+                ],
+                g_nmi_version: "0.10.0".into(),
+                ..Default::default()
+            },
+        ))
+    }
+
+    async fn get(
+        &self,
+        _: tonic::Request<serviceradar_gnmi_collector::gnmi::GetRequest>,
+    ) -> std::result::Result<
+        tonic::Response<serviceradar_gnmi_collector::gnmi::GetResponse>,
+        tonic::Status,
+    > {
+        Err(tonic::Status::unimplemented("capabilities only"))
+    }
+
+    async fn set(
+        &self,
+        _: tonic::Request<serviceradar_gnmi_collector::gnmi::SetRequest>,
+    ) -> std::result::Result<
+        tonic::Response<serviceradar_gnmi_collector::gnmi::SetResponse>,
+        tonic::Status,
+    > {
+        Err(tonic::Status::unimplemented("capabilities only"))
+    }
+
+    type SubscribeStream = std::pin::Pin<
+        Box<
+            dyn futures::Stream<
+                    Item = std::result::Result<
+                        serviceradar_gnmi_collector::gnmi::SubscribeResponse,
+                        tonic::Status,
+                    >,
+                > + Send,
+        >,
+    >;
+
+    async fn subscribe(
+        &self,
+        _: tonic::Request<tonic::Streaming<serviceradar_gnmi_collector::gnmi::SubscribeRequest>>,
+    ) -> std::result::Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
+        Err(tonic::Status::unimplemented("capabilities only"))
+    }
+}
+
+#[tokio::test]
+async fn probe_timeout_applies_per_step_not_shared_across_redeem_and_rpc() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let broker = Broker::start().await?;
+        broker
+            .js
+            .create_stream(stream::Config {
+                name: "events".into(),
+                subjects: vec!["events.ocsf.>".into()],
+                ..Default::default()
+            })
+            .await?;
+
+        let key = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let identity = Identity::from_pem(key.cert.pem(), key.signing_key.serialize_pem());
+        let ca_pem = key.cert.pem();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let target_addr = listener.local_addr()?;
+        let server = tokio::spawn(
+            Server::builder()
+                .tls_config(tonic::transport::ServerTlsConfig::new().identity(identity))?
+                .add_service(
+                    serviceradar_gnmi_collector::gnmi::g_nmi_server::GNmiServer::new(
+                        DelayedCapabilitiesTarget {
+                            delay: Duration::from_millis(380),
+                        },
+                    ),
+                )
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        );
+
+        let redeem_calls = Arc::new(AtomicUsize::new(0));
+        let redeem_calls_srv = Arc::clone(&redeem_calls);
+        let mut redeem_sub = broker.client.subscribe(CREDENTIAL_REDEEM_SUBJECT).await?;
+        broker.client.flush().await?;
+        let nats_srv = broker.client.clone();
+        let redeem_task = tokio::spawn(async move {
+            while let Some(msg) = redeem_sub.next().await {
+                let req_json: serde_json::Value =
+                    serde_json::from_slice(&msg.payload).expect("valid redeem request JSON");
+                redeem_calls_srv.fetch_add(1, Ordering::SeqCst);
+                sleep(Duration::from_millis(380)).await;
+                let resp = RedeemedCredential {
+                    ok: Some(true),
+                    schema: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+                    grant_id: req_json["grant_id"].as_str().map(str::to_owned),
+                    device_uid: Some("switch/slow-probe".into()),
+                    endpoint: Some(req_json["endpoint"].as_str().unwrap_or_default().into()),
+                    expires_at: None,
+                    username: Some("netops".into()),
+                    password: Some("synthetic-secret-pw".into()),
+                    token: None,
+                    client_cert_ref: None,
+                    tls_server_name: Some("localhost".into()),
+                    verify_tls: Some(true),
+                    client_cert_pem: None,
+                    client_key_pem: None,
+                    ca_pem: None,
+                    expires_at_unix_ms: 0,
+                    ttl_ms: Some(5_000),
+                    revoked: false,
+                    error: None,
+                };
+                if let Some(reply) = msg.reply {
+                    let _ = nats_srv
+                        .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                        .await;
+                }
+            }
+        });
+
+        let cfg = DaemonConfig {
+            pool_id: "pool-p".into(),
+            nats_url: format!("nats://{}", broker.addr),
+            replica_id: "probe-slow-rep".into(),
+            ..DaemonConfig::default()
+        };
+        let req = ProbeRequest {
+            schema: Some(PROBE_REQUEST_SCHEMA_V1.into()),
+            pool_id: Some("pool-p".into()),
+            endpoint: target_addr.to_string(),
+            device_uid: Some("switch/slow-probe".into()),
+            tls_mode: Some("verified_tls".into()),
+            server_name: Some("localhost".into()),
+            credential_grant_id: Some("grant-slow-1".into()),
+            ca_pem: Some(ca_pem),
+            // Each step (380ms redeem, 380ms RPC) fits in 600ms, while combined (~760ms) exceeds it.
+            timeout_ms: Some(600),
+        };
+        let (report, delivery) = run_probe_and_emit(&cfg, &broker.client, &req).await;
+        redeem_task.abort();
+        server.abort();
+        assert_eq!(redeem_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            report.supported,
+            "expected per-step timeout to succeed, got {:?}: {:?}",
+            report.error_code, report.error_detail
+        );
+        assert!(report.error_code.is_none());
+        delivery?;
+        Ok(())
+    })
+    .await?
+}
