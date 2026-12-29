@@ -420,6 +420,7 @@ pub struct MetricMappingSpec {
 pub enum OnChangeEventKind {
     InterfaceOperStatus,
     BgpSessionState,
+    #[serde(alias = "wjh_hardware_drop")]
     HardwareDropWjh,
 }
 

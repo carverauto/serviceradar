@@ -794,6 +794,11 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 "gnmi_path_pattern": "/interfaces/interface/state/oper-status",
                 "event_kind": "interface_oper_status",
                 "signal": "ocsf_event"
+            },
+            {
+                "gnmi_path_pattern": "/system/wjh/events/event/state/drop-reason",
+                "event_kind": "wjh_hardware_drop",
+                "signal": "ocsf_event"
             }
         ],
         "max_in_flight": 4
@@ -801,6 +806,10 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
     let dp: serviceradar_gnmi_collector::desired::DesiredProfile =
         serde_json::from_value(c1_profile_json).unwrap();
     assert_eq!(dp.preset, Some(ProfilePreset::AiFabricRocev2));
+    assert_eq!(
+        dp.metric_mappings[2].event_kind,
+        Some(OnChangeEventKind::HardwareDropWjh)
+    );
     let c1_compiled = CompiledProfile::compile(
         dp.preset,
         &dp.subscriptions,

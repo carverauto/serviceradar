@@ -1398,7 +1398,7 @@ async fn drive_subscription_with_credentials(
                                 let old_fp = cred_lease.as_ref().map(|l| l.fingerprint);
                                 match redeem_grant_into_lease(config, desired, &new_grant, nats).await {
                                     Ok(new_lease) => {
-                                        let changed = old_fp.is_some() && old_fp != Some(new_lease.fingerprint);
+                                        let changed = old_fp != Some(new_lease.fingerprint);
                                         *cred_lease = Some(new_lease);
                                         if changed {
                                             info!(device_uid = %desired.device_uid, "gNMI KV credential rotated; replacing session");
