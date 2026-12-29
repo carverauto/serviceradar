@@ -32,6 +32,10 @@ import (
 var (
 	errCollectorCredsOperatorSeedMissing = errors.New("operator seed is required to issue missing collector credentials for an existing platform account")
 	errCollectorCredsAccountMissing      = errors.New("existing platform account JWT not found")
+	// ErrPoolIDInvalidSubject indicates a pool ID cannot be embedded in a NATS subject.
+	ErrPoolIDInvalidSubject = errors.New("pool id contains characters disallowed in NATS subjects")
+	// ErrEdgeDomainInvalidSubject indicates an edge domain cannot be embedded in a NATS subject.
+	ErrEdgeDomainInvalidSubject = errors.New("edge domain contains characters disallowed in NATS subjects")
 )
 
 // NatsCollectorCredsHandler handles flags for the nats-collector-creds subcommand.
@@ -91,6 +95,7 @@ func collectorCredSpecs() []collectorCredSpec {
 		{"log-collector", generateLogCollectorCredsWithKey},
 		{"trapd", generateTrapdCredsWithKey},
 		{"bmp-collector", generateBMPCollectorCredsWithKey},
+		{"gnmi-collector", generateGNMICollectorCredsWithKey},
 	}
 }
 
@@ -103,6 +108,7 @@ func writeCollectorCredentials(account, seed string, paths *natsBootstrapPaths) 
 		"log-collector":  &paths.logCollectorCredsPath,
 		"trapd":          &paths.trapdCredsPath,
 		"bmp-collector":  &paths.bmpCollectorCredsPath,
+		"gnmi-collector": &paths.gnmiCollectorCredsPath,
 	}
 
 	for _, service := range collectorCredSpecs() {
@@ -254,4 +260,111 @@ func generateBMPCollectorCredsWithKey(account, accountPublicKey, signingKeySeed 
 		SubscribeAllow: []string{"_INBOX.>"},
 	}
 	return accounts.GenerateUserCredentialsWithSigningKey(account, accountPublicKey, signingKeySeed, "bmp-collector", accounts.CredentialTypeService, permissions, 0)
+}
+
+func generateGNMICollectorCredsWithKey(account, accountPublicKey, signingKeySeed string) (*accounts.UserCredentials, error) {
+	return GenerateGNMICollectorCredsWithSigningKey(account, accountPublicKey, signingKeySeed, "", "")
+}
+
+// GenerateGNMICollectorCredsWithSigningKey issues least-privilege hub NATS user
+// credentials for serviceradar-gnmi-collector, optionally scoped to a specific
+// pool ID.
+func GenerateGNMICollectorCredsWithSigningKey(account, accountPublicKey, signingKeySeed, poolID, edgeDomain string) (*accounts.UserCredentials, error) {
+	permissions, userName, err := GNMICollectorPermissions(poolID, edgeDomain)
+	if err != nil {
+		return nil, err
+	}
+	return accounts.GenerateUserCredentialsWithSigningKey(
+		account,
+		accountPublicKey,
+		signingKeySeed,
+		userName,
+		accounts.CredentialTypeService,
+		permissions,
+		0,
+	)
+}
+
+// GNMICollectorPermissions builds least-privilege NATS permissions for
+// serviceradar-gnmi-collector on either the hub JetStream API ($JS.API) or an
+// edge leaf domain ($JS.<edgeDomain>.API).
+func GNMICollectorPermissions(poolID, edgeDomain string) (*accounts.UserPermissions, string, error) {
+	trimmedPool := strings.TrimSpace(poolID)
+	if trimmedPool != "" && !isSafeSubjectToken(trimmedPool) {
+		return nil, "", fmt.Errorf("%w: %q", ErrPoolIDInvalidSubject, poolID)
+	}
+
+	trimmedDomain := strings.TrimSpace(edgeDomain)
+	if trimmedDomain != "" && !isSafeSubjectToken(trimmedDomain) {
+		return nil, "", fmt.Errorf("%w: %q", ErrEdgeDomainInvalidSubject, edgeDomain)
+	}
+
+	apiPrefix := "$JS.API"
+	if trimmedDomain != "" {
+		apiPrefix = "$JS." + trimmedDomain + ".API"
+	}
+
+	probeSubject := "serviceradar.control.gnmi.probe.>"
+	userName := "gnmi-collector"
+	if trimmedPool != "" {
+		probeSubject = "serviceradar.control.gnmi.probe." + trimmedPool
+		userName = "gnmi-collector-" + trimmedPool
+	}
+
+	publishAllow := slices.Concat(
+		[]string{
+			"metrics.v1.*.gnmi.>",
+			"events.ocsf.gnmi.v1",
+			"events.ocsf.gnmi.>",
+			"events.v1.*.ocsf.gnmi",
+			"serviceradar.control.gnmi.credentials.redeem",
+			apiPrefix + ".INFO",
+			apiPrefix + ".STREAM.INFO.metrics",
+			apiPrefix + ".STREAM.CREATE.metrics",
+			apiPrefix + ".STREAM.UPDATE.metrics",
+			apiPrefix + ".STREAM.INFO.events",
+			apiPrefix + ".STREAM.CREATE.events",
+			apiPrefix + ".STREAM.UPDATE.events",
+			apiPrefix + ".STREAM.CREATE.KV_gnmi_block_leases",
+			apiPrefix + ".STREAM.UPDATE.KV_gnmi_block_leases",
+			"$KV.gnmi_block_leases.>",
+		},
+		gnmiCollectorBucketSubjects(apiPrefix, "KV_serviceradar-gnmi-desired"),
+		gnmiCollectorBucketSubjects(apiPrefix, "KV_gnmi_block_leases"),
+	)
+
+	permissions := &accounts.UserPermissions{
+		PublishAllow: publishAllow,
+		PublishDeny: []string{
+			"$SYS.>",
+			"$KV.serviceradar-gnmi-desired.>",
+			"logs.>",
+			"traps.>",
+			"flows.>",
+			"arancini.>",
+		},
+		SubscribeAllow: []string{
+			"_INBOX.>",
+			probeSubject,
+			"$KV.gnmi_block_leases.>",
+		},
+		SubscribeDeny:  []string{"$SYS.>"},
+		AllowResponses: true,
+		MaxResponses:   16,
+	}
+
+	return permissions, userName, nil
+}
+
+func gnmiCollectorBucketSubjects(apiPrefix, stream string) []string {
+	return []string{
+		apiPrefix + ".STREAM.INFO." + stream,
+		apiPrefix + ".STREAM.MSG.GET." + stream,
+		apiPrefix + ".DIRECT.GET." + stream + ".>",
+		apiPrefix + ".CONSUMER.CREATE." + stream,
+		apiPrefix + ".CONSUMER.CREATE." + stream + ".>",
+		apiPrefix + ".CONSUMER.DELETE." + stream + ".>",
+		"$JS.FC." + stream + ".>",
+		"$JS.ACK." + stream + ".>",
+	}
 }

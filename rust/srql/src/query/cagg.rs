@@ -48,15 +48,17 @@ pub(crate) fn supports_hourly_cagg(entity: &Entity) -> bool {
             | Entity::TimeseriesMetricInterfaceHourly
             | Entity::TimeseriesMetricDiskHourly
             | Entity::SnmpMetrics
+            | Entity::GnmiMetrics
             | Entity::NetperfMetrics
     )
 }
 
 pub(crate) fn cagg_table_for_entity(entity: &Entity) -> Option<&'static str> {
     match entity {
-        Entity::TimeseriesMetrics | Entity::SnmpMetrics | Entity::NetperfMetrics => {
-            Some("timeseries_metrics_hourly")
-        }
+        Entity::TimeseriesMetrics
+        | Entity::SnmpMetrics
+        | Entity::GnmiMetrics
+        | Entity::NetperfMetrics => Some("timeseries_metrics_hourly"),
         Entity::TimeseriesMetricInterfaceHourly => Some("timeseries_metrics_interface_hourly"),
         Entity::TimeseriesMetricDiskHourly => Some("timeseries_metrics_disk_hourly"),
         _ => None,
@@ -76,6 +78,7 @@ pub(crate) fn cagg_column_for_entity(
         | Entity::TimeseriesMetricInterfaceHourly
         | Entity::TimeseriesMetricDiskHourly
         | Entity::SnmpMetrics
+        | Entity::GnmiMetrics
         | Entity::NetperfMetrics => match (agg.as_str(), field.as_str()) {
             ("avg", "value") => Some("avg_value"),
             ("min", "value") => Some("min_value"),

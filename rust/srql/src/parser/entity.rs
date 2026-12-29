@@ -134,6 +134,7 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
             Ok(Entity::TimeseriesMetricDiskHourly)
         }
         "snmp_metrics" | "snmp" => Ok(Entity::SnmpMetrics),
+        "gnmi_metrics" | "gnmi_metric" | "gnmi" => Ok(Entity::GnmiMetrics),
         "otel_trace_summaries" | "trace_summaries" | "traces_summaries" => {
             Ok(Entity::TraceSummaries)
         }

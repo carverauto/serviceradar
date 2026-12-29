@@ -19,10 +19,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
     case srql_module.query(query, %{scope: scope}) do
       {:ok, %{"results" => results}} when is_list(results) and results != [] ->
-        {Enum.filter(results, &is_map/1), nil}
+        gnmi_by_name = load_gnmi_interface_summaries(srql_module, device_uid, scope)
+        merged = merge_gnmi_interfaces(Enum.filter(results, &is_map/1), gnmi_by_name, device_uid)
+        {merged, nil}
 
       {:ok, %{"results" => []}} ->
-        {load_snmp_derived_interfaces(srql_module, device_uid, scope), nil}
+        snmp_rows = load_snmp_derived_interfaces(srql_module, device_uid, scope)
+        gnmi_by_name = load_gnmi_interface_summaries(srql_module, device_uid, scope)
+        {merge_gnmi_interfaces(snmp_rows, gnmi_by_name, device_uid), nil}
 
       {:ok, other} ->
         {[], "unexpected SRQL response: #{inspect(other)}"}
@@ -46,11 +50,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         true
 
       {:ok, false} ->
-        cheap_or_srql_snmp_present?(srql_module, device_uid, scope)
+        cheap_or_srql_snmp_present?(srql_module, device_uid, scope) or
+          cheap_or_srql_gnmi_present?(srql_module, device_uid, scope)
 
       :error ->
         srql_inventory_present?(srql_module, device_uid, scope) or
-          snmp_metrics_present?(srql_module, device_uid, scope)
+          snmp_metrics_present?(srql_module, device_uid, scope) or
+          gnmi_metrics_present?(srql_module, device_uid, scope)
     end
   end
 
@@ -144,6 +150,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     %{
       has_favorited: false,
       panels: [],
+      gnmi_extra_panels: [],
+      gnmi_gauges: [],
       error: nil,
       favorited_count: 0,
       action: nil
@@ -238,10 +246,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   needs a discovered counter to poll, unless collection is on and is being turned off.
   """
   def metrics_editable?(%{"inferred_from_metrics" => true}, _enable?), do: false
+  def metrics_editable?(%{"inferred_from_gnmi" => true}, _enable?), do: false
 
   def metrics_editable?(iface, enable?),
     do:
-      (not enable? and iface["metrics_enabled"] == true) or MetricsQuery.source(iface) == :sysmon or
+      (not enable? and iface["metrics_enabled"] == true) or MetricsQuery.source(iface) in [:sysmon, :gnmi] or
         InterfaceMetrics.pollable_names(iface["available_metrics"]) != []
 
   def metrics_editable_uids(interfaces, enable?) do
@@ -431,25 +440,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       interfaces
       |> Enum.filter(fn iface ->
         if_index = Map.get(iface, "if_index")
+        source = MetricsQuery.source(iface)
+        uid = Map.get(iface, "interface_uid")
 
-        is_integer(if_index) and
-          favorited_interface?(favorited_uids, Map.get(iface, "interface_uid"), if_index)
+        (source == :gnmi and is_binary(uid) and MapSet.member?(favorited_uids, uid)) or
+          (is_integer(if_index) and favorited_interface?(favorited_uids, uid, if_index))
       end)
       |> Enum.map(fn iface ->
         if_speed_bps = InterfaceMetrics.link_speed_bps(iface)
         if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
         source = MetricsQuery.source(iface)
         if_index = Map.get(iface, "if_index")
+        iface_name = Map.get(iface, "if_name") || Map.get(iface, "if_descr") || "Interface #{if_index}"
 
         %{
           source: source,
           hidden: Map.get(iface, "metrics_enabled") == false,
           collectable: metrics_editable?(iface, true),
-          enabled: favorited_interface?(enabled_favorited, Map.get(iface, "interface_uid"), if_index),
+          enabled:
+            (source == :gnmi and MapSet.member?(enabled_favorited, Map.get(iface, "interface_uid"))) or
+              (is_integer(if_index) and
+                 favorited_interface?(enabled_favorited, Map.get(iface, "interface_uid"), if_index)),
           if_index: if_index,
-          name:
-            Map.get(iface, "if_name") || Map.get(iface, "if_descr") ||
-              "Interface #{if_index}",
+          if_name: iface_name,
+          name: iface_name,
+          speed_bps: if_speed_bps,
           max_speed_bytes_per_sec: if_speed_bytes_per_sec,
           reference_lines: interface_reference_lines(iface, if_speed_bytes_per_sec),
           metrics_selected: favorite_metrics(Map.get(iface, "metrics_selected") || [], source)
@@ -460,24 +475,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       %{
         has_favorited: total_favorited > 0,
         panels: [],
+        gnmi_extra_panels: [],
+        gnmi_gauges: [],
         error: nil,
         favorited_count: total_favorited,
         action: nil,
-        message: "No interface metrics available. Check that the favorited interfaces have an interface index."
+        message:
+          "No interface metrics available. Check that the favorited interfaces have an interface index or gNMI interface name."
       }
     else
-      {all_panels, errors} =
-        Enum.reduce(favorited_interfaces, {[], []}, fn fav_iface, {panels_acc, errs} ->
-          query_interface_metrics(srql_module, device_uid, fav_iface, scope, panels_acc, errs)
+      {all_panels, gnmi_extra_panels, gnmi_gauges, errors} =
+        Enum.reduce(favorited_interfaces, {[], [], [], []}, fn fav_iface, {panels_acc, extra_acc, gauges_acc, errs} ->
+          query_interface_metrics(
+            srql_module,
+            device_uid,
+            fav_iface,
+            scope,
+            panels_acc,
+            extra_acc,
+            gauges_acc,
+            errs
+          )
         end)
 
-      {sysmon_favorites, snmp_favorites} = Enum.split_with(favorited_interfaces, &(&1.source == :sysmon))
+      {sysmon_favorites, other_favorites} =
+        Enum.split_with(favorited_interfaces, &(&1.source == :sysmon))
+
+      {gnmi_favorites, snmp_favorites} =
+        Enum.split_with(other_favorites, &(&1.source == :gnmi))
 
       cond do
-        all_panels != [] ->
+        all_panels != [] or gnmi_extra_panels != [] ->
           %{
             has_favorited: total_favorited > 0,
             panels: all_panels,
+            gnmi_extra_panels: gnmi_extra_panels,
+            gnmi_gauges: gnmi_gauges,
             error: nil,
             favorited_count: total_favorited,
             action: nil
@@ -487,15 +520,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           %{
             has_favorited: total_favorited > 0,
             panels: [],
+            gnmi_extra_panels: [],
+            gnmi_gauges: [],
             error: "Failed to load metrics: #{Enum.join(Enum.uniq(errors), "; ")}",
             favorited_count: total_favorited,
             action: nil
+          }
+
+        snmp_favorites == [] and gnmi_favorites != [] ->
+          %{
+            has_favorited: total_favorited > 0,
+            panels: [],
+            gnmi_extra_panels: [],
+            gnmi_gauges: gnmi_gauges,
+            error: nil,
+            favorited_count: total_favorited,
+            action: :gnmi,
+            message: "No gNMI samples yet for these favorited interfaces in the last 24 hours."
           }
 
         snmp_favorites == [] and Enum.all?(sysmon_favorites, & &1.hidden) ->
           %{
             has_favorited: true,
             panels: [],
+            gnmi_extra_panels: [],
+            gnmi_gauges: [],
             error: nil,
             favorited_count: total_favorited,
             action: :sysmon,
@@ -506,6 +555,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           %{
             has_favorited: true,
             panels: [],
+            gnmi_extra_panels: [],
+            gnmi_gauges: [],
             error: nil,
             favorited_count: total_favorited,
             action: :sysmon,
@@ -516,6 +567,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           %{
             has_favorited: total_favorited > 0,
             panels: [],
+            gnmi_extra_panels: [],
+            gnmi_gauges: [],
             error: nil,
             favorited_count: total_favorited,
             action: :discover,
@@ -526,6 +579,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           %{
             has_favorited: total_favorited > 0,
             panels: [],
+            gnmi_extra_panels: [],
+            gnmi_gauges: [],
             error: nil,
             favorited_count: total_favorited,
             action: :enable_favorited_metrics,
@@ -536,6 +591,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
           %{
             has_favorited: total_favorited > 0,
             panels: [],
+            gnmi_extra_panels: [],
+            gnmi_gauges: [],
             error: nil,
             favorited_count: total_favorited,
             action: nil,
@@ -545,31 +602,189 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     end
   end
 
-  defp query_interface_metrics(_srql_module, _device_uid, %{source: :sysmon, hidden: true}, _scope, panels, errs),
-    do: {panels, errs}
+  defp query_interface_metrics(
+         _srql_module,
+         _device_uid,
+         %{source: :sysmon, hidden: true},
+         _scope,
+         panels,
+         extra,
+         gauges,
+         errs
+       ), do: {panels, extra, gauges, errs}
 
-  defp query_interface_metrics(srql_module, device_uid, fav_iface, scope, panels_acc, errs) do
+  defp query_interface_metrics(srql_module, device_uid, fav_iface, scope, panels_acc, extra_acc, gauges_acc, errs) do
     case query_interface_metric_panels(srql_module, device_uid, fav_iface, scope, []) do
-      {:ok, panels} -> {panels_acc ++ panels, errs}
-      {:empty, _query} -> {panels_acc, errs}
-      {:error, error} -> {panels_acc, [error | errs]}
+      {:ok, panels, extra_panels, gauge_info} ->
+        {panels_acc ++ panels, extra_acc ++ extra_panels, maybe_append_gauge(gauges_acc, gauge_info), errs}
+
+      {:ok, panels} ->
+        {panels_acc ++ panels, extra_acc, gauges_acc, errs}
+
+      {:empty, _query} ->
+        {panels_acc, extra_acc, gauges_acc, errs}
+
+      {:error, error} ->
+        {panels_acc, extra_acc, gauges_acc, [error | errs]}
     end
   end
 
+  defp maybe_append_gauge(list, nil), do: list
+  defp maybe_append_gauge(list, gauge), do: list ++ [gauge]
+
   defp query_interface_metric_panels(srql_module, device_uid, fav_iface, scope, opts) do
-    %{
-      if_index: if_index,
-      name: iface_name,
-      max_speed_bytes_per_sec: _max_speed,
-      reference_lines: reference_lines,
-      metrics_selected: metrics_selected,
-      source: source
-    } = normalize_metric_interface(fav_iface)
-
+    normalized = normalize_metric_interface(fav_iface)
     query_opts = Keyword.take(opts, [:time_range, :bucket])
-    query = MetricsQuery.build_counter_query(device_uid, if_index, metrics_selected, source, query_opts)
 
-    fetch_metric_panels(srql_module, query, scope, iface_name, if_index, reference_lines)
+    case normalized.source do
+      :gnmi ->
+        query_gnmi_interface_panels(srql_module, device_uid, normalized, scope, query_opts)
+
+      source ->
+        query =
+          MetricsQuery.build_counter_query(
+            device_uid,
+            normalized.if_index,
+            normalized.metrics_selected,
+            source,
+            query_opts
+          )
+
+        fetch_metric_panels(
+          srql_module,
+          query,
+          scope,
+          normalized.name,
+          normalized.if_index,
+          normalized.reference_lines
+        )
+    end
+  end
+
+  defp query_gnmi_interface_panels(srql_module, device_uid, iface, scope, query_opts) do
+    iface_name = iface.if_name || iface.name
+    counter_query = MetricsQuery.build_gnmi_counter_query(device_uid, iface_name, iface.metrics_selected, query_opts)
+    mtu_query = MetricsQuery.build_gnmi_gauge_query(device_uid, iface_name, ["gnmi.interface.mtu"], query_opts)
+    qos_query = MetricsQuery.build_gnmi_qos_query(device_uid, iface_name, query_opts)
+    optics_query = MetricsQuery.build_gnmi_optics_query(device_uid, iface_name, query_opts)
+
+    counter_res = fetch_gnmi_panels(srql_module, counter_query, scope, "#{iface_name} (gNMI)", iface.reference_lines)
+
+    qos_panels =
+      fetch_optional_gnmi_panels(srql_module, qos_query, scope, "#{iface_name} · RoCEv2 QoS", "gnmi-qos-#{iface_name}")
+
+    optics_panels =
+      fetch_optional_gnmi_panels(
+        srql_module,
+        optics_query,
+        scope,
+        "#{iface_name} · Optics DOM",
+        "gnmi-optics-#{iface_name}"
+      )
+
+    mtu = fetch_gnmi_mtu(srql_module, mtu_query, scope)
+
+    extra_panels = qos_panels ++ optics_panels
+
+    case counter_res do
+      {:ok, panels, latest_bps} ->
+        utilization = MetricsQuery.link_utilization_pct(latest_bps, %{speed_bps: iface.speed_bps})
+
+        gauge_info =
+          if is_integer(mtu) or is_float(utilization) do
+            %{
+              interface: iface_name,
+              mtu: mtu,
+              utilization_pct: utilization,
+              speed_bps: iface.speed_bps
+            }
+          end
+
+        {:ok, panels, extra_panels, gauge_info}
+
+      {:empty, _} when extra_panels != [] or is_integer(mtu) ->
+        gauge_info =
+          if is_integer(mtu) do
+            %{interface: iface_name, mtu: mtu, utilization_pct: nil, speed_bps: iface.speed_bps}
+          end
+
+        {:ok, [], extra_panels, gauge_info}
+
+      other ->
+        other
+    end
+  end
+
+  defp fetch_gnmi_panels(_srql_module, nil, _scope, _label, _reference_lines), do: {:empty, nil}
+
+  defp fetch_gnmi_panels(srql_module, query, scope, label, reference_lines) do
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
+        panels =
+          MetricsPanels.from_srql(response,
+            chart_mode: :combined,
+            interface_label: label,
+            max_speed_bytes_per_sec: nil,
+            reference_lines: reference_lines
+          )
+
+        latest_bps = latest_gnmi_octet_rate(results)
+        {:ok, panels, latest_bps}
+
+      {:ok, %{"results" => []}} ->
+        {:empty, query}
+
+      {:error, reason} ->
+        {:error, format_error(reason)}
+
+      _ ->
+        {:empty, query}
+    end
+  end
+
+  defp fetch_optional_gnmi_panels(_srql_module, nil, _scope, _label, _id), do: []
+
+  defp fetch_optional_gnmi_panels(srql_module, query, scope, label, id) do
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
+        MetricsPanels.from_srql(response,
+          id: id,
+          chart_mode: :combined,
+          interface_label: label,
+          max_speed_bytes_per_sec: nil
+        )
+
+      _ ->
+        []
+    end
+  end
+
+  defp fetch_gnmi_mtu(_srql_module, nil, _scope), do: nil
+
+  defp fetch_gnmi_mtu(srql_module, query, scope) do
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => results}} when is_list(results) ->
+        MetricsQuery.extract_latest_mtu(results)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp latest_gnmi_octet_rate(results) when is_list(results) do
+    results
+    |> Enum.filter(fn row ->
+      is_map(row) and
+        (row["metric_name"] in ["gnmi.interface.in_octets", "gnmi.interface.out_octets"] or
+           row["series"] in ["gnmi.interface.in_octets", "gnmi.interface.out_octets"]) and
+        is_number(row["value"]) and row["value"] >= 0
+    end)
+    |> Enum.sort_by(& &1["timestamp"], :desc)
+    |> List.first()
+    |> case do
+      %{"value" => val} -> val
+      _ -> nil
+    end
   end
 
   defp fetch_metric_panels(_, nil, _, _, _, _), do: {:empty, nil}
@@ -594,7 +809,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp normalize_metric_interface(%{if_index: _if_index} = iface) do
     Map.merge(
       %{
+        if_name: Map.get(iface, :if_name) || Map.get(iface, :name) || "Interface #{iface.if_index}",
         name: "Interface #{iface.if_index}",
+        speed_bps: Map.get(iface, :speed_bps),
         max_speed_bytes_per_sec: nil,
         reference_lines: [],
         metrics_selected: [],
@@ -608,10 +825,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     if_speed_bps = InterfaceMetrics.link_speed_bps(iface)
     if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
     if_index = interface_if_index(iface)
+    if_name = Map.get(iface, "if_name") || Map.get(iface, "if_descr") || "Interface #{if_index}"
 
     %{
       if_index: if_index,
-      name: Map.get(iface, "if_name") || Map.get(iface, "if_descr") || "Interface #{if_index}",
+      if_name: if_name,
+      name: if_name,
+      speed_bps: if_speed_bps,
       max_speed_bytes_per_sec: if_speed_bytes_per_sec,
       reference_lines: interface_reference_lines(iface, if_speed_bytes_per_sec),
       metrics_selected: Map.get(iface, "metrics_selected") || Map.get(iface, :metrics_selected) || [],
@@ -868,6 +1088,178 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       {:ok, %{"results" => results}} when is_list(results) and results != [] -> true
       _ -> false
     end
+  end
+
+  defp cheap_or_srql_gnmi_present?(srql_module, device_uid, scope) do
+    case cheap_gnmi_present?(device_uid) do
+      {:ok, present} -> present
+      :error -> gnmi_metrics_present?(srql_module, device_uid, scope)
+    end
+  end
+
+  defp cheap_gnmi_present?(device_uid) when is_binary(device_uid) and device_uid != "" do
+    MetricConsumers.fetch(
+      cnpg: fn ->
+        interpret_exists(fn ->
+          Repo.query(
+            """
+            SELECT 1
+            FROM platform.timeseries_metrics
+            WHERE device_id = $1
+              AND metric_type = 'gnmi'
+              AND timestamp > now() - interval '24 hours'
+            LIMIT 1
+            """,
+            [device_uid]
+          )
+        end)
+      end,
+      starrocks: fn -> :error end
+    )
+  end
+
+  defp cheap_gnmi_present?(_device_uid), do: {:ok, false}
+
+  defp gnmi_metrics_present?(srql_module, device_uid, scope) do
+    query =
+      "in:gnmi_metrics device_id:\"#{escape_value(device_uid)}\" time:#{@snmp_presence_window} limit:1"
+
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => results}} when is_list(results) and results != [] -> true
+      _ -> false
+    end
+  rescue
+    FunctionClauseError -> false
+  end
+
+  def load_gnmi_interface_summaries(srql_module, device_uid, scope) do
+    query =
+      Enum.join(
+        [
+          "in:gnmi_metrics",
+          ~s(device_id:"#{escape_value(device_uid)}"),
+          "time:#{@snmp_presence_window}",
+          "sort:timestamp:desc",
+          "limit:#{@interfaces_limit}"
+        ],
+        " "
+      )
+
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => rows}} when is_list(rows) ->
+        rows
+        |> Enum.filter(&is_map/1)
+        |> Enum.reduce(%{}, fn row, acc ->
+          iface_name = gnmi_row_interface(row)
+
+          if is_binary(iface_name) and iface_name != "" do
+            ts = row["timestamp"] || row["time"]
+            metric = row["metric_name"]
+
+            Map.update(
+              acc,
+              iface_name,
+              %{
+                name: iface_name,
+                last_observed_at: ts,
+                metrics: if(is_binary(metric), do: [metric], else: [])
+              },
+              fn existing ->
+                %{
+                  name: iface_name,
+                  last_observed_at: existing.last_observed_at || ts,
+                  metrics:
+                    if(is_binary(metric) and metric not in existing.metrics,
+                      do: [metric | existing.metrics],
+                      else: existing.metrics
+                    )
+                }
+              end
+            )
+          else
+            acc
+          end
+        end)
+
+      _ ->
+        %{}
+    end
+  rescue
+    FunctionClauseError -> %{}
+  end
+
+  defp gnmi_row_interface(row) do
+    get_in(row, ["tags", "interface"]) || row["interface"]
+  end
+
+  def merge_gnmi_interfaces(interfaces, srql_module, device_uid, scope) do
+    gnmi_by_name = load_gnmi_interface_summaries(srql_module, device_uid, scope)
+    merge_gnmi_interfaces(interfaces, gnmi_by_name, device_uid)
+  end
+
+  def merge_gnmi_interfaces(interfaces, gnmi_by_name, _device_uid) when map_size(gnmi_by_name) == 0 do
+    interfaces
+  end
+
+  def merge_gnmi_interfaces(interfaces, gnmi_by_name, device_uid) do
+    {updated, seen} =
+      Enum.map_reduce(interfaces, MapSet.new(), fn iface, seen_acc ->
+        key =
+          Enum.find([Map.get(iface, "if_name"), Map.get(iface, "if_descr")], fn candidate ->
+            is_binary(candidate) and Map.has_key?(gnmi_by_name, candidate)
+          end)
+
+        case key && Map.get(gnmi_by_name, key) do
+          nil ->
+            {iface, seen_acc}
+
+          gnmi_info ->
+            annotated =
+              iface
+              |> Map.put("gnmi_available", true)
+              |> Map.put("telemetry_source", "gnmi")
+              |> Map.put("gnmi_last_observed_at", gnmi_info.last_observed_at)
+              |> Map.put("gnmi_metrics_available", Enum.reverse(gnmi_info.metrics))
+
+            {annotated, MapSet.put(seen_acc, key)}
+        end
+      end)
+
+    extra =
+      gnmi_by_name
+      |> Enum.reject(fn {name, _info} -> MapSet.member?(seen, name) end)
+      |> Enum.sort_by(fn {name, _info} -> name end)
+      |> Enum.map(fn {name, info} ->
+        %{
+          "device_id" => device_uid,
+          "interface_uid" => "gnmi:#{name}",
+          "if_index" => nil,
+          "if_name" => name,
+          "if_descr" => "gNMI #{name}",
+          "telemetry_source" => "gnmi",
+          "gnmi_available" => true,
+          "gnmi_last_observed_at" => info.last_observed_at,
+          "gnmi_metrics_available" => Enum.reverse(info.metrics),
+          "inferred_from_gnmi" => true,
+          "timestamp" => info.last_observed_at
+        }
+      end)
+
+    updated ++ extra
+  end
+
+  @doc "Loads gNMI candidate metadata and compiled target assignment context for `device_uid`."
+  def load_gnmi_context(scope, device_uid, device_row \\ nil) do
+    candidate = get_in(device_row || %{}, ["metadata", "gnmi_candidate"])
+    assignments = ServiceRadarWebNG.Gnmi.assignments_for_device(scope, device_uid)
+    primary = List.first(assignments)
+
+    %{
+      candidate: if(is_map(candidate) and candidate["detected"] == true, do: candidate),
+      assignment: primary,
+      assignments: assignments,
+      capabilities: primary && primary.capabilities_cache
+    }
   end
 
   defp load_snmp_derived_interfaces(srql_module, device_uid, scope) do

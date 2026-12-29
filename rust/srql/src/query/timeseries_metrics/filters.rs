@@ -190,6 +190,8 @@ pub(super) fn build_stats_filter_clause(
         "device_id" => Ok(Some(build_text_clause("device_id", filter)?)),
         "target_device_ip" => Ok(Some(build_text_clause("target_device_ip", filter)?)),
         "partition" => Ok(Some(build_text_clause("partition", filter)?)),
+        "interface" => Ok(Some(build_text_clause(&tag_expr("interface"), filter)?)),
+        "collector_id" => Ok(Some(build_text_clause(&tag_expr("producer_id"), filter)?)),
         field if field.starts_with("tags.") => {
             let key = tag_key(field)?;
             Ok(Some(build_text_clause(&tag_expr(&key), filter)?))
@@ -227,6 +229,12 @@ pub(super) fn tag_expr(key: &str) -> String {
 /// tag branch revalidates the key here rather than trusting that parsing
 /// already did.
 pub(super) fn group_sql_expr(field: &str) -> Result<String> {
+    if field == "interface" {
+        return Ok(tag_expr("interface"));
+    }
+    if field == "collector_id" {
+        return Ok(tag_expr("producer_id"));
+    }
     if field.starts_with("tags.") {
         return Ok(tag_expr(&tag_key(field)?));
     }

@@ -210,7 +210,8 @@ impl QueryEngine {
                 | Entity::TimeseriesMetrics
                 | Entity::TimeseriesMetricInterfaceHourly
                 | Entity::TimeseriesMetricDiskHourly
-                | Entity::SnmpMetrics => timeseries_metrics::execute(&mut conn, &plan).await?,
+                | Entity::SnmpMetrics
+                | Entity::GnmiMetrics => timeseries_metrics::execute(&mut conn, &plan).await?,
                 Entity::CpuMetrics
                 | Entity::MemoryMetrics
                 | Entity::DiskMetrics

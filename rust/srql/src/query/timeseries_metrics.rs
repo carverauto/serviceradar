@@ -146,6 +146,7 @@ struct TimeseriesStatsPayload {
 
 const RPERF_METRIC_TYPE: &str = "rperf";
 const SNMP_METRIC_TYPE: &str = "snmp";
+const GNMI_METRIC_TYPE: &str = "gnmi";
 const INTERFACE_HOURLY_TABLE: &str = "timeseries_metrics_interface_hourly";
 const DISK_HOURLY_TABLE: &str = "timeseries_metrics_disk_hourly";
 
@@ -313,6 +314,7 @@ fn ensure_entity(plan: &QueryPlan) -> Result<MetricScope<'static>> {
     match plan.entity {
         Entity::TimeseriesMetrics => Ok(MetricScope::Any),
         Entity::SnmpMetrics => Ok(MetricScope::Forced(SNMP_METRIC_TYPE)),
+        Entity::GnmiMetrics => Ok(MetricScope::Forced(GNMI_METRIC_TYPE)),
         Entity::NetperfMetrics => Ok(MetricScope::Forced(RPERF_METRIC_TYPE)),
         _ => Err(ServiceError::InvalidRequest(
             "entity not supported by timeseries metrics query".into(),

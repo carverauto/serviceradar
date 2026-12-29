@@ -206,7 +206,7 @@ func defaultCollectorRenewRetryPolicy() collectorRetryPolicy {
 	}
 }
 
-// CollectorHandler parses `srctl collector <enroll|renew> ...` subcommands.
+// CollectorHandler parses `srctl collector <enroll|renew|render|create> ...` subcommands.
 type CollectorHandler struct{}
 
 // Parse parses arguments for the collector subcommand.
@@ -216,23 +216,51 @@ func (CollectorHandler) Parse(args []string, cfg *CmdConfig) error {
 	}
 
 	action := strings.ToLower(strings.TrimSpace(args[0]))
-	cc := &CollectorConfig{Action: action}
+	cfg.CollectorCommand = action
 
 	switch action {
 	case collectorActionEnroll:
+		if isGNMICollectorEnrollArgs(args[1:]) {
+			return parseCollectorFlags("collector "+action, args[1:], cfg)
+		}
+		cc := &CollectorConfig{Action: action}
 		if err := parseCollectorEnrollFlags(args[1:], cc); err != nil {
 			return err
 		}
+		cfg.Collector = cc
+		return nil
 	case collectorActionRenew:
+		cc := &CollectorConfig{Action: action}
 		if err := parseCollectorRenewFlags(args[1:], cc); err != nil {
 			return err
 		}
+		cfg.Collector = cc
+		return nil
+	case collectorCommandRender, collectorCommandCreate:
+		return parseCollectorFlags("collector "+action, args[1:], cfg)
 	default:
-		return fmt.Errorf("%w: %s (expected enroll or renew)", errCollectorUnknownAction, action)
+		return fmt.Errorf("%w: %s (expected enroll, renew, render, or create)", errCollectorUnknownAction, action)
 	}
+}
 
-	cfg.Collector = cc
-	return nil
+func isGNMICollectorEnrollArgs(args []string) bool {
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name := strings.TrimLeft(arg, "-")
+		if idx := strings.IndexByte(name, '='); idx >= 0 {
+			name = name[:idx]
+		}
+		switch name {
+		case "pool-id", "replica-id", "target-nats", "edge-site", "nats-url",
+			"ha-pair", "replicas", "desired-bucket", "lease-bucket", "partition",
+			"output", "config-dir", "config-file", "cert-dir", "creds-dir",
+			"api-key", "bearer", "force":
+			return true
+		}
+	}
+	return false
 }
 
 func parseCollectorEnrollFlags(args []string, cc *CollectorConfig) error {
@@ -312,22 +340,35 @@ func parseCollectorRenewFlags(args []string, cc *CollectorConfig) error {
 	return nil
 }
 
-// RunCollectorCommand dispatches `srctl collector <enroll|renew>`.
+// RunCollectorCommand dispatches `srctl collector <enroll|renew|render|create>`.
 func RunCollectorCommand(cfg *CmdConfig) error {
-	if cfg == nil || cfg.Collector == nil {
+	if cfg == nil {
 		return errCollectorActionRequired
 	}
 
-	ctx, cancel := notifyShutdownSignals()
-	defer cancel()
+	if cfg.Collector != nil {
+		ctx, cancel := notifyShutdownSignals()
+		defer cancel()
 
-	switch cfg.Collector.Action {
-	case collectorActionEnroll:
-		return RunCollectorEnroll(ctx, cfg.Collector)
-	case collectorActionRenew:
-		return RunCollectorRenew(ctx, cfg.Collector)
+		switch cfg.Collector.Action {
+		case collectorActionEnroll:
+			return RunCollectorEnroll(ctx, cfg.Collector)
+		case collectorActionRenew:
+			return RunCollectorRenew(ctx, cfg.Collector)
+		default:
+			return fmt.Errorf("%w: %s", errCollectorUnknownAction, cfg.Collector.Action)
+		}
+	}
+
+	switch cfg.CollectorCommand {
+	case collectorCommandEnroll:
+		return runCollectorEnroll(cfg)
+	case collectorCommandRender:
+		return runCollectorRender(cfg)
+	case collectorCommandCreate:
+		return runCollectorCreate(cfg)
 	default:
-		return fmt.Errorf("%w: %s", errCollectorUnknownAction, cfg.Collector.Action)
+		return errCollectorActionRequired
 	}
 }
 

@@ -745,4 +745,18 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
       end
     end
   end
+
+  test "gnmi_metrics and its aliases require observability.metrics.view and resolve to Catalog" do
+    metrics_scope = %Scope{user: nil, permissions: MapSet.new(["observability.metrics.view"])}
+    devices_scope = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
+
+    for alias_name <- ~w(gnmi_metrics gnmi_metric gnmi) do
+      assert {:ok, "observability.metrics.view"} = EntityAccess.permission_for_entity(alias_name)
+      assert :ok = EntityAccess.authorize("in:#{alias_name} limit:1", metrics_scope)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{alias_name} limit:1", devices_scope)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{alias_name} limit:1", nil)
+      assert Catalog.entity(alias_name).id == "gnmi_metrics"
+      assert {:ok, _ast} = Native.parse_ast("in:#{alias_name} limit:1")
+    end
+  end
 end

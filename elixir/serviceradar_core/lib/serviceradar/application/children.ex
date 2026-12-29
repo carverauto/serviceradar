@@ -341,6 +341,13 @@ defmodule ServiceRadar.Application.Children do
     end
   end
 
+  def gnmi_credential_redeem_responder_child do
+    if repo_enabled?() and nats_enabled?() and
+         Application.get_env(:serviceradar_core, :status_handler_enabled, false) do
+      ServiceRadar.Gnmi.CredentialRedeemResponder
+    end
+  end
+
   def event_batcher_child do
     if event_batcher_enabled?() do
       ServiceRadar.Infrastructure.EventBatcher

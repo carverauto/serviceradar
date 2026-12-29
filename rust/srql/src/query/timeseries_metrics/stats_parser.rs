@@ -242,7 +242,7 @@ pub(super) fn parse_timeseries_group(raw: &str) -> Result<TimeseriesGroupSpec> {
         .to_lowercase();
     match field.as_str() {
         "gateway_id" | "agent_id" | "series_key" | "metric_name" | "metric_type" | "device_id"
-        | "unit" | "partition" | "target_device_ip" | "if_index" => {
+        | "unit" | "partition" | "target_device_ip" | "if_index" | "interface" | "collector_id" => {
             Ok(TimeseriesGroupSpec { field })
         }
         // `tags.<key>` groups on a single-level JSONB extraction. tag_key

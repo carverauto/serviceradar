@@ -301,6 +301,7 @@ defmodule ServiceRadar.Credentials.CredentialRotation do
   end
 
   defp consumer_kind(%{provider: "snmp"}), do: :snmp
+  defp consumer_kind(%{provider: "gnmi"}), do: :gnmi
   defp consumer_kind(_secret), do: :plugin
 
   defp default_profile_for(provider, actor) do

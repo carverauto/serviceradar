@@ -185,6 +185,7 @@ fn validate_other_rollup_request(
             | Entity::AttributedFlows
             | Entity::TimeseriesMetrics
             | Entity::SnmpMetrics
+            | Entity::GnmiMetrics
             | Entity::NetperfMetrics
     ) {
         return Err(ServiceError::InvalidRequest(

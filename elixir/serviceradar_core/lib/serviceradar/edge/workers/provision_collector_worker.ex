@@ -27,6 +27,7 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsCredential
+  alias ServiceRadar.Gnmi.CollectorBundle
   alias ServiceRadar.NATS.AccountClient
   alias ServiceRadar.Oban.Router
   alias ServiceRadar.Repo
@@ -126,7 +127,11 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
 
   # Private helpers
 
+  # BMP requires managed component mTLS enrollment rather than legacy NATS creds.
+  # gNMI supports both managed component enrollment and CollectorPackage NATS
+  # credentials provisioning via ManagedComponentNatsPermissions + CollectorBundle.
   defp legacy_supported(%{collector_type: :bmp}), do: {:error, :managed_enrollment_required}
+  defp legacy_supported(%{collector_type: :gnmi}), do: :ok
   defp legacy_supported(_), do: :ok
 
   defp get_package(package_id) do
@@ -234,10 +239,7 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
         credential_type: :collector,
         collector_type: package.collector_type,
         expires_at: user_creds.expires_at,
-        metadata: %{
-          site: package.site,
-          hostname: package.hostname
-        },
+        metadata: credential_metadata(package),
         user_public_key: user_creds.user_public_key,
         onboarding_package_id: nil
       },
@@ -245,6 +247,26 @@ defmodule ServiceRadar.Edge.Workers.ProvisionCollectorWorker do
     )
     |> Ash.create()
   end
+
+  defp credential_metadata(%{collector_type: :gnmi} = package) do
+    overrides = Map.get(package, :config_overrides) || %{}
+    base = %{site: package.site, hostname: package.hostname}
+
+    bundle_opts = [
+      edge_site_id: package.edge_site_id,
+      pool_id: overrides["pool_id"] || overrides[:pool_id],
+      deployment_mode: overrides["deployment_mode"] || overrides[:deployment_mode],
+      ha_replicas: overrides["ha_replicas"] || overrides[:ha_replicas] || 1,
+      dialout_listen_addr: overrides["dialout_listen_addr"] || overrides[:dialout_listen_addr]
+    ]
+
+    case CollectorBundle.build_config(bundle_opts) do
+      {:ok, bundle} -> Map.put(base, :gnmi_bundle, bundle)
+      {:error, _reason} -> base
+    end
+  end
+
+  defp credential_metadata(package), do: %{site: package.site, hostname: package.hostname}
 
   defp mark_ready(package, credential_id, nats_creds_content) do
     # TLS certificates are optional here. Bundle downloads that need a key

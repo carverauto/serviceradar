@@ -493,6 +493,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
 
   defp consumer_kind_label(:snmp_profile, count), do: count_label(count, "SNMP profile", "SNMP profiles")
 
+  defp consumer_kind_label(:gnmi_profile, count), do: count_label(count, "gNMI profile", "gNMI profiles")
+
+  defp consumer_kind_label(:gnmi_target_assignment, count), do: count_label(count, "gNMI target", "gNMI targets")
+
   defp consumer_kind_label(:credential_rule, count), do: count_label(count, "credential rule", "credential rules")
 
   defp consumer_kind_label(:mapper_job, count), do: count_label(count, "discovery job", "discovery jobs")
@@ -519,6 +523,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
 
   defp consumer_path(%Consumer{kind: :snmp_profile, id: id}), do: ~p"/settings/snmp/#{id}/edit"
 
+  defp consumer_path(%Consumer{kind: :gnmi_profile, id: id}), do: ~p"/settings/networks/gnmi/#{id}/edit"
+
+  defp consumer_path(%Consumer{kind: :gnmi_target_assignment}), do: ~p"/settings/networks/gnmi"
+
   defp consumer_path(%Consumer{kind: :credential_rule, id: id}), do: ~p"/settings/networks/credentials/#{id}/edit"
 
   defp consumer_path(%Consumer{kind: :otx_settings}), do: ~p"/settings/networks/threat-intel"
@@ -540,6 +548,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
   defp consumer_path(_consumer), do: nil
 
   defp consumer_accessible_label(%Consumer{kind: :snmp_profile, label: label}), do: "Edit SNMP profile #{label}"
+
+  defp consumer_accessible_label(%Consumer{kind: :gnmi_profile, label: label}), do: "Edit gNMI profile #{label}"
+
+  defp consumer_accessible_label(%Consumer{kind: :gnmi_target_assignment, label: label}), do: "View gNMI target #{label}"
 
   defp consumer_accessible_label(%Consumer{kind: :credential_rule, label: label}), do: "Edit credential rule #{label}"
 
@@ -621,12 +633,16 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInv
 
   defp auth_method_fallback(value) when value in [nil, ""], do: "—"
   defp auth_method_fallback("api_token"), do: "API token"
+  defp auth_method_fallback("username_password"), do: "Username & password"
+  defp auth_method_fallback("client_certificate"), do: "mTLS client certificate"
   defp auth_method_fallback("v3"), do: "SNMPv3 user"
   defp auth_method_fallback("community"), do: "Community string"
   defp auth_method_fallback(value), do: humanize(value)
 
   defp kind_label(:api_token), do: "API token"
   defp kind_label(:snmp), do: "SNMP"
+  defp kind_label(:username_password), do: "Username & password"
+  defp kind_label(:certificate), do: "Client certificate"
   defp kind_label(value), do: humanize(value)
 
   defp public_identity(%{username: username}) when is_binary(username) and username != "", do: username

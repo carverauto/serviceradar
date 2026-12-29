@@ -28,9 +28,10 @@ const (
 
 	edgeCommandPackage = "package"
 
-	componentTypeGateway = "gateway"
-	componentTypeAgent   = "agent"
-	componentTypeChecker = "checker"
+	componentTypeGateway       = "gateway"
+	componentTypeAgent         = "agent"
+	componentTypeChecker       = "checker"
+	componentTypeGNMICollector = "gnmi-collector"
 )
 
 type edgePackageView struct {
@@ -220,7 +221,6 @@ func buildEdgePackageCreatePayload(cfg *CmdConfig, componentType, parentType str
 		payload["selectors"] = trimValues(cfg.EdgePackageSelectors)
 	}
 
-	// Handle metadata
 	if len(cfg.EdgePackageMetadataMap) > 0 {
 		encoded, err := json.Marshal(cfg.EdgePackageMetadataMap)
 		if err != nil {
@@ -229,6 +229,21 @@ func buildEdgePackageCreatePayload(cfg *CmdConfig, componentType, parentType str
 		payload["metadata_json"] = string(encoded)
 	} else if cfg.EdgePackageMetadata != "" {
 		payload["metadata_json"] = cfg.EdgePackageMetadata
+	}
+
+	if componentType == componentTypeGNMICollector {
+		bundle, err := buildGNMIPoolBundle(cfg, "", "")
+		if err != nil {
+			return nil, err
+		}
+		if _, hasSite := payload["site"]; !hasSite && bundle.EdgeSite != "" {
+			payload["site"] = bundle.EdgeSite
+		}
+		mergedMeta, err := mergeGNMIEdgePackageMetadata(payload["metadata_json"], bundle)
+		if err != nil {
+			return nil, err
+		}
+		payload["metadata_json"] = mergedMeta
 	}
 
 	// Add optional TTL fields
@@ -896,8 +911,10 @@ func normalizeComponentType(raw string) (string, error) {
 		value = componentTypeGateway
 	}
 	switch value {
-	case componentTypeGateway, componentTypeAgent, componentTypeChecker:
+	case componentTypeGateway, componentTypeAgent, componentTypeChecker, componentTypeGNMICollector:
 		return value, nil
+	case collectorTypeGNMI:
+		return componentTypeGNMICollector, nil
 	default:
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {

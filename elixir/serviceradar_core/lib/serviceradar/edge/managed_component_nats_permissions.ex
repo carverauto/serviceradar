@@ -5,6 +5,8 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   @hub_jetstream_domain "hub"
   @zen_rule_bucket "serviceradar-zen-rules"
+  @gnmi_desired_bucket "serviceradar-gnmi-desired"
+  @gnmi_lease_bucket "gnmi_block_leases"
 
   @raw_telemetry_subjects [
     "logs.>",
@@ -44,7 +46,9 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
             "$JS.ACK.>",
             "_INBOX.>",
             "serviceradar.control.>"
-          ] ++ rule_bucket_api_subjects("$JS.#{@hub_jetstream_domain}.API")
+          ] ++
+            rule_bucket_api_subjects("$JS.#{@hub_jetstream_domain}.API") ++
+            gnmi_desired_bucket_api_subjects("$JS.#{@hub_jetstream_domain}.API")
 
         %{
           publish: allow,
@@ -67,6 +71,10 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   def for_component(%{component_type: "trapd", partition_id: partition})
       when is_binary(partition) and partition != "" do
     %{publish: trap_subjects(partition), subscribe: ["_INBOX.>"]}
+  end
+
+  def for_component(%{component_type: "gnmi-collector"} = component) do
+    gnmi_collector_permissions(component)
   end
 
   def for_component(%{component_type: type, nats_permissions: permissions})
@@ -121,6 +129,18 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   def for_package(%{collector_type: :falcosidekick}),
     do: %{publish_allow: ["events.falco.>"], subscribe_allow: []}
 
+  def for_package(%{collector_type: :gnmi} = package) do
+    %{publish: publish_allow, subscribe: subscribe_allow} = gnmi_collector_permissions(package)
+
+    %{
+      publish_allow: publish_allow,
+      publish_deny: ["$KV.#{@gnmi_desired_bucket}.>"],
+      subscribe_allow: subscribe_allow,
+      allow_responses: true,
+      max_responses: 16
+    }
+  end
+
   defp grants(subjects), do: %{publish_allow: subjects, subscribe_allow: ["_INBOX.>"]}
 
   defp stream_requests(component, stream) do
@@ -165,6 +185,103 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       "#{api_prefix}.CONSUMER.CREATE.#{stream}.>",
       "#{api_prefix}.CONSUMER.DELETE.#{stream}.>"
     ]
+  end
+
+  @doc "Dedicated NATS KV bucket name carrying gNMI desired target assignments."
+  @spec gnmi_desired_bucket() :: String.t()
+  def gnmi_desired_bucket, do: @gnmi_desired_bucket
+
+  @doc "Dedicated NATS KV bucket name carrying gNMI 128-block HA leases."
+  @spec gnmi_lease_bucket() :: String.t()
+  def gnmi_lease_bucket, do: @gnmi_lease_bucket
+
+  @doc "Read/watch JetStream API and flow-control subjects for the gNMI desired-state bucket."
+  @spec gnmi_desired_bucket_read_subjects(String.t()) :: [String.t()]
+  def gnmi_desired_bucket_read_subjects(api_prefix) when is_binary(api_prefix) do
+    gnmi_desired_bucket_api_subjects(api_prefix) ++ ["$JS.FC.KV_#{@gnmi_desired_bucket}.>"]
+  end
+
+  defp gnmi_desired_bucket_api_subjects(api_prefix) do
+    stream = "KV_#{@gnmi_desired_bucket}"
+
+    [
+      "#{api_prefix}.STREAM.INFO.#{stream}",
+      "#{api_prefix}.DIRECT.GET.#{stream}.>",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}.>",
+      "#{api_prefix}.CONSUMER.DELETE.#{stream}.>"
+    ]
+  end
+
+  @doc "Read/write/watch JetStream API and flow-control subjects for the gNMI block-lease bucket."
+  @spec gnmi_block_leases_subjects(String.t()) :: [String.t()]
+  def gnmi_block_leases_subjects(api_prefix) when is_binary(api_prefix) do
+    stream = "KV_#{@gnmi_lease_bucket}"
+
+    [
+      "#{api_prefix}.STREAM.INFO.#{stream}",
+      "#{api_prefix}.STREAM.CREATE.#{stream}",
+      "#{api_prefix}.STREAM.UPDATE.#{stream}",
+      "#{api_prefix}.DIRECT.GET.#{stream}.>",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}",
+      "#{api_prefix}.CONSUMER.CREATE.#{stream}.>",
+      "#{api_prefix}.CONSUMER.DELETE.#{stream}.>",
+      "$JS.FC.#{stream}.>"
+    ]
+  end
+
+  defp gnmi_collector_permissions(component) do
+    api =
+      case edge_site_id(component) do
+        nil -> "$JS.API"
+        id -> "$JS.#{jetstream_domain(id)}.API"
+      end
+
+    pool_id = gnmi_pool_id(component)
+
+    %{
+      publish:
+        [
+          "metrics.v1.*.gnmi.>",
+          "events.ocsf.gnmi.v1",
+          "events.v1.*.ocsf.gnmi",
+          "serviceradar.control.gnmi.credentials.redeem",
+          "$KV.#{@gnmi_lease_bucket}.>",
+          "$JS.ACK.>",
+          "_INBOX.>"
+        ] ++
+          stream_requests(component, "metrics") ++
+          stream_requests(component, "events") ++
+          gnmi_desired_bucket_read_subjects(api) ++
+          gnmi_block_leases_subjects(api),
+      publish_deny: ["$KV.#{@gnmi_desired_bucket}.>"],
+      subscribe: [
+        "_INBOX.>",
+        "serviceradar.control.gnmi.probe.#{pool_id}",
+        "$KV.#{@gnmi_lease_bucket}.>"
+      ]
+    }
+  end
+
+  defp gnmi_pool_id(component) do
+    candidates = [
+      Map.get(component, :pool_id),
+      Map.get(component, "pool_id"),
+      get_in(component, [:metadata, "pool_id"]),
+      get_in(component, [:config_overrides, "pool_id"]),
+      get_in(component, [:nats_permissions, "pool_id"])
+    ]
+
+    Enum.find_value(candidates, "*", fn
+      val when is_binary(val) ->
+        case String.trim(val) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
+    end)
   end
 
   @doc "Stable JetStream domain for one edge site's independent persistence store."

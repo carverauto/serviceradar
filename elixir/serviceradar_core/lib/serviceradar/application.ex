@@ -139,6 +139,7 @@ defmodule ServiceRadar.Application do
         # NATS JetStream connection supervisor (fault-tolerant with auto-reconnect)
         Children.nats_connection_child(),
         Children.managed_certificate_nats_child(),
+        Children.gnmi_credential_redeem_responder_child(),
         ServiceRadar.EventWriter.AnomalyEpisodeGuardTables.child(),
         ServiceRadar.TelemetryWriter.Supervisor.child(),
 

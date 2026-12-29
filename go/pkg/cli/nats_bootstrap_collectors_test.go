@@ -51,6 +51,7 @@ func TestBootstrapCollectorCredentials(t *testing.T) {
 		{"flow-collector", paths.flowCollectorCredsPath, []string{"flows.raw.>"}},
 		{"log-collector", paths.logCollectorCredsPath, []string{"logs.normalized.syslog", "logs.otel", "$JS.API.STREAM.INFO.events", "$JS.API.STREAM.CREATE.events", "$JS.API.STREAM.UPDATE.events", "$JS.API.STREAM.INFO.KV_serviceradar-zen-rules"}},
 		{"trapd", paths.trapdCredsPath, []string{"traps.snmp.v1.default.*", "metrics.trapd.*", "$JS.API.STREAM.INFO.KV_serviceradar-snmp-mibs"}},
+		{"gnmi-collector", paths.gnmiCollectorCredsPath, []string{"metrics.v1.*.gnmi.>", "events.ocsf.gnmi.v1", "serviceradar.control.gnmi.credentials.redeem", "$JS.API.STREAM.INFO.KV_serviceradar-gnmi-desired", "$JS.API.STREAM.INFO.KV_gnmi_block_leases", "$KV.gnmi_block_leases.>"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.path != filepath.Join(paths.outputDir, tt.name+".creds") {
@@ -75,10 +76,85 @@ func TestBootstrapCollectorCredentials(t *testing.T) {
 				t.Error("cannot receive acknowledgments")
 			}
 			if (tt.name == "trapd") != slices.Contains(claims.Pub.Allow, "traps.snmp.v1.default.*") ||
-				(tt.name == "log-collector") != slices.Contains(claims.Pub.Allow, "logs.normalized.syslog") {
+				(tt.name == "log-collector") != slices.Contains(claims.Pub.Allow, "logs.normalized.syslog") ||
+				(tt.name == "gnmi-collector") != slices.Contains(claims.Pub.Allow, "metrics.v1.*.gnmi.>") {
 				t.Error("collector subjects are not scoped by producer")
 			}
+			if tt.name == "gnmi-collector" {
+				if !slices.Contains(claims.Sub.Allow, "serviceradar.control.gnmi.probe.>") {
+					t.Errorf("gnmi-collector missing probe subscription in %v", claims.Sub.Allow)
+				}
+				if !slices.Contains(claims.Pub.Deny, "$KV.serviceradar-gnmi-desired.>") {
+					t.Errorf("gnmi-collector must deny writes to desired-state KV in %v", claims.Pub.Deny)
+				}
+				if claims.Resp == nil || claims.Resp.MaxMsgs != 16 {
+					t.Errorf("gnmi-collector must allow responses (MaxMsgs=16), got %+v", claims.Resp)
+				}
+			}
 		})
+	}
+}
+
+func TestGenerateGNMICollectorCreds_EdgeDomainAndPoolScoping(t *testing.T) {
+	seed := bootstrapTestAccount(t)
+
+	// Pool-scoped hub credentials sign cleanly through go/pkg/nats/accounts.
+	hubCreds, err := GenerateGNMICollectorCredsWithSigningKey("platform", "", seed, "pool-hub-01", "")
+	if err != nil {
+		t.Fatalf("GenerateGNMICollectorCredsWithSigningKey(hub): %v", err)
+	}
+	hubClaims := decodeUserClaims(t, hubCreds.CredsFileContent)
+	if !slices.Contains(hubClaims.Sub.Allow, "serviceradar.control.gnmi.probe.pool-hub-01") {
+		t.Errorf("expected pool-scoped probe subject in %v", hubClaims.Sub.Allow)
+	}
+	if slices.Contains(hubClaims.Sub.Allow, "serviceradar.control.gnmi.probe.>") {
+		t.Errorf("pool-scoped cred must not subscribe to wildcard probe subject: %v", hubClaims.Sub.Allow)
+	}
+
+	// Edge-domain permission builder scopes JetStream API requests to $JS.<edge_domain>.API.
+	edgePerms, userName, err := GNMICollectorPermissions("pool-edge-01", "edge_site01")
+	if err != nil {
+		t.Fatalf("GNMICollectorPermissions: %v", err)
+	}
+	if userName != "gnmi-collector-pool-edge-01" {
+		t.Errorf("unexpected userName %q", userName)
+	}
+
+	for _, wantPub := range []string{
+		"metrics.v1.*.gnmi.>",
+		"events.ocsf.gnmi.v1",
+		"serviceradar.control.gnmi.credentials.redeem",
+		"$JS.edge_site01.API.INFO",
+		"$JS.edge_site01.API.STREAM.INFO.KV_serviceradar-gnmi-desired",
+		"$JS.edge_site01.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>",
+		"$JS.edge_site01.API.STREAM.INFO.KV_gnmi_block_leases",
+		"$JS.edge_site01.API.STREAM.CREATE.KV_gnmi_block_leases",
+		"$KV.gnmi_block_leases.>",
+	} {
+		if !slices.Contains(edgePerms.PublishAllow, wantPub) {
+			t.Errorf("edge gnmi-collector pub allow missing %q in %v", wantPub, edgePerms.PublishAllow)
+		}
+	}
+	for _, forbiddenHub := range []string{
+		"$JS.API.INFO",
+		"$JS.API.STREAM.INFO.KV_serviceradar-gnmi-desired",
+		"$JS.API.STREAM.INFO.KV_gnmi_block_leases",
+		"$JS.API.>",
+	} {
+		if slices.Contains(edgePerms.PublishAllow, forbiddenHub) {
+			t.Errorf("edge gnmi-collector must not contain hub API subject %q", forbiddenHub)
+		}
+	}
+
+	if !slices.Contains(edgePerms.SubscribeAllow, "serviceradar.control.gnmi.probe.pool-edge-01") {
+		t.Errorf("expected pool-scoped probe subject in %v", edgePerms.SubscribeAllow)
+	}
+
+	if _, _, err := GNMICollectorPermissions("bad.pool", ""); !errors.Is(err, ErrPoolIDInvalidSubject) {
+		t.Errorf("expected ErrPoolIDInvalidSubject, got %v", err)
+	}
+	if _, _, err := GNMICollectorPermissions("", "bad.domain"); !errors.Is(err, ErrEdgeDomainInvalidSubject) {
+		t.Errorf("expected ErrEdgeDomainInvalidSubject, got %v", err)
 	}
 }
 
@@ -96,8 +172,8 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 		assertCoreAndPlatformLeafTrapACL(t, platformNC.ConnectedUrl(), credsDir)
 	})
 
-	// Simulate an existing Compose volume that predates core.creds and the scoped BMP, syslog and trap credentials.
-	for _, name := range []string{"core.creds", "log-collector.creds", "trapd.creds", "bmp-collector.creds"} {
+	// Simulate an existing Compose volume that predates core.creds and the scoped BMP, syslog, trap, and gNMI credentials.
+	for _, name := range []string{"core.creds", "log-collector.creds", "trapd.creds", "bmp-collector.creds", "gnmi-collector.creds"} {
 		if err := os.Remove(filepath.Join(credsDir, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -210,6 +286,8 @@ func TestEnsureCollectorCredentialsPreservesExistingAccountAndJetStreamData(t *t
 			t.Fatalf("existing flow-collector.creds failed after migration: %v", err)
 		}
 		flowConn.Close()
+
+		assertGNMICollectorLiveACL(t, platformNC.ConnectedUrl(), platformJS, credsDir)
 
 		assertCoreAndPlatformLeafTrapACL(t, platformNC.ConnectedUrl(), credsDir)
 	})
@@ -343,5 +421,116 @@ func assertCollectorCredsRerunPreservesJWT(t *testing.T, credsDir, jwtPath strin
 	}
 	if !bytes.Equal(afterFirst, afterSecond) {
 		t.Fatal("second RunNatsCollectorCreds modified the account JWT")
+	}
+}
+
+func assertGNMICollectorLiveACL(t *testing.T, serverURL string, platformJS nats.JetStreamContext, credsDir string) {
+	t.Helper()
+
+	if _, err := platformJS.UpdateStream(&nats.StreamConfig{
+		Name:     "events",
+		Subjects: []string{"logs.normalized.syslog", "logs.otel", "otel.>", "events.>"},
+		MaxBytes: 16 * 1024 * 1024,
+	}); err != nil {
+		t.Fatalf("update events stream: %v", err)
+	}
+	if _, err := platformJS.AddStream(&nats.StreamConfig{
+		Name:     "metrics",
+		Subjects: []string{"metrics.v1.>"},
+		MaxBytes: 16 * 1024 * 1024,
+	}); err != nil {
+		t.Fatalf("create metrics stream: %v", err)
+	}
+	desiredKV, err := platformJS.CreateKeyValue(&nats.KeyValueConfig{
+		Bucket:   defaultGNMIDesiredBucket,
+		MaxBytes: 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("create desired KV bucket: %v", err)
+	}
+	if _, err := desiredKV.Put("pool.pool-core-01.target.c3I6c3ludGhldGlj", []byte(`{"revision":1}`)); err != nil {
+		t.Fatalf("seed desired KV bucket: %v", err)
+	}
+
+	var gnmiErrs permErrTracker
+	gnmiErrCh := make(chan error, 8)
+	gnmiConn, err := nats.Connect(
+		serverURL,
+		nats.UserCredentials(filepath.Join(credsDir, "gnmi-collector.creds")),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, e error) {
+			gnmiErrs.record(e)
+			select {
+			case gnmiErrCh <- e:
+			default:
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("connect gnmi-collector.creds: %v", err)
+	}
+	defer gnmiConn.Close()
+
+	gnmiJS, err := gnmiConn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readDesired, err := gnmiJS.KeyValue(defaultGNMIDesiredBucket)
+	if err != nil {
+		t.Fatalf("gnmi-collector open desired bucket: %v", err)
+	}
+	entry, err := readDesired.Get("pool.pool-core-01.target.c3I6c3ludGhldGlj")
+	if err != nil || string(entry.Value()) != `{"revision":1}` {
+		t.Fatalf("gnmi-collector read desired bucket: err=%v val=%q", err, entry)
+	}
+
+	// gnmi-collector must not be able to mutate desired-state KV.
+	if err := gnmiConn.Publish("$KV."+defaultGNMIDesiredBucket+".pool.pool-core-01.target.c3I6c3ludGhldGlj", []byte(`{"tampered":true}`)); err == nil {
+		_ = gnmiConn.Flush()
+		if !waitForAsyncErr(gnmiErrCh, 2*time.Second) || !isPermErr(gnmiErrs.last()) {
+			t.Fatal("gnmi-collector must not be permitted to write to desired-state KV")
+		}
+	}
+
+	leaseKV, err := gnmiJS.CreateKeyValue(&nats.KeyValueConfig{
+		Bucket:   defaultGNMILeaseBucket,
+		MaxBytes: 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("gnmi-collector create lease bucket: %v", err)
+	}
+	rev, err := leaseKV.Create("pool.pool-core-01.block.017", []byte(`{"owner_id":"rep-01","fencing_token":1}`))
+	if err != nil {
+		t.Fatalf("gnmi-collector create lease key: %v", err)
+	}
+	if _, err := leaseKV.Update("pool.pool-core-01.block.017", []byte(`{"owner_id":"rep-01","fencing_token":2}`), rev); err != nil {
+		t.Fatalf("gnmi-collector CAS update lease key: %v", err)
+	}
+
+	if _, err := gnmiJS.Publish("metrics.v1.b017.gnmi.default.pool-core-01.c3I6c3ludGhldGlj", []byte("metric-batch")); err != nil {
+		t.Fatalf("gnmi-collector publish metric batch: %v", err)
+	}
+	if _, err := gnmiJS.Publish("events.ocsf.gnmi.v1", []byte(`{"class_uid":1008}`)); err != nil {
+		t.Fatalf("gnmi-collector publish OCSF event: %v", err)
+	}
+
+	probeSub, err := gnmiConn.SubscribeSync("serviceradar.control.gnmi.probe.pool-core-01")
+	if err != nil {
+		t.Fatalf("gnmi-collector subscribe probe: %v", err)
+	}
+	defer func() { _ = probeSub.Unsubscribe() }()
+	if err := gnmiConn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if waitForAsyncErr(gnmiErrCh, 200*time.Millisecond) {
+		t.Fatalf("unexpected gnmi-collector async permission error: %v", gnmiErrs.snapshot())
+	}
+
+	// Cross-collector publish must be denied.
+	if err := gnmiConn.Publish("logs.normalized.syslog", []byte("cross-publish")); err == nil {
+		_ = gnmiConn.Flush()
+		if !waitForAsyncErr(gnmiErrCh, 2*time.Second) || !isPermErr(gnmiErrs.last()) {
+			t.Fatal("gnmi-collector must be denied publishing logs.normalized.syslog")
+		}
 	}
 }

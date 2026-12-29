@@ -1425,6 +1425,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
               :if={@scope_type_value != "agent" or @agents == []}
               field={@form[:scope_value]}
               label="Scope Value"
+              placeholder={scope_value_placeholder(@scope_type_value)}
               required
             />
             <div :if={@show_controller_host?} class="space-y-2 md:col-span-2">
@@ -2400,6 +2401,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   defp manifest_rule_defaults(profile) do
     defaults = profile["rule_defaults"] || %{}
     purposes = defaults["purposes"] || profile["purposes"] || []
+    allowed_scopes = Enum.map(profile["scope_types"] || [], &to_string/1)
+    default_scope = defaults["scope_type"] || List.first(allowed_scopes) || "agent"
 
     empty_rule_defaults()
     |> Map.merge(defaults)
@@ -2407,6 +2410,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> Map.put("auth_method", defaults["auth_method"] || first_auth_method(profile))
     |> Map.put("purposes", purposes)
     |> Map.put("purpose", List.first(purposes) || "")
+    |> Map.put("scope_type", default_scope)
     |> Map.put("collect_events", EventCollection.form_value(%{}, profile))
     |> EventMode.put_form_default(profile)
   end
@@ -2484,12 +2488,15 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         integration_profiles
       )
 
+    scope_type =
+      normalize_scope_type(provider, Map.get(params, "scope_type"), integration_profiles)
+
     params
     |> Map.put("provider", provider)
     |> Map.put("auth_method", to_string(auth_method))
     |> Map.put("purposes", purposes)
     |> Map.put("purpose", List.first(purposes))
-    |> Map.put_new("scope_type", "agent")
+    |> Map.put("scope_type", scope_type)
     |> Map.put_new("scope_value", "")
     |> Map.put_new("credential_use_roles", defaults["credential_use_roles"] || "admin")
     |> Map.put_new("credential_use_principals", "")
@@ -2562,6 +2569,18 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     allowed = provider_auth_methods(provider, integration_profiles)
     Enum.find(allowed, &(to_string(&1) == value)) || List.first(allowed)
   end
+
+  defp normalize_scope_type(provider, value, integration_profiles) do
+    value = value |> to_string() |> String.trim()
+    allowed = Enum.map(provider_scope_types(provider, integration_profiles), &to_string/1)
+    Enum.find(allowed, &(&1 == value)) || List.first(allowed) || "agent"
+  end
+
+  defp scope_value_placeholder("pool"), do: "e.g., pool-core-01"
+  defp scope_value_placeholder("partition"), do: "e.g., default"
+  defp scope_value_placeholder("device"), do: "e.g., sr:synthetic-router-01"
+  defp scope_value_placeholder("gateway"), do: "e.g., gateway-01"
+  defp scope_value_placeholder(_), do: nil
 
   defp normalize_form_purposes(provider, values, integration_profiles) do
     provider_purposes = provider_purposes(provider, integration_profiles)

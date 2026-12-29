@@ -77,6 +77,7 @@ pub enum Entity {
     TimeseriesMetricInterfaceHourly,
     TimeseriesMetricDiskHourly,
     SnmpMetrics,
+    GnmiMetrics,
     TraceSummaries,
     Traces,
     /// The OTel `service.name` catalog (`platform.otel_service_catalog`). Not

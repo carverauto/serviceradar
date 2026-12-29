@@ -78,6 +78,12 @@ fn apply_filter<'a>(
         "if_index" => {
             query = apply_if_index_filter(query, filter)?;
         }
+        "interface" => {
+            query = apply_tag_key_filter(query, filter, "interface")?;
+        }
+        "collector_id" => {
+            query = apply_tag_key_filter(query, filter, "producer_id")?;
+        }
         "value" => {
             query = apply_value_filter(query, filter)?;
         }
@@ -105,11 +111,19 @@ fn apply_tag_filter<'a>(
     query: TimeseriesQuery<'a>,
     filter: &Filter,
 ) -> Result<TimeseriesQuery<'a>> {
+    let key = tag_key(&filter.field)?;
+    apply_tag_key_filter(query, filter, &key)
+}
+
+fn apply_tag_key_filter<'a>(
+    query: TimeseriesQuery<'a>,
+    filter: &Filter,
+    key: &str,
+) -> Result<TimeseriesQuery<'a>> {
     use diesel::dsl::sql;
     use diesel::sql_types::Bool;
 
-    let key = tag_key(&filter.field)?;
-    let expr = tag_expr(&key);
+    let expr = tag_expr(key);
 
     let next = match filter.op {
         FilterOp::Eq => {
@@ -195,7 +209,9 @@ fn collect_text_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<(
 pub(super) fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<()> {
     match filter.field.as_str() {
         "gateway_id" | "agent_id" | "metric_name" | "metric_type" | "device_id"
-        | "target_device_ip" | "partition" => collect_text_params(params, filter),
+        | "target_device_ip" | "partition" | "interface" | "collector_id" => {
+            collect_text_params(params, filter)
+        }
         "if_index" => match filter.op {
             FilterOp::In | FilterOp::NotIn => {
                 let values = parse_i32_list(filter.value.as_list()?)?;
