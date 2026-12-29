@@ -23,6 +23,9 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       user!: 1
     ]
 
+  import ServiceRadarWebNG.TestSupport.WebTestEnv, only: [put_env!: 2]
+  import ServiceRadarWebNGWeb.CameraAccessLiveFixtures
+
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
@@ -30,7 +33,6 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraFleetSummary
   alias ServiceRadarWebNG.SRQL
-  alias ServiceRadarWebNG.TestSupport.CameraRelaySessionManagerStub
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
   alias ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines
 
@@ -74,16 +76,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
   test "a mounted /cameras tile leaves the page once its grant is revoked", %{conn: conn} = ctx do
     grant = grant!(ctx.member, ctx.region, [@view])
 
-    session =
-      RelaySession.create_session!(
-        %{
-          camera_source_id: ctx.granted.id,
-          stream_profile_id: ctx.granted.profile.id,
-          agent_id: "agent-example",
-          gateway_id: "gateway-example"
-        },
-        actor: system()
-      )
+    session = create_relay_session!(ctx.granted, system())
 
     Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn _, _, _ ->
       {:ok, session}
@@ -126,15 +119,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
     test "keeps a camera revoked while its relay opens off /cameras and off its own page", %{conn: conn} = ctx do
       grant = grant!(ctx.member, ctx.region, [@view])
-      parent = self()
-
-      put_env!(:camera_relay_session_manager_open_result, fn source_id, _profile_id, _opts ->
-        send(parent, {:open_requested, source_id, self()})
-
-        receive do
-          {:answer, result} -> result
-        end
-      end)
+      pause_relay_open()
 
       conn = log_in_user(conn, ctx.member)
       granted_id = ctx.granted.id
@@ -149,8 +134,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       revoke!(ctx.member, grant)
       for view <- [multiview, detail], do: send(view.pid, :recheck_camera_access)
 
-      for opener <- [layout_opener, detail_opener],
-          do: send(opener, {:answer, {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}})
+      answer_relay_opens([layout_opener, detail_opener])
 
       for view <- [multiview, detail], do: refute(render_async(view) =~ name)
     end
@@ -168,15 +152,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       }
 
       names = Map.new([ctx.granted, kept, spare], &{&1.id, &1.source.display_name})
-      parent = self()
-
-      put_env!(:camera_relay_session_manager_open_result, fn source_id, _profile_id, _opts ->
-        send(parent, {:open_requested, source_id, self()})
-
-        receive do
-          {:answer, result} -> result
-        end
-      end)
+      pause_relay_open()
 
       {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras?layout=2")
       assert_receive {:open_requested, failing_id, failing}, 5_000
@@ -189,8 +165,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       send(failing, {:answer, {:error, "camera unreachable"}})
       assert_receive {:open_requested, ^spare_id, spare_opener}, 5_000
 
-      for opener <- [spare_opener, kept_opener],
-          do: send(opener, {:answer, {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}})
+      answer_relay_opens([spare_opener, kept_opener])
 
       html = render_async(view)
       refute html =~ names[spare_id]
@@ -239,7 +214,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       put_env!(:camera_relay_candidate_loader, fn _scope, _limit, _opts -> [] end)
 
       {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/dashboard")
-      render_async(view)
+      render_dashboard(view)
       live_only = ~s([data-testid="camera-operations"] a[href="/cameras/#{ctx.granted.id}"])
       recordings = ~s([data-testid="camera-operations"] a[href="/cameras/#{both.id}/recordings?mode=live"])
 
@@ -251,7 +226,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       refute has_element?(view, live_only)
       refute has_element?(view, recordings)
 
-      render_async(view)
+      render_dashboard(view)
       refute has_element?(view, ~s([data-testid="camera-operations"]))
     end
 
@@ -297,16 +272,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       dock_grant = grant!(ctx.member, dock_group, [@view])
       enable_topology!()
 
-      session =
-        RelaySession.create_session!(
-          %{
-            camera_source_id: ctx.granted.id,
-            stream_profile_id: ctx.granted.profile.id,
-            agent_id: "agent-example",
-            gateway_id: "gateway-example"
-          },
-          actor: system()
-        )
+      session = create_relay_session!(ctx.granted, system())
 
       put_env!(:camera_relay_session_manager_open_result, fn _, _, _ -> {:ok, session} end)
       {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/topology")
@@ -392,12 +358,12 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       put_env!(:camera_relay_candidate_loader, fn _scope, _limit, _opts -> [] end)
 
       {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/dashboard")
-      assert total_cameras(render_async(view)) == "5"
+      assert total_cameras(render_dashboard(view)) == "5"
       refute render(view) =~ "zz-hidden-camera"
 
       revoke!(ctx.member, hidden_grant)
       send(view.pid, :recheck_camera_access)
-      assert total_cameras(render_async(view)) == "4"
+      assert total_cameras(render_dashboard(view)) == "4"
     end
   end
 
@@ -530,74 +496,5 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
     assert ids("in:cameras device_uid:(#{ctx.granted.device_uid},#{ctx.other.device_uid})", scope) ==
              Enum.sort([ctx.granted.id, ctx.other.id])
-  end
-
-  defp rows(query, scope) do
-    assert {:ok, %{"results" => rows}} = SRQL.query(query, %{scope: scope})
-    rows
-  end
-
-  defp ids(query, scope), do: query |> rows(scope) |> Enum.map(& &1["id"]) |> Enum.sort()
-
-  defp total_cameras(html) do
-    [_, total] = Regex.run(~r/Total Cameras\s*<\/span>\s*<strong>([^<]*)<\/strong>/s, html)
-    total
-  end
-
-  defp enable_topology! do
-    put_env!(:god_view_enabled, true)
-    put_env!(:camera_relay_poll_interval_ms, 600_000)
-    previous_gate = System.get_env("SERVICERADAR_MIGRATIONS_GATE")
-    System.put_env("SERVICERADAR_MIGRATIONS_GATE", "false")
-
-    on_exit(fn ->
-      if previous_gate,
-        do: System.put_env("SERVICERADAR_MIGRATIONS_GATE", previous_gate),
-        else: System.delete_env("SERVICERADAR_MIGRATIONS_GATE")
-    end)
-  end
-
-  defp slot_camera_ids(view) do
-    view
-    |> render()
-    |> LazyHTML.from_fragment()
-    |> LazyHTML.query("[data-testid='camera-multiview'] > article")
-    |> Enum.map(fn slot ->
-      case slot |> LazyHTML.query("a[id^='camera-multiview-tile-link-']") |> LazyHTML.attribute("id") do
-        ["camera-multiview-tile-link-" <> id] -> id
-        [] -> nil
-      end
-    end)
-  end
-
-  defp camera_params(camera, label) do
-    %{
-      "camera_source_id" => camera.id,
-      "stream_profile_id" => camera.profile.id,
-      "device_uid" => camera.device_uid,
-      "camera_label" => label
-    }
-  end
-
-  # Records every relay the page asks for and answers with an opening session.
-  defp route_relays_to_stub do
-    put_env!(:camera_relay_session_manager, CameraRelaySessionManagerStub)
-    put_env!(:camera_relay_session_manager_test_pid, self())
-
-    put_env!(:camera_relay_session_manager_open_result, fn _source_id, _profile_id, _opts ->
-      {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}
-    end)
-  end
-
-  defp put_env!(key, value) do
-    previous = Application.fetch_env(:serviceradar_web_ng, key)
-    Application.put_env(:serviceradar_web_ng, key, value)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, previous} -> Application.put_env(:serviceradar_web_ng, key, previous)
-        :error -> Application.delete_env(:serviceradar_web_ng, key)
-      end
-    end)
   end
 end

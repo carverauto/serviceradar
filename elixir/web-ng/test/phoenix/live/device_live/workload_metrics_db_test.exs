@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.WorkloadMetricsDbTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+  import ServiceRadarWebNG.TestSupport.WebTestEnv, only: [put_env!: 2]
 
   alias Serviceradar.Metric.V1.IngestIdentity
   alias Serviceradar.Metric.V1.Metric
@@ -17,6 +18,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.WorkloadMetricsDbTest do
   alias ServiceRadarWebNG.AshTestHelpers
 
   @moduletag :web_ng_shared_fixture_db
+
+  setup do
+    # All detail loaders share this test's one sandbox connection. When
+    # the batch ends, cancelling a sibling mid-query drops that connection
+    # before the page can read the workload rows.
+    put_env!(:device_task_max_concurrency, 1)
+  end
 
   test "the authorized API and device page show the same top 50 workloads from CNPG", %{conn: conn} do
     user = AshTestHelpers.admin_user_fixture()
