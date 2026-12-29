@@ -76,6 +76,8 @@ defmodule ServiceRadar.EventWriter.LogRow do
     resource_attributes =
       object(field(record, "resource_attributes", "resourceAttributes") || record["resource"])
 
+    output_resource_attributes = maybe_put_host_name(resource_attributes, record)
+
     {timestamp, time_attributes} = sender_time(record, received)
     {severity_text, severity_number} = severity(record)
     {scope_name, scope_version, scope_attributes} = scope(record)
@@ -114,7 +116,7 @@ defmodule ServiceRadar.EventWriter.LogRow do
       scope_version: present(scope_version),
       scope_attributes: scope_attributes,
       attributes: record |> attributes() |> Map.merge(time_attributes) |> as_carried(),
-      resource_attributes: as_carried(resource_attributes || %{})
+      resource_attributes: as_carried(output_resource_attributes || %{})
     }
   end
 
@@ -310,6 +312,38 @@ defmodule ServiceRadar.EventWriter.LogRow do
       end
 
     if observed in 0..@max_u64//1, do: observed, else: received
+  end
+
+  defp maybe_put_host_name(resource_attributes, record) do
+    has_host =
+      is_map(resource_attributes) and
+        Enum.any?(["host.name", "host_name"], fn key ->
+          case text(resource_attributes[key]) do
+            value when is_binary(value) -> String.trim(value) != ""
+            _ -> false
+          end
+        end)
+
+    if has_host do
+      resource_attributes
+    else
+      case fallback_host_name(record) do
+        nil -> resource_attributes
+        host -> Map.put(resource_attributes || %{}, "host.name", host)
+      end
+    end
+  end
+
+  defp fallback_host_name(record) do
+    Enum.find_value(["host", "hostname"], fn key ->
+      case record[key] do
+        value when is_binary(value) ->
+          if String.trim(value) in ["", "-", "unknown"], do: nil, else: value
+
+        _ ->
+          nil
+      end
+    end)
   end
 
   defp service(record, resource_attributes, snake, camel, resource_key) do

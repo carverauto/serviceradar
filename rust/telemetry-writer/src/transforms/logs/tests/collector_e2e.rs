@@ -206,6 +206,10 @@ listen_addr = "127.0.0.1:0"
         assert_eq!(row["body"], "synthetic syslog record");
         assert_eq!(row["source_ip"], "127.0.0.1");
         assert_eq!(row["service_name"], "net-test");
+        assert_eq!(
+            row["resource_attributes"]["host.name"],
+            "host01.example.com"
+        );
         assert_eq!(row["severity_number"], 9);
         assert_eq!(row["attributes"]["_syslog_format"], "rfc5424");
         assert_eq!(row["attributes"]["_syslog_timestamp_fallback"], true);

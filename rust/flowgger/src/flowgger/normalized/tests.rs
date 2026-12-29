@@ -183,6 +183,90 @@ fn attribute<'a>(record: &'a otlp::LogRecord, key: &str) -> Option<&'a otlp::any
         .as_ref()
 }
 
+fn resource_attribute<'a>(
+    request: &'a otlp::ExportLogsServiceRequest,
+    key: &str,
+) -> Option<&'a otlp::any_value::Value> {
+    request
+        .resource_logs
+        .first()?
+        .resource
+        .as_ref()?
+        .attributes
+        .iter()
+        .find(|attribute| attribute.key == key)?
+        .value
+        .as_ref()?
+        .value
+        .as_ref()
+}
+
+#[test]
+fn syslog_hostname_is_preserved_in_resource_attributes_unless_missing_or_set() {
+    let rules = Arc::new(ActiveRules::new("events", "logs.syslog"));
+    let enc = encoder(&config(), Arc::clone(&rules));
+
+    // Unruled RFC 5424 with both hostname and appname preserves host.name without changing service_name.
+    let named = Record {
+        hostname: "host01.example.com".to_owned(),
+        appname: Some("net-test".to_owned()),
+        ..record()
+    };
+    let (_, req) = decode(&enc.encode(named).unwrap());
+    assert_eq!(
+        resource_attribute(&req, "host.name"),
+        Some(&otlp::any_value::Value::String(
+            "host01.example.com".to_owned()
+        ))
+    );
+    assert_eq!(
+        attribute(only_record(&req), "serviceradar.column.service_name"),
+        Some(&otlp::any_value::Value::String("net-test".to_owned()))
+    );
+
+    // Missing, RFC 5424 NILVALUE "-", and "unknown" hostnames do not emit resource host.name.
+    for placeholder in ["", "-", "unknown", "   "] {
+        let missing = Record {
+            hostname: placeholder.to_owned(),
+            appname: Some("net-test".to_owned()),
+            ..record()
+        };
+        let (_, req) = decode(&enc.encode(missing).unwrap());
+        assert_eq!(
+            resource_attribute(&req, "host.name"),
+            None,
+            "placeholder={placeholder:?}"
+        );
+    }
+
+    // Ruled path preserves existing resource_attributes host.name / host_name without overwriting.
+    for (existing_key, existing_val) in [
+        ("host.name", "core01.example.com"),
+        ("host_name", "core02.example.com"),
+    ] {
+        let rule = active(&[(
+            "res".to_owned(),
+            sets(&[(
+                "resource_attributes",
+                &format!("{{'{existing_key}': '{existing_val}'}}"),
+            )]),
+        )]);
+        let named = Record {
+            hostname: "host01.example.com".to_owned(),
+            appname: Some("net-test".to_owned()),
+            ..record()
+        };
+        let (_, req) = decode(&encoder(&config(), rule).encode(named).unwrap());
+        assert_eq!(
+            resource_attribute(&req, existing_key),
+            Some(&otlp::any_value::Value::String(existing_val.to_owned()))
+        );
+        if existing_key != "host.name" {
+            assert_eq!(resource_attribute(&req, "host.name"), None);
+        }
+    }
+}
+
 #[test]
 fn a_record_carries_the_ruleset_that_normalized_it_and_follows_a_new_one() {
     let rules = active(&[("mark".to_owned(), sets(&[("attributes.rule", "'first'")]))]);

@@ -168,15 +168,56 @@ pub fn resource_logs(
             .unwrap_or_default(),
     };
 
-    ResourceLogs {
-        resource: resource_attributes.map(|attributes| Resource {
+    let resource = match fallback_resource_host(record, resource_attributes) {
+        Some(host) => {
+            let mut attributes = resource_attributes.cloned().unwrap_or_default();
+            attributes.insert("host.name".to_owned(), Value::String(host.to_owned()));
+            Some(Resource {
+                attributes: key_values(&attributes),
+            })
+        }
+        None => resource_attributes.map(|attributes| Resource {
             attributes: key_values(attributes),
         }),
+    };
+
+    ResourceLogs {
+        resource,
         scope_logs: vec![ScopeLogs {
             scope: scope(record),
             log_records: vec![log_record],
         }],
     }
+}
+
+/// A sender hostname suitable for `resource_attributes["host.name"]`.
+/// Excludes empty/whitespace values, RFC 5424 NILVALUE (`"-"`), and the
+/// `"unknown"` sentinel emitted when no hostname was decoded.
+pub(super) fn preserved_host(value: &str) -> Option<&str> {
+    (!matches!(value.trim(), "" | "-" | "unknown")).then_some(value)
+}
+
+fn fallback_resource_host<'a>(
+    record: &'a Json,
+    resource_attributes: Option<&Json>,
+) -> Option<&'a str> {
+    let has_resource_host = resource_attributes.is_some_and(|attributes| {
+        ["host.name", "host_name"].into_iter().any(|key| {
+            attributes
+                .get(key)
+                .and_then(text)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+    });
+    if has_resource_host {
+        return None;
+    }
+    ["host", "hostname"].into_iter().find_map(|key| {
+        record
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(preserved_host)
+    })
 }
 
 /// Elixir's `||`: `null` and `false` fall through to the next choice.
