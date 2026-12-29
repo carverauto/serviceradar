@@ -390,6 +390,6 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm do
     """
   end
 
-  defp path_text(paths) when is_list(paths), do: Enum.join(paths, ", ")
-  defp path_text(text), do: text
+  def path_text(paths) when is_list(paths), do: Enum.join(paths, ", ")
+  def path_text(text), do: text
 end

@@ -25,8 +25,9 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
   @item ~S/(?:[^\s"'`()\[\],]+|"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+')/
   @items "\\s*#{@item}(?:\\s*,\\s*#{@item})*\\s*"
   @value ~r/\A(?:#{@item}|\(#{@items}\)|\[#{@items}\])\z/u
-  @order_clause ~S/[a-z_][\w.-]*(?::(?:asc|desc))?/
-  @order_token ~r/\A(?:sort|order):(["']?)#{@order_clause}(?:,\s*#{@order_clause})*\1\z/i
+  @order_clause ~S/[a-z_][a-z0-9_.-]*(?:\s*:(?:asc|desc))?/
+  @order_clauses "\\s*#{@order_clause}(?:\\s*,\\s*#{@order_clause})*\\s*"
+  @order_token ~r/\A(?:sort|order):(["']?)#{@order_clauses}\1\z/iu
 
   @spec preview(term(), term()) :: {:ok, non_neg_integer()} | {:error, String.t() | Ash.Error.t()}
   def preview(query, actor) do

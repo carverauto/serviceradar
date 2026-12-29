@@ -41,23 +41,38 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
 
   test "editing a profile retains the monitored and excluded mount lists", %{conn: conn, scope: scope} do
     name = "Storage #{Ash.UUID.generate()}"
-    paths = ["/", "/data"]
-    excludes = ["/cache", "/tmp"]
+    paths = ["/mnt/data,archive", "/data"]
+    excludes = ["/var/cache,old", "/tmp"]
     attrs = %{name: name, disk_paths: paths, disk_exclude_paths: excludes}
 
     assert {:ok, profile} = ServiceRadarWebNG.HostHealth.create(scope, attrs)
     {:ok, lv, _html} = live(conn, ~p"/settings/sysmon/#{profile.id}/edit")
 
-    assert has_element?(lv, "input[name='form[disk_paths]'][value='/, /data']")
-    assert has_element?(lv, "input[name='form[disk_exclude_paths]'][value='/cache, /tmp']")
+    assert has_element?(lv, "input[name='form[disk_paths]'][value='/mnt/data,archive, /data']")
+    assert has_element?(lv, "input[name='form[disk_exclude_paths]'][value='/var/cache,old, /tmp']")
     assert has_element?(lv, "input[name='form[process_limit]'][max='2147483647']")
 
+    lv |> form("#sysmon-profile-form", form: %{name: name <> " updated"}) |> render_change()
     lv |> form("#sysmon-profile-form", form: %{name: name <> " updated"}) |> render_submit()
 
     assert {:ok, saved} = ServiceRadarWebNG.HostHealth.get(scope, profile.id)
     assert saved.name == name <> " updated"
     assert saved.disk_paths == paths
     assert saved.disk_exclude_paths == excludes
+
+    {:ok, edit_lv, _html} = live(conn, ~p"/settings/sysmon/#{profile.id}/edit")
+
+    edit_lv
+    |> form("#sysmon-profile-form", form: %{disk_paths: "/, /srv"})
+    |> render_change()
+
+    edit_lv
+    |> form("#sysmon-profile-form", form: %{disk_paths: "/, /srv"})
+    |> render_submit()
+
+    assert {:ok, updated} = ServiceRadarWebNG.HostHealth.get(scope, profile.id)
+    assert updated.disk_paths == ["/", "/srv"]
+    assert updated.disk_exclude_paths == excludes
   end
 
   test "syncs builder when SRQL query is pasted", %{conn: conn} do
