@@ -103,13 +103,36 @@ SRQL_IT_DEPS = [
     normal_dev = True,
 )
 
+_SRQL_HARNESS = [
+    "tests/support/fixture_dns.rs",
+    "tests/support/harness.rs",
+    "tests/support/harness/connection.rs",
+    "tests/support/mod.rs",
+]
+
+rust_test(
+    name = "fixture_dns_test",
+    srcs = [
+        "tests/fixture_dns.rs",
+        "tests/support/fixture_dns.rs",
+    ],
+    crate_root = "tests/fixture_dns.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "128",
+    },
+    deps = [
+        "@crates//:hegeltest",
+        "@crates//:tokio",
+        "@crates//:tokio-postgres",
+    ],
+)
+
 rust_test(
     name = "srql_api_test",
     srcs = [
         "tests/api.rs",
-        "tests/support/harness.rs",
-        "tests/support/mod.rs",
-    ],
+    ] + _SRQL_HARNESS,
     crate_name = "srql_api_tests",
     crate_root = "tests/api.rs",
     data = SRQL_IT_DATA,
@@ -137,9 +160,7 @@ rust_test(
     name = "srql_comprehensive_test",
     srcs = [
         "tests/comprehensive_queries.rs",
-        "tests/support/harness.rs",
-        "tests/support/mod.rs",
-    ],
+    ] + _SRQL_HARNESS,
     crate_name = "srql_comprehensive_tests",
     crate_root = "tests/comprehensive_queries.rs",
     data = SRQL_IT_DATA,
@@ -170,9 +191,7 @@ rust_test(
     name = "srql_device_grouped_stats_test",
     srcs = [
         "tests/device_grouped_stats.rs",
-        "tests/support/harness.rs",
-        "tests/support/mod.rs",
-    ],
+    ] + _SRQL_HARNESS,
     crate_name = "srql_device_grouped_stats_tests",
     crate_root = "tests/device_grouped_stats.rs",
     data = SRQL_IT_DATA,
