@@ -276,7 +276,7 @@ func (dest *collectorInstall) validateCertificates(files bundleFiles) (bool, err
 		return false, err
 	}
 	if bundled == 0 && state != hostCertsComplete {
-		return false, fmt.Errorf("%w: required host TLS certificates in %s are missing, empty, or unreadable by the collector", ErrCollectorBundleIncomplete, dest.certsDir)
+		return false, fmt.Errorf("%w: required host TLS certificates in %s are missing or empty, or the collector cannot read them", ErrCollectorBundleIncomplete, dest.certsDir)
 	}
 	if bundled > 0 && dest.skipOverwrite && state != hostCertsAbsent {
 		return false, fmt.Errorf("%w: %s", ErrCollectorCertsExist, dest.certsDir)
