@@ -1,0 +1,338 @@
+---
+title: gNMI Streaming Telemetry
+---
+
+# gNMI Streaming Telemetry
+
+ServiceRadar collects high-frequency OpenConfig and vendor streaming telemetry
+over gRPC Network Management Interface (gNMI) using `serviceradar-gnmi-collector`,
+a shared-nothing Rust daemon built on `rust/jetstream-push`. It supports both
+collector-initiated `dial_in` sessions and target-initiated `gnmidialout`
+(`grpctunnel` over mTLS), zero-ZooKeeper high availability over NATS JetStream
+KV, memory-only credential redemption, and unified OTel-aligned metrics plus
+OCSF v1.7.0 events.
+
+## Architecture Overview
+
+ServiceRadar keeps gNMI configuration, coordination, secrets, and ingestion
+decoupled so a collector deployed behind a site NATS leaf behaves identically to
+a collector in the hub cluster:
+
+```mermaid
+flowchart TB
+  subgraph ControlPlane["Control Plane (Hub)"]
+    Core["core (Elixir)\nDesired-State Compiler + Credential Broker"]
+    CNPG["CNPG\nencrypted credentials + gNMI profiles"]
+    HubNATS["NATS JetStream (Hub)\nKV_serviceradar-gnmi-desired"]
+  end
+
+  subgraph EdgeOrHub["Collector Pool (Hub or local-leaf Site)"]
+    LeafNATS["NATS JetStream (local domain)\nKV_serviceradar-gnmi-desired (mirror)\nKV_gnmi_block_leases (local)"]
+    C1["gnmi-collector Replica 1\n1 OS thread + LocalSet/core"]
+    C2["gnmi-collector Replica 2\n1 OS thread + LocalSet/core"]
+  end
+
+  subgraph Network["Managed Switches / AI Fabric"]
+    SW1["Switch A (dial_in :6030 / :9339 / :57400)"]
+    SW2["Switch B (dial_out grpctunnel mTLS)"]
+  end
+
+  subgraph Ingest["JetStream-First Telemetry Pipeline"]
+    JS["JetStream Streams\nmetrics + events"]
+    TW["rust/telemetry-writer\nSection 5 subject-authority check"]
+    SR["StarRocks (when enabled) / CNPG (fallback)\ntimeseries_metrics + ocsf_events"]
+  end
+
+  CNPG --> Core
+  Core -->|"serviceradar.gnmi.desired_target.v1\n(no raw secrets)"| HubNATS
+  HubNATS -->|"JetStream mirror\n($JS.hub.API)"| LeafNATS
+  LeafNATS <-->|"128-block CAS leases\n(gnmi_block_leases)"| C1
+  LeafNATS <-->|"128-block CAS leases\n(gnmi_block_leases)"| C2
+  C1 -.->|"redeem grant_id in RAM\nserviceradar.control.gnmi.credentials.redeem"| Core
+  SW1 <-->|"TLS/ALPN h2 gNMI Subscribe"| C1
+  SW2 -->|"mTLS grpctunnel reverse Subscribe"| C2
+  C1 -->|"MetricBatch + OCSF JSON\n(rust/jetstream-push)"| JS
+  C2 -->|"MetricBatch + OCSF JSON\n(rust/jetstream-push)"| JS
+  JS --> TW --> SR
+```
+
+Key architectural properties:
+
+- **NATS KV desired-state (`serviceradar-gnmi-desired`)**: Core compiles
+  assignments and gNMI profiles into `KV_serviceradar-gnmi-desired` under
+  `pool.<pool_id>.target.<b64url(device_uid)>` (using `URL_SAFE_NO_PAD` because
+  NATS subjects forbid `:` in `device_uid`). On `local-leaf` sites,
+  `NatsLeafConfigGenerator` provisions a local JetStream mirror sourced from
+  `$JS.hub.API` so edge collectors retain desired target assignments across WAN
+  disconnects.
+- **Zero-ZooKeeper 128-block fenced leases (`gnmi_block_leases`)**: Replicas in
+  a pool or HA pair coordinate exclusively through `KV_gnmi_block_leases` in the
+  collector's **local** JetStream domain (`$JS.API` on hub,
+  `$JS.edge_<site_id>.API` on leaf). Targets map deterministically via
+  `block_for_key(device_uid) -> 000..127` (`u128` presence masks, strict
+  monotonic `fencing_token` CAS, and graceful `release_handoff` drain).
+- **Memory-only credential redemption (`CredentialBrokerGrant`)**: Desired-state
+  entries carry zero passwords. Each target carries only a scoped
+  `credential_grant` reference (`grant_id`, `secret_ref`, `purpose: "gnmi_subscribe"`,
+  `expires_at`). The collector redeems `grant_id` into RAM over NATS
+  request-reply (`serviceradar.control.gnmi.credentials.redeem`) or mTLS Core
+  HTTP (`POST /api/edge/gnmi/credentials/redeem`). Core proactively renews grants
+  at `<= 50%` remaining TTL and publishes updated KV revisions so healthy gNMI
+  streams stay up without interruption.
+- **Shared-nothing worker runtime + `rust/jetstream-push`**: Each collector
+  worker pins one OS thread, a Tokio `current_thread` `LocalSet`, and one
+  `jetstream_push::Publisher` socket per selected core. Borrowed protobuf frame
+  decoding encodes `MetricBatch` payloads into reusable worker-local buffers
+  with zero steady-state heap allocations in the hot mapping loop.
+- **JetStream-first ingestion**: All gNMI metrics and OCSF events publish to
+  JetStream first, pass `rust/telemetry-writer` boundary validation (which
+  derives authoritative `partition`, `collector`, and `device` from the
+  broker-authorized NATS subject), and land in StarRocks when enabled or CNPG
+  otherwise. Collectors never write directly to CNPG or StarRocks.
+
+## Deployment and Enrollment
+
+Enroll a `gnmi-collector` pool or HA pair using `srctl` (shipped in
+`serviceradar-cli`) and `edge-onboarding` against either the central `hub` or a
+site `local-leaf` NATS domain:
+
+1. **Create the collector package** in the web UI or via `srctl`:
+
+   ```bash
+   srctl edge package create \
+     --label "fabric-east-gnmi-01" \
+     --component-type gnmi \
+     --site "site-east"
+   ```
+
+   This registers a `ManagedComponent` of type `gnmi-collector` (and a
+   `CollectorPackage` of type `:gnmi`) bound to its host agent (`host_agent_id`)
+   and scoped NATS permissions.
+
+2. **Enroll the collector host** using the generated onboarding token:
+
+   ```bash
+   sudo /usr/local/bin/srctl enroll \
+     --core-url https://serviceradar.example.com \
+     --token "collectorpkg-v2:<token>"
+   ```
+
+   Enrollment provisions mTLS certificates, `nats-collector.creds`, and pool
+   configuration. For HA pairs, enroll two replicas with the same `pool_id`;
+   they automatically partition the 128 blocks (`000..127`) across active
+   presence masks.
+
+3. **Security & NATS leaf boundaries**:
+   - Collectors on a `local-leaf` read desired state from the local mirror of
+     `KV_serviceradar-gnmi-desired` and coordinate HA leases on local
+     `KV_gnmi_block_leases`, eliminating WAN round-trips for lease renewals.
+   - `ManagedComponentNatsPermissions` scopes `"gnmi-collector"` to
+     `metrics.v1.b*.gnmi.>`, `events.ocsf.gnmi.>`, `events.v1.b*.ocsf.gnmi`,
+     `KV_serviceradar-gnmi-desired` read/watch, `KV_gnmi_block_leases` CAS,
+     `serviceradar.control.gnmi.credentials.redeem`, and
+     `serviceradar.control.gnmi.probe.<pool_id>`.
+   - Raw telemetry subjects (`metrics.>`, `events.>`) remain denied on core-NATS
+     leaf links; hub ingestion reads JetStream leaf streams through durable
+     JetStream sourcing.
+
+For general onboarding details, see
+[Edge Agent Onboarding](./edge-agent-onboarding.md) and
+[ServiceRadar CLI](./cli-reference.md).
+
+## 2-Stage Zero-Touch Discovery and 3-Step Profile Workflow
+
+ServiceRadar combines passive network detection with active capability probing
+before starting subscriptions:
+
+### Stage 1: Passive DPI (`gnmi.candidate`)
+
+When `serviceradar-netprobe` observes TLS ClientHello traffic with ALPN `h2`
+(`EXT_ALPN` `0x0010`) on gNMI ports (`6030`, `9339`, `57400`, `50051`), its
+`gnmi_tls_alpn_h2` dissector emits a privacy-minimal `DpiEvent` with
+`protocol: "gnmi.candidate"` and confidence `0.97` (outranking generic `tls_sni`
+at `0.95`). Core enriches existing device metadata (`dpi.gnmi.candidate`)
+without altering DIRE identity resolution and records an OCSF Network Activity
+(`400199`) event. Cleartext HTTP/2 prefaces do not trigger `gnmi.candidate`.
+
+### Stage 2: Active Unary `Capabilities` Probe
+
+From **Device Details > Interfaces** (or `POST /api/v1/gnmi/capabilities/probe`,
+or `serviceradar-gnmi-collector --probe-capabilities <host:port>`), operators
+can run a one-click **Test Capabilities** check. Core dispatches the probe to an
+enrolled pool collector over `serviceradar.control.gnmi.probe.<pool_id>`, verifies
+`PROTO` encoding and `openconfig-interfaces` (plus RoCEv2/transceiver models),
+emits an OCSF Scan Activity (`6007`, `category_uid: 6`) event, and returns
+latency, supported models, and gNMI version.
+
+### 3-Step Operator Profile Workflow
+
+1. **Step 1 -- Credentials (`Settings -> System -> Security -> Credentials`)**:
+   Create a `gnmi` credential (username/password, optional client certificate
+   reference) and an agent/pool-scoped rule with purpose `gnmi_subscribe` and
+   `verified_tls` policy. See [Credential Management](./credentials.md#gnmi).
+2. **Step 2 -- gNMI Profile (`/settings/networks/gnmi`)**:
+   Define an SRQL target selector (for example, `in:devices tags.role:leaf-switch`),
+   choose an AI Fabric or standard preset (or custom `metric_mappings`), pick
+   `dial_in` or `dial_out_grpctunnel`, and set sample/heartbeat intervals and
+   port (`6030`, `9339`, `57400`, or `50051`).
+3. **Step 3 -- Device Details > Interfaces**:
+   Review discovered interfaces with the `:gnmi` source badge (and
+   `gNMI Candidate` badge on unconfigured candidates), run **Test Capabilities**,
+   and inspect bps rates, MTU, RoCEv2 QoS, and transceiver DOM charts.
+
+## AI Fabric and GPU Cluster Capabilities (`otel-nv` Parity)
+
+ServiceRadar matches and extends public hyperscaler gNMI collectors (such as
+NVIDIA's `otel-nv` gNMI and `gnmidialout` receivers) for lossless Ethernet and
+GPU fabric monitoring:
+
+### Dial-Out (`gnmidialout` over `grpctunnel` + mTLS)
+
+For leaf/spine switches behind NAT or strict egress firewalls, configure a
+profile with `connection_mode: "dial_out_grpctunnel"` and enable the collector's
+mTLS tunnel listener (`--dialout-listen-addr`). When a switch registers its
+`tunnel_target_id`:
+
+1. The collector authenticates the switch via mTLS client certificate.
+2. It resolves `tunnel_target_id` against `serviceradar-gnmi-desired`.
+3. It checks `gnmi_block_leases` to confirm **this replica holds the
+   `block_for_key(device_uid)` lease**. If another replica owns the block, it
+   rejects the tunnel cleanly (`Unavailable`) so the switch connects to the
+   active owner; otherwise it initiates the reverse gNMI `Subscribe` RPC over
+   the tunnel stream.
+
+### Preset Profiles and Telemetry Families
+
+Built-in presets cover **NVIDIA Spectrum-X / Cumulus Linux / NVOS**,
+**Arista EOS**, and **SONiC**, supporting mixed `SAMPLE` and `ON_CHANGE`
+subscriptions and profile-driven `metric_mappings` per target:
+
+| Family | OpenConfig / Vendor Paths | Metrics / Signals | Unit & Type |
+|---|---|---|---|
+| **Interfaces** | `/interfaces/interface[name=*]/state/counters` | `gnmi.interface.in_octets`, `out_octets`, `in_errors`, `out_errors`, `in_discards`, `out_discards`, `fcs_errors` | `By` / `1`, `Sum` cumulative `uint64` |
+| **Interface State** | `/interfaces/interface[name=*]/state/{mtu,oper-status}` | `gnmi.interface.mtu` (`Gauge`, `By`); `oper-status` (`ON_CHANGE` -> OCSF `4001`) | `By` `Gauge` / OCSF event |
+| **RoCEv2 / Lossless QoS** | `/qos/interfaces/interface[interface-id=*]/state` | `gnmi.qos.ecn_marked`, `pfc_rx`, `pfc_tx`, `cnp_rx`, `cnp_tx`, `queue_drops` (`Sum`, `1`); `buffer_watermark` (`Gauge`, `By`) | Attributes: `interface`, optional `queue` / `traffic_class` |
+| **Optics / Transceiver DOM** | `/components/component[name=*]/transceiver/state` | `gnmi.transceiver.tx_power`, `rx_power` (`dBm`); `temperature` (`Cel`); `voltage` (`V`); `pre_fec_ber` (`1`); `post_fec_uncorrectable` (`Sum`, `1`) | Attributes: `component` / `interface` |
+| **Hardware Drop / WJH & BGP** | NVIDIA Cumulus/NVOS What Just Happened (WJH), `oper-status`, BGP `ON_CHANGE` | Reshaped into structured OCSF events (`4001` / `1008`) alongside time-series metrics | OCSF v1.7.0 JSON |
+| **Collector Self-Telemetry** | Internal runtime instrumentation | `gnmi.collector.active_sessions`, `publish_queue_depth`, `puback_latency_ns` (`Gauge`); `reconnects`, `dropped_points`, `gap_events` (`Sum`) | `1` / `ns` |
+
+### Why ServiceRadar vs. Standalone Go OTel Collectors (`otel-nv`)
+
+- **Bounded, zero-alloc Rust hot path**: Dedicated per-core `LocalSet` workers
+  with borrowed protobuf frame decoding and `rust/jetstream-push` avoid Go
+  garbage-collection pauses and per-leaf map/string allocations on dense
+  switch notifications.
+- **JetStream-first edge durability**: `local-leaf` mirroring of
+  `serviceradar-gnmi-desired` and local `KV_gnmi_block_leases` keep edge
+  collection and HA failover running without ZooKeeper or direct database
+  dependencies.
+- **Native inventory and topology enrichment**: Targets reconcile directly
+  against ServiceRadar's canonical DIRE inventory (NetBox, Armis, Proxmox,
+  Netprobe DPI) without deploying a separate Nautobot enrichment processor.
+- **Unified metrics + OCSF events + SRQL**: High-frequency counters and DOM/QoS
+  gauges flow alongside OCSF lifecycle, WJH drop, and link-flap events into one
+  SRQL and StarRocks/CNPG analytics plane.
+
+## OCSF v1.7.0 and OpenTelemetry Alignment
+
+ServiceRadar separates high-frequency numerical telemetry from structured
+operational events while aligning both with OpenTelemetry and OCSF v1.7.0:
+
+### OTel-Aligned Binary `MetricBatch`
+
+High-frequency interface, RoCEv2 QoS, Optics DOM, and self-telemetry samples are
+published as binary `serviceradar.metric.v1.MetricBatch` payloads to:
+
+```text
+metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(device)>
+```
+
+- Counters use OTel `Sum` (cumulative monotonic, `uint64`, exact decimal
+  `raw_value` preserved in metadata) and UCUM units (`"By"`, `"1"`).
+- Instantaneous readings use `Gauge` with UCUM units (`"By"`, `"dBm"`,
+  `"Cel"`, `"V"`, `"ns"`, `"1"`).
+- `rust/telemetry-writer` validates the physical NATS subject against the
+  payload's `partition`, `collector`, and `device`, enforces profile semantics,
+  rejects reserved/duplicate fields, and stores rows in `timeseries_metrics`
+  with `metric_type = "gnmi"`.
+
+### OCSF v1.7.0 Events
+
+JSON OCSF events emitted by the collector publish to **`events.ocsf.gnmi.v1`**
+(or sharded **`events.v1.b{block:03}.ocsf.gnmi`**). They do **not** publish to
+`events.ocsf.collector.v1`, which is reserved exclusively for binary OTLP
+`KeyValueList` payloads from agents and plugins.
+
+| Event Domain | OCSF Category & Class | `activity_id` / `type_uid` | `log_provider` |
+|---|---|---|---|
+| **Collector lifecycle, faults, and gaps** | System / Event Log Activity (`category_uid: 1`, `class_uid: 1008`) | `1` Create (`100801`), `3` Update (`100803`) | `gnmi-collector` |
+| **WJH drops & `ON_CHANGE` link/BGP transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `2` Close / `3` Reset / `4` Fail / `6` Traffic (`400102`..`400106`) | `gnmi-collector` |
+| **Passive DPI `gnmi.candidate` detections** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `99` Scan (`400199`) with IP + Port observables | `netprobe-dpi` |
+| **Unary `Capabilities` discovery probes** | Application Activity / Scan Activity (`category_uid: 6`, `class_uid: 6007`) | `1` Started (`600701`), `2` Completed (`600702`), `6` Error (`600706`) | `gnmi-capabilities` |
+
+Every OCSF event carries an RFC 9562 UUIDv7 `id`, `time`, `metadata.version: "1.7.0"`,
+`device`, typed `observables`, and `log_name` / `log_provider`.
+
+## Querying gNMI Data with SRQL
+
+Query gNMI metrics with `in:gnmi_metrics` (which enforces `metric_type = "gnmi"`)
+or `in:timeseries_metrics metric_type:gnmi`:
+
+```srql
+# Inbound octets rate for a single switch interface over the last hour
+in:gnmi_metrics device_id:"sr:synthetic-router-01" metric_name:"gnmi.interface.in_octets" interface:"Ethernet1/1" time:last_1h bucket:1m agg:rate
+
+# RoCEv2 ECN markings and PFC pause frames across a leaf fabric
+in:gnmi_metrics metric_name:(gnmi.qos.ecn_marked,gnmi.qos.pfc_rx) time:last_30m bucket:1m agg:rate series:interface
+
+# Transceiver Rx optical power (DOM) per component
+in:gnmi_metrics device_id:"sr:synthetic-router-01" metric_name:"gnmi.transceiver.rx_power" time:last_6h bucket:5m agg:avg series:interface
+
+# Collector-emitted OCSF events (link flaps, WJH drops, capability probes)
+in:events log_provider:(gnmi-collector,gnmi-capabilities) time:last_24h sort:time:desc
+```
+
+### Interface Key Preservation and Rate Suppression
+
+- **Slash-preserving interface keys**: Interface names such as `"Ethernet1/1"`
+  and `"port/1"` are validated verbatim without trimming or splitting on `/`.
+  `InterfaceLive.MetricsQuery` matches `tags.interface` directly against
+  inventory `if_name` / `if_descr` without fabricating an `if_index` and without
+  double-counting SNMP and gNMI rows for the same interface.
+- **Query-time rate & reset suppression**: Bitrates (`bps`) are derived at query
+  time from cumulative `uint64` counter deltas over positive elapsed device
+  time. Whenever `value < previous_value` (counter reset/rollover), or across
+  staleness gaps, reconnect boundaries, or `series_key` switches, SRQL returns
+  `NULL` rather than fabricating zero or negative spikes.
+
+## Performance and Synthetic Benchmark Honesty
+
+To keep sizing claims verifiable, ServiceRadar distinguishes **short synthetic
+loopback measurements** of the collector fast path from **staged multi-node
+capacity validation** (defined in `openspec/changes/add-gnmi-collector/design.md`
+Section 8 and `openspec/changes/add-gnmic-feature-parity/benchmarks.md`):
+
+- **Measured short synthetic loopback result (collector + JetStream fast path)**:
+  On a synthetic loopback run over portable TCP + TLS with `rust/jetstream-push`
+  (`1` single OS thread / `LocalSet` core and `1` TCP NATS socket), the
+  collector sustained **`2,048 devices x 48 ports = 98,304 pts/sec`** at
+  **`473.5 ms` median latency**, **`73.5 B/pt`** wire density, **`0` late
+  bursts**, and **`0` reorders**.
+- **Scope boundary**: That measurement isolates the single-worker collector and
+  JetStream publish fast path on loopback. It is **not** a substitute for
+  full multi-node capacity validation across real `PubAck` replication,
+  `rust/telemetry-writer`, StarRocks/CNPG storage commit, and concurrent SRQL
+  dashboard queries.
+- **Staged capacity validation**: Production sizing follows the 3-stage
+  methodology in `design.md` Section 8: (1) devices per worker/collector, (2)
+  collectors per JetStream cluster under replicated file storage, and (3)
+  isolated writer + StarRocks/CNPG + SRQL query load over sustained 1-hour and
+  24-hour soak windows.
+
+## Related Documentation
+
+- [Data Pipeline](./data-pipeline.md) -- JetStream-first architecture and `rust/jetstream-push`
+- [Credential Management](./credentials.md#gnmi) -- `gnmi` credentials and `CredentialBrokerGrant`
+- [Edge Agent Onboarding](./edge-agent-onboarding.md) -- `srctl` enrollment for pools and leaves
+- [SRQL Reference](./srql-language-reference.md#gnmi_metrics) -- `in:gnmi_metrics` filters and rate semantics
+- [Service Port Map](./service-port-map.md) -- gNMI target and dial-out tunnel ports
