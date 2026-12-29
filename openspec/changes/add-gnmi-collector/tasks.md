@@ -1,12 +1,7 @@
 ## 1. First Rust vertical slice and transport qualification
 
-The [collector harness](../../../rust/gnmi-collector/README.md) provides the
-initial borrowed projection and batch wire crate. Remaining tasks cover the
-standalone `serviceradar-gnmi-collector` daemon, `rust/jetstream-push` adoption,
-and NATS KV / OCSF / dial-out extensions.
-
-- [ ] 1.1 Pin OpenConfig `gnmi` and `grpctunnel` proto imports, generate Rust bindings, and add Cargo and Bazel targets for the sans-I/O library, `serviceradar-gnmi-collector` binary, and synthetic TLS/tunnel test peer.
-- [ ] 1.2 Drive interface, RoCEv2 QoS, and transceiver DOM counters through `Capabilities`, `STREAM` `Subscribe`, borrowed decoding, pooled `MetricBatch` encoding, and `rust/jetstream-push` on a real test JetStream, verifying decoded values and counting-allocator steady-state zero-alloc constraints.
+- [x] 1.1 Pin OpenConfig `gnmi` and `grpctunnel` proto imports, generate Rust bindings, and add Cargo and Bazel targets for the sans-I/O library, `serviceradar-gnmi-collector` binary, and synthetic TLS/tunnel test peer.
+- [x] 1.2 Drive interface, RoCEv2 QoS, and transceiver DOM counters through `Capabilities`, `STREAM` `Subscribe`, borrowed decoding, pooled `MetricBatch` encoding, and `rust/jetstream-push` on a real test JetStream, verifying decoded values and counting-allocator steady-state zero-alloc constraints.
 - [x] 1.3 Use portable TCP via `tonic::transport::Endpoint::connect` with verified TLS (AWS-LC), ALPN h2, bounded HTTP/2 windows, deadlines, cancellation/reconnect coverage, Hegel property tests and Criterion benchmarks for borrowed projection and encoding (revisiting Longshore HTTP/2 only if ALPN and client interfaces become available).
 - [x] 1.4 Record the [ARM64 transport decision](design.md#6-portable-tcp-transport-and-io_uring-qualification-outcome) and remove the rejected prototype.
 

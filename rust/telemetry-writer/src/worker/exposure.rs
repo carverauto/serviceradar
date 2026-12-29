@@ -4,9 +4,9 @@ use serde_json::Value;
 use serviceradar_starrocks_load::{LoadBody, LoadOptions, StreamLoadConfig, deterministic_label};
 use sha2::{Digest, Sha256};
 
+use super::store::StarRocksStore;
 use crate::arena::{CSV_COLUMN_SEP, CSV_ROW_DELIM, write_csv_field};
 use crate::tables::TableId;
-use super::store::StarRocksStore;
 
 pub(super) async fn start(
     client: async_nats::Client,
@@ -34,7 +34,10 @@ pub(super) async fn start(
     }))
 }
 
-fn prepare(format: serviceradar_starrocks_load::LoadFormat, payload: &[u8]) -> Option<(TableId, LoadBody, LoadOptions)> {
+fn prepare(
+    format: serviceradar_starrocks_load::LoadFormat,
+    payload: &[u8],
+) -> Option<(TableId, LoadBody, LoadOptions)> {
     let request: Value = serde_json::from_slice(payload).ok()?;
     let name = request["table"].as_str()?;
     let table = [
@@ -43,10 +46,14 @@ fn prepare(format: serviceradar_starrocks_load::LoadFormat, payload: &[u8]) -> O
         TableId::ExposureRetiredOrdinals,
         TableId::ExposureCveDim,
         TableId::ExposurePackageDim,
-    ].into_iter().find(|t| t.starrocks_table_name() == name)?;
+    ]
+    .into_iter()
+    .find(|t| t.starrocks_table_name() == name)?;
     let rows = request["rows"].as_array()?;
     let first = rows.first()?.as_object()?;
-    let columns: Vec<String> = table.starrocks_columns().iter()
+    let columns: Vec<String> = table
+        .starrocks_columns()
+        .iter()
         .filter(|&&key| first.contains_key(key))
         .map(|&key| key.to_owned())
         .collect();
@@ -66,12 +73,19 @@ fn prepare(format: serviceradar_starrocks_load::LoadFormat, payload: &[u8]) -> O
                 Value::Null => write_csv_field(&mut body, None),
                 Value::String(s) => write_csv_field(&mut body, Some(s)),
                 value => write_csv_field(&mut body, Some(&value.to_string())),
-            }.ok()?;
+            }
+            .ok()?;
         }
         body.extend_from_slice(&[CSV_ROW_DELIM]);
     }
     let label = match request["label"].as_str() {
-        Some(label) if label.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) => label.to_owned(),
+        Some(label)
+            if label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) =>
+        {
+            label.to_owned()
+        }
         Some(_) => return None,
         None => deterministic_label(name, name, &hex::encode(Sha256::digest(&body))),
     };
@@ -85,7 +99,8 @@ fn prepare(format: serviceradar_starrocks_load::LoadFormat, payload: &[u8]) -> O
     };
     let opts = LoadOptions {
         partial_update: table == TableId::ExposureFacts,
-        merge_condition: (table != TableId::ExposureTransitionsLog).then(|| "transition_seq".to_owned()),
+        merge_condition: (table != TableId::ExposureTransitionsLog)
+            .then(|| "transition_seq".to_owned()),
         columns: Some(columns),
         ..LoadOptions::default()
     };
@@ -95,14 +110,20 @@ fn prepare(format: serviceradar_starrocks_load::LoadFormat, payload: &[u8]) -> O
 #[test]
 fn authorized_facts_use_warehouse_order_and_sequence_fencing() {
     let format = serviceradar_starrocks_load::LoadFormat::Csv {
-        column_separator: "\x1f".into(), row_delimiter: "\x1e".into(),
+        column_separator: "\x1f".into(),
+        row_delimiter: "\x1e".into(),
     };
-    let (table, load, opts) = prepare(format,
-        br#"{"table":"exposure_facts","rows":[{"transition_seq":9,"device_ord":7,"cve_ord":3}]}"#
-    ).unwrap();
+    let (table, load, opts) = prepare(
+        format,
+        br#"{"table":"exposure_facts","rows":[{"transition_seq":9,"device_ord":7,"cve_ord":3}]}"#,
+    )
+    .unwrap();
     assert_eq!(table, TableId::ExposureFacts);
     assert_eq!(load.bytes.as_ref(), b"7\x1f3\x1f9\x1e");
-    assert_eq!(opts.columns.unwrap(), ["device_ord", "cve_ord", "transition_seq"]);
+    assert_eq!(
+        opts.columns.unwrap(),
+        ["device_ord", "cve_ord", "transition_seq"]
+    );
     assert!(opts.partial_update);
     assert_eq!(opts.merge_condition.as_deref(), Some("transition_seq"));
 }

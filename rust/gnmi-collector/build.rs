@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let proto = "proto/github.com/openconfig/gnmi/proto/gnmi/gnmi.proto";
+    let protos = [
+        PathBuf::from("proto/github.com/openconfig/gnmi/proto/gnmi/gnmi.proto"),
+        PathBuf::from("proto/github.com/openconfig/grpctunnel/proto/tunnel/tunnel.proto"),
+    ];
     let mut includes = vec![PathBuf::from("proto")];
     if let Some(descriptor) = std::env::var_os("PROTOBUF_DESCRIPTOR") {
         // Bazel supplies the well-known types in its own external repository.
@@ -16,6 +19,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tonic_prost_build::configure()
         .disable_comments(["."])
-        .compile_protos(&[PathBuf::from(proto)], &includes)?;
+        .compile_protos(&protos, &includes)?;
     Ok(())
 }

@@ -432,8 +432,14 @@ pub const OTEL_TRACES_COLUMNS: &[&str] = &[
 ];
 
 pub fn trace_load_columns(stored_at_us: i64) -> Vec<String> {
-    let mut columns: Vec<_> = OTEL_TRACES_COLUMNS.iter().map(|c| (*c).to_owned()).collect();
+    let mut columns: Vec<_> = OTEL_TRACES_COLUMNS
+        .iter()
+        .map(|c| (*c).to_owned())
+        .collect();
     let utc = crate::arena::datetime_bytes(stored_at_us);
-    columns.push(format!("created_at='{}'", std::str::from_utf8(&utc).unwrap()));
+    columns.push(format!(
+        "created_at='{}'",
+        std::str::from_utf8(&utc).unwrap()
+    ));
     columns
 }

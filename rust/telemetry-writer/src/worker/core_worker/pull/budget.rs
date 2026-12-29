@@ -240,8 +240,7 @@ pub(in crate::worker::core_worker) fn build_bindings(
     for binding in active_bindings(active) {
         if binding.sharded_blocks {
             for &block_id in assigned_blocks {
-                let durable =
-                    block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
+                let durable = block_durable_name(DEFAULT_CONSUMER_BASE, binding.consumer, block_id);
                 out.push(BindingState::new(binding, durable, Some(block_id)));
             }
         } else if binding.block_leased {
@@ -284,7 +283,11 @@ pub(super) struct PullBudgetUsage {
 }
 
 impl PullBudgetUsage {
-    pub(super) fn reserve_for_large_pull(&mut self, capacity: &jetstream_pull::PullCapacity, current: bool) {
+    pub(super) fn reserve_for_large_pull(
+        &mut self,
+        capacity: &jetstream_pull::PullCapacity,
+        current: bool,
+    ) {
         if capacity.oversize_floor().is_some() && !capacity.has_active_pull() {
             self.waiting_bindings += 1;
             self.oversize |= current;
@@ -292,13 +295,17 @@ impl PullBudgetUsage {
     }
 
     pub(super) fn replace(&mut self, old: Self, new: Self) {
-        self.reservation_shares = self.reservation_shares - old.reservation_shares + new.reservation_shares;
+        self.reservation_shares =
+            self.reservation_shares - old.reservation_shares + new.reservation_shares;
         self.busy_shares = self.busy_shares - old.busy_shares + new.busy_shares;
         self.waiting_bindings = self.waiting_bindings - old.waiting_bindings + new.waiting_bindings;
-        self.in_flight_messages = self.in_flight_messages - old.in_flight_messages + new.in_flight_messages;
+        self.in_flight_messages =
+            self.in_flight_messages - old.in_flight_messages + new.in_flight_messages;
         self.in_flight_bytes = self.in_flight_bytes - old.in_flight_bytes + new.in_flight_bytes;
-        self.pending_pull_messages = self.pending_pull_messages - old.pending_pull_messages + new.pending_pull_messages;
-        self.pending_pull_bytes = self.pending_pull_bytes - old.pending_pull_bytes + new.pending_pull_bytes;
+        self.pending_pull_messages =
+            self.pending_pull_messages - old.pending_pull_messages + new.pending_pull_messages;
+        self.pending_pull_bytes =
+            self.pending_pull_bytes - old.pending_pull_bytes + new.pending_pull_bytes;
     }
 
     pub(super) fn total_messages(self) -> usize {
@@ -344,7 +351,10 @@ pub(super) fn idle_pull_caps(
     max_bytes: usize,
 ) -> (usize, usize) {
     let half_share_bytes = (worker_max_bytes / (shares.max(1) * 2)).max(1);
-    (max_msgs.min(1), max_bytes.min(half_share_bytes.min(64 * 1024)))
+    (
+        max_msgs.min(1),
+        max_bytes.min(half_share_bytes.min(64 * 1024)),
+    )
 }
 
 /// Computes the `(messages, bytes)` grant a single binding may request without
@@ -361,14 +371,22 @@ pub(super) fn pull_grant_for_binding(
     if worker_usage.waiting_bindings > 0 && !worker_usage.oversize {
         return (0, 0);
     }
-    let shares = if worker_usage.oversize { 1 } else { worker_usage.reservation_shares.max(1) };
+    let shares = if worker_usage.oversize {
+        1
+    } else {
+        worker_usage.reservation_shares.max(1)
+    };
     let worker_free_msgs = worker_max_msgs.saturating_sub(worker_usage.total_messages());
     let worker_free_bytes = worker_max_bytes.saturating_sub(worker_usage.total_bytes());
     let binding_free_msgs = binding_max_msgs.saturating_sub(binding_in_flight_msgs);
     let binding_free_bytes = binding_max_bytes.saturating_sub(binding_in_flight_bytes);
     (
-        worker_free_msgs.min(binding_free_msgs).min((worker_max_msgs / shares).max(1)),
-        worker_free_bytes.min(binding_free_bytes).min((worker_max_bytes / shares).max(1)),
+        worker_free_msgs
+            .min(binding_free_msgs)
+            .min((worker_max_msgs / shares).max(1)),
+        worker_free_bytes
+            .min(binding_free_bytes)
+            .min((worker_max_bytes / shares).max(1)),
     )
 }
 

@@ -38,7 +38,9 @@ const REBIND_INITIAL: Duration = Duration::from_millis(250);
 
 fn poll_ready<T, U>(
     health: &crate::worker::HealthProbeState,
-    items: &mut [T], start: usize, mut poll: impl FnMut(&mut T) -> Poll<U>,
+    items: &mut [T],
+    start: usize,
+    mut poll: impl FnMut(&mut T) -> Poll<U>,
 ) -> Poll<(usize, U)> {
     if !health.is_ready() {
         return Poll::Pending;
@@ -60,10 +62,16 @@ impl CoreWorker {
         let deadline = Instant::now() + wait;
         let ready = std::future::poll_fn(|cx| {
             poll_ready(&self.health, &mut self.bindings, start, |state| {
-                if Instant::now() >= deadline || state.lease_block_id.is_some_and(|id| !self.leases.holds_block(id)) {
+                if Instant::now() >= deadline
+                    || state
+                        .lease_block_id
+                        .is_some_and(|id| !self.leases.holds_block(id))
+                {
                     return Poll::Pending;
                 }
-                let Some(session) = state.session.as_mut() else { return Poll::Pending };
+                let Some(session) = state.session.as_mut() else {
+                    return Poll::Pending;
+                };
                 if saturated || !session.capacity().has_active_pull() {
                     return Poll::Pending;
                 }
@@ -129,7 +137,9 @@ impl CoreWorker {
             wait = live.ack_wait_ms.unwrap_or(wait);
         }
         if wait > 0 {
-            cfg.in_progress_interval = cfg.in_progress_interval.min(Duration::from_millis((wait / 2).max(1)));
+            cfg.in_progress_interval = cfg
+                .in_progress_interval
+                .min(Duration::from_millis((wait / 2).max(1)));
         }
         cfg
     }
@@ -154,7 +164,9 @@ impl CoreWorker {
         }
         let mut usage = PullBudgetUsage::default();
         for binding in &self.bindings {
-            let draining = binding.lease_block_id.is_some_and(|id| self.leases.draining(id));
+            let draining = binding
+                .lease_block_id
+                .is_some_and(|id| self.leases.draining(id));
             usage.replace(Default::default(), binding.usage(draining));
         }
         usage
@@ -195,11 +207,18 @@ impl CoreWorker {
                 return false;
             }
             attempts += 1;
-            let wait = self.leases.remaining().unwrap_or(Duration::from_secs(5)).min(Duration::from_secs(5));
+            let wait = self
+                .leases
+                .remaining()
+                .unwrap_or(Duration::from_secs(5))
+                .min(Duration::from_secs(5));
             if self.leases.maintenance_wait().is_zero() {
                 return false;
             }
-            if !matches!(tokio::time::timeout(wait, self.try_bind(io, bi, Instant::now() + wait)).await, Ok(true)) {
+            if !matches!(
+                tokio::time::timeout(wait, self.try_bind(io, bi, Instant::now() + wait)).await,
+                Ok(true)
+            ) {
                 all_bound = false;
             }
         }
@@ -246,7 +265,9 @@ impl CoreWorker {
             if self.bindings[bi].session.is_none() {
                 continue;
             }
-            let draining = self.bindings[bi].lease_block_id.is_some_and(|id| self.leases.draining(id));
+            let draining = self.bindings[bi]
+                .lease_block_id
+                .is_some_and(|id| self.leases.draining(id));
             usage.replace(self.bindings[bi].usage(draining), Default::default());
             if binding_is_eligible(&self.bindings[bi], cutover_open, holds_block) {
                 any |= self.pull_and_ingest(io, bi, usage, turn + budget).await;
@@ -297,8 +318,13 @@ impl CoreWorker {
                 }
             }
         }
-        let mut consumer = self.bindings[bi].consumer.take().expect("consumer set above");
-        let result = super::acks::with_progress(&mut self.bindings, deadline, consumer.try_bind_once()).await;
+        let mut consumer = self.bindings[bi]
+            .consumer
+            .take()
+            .expect("consumer set above");
+        let result =
+            super::acks::with_progress(&mut self.bindings, deadline, consumer.try_bind_once())
+                .await;
         let state = &mut self.bindings[bi];
         let consumer = state.consumer.insert(consumer);
         let bound = match result {
@@ -341,19 +367,31 @@ impl CoreWorker {
     }
 
     /// Returns `true` when at least one message was processed.
-    async fn pull_and_ingest(&mut self, io: &mut Io, bi: usize, others: PullBudgetUsage, deadline: Instant) -> bool {
+    async fn pull_and_ingest(
+        &mut self,
+        io: &mut Io,
+        bi: usize,
+        others: PullBudgetUsage,
+        deadline: Instant,
+    ) -> bool {
         let mut processed = 0usize;
         let max_msgs = self.max_in_flight_messages;
         let max_bytes = self.max_in_flight_bytes;
         loop {
-            if Instant::now() >= deadline || !self.health.is_ready() || self.pending_pubs.is_saturated() {
+            if Instant::now() >= deadline
+                || !self.health.is_ready()
+                || self.pending_pubs.is_saturated()
+            {
                 return processed > 0;
             }
             let Some(session) = self.bindings[bi].session.as_ref() else {
                 return processed > 0;
             };
             if !session.capacity().has_active_pull() && session.buffered_usage().0 == 0 {
-                if self.bindings[bi].lease_block_id.is_some_and(|id| self.leases.draining(id)) {
+                if self.bindings[bi]
+                    .lease_block_id
+                    .is_some_and(|id| self.leases.draining(id))
+                {
                     return processed > 0;
                 }
                 if self.bindings[bi].consumer.is_none() {
@@ -362,7 +400,10 @@ impl CoreWorker {
                     }
                     return processed > 0;
                 }
-                if self.bindings[bi].next_pull_at.is_some_and(|at| Instant::now() < at) {
+                if self.bindings[bi]
+                    .next_pull_at
+                    .is_some_and(|at| Instant::now() < at)
+                {
                     return processed > 0;
                 }
                 let (in_flight_msgs, in_flight_bytes) = self.bindings[bi].held_usage;
@@ -371,8 +412,8 @@ impl CoreWorker {
                 usage.in_flight_bytes += in_flight_bytes + self.pending_pubs.pending_bytes();
                 usage.reservation_shares += 1;
                 usage.reserve_for_large_pull(session.capacity(), true);
-                let idle = !self.bindings[bi].is_busy()
-                    && session.capacity().oversize_floor().is_none();
+                let idle =
+                    !self.bindings[bi].is_busy() && session.capacity().oversize_floor().is_none();
                 let (cap_msgs, cap_bytes) = if !idle {
                     busy_pull_caps(
                         self.worker_max_in_flight_messages,
@@ -404,7 +445,9 @@ impl CoreWorker {
                 let result = self.issue_pull(bi, grant_msgs, grant_bytes).await;
                 let state = &mut self.bindings[bi];
                 state.sync_recovery_state();
-                let Some(result) = result else { return processed > 0 };
+                let Some(result) = result else {
+                    return processed > 0;
+                };
                 match result {
                     Ok(None) => return processed > 0,
                     Ok(Some(_)) => {}
@@ -424,8 +467,14 @@ impl CoreWorker {
             let Some(session) = state.session.as_mut() else {
                 return processed > 0;
             };
-            if Instant::now() >= deadline { return processed > 0; }
-            match session.next_with_external_timer().now_or_never().unwrap_or(Ok(None)) {
+            if Instant::now() >= deadline {
+                return processed > 0;
+            }
+            match session
+                .next_with_external_timer()
+                .now_or_never()
+                .unwrap_or(Ok(None))
+            {
                 Ok(Some(pulled)) => {
                     state.observe_delivery(pulled.pending, Instant::now());
                     processed += 1;
@@ -442,7 +491,10 @@ impl CoreWorker {
                         return true;
                     }
                 }
-                Ok(None) => { state.observe_idle(); return processed > 0; }
+                Ok(None) => {
+                    state.observe_idle();
+                    return processed > 0;
+                }
                 Err(err) => {
                     warn!(consumer = %state.durable, error = %err, "pull stream failed; rebinding");
                     state.drain_before_rebind();
@@ -453,21 +505,37 @@ impl CoreWorker {
     }
 
     async fn issue_pull(
-        &mut self, bi: usize, grant_msgs: usize, grant_bytes: usize,
+        &mut self,
+        bi: usize,
+        grant_msgs: usize,
+        grant_bytes: usize,
     ) -> Option<jetstream_pull::Result<Option<jetstream_pull::EffectivePull>>> {
         let wait = self.leases.maintenance_wait().min(Duration::from_secs(2));
         let end = Instant::now() + wait;
-        let end = self.bindings[bi].session.as_ref()?.next_heartbeat().map_or(end, |at| at.min(end));
-        if Instant::now() >= end { return None; }
+        let end = self.bindings[bi]
+            .session
+            .as_ref()?
+            .next_heartbeat()
+            .map_or(end, |at| at.min(end));
+        if Instant::now() >= end {
+            return None;
+        }
         let mut session = self.bindings[bi].session.take().expect("bound session");
         let result = {
             let pull = session.pull(grant_msgs, grant_bytes);
             tokio::pin!(pull);
             match pull.as_mut().now_or_never() {
                 Some(result) => Some(result),
-                None => super::acks::broker_wait(
-                    &mut self.bindings, &mut self.shutdown_rx, false, end, pull,
-                ).await,
+                None => {
+                    super::acks::broker_wait(
+                        &mut self.bindings,
+                        &mut self.shutdown_rx,
+                        false,
+                        end,
+                        pull,
+                    )
+                    .await
+                }
             }
         };
         self.bindings[bi].session = Some(session);
@@ -482,5 +550,4 @@ impl CoreWorker {
             }
         }
     }
-
 }

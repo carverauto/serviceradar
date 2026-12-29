@@ -44,7 +44,8 @@ impl CoreWorker {
         deadline: Option<Instant>,
     ) {
         let draining = deadline.is_some();
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + self.config.shutdown_drain_timeout);
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + self.config.shutdown_drain_timeout);
         let deadline = self.lease_deadline(Some(deadline)).unwrap();
         self.collect_ack_ready();
         for bi in 0..self.bindings.len() {
@@ -56,9 +57,13 @@ impl CoreWorker {
             }
             let pending = std::mem::take(&mut self.bindings[bi].pending_acks);
             let result = broker_wait(
-                &mut self.bindings, &mut self.shutdown_rx, draining, deadline,
+                &mut self.bindings,
+                &mut self.shutdown_rx,
+                draining,
+                deadline,
                 AckBatcher::flush_explicit(&io.client, &pending),
-            ).await;
+            )
+            .await;
             self.bindings[bi].pending_acks = pending;
             let Some(flush_res) = result else {
                 if !self.shutting_down() || draining {
@@ -103,26 +108,33 @@ impl CoreWorker {
             }
         }
         self.held.clear();
-        self.handback.sort_unstable_by_key(|handle| handle.stream_sequence);
+        self.handback
+            .sort_unstable_by_key(|handle| handle.stream_sequence);
         let mut batcher = jetstream_pull::AckBatcher::new(
             io.client.clone(),
             async_nats::jetstream::consumer::AckPolicy::Explicit,
             false,
         );
-        let send = batcher.nack_all_immediate(self.handback.iter().map(super::ingest::clone_handle));
+        let send =
+            batcher.nack_all_immediate(self.handback.iter().map(super::ingest::clone_handle));
         match tokio::time::timeout_at(deadline.into(), send).await {
             Ok(Ok(report)) => {
                 let mut returned = std::collections::HashMap::new();
                 for handle in &self.handback {
-                    if let Some(id) = self.binding_index(handle)
+                    if let Some(id) = self
+                        .binding_index(handle)
                         .and_then(|bi| self.bindings[bi].lease_block_id)
                     {
-                        returned.entry(id).or_insert_with(jetstream_pull::lease::ReturnedDeliveries::default).record(handle);
+                        returned
+                            .entry(id)
+                            .or_insert_with(jetstream_pull::lease::ReturnedDeliveries::default)
+                            .record(handle);
                     }
                 }
                 self.handback.clear();
                 self.metrics.messages_naked.fetch_add(
-                    report.naks_sent as u64, std::sync::atomic::Ordering::Relaxed,
+                    report.naks_sent as u64,
+                    std::sync::atomic::Ordering::Relaxed,
                 );
                 return Some(returned);
             }
@@ -139,19 +151,26 @@ impl CoreWorker {
     }
 
     pub(super) async fn heartbeat_if_due(&mut self, deadline: Instant) {
-        if self.next_heartbeat().is_none_or(|at| at > Instant::now()) { return; }
+        if self.next_heartbeat().is_none_or(|at| at > Instant::now()) {
+            return;
+        }
         let deadline = self.lease_deadline(Some(deadline)).unwrap();
         send_progress(&mut self.bindings, deadline).await;
     }
 }
 
 fn next_heartbeat(bindings: &[BindingState]) -> Option<Instant> {
-    bindings.iter().filter_map(|b| b.session.as_ref()?.next_heartbeat()).min()
+    bindings
+        .iter()
+        .filter_map(|b| b.session.as_ref()?.next_heartbeat())
+        .min()
 }
 
 async fn send_progress(bindings: &mut [BindingState], deadline: Instant) {
     for b in bindings {
-        if Instant::now() >= deadline { return; }
+        if Instant::now() >= deadline {
+            return;
+        }
         if let Some(session) = b.session.as_mut()
             && let Err(err) = session.send_due_heartbeats(deadline).await
         {
@@ -187,7 +206,9 @@ pub(super) async fn with_progress<T>(
         next = next_heartbeat(bindings);
     }
     while let Some(at) = next.filter(|at| *at < deadline) {
-        if Instant::now() >= deadline { break; }
+        if Instant::now() >= deadline {
+            break;
+        }
         tokio::select! {
             biased;
             result = &mut work => return result,

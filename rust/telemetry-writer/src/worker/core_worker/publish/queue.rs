@@ -21,16 +21,16 @@ use std::time::{Duration, Instant};
 use async_nats::HeaderMap;
 use bytes::Bytes;
 use prost::Message;
-use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput};
 use serviceradar_telemetry_proto::partition::{candidate_subject_into, state_input_subject_into};
+use serviceradar_telemetry_proto::{Candidate, StateFamily, StateInput};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use super::{
-    DEFAULT_MAX_IN_FLIGHT_PUBS,
-    INITIAL_PUBLISH_BACKOFF, PUBLISH_ATTEMPT_TIMEOUT, PublishAttempt, publish_once_with_timeout,
-};
 use super::schedule::Schedule;
+use super::{
+    DEFAULT_MAX_IN_FLIGHT_PUBS, INITIAL_PUBLISH_BACKOFF, PUBLISH_ATTEMPT_TIMEOUT, PublishAttempt,
+    publish_once_with_timeout,
+};
 use crate::worker::nats::prost_encode_into;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +100,9 @@ impl PendingPublish {
     }
 
     fn retained_bytes(&self) -> usize {
-        self.subject.capacity() + self.msg_id.capacity() + self.encoded.capacity()
+        self.subject.capacity()
+            + self.msg_id.capacity()
+            + self.encoded.capacity()
             + self.order_key.as_ref().map_or(0, |key| key.capacity())
     }
 }
@@ -155,8 +157,10 @@ impl PendingPublishQueue {
     }
 
     pub(super) fn can_admit(&self, bytes: usize) -> bool {
-        self.schedule.pending == 0 || (self.schedule.pending < self.max_pending
-            && bytes <= crate::transforms::MAX_PENDING_BYTES.saturating_sub(self.schedule.bytes))
+        self.schedule.pending == 0
+            || (self.schedule.pending < self.max_pending
+                && bytes
+                    <= crate::transforms::MAX_PENDING_BYTES.saturating_sub(self.schedule.bytes))
     }
 
     pub(in crate::worker::core_worker) fn next_wake_at(&self) -> Option<Instant> {
@@ -198,11 +202,27 @@ impl PendingPublishQueue {
         }
     }
 
-    pub fn enqueue_candidate(&mut self, id: u32, candidate: &Candidate, deferred: bool, now: Instant) -> bool {
-        if !self.can_admit(candidate.encoded_len()) { return false; }
-        let kind = if deferred { PubKind::Deferred } else { PubKind::Candidate };
+    pub fn enqueue_candidate(
+        &mut self,
+        id: u32,
+        candidate: &Candidate,
+        deferred: bool,
+        now: Instant,
+    ) -> bool {
+        if !self.can_admit(candidate.encoded_len()) {
+            return false;
+        }
+        let kind = if deferred {
+            PubKind::Deferred
+        } else {
+            PubKind::Candidate
+        };
         let mut item = self.slot(id, kind, now);
-        candidate_subject_into(&mut item.subject, candidate.block as u8, candidate.virtual_partition as u16);
+        candidate_subject_into(
+            &mut item.subject,
+            candidate.block as u8,
+            candidate.virtual_partition as u16,
+        );
         for byte in &candidate.candidate_id {
             write!(item.msg_id, "{byte:02x}").unwrap();
         }
@@ -214,10 +234,21 @@ impl PendingPublishQueue {
         true
     }
 
-    pub fn enqueue_state(&mut self, id: u32, input: &StateInput, waiting_store: bool, now: Instant) -> bool {
-        if !self.can_admit(input.encoded_len()) { return false; }
+    pub fn enqueue_state(
+        &mut self,
+        id: u32,
+        input: &StateInput,
+        waiting_store: bool,
+        now: Instant,
+    ) -> bool {
+        if !self.can_admit(input.encoded_len()) {
+            return false;
+        }
         let family = StateFamily::try_from(input.family).expect("validated state family");
-        let kind = if matches!(family, StateFamily::EdgeRecordLedger | StateFamily::TraceSummaryRefresh) {
+        let kind = if matches!(
+            family,
+            StateFamily::EdgeRecordLedger | StateFamily::TraceSummaryRefresh
+        ) {
             PubKind::DeferredState { waiting_store }
         } else {
             PubKind::StateInput
@@ -243,12 +274,18 @@ impl PendingPublishQueue {
 
     pub fn complete(&mut self, mut item: PendingPublish) {
         self.schedule.complete(&item);
-        if !item.payload.is_empty() && !matches!(item.kind, PubKind::Republish | PubKind::Horizon(_)) {
-            if !item.payload.is_unique() { return; }
+        if !item.payload.is_empty()
+            && !matches!(item.kind, PubKind::Republish | PubKind::Horizon(_))
+        {
+            if !item.payload.is_unique() {
+                return;
+            }
             item.encoded = std::mem::take(&mut item.payload).into();
         }
-        if matches!(item.kind, PubKind::Candidate | PubKind::StateInput | PubKind::DeferredState { .. })
-            && self.free.len() < crate::transforms::MAX_POOLED_OUTPUTS
+        if matches!(
+            item.kind,
+            PubKind::Candidate | PubKind::StateInput | PubKind::DeferredState { .. }
+        ) && self.free.len() < crate::transforms::MAX_POOLED_OUTPUTS
             && self.free_bytes + item.retained_bytes() <= crate::transforms::MAX_POOL_BYTES
         {
             self.free_bytes += item.retained_bytes();
@@ -301,13 +338,8 @@ impl PendingPublishQueue {
         self.complete(item);
     }
 
-        /// Records a failed/missing/timed-out attempt with bounded retry backoff.
-    pub(super) fn record_failed(
-        &mut self,
-        mut item: PendingPublish,
-        reason: &str,
-        now: Instant,
-    ) {
+    /// Records a failed/missing/timed-out attempt with bounded retry backoff.
+    pub(super) fn record_failed(&mut self, mut item: PendingPublish, reason: &str, now: Instant) {
         item.attempts = item.attempts.saturating_add(1);
         if item.attempts.is_power_of_two() {
             if item.attempts == 1 && is_duplicate_in_process(reason) {
@@ -457,10 +489,16 @@ fn large_publications_resume_after_outage_with_bounded_payload_bytes() {
     }
     assert_eq!(delivered.len(), 64);
     assert_eq!(queue.pending_bytes(), 0);
-    let retained: usize = queue.free.iter().map(|item| {
-        item.encoded.capacity() + item.subject.capacity() + item.msg_id.capacity()
-            + item.order_key.as_ref().unwrap().capacity()
-    }).sum();
+    let retained: usize = queue
+        .free
+        .iter()
+        .map(|item| {
+            item.encoded.capacity()
+                + item.subject.capacity()
+                + item.msg_id.capacity()
+                + item.order_key.as_ref().unwrap().capacity()
+        })
+        .sum();
     assert!((300 * 1024..=16 * 1024 * 1024).contains(&retained));
     assert_eq!(queue.free_bytes, retained);
 }

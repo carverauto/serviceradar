@@ -86,7 +86,10 @@ impl PendingLoad {
             let rows = &self.batch.contributions[range.start..range.end];
             if let Some(offset) = rows.iter().position(|c| c.dataset != rows[0].dataset) {
                 let start = range.start + offset;
-                self.plan.prepend(BisectionRange { start, end: range.end });
+                self.plan.prepend(BisectionRange {
+                    start,
+                    end: range.end,
+                });
                 range.end = start;
             }
         }
@@ -100,7 +103,9 @@ impl PendingLoad {
                 let start = &mut first[c.dataset as usize];
                 *start = (*start).min(c.start);
             }
-            batch.contributions.sort_unstable_by_key(|c| (first[c.dataset as usize], c.start));
+            batch
+                .contributions
+                .sort_unstable_by_key(|c| (first[c.dataset as usize], c.start));
         }
         let plan = BisectionPlan::new(batch.contributions.len());
         Self {
@@ -129,7 +134,10 @@ fn apply_attempt_result(
     backoff: Backoff,
 ) {
     match result {
-        Ok(StoreResult { rows: written, inserted_keys }) => {
+        Ok(StoreResult {
+            rows: written,
+            inserted_keys,
+        }) => {
             load.outcome.inserted_keys.extend(inserted_keys);
             admission.release_success(true);
             load.plan.record_ok(range);
@@ -140,7 +148,9 @@ fn apply_attempt_result(
                     break;
                 }
                 let count = remaining.min(c.row_count as u64);
-                load.outcome.by_source[c.dataset as usize].get_or_insert((c.dataset, 0)).1 += count;
+                load.outcome.by_source[c.dataset as usize]
+                    .get_or_insert((c.dataset, 0))
+                    .1 += count;
                 remaining -= count;
             }
             load.attempt = 0;
@@ -271,9 +281,8 @@ impl CoreWorker {
                 .map(|c| c.row_count)
                 .sum();
             let mut store = io.store.clone();
-            let handle = tokio::task::spawn_local(async move {
-                store.store(table, body, rows).await
-            });
+            let handle =
+                tokio::task::spawn_local(async move { store.store(table, body, rows).await });
             self.in_flight_loads.push(InFlightLoad {
                 pending: load,
                 range,
@@ -282,7 +291,11 @@ impl CoreWorker {
         }
     }
 
-    async fn reap_finished_loads(&mut self, client: &async_nats::Client, deadline: Option<Instant>) {
+    async fn reap_finished_loads(
+        &mut self,
+        client: &async_nats::Client,
+        deadline: Option<Instant>,
+    ) {
         let mut idx = 0;
         while idx < self.in_flight_loads.len() {
             if !self.in_flight_loads[idx].handle.is_finished() {
@@ -386,9 +399,17 @@ fn notification_summary(batch: &TableBuffer, outcome: &BatchOutcome) -> Option<S
         return None;
     }
     let ids = (!outcome.poison.is_empty()).then(|| {
-        outcome.healthy.iter().map(|&i| batch.contributions[i].msg_idx).collect()
+        outcome
+            .healthy
+            .iter()
+            .map(|&i| batch.contributions[i].msg_idx)
+            .collect()
     });
     let keys = (batch.format == crate::arena::SinkFormat::CnpgBinaryCopy)
         .then_some(&outcome.inserted_keys);
-    Some(batch.summary.to_json(outcome.stored_rows, ids.as_ref(), keys))
+    Some(
+        batch
+            .summary
+            .to_json(outcome.stored_rows, ids.as_ref(), keys),
+    )
 }

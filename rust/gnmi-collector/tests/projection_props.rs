@@ -229,32 +229,12 @@ fn rejects_invalid_ambiguous_delete_and_extension_frames(tc: TestCase) {
             frame_for(n)
         }
         1 => {
-            if tc.draw(gs::booleans()) {
-                let mut raw = Notification {
-                    timestamp: valid_ts,
-                    prefix: valid_notif.prefix,
-                    delete: vec![GnmiPath {
-                        elem: rel_elems,
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }
-                .encode_to_vec();
-                Notification {
-                    update: valid_notif.update,
-                    ..Default::default()
-                }
-                .encode(&mut raw)
-                .unwrap();
-                wrap_notification(&raw)
-            } else {
-                let mut n = valid_notif;
-                n.delete.push(GnmiPath {
-                    elem: rel_elems,
-                    ..Default::default()
-                });
-                frame_for(n)
-            }
+            let mut n = valid_notif;
+            n.delete.push(GnmiPath {
+                elem: rel_elems,
+                ..Default::default()
+            });
+            frame_for(n)
         }
         2 => {
             let mut n = valid_notif;

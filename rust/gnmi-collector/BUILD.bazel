@@ -5,6 +5,8 @@ load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("//build:benchmarks.bzl", "rust_benchmark")
 
+package(default_visibility = ["//visibility:public"])
+
 cargo_build_script(
     name = "build_script",
     srcs = ["build.rs"],
@@ -23,16 +25,31 @@ cargo_build_script(
 )
 
 _LOCAL_DEPS = [
+    "//rust/jetstream-push:jetstream_push",
     "//rust/metric-proto:serviceradar_metric_proto",
     "//rust/telemetry-proto:serviceradar_telemetry_proto",
 ]
 
 rust_library(
     name = "serviceradar_gnmi_collector",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
     crate_name = "serviceradar_gnmi_collector",
     crate_root = "src/lib.rs",
     deps = [":build_script"] + _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_binary(
+    name = "serviceradar-gnmi-collector",
+    srcs = ["src/main.rs"],
+    crate_name = "serviceradar_gnmi_collector_bin",
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_gnmi_collector"] + _LOCAL_DEPS + all_crate_deps(
         cargo_only = True,
         normal = True,
     ),
@@ -45,7 +62,23 @@ rust_test(
         cargo_only = True,
         normal = True,
         normal_dev = True,
-    ),
+    ) + [
+        "//rust/snapshot-client:snapshot_client",
+        "//rust/telemetry-writer:serviceradar_telemetry_writer",
+    ],
+)
+
+rust_test(
+    name = "projection_unit_test",
+    srcs = ["tests/projection_unit.rs"],
+    crate_root = "tests/projection_unit.rs",
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "//rust/metric-proto:serviceradar_metric_proto",
+        "@crates//:bytes",
+        "@crates//:prost",
+        "@crates//:serde_json",
+    ],
 )
 
 rust_test(
@@ -66,7 +99,33 @@ rust_test(
         cargo_only = True,
         normal = True,
         normal_dev = True,
-    ),
+    ) + [
+        "//rust/snapshot-client:snapshot_client",
+        "//rust/telemetry-writer:serviceradar_telemetry_writer",
+    ],
+)
+
+rust_test(
+    name = "gnmi_daemon_test",
+    srcs = [
+        "tests/daemon.rs",
+        "tests/support/peer.rs",
+    ],
+    crate_root = "tests/daemon.rs",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {"NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)"},
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    deps = [":serviceradar_gnmi_collector"] + _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/snapshot-client:snapshot_client",
+        "//rust/telemetry-writer:serviceradar_telemetry_writer",
+    ],
 )
 
 rust_test(
@@ -76,6 +135,26 @@ rust_test(
         "tests/support/oracle.rs",
     ],
     crate_root = "tests/projection_props.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "//rust/metric-proto:serviceradar_metric_proto",
+        "@crates//:bytes",
+        "@crates//:hegeltest",
+        "@crates//:prost",
+    ],
+)
+
+rust_test(
+    name = "batch_props_test",
+    srcs = [
+        "tests/batch_props.rs",
+        "tests/support/oracle.rs",
+    ],
+    crate_root = "tests/batch_props.rs",
     env = {
         "HEGEL_DEFAULT_PROFILE": "ci",
         "HEGEL_TEST_CASES": "256",
