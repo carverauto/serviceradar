@@ -81,9 +81,10 @@ Key architectural properties:
   streams stay up without interruption.
 - **Shared-nothing worker runtime + `rust/jetstream-push`**: Each collector
   worker pins one OS thread, a Tokio `current_thread` `LocalSet`, and one
-  `jetstream_push::Publisher` socket per selected core. Borrowed protobuf frame
-  decoding encodes `MetricBatch` payloads into reusable worker-local buffers
-  with zero steady-state heap allocations in the hot mapping loop.
+  `jetstream_push::Publisher` socket per selected core. Each subscription
+  shares one point arena across its metric mappings, so point storage scales
+  with the batch byte limit. The warmed mapping loop decodes borrowed protobuf
+  frames without heap allocations.
 - **JetStream-first ingestion**: All gNMI metrics and OCSF events publish to
   JetStream first, pass `rust/telemetry-writer` boundary validation (which
   derives authoritative `partition`, `collector`, and `device` from the
@@ -219,11 +220,22 @@ mTLS tunnel listener (`--dialout-listen-addr`). When a switch registers its
 
 1. The collector authenticates the switch via mTLS client certificate.
 2. It resolves `tunnel_target_id` against `serviceradar-gnmi-desired`.
-3. It checks `gnmi_block_leases` to confirm **this replica holds the
-   `block_for_key(device_uid)` lease**. If another replica owns the block, it
-   rejects the tunnel cleanly (`Unavailable`) so the switch connects to the
-   active owner; otherwise it initiates the reverse gNMI `Subscribe` RPC over
-   the tunnel stream.
+3. It rejects registration with `accept: false` unless this replica holds
+   the `block_for_key(device_uid)` lease in `gnmi_block_leases`. The switch
+   must register with the lease owner. Each listener allows 1,024 pending
+   sessions. Re-registering a target replaces its pending session before
+   the listener checks the limit.
+4. The switch must send the first frame within 10 seconds of opening the
+   `Tunnel` RPC or the collector returns `DeadlineExceeded`. The collector
+   checks the session tag, peer certificate, current target and lease again
+   before starting the reverse gNMI `Subscribe` RPC.
+
+The collector can restart `Subscribe` on a live tunnel after a profile update.
+Changing the tunnel target ID or expected certificate identity requires fresh
+registration. The expected identity is the nonblank `server_name` if set,
+otherwise the tunnel target ID. Both dial-in and dial-out subscription
+retries use exponential backoff with a base delay from 250 ms to 30 seconds
+plus jitter.
 
 ### Preset Profiles and Telemetry Families
 
@@ -277,7 +289,8 @@ metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(devi
   `"Cel"`, `"V"`, `"ns"`, `"1"`).
 - `rust/telemetry-writer` validates the physical NATS subject against the
   payload's `partition`, `collector`, and `device`, enforces profile semantics,
-  rejects reserved/duplicate fields, and stores rows in `timeseries_metrics`
+  rejects reserved or duplicate fields and incorrect protobuf wire types for
+  known fields, and stores rows in `timeseries_metrics`
   with `metric_type = "gnmi"`.
 
 ### OCSF v1.7.0 Events
