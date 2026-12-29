@@ -63,13 +63,19 @@ files. If you set `output.nats_cert_policy_local_leaf_file`, also set
 `output.nats_cert_policy_file` and specify exactly one broker whose host and
 port match the enrolled local leaf binding.
 
+Use absolute paths without `..` for the policy and local leaf binding.
+On Unix, both must be regular files. The files and their parent directories
+must be owned by root and must not allow group or other users to write.
+Flowgger stops connection attempts on violations of these rules. A missing
+file remains retryable under `output.nats_connect_attempts`.
+
 Use 1 to 128 printable ASCII characters without whitespace or `.`, `*`, `>`,
 `/`, and `\` for `output.nats_stream` (default `events`) and, if set,
 `output.nats_domain`.
 Set `output.nats_threads` to a positive worker count (default `1`).
-Use nonnegative retry counts and delays. Zero connection attempts means
-unlimited retries. Set `output.nats_timeout` to a positive number of
-milliseconds (default `30000`). Flowgger rejects invalid broker addresses,
+Use nonnegative retry counts and delays. Setting `output.nats_connect_attempts`
+to `0` (the default) allows unlimited retries. Set `output.nats_timeout` to a
+positive number of milliseconds (default `30000`). Flowgger rejects invalid broker addresses,
 binding mismatches and violations of these limits before connecting or
 changing the stream, even with unlimited connection retries.
 

@@ -353,8 +353,13 @@ epochs would be withheld by an older gateway.
 ## Zero-Allocation JetStream Push Publisher (rust/jetstream-push)
 
 Rust bulk collectors (`serviceradar-gnmi-collector`, `serviceradar-bmp-collector`,
-`serviceradar-flow-collector`, `serviceradar-otel`, and `correlation-engine`)
+`serviceradar-flow-collector`, `serviceradar-otel`, the Flowgger syslog input
+in `serviceradar-log-collector`, and `correlation-engine`)
 share the `rust/jetstream-push` crate for high-throughput JetStream publishing.
+
+Flowgger hands each encoded batch to `PushClient` without copying the payload.
+Its allocation check covers the caller publishing prepared batches after
+warm-up. Parsing and batch preparation are outside that measurement.
 
 Each collector worker pins a `jetstream_push::Publisher` to a single OS thread
 running a Tokio `current_thread` `LocalSet` and a single TCP/mTLS socket to
