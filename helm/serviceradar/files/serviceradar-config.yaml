@@ -562,6 +562,8 @@ data:
   
       # HTTP monitoring
       http: 0.0.0.0:8222
+      {{- $natsMaxControlLine := int (default 16384 (default (dict) .Values.nats).maxControlLine) }}
+      max_control_line: {{ $natsMaxControlLine }}
 
       # Enable JetStream for KV store
       jetstream {

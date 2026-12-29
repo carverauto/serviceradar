@@ -270,6 +270,10 @@ addonRecords:
 nats:
   replicas: 3
   clusterName: "serviceradar"
+  # Maximum NATS protocol control line length in bytes (nats-server defaults to
+  # 4096). Scoped core/platform JWT credentials exceed 4096 bytes on CONNECT,
+  # so keep headroom above the generated credential size (valid: 4096-65536).
+  maxControlLine: 16384
   # Require TLS 1.3 X25519MLKEM768 on the client listener. Enable only
   # after every client has demonstrated hybrid negotiation with this broker.
   requireHybridClientKex: false

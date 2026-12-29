@@ -52,6 +52,10 @@
 {{- end -}}
 {{- end -}}
 {{- $clusterName := default "serviceradar" $nats.clusterName -}}
+{{- $natsMaxControlLine := int (default 16384 $nats.maxControlLine) -}}
+{{- if or (lt $natsMaxControlLine 4096) (gt $natsMaxControlLine 65536) -}}
+  {{- fail (printf "nats.maxControlLine must be between 4096 and 65536, got %d" $natsMaxControlLine) -}}
+{{- end -}}
 {{- /* Server debug/trace logging (issue #5635). Off by default: debug makes every
      server write [DBG] RAFT and ping-timer lines continuously. Rendered as a strict
      boolean so a stray string cannot reach the server config. */ -}}
@@ -227,6 +231,7 @@ spec:
           server_name: ${POD_NAME}
           listen: 0.0.0.0:4222
           http: 0.0.0.0:8222
+          max_control_line: {{ $natsMaxControlLine }}
 
           jetstream {
             domain: hub

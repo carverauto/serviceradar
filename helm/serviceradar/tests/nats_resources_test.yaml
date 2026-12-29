@@ -93,3 +93,33 @@ tests:
           content:
             name: GOMEMLIMIT
             value: "2500MiB"
+
+  - it: sets max_control_line to 16384 by default so scoped JWT CONNECT lines succeed
+    template: templates/nats.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '\n\s*max_control_line: 16384\n'
+
+  - it: renders explicit nats.maxControlLine override
+    template: templates/nats.yaml
+    set:
+      nats.maxControlLine: 32768
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: '\n\s*max_control_line: 32768\n'
+
+  - it: rejects nats.maxControlLine below NATS minimum or above 64KiB
+    template: templates/nats.yaml
+    set:
+      nats.maxControlLine: 2048
+    asserts:
+      - failedTemplate:
+          errorMessage: "nats.maxControlLine must be between 4096 and 65536, got 2048"
