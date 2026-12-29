@@ -16,7 +16,7 @@ Usage:
   srctl generate-tls [options]
   srctl generate-jwt-keys [options]
   srctl enroll [options]
-  srctl collector <enroll|render|create> [options]
+  srctl collector <enroll|renew|render|create> [options]
   srctl auth login [options]
   srctl auth status [options]
   srctl auth logout [options]
@@ -29,7 +29,10 @@ Commands:
   generate-tls     Generate mTLS certificates for ServiceRadar services
   generate-jwt-keys Generate RS256 keypair and update core.json
   enroll           Enroll an agent or collector by token, extracted collector bundle, or gNMI pool options
-  collector        Enroll, render, or create gNMI collector pool bundles (hub or local-leaf, HA pair)
+  collector enroll Enroll a Kubernetes/Docker Compose collector via attested CSR, or render/enroll gNMI pool options
+  collector renew  Renew an enrolled collector certificate before expiry via mTLS
+  collector render Render gNMI collector pool bundles (hub or local-leaf, HA pair)
+  collector create Create and render gNMI collector pool bundles via Core API
   auth login       Authenticate via device-code flow (RFC 8628) and store the JWT
   auth status      Show stored logins without revealing tokens
   auth logout      Remove a stored login
@@ -134,6 +137,35 @@ Options for collector <enroll|render|create>:
   --lease-bucket string   NATS KV 128-block lease bucket (default "gnmi_block_leases")
   --config-dir string     Directory to write gnmi-collector.env / gnmi-collector.json bundles
   --output string         Output format: text, json, or env
+
+Options for collector enroll:
+  --mode string           Enrollment mode: kubernetes or token (env SERVICERADAR_ENROLL_MODE)
+  --collector-type string Collector type: flow_collector, log_collector, trapd, bmp, gnmi, k8s_inventory, trivy_sidecar, falcosidekick (env SERVICERADAR_COLLECTOR_TYPE)
+  --core-url string       HTTPS Core API base URL (env SERVICERADAR_CORE_URL)
+  --ca-file string        CA bundle path (root.pem) for verifying Core TLS (env SERVICERADAR_CA_FILE)
+  --token-file string     Projected ServiceAccount or bootstrap token file (env SERVICERADAR_ENROLL_TOKEN_FILE)
+  --token string          Bootstrap token for token mode (env SERVICERADAR_ENROLL_TOKEN)
+  --output-dir string     Output directory for keypair and certs (default /var/run/serviceradar/certs, env SERVICERADAR_CERT_DIR)
+  --cert-name string      Certificate file base name (default --collector-type, env SERVICERADAR_CERT_NAME)
+  --instance-id string    Instance ID / pod UID (env POD_UID, SERVICERADAR_INSTANCE_ID)
+  --workload-name string  Workload / pod name (env POD_NAME, HOSTNAME)
+  --namespace string      Kubernetes namespace (env POD_NAMESPACE)
+  --node-name string      Kubernetes node name (env NODE_NAME)
+  --image-digest string   Container image digest (env SERVICERADAR_IMAGE_DIGEST)
+  --max-wait duration     Maximum wait time retrying transient errors (default 5m)
+  --skip-if-valid         Skip enrollment if an existing cert has >1/3 lifetime remaining
+
+Options for collector renew:
+  --core-url string       HTTPS Core API base URL (env SERVICERADAR_CORE_URL)
+  --ca-file string        CA bundle path (root.pem) for verifying Core TLS (env SERVICERADAR_CA_FILE)
+  --cert-dir string       Directory containing current certificate and private key (alias --output-dir, default /var/run/serviceradar/certs)
+  --cert-name string      Certificate file base name (default --collector-type, env SERVICERADAR_CERT_NAME)
+  --collector-type string Collector type fallback for --cert-name and CSR subject (env SERVICERADAR_COLLECTOR_TYPE)
+  --token-file string     Optional projected ServiceAccount token file sent on renewal (env SERVICERADAR_ENROLL_TOKEN_FILE)
+  --instance-id string    Instance ID (env POD_UID, SERVICERADAR_INSTANCE_ID; defaults to .instance-id)
+  --check-interval dur    Optional max sleep between cert checks (default 0: sleep until 2/3 lifetime)
+  --reload-pid-file path  Optional PID file to signal after swapping the cert and key
+  --reload-signal string  Signal to send to --reload-pid-file (default SIGHUP)
 
 Options for edge-package-download:
   -core-url string        Core API base URL (default http://localhost:8090)

@@ -114,27 +114,6 @@ type GNMIPoolBundle struct {
 	Replicas      []GNMIReplicaBundle `json:"replica_bundles"`
 }
 
-// CollectorHandler handles multi-level `collector ...` subcommands.
-type CollectorHandler struct{}
-
-// Parse parses arguments for `srctl collector <action> [flags]`.
-func (CollectorHandler) Parse(args []string, cfg *CmdConfig) error {
-	if len(args) == 0 {
-		return errCollectorActionRequired
-	}
-
-	action := strings.ToLower(strings.TrimSpace(args[0]))
-	cfg.CollectorCommand = action
-
-	subArgs := args[1:]
-	switch action {
-	case collectorCommandEnroll, collectorCommandRender, collectorCommandCreate:
-		return parseCollectorFlags("collector "+action, subArgs, cfg)
-	default:
-		return fmt.Errorf("%w: %s", errCollectorUnknownAction, action)
-	}
-}
-
 type gnmiFlagValues struct {
 	collectorType *string
 	poolID        *string
@@ -226,20 +205,6 @@ func parseCollectorFlags(cmdName string, args []string, cfg *CmdConfig) error {
 	cfg.GNMIOutputFormat = strings.ToLower(strings.TrimSpace(*output))
 
 	return nil
-}
-
-// RunCollectorCommand dispatches `srctl collector ...` commands.
-func RunCollectorCommand(cfg *CmdConfig) error {
-	switch cfg.CollectorCommand {
-	case collectorCommandEnroll:
-		return runCollectorEnroll(cfg)
-	case collectorCommandRender:
-		return runCollectorRender(cfg)
-	case collectorCommandCreate:
-		return runCollectorCreate(cfg)
-	default:
-		return fmt.Errorf("%w: %s", errCollectorUnknownAction, cfg.CollectorCommand)
-	}
 }
 
 func runCollectorEnroll(cfg *CmdConfig) error {

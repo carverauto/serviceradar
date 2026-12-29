@@ -59,8 +59,18 @@ pub(super) const fn starrocks_columns(table: TableId) -> &'static [&'static str]
         TableId::OtelTraces => OTEL_TRACES_COLUMNS,
         TableId::OcsfNetworkActivity => OCSF_NETWORK_ACTIVITY_COLUMNS,
         TableId::FlowAttributionUpdate => &[
-            "id", "time", "event_type", "attribution_version", "agent_id", "pid", "uid",
-            "container_id", "public_endpoint", "comm", "cmdline", "workload_identity",
+            "id",
+            "time",
+            "event_type",
+            "attribution_version",
+            "agent_id",
+            "pid",
+            "uid",
+            "container_id",
+            "public_endpoint",
+            "comm",
+            "cmdline",
+            "workload_identity",
         ],
         TableId::FlowProcessAttributionObservations => {
             FLOW_PROCESS_ATTRIBUTION_OBSERVATIONS_COLUMNS

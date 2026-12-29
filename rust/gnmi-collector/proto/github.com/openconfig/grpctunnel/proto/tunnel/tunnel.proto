@@ -1,0 +1,85 @@
+// Copyright 2020 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package grpctunnel;
+
+option go_package = "github.com/openconfig/grpctunnel/proto/tunnel";
+
+service Tunnel {
+  // Register is used to advertise targets, subscribe to target events, and
+  // coordinate new tunnel sessions.
+  rpc Register(stream RegisterOp) returns (stream RegisterOp);
+
+  // Tunnel multiplexes raw stream data across an established session tag.
+  rpc Tunnel(stream Data) returns (stream Data);
+}
+
+message Data {
+  int32 tag = 1;
+  bytes data = 2;
+  bool close = 3;
+}
+
+message Target {
+  enum TargetOp {
+    UNKNOWN = 0;
+    ADD = 1;
+    REMOVE = 2;
+  }
+  TargetOp op = 1;
+  bool accept = 2;
+  string target = 3;
+  string target_type = 4;
+  string error = 5;
+}
+
+message Session {
+  int32 tag = 1;
+  bool accept = 2;
+  string target = 3;
+  string target_type = 4;
+  string error = 5;
+}
+
+message Subscription {
+  enum SubscriptionOp {
+    UNKNOWN = 0;
+    SUBSCRIBE = 1;
+    UNSUBSCRIBE = 2;
+  }
+  SubscriptionOp op = 1;
+  bool accept = 2;
+  string target_type = 3;
+  string error = 4;
+}
+
+message RegisterOp {
+  oneof Registration {
+    Target target = 1;
+    Session session = 2;
+    Subscription subscription = 3;
+  }
+}
+
+enum TargetType {
+  UNKNOWN = 0;
+  SSH = 22;
+  NETCONF_SSH = 830;
+  OPENFLOW = 6653;
+  GNMI_GNOI = 9339;
+  GRIBI = 9340;
+  P4_RUNTIME = 9559;
+}

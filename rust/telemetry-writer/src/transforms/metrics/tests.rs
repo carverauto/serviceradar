@@ -885,3 +885,5 @@ fn snmp_fact_and_ifhost_dedup_across_windows_and_value_changes() {
 }
 
 mod defaults;
+mod gnmi;
+mod gnmi_rejections;

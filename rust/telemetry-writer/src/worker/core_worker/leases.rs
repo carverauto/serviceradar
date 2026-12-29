@@ -25,7 +25,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_nats::jetstream::Context;
-use futures::{stream, StreamExt};
+use futures::{StreamExt, stream};
 use jetstream_pull::{
     BlockLease, BlockLeaseClient, FencingGuard, KvBlockLeaseClient, LeaseConfig, PullError,
 };
@@ -68,7 +68,11 @@ impl super::CoreWorker {
         self.discard_batches();
         let deadline = Instant::now() + self.config.shutdown_drain_timeout;
         let mut stop = self.shutdown_rx.clone();
-        if !maintain(&mut stop, async { let _ = self.hand_back_remaining_with_deadline(io, deadline).await; }).await {
+        if !maintain(&mut stop, async {
+            let _ = self.hand_back_remaining_with_deadline(io, deadline).await;
+        })
+        .await
+        {
             return;
         }
         for state in &mut self.bindings {
@@ -111,7 +115,10 @@ impl LeaseManager {
             .collect();
         assigned_blocks.sort_unstable();
         assigned_blocks.dedup();
-        let mask = config.ordered_block_ids.iter().fold(0u128, |bits, &id| bits | (1u128 << id));
+        let mask = config
+            .ordered_block_ids
+            .iter()
+            .fold(0u128, |bits, &id| bits | (1u128 << id));
         Self {
             replica: hex::encode(config.replica_id.as_bytes()),
             mask,
@@ -170,16 +177,20 @@ impl LeaseManager {
     }
 
     pub(super) fn maintenance_wait(&self) -> Duration {
-        if self.held.is_empty() { return ACQUIRE_RETRY_INTERVAL.min(self.renew_interval); }
-        self.renew_interval.saturating_sub(self.last_renew.elapsed())
+        if self.held.is_empty() {
+            return ACQUIRE_RETRY_INTERVAL.min(self.renew_interval);
+        }
+        self.renew_interval
+            .saturating_sub(self.last_renew.elapsed())
             .min(self.remaining().unwrap_or(self.renew_interval))
     }
 
     pub(super) fn remaining(&self) -> Option<Duration> {
         let now = unix_now_ms();
-        self.held.values().map(|lease| {
-            Duration::from_millis(lease.expires_at_unix_ms.saturating_sub(now))
-        }).min()
+        self.held
+            .values()
+            .map(|lease| Duration::from_millis(lease.expires_at_unix_ms.saturating_sub(now)))
+            .min()
     }
 
     /// Number of currently held unexpired leases.
@@ -235,27 +246,43 @@ impl LeaseManager {
     ///
     /// Never stalls the worker when another replica owns a block: contention
     /// simply leaves that block unheld so only the lease owner binds its durable.
-    pub(super) async fn ensure_assigned(&mut self, js: &Context, metrics: &WorkerMetrics, bindings: &mut [BindingState]) -> bool {
+    pub(super) async fn ensure_assigned(
+        &mut self,
+        js: &Context,
+        metrics: &WorkerMetrics,
+        bindings: &mut [BindingState],
+    ) -> bool {
         if self.assigned_blocks.is_empty() {
             self.publish_metric(metrics);
             return true;
         }
         if self.acquiring.is_empty() {
-            if self.last_acquire_attempt.is_some_and(|t|
-                t.elapsed() < ACQUIRE_RETRY_INTERVAL.min(self.renew_interval))
+            if self
+                .last_acquire_attempt
+                .is_some_and(|t| t.elapsed() < ACQUIRE_RETRY_INTERVAL.min(self.renew_interval))
             {
                 return self.acquisition_ok;
             }
             let wait = self.remaining().unwrap_or(self.ttl).min(self.ttl / 2);
             let bind = tokio::time::timeout(wait, self.ensure_bound(js));
-            if !super::acks::with_progress(bindings, Instant::now() + wait, bind).await.unwrap_or(false) {
+            if !super::acks::with_progress(bindings, Instant::now() + wait, bind)
+                .await
+                .unwrap_or(false)
+            {
                 return false;
             }
-            let Some(client) = &self.client else { return false };
+            let Some(client) = &self.client else {
+                return false;
+            };
             let wait = self.remaining().unwrap_or(self.ttl).min(self.ttl / 2);
             let membership = client.active_replicas(&self.replica, self.mask);
-            let active = match super::acks::with_progress(bindings, Instant::now() + wait,
-                tokio::time::timeout(wait, membership)).await {
+            let active = match super::acks::with_progress(
+                bindings,
+                Instant::now() + wait,
+                tokio::time::timeout(wait, membership),
+            )
+            .await
+            {
                 Ok(Ok(active)) => active,
                 err => {
                     self.last_acquire_attempt = Some(Instant::now());
@@ -269,7 +296,9 @@ impl LeaseManager {
             self.acquiring.retain(|id| !self.held.contains_key(id));
             self.acquiring.reverse();
         }
-        let Some(client) = &self.client else { return false };
+        let Some(client) = &self.client else {
+            return false;
+        };
         if !self.held.is_empty() && self.maintenance_wait().is_zero() {
             return false;
         }
@@ -280,8 +309,13 @@ impl LeaseManager {
             .map(|id| async move { (id, client.acquire(id).await) })
             .buffer_unordered(16);
         loop {
-            let (block_id, result) = match super::acks::with_progress(bindings, deadline,
-                tokio::time::timeout_at(deadline.into(), requests.next())).await {
+            let (block_id, result) = match super::acks::with_progress(
+                bindings,
+                deadline,
+                tokio::time::timeout_at(deadline.into(), requests.next()),
+            )
+            .await
+            {
                 Ok(Some(next)) => next,
                 Ok(None) => break,
                 Err(_) => {
@@ -350,9 +384,12 @@ impl LeaseManager {
         let mut renewals = stream::iter(snapshot)
             .map(|lease| async move { (lease.block_id, client.renew(&lease).await) })
             .buffer_unordered(16);
-        while let Ok(Some((block_id, result))) =
-            super::acks::with_progress(bindings, deadline,
-                tokio::time::timeout_at(deadline.into(), renewals.next())).await
+        while let Ok(Some((block_id, result))) = super::acks::with_progress(
+            bindings,
+            deadline,
+            tokio::time::timeout_at(deadline.into(), renewals.next()),
+        )
+        .await
         {
             match result {
                 Ok(renewed) => {
@@ -391,8 +428,11 @@ impl LeaseManager {
         };
         let leases: Vec<BlockLease> = self.held.drain().map(|(_, l)| l).collect();
         for lease in leases {
-            if Instant::now() >= deadline { break; }
-            let fut = client.release_handoff(&lease, returned.remove(&lease.block_id).unwrap_or_default());
+            if Instant::now() >= deadline {
+                break;
+            }
+            let fut = client
+                .release_handoff(&lease, returned.remove(&lease.block_id).unwrap_or_default());
             match tokio::time::timeout_at(deadline.into(), fut).await {
                 Ok(Ok(())) => {
                     info!(

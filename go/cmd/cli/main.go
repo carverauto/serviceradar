@@ -119,6 +119,8 @@ func dispatchCommand(cfg *cli.CmdConfig) error {
 		return cli.RunGenerateJWTKeysCmd(cfg)
 	case "enroll":
 		return cli.RunEnroll(cfg)
+	case "collector":
+		return cli.RunCollectorCommand(cfg)
 	case "edge-package-download":
 		return cli.RunEdgePackageDownload(cfg)
 	case "edge-package-revoke":
@@ -127,8 +129,6 @@ func dispatchCommand(cfg *cli.CmdConfig) error {
 		return cli.RunEdgePackageToken(cfg)
 	case "edge":
 		return cli.RunEdgeCommand(cfg)
-	case "collector":
-		return cli.RunCollectorCommand(cfg)
 	case "nats-bootstrap":
 		return cli.RunNatsBootstrap(cfg)
 	case "nats-account-limits":

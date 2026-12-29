@@ -151,10 +151,17 @@ impl StarRocksStore {
             .iter()
             .map(|table| LoadOptions {
                 partial_update: *table == TableId::FlowAttributionUpdate,
-                merge_condition: matches!(table, TableId::OcsfNetworkActivity | TableId::FlowAttributionUpdate)
-                    .then(|| "attribution_version".to_owned()),
+                merge_condition: matches!(
+                    table,
+                    TableId::OcsfNetworkActivity | TableId::FlowAttributionUpdate
+                )
+                .then(|| "attribution_version".to_owned()),
                 columns: (*table != TableId::OtelTraces).then(|| {
-                    table.starrocks_columns().iter().map(|c| (*c).to_owned()).collect()
+                    table
+                        .starrocks_columns()
+                        .iter()
+                        .map(|c| (*c).to_owned())
+                        .collect()
                 }),
                 ..LoadOptions::default()
             })
@@ -195,7 +202,12 @@ impl StarRocksStore {
             format: self.load_format(),
             gzip: false,
         };
-        self.load(table, load, self.options(table)).await.map(|rows| StoreResult { rows, ..Default::default() })
+        self.load(table, load, self.options(table))
+            .await
+            .map(|rows| StoreResult {
+                rows,
+                ..Default::default()
+            })
     }
 
     pub(super) async fn load(
@@ -208,9 +220,17 @@ impl StarRocksStore {
         let _trace_lock;
         let trace_opts;
         let opts = if table == TableId::OtelTraces {
-            guard = self.trace_gate.as_ref().ok_or_else(||
-                StoreFailure::Transient("trace write gate requires CNPG".into()))?.lock().await;
-            _trace_lock = guard.connect().await?.try_shared_lock(7_203_950_116).await
+            guard = self
+                .trace_gate
+                .as_ref()
+                .ok_or_else(|| StoreFailure::Transient("trace write gate requires CNPG".into()))?
+                .lock()
+                .await;
+            _trace_lock = guard
+                .connect()
+                .await?
+                .try_shared_lock(7_203_950_116)
+                .await
                 .map_err(|err| StoreFailure::Transient(err.to_string()))?
                 .ok_or_else(|| StoreFailure::Transient("trace migration paused writes".into()))?;
             trace_opts = LoadOptions {
@@ -221,7 +241,11 @@ impl StarRocksStore {
         } else {
             opts
         };
-        match self.client.load(table.starrocks_table_name(), &load, opts).await {
+        match self
+            .client
+            .load(table.starrocks_table_name(), &load, opts)
+            .await
+        {
             Ok(LoadOutcome::Committed { loaded_rows, .. }) => Ok(loaded_rows),
             Ok(LoadOutcome::DataRejected { message, .. }) => Err(StoreFailure::Data(message)),
             Err(err) => Err(match err.class() {
@@ -236,11 +260,18 @@ impl StarRocksStore {
     pub async fn probe_shared(&self) -> bool {
         if let Some(gate) = &self.trace_gate {
             let probe = async {
-                let Ok(mut store) = gate.try_lock() else { return true };
-                let Ok(client) = store.connect().await else { return false };
+                let Ok(mut store) = gate.try_lock() else {
+                    return true;
+                };
+                let Ok(client) = store.connect().await else {
+                    return false;
+                };
                 matches!(client.try_shared_lock(7_203_950_116).await, Ok(Some(_)))
             };
-            if !matches!(tokio::time::timeout(Duration::from_secs(3), probe).await, Ok(true)) {
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(3), probe).await,
+                Ok(true)
+            ) {
                 return false;
             }
         }

@@ -79,7 +79,8 @@ type CmdConfig struct {
 	EnrollCredsDir             string
 	EnrollForce                bool
 	EnrollCAFile               string
-	// Collector / gNMI pool enrollment configuration
+	// Collector / gNMI pool enrollment and attested CSR configuration
+	Collector            *CollectorConfig
 	CollectorCommand     string
 	CollectorType        string
 	GNMIPoolID           string
