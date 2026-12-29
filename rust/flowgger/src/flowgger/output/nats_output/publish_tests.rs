@@ -187,10 +187,7 @@ authorization {
         "bad/domain",
         "bad\\domain",
     ] {
-        reject_config(url, "must not contain", |cfg| {
-            cfg.domain = Some(bad.into())
-        })
-        .await;
+        reject_config(url, "must not contain", |cfg| cfg.domain = Some(bad.into())).await;
     }
     for suffix in ["/path", "?foo=bar", "#frag"] {
         reject_config(url, "path, query, or fragment", |cfg| {

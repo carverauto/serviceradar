@@ -343,7 +343,7 @@ pub(crate) fn read_privileged_json<T: DeserializeOwned>(
         for ancestor in path.ancestors() {
             let metadata = std::fs::metadata(ancestor)?;
             if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-                return Err("certificate policy file and parents must be root-owned and not group/world writable".into());
+                return Err(Error::InvalidConfig("certificate policy file and parents must be root-owned and not group/world writable").into());
             }
         }
     }
@@ -358,7 +358,10 @@ pub(crate) fn read_privileged_json<T: DeserializeOwned>(
         use std::os::unix::fs::MetadataExt;
         let metadata = file.metadata()?;
         if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || !metadata.is_file() {
-            return Err("certificate policy file must be a privileged regular file".into());
+            return Err(Error::InvalidConfig(
+                "certificate policy file must be a privileged regular file",
+            )
+            .into());
         }
     }
     Ok(serde_json::from_reader(file)?)

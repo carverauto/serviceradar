@@ -1,17 +1,19 @@
 //! NATS TLS configuration and active-connection policy enforcement.
 
-use crate::{Admission, PolicyVerifier, Store, VerifiedPeer, read_privileged_json};
-use async_nats::{Client, ConnectOptions, Event, ServerAddr, ToServerAddrs};
-use rustls::client::{Resumption, WebPkiServerVerifier};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{ClientConfig, RootCertStore, crypto::CryptoProvider};
+mod transport;
+
+pub use transport::prefer_hybrid_key_exchange;
+
+use crate::{Admission, Store, VerifiedPeer, read_privileged_json};
+use async_nats::{Client, ConnectOptions, ServerAddr, ToServerAddrs};
+use rustls::ClientConfig;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use transport::{build_managed_client_config, connect_managed};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -96,10 +98,7 @@ impl Guard {
         cert_file: &Path,
         key_file: &Path,
     ) -> Result<(Arc<ClientConfig>, PeerGuard)> {
-        let addresses: Vec<_> = addresses.to_server_addrs()?.collect();
-        if let Some(binding) = &self.local_leaf {
-            binding.validate(&addresses)?;
-        }
+        checked_addresses(addresses, self.local_leaf.as_ref())?;
         let (tls, peer) = build_managed_client_config(
             self.store.clone(),
             self.local_leaf.as_ref(),
@@ -124,20 +123,6 @@ impl Drop for Guard {
     }
 }
 
-fn hybrid_provider() -> Arc<CryptoProvider> {
-    #[allow(deprecated)]
-    let mut provider = rustls::crypto::ring::default_provider();
-    provider
-        .kx_groups
-        .insert(0, rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768);
-    Arc::new(provider)
-}
-
-/// Prefers hybrid key exchange whenever these NATS options use TLS.
-pub fn prefer_hybrid_key_exchange(options: ConnectOptions) -> ConnectOptions {
-    options.tls_crypto_provider(hybrid_provider())
-}
-
 /// Uses the caller's connection options when there is no managed policy file.
 /// Managed peers require all TLS inputs and an agent-installed policy. Only an
 /// explicit privileged local-leaf binding permits its last verified stale policy;
@@ -160,17 +145,10 @@ pub async fn connect<A: ToServerAddrs>(
         }
         return Ok((options.connect(addresses).await?, None));
     };
-    let loaded = load_managed_policy(
-        addresses,
-        policy_file,
-        local_leaf_file,
-        ca_file,
-        cert_file,
-        key_file,
-    )?;
+    let loaded = load_managed_policy(policy_file, local_leaf_file, ca_file, cert_file, key_file)?;
     connect_managed(
         options,
-        loaded.addresses.as_slice(),
+        addresses,
         loaded.policy,
         loaded.ca_file,
         loaded.cert_file,
@@ -221,14 +199,8 @@ pub fn managed_peer_tls<A: ToServerAddrs>(
         }
         return Ok(None);
     };
-    let loaded = load_managed_policy(
-        addresses,
-        policy_file,
-        local_leaf_file,
-        ca_file,
-        cert_file,
-        key_file,
-    )?;
+    let loaded = load_managed_policy(policy_file, local_leaf_file, ca_file, cert_file, key_file)?;
+    checked_addresses(addresses, loaded.policy.local_leaf.as_ref())?;
     let (tls, peer) = build_managed_client_config(
         loaded.policy.store.clone(),
         loaded.policy.local_leaf.as_ref(),
@@ -265,7 +237,6 @@ pub fn managed_peer_tls_with_store(
 }
 
 struct LoadedManagedPolicy<'a> {
-    addresses: Vec<ServerAddr>,
     policy: ManagedPolicy,
     ca_file: &'a Path,
     cert_file: &'a Path,
@@ -282,8 +253,18 @@ fn read_local_leaf_binding(path: &Path) -> Result<LocalLeafBinding> {
     })
 }
 
-fn load_managed_policy<'a, A: ToServerAddrs>(
-    addresses: A,
+fn checked_addresses(
+    addresses: impl ToServerAddrs,
+    local_leaf: Option<&LocalLeafBinding>,
+) -> Result<Vec<ServerAddr>> {
+    let addresses = addresses.to_server_addrs()?.collect::<Vec<_>>();
+    if let Some(binding) = local_leaf {
+        binding.validate(&addresses)?;
+    }
+    Ok(addresses)
+}
+
+fn load_managed_policy<'a>(
     policy_file: &Path,
     local_leaf_file: Option<&Path>,
     ca_file: Option<&'a Path>,
@@ -300,10 +281,6 @@ fn load_managed_policy<'a, A: ToServerAddrs>(
         "managed NATS TLS requires a private key",
     ))?;
     let local_leaf = local_leaf_file.map(read_local_leaf_binding).transpose()?;
-    let addresses: Vec<_> = addresses.to_server_addrs()?.collect();
-    if let Some(binding) = &local_leaf {
-        binding.validate(&addresses)?;
-    }
     let store = Arc::new(Store::default());
     if local_leaf.is_some() {
         store.restore_local(read_privileged_json(policy_file)?)?;
@@ -311,7 +288,6 @@ fn load_managed_policy<'a, A: ToServerAddrs>(
         store.apply(read_privileged_json(policy_file)?)?;
     }
     Ok(LoadedManagedPolicy {
-        addresses,
         policy: ManagedPolicy {
             store,
             file: Some(policy_file.to_owned()),
@@ -386,113 +362,6 @@ struct ManagedPolicy {
     store: Arc<Store>,
     file: Option<PathBuf>,
     local_leaf: Option<LocalLeafBinding>,
-}
-
-type TlsConfigWithPeer = (Arc<ClientConfig>, Arc<Mutex<Option<VerifiedPeer>>>);
-
-fn build_managed_client_config(
-    store: Arc<Store>,
-    local_leaf: Option<&LocalLeafBinding>,
-    ca_file: &Path,
-    cert_file: &Path,
-    key_file: &Path,
-) -> Result<TlsConfigWithPeer> {
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_file_iter(ca_file)? {
-        roots.add(cert?)?;
-    }
-    let provider = hybrid_provider();
-    let base =
-        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
-    let verifier = PolicyVerifier::new(base, store);
-    let verifier = match local_leaf {
-        Some(binding) => verifier.for_local_leaf(binding.server_dns_name.clone()),
-        None => verifier,
-    };
-    let peer = verifier.peer();
-    let certificates =
-        CertificateDer::pem_file_iter(cert_file)?.collect::<std::result::Result<Vec<_>, _>>()?;
-    let key = PrivateKeyDer::from_pem_file(key_file)?;
-    let mut tls = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_client_auth_cert(certificates, key)?;
-    tls.resumption = Resumption::disabled();
-    Ok((Arc::new(tls), peer))
-}
-
-async fn connect_managed<A: ToServerAddrs>(
-    mut options: ConnectOptions,
-    addresses: A,
-    policy: ManagedPolicy,
-    ca_file: &Path,
-    cert_file: &Path,
-    key_file: &Path,
-) -> Result<(Client, Option<Guard>)> {
-    let ManagedPolicy {
-        store,
-        file: policy_file,
-        local_leaf,
-    } = policy;
-    let addresses: Vec<_> = addresses.to_server_addrs()?.collect();
-    if let Some(binding) = &local_leaf {
-        binding.validate(&addresses)?;
-        options = options.ignore_discovered_servers();
-    }
-    let (tls, peer) = build_managed_client_config(
-        store.clone(),
-        local_leaf.as_ref(),
-        ca_file,
-        cert_file,
-        key_file,
-    )?;
-    let tls = Arc::try_unwrap(tls).unwrap_or_else(|arc| (*arc).clone());
-    let (status_tx, status) = watch::channel(EnforcementStatus::Disconnected);
-    let event_tx = status_tx.clone();
-    let (disconnects_tx, disconnects) = watch::channel(0_u64);
-    let options = options
-        .require_tls(true)
-        .tls_client_config(tls)
-        .event_callback(move |event| {
-            let event_tx = event_tx.clone();
-            let disconnects_tx = disconnects_tx.clone();
-            async move {
-                match event {
-                    Event::Connected => {
-                        event_tx.send_replace(EnforcementStatus::Connected);
-                    }
-                    Event::Disconnected | Event::Closed => {
-                        event_tx.send_replace(EnforcementStatus::Disconnected);
-                        disconnects_tx.send_modify(|count| *count = count.wrapping_add(1));
-                    }
-                    _ => {}
-                }
-            }
-        });
-    let client = options.connect(addresses).await?;
-    // connect returning successfully is a completed NATS authentication, even
-    // if the asynchronous Connected event has not yet been dispatched.
-    status_tx.send_replace(EnforcementStatus::Connected);
-    let task = tokio::spawn(monitor(
-        client.clone(),
-        store.clone(),
-        peer.clone(),
-        policy_file.clone(),
-        status_tx,
-        disconnects,
-    ));
-    Ok((
-        client,
-        Some(Guard {
-            store,
-            peer,
-            local_leaf,
-            policy_file,
-            status,
-            task,
-        }),
-    ))
 }
 
 fn restored_enforcement(
@@ -581,5 +450,4 @@ async fn monitor(
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
 pub(crate) mod tests;

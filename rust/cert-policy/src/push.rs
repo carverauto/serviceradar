@@ -239,14 +239,46 @@ mod tests {
             (endpoint("tls://127.0.0.1:4222"), false, "no CA certificate"),
             (endpoint("nats://"), false, "empty host"),
             (endpoint("ws://127.0.0.1:4222"), false, "unsupported"),
-            (endpoint("http://127.0.0.1:4222"), false, "invalid NATS endpoint"),
-            (endpoint("nats://127.0.0.1/path"), false, "path, query, or fragment"),
-            (endpoint("nats://127.0.0.1:4222/path"), false, "path, query, or fragment"),
-            (endpoint("nats://127.0.0.1:4222//"), false, "path, query, or fragment"),
-            (endpoint("nats://127.0.0.1?foo=bar"), false, "path, query, or fragment"),
-            (endpoint("nats://127.0.0.1:4222?"), false, "path, query, or fragment"),
-            (endpoint("nats://127.0.0.1#frag"), false, "path, query, or fragment"),
-            (endpoint("127.0.0.1/path"), false, "path, query, or fragment"),
+            (
+                endpoint("http://127.0.0.1:4222"),
+                false,
+                "invalid NATS endpoint",
+            ),
+            (
+                endpoint("nats://127.0.0.1/path"),
+                false,
+                "path, query, or fragment",
+            ),
+            (
+                endpoint("nats://127.0.0.1:4222/path"),
+                false,
+                "path, query, or fragment",
+            ),
+            (
+                endpoint("nats://127.0.0.1:4222//"),
+                false,
+                "path, query, or fragment",
+            ),
+            (
+                endpoint("nats://127.0.0.1?foo=bar"),
+                false,
+                "path, query, or fragment",
+            ),
+            (
+                endpoint("nats://127.0.0.1:4222?"),
+                false,
+                "path, query, or fragment",
+            ),
+            (
+                endpoint("nats://127.0.0.1#frag"),
+                false,
+                "path, query, or fragment",
+            ),
+            (
+                endpoint("127.0.0.1/path"),
+                false,
+                "path, query, or fragment",
+            ),
             (
                 PushEndpoint {
                     ca_file: Some(missing),
@@ -299,10 +331,7 @@ mod tests {
                 .servers()
                 .iter()
                 .map(|server| {
-                    let host = server
-                        .host()
-                        .trim_start_matches('[')
-                        .trim_end_matches(']');
+                    let host = server.host().trim_start_matches('[').trim_end_matches(']');
                     (host, server.port())
                 })
                 .collect();
