@@ -81,7 +81,15 @@ defmodule ServiceRadarWebNG.Topology.WorldSupervisor do
       type: :supervisor
     }
 
-    children = [group(:tile_cache, cache_children), dependents]
+    cache = group(:tile_cache, cache_children)
+
+    children =
+      if Application.get_env(:serviceradar_web_ng, :topology_world_workers_enabled, true) do
+        [cache, dependents]
+      else
+        [cache]
+      end
+
     Supervisor.init(children, strategy: :rest_for_one)
   end
 
