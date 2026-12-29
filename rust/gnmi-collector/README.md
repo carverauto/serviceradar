@@ -6,8 +6,9 @@ batch settings. The collector has no database client.
 
 ## Run a collector pool
 
-Provision the desired-state and lease KV buckets, the metrics stream and
-the credential redemption service before starting the daemon. Set
+For chart deployments, see the [Helm hub pool guide](../../docs/docs/gnmi.md#helm-hub-pool).
+For a standalone daemon, check that the desired-state and lease KV buckets,
+metrics stream and credential redemption service are available. Set
 `NATS_URL` and the broker credentials for the collector, select the
 assignment pool with `GNMI_POOL_ID` and give each replica a unique
 `GNMI_REPLICA_ID` (defaults to `HOSTNAME`).
