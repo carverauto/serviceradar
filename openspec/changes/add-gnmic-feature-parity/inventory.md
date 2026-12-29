@@ -1,7 +1,7 @@
 # Proposed gNMIc parity inventory
 
-The compatibility target covers every feature of [gNMIc v0.50.0](https://github.com/openconfig/gnmic/tree/v0.50.0).
-All entries are proposed work. Paths below are relative to that release unless marked otherwise.
+The compatibility target covers every feature of [both pinned gNMIc revisions](design.md#context-and-scope).
+All entries are proposed work. Paths below are relative to v0.50.0 unless marked otherwise.
 Use the executable command tree, registrations and handlers to resolve differences with `docs/cmd` and `docs/user_guide`.
 Track every flag, alias, default, config field, environment binding, protocol option and error case under its family.
 No separate enterprise or experimental feature switch was found in the release command registrations.
@@ -90,13 +90,13 @@ The 25 built-in keys come from `pkg/formatters/all/all.go`. Exercise each indepe
 
 ## Evidence required for closure
 
-Run paired synthetic scenarios against the pinned release and Rust implementation. Record source path, feature, arguments, effective config, expected and observed results, negative cases and reproducible evidence for every row.
+Run paired synthetic scenarios against the Rust implementation and the applicable pinned revisions. Record source path, feature, arguments, effective config, expected and observed results, negative cases and reproducible evidence for every row.
 Compare RPC traces, decoded values, event and byte output, API status and stream order, persisted messages and recovery after faults. Test adapters against independent peers.
 Keep every discrepancy open until demonstrated or explicitly resolved. ServiceRadar integrations must retain unified credentials, authenticated APIs, RBAC, auditing and JetStream-first storage. Track any policy conflict explicitly.
 
 ## Post-release comparison
 
-The separate benchmark source at `31d3bbda00adf6b54c5336f2c836484addb798ed` has unchanged integration import lists.
+The pinned main snapshot has unchanged integration import lists.
 Its `docs/changelog.md` adds subscription `--config-only`, ConfigSubscriptionSyncDone boundaries, event and flat extensions, extension-only descriptors, Kafka output default 2.5.0, cache concurrency fixes and configurable watch buffering with latest-per-object recovery for slow watchers and SSE.
 Track stronger apply validation, cluster metrics, Kubernetes lease management and output limiter changes in `pkg/collector/api/server/apply_validation.go`, `pkg/collector/managers/cluster/metrics.go`, `pkg/lockers/k8s_locker` and `pkg/outputs/limiter.go` separately.
 

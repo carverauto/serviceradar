@@ -1,6 +1,6 @@
 ## 1. Reproducible baseline
 
-- [ ] 1.1 Enumerate the pinned releases and reviewed main in machine-readable manifests, including every command, alias, local/global option, protocol option, configuration field, processor, input, output, API operation, platform and benchmark subcase. Reconcile with inventory.md and fail CI on unexplained drift.
+- [ ] 1.1 Enumerate both [pinned revisions](design.md#context-and-scope) in machine-readable manifests, including every command, alias, local/global option, protocol option, configuration field, processor, input, output, API operation, platform and benchmark subcase. Reconcile with inventory.md and fail CI on unexplained drift.
 - [ ] 1.2 Add independent synthetic fixtures, a Rust peer, golden CLI comparisons and protocol oracles for valid and invalid inputs. Establish upstream baselines with the method in benchmarks.md.
 - [ ] 1.3 Implement a coverage report with links to code, tests, results and user docs per item. Require explicit review of behavioral or policy conflicts.
 
@@ -15,7 +15,7 @@
 - [ ] 3.1 Implement dynamic loaders, reconciliation, config/state API, cache, locker adapters, gNMI server and proxy, single-instance and clustered pipelines with owner fencing and failure recovery.
 - [ ] 3.2 Test embedded gRPC tunnels and Nokia SR OS dial-out independently, including authorization, disconnects and resubscription. Run controlled interoperability tests with approved devices and synthetic data.
 - [ ] 3.3 Implement every registered input, output, transformation, plugin and action with bounded work, per-sink isolation and parity tests. Verify required credentials, revocation and permissions.
-- [ ] 3.4 Specify and validate the binary arbitrary-path contract, storage limits and replay alongside the native interface metrics path. Demonstrate source-aware SRQL/API/graph parity with each store in isolation and graph services absent.
+- [ ] 3.4 Specify and validate the binary arbitrary-path contract, storage limits and replay alongside the native interface metrics path. Demonstrate source-aware agreement across SRQL, the API and interface charts with each store in isolation and graph services absent.
 - [ ] 3.5 Provision bounded edge streams and exact permissions, selecting one proven edge-to-hub path without competing paths (reuse `LeafSources` only if proven against empty-hub-history hub restart; otherwise implement a durable per-leaf reader with persisted cursor and commit-before-ack following `add-durable-edge-leaf-delivery`). Verify domain-specific acknowledgements, denial of raw forwarding, empty-hub-history disconnection with continued local publication followed by hub restart and reconnection, deterministic interruption after successful writer commit and before acknowledgement with proof of redelivery, independent source identities with independent store readback confirming exactly one row per expected sample in both StarRocks and CNPG tested independently, saturation and fair recovery under live traffic.
 
 ## 4. Qualification and release

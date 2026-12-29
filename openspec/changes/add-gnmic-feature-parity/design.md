@@ -48,10 +48,10 @@ and review drift before release. No upstream runtime dependency.
    independently proven on real brokers to recover without silent loss or
    duplicates after copied messages leave the hub stream (empty hub source
    history), continued local publication during disconnection, hub restart
-   and reconnection; otherwise require an explicit durable per-leaf reader
+   and reconnection. Otherwise require a durable per-leaf reader
    with a persisted leaf cursor and commit-before-ack following
-   [add-durable-edge-leaf-delivery](../add-durable-edge-leaf-delivery/design.md),
-   or an equally proven mechanism. Never run competing edge-to-hub delivery
+   [add-durable-edge-leaf-delivery](../add-durable-edge-leaf-delivery/design.md).
+   Never run competing edge-to-hub delivery
    paths for the same leaf stream. Check the domain, stream and sequence on
    PubAck, scope message identity by independent leaf domain and stream
    instance, and verify idempotent persistence by deterministically

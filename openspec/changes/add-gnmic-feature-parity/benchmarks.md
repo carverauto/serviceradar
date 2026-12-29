@@ -81,7 +81,7 @@ ServiceRadar work, including native projection, separately.
    independent readback of exactly one row per expected sample and source
    identity in each active store mode tested independently.
 3. Measure timestamped stages through writer commit, fresh SRQL rows,
-   concurrent graphs and catch-up against StarRocks and CNPG separately.
+   concurrent interface charts and catch-up against StarRocks and CNPG separately.
    Report bytes per row, retention, queries and rollup costs. Verify
    series and source identity against independent expected rows.
 4. Measure offered, acknowledged, committed and queryable rates separately,
