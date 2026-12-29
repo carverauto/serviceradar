@@ -9,7 +9,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
 
   @impl true
   def update(assigns, socket) do
-    changed = socket.assigns[:current_scope] != assigns.current_scope or socket.assigns[:device_uid] != assigns.device_uid
+    current = socket.assigns
+    changed = current[:current_scope] != assigns.current_scope or current[:device_uid] != assigns.device_uid
     socket = assign(socket, assigns)
     {:ok, if(changed, do: load(socket, 1), else: socket)}
   end
@@ -39,7 +40,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
         with {:ok, result} <- SNMPReadings.fetch(scope, uid, %{"page" => page}) do
           {:ok, %{readings: result}}
         end
-      end, reset: true)
+      end,
+      reset: true
+    )
   end
 
   @impl true
