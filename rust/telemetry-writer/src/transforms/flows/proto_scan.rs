@@ -406,7 +406,8 @@ fn append_packed_u32_field_json(
     }
 }
 
-// Called only after scan_flow_message validated all packed and unpacked values.
+// This infallible rescan relies on scan_flow_message_into validating every
+// packed and unpacked value in each embedded flow before emission.
 pub(super) fn write_packed_u32_field_json(
     source: RepeatedSource<'_>,
     field_num: u32,

@@ -43,8 +43,13 @@ Flows follow the warehouse switch alone: `analytics.starrocks.enabled` in Helm,
 Publish only protobuf on `flows.raw.*`. Send a single `FlowMessage` or
 `AttributedFlowMessage`, or batch plain `FlowMessage` frames in a `FlowBatch`
 with the NATS header `Content-Type: application/x-serviceradar-flow-batch-v1`.
-With StarRocks enabled, the writer sends raw JSON payloads to the dead-letter
-queue without writing flow rows or updating interface state.
+
+With StarRocks enabled, the writer sends the entire message to the dead-letter
+queue for raw JSON, overflowing `uint32` fields, out-of-range enum values, or
+truncated packed varints. Flow type and layer enums accept any signed 32-bit
+value, including sign-extended negatives. A malformed numeric field in an
+embedded flow or any batch frame rejects the whole message. No flow rows,
+interface updates, or BGP observations survive from that message.
 
 The NetFlow dashboard and `in:flows` require warehouse reads. The dashboard
 throughput sparkline and device Flows-tab presence probes also route through
