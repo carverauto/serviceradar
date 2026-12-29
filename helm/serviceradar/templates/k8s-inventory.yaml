@@ -110,6 +110,10 @@ spec:
       serviceAccountName: serviceradar-k8s-inventory
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       {{- include "serviceradar.podSecurityContext" . | nindent 6 }}
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      initContainers:
+      {{- include "serviceradar.collectorEnrollmentInitContainers" (dict "root" . "collectorType" "k8s_inventory" "certName" "k8s-inventory") | nindent 6 }}
+      {{- end }}
       containers:
         - name: k8s-inventory
           image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-k8s-inventory" "service" "k8sInventory") }}
@@ -128,7 +132,11 @@ spec:
             - name: NATS_STREAM
               value: {{ default "k8s_inventory" $nats.stream | quote }}
             - name: NATS_CACERTFILE
-              value: {{ default "/etc/serviceradar/certs/ca.crt" $nats.caCertFile | quote }}
+              {{- $caCertFile := default "/etc/serviceradar/certs/ca.crt" $nats.caCertFile }}
+              {{- if and (eq "true" (include "serviceradar.collectorEnrollmentEnabled" .)) (eq $caCertFile "/etc/serviceradar/certs/ca.crt") }}
+              {{- $caCertFile = "/etc/serviceradar/certs/root.pem" }}
+              {{- end }}
+              value: {{ $caCertFile | quote }}
             - name: NATS_CERTFILE
               value: {{ default "/etc/serviceradar/certs/k8s-inventory.pem" $nats.certFile | quote }}
             - name: NATS_KEYFILE
@@ -182,11 +190,15 @@ spec:
               mountPath: /etc/serviceradar/certs
               readOnly: true
       volumes:
+        {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+        {{- include "serviceradar.collectorEnrollmentVolumes" . | nindent 8 }}
+        {{- else }}
         - name: cert-data
           secret:
             secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
             items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "ca.crt" "k8s-inventory.pem" "k8s-inventory-key.pem") | indent 14 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

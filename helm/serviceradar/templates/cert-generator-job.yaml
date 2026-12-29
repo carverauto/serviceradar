@@ -313,12 +313,18 @@ spec:
         - root-key.pem
         - tools-key.pem
         - falcosidekick-key.pem
+        {{- $collectorEnrollmentEnabled := eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+        {{- if not $collectorEnrollmentEnabled }}
         - trivy-sidecar-key.pem
         - k8s-inventory-key.pem
+        {{- end }}
         - runtime-cert-layout-version
         - "$(DEFAULT_AGENT_COMPONENT_ID)-$(DEFAULT_PARTITION_ID)-chain.pem"
         - "$(DEFAULT_AGENT_COMPONENT_ID)-$(DEFAULT_PARTITION_ID)-key.pem"
-        {{- $baselineCerts := list "tools.pem" "falcosidekick.pem" "trivy-sidecar.pem" "k8s-inventory.pem" }}
+        {{- $baselineCerts := list "tools.pem" "falcosidekick.pem" }}
+        {{- if not $collectorEnrollmentEnabled }}
+        {{- $baselineCerts = concat $baselineCerts (list "trivy-sidecar.pem" "k8s-inventory.pem") }}
+        {{- end }}
         {{- /* The Vantage workloads mount their certificates and keys from this Secret, so
              all are required while Vantage is enabled, whether or not core projects the inventory. */}}
         {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}

@@ -366,19 +366,24 @@ from this inventory even if the Secret still holds its certificate, and the
 telemetry writer identity is listed only while telemetryWriter.enabled is true.
 */}}
 {{- define "serviceradar.natsChartIdentities" -}}
+{{- $collectorEnrollmentEnabled := eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) -}}
 - {file: "tools.pem", cn: "serviceradar-tools"}
 - {file: "web.pem", cn: "serviceradar-web-ng"}
 - {file: "core.pem", cn: "serviceradar-core"}
 - {file: "gateway.pem", cn: "serviceradar-agent-gateway"}
 - {file: "kv.pem", cn: "serviceradar-datasvc"}
 - {file: "agent.pem", cn: "serviceradar-agent"}
+{{- if not $collectorEnrollmentEnabled }}
 - {file: "log-collector.pem", cn: "serviceradar-log-collector"}
 - {file: "trapd.pem", cn: "serviceradar-trapd"}
 - {file: "flow-collector.pem", cn: "serviceradar-flow-collector"}
 - {file: "bmp-collector.pem", cn: "serviceradar-bmp-collector"}
+{{- end }}
 - {file: "falcosidekick.pem", cn: "serviceradar-falcosidekick"}
+{{- if not $collectorEnrollmentEnabled }}
 - {file: "trivy-sidecar.pem", cn: "serviceradar-trivy-sidecar"}
 - {file: "k8s-inventory.pem", cn: "serviceradar-k8s-inventory"}
+{{- end }}
 {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 - {file: "telemetry-writer.pem", cn: "serviceradar-telemetry-writer"}
 {{- end }}
@@ -2430,7 +2435,7 @@ tls://{{ . }}
 {{- define "serviceradar.componentServiceAccount" -}}
 {{- $component := .component -}}
 {{- $values := .values -}}
-{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "telemetryWriter" "serviceradar-telemetry-writer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
+{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "k8sInventory" "serviceradar-k8s-inventory" "trivySidecar" "serviceradar-trivy-sidecar" "telemetryWriter" "serviceradar-telemetry-writer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
 {{- $neutral := get (default (dict) $values.serviceAccounts) $component -}}
 {{- $fallback := get $defaults $component -}}
 {{- if eq $component "agent" -}}

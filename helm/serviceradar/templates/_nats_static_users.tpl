@@ -64,6 +64,7 @@ _INBOX.media-worker
      durable consumer names are fixed by the addon's worker; they are part of the
      documented camera media contract. */}}
 {{- $vantageEnabled := eq (include "serviceradar.vantageEnabled" .) "true" }}
+{{- $collectorEnrollmentEnabled := eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
 {{- $telemetryWriterEnabled := eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 {{- $mediaJobsStream := "CAMERA_MEDIA_JOBS" }}
 {{- $mediaResultsStream := "CAMERA_MEDIA_RESULTS" }}
@@ -159,6 +160,7 @@ _INBOX.media-worker
       - "$JS.ACK.>"
       - "_INBOX.>"
     deny: ["$SYS.>", "flow.attributed.>", "flow.host-slice.>"]
+{{- if not $collectorEnrollmentEnabled }}
 {{- /* The log collector publishes syslog, OTLP and RUM into the events stream,
      which its syslog and OTLP outputs create, inspect and update, and follows
      its Zen ruleset in the rule bucket. Reading and watching that bucket takes
@@ -255,6 +257,7 @@ _INBOX.media-worker
       - "$JS.API.STREAM.UPDATE.ARANCINI_CAUSAL"
   subscribe:
     allow: ["_INBOX.>"]
+{{- end }}
 {{- /* Standalone Rust telemetry writer (openspec add-rust-telemetry-writer):
      bind-only consumption of reconciled durables, acknowledgements, candidates,
      state inputs, dead letters (including edge-record DLQ), add-on records,
@@ -326,6 +329,7 @@ _INBOX.media-worker
     allow: ["falco.>", "$JS.API.STREAM.INFO.falco_events", "$JS.API.STREAM.CREATE.falco_events", "$JS.API.>"]
   subscribe:
     allow: ["$JS.API.>", "_INBOX.>"]
+{{- if not $collectorEnrollmentEnabled }}
 - user: "CN=serviceradar-trivy-sidecar,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     allow: ["trivy.report.>", "$JS.API.STREAM.INFO.trivy_reports", "$JS.API.STREAM.CREATE.trivy_reports", "$JS.API.STREAM.UPDATE.trivy_reports"]
@@ -354,6 +358,7 @@ _INBOX.media-worker
     allow: []
     deny: [">"]
     {{- end }}
+{{- end }}
 {{- /* The Vantage addon's media worker creates its jobs and results streams if
      they are missing, creates and pulls its two durable job consumers,
      acknowledges their deliveries, publishes results and its own metrics
