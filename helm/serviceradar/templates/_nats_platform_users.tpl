@@ -56,6 +56,8 @@
       {{- /* Zen rule bundles (Zen.RuleBucket). Saving a rule in web-ng writes
            its subject's bundle from web-ng, as core's reconcile does. */}}
       - "$KV.{{ $zenRuleBucket }}.>"
+      - "$KV.serviceradar-gnmi-desired.>"
+      - "serviceradar.control.gnmi.probe.*"
       - "$JS.API.>"
       - "$JS.ACK.>"
       - "_INBOX.>"
@@ -71,6 +73,7 @@
       {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
       - "integrity.replies.coverage.v1.*"
       {{- end }}
+      - "serviceradar.control.gnmi.probe_replies.*.*"
       - "$JS.API.>"
       - "$JS.ACK.>"
       - "_INBOX.>"
@@ -209,6 +212,8 @@
       {{- /* Zen rule bundles collectors follow (Zen.RuleBucket). Core creates
            the bucket through the JetStream API and writes each bundle here. */}}
       - "$KV.{{ $zenRuleBucket }}.>"
+      - "$KV.serviceradar-gnmi-desired.>"
+      - "serviceradar.control.gnmi.probe.*"
       - "$JS.API.>"
       - "$JS.*.API.STREAM.INFO.SNMP_TRAPS"
       - "$JS.*.API.STREAM.CREATE.SNMP_TRAPS"
@@ -245,6 +250,8 @@
       - "notify.v1.>"
       - "serviceradar.telemetry_writer.heartbeat_delivery"
       - "serviceradar.telemetry_writer.seasonal"
+      - "serviceradar.control.gnmi.credentials.redeem"
+      - "serviceradar.control.gnmi.probe_replies.*.*"
       {{- /* Recording event replay requests
            (Camera.RecordingEventReplay). Core answers on the requester's
            inbox; only the recording-event forwarder may send them. */}}

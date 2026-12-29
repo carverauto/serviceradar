@@ -2536,44 +2536,10 @@ gnmiCollector:
   replicaCount: 1
   terminationGracePeriodSeconds: 30
   logLevel: "info"
-  poolId: "default"
-  desiredBucket: "serviceradar-gnmi-desired"
-  leaseBucket: "gnmi_block_leases"
-  metricsStream: "metrics"
+  poolId: "pool-core-01"
   partition: ""
-  # 0 selects available CPU parallelism inside the container.
-  workers: 0
-  image:
-    # Optional full repository override. When blank,
-    # image.registry/serviceradar-gnmi-collector is used.
-    repository: ""
-    pullPolicy: ""
   serviceAccount:
     create: true
-    name: ""
-  nats:
-    url: ""
-    credsSecretName: ""
-    credsKey: "gnmi-collector.creds"
-    tlsFirst: false
-  batch:
-    maxPoints: 256
-    maxBytes: 262144
-    maxAgeMs: 100
-  dialout:
-    enabled: false
-    port: 9339
-    listenAddr: ""
-    certsSecretName: ""
-    caFile: "/etc/serviceradar/certs/root.pem"
-    certFile: "/etc/serviceradar/certs/gnmi-collector.pem"
-    keyFile: "/etc/serviceradar/certs/gnmi-collector-key.pem"
-  service:
-    type: ClusterIP
-    annotations: {}
-    loadBalancerIP: ""
-    externalTrafficPolicy: ""
-    port: 9339
   resources:
     requests:
       memory: "256Mi"
@@ -2581,13 +2547,9 @@ gnmiCollector:
     limits:
       memory: "1Gi"
       cpu: "1"
-  podDisruptionBudget:
-    enabled: false
-    minAvailable: 1
   networkPolicy:
     enabled: true
     natsPort: 4222
-    dialoutAllowedCIDRs: []
     targetEgress: []
 
 telemetryWriter:

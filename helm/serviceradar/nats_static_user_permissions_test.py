@@ -144,52 +144,95 @@ class GnmiCollectorPermissionsTest(unittest.TestCase):
         disabled_data = render_static_users_configmap({"gnmiCollector.enabled": False})
         self.assertNotIn(identity, yaml.safe_load(disabled_data["chart-identities.yaml"]))
 
+        default_data = render_static_users_configmap({"gnmiCollector.enabled": True})
+        default_gnmi = index_users_by_subject(yaml.safe_load(default_data["static-users.yaml"]))[identity]
+        self.assertTrue(may_publish(default_gnmi, "$KV.gnmi_block_leases.pool.pool-core-01.block.000"))
+        self.assertTrue(may(default_gnmi, "subscribe", "serviceradar.control.gnmi.probe.pool-core-01"))
+        self.assertTrue(may(default_gnmi, "subscribe", "_INBOX.gnmi-collector.pool-core-01.req1"))
+
         enabled_data = render_static_users_configmap({
             "gnmiCollector.enabled": True,
             "gnmiCollector.poolId": "pool-a",
-            "gnmiCollector.desiredBucket": "custom-gnmi-desired",
-            "gnmiCollector.leaseBucket": "custom_gnmi_leases",
         })
         self.assertEqual(yaml.safe_load(enabled_data["chart-identities.yaml"]).count(identity), 1)
-        gnmi = index_users_by_subject(yaml.safe_load(enabled_data["static-users.yaml"]))[identity]
+        users = index_users_by_subject(yaml.safe_load(enabled_data["static-users.yaml"]))
+        gnmi = users[identity]
 
         for subject in (
             "metrics.v1.b022.gnmi.p.c.d",
             "events.ocsf.gnmi.v1",
             "serviceradar.control.gnmi.credentials.redeem",
-            "_INBOX.reply",
-            "$KV.custom_gnmi_leases.pool.pool-a.block.000",
-            "$JS.API.STREAM.INFO.KV_custom_gnmi_leases",
-            "$JS.API.DIRECT.GET.KV_custom_gnmi_leases.pool.pool-a.block.000",
-            "$JS.API.STREAM.MSG.GET.KV_custom_gnmi_leases",
-            "$JS.API.STREAM.INFO.KV_custom-gnmi-desired",
-            "$JS.API.DIRECT.GET.KV_custom-gnmi-desired.pool.pool-a.target.r1",
-            "$JS.API.STREAM.MSG.GET.KV_custom-gnmi-desired",
-            "$JS.API.CONSUMER.CREATE.KV_custom-gnmi-desired",
-            "$JS.API.CONSUMER.CREATE.KV_custom-gnmi-desired.ephemeral",
-            "$JS.API.CONSUMER.DELETE.KV_custom-gnmi-desired.ephemeral",
-            "$JS.FC.KV_custom-gnmi-desired.ephemeral",
+            "serviceradar.control.gnmi.probe_replies.pool-a.tok1",
+            "$KV.gnmi_block_leases.pool.pool-a.block.000",
+            "$KV.gnmi_block_leases.pool.pool-a.presence.deadbeef",
+            "$JS.API.STREAM.INFO.KV_gnmi_block_leases",
+            "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.pool-a.block.000",
+            "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.pool-a.presence.deadbeef",
+            "$JS.API.STREAM.INFO.KV_serviceradar-gnmi-desired",
+            "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.$KV.serviceradar-gnmi-desired.pool.pool-a.target.r1",
+            "$JS.API.CONSUMER.CREATE.KV_serviceradar-gnmi-desired",
+            "$JS.API.CONSUMER.CREATE.KV_serviceradar-gnmi-desired.ephemeral",
+            "$JS.API.CONSUMER.DELETE.KV_serviceradar-gnmi-desired.ephemeral",
+            "$JS.FC.KV_serviceradar-gnmi-desired.ephemeral",
         ):
             with self.subTest(publish=subject):
                 self.assertTrue(may_publish(gnmi, subject))
 
         for denied in (
-            "$KV.custom-gnmi-desired.pool.pool-a.target.r1",
-            "$KV.gnmi_block_leases.pool.pool-a.block.000",
+            "_INBOX.reply",
+            "_INBOX.gnmi-collector.pool-a.tok1",
+            "serviceradar.control.gnmi.probe_replies.pool-b.tok1",
+            "$KV.gnmi_block_leases.pool.pool-b.block.000",
+            "$KV.gnmi_block_leases.pool.pool-b.presence.deadbeef",
+            "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.pool-b.block.000",
+            "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.pool-b.presence.deadbeef",
+            "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.$KV.serviceradar-gnmi-desired.pool.pool-b.target.r1",
+            "$JS.API.STREAM.MSG.GET.KV_gnmi_block_leases",
+            "$JS.API.STREAM.MSG.GET.KV_serviceradar-gnmi-desired",
+            "$KV.serviceradar-gnmi-desired.pool.pool-a.target.r1",
             "logs.normalized.syslog",
             "$JS.API.STREAM.CREATE.metrics",
-            "$JS.API.STREAM.UPDATE.KV_custom_gnmi_leases",
-            "$JS.API.STREAM.DELETE.KV_custom-gnmi-desired",
-            "$JS.API.STREAM.PURGE.KV_custom_gnmi_leases",
+            "$JS.API.STREAM.UPDATE.KV_gnmi_block_leases",
+            "$JS.API.STREAM.DELETE.KV_serviceradar-gnmi-desired",
+            "$JS.API.STREAM.PURGE.KV_gnmi_block_leases",
             "$SYS.REQ.SERVER.PING",
         ):
             with self.subTest(denied_publish=denied):
                 self.assertFalse(may_publish(gnmi, denied))
 
         self.assertTrue(may(gnmi, "subscribe", "serviceradar.control.gnmi.probe.pool-a"))
-        self.assertTrue(may(gnmi, "subscribe", "_INBOX.reply"))
-        self.assertFalse(may(gnmi, "subscribe", "serviceradar.control.gnmi.probe.pool-b"))
-        self.assertFalse(may(gnmi, "subscribe", "$SYS.REQ.SERVER.PING"))
+        self.assertTrue(may(gnmi, "subscribe", "_INBOX.gnmi-collector.pool-a.req1"))
+        for denied_sub in (
+            "serviceradar.control.gnmi.probe.pool-b",
+            "_INBOX.reply",
+            "_INBOX.gnmi-collector.pool-b.req1",
+            "$SYS.REQ.SERVER.PING",
+        ):
+            with self.subTest(denied_subscribe=denied_sub):
+                self.assertFalse(may(gnmi, "subscribe", denied_sub))
+
+        core = users[CORE]
+        web_ng = users[WEB_NG]
+        self.assertTrue(may(core, "subscribe", "serviceradar.control.gnmi.credentials.redeem"))
+        self.assertTrue(may_publish(core, "_INBOX.gnmi-collector.pool-a.req1"))
+        for platform_user in (core, web_ng):
+            self.assertTrue(may_publish(platform_user, "$KV.serviceradar-gnmi-desired.pool.pool-a.target.r1"))
+            self.assertTrue(may_publish(platform_user, "serviceradar.control.gnmi.probe.pool-a"))
+            self.assertTrue(may(platform_user, "subscribe", "serviceradar.control.gnmi.probe_replies.pool-a.tok1"))
+        self.assertFalse(may(web_ng, "subscribe", "serviceradar.control.gnmi.credentials.redeem"))
+
+        for other in (
+            chart_subject("serviceradar-agent-gateway"),
+            chart_subject("serviceradar-agent"),
+            chart_subject("serviceradar-datasvc"),
+            chart_subject("serviceradar-log-collector"),
+            chart_subject("serviceradar-telemetry-writer"),
+            WEB_NG,
+        ):
+            with self.subTest(other=other):
+                self.assertFalse(may(users[other], "subscribe", "serviceradar.control.gnmi.credentials.redeem"))
+                self.assertFalse(may(users[other], "subscribe", "_INBOX.gnmi-collector.pool-a.req1"))
+        self.assertFalse(may(core, "subscribe", "_INBOX.gnmi-collector.pool-a.req1"))
 
 
 class NormalizedLogSubjectTest(unittest.TestCase):

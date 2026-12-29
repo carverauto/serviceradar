@@ -278,6 +278,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
           "events.ocsf.gnmi.v1",
           "events.v1.*.ocsf.gnmi",
           "serviceradar.control.gnmi.credentials.redeem",
+          "serviceradar.control.gnmi.probe_replies.#{pool_id}.*",
           "$KV.#{@gnmi_lease_bucket}.>",
           "$JS.ACK.>",
           "_INBOX.>"
