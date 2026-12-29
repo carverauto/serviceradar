@@ -80,14 +80,17 @@ The syslog Zen editor has no role in trap processing.
 Open **Devices**, select the device and choose **SNMP**. The tab shows
 the latest stored values for the device, even if it has no interfaces.
 IF-MIB port counters stay under **Interfaces**. **Refresh** reads the stored
-observations without starting a new walk.
+observations without starting a new walk. A recent reading does not confirm
+that the latest poll succeeded.
 
 A scalar has an empty index. Each table reading shows its full index, so
-drives with indexes `2.1` and `2.10` stay distinct. A label appears when
-the corresponding name was collected in the same sampling window. Check the
-raw code beside a decoded state and the units beside each measurement.
-For volume size and usage, a byte count appears only when the matching
-allocation unit is available.
+drives with indexes `2.1` and `2.10` stay distinct. The tab preserves the
+stored value and shows units and decoded states when known.
+
+For supported tables, a row label comes from the name column and volume
+size or usage in bytes uses the row's allocation unit. Both readings must
+be recent, come from the same device, profile and row, and be collected
+less than one polling interval and less than 30 seconds apart.
 
 The profile and timestamp identify the source of the last reading. A value
 is stale after two intervals of the source profile. A disabled profile or
@@ -108,13 +111,14 @@ serviceradar-cli devices snmp --instance https://monitor.example.org --uid sr:ex
 ```
 
 You can also run `srctl devices snmp` with the same flags and saved login.
-This command requires the `@carverauto/serviceradar-cli` executable on
-`PATH`, ahead of any legacy alias for `srctl`.
+Follow the [JavaScript companion setup](./cli-reference.md#javascript-companion)
+so `srctl` can find the command.
 
-`GET /api/devices/{uid}/snmp?page=1` returns up to 50 observations in
-`data`. Advance the page while `pagination.has_more` is true. Use `oid` for
-the full instance, `base_oid` for its normalized object and `oid_index` for
-the row. `value` and derived `capacity_bytes` are strings to preserve large
+An authenticated `GET /api/devices/{uid}/snmp?page=1` returns up to 50
+observations in `data`. The API and both CLIs accept pages 1 through 100000
+and default to page 1. Advance the page while `pagination.has_more` is true.
+Use `oid` for the full instance, `base_oid` for its normalized object and
+`oid_index` for the row. `value` and derived `capacity_bytes` are strings to preserve large
 integers. Treat missing metadata as unknown. The `snmp.read` scope grants
 access only to this read route and cannot start a walk or change a profile.
 
