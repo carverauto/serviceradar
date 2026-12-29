@@ -2,7 +2,17 @@
 
 This website is built using [Docusaurus](https://docusaurus.io/), a modern static website generator.
 
+To search the public guides, select the magnifying glass in the navigation bar
+or press Ctrl+K (Cmd+K on Mac). Type a keyword or command, then select a guide
+or section by clicking or tapping a result. With a keyboard, use the up and
+down arrow keys to highlight a result and press Enter to open it. Press Esc
+to close search. The browser loads the index when you first open search and
+processes queries locally.
+
 ### Installation
+
+Development and production builds require Python 3.9+ on your PATH as `python3`.
+The site uses the repository's `build/docs_bundle` helper to index public guides.
 
 ```
 $ yarn
@@ -19,10 +29,12 @@ This command starts a local development server and opens up a browser window. Mo
 ### Build
 
 ```
-$ yarn build
+$ npm run build
 ```
 
-This command generates static content into the `build` directory and can be served using any static contents hosting service.
+This command runs the search tests before generating the static site in
+`build/`. Serve that directory with any static hosting service. To run just
+the search tests, use `npm test` in `docs/`.
 
 ### Deployment
 
