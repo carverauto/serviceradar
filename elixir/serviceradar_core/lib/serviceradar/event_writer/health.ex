@@ -1,10 +1,8 @@
 defmodule ServiceRadar.EventWriter.Health do
   @moduledoc """
-  Health check module for the EventWriter coordinator subsystem.
-
-  The legacy Broadway pipelines have been retired in favor of the Rust
-  `serviceradar-telemetry-writer`. This module reports the coordinator-owned
-  `ConsumerReconciler` state for callers such as `ServiceRadar.ClusterHealth`.
+  Reports the coordinator's JetStream provisioning and lag for the Rust
+  telemetry writer. See ServiceRadar.TelemetryWriter.HealthRegistry for
+  individual replica health.
   """
 
   alias ServiceRadar.EventWriter.Config
@@ -17,12 +15,13 @@ defmodule ServiceRadar.EventWriter.Health do
   @spec status() :: map()
   def status do
     config = Config.load()
+    enabled = ServiceRadar.TelemetryWriter.Supervisor.enabled?()
     running = reconciler_running?()
     reconciler = if running, do: ConsumerReconciler.status()
-    result = health_result(config.enabled, running, reconciler)
+    result = health_result(enabled, running, reconciler)
 
     %{
-      enabled: config.enabled,
+      enabled: enabled,
       running: running,
       healthy: result == :ok,
       reason: result,
@@ -124,8 +123,6 @@ defmodule ServiceRadar.EventWriter.Health do
     %{
       nats_host: config.nats.host,
       nats_port: config.nats.port,
-      batch_size: config.batch_size,
-      batch_timeout: config.batch_timeout,
       consumer_name: config.consumer_name,
       streams: Enum.map(config.streams, & &1.name)
     }

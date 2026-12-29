@@ -191,7 +191,7 @@ dependencies = [
 [[package]]
 name = "arancini-lib"
 version = "0.8.0"
-source = "git+https://github.com/carverauto/arancini.git?rev=f5140db164c7ca3e60a93f46162d11ec0653da62#f5140db164c7ca3e60a93f46162d11ec0653da62"
+source = "git+https://github.com/carverauto/arancini.git?rev=eaa119c0e9541ee31f4ace1b0696c962cfebab01#eaa119c0e9541ee31f4ace1b0696c962cfebab01"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
@@ -3444,6 +3444,27 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "jetstream-push"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-nats",
+ "base64 0.23.1",
+ "bytes",
+ "ed25519-dalek 3.0.0",
+ "hegeltest",
+ "rand 0.10.5",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -7342,6 +7363,7 @@ name = "serviceradar-workload-identity"
 version = "0.1.6"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "criterion",
  "hegeltest",

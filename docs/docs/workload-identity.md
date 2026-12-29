@@ -37,7 +37,8 @@ The collector prefers node-local sources:
 - **CRI runtime sockets** resolve container IDs to pod sandbox, namespace, pod UID,
   container name, image, labels, and annotations on Kubernetes nodes.
 - **Docker Engine socket** supports running-container enrichment or
-  [optional Docker status inventory](#optional-docker-status-inventory).
+  [Docker status inventory](#optional-docker-status-inventory) with
+  [optional resource metrics](#optional-docker-resource-metrics).
 - **Optional orchestration overlay** may add cluster ID, workload owner, and richer
   metadata when a deployment chooses to run a Kubernetes operator/controller.
 
@@ -118,8 +119,8 @@ The collector uses the first nonblank setting from `runtime.socket` and
 blank to discover `/var/run/docker.sock` or `/run/docker.sock`.
 
 The collector lists containers with `all=true` and inspects each selected ID.
-Each cycle has a 30-second deadline. Response limits are 8 MiB for the list
-and 1 MiB per inspection, including HTTP headers.
+The inventory pass has a 30-second deadline. Response limits are 8 MiB for
+the list and 1 MiB per inspection, including HTTP headers.
 
 Each identity in the local `latest.json` snapshot includes a container ID and
 name. The collector includes Compose labels only when both project and service
@@ -138,7 +139,7 @@ A failed list, timeout or total inspection failure leaves the prior snapshot
 in place. On collection failure, `--once` exits with a nonzero status in this
 mode. The daemon retries at the next refresh. A partial inspection or
 truncation marks the new snapshot degraded.
-The collector inspects at most 1,024 containers per cycle and honors a lower
+The inventory pass inspects at most 1,024 containers and honors a lower
 `max_identities`. A completed one-off job may have exited normally. A running
 container alone does not establish application availability.
 
@@ -146,6 +147,75 @@ Only the native collector needs access to the socket. It issues GET requests
 and omits commands, environment, paths, unrelated labels and health logs from
 this snapshot. Docker socket access is privileged even with a read-only bind
 mount. Keep it out of the base agent, WASM plugins and remote listeners.
+
+For Docker CPU, memory, task and disk readings, see
+[Docker hosts and NAS devices](./sysmon-profiles.md#docker-hosts-and-nas-devices).
+
+### Optional Docker resource metrics
+
+Measure running containers on Docker hosts, including systems that use
+cgroup v1. The collector uses [one-shot stats](https://docs.docker.com/reference/api/engine/version-history/#v141-api-changes)
+from Docker Engine API 1.41 or later. In **Settings > Agents > Add-ons**,
+configure Workload Identity 0.1.15 with the following assignment.
+
+```json
+{
+  "enabled": true,
+  "runtime": {"type": "docker-status"},
+  "collect_docker_metrics": true,
+  "refresh_interval_s": 60
+}
+```
+
+The switch defaults to off and works only in `docker-status` mode. Keep the
+privileged Docker socket on the native collector. Only the local spool is
+needed to verify collection.
+
+After publishing inventory, the collector samples up to the first 128 running
+containers with valid start times. After each usable stats reply, it inspects
+that container again to confirm the full ID, running state and start time.
+If the container stopped or restarted, the collector discards the sample
+and leaves inventory intact. The next refresh can establish a new baseline.
+
+At most four containers are sampled at once. Stats and verification share
+a 3-second timeout per container. Each response is limited to 1 MiB. After
+10 seconds the collector cancels outstanding reads and keeps verified samples
+in inventory order. It waits at least 10 seconds between refreshes.
+
+For partial results, the add-on logs counts only. `timeouts` includes reads
+canceled at the 10-second deadline. `request_or_decode_errors` counts failed
+requests and undecodable replies. `invalid_or_empty` counts decoded replies
+with an invalid time, mismatched ID or no usable measurements. At the end
+of the pass, the collector also counts and drops individual readings dated
+after completion or more than five minutes before it. Other verified readings
+remain in the snapshot.
+`unverified_instance` counts re-inspections that could not confirm the same
+running instance. `skipped` counts containers left unqueried because of
+invalid or missing start times, the container limit or the deadline.
+
+The collector atomically replaces `resource-metrics.json` (up to 1 MiB)
+beside `latest.json`. Check the file in
+`/var/lib/serviceradar/workload-identity/spool` or your configured `spool_dir`.
+The top-level `observed_at_unix_nano` records when the collector prepared
+the snapshot. An empty `workloads` array means no verified samples were
+available. Check the diagnostic counts even if `--once` succeeded.
+
+Each workload has its own `observed_at_unix_nano` from Docker's read time
+and a `reset_anchor` of `<full container ID>:<start time in Unix nanoseconds>`.
+CPU time in microseconds and block I/O bytes and operations are cumulative
+`counters`. Memory bytes and task counts are current `gauges`. Treat missing
+measurements as unavailable, never as zero. For
+example, a host may report CPU and memory without PID or block I/O data.
+
+The Go agent publishes workload metrics to JetStream through sysmon.
+If you change `spool_dir`, put the full path to `latest.json` in
+`workload-identity-snapshot.path` in the agent's configuration directory.
+After a refresh, check for recent memory samples in SRQL and match the host
+and container ID.
+
+```text
+in:timeseries_metrics metric_type:sysmon.workload metric_name:workload.memory.current time:last_15m limit:20
+```
 
 ## Security model
 
@@ -216,7 +286,8 @@ Namespace and pod names are not unique across clusters.
 ## Emitted fields
 
 This table covers CRI and standard Docker enrichment. For `docker-status`,
-see [Optional Docker status inventory](#optional-docker-status-inventory).
+see [inventory](#optional-docker-status-inventory) and
+[resource metrics](#optional-docker-resource-metrics).
 
 | Field | Kubernetes CRI | Docker / Compose | Notes |
 | --- | --- | --- | --- |
@@ -233,7 +304,7 @@ The collector should publish bounded snapshots and lifecycle changes to the loca
 spool directory. The base agent reads those snapshots and sends them to the gateway;
 netprobe is not required to consume them locally.
 
-The normal data path is:
+The inventory data path is:
 
 ```text
 runtime/cgroup metadata -> workload-identity -> local spool

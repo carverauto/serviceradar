@@ -77,6 +77,14 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "renders OCSF map actor.process cleanly without crashing on nested maps", %{conn: conn} do
+    {:ok, _lv, html} = live(conn, ~p"/events/60000000-0000-4000-8000-000000000002")
+
+    assert html =~ "Runtime security alert from process monitor"
+    assert html =~ "example-worker"
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "a source-only Proxmox guest reference links its collection target, never as the affected device", %{
     conn: conn
   } do
@@ -748,6 +756,21 @@ defmodule ServiceRadarWebNGWeb.EventLive.ShowTest do
 
             {:ok, %{"results" => [row]}}
           end
+
+        String.contains?(query, "in:events") and String.contains?(query, "60000000-0000-4000-8000-000000000002") ->
+          row = %{
+            "id" => "60000000-0000-4000-8000-000000000002",
+            "time" => "2026-07-04T12:00:00Z",
+            "message" => "Runtime security alert from process monitor",
+            "log_provider" => "falco",
+            "status" => %{"unexpected" => "map"},
+            "actor" => %{
+              "app_name" => %{"unexpected" => "map"},
+              "process" => %{"name" => "example-worker", "pid" => 4242}
+            }
+          }
+
+          {:ok, %{"results" => [row]}}
 
         String.contains?(query, "40000000-0000-4000-8000-000000000004") and
             String.contains?(query, "context:resource") ->

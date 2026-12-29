@@ -291,9 +291,25 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
         )
       end
 
-      lane = start_retained_lane!(worker_timeout_ms: 5_000)
+      # The guarded sandbox can take over twice its 3 s queue target to shed a lookup.
+      lane = start_retained_lane!(worker_timeout_ms: 10_000)
       parent = self()
       handler_id = "quarantine-timeout-#{System.unique_integer([:positive])}"
+
+      holder =
+        spawn_link(fn ->
+          Repo.checkout(fn ->
+            send(parent, :sandbox_checked_out)
+
+            receive do
+              :release_sandbox -> :ok
+            after
+              15_000 -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :sandbox_checked_out, 1_000
 
       :telemetry.attach_many(
         handler_id,
@@ -304,6 +320,7 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
         fn event, _measurements, metadata, _config ->
           case event do
             [:serviceradar, :plugin_result_quarantine, :store_failed] ->
+              if metadata.operation == :lookup, do: send(holder, :release_sandbox)
               send(parent, {:quarantine_store_failed, metadata})
 
             [:service_radar, :repo, :query] ->
@@ -318,47 +335,12 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
 
       on_exit(fn -> :telemetry.detach(handler_id) end)
 
-      holder =
-        spawn_link(fn ->
-          Repo.checkout(fn ->
-            send(parent, :sandbox_checked_out)
-
-            receive do
-              :release_sandbox -> :ok
-            after
-              10_000 -> :ok
-            end
-          end)
-        end)
-
-      assert_receive :sandbox_checked_out, 1_000
-
-      release_watcher =
-        spawn_link(fn ->
-          receive do
-            :release_now -> send(holder, :release_sandbox)
-          after
-            10_000 -> :ok
-          end
-        end)
-
-      :telemetry.attach(
-        "#{handler_id}-release",
-        [:serviceradar, :plugin_result_quarantine, :store_failed],
-        fn _event, _measurements, %{operation: :lookup}, _config ->
-          send(release_watcher, :release_now)
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach("#{handler_id}-release") end)
-
       before_failed = store_failed_metric_counter()
       status = retained_status("fail-open-on-store-timeout")
 
       log =
         ExUnit.CaptureLog.capture_log([level: :warning], fn ->
-          assert :ok = admit_and_await(lane, status)
+          assert :ok = admit_and_await(lane, status, 15_000)
         end)
 
       assert_receive {:failing_handler_ingest,
@@ -467,10 +449,10 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
     ).rows
   end
 
-  defp admit_and_await(lane, status) do
+  defp admit_and_await(lane, status, timeout \\ 5_000) do
     reply_ref = make_ref()
     assert :ok = Lane.admit(lane, status, {self(), reply_ref})
-    assert_receive {^reply_ref, result}, 5_000
+    assert_receive {^reply_ref, result}, timeout
     result
   end
 

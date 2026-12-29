@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
   @moduledoc false
 
+  alias ServiceRadarWebNG.Devices.WorkloadMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Common
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Identity
@@ -11,7 +12,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
   defdelegate load_process_metrics(srql_module, filter_tokens, scope), to: Processes
 
   def load_metric_sections(srql_module, filter_tokens, scope, opts \\ []) do
-    Sections.load_metric_sections(srql_module, filter_tokens, scope, opts)
+    sections = Sections.load_metric_sections(srql_module, filter_tokens, scope, opts)
+
+    # An agent can report workload gauges with every host collector off.
+    # These rows use the authorized device UID, independent of host filters.
+    with uid when is_binary(uid) <- Keyword.get(opts, :device_uid),
+         [_ | _] = rows <- WorkloadMetrics.for_display(scope, uid) do
+      sections ++
+        [
+          %{
+            key: "workloads",
+            title: "Workloads",
+            subtitle: "Last 15 min · top #{length(rows)} by CPU",
+            rows: rows,
+            error: nil,
+            panels: []
+          }
+        ]
+    else
+      _ -> sections
+    end
   end
 
   defdelegate sysmon_identity(device_row, device_uid), to: Identity
@@ -28,6 +48,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
   """
   def load_device_metrics(srql_module, identity, scope, time_range) do
     live_filters = resolve_sysmon_filter_tokens(srql_module, identity, scope)
+    uid = identity[:device_uid]
 
     chart_filters =
       if time_range == MetricWindowComponents.default_range() do
@@ -36,10 +57,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
         resolve_sysmon_filter_tokens(srql_module, identity, scope, time_range: time_range)
       end
 
+    sections = load_metric_sections(srql_module, chart_filters, scope, time_range: time_range, device_uid: uid)
+
     %{
-      metric_sections: load_metric_sections(srql_module, chart_filters, scope, time_range: time_range),
+      metric_sections: sections,
       process_metrics: load_process_metrics(srql_module, live_filters, scope),
-      sysmon_presence: live_filters != []
+      sysmon_presence: live_filters != [] or Enum.any?(sections, &(&1.key == "workloads"))
     }
   end
 

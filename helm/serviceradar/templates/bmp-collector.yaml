@@ -97,6 +97,10 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      initContainers:
+      {{- include "serviceradar.collectorEnrollmentInitContainers" (dict "root" . "collectorType" "bmp" "certName" "bmp-collector") | nindent 6 }}
+      {{- end }}
       containers:
       - name: bmp-collector
         image: {{ default (include "serviceradar.imageRepository" (dict "Values" .Values "Chart" .Chart "name" "arancini")) .Values.bmpCollector.image.repository }}{{ include "serviceradar.imageRefSuffix" (dict "Values" .Values "Chart" .Chart "service" "bmpCollector") }}
@@ -155,11 +159,15 @@ spec:
         - name: logs
           mountPath: /var/log/serviceradar
       volumes:
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      {{- include "serviceradar.collectorEnrollmentVolumes" . | nindent 6 }}
+      {{- else }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
           items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "bmp-collector.pem" "bmp-collector-key.pem") | indent 12 }}
+      {{- end }}
       - name: bmp-collector-config
         configMap:
           name: serviceradar-bmp-collector-config

@@ -96,6 +96,10 @@ spec:
       serviceAccountName: serviceradar-trivy-sidecar
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       {{- include "serviceradar.podSecurityContext" . | nindent 6 }}
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      initContainers:
+      {{- include "serviceradar.collectorEnrollmentInitContainers" (dict "root" . "collectorType" "trivy_sidecar" "certName" "trivy-sidecar") | nindent 6 }}
+      {{- end }}
       containers:
         - name: trivy-sidecar
           image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-trivy-sidecar" "service" "trivySidecar") }}
@@ -111,7 +115,11 @@ spec:
             - name: NATS_STREAM
               value: {{ default "trivy_reports" $nats.stream | quote }}
             - name: NATS_CACERTFILE
-              value: {{ default "/etc/serviceradar/certs/ca.crt" $nats.caCertFile | quote }}
+              {{- $caCertFile := default "/etc/serviceradar/certs/ca.crt" $nats.caCertFile }}
+              {{- if and (eq "true" (include "serviceradar.collectorEnrollmentEnabled" .)) (eq $caCertFile "/etc/serviceradar/certs/ca.crt") }}
+              {{- $caCertFile = "/etc/serviceradar/certs/root.pem" }}
+              {{- end }}
+              value: {{ $caCertFile | quote }}
             - name: NATS_CERTFILE
               value: {{ default "/etc/serviceradar/certs/trivy-sidecar.pem" $nats.certFile | quote }}
             - name: NATS_KEYFILE
@@ -157,11 +165,15 @@ spec:
               mountPath: /etc/serviceradar/certs
               readOnly: true
       volumes:
+        {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+        {{- include "serviceradar.collectorEnrollmentVolumes" . | nindent 8 }}
+        {{- else }}
         - name: cert-data
           secret:
             secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
             items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "ca.crt" "trivy-sidecar.pem" "trivy-sidecar-key.pem") | indent 14 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

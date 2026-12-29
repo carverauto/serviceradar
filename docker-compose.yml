@@ -302,6 +302,7 @@ services:
       - SERVICERADAR_ADMIN_EMAIL=${SERVICERADAR_ADMIN_EMAIL:-root@localhost}
     volumes:
       - admin-creds:/etc/serviceradar/admin
+      - onboarding-signing:/etc/serviceradar/onboarding-signing
       - webrtc-turn-secret:/etc/serviceradar/webrtc-turn
       - ./docker/compose/bootstrap-admin.sh:/bootstrap-admin.sh:ro
     command: sh /bootstrap-admin.sh
@@ -528,14 +529,13 @@ services:
       - NATS_TLS=true
       - NATS_SERVER_NAME=nats.serviceradar
       - NATS_CREDS_FILE=/etc/serviceradar/creds/core.creds
-      - EVENT_WRITER_ENABLED=${EVENT_WRITER_ENABLED:-true}
       # core-elx supervises snapshots, STATE_V1/SNMP_TRAPS reconciliation, and
       # state consumers alongside the Rust telemetry-writer container (on by default).
       - OTEL_LOGS_SUBJECT=${OTEL_LOGS_SUBJECT:-logs.otel}
       - AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT=${AGENT_GATEWAY_OTLP_RELAY_LOGS_SUBJECT:-${OTEL_LOGS_SUBJECT:-logs.otel}}
       - TELEMETRY_WRITER_ENABLED=${TELEMETRY_WRITER_ENABLED:-true}
       - EVENT_WRITER_CONSUMER_NAME=${EVENT_WRITER_CONSUMER_NAME:-serviceradar-event-writer}
-      - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-${EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS:-}}
+      - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-}
       - SERVICERADAR_NATS_MQTT_ENABLED=${SERVICERADAR_NATS_MQTT_ENABLED:-false}
       - SERVICERADAR_NATS_PROFILE=${SERVICERADAR_NATS_PROFILE:-small}
       - SERVICERADAR_NATS_REPLICAS=${SERVICERADAR_NATS_REPLICAS:-1}
@@ -1189,7 +1189,7 @@ services:
       - RUST_LOG=${RUST_LOG:-info}
       - HEALTH_LISTEN_ADDR=0.0.0.0:9095
       - EVENT_WRITER_CONSUMER_NAME=${EVENT_WRITER_CONSUMER_NAME:-serviceradar-event-writer}
-      - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-${EVENT_WRITER_FLOW_DRAIN_EXTRA_SUBJECTS:-}}
+      - EVENT_WRITER_FLOW_EXTRA_SUBJECTS=${EVENT_WRITER_FLOW_EXTRA_SUBJECTS:-}
       - SERVICERADAR_NATS_MQTT_ENABLED=${SERVICERADAR_NATS_MQTT_ENABLED:-false}
       - NATS_URL=nats://nats:4222
       - NATS_CA_FILE=/etc/serviceradar/certs/root.pem
@@ -1337,6 +1337,7 @@ services:
       - SECRET_KEY_BASE_FILE=/etc/serviceradar/admin/secret-key-base
       - SERVICERADAR_METRICS_PORT=${SERVICERADAR_METRICS_PORT:-9090}
       - SERVICERADAR_METRICS_TOKEN_FILE=/etc/serviceradar/admin/web-ng-metrics-token
+      - SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY_FILE=/etc/serviceradar/onboarding-signing/seed
       - PLUGIN_STORAGE_BACKEND=filesystem
       - PLUGIN_STORAGE_PATH=/var/lib/serviceradar/plugin-packages
       - PLUGIN_STORAGE_SIGNING_SECRET_FILE=/etc/serviceradar/admin/plugin-storage-signing-secret
@@ -1387,6 +1388,7 @@ services:
     volumes:
       - cert-data:/etc/serviceradar/certs:ro
       - admin-creds:/etc/serviceradar/admin:ro
+      - onboarding-signing:/etc/serviceradar/onboarding-signing:ro
       - webrtc-turn-secret:/etc/serviceradar/webrtc-turn:ro
       - ./docker/compose/ssl_dist.web.conf:/etc/serviceradar/ssl_dist.conf:ro
       - cloak-key:/etc/serviceradar/cloak:ro
@@ -1483,6 +1485,8 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_cloak-key"
   admin-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_admin-creds"
+  onboarding-signing:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_onboarding-signing"
   webrtc-turn-secret:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_webrtc-turn-secret"
   webrtc-turn-tls:

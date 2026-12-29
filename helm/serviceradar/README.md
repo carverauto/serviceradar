@@ -581,10 +581,8 @@ your values before upgrading (see "Upgrading from the static registry" in
 
 Set `agent.edgeRecordSender.pollInterval` to a Go duration such as `10s` to
 change how often the bundled agent forwards queued records. The agent defaults
-to 30 seconds. For the EVENTS consumer, `core.extraEnv` accepts
-`EVENT_WRITER_EVENTS_PULL_BATCH_SIZE` and `EVENT_WRITER_EVENTS_MAX_ACK_PENDING`.
-The latter bounds unacknowledged messages per worker. A warehouse write can hold
-up to half that window.
+to 30 seconds. Use Telemetry Writer settings to set the in-flight message
+budget for ordered sources, batch sizes and concurrency.
 
 - **Core** derives its contract registry from the release's contract catalog
   and signs each registry epoch with its edge issuer key. It issues a standing

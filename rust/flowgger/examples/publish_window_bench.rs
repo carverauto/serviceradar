@@ -1,6 +1,6 @@
 //! Synthetic open-loop measurement of the JetStream publish window.
 //!
-//! Runs one complete Flowgger pipeline (TCP syslog listener, GELF encoder, NATS
+//! Runs one complete Flowgger pipeline (TCP syslog listener, OTLP encoder, NATS
 //! output) against a private `nats-server` with file storage, sends invented
 //! RFC 5424 records over one TCP connection and reports how long the broker
 //! takes to store all of them. Every window uses the same stream settings, so

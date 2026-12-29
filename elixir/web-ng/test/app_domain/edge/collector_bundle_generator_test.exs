@@ -22,13 +22,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
           config_overrides: %{}
         })
 
-      {:ok, bound_tarball} =
-        CollectorBundleGenerator.create_tarball(
-          bound_package,
-          sample_nats_creds(),
-          sample_tls_key(),
-          nats_url: "tls://127.0.0.1:4222"
-        )
+      {:ok, bound_tarball} = create_bundle(bound_package, "tls://127.0.0.1:4222")
 
       bound_json = bound_tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
       assert bound_json["nats_domain"] == "edge_00000000000040008000000000000321"
@@ -38,13 +32,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
 
       unbound_package = %{bound_package | edge_site_id: nil}
 
-      {:ok, unbound_tarball} =
-        CollectorBundleGenerator.create_tarball(
-          unbound_package,
-          sample_nats_creds(),
-          sample_tls_key(),
-          nats_url: "tls://nats.example.com:4222"
-        )
+      {:ok, unbound_tarball} = create_bundle(unbound_package, "tls://nats.example.com:4222")
 
       unbound_json = unbound_tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
       refute Map.has_key?(unbound_json, "nats_domain")
@@ -223,6 +211,15 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
         )
 
       assert_enrollment_examples(tarball)
+
+      assert {:error, {1, output, untouched}} =
+               install_bundle(tarball, service: "serviceradar-log-collector.service.backup", host_certs: true)
+
+      assert output =~ "Install the serviceradar-log-collector package first."
+      assert File.read!(Path.join(untouched, "systemctl.log")) == "list-unit-files\n"
+      refute File.exists?(Path.join(untouched, "creds/nats-collector.creds"))
+      refute File.exists?(Path.join(untouched, "flowgger.toml"))
+
       assert {:ok, installed} = install_bundle(tarball, host_certs: true)
 
       assert File.read!(Path.join(installed, "creds/nats-collector.creds")) == sample_nats_creds()
@@ -242,39 +239,15 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       assert launcher["rules"]["nats"]["creds_file"] == Path.join(installed, "creds/nats-collector.creds")
       refute Map.has_key?(launcher["rules"]["nats"], "domain")
 
-      for path <- [
-            flowgger["output"]["nats_tls_ca_file"],
-            flowgger["output"]["nats_tls_cert"],
-            flowgger["output"]["nats_tls_key"],
-            flowgger["grpc"]["cert_file"],
-            flowgger["grpc"]["key_file"],
-            flowgger["grpc"]["ca_file"],
-            launcher["rules"]["nats"]["tls"]["cert_file"],
-            launcher["rules"]["nats"]["tls"]["key_file"],
-            launcher["rules"]["nats"]["tls"]["ca_file"]
-          ] do
-        assert File.regular?(installed_path(installed, path))
-      end
+      assert_log_collector_tls(flowgger, launcher, installed)
 
       log = File.read!(Path.join(installed, "systemctl.log"))
       assert log == "list-unit-files\nrestart serviceradar-log-collector\n"
     end
 
     test "installs certificate files when the bundle includes them" do
-      package = %{
-        sample_flowgger_package()
-        | tls_cert_pem: "cert-pem\n",
-          ca_chain_pem: "ca-pem\n"
-      }
-
-      {:ok, tarball} =
-        CollectorBundleGenerator.create_tarball(
-          package,
-          sample_nats_creds(),
-          sample_tls_key(),
-          nats_url: "nats://serviceradar-nats:4222"
-        )
-
+      package = with_tls_certs(sample_flowgger_package())
+      {:ok, tarball} = create_bundle(package, "nats://serviceradar-nats:4222")
       assert {:ok, installed} = install_bundle(tarball)
 
       assert File.read!(Path.join(installed, "certs/collector.pem")) == "cert-pem\n"
@@ -287,23 +260,46 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
 
       flowgger = installed |> Path.join("flowgger.toml") |> File.read!() |> parse_toml!()
       launcher = installed |> Path.join("log-collector.toml") |> File.read!() |> parse_toml!()
+      assert_log_collector_tls(flowgger, launcher, installed)
+      assert File.read!(Path.join(installed, "systemctl.log")) == "list-unit-files\nrestart serviceradar-log-collector\n"
+    end
 
-      for path <- [
-            flowgger["output"]["nats_tls_ca_file"],
-            flowgger["output"]["nats_tls_cert"],
-            flowgger["output"]["nats_tls_key"],
-            flowgger["grpc"]["cert_file"],
-            flowgger["grpc"]["key_file"],
-            flowgger["grpc"]["ca_file"],
-            launcher["rules"]["nats"]["tls"]["cert_file"],
-            launcher["rules"]["nats"]["tls"]["key_file"],
-            launcher["rules"]["nats"]["tls"]["ca_file"]
+    test "installs generated native collector bundles with active paths matching installed files" do
+      for {type, service} <- [
+            {:otel, "serviceradar-log-collector"},
+            {:trapd, "serviceradar-trapd"},
+            {:netflow, "serviceradar-flow-collector"},
+            {:sflow, "serviceradar-flow-collector"}
           ] do
-        assert File.regular?(installed_path(installed, path))
-      end
+        package = with_tls_certs(%{sample_flowgger_package() | collector_type: type})
+        {:ok, tarball} = create_bundle(package, "tls://nats.example.com:4222")
+        assert {:ok, installed} = install_bundle(tarball, service: service)
+        creds = Path.join(installed, "creds/nats-collector.creds")
+        assert File.regular?(creds)
 
-      log = File.read!(Path.join(installed, "systemctl.log"))
-      assert log == "list-unit-files\nrestart serviceradar-log-collector\n"
+        case type do
+          :otel ->
+            otel = installed |> Path.join("otel.toml") |> File.read!() |> parse_toml!()
+            launcher = installed |> Path.join("log-collector.toml") |> File.read!() |> parse_toml!()
+            assert otel["nats"]["creds_file"] == creds
+            assert_installed_tls(otel["nats"]["tls"], installed)
+            assert_installed_tls(otel["grpc_tls"], installed)
+            assert launcher["otel"]["config_file"] == Path.join(installed, "otel.toml")
+            assert File.regular?(launcher["otel"]["config_file"])
+            assert launcher["flowgger"]["config_file"] == Path.join(installed, "flowgger.toml")
+
+          :trapd ->
+            trapd = installed |> Path.join("trapd.json") |> File.read!() |> Jason.decode!()
+            assert trapd["nats_creds_file"] == creds
+            assert_installed_tls(trapd["nats_security"], installed)
+            assert_installed_tls(trapd["grpc_security"], installed, cert_dir: true)
+
+          _ ->
+            flow = installed |> Path.join("flow-collector.json") |> File.read!() |> Jason.decode!()
+            assert flow["nats_creds_file"] == creds
+            assert_installed_tls(flow["security"]["tls"], installed)
+        end
+      end
     end
 
     test "defaults syslog input to auto detection and UTC" do
@@ -417,7 +413,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
                  run_enrollment_command(command,
                    token: token,
                    public_key: "other-key",
-                   units: ["serviceradar-agent.service"]
+                   units: ["serviceradar-agent.service", "#{service}.service.backup"]
                  )
 
         assert message == "Install the #{service} package first."
@@ -467,5 +463,26 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       assert Enum.any?(exec_lines, &String.starts_with?(&1, "helm upgrade --install "))
       refute Enum.any?(exec_lines, &String.starts_with?(&1, "sudo "))
     end
+  end
+
+  defp create_bundle(package, nats_url) do
+    CollectorBundleGenerator.create_tarball(package, sample_nats_creds(), sample_tls_key(), nats_url: nats_url)
+  end
+
+  defp assert_log_collector_tls(flowgger, launcher, installed) do
+    output = flowgger["output"]
+
+    nats_tls = %{
+      "cert_file" => output["nats_tls_cert"],
+      "key_file" => output["nats_tls_key"],
+      "ca_file" => output["nats_tls_ca_file"]
+    }
+
+    assert_installed_tls(nats_tls, installed)
+    assert_installed_tls(flowgger["grpc"], installed, cert_dir: true)
+    assert_installed_tls(launcher["rules"]["nats"]["tls"], installed)
+    assert launcher["flowgger"]["config_file"] == Path.join(installed, "flowgger.toml")
+    assert File.regular?(launcher["flowgger"]["config_file"])
+    assert launcher["otel"]["config_file"] == Path.join(installed, "otel.toml")
   end
 end

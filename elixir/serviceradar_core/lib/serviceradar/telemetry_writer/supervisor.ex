@@ -44,7 +44,7 @@ defmodule ServiceRadar.TelemetryWriter.Supervisor do
   def enabled? do
     case Keyword.fetch(config(), :enabled) do
       {:ok, value} when is_boolean(value) -> value
-      _ -> env_enabled?("TELEMETRY_WRITER_ENABLED")
+      _ -> enabled_from_env?()
     end
   end
 
@@ -83,8 +83,9 @@ defmodule ServiceRadar.TelemetryWriter.Supervisor do
 
   defp config, do: Application.get_env(:serviceradar_core, :telemetry_writer, [])
 
-  defp env_enabled?(var) do
-    case System.get_env(var) do
+  @doc false
+  def enabled_from_env? do
+    case System.get_env("TELEMETRY_WRITER_ENABLED") do
       value when is_binary(value) ->
         String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
 

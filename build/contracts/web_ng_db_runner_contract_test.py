@@ -229,6 +229,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/device_live/device_state_data_test.exs",
     "test/phoenix/live/device_live/northbound_action_authorization_live_test.exs",
     "test/phoenix/live/device_live/software_tab_db_test.exs",
+    "test/phoenix/live/device_live/workload_metrics_db_test.exs",
     "test/phoenix/live/device_live_test.exs",
     "test/phoenix/live/event_live/index_test.exs",
     "test/phoenix/live/event_live/show_test.exs",

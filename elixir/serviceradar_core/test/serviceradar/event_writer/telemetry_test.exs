@@ -26,6 +26,7 @@ defmodule ServiceRadar.EventWriter.TelemetryTest do
       assert Telemetry.subject_class("otel.traces.raw") == "otel_traces"
       assert Telemetry.subject_class("otel.logs.raw") == "otel_logs"
       assert Telemetry.subject_class("logs.syslog") == "logs"
+      assert Telemetry.subject_class("traps.snmp.v1.default.b001") == "snmp_traps"
       assert Telemetry.subject_class("events.poller") == "events"
       assert Telemetry.subject_class("flows.netflow") == "flows"
       assert Telemetry.subject_class("flow.attributed.default") == "flows"

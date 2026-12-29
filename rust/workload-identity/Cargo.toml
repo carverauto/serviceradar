@@ -20,6 +20,7 @@ path = "src/bin/workload-identity.rs"
 
 [dependencies]
 anyhow = { workspace = true }
+chrono = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 log = { workspace = true }
@@ -35,6 +36,7 @@ tower = { workspace = true }
 criterion = { workspace = true }
 hegeltest = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 tonic-prost-build = { workspace = true }

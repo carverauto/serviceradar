@@ -107,7 +107,7 @@ survivor's uid, splitting one logical anomaly into two episodes. **That was trac
 false**, and the correction inverts the design.
 
 `MetricResource.device_id` (proto field 9) has **zero production writers** anywhere in the
-repo. None of the five envelope constructions in `go/pkg/agent/metric_envelope.go` sets it,
+repo. The shared `metricResource` builder in `go/pkg/agent/metric_envelope.go` omits it,
 no Rust producer sets it, and the gateway's attestation rewrites five other fields and leaves
 it alone. The decoder records the same fact
 (`elixir/serviceradar_core/lib/serviceradar/observability/metric_envelope.ex`):

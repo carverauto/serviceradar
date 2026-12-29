@@ -97,8 +97,12 @@ func WithPartition(partition string) CollectorOption {
 
 // NewCollector creates a new DefaultCollector with the given configuration.
 func NewCollector(config *ParsedConfig, opts ...CollectorOption) (*DefaultCollector, error) {
+	snapshot, err := config.snapshot()
+	if err != nil {
+		return nil, err
+	}
 	c := &DefaultCollector{
-		config:    config,
+		config:    snapshot,
 		stopCh:    make(chan struct{}),
 		stoppedCh: make(chan struct{}),
 		// Default buffer size 60 (e.g. 1 minute at 1s interval)
@@ -121,7 +125,7 @@ func NewCollector(config *ParsedConfig, opts ...CollectorOption) (*DefaultCollec
 	c.hostIP = getLocalIP(context.Background())
 
 	// Initialize CPU collector for frequency sampling
-	c.cpuCollector = NewCPUCollector(config.SampleInterval)
+	c.cpuCollector = NewCPUCollector(snapshot.SampleInterval)
 
 	return c, nil
 }
@@ -141,18 +145,20 @@ func (c *DefaultCollector) Start(ctx context.Context) error {
 	// This allows Stop() to interrupt long-running operations like CPU sampling.
 	collectionCtx, cancel := context.WithCancel(ctx)
 	c.cancel = cancel
+	config := c.config
 	c.mu.Unlock()
 
 	go c.collectionLoop(collectionCtx)
 
 	c.log.Info().
-		Str("sample_interval", c.config.SampleInterval.String()).
-		Bool("collect_cpu", c.config.CollectCPU).
-		Bool("collect_memory", c.config.CollectMemory).
-		Bool("collect_disk", c.config.CollectDisk).
-		Bool("collect_network", c.config.CollectNetwork).
-		Bool("collect_processes", c.config.CollectProcesses).
-		Int("process_limit", c.config.ProcessLimit).
+		Str("sample_interval", config.SampleInterval.String()).
+		Bool("collect_cpu", config.CollectCPU).
+		Bool("collect_memory", config.CollectMemory).
+		Bool("collect_disk", config.CollectDisk).
+		Bool("collect_network", config.CollectNetwork).
+		Bool("collect_processes", config.CollectProcesses).
+		Bool("collect_cgroups", config.CollectCgroups).
+		Int("process_limit", config.ProcessLimit).
 		Msg("sysmon collector started")
 
 	return nil
@@ -249,16 +255,32 @@ func (c *DefaultCollector) Collect(ctx context.Context) (*MetricSample, error) {
 		}
 	}
 
+	if config.CollectCgroups {
+		groups, err := collectCgroups(ctx, config)
+		if err != nil && ctx.Err() == nil {
+			c.log.Warn().Err(err).Int("collected", len(groups)).Msg("cgroup-v2 collection incomplete")
+		}
+		sample.Cgroups = groups
+	}
+
 	// Update timestamp to reflect collection completion
 	sample.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 
-	// Store as latest and add to buffer
+	return c.storeSample(config, sample), nil
+}
+
+// CPU sampling may block across a reconfiguration. Reconfigure installs
+// a new immutable snapshot, so an older cycle can no longer publish data
+// after the operator disables sampling or switches workload sources.
+func (c *DefaultCollector) storeSample(config *ParsedConfig, sample *MetricSample) *MetricSample {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.config != config {
+		return nil
+	}
 	c.latest = sample
 	c.buffer.Write(sample)
-	c.mu.Unlock()
-
-	return sample, nil
+	return sample
 }
 
 // InjectSpike writes `count` synthetic spike samples for `metric` ("cpu" or
@@ -344,24 +366,34 @@ func spikeMemory(base *MetricSample, usagePercent float64) MemoryMetric {
 
 // Reconfigure updates the collector with new configuration.
 func (c *DefaultCollector) Reconfigure(config *ParsedConfig) error {
+	snapshot, err := config.snapshot()
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	oldInterval := c.config.SampleInterval
-	c.config = config
+	// A disabled profile does not parse sampling options. Keep the
+	// running ticker valid until the next enabled profile arrives.
+	if snapshot.SampleInterval <= 0 {
+		snapshot.SampleInterval = oldInterval
+	}
+	c.config = snapshot
 
 	// Update CPU collector if sample interval changed
-	if oldInterval != config.SampleInterval {
-		c.cpuCollector = NewCPUCollector(config.SampleInterval)
+	if oldInterval != snapshot.SampleInterval {
+		c.cpuCollector = NewCPUCollector(snapshot.SampleInterval)
 	}
 
 	c.log.Info().
-		Str("sample_interval", config.SampleInterval.String()).
+		Str("sample_interval", snapshot.SampleInterval.String()).
 		Bool("collect_cpu", config.CollectCPU).
 		Bool("collect_memory", config.CollectMemory).
 		Bool("collect_disk", config.CollectDisk).
 		Bool("collect_network", config.CollectNetwork).
 		Bool("collect_processes", config.CollectProcesses).
+		Bool("collect_cgroups", config.CollectCgroups).
 		Int("process_limit", config.ProcessLimit).
 		Msg("sysmon collector reconfigured")
 

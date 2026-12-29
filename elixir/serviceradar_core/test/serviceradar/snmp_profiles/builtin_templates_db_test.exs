@@ -25,7 +25,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplatesDbTest do
     :ok
   end
 
-  test "seeding writes each standard template once, under its fixed id, never over an operator's" do
+  test "seeding writes each selectable template once, under its fixed id, never over an operator's" do
     system = SystemActor.system(:test)
     [uptime | others] = BuiltinTemplates.seeded()
 
