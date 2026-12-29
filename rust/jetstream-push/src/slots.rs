@@ -283,17 +283,21 @@ impl SlotTable {
         false
     }
 
+    /// Clears any registered waker for a pending slot while retaining the slot itself.
+    pub fn clear_waker(&mut self, token: u64, generation: u64) -> bool {
+        let slot = &mut self.slots[(token as usize) & self.mask];
+        if !slot.matches(token, generation) || !matches!(slot.state, SlotState::Pending) {
+            return false;
+        }
+        if slot.waker.take().is_some() {
+            self.waker_count -= 1;
+            return true;
+        }
+        false
+    }
+
     /// Wakes one surviving pending waiter so socket readiness polling is never stranded.
-    pub fn wake_any_pending(&mut self) {
-        let _ = self.wake_any_pending_inner(None);
-    }
-
-    /// Wakes one surviving pending waiter other than `exclude`.
-    pub fn wake_any_pending_except(&mut self, exclude: (u64, u64)) -> bool {
-        self.wake_any_pending_inner(Some(exclude))
-    }
-
-    fn wake_any_pending_inner(&mut self, exclude: Option<(u64, u64)>) -> bool {
+    pub fn wake_any_pending(&mut self) -> bool {
         if self.waker_count == 0 {
             return false;
         }
@@ -302,7 +306,6 @@ impl SlotTable {
         for offset in 0..len {
             let slot = &self.slots[(start + offset) & self.mask];
             if matches!(slot.state, SlotState::Pending)
-                && exclude.is_none_or(|(t, g)| !slot.matches(t, g))
                 && let Some(waker) = &slot.waker
             {
                 waker.wake_by_ref();
@@ -406,7 +409,7 @@ mod tests {
         let t1 = table.allocate(b"metrics", None).unwrap();
         let t2 = table.allocate(b"metrics", None).unwrap();
         assert_eq!(table.waker_count, 0);
-        table.wake_any_pending();
+        assert!(!table.wake_any_pending());
         assert_eq!(c1.0.load(Ordering::Relaxed), 0);
 
         assert!(table.set_waker(t1.token, t1.generation, &w1));
@@ -421,12 +424,18 @@ mod tests {
         assert!(table.set_waker(t1.token, t1.generation, &w1));
         assert_eq!(table.waker_count, 2);
 
-        // wake_any_pending_except skips the specified slot.
-        assert!(table.wake_any_pending_except((t1.token, t1.generation)));
+        // Clearing t1's waker retains the slot while wake_any_pending skips to t2.
+        assert!(table.clear_waker(t1.token, t1.generation));
+        assert!(!table.clear_waker(t1.token, t1.generation));
+        assert_eq!(table.waker_count, 1);
+        assert!(table.expected(t1.token, t1.generation).is_some());
+        assert!(table.wake_any_pending());
         assert_eq!(c1.0.load(Ordering::Relaxed), 0);
         assert_eq!(c2.0.load(Ordering::Relaxed), 1);
 
-        // wake_slot consumes the waker and decrements waker_count once.
+        // Re-register t1 and verify wake_slot consumes it once.
+        assert!(table.set_waker(t1.token, t1.generation, &w1));
+        assert_eq!(table.waker_count, 2);
         assert!(!table.wake_slot(t1.token, t1.generation + 1));
         assert!(table.wake_slot(t1.token, t1.generation));
         assert!(!table.wake_slot(t1.token, t1.generation));
@@ -434,6 +443,7 @@ mod tests {
         assert_eq!(c1.0.load(Ordering::Relaxed), 1);
 
         assert!(table.cancel(t2.token, t2.generation));
+        assert!(table.cancel(t1.token, t1.generation));
         assert_eq!(table.waker_count, 0);
     }
 

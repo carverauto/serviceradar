@@ -3,10 +3,12 @@
 
 //! Zero-allocation single-threaded Tokio NATS JetStream publisher.
 
+mod driver;
 mod engine;
 mod handshake;
 mod io;
 mod reply;
+mod waiters;
 
 use std::{cell::RefCell, future::Future, net::SocketAddr, rc::Rc, task::Poll, time::Duration};
 
@@ -26,11 +28,6 @@ pub const INLINE_PAYLOAD_LIMIT: usize = 8192;
 pub enum AuthConfig {
     #[default]
     None,
-    UserPass {
-        user: String,
-        pass: String,
-    },
-    Token(String),
     Creds {
         jwt: String,
         seed: String,
@@ -41,15 +38,6 @@ impl std::fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::None => f.write_str("None"),
-            Self::UserPass { user, pass } => f
-                .debug_struct("UserPass")
-                .field("user", user)
-                .field("pass", &format_args!("[REDACTED; {} bytes]", pass.len()))
-                .finish(),
-            Self::Token(token) => f
-                .debug_tuple("Token")
-                .field(&format_args!("[REDACTED; {} bytes]", token.len()))
-                .finish(),
             Self::Creds { jwt, seed } => f
                 .debug_struct("Creds")
                 .field("jwt", &format_args!("[REDACTED; {} bytes]", jwt.len()))
@@ -136,6 +124,10 @@ pub enum PublishError {
 }
 
 /// Single-threaded, pipelined, zero-allocation NATS JetStream publisher.
+///
+/// Clones share one connection on the worker thread. No background task
+/// services the socket. Poll [`Self::drive_idle`] while waiting for new work
+/// so the broker's keepalive pings receive replies between batches.
 #[derive(Clone)]
 pub struct Publisher {
     inner: Rc<RefCell<PublisherInner>>,
@@ -166,8 +158,18 @@ impl Publisher {
         self.inner.borrow().slots.capacity()
     }
 
-    pub fn max_payload(&self) -> usize {
-        self.inner.borrow().effective_max_payload
+    /// Returns the raw `max_payload` advertised by the broker in `INFO`.
+    /// This limit covers both NATS `HPUB` headers and payload bytes; use
+    /// [`Self::max_payload_for`] for the usable payload ceiling.
+    pub fn broker_max_payload(&self) -> Option<usize> {
+        self.inner.borrow().broker_max_payload()
+    }
+
+    /// Returns the maximum usable payload byte length for a publish with
+    /// `stream_len` and `msg_id_len`, accounting for `PublisherConfig::max_payload_bytes`
+    /// and the broker's `INFO.max_payload` minus the exact `HPUB` header size.
+    pub fn max_payload_for(&self, stream_len: usize, msg_id_len: usize) -> usize {
+        self.inner.borrow().max_payload_for(stream_len, msg_id_len)
     }
 
     pub fn ack_timeout(&self) -> Duration {
@@ -221,9 +223,11 @@ impl Publisher {
             .enqueue(subject, expected_stream, expected_domain, msg_id, payload)
     }
 
-    /// Zero-copy-ownership inline enqueue for payloads up to `INLINE_PAYLOAD_LIMIT` (8192 B).
-    /// Returns `Err(PublishError::PayloadTooLarge)` if `payload.len() > INLINE_PAYLOAD_LIMIT`
-    /// (callers should fall back to `enqueue(..., Bytes)` for vectored >8 KiB payloads).
+    /// Copies the payload into the write buffer so the caller can immediately
+    /// reuse the slice. Payloads above [`INLINE_PAYLOAD_LIMIT`] or frames larger
+    /// than the write buffer return [`PublishError::PayloadTooLarge`]. Use
+    /// [`Self::enqueue`] with owned `Bytes` for vectored writes within
+    /// [`Self::max_payload_for`].
     pub fn enqueue_slice(
         &self,
         subject: &[u8],
@@ -255,20 +259,48 @@ impl Publisher {
         self.inner.borrow_mut().poll_ack(ticket, cx)
     }
 
-    /// Releases `io_owner` if held by `ticket` and wakes another pending waiter
-    /// so shared socket I/O is never stranded when a caller stops polling
-    /// `poll_ack` without cancelling `ticket`.
+    /// Releases `io_owner` if held by `ticket`, clears its pending waker while
+    /// retaining its slot, and hands off ownership to another active waiter.
     pub fn release_owner(&self, ticket: PublishTicket) {
         self.inner.borrow_mut().release_owner(ticket);
     }
 
-    /// Drives shared socket I/O until `write_buf` has at least `needed_write_bytes`
-    /// free and an in-flight slot is available, or until `ack_timeout` / disconnect.
-    /// Zero heap allocations; enables bounded backpressure when `enqueue` / `enqueue_slice`
-    /// returns [`PublishError::QueueFull`].
+    /// Drives socket reads and `PING`/`PONG` keepalives under the single `io_owner`
+    /// protocol while no publish or capacity waiter owns the socket. Callers that
+    /// stop polling `poll_idle` should call [`Self::release_idle`].
+    pub fn poll_idle(
+        &self,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), PublishError>> {
+        self.inner.borrow_mut().poll_idle(cx)
+    }
+
+    /// Releases idle `io_owner` ownership and clears the idle waker, handing off
+    /// to any active publish or capacity waiter.
+    pub fn release_idle(&self) {
+        self.inner.borrow_mut().release_idle();
+    }
+
+    /// Cancel-safe, zero-allocation idle keepalive driver for worker `select!` loops.
+    /// Drives socket reads and responds to broker `PING`s with `PONG`s until the
+    /// connection closes or the future is dropped.
+    pub async fn drive_idle(&self) -> Result<(), PublishError> {
+        let guard = IdleOwnerGuard { publisher: self };
+        std::future::poll_fn(|cx| guard.publisher.inner.borrow_mut().poll_idle(cx)).await
+    }
+
+    /// Drives shared socket I/O until a publish slot and `needed_write_bytes`
+    /// of buffer space are available, the connection closes, or `ack_timeout`
+    /// expires. Success reserves no capacity, so retry the enqueue.
+    ///
+    /// For inline writes, add the payload length to [`Self::header_overhead_bound`].
+    /// Vectored writes keep the payload outside the buffer. Requests larger
+    /// than the buffer return [`PublishError::PayloadTooLarge`]. If all
+    /// preallocated waiter slots are occupied, this returns [`PublishError::QueueFull`]
+    /// immediately.
     pub async fn wait_capacity(&self, needed_write_bytes: usize) -> Result<(), PublishError> {
-        let ack_timeout = {
-            let inner = self.inner.borrow();
+        let (ack_timeout, waiter_id) = {
+            let mut inner = self.inner.borrow_mut();
             if !inner.is_connected() {
                 return Err(PublishError::Disconnected);
             }
@@ -278,28 +310,23 @@ impl Publisher {
             if inner.has_capacity(needed_write_bytes) {
                 return Ok(());
             }
-            inner.config.ack_timeout
+            let waiter_id = inner.register_capacity_waiter(needed_write_bytes)?;
+            (inner.config.ack_timeout, waiter_id)
+        };
+        let guard = CapacityWaiterGuard {
+            publisher: self,
+            waiter_id,
         };
         let sleep = tokio::time::sleep(ack_timeout);
         tokio::pin!(sleep);
-        let guard = CapacityWakeGuard { publisher: self };
         std::future::poll_fn(|cx| {
-            {
-                let mut inner = guard.publisher.inner.borrow_mut();
-                if !inner.is_connected() {
-                    return Poll::Ready(Err(PublishError::Disconnected));
-                }
-                if inner.has_capacity(needed_write_bytes) {
-                    return Poll::Ready(Ok(()));
-                }
-                inner.poll_io(cx);
-                if !inner.is_connected() {
-                    return Poll::Ready(Err(PublishError::Disconnected));
-                }
-                if inner.has_capacity(needed_write_bytes) {
-                    return Poll::Ready(Ok(()));
-                }
-                inner.set_capacity_waker(cx.waker());
+            let poll = guard.publisher.inner.borrow_mut().poll_capacity(
+                guard.waiter_id,
+                needed_write_bytes,
+                cx,
+            );
+            if poll.is_ready() {
+                return poll;
             }
             if sleep.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(Err(PublishError::Timeout));
@@ -386,13 +413,27 @@ impl Drop for CancelGuard<'_> {
     }
 }
 
-struct CapacityWakeGuard<'a> {
+struct CapacityWaiterGuard<'a> {
+    publisher: &'a Publisher,
+    waiter_id: usize,
+}
+
+impl Drop for CapacityWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.publisher
+            .inner
+            .borrow_mut()
+            .unregister_capacity_waiter(self.waiter_id);
+    }
+}
+
+struct IdleOwnerGuard<'a> {
     publisher: &'a Publisher,
 }
 
-impl Drop for CapacityWakeGuard<'_> {
+impl Drop for IdleOwnerGuard<'_> {
     fn drop(&mut self) {
-        self.publisher.inner.borrow_mut().wake_owner_or_pending();
+        self.publisher.release_idle();
     }
 }
 
@@ -403,21 +444,6 @@ mod tests {
 
     #[test]
     fn debug_redacts_auth_and_tls_secrets() {
-        let pass_dbg = format!(
-            "{:?}",
-            AuthConfig::UserPass {
-                user: "svc-user".into(),
-                pass: "super-secret-pass-value".into(),
-            }
-        );
-        assert!(pass_dbg.contains("svc-user"));
-        assert!(!pass_dbg.contains("super-secret-pass-value"));
-        assert!(pass_dbg.contains("[REDACTED"));
-
-        let tok_dbg = format!("{:?}", AuthConfig::Token("secret-token-xyz".into()));
-        assert!(!tok_dbg.contains("secret-token-xyz"));
-        assert!(tok_dbg.contains("[REDACTED"));
-
         let creds_dbg = format!(
             "{:?}",
             AuthConfig::Creds {
@@ -436,7 +462,6 @@ mod tests {
                 client_cert_pem: Some(b"client-cert-bytes".to_vec()),
                 client_key_pem: Some(b"PRIVATE-KEY-SECRET-MATERIAL".to_vec()),
                 tls_first: false,
-                hybrid_key_exchange: true,
             }
         );
         assert!(!tls_dbg.contains("PRIVATE-KEY-SECRET-MATERIAL"));

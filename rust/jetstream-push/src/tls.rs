@@ -24,8 +24,6 @@ pub struct TlsConfig {
     pub client_key_pem: Option<Vec<u8>>,
     /// Perform the TLS handshake before waiting for the server `INFO` line.
     pub tls_first: bool,
-    /// Prefer post-quantum hybrid key exchange (`X25519MLKEM768`).
-    pub hybrid_key_exchange: bool,
 }
 
 impl std::fmt::Debug for TlsConfig {
@@ -50,7 +48,6 @@ impl std::fmt::Debug for TlsConfig {
                     .map(|key| RedactedLen(key.len())),
             )
             .field("tls_first", &self.tls_first)
-            .field("hybrid_key_exchange", &self.hybrid_key_exchange)
             .finish()
     }
 }
@@ -70,18 +67,12 @@ pub(crate) fn build_client_config(tls: &TlsConfig) -> Result<Arc<ClientConfig>, 
     }
 
     let mut provider = aws_lc_rs::default_provider();
-    if tls.hybrid_key_exchange {
-        provider
-            .kx_groups
-            .retain(|kx| kx.name() != NamedGroup::X25519MLKEM768);
-        provider
-            .kx_groups
-            .insert(0, aws_lc_rs::kx_group::X25519MLKEM768);
-    } else {
-        provider
-            .kx_groups
-            .retain(|kx| kx.name() != NamedGroup::X25519MLKEM768);
-    }
+    provider
+        .kx_groups
+        .retain(|kx| kx.name() != NamedGroup::X25519MLKEM768);
+    provider
+        .kx_groups
+        .insert(0, aws_lc_rs::kx_group::X25519MLKEM768);
 
     let builder = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()

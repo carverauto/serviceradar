@@ -91,7 +91,7 @@ pub(super) struct HandshakeOutput {
     pub(super) stream: Stream,
     pub(super) inbox_prefix: [u8; 64],
     pub(super) inbox_prefix_len: usize,
-    pub(super) effective_max_payload: usize,
+    pub(super) broker_max_payload: Option<usize>,
     pub(super) leftover: Vec<u8>,
 }
 
@@ -157,7 +157,7 @@ async fn handshake_inner(
     protocol::validate_token_bytes(&inbox_prefix[..inbox_prefix_len])
         .map_err(|_| PublishError::Protocol("invalid inbox prefix"))?;
     let mut out = BytesMut::with_capacity(1024);
-    protocol::write_connect(&mut out, &config.auth, info.nonce)
+    protocol::write_connect(&mut out, &config.auth, info.nonce.as_deref())
         .map_err(|_| PublishError::Protocol("failed to encode CONNECT"))?;
     out.extend_from_slice(b"SUB ");
     out.extend_from_slice(&inbox_prefix[..inbox_prefix_len]);
@@ -187,14 +187,11 @@ async fn handshake_inner(
         }
     }
 
-    let effective_max_payload = info.max_payload.map_or(config.max_payload_bytes, |srv| {
-        config.max_payload_bytes.min(srv)
-    });
     Ok(HandshakeOutput {
         stream,
         inbox_prefix,
         inbox_prefix_len,
-        effective_max_payload,
+        broker_max_payload: info.max_payload,
         leftover: read_buf.to_vec(),
     })
 }

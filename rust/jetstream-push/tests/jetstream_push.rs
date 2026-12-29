@@ -238,3 +238,193 @@ async fn verified_mtls_rejects_wrong_name_or_ca_and_round_trips_hpub_when_valid(
     assert!(matches!(res, Err(PublishError::NoResponders)));
     Ok(())
 }
+
+#[tokio::test]
+async fn hpub_total_size_enforces_broker_max_payload_distinct_from_config_limit() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_ack_server(
+        broker_max_payload: usize,
+        expected_hpubs: usize,
+    ) -> Result<(std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await?;
+            let info = format!(
+                "INFO {{\"headers\":true,\"max_payload\":{broker_max_payload}}}\r\n"
+            );
+            sock.write_all(info.as_bytes()).await?;
+            let mut buf = [0u8; 4096];
+            let mut acc = Vec::new();
+            loop {
+                let n = sock.read(&mut buf).await?;
+                if n == 0 {
+                    return Ok(());
+                }
+                acc.extend_from_slice(&buf[..n]);
+                if acc.windows(6).any(|w| w == b"PING\r\n") {
+                    sock.write_all(b"PONG\r\n").await?;
+                    acc.clear();
+                    break;
+                }
+            }
+            let mut seq = 0u64;
+            while (seq as usize) < expected_hpubs {
+                let n = sock.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                acc.extend_from_slice(&buf[..n]);
+                let mut cursor = 0;
+                while let Some(pos) = acc[cursor..].windows(2).position(|w| w == b"\r\n") {
+                    let line = &acc[cursor..cursor + pos];
+                    if line.starts_with(b"HPUB ") {
+                        let parts: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+                        let total: usize = std::str::from_utf8(parts[4])?.parse()?;
+                        assert!(total <= broker_max_payload);
+                        seq += 1;
+                        let body = format!("{{\"stream\":\"metrics\",\"seq\":{seq}}}");
+                        let msg = format!(
+                            "MSG {} 1 {}\r\n{}\r\n",
+                            std::str::from_utf8(parts[2])?,
+                            body.len(),
+                            body
+                        );
+                        sock.write_all(msg.as_bytes()).await?;
+                    }
+                    cursor += pos + 2;
+                }
+                acc.drain(..cursor);
+            }
+            Ok(())
+        });
+        Ok((addr, handle))
+    }
+
+    // Independent NATS wire header length for msg_id="m1", stream="metrics":
+    // "NATS/1.0\r\nNats-Msg-Id: m1\r\nNats-Expected-Stream: metrics\r\n\r\n" = 60 bytes.
+    let hdr_bytes = b"NATS/1.0\r\nNats-Msg-Id: m1\r\nNats-Expected-Stream: metrics\r\n\r\n".len();
+    assert_eq!(hdr_bytes, 60);
+
+    let (addr, srv) = spawn_mock_ack_server(256, 2).await?;
+    let mut cfg = PublisherConfig::plain(addr);
+    cfg.max_payload_bytes = 256;
+    let publisher = Publisher::connect(cfg).await?;
+    assert_eq!(publisher.broker_max_payload(), Some(256));
+    assert_eq!(
+        publisher.max_payload_for(b"metrics".len(), b"m1".len()),
+        256 - hdr_bytes
+    );
+
+    let over = vec![0x41u8; publisher.max_payload_for(b"metrics".len(), b"m1".len()) + 1];
+    assert!(matches!(
+        publisher.enqueue_slice(b"metrics.v1.a", b"metrics", None, b"m1", &over),
+        Err(PublishError::PayloadTooLarge)
+    ));
+    assert!(matches!(
+        publisher.enqueue(
+            b"metrics.v1.a",
+            b"metrics",
+            None,
+            b"m1",
+            Bytes::from(over)
+        ),
+        Err(PublishError::PayloadTooLarge)
+    ));
+    assert_eq!(publisher.in_flight(), 0);
+
+    let exact = vec![0x42u8; 256 - hdr_bytes];
+    let ack1 = publisher
+        .publish_slice(b"metrics.v1.a", b"metrics", None, b"m1", &exact)
+        .await?;
+    assert_eq!(ack1.sequence, 1);
+    let ack2 = publisher
+        .publish(
+            b"metrics.v1.a",
+            b"metrics",
+            None,
+            b"m1",
+            Bytes::from(exact),
+        )
+        .await?;
+    assert_eq!(ack2.sequence, 2);
+    srv.await??;
+
+    // Configured payload limit smaller than broker max_payload applies to payload bytes alone.
+    let (addr2, srv2) = spawn_mock_ack_server(1024, 1).await?;
+    let mut cfg2 = PublisherConfig::plain(addr2);
+    cfg2.max_payload_bytes = 64;
+    let pub2 = Publisher::connect(cfg2).await?;
+    assert_eq!(pub2.broker_max_payload(), Some(1024));
+    assert_eq!(pub2.max_payload_for(b"metrics".len(), b"m1".len()), 64);
+    assert!(matches!(
+        pub2.enqueue_slice(b"metrics.v1.a", b"metrics", None, b"m1", &[0u8; 65]),
+        Err(PublishError::PayloadTooLarge)
+    ));
+    let ack = pub2
+        .publish_slice(b"metrics.v1.a", b"metrics", None, b"m1", &[0x5au8; 64])
+        .await?;
+    assert_eq!(ack.sequence, 1);
+    srv2.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn drive_idle_answers_broker_pings_with_zero_allocations_and_detects_disconnect() -> Result<()>
+{
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let addr = listener.local_addr()?;
+
+    let server = std::thread::spawn(move || -> Result<()> {
+        let (mut sock, _) = listener.accept()?;
+        sock.set_read_timeout(Some(Duration::from_secs(2)))?;
+        sock.write_all(b"INFO {\"headers\":true,\"max_payload\":1048576}\r\n")?;
+        let mut buf = [0u8; 1024];
+        let mut acc = Vec::new();
+        loop {
+            let n = sock.read(&mut buf)?;
+            if n == 0 {
+                anyhow::bail!("unexpected EOF during handshake");
+            }
+            acc.extend_from_slice(&buf[..n]);
+            if acc.windows(6).any(|w| w == b"PING\r\n") {
+                sock.write_all(b"PONG\r\n")?;
+                acc.clear();
+                break;
+            }
+        }
+
+        for _ in 0..5 {
+            sock.write_all(b"PING\r\n")?;
+            loop {
+                let n = sock.read(&mut buf)?;
+                if n == 0 {
+                    anyhow::bail!("client closed before answering PING");
+                }
+                acc.extend_from_slice(&buf[..n]);
+                if let Some(pos) = acc.windows(6).position(|w| w == b"PONG\r\n") {
+                    acc.drain(..pos + 6);
+                    break;
+                }
+            }
+        }
+        drop(sock);
+        Ok(())
+    });
+
+    let publisher = Publisher::connect(PublisherConfig::plain(addr)).await?;
+    assert_eq!(publisher.in_flight(), 0);
+
+    let before = allocations::count();
+    let res = tokio::time::timeout(Duration::from_secs(2), publisher.drive_idle()).await?;
+    let after = allocations::count();
+    assert_eq!(after, before, "drive_idle allocated during idle PING/PONG");
+    assert!(matches!(res, Err(PublishError::Disconnected)));
+    server.join().expect("mock server thread panicked")?;
+    Ok(())
+}

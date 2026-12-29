@@ -7,14 +7,14 @@ const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 /// Generates 32-byte lowercase hexadecimal IDs composed of a one-time 64-bit
 /// random prefix and a monotonic 64-bit counter.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct IngressIdGenerator {
     prefix: [u8; 16],
     counter: u64,
 }
 
 impl IngressIdGenerator {
-    /// Seeds a generator with 8 random bytes once from the OS CSPRNG.
+    /// Draws the prefix once from the thread-local random number generator.
     pub fn new() -> Self {
         Self::from_seed(rand::random::<[u8; 8]>())
     }

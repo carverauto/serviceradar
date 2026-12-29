@@ -3,6 +3,8 @@
 
 //! Zero-allocation RFC 8259 JSON scanner primitives for borrowed NATS payloads.
 
+use std::borrow::Cow;
+
 use super::ProtocolError;
 
 const MAX_DEPTH: usize = 32;
@@ -60,18 +62,22 @@ impl<'a> Scanner<'a> {
     }
 
     /// Scans a JSON string literal, validating RFC 8259 escapes and UTF-8.
-    /// Returns the raw inner slice (without surrounding quotes).
-    pub(super) fn read_string_raw(&mut self) -> Result<&'a str, ProtocolError> {
+    /// Returns the raw inner slice (without surrounding quotes) and whether any
+    /// escape sequence was encountered.
+    pub(super) fn read_string_raw(&mut self) -> Result<(&'a str, bool), ProtocolError> {
         self.expect_byte(b'"')?;
         let start = self.pos;
+        let mut has_escape = false;
         while let Some(&b) = self.bytes.get(self.pos) {
             match b {
                 b'"' => {
                     let raw = &self.bytes[start..self.pos];
                     self.pos += 1;
-                    return std::str::from_utf8(raw).map_err(|_| ProtocolError::InvalidUtf8);
+                    let s = std::str::from_utf8(raw).map_err(|_| ProtocolError::InvalidUtf8)?;
+                    return Ok((s, has_escape));
                 }
                 b'\\' => {
+                    has_escape = true;
                     self.pos += 1;
                     self.skip_escape()?;
                 }
@@ -80,6 +86,16 @@ impl<'a> Scanner<'a> {
             }
         }
         Err(ProtocolError::InvalidJson)
+    }
+
+    /// Reads a JSON string, borrowing directly when unescaped and decoding on escapes.
+    pub(super) fn read_string(&mut self) -> Result<Cow<'a, str>, ProtocolError> {
+        let (raw, has_escape) = self.read_string_raw()?;
+        if has_escape {
+            Ok(Cow::Owned(unescape_validated(raw)))
+        } else {
+            Ok(Cow::Borrowed(raw))
+        }
     }
 
     fn skip_escape(&mut self) -> Result<(), ProtocolError> {
@@ -289,7 +305,7 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
-    /// Iterates key-value pairs of a JSON object, passing the raw key to `f`.
+    /// Iterates key-value pairs of a JSON object, passing the decoded key to `f`.
     pub(super) fn read_object(
         &mut self,
         mut on_field: impl FnMut(&str, &mut Self) -> Result<(), ProtocolError>,
@@ -302,11 +318,11 @@ impl<'a> Scanner<'a> {
         }
         loop {
             self.skip_ws();
-            let key = self.read_string_raw()?;
+            let key = self.read_string()?;
             self.skip_ws();
             self.expect_byte(b':')?;
             self.skip_ws();
-            on_field(key, self)?;
+            on_field(&key, self)?;
             self.skip_ws();
             if self.consume_if(b',') {
                 continue;
@@ -315,6 +331,63 @@ impl<'a> Scanner<'a> {
             return Ok(());
         }
     }
+}
+
+#[inline]
+fn parse_hex4(slice: &[u8]) -> u16 {
+    let mut val = 0u16;
+    for &b in slice {
+        val = (val << 4) | u16::from(hex_digit(b).expect("validated hex digit"));
+    }
+    val
+}
+
+fn unescape_validated(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut chunk_start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        if chunk_start < i {
+            out.push_str(&raw[chunk_start..i]);
+        }
+        i += 1;
+        match bytes[i] {
+            b'"' => out.push('"'),
+            b'\\' => out.push('\\'),
+            b'/' => out.push('/'),
+            b'b' => out.push('\u{0008}'),
+            b'f' => out.push('\u{000c}'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'u' => {
+                let first = parse_hex4(&bytes[i + 1..i + 5]);
+                i += 4;
+                if (0xd800..=0xdbff).contains(&first) {
+                    let low = parse_hex4(&bytes[i + 3..i + 7]);
+                    i += 6;
+                    let code = 0x10000
+                        + ((u32::from(first) - 0xd800) << 10)
+                        + (u32::from(low) - 0xdc00);
+                    out.push(char::from_u32(code).expect("validated surrogate pair"));
+                } else {
+                    out.push(char::from_u32(u32::from(first)).expect("validated BMP scalar"));
+                }
+            }
+            _ => unreachable!("escape validated by read_string_raw"),
+        }
+        i += 1;
+        chunk_start = i;
+    }
+    if chunk_start < bytes.len() {
+        out.push_str(&raw[chunk_start..]);
+    }
+    out
 }
 
 #[inline]

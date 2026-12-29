@@ -49,7 +49,7 @@ fn eval_pub_ack(
                 return Err(PublishError::UnexpectedAck);
             }
             if let Some(exp_dom) = expected_domain
-                && ack.domain.map(str::as_bytes) != Some(exp_dom)
+                && ack.domain.as_deref().map(str::as_bytes) != Some(exp_dom)
             {
                 return Err(PublishError::UnexpectedAck);
             }
@@ -61,8 +61,46 @@ fn eval_pub_ack(
         Ok(PubAckResponse::Error(err)) => Err(PublishError::BrokerError {
             code: err.code,
             err_code: err.err_code,
-            description: err.description.to_owned(),
+            description: err.description.into_owned(),
         }),
         Err(_) => Err(PublishError::UnexpectedAck),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eval_pub_ack;
+    use crate::client::{ConfirmedAck, PublishError};
+
+    #[test]
+    fn eval_pub_ack_matches_json_escaped_stream_domain_and_error() {
+        let ack = eval_pub_ack(
+            br#"{"\u0073tream":"a\u0026b","domain":"hub\u002d1","\u0073eq":7}"#,
+            b"a&b",
+            Some(b"hub-1"),
+        )
+        .unwrap();
+        assert_eq!(
+            ack,
+            ConfirmedAck {
+                sequence: 7,
+                duplicate: false
+            }
+        );
+
+        let err = eval_pub_ack(
+            br#"{"\u0065rror":{"code":400,"err_code":10060,"description":"bad\nstream \"x\""}}"#,
+            b"a&b",
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            PublishError::BrokerError {
+                code: 400,
+                err_code: 10060,
+                description,
+            } if description == "bad\nstream \"x\""
+        ));
     }
 }

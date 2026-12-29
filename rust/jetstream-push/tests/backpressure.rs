@@ -27,6 +27,12 @@ use tokio::time::timeout;
 
 struct CountWaker(AtomicUsize);
 
+fn count_waker() -> (Arc<CountWaker>, Waker) {
+    let ctr = Arc::new(CountWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(ctr.clone());
+    (ctr, waker)
+}
+
 impl Wake for CountWaker {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::Relaxed);
@@ -159,66 +165,89 @@ async fn local_set_coalescing_publish_slice_and_owner_handoff() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn wait_capacity_guards_oversize_and_cancel_wakes_parked_io_owner() -> Result<()> {
+async fn mock_handshake(
+    sock: &mut tokio::net::TcpStream,
+    max_payload: usize,
+) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let info = format!("INFO {{\"headers\":true,\"max_payload\":{max_payload}}}\r\n");
+    sock.write_all(info.as_bytes()).await?;
+    let mut buf = [0u8; 4096];
+    let mut acc = Vec::new();
+    loop {
+        let n = sock.read(&mut buf).await?;
+        if n == 0 {
+            anyhow::bail!("client disconnected during mock handshake");
+        }
+        acc.extend_from_slice(&buf[..n]);
+        if acc.windows(6).any(|w| w == b"PING\r\n") {
+            sock.write_all(b"PONG\r\n").await?;
+            return Ok(());
+        }
+    }
+}
+
+async fn read_hpub_replies(
+    sock: &mut tokio::net::TcpStream,
+    expected: usize,
+) -> Result<Vec<Vec<u8>>> {
+    use tokio::io::AsyncReadExt;
+    let mut replies = Vec::with_capacity(expected);
+    let mut buf = [0u8; 4096];
+    let mut acc = Vec::new();
+    while replies.len() < expected {
+        let n = sock.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        acc.extend_from_slice(&buf[..n]);
+        let mut cursor = 0;
+        while let Some(pos) = acc[cursor..].windows(2).position(|w| w == b"\r\n") {
+            let line = &acc[cursor..cursor + pos];
+            if line.starts_with(b"HPUB ") {
+                let parts: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+                replies.push(parts[2].to_vec());
+            }
+            cursor += pos + 2;
+        }
+        acc.drain(..cursor);
+    }
+    Ok(replies)
+}
+
+async fn send_ack(sock: &mut tokio::net::TcpStream, reply: &[u8], seq: u64) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let body = format!("{{\"stream\":\"metrics\",\"seq\":{seq}}}");
+    let msg = format!(
+        "MSG {} 1 {}\r\n{}\r\n",
+        std::str::from_utf8(reply)?,
+        body.len(),
+        body
+    );
+    sock.write_all(msg.as_bytes()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn wait_capacity_preserves_single_io_owner_and_wakes_concurrent_waiters() -> Result<()> {
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = listener.local_addr()?;
     let (release_tx, release_rx) = oneshot::channel::<()>();
+    let (done_tx, done_rx) = oneshot::channel::<()>();
 
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await?;
-        sock.write_all(b"INFO {\"headers\":true,\"max_payload\":1048576}\r\n")
-            .await?;
-        let mut buf = [0u8; 4096];
-        let mut acc = Vec::new();
-        // Wait for CONNECT/SUB/PING.
-        loop {
-            let n = sock.read(&mut buf).await?;
-            if n == 0 {
-                return Ok::<_, anyhow::Error>(());
-            }
-            acc.extend_from_slice(&buf[..n]);
-            if acc.windows(6).any(|w| w == b"PING\r\n") {
-                sock.write_all(b"PONG\r\n").await?;
-                break;
-            }
-        }
-        // Read both HPUB frames and extract their reply subjects, holding ACKs until signaled.
-        let mut replies = Vec::new();
-        let mut hpub_acc = Vec::new();
-        while replies.len() < 2 {
-            let n = sock.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            hpub_acc.extend_from_slice(&buf[..n]);
-            let mut cursor = 0;
-            while let Some(pos) = hpub_acc[cursor..].windows(2).position(|w| w == b"\r\n") {
-                let line = &hpub_acc[cursor..cursor + pos];
-                if line.starts_with(b"HPUB ") {
-                    let parts: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
-                    replies.push(parts[2].to_vec());
-                }
-                cursor += pos + 2;
-            }
-            hpub_acc.drain(..cursor);
-        }
+        mock_handshake(&mut sock, 1_048_576).await?;
+        let replies = read_hpub_replies(&mut sock, 2).await?;
         let _ = release_rx.await;
         for (idx, reply) in replies.into_iter().enumerate() {
-            let body = format!("{{\"stream\":\"metrics\",\"seq\":{}}}", idx + 1);
-            let msg = format!(
-                "MSG {} 1 {}\r\n{}\r\n",
-                std::str::from_utf8(&reply)?,
-                body.len(),
-                body
-            );
-            sock.write_all(msg.as_bytes()).await?;
+            send_ack(&mut sock, &reply, (idx + 1) as u64).await?;
         }
-        Ok(())
+        let _ = done_rx.await;
+        Ok::<_, anyhow::Error>(())
     });
 
     let mut cfg = PublisherConfig::plain(addr);
@@ -227,7 +256,6 @@ async fn wait_capacity_guards_oversize_and_cancel_wakes_parked_io_owner() -> Res
     cfg.ack_timeout = Duration::from_secs(2);
     let publisher = Publisher::connect(cfg).await?;
 
-    // Oversize wait_capacity and enqueue_slice return PayloadTooLarge instead of QueueFull.
     assert!(matches!(
         publisher.wait_capacity(1025).await,
         Err(PublishError::PayloadTooLarge)
@@ -239,60 +267,174 @@ async fn wait_capacity_guards_oversize_and_cancel_wakes_parked_io_owner() -> Res
     ));
     assert_eq!(publisher.in_flight(), 0);
 
-    // Fill all slots so wait_capacity parks while t1 is the parked io_owner.
     let small = [0x22u8; 16];
     let t1 = publisher.enqueue_slice(b"metrics.v1.w", b"metrics", None, b"w-1", &small)?;
     let t2 = publisher.enqueue_slice(b"metrics.v1.w", b"metrics", None, b"w-2", &small)?;
-    let owner_hits = Arc::new(CountWaker(AtomicUsize::new(0)));
-    let owner_waker = Waker::from(owner_hits.clone());
+    let (owner_hits, owner_waker) = count_waker();
     let mut owner_cx = Context::from_waker(&owner_waker);
     assert!(publisher.poll_ack(t1, &mut owner_cx).is_pending());
-    // Drive once more to exit coalesce yield, flush both HPUBs, and park owner_waker.
     assert!(publisher.poll_ack(t1, &mut owner_cx).is_pending());
 
-    let sibling_hits = Arc::new(CountWaker(AtomicUsize::new(0)));
-    let sibling_waker = Waker::from(sibling_hits.clone());
+    let (sibling_hits, sibling_waker) = count_waker();
     let mut sibling_cx = Context::from_waker(&sibling_waker);
     assert!(publisher.poll_ack(t2, &mut sibling_cx).is_pending());
 
     let needed = small.len() + publisher.header_overhead_bound(b"metrics.v1.w".len(), 7, 3);
+    let cap_a = publisher.wait_capacity(needed);
+    let cap_b = publisher.wait_capacity(needed);
+    tokio::pin!(cap_a);
+    tokio::pin!(cap_b);
+    let (cap_a_hits, cap_a_waker) = count_waker();
+    let (cap_b_hits, cap_b_waker) = count_waker();
+    let mut cap_a_cx = Context::from_waker(&cap_a_waker);
+    let mut cap_b_cx = Context::from_waker(&cap_b_waker);
+    assert!(cap_a.as_mut().poll(&mut cap_a_cx).is_pending());
+    assert!(cap_b.as_mut().poll(&mut cap_b_cx).is_pending());
+
+    // Dropping a third waiter while t1 owns I/O must not disturb t1 or clobber A/B.
     let before_owner = owner_hits.0.load(Ordering::Relaxed);
     let before_sibling = sibling_hits.0.load(Ordering::Relaxed);
     {
-        let cap_fut = publisher.wait_capacity(needed);
-        tokio::pin!(cap_fut);
-        let cap_waker_ctr = Arc::new(CountWaker(AtomicUsize::new(0)));
-        let cap_waker = Waker::from(cap_waker_ctr);
-        let mut cap_cx = Context::from_waker(&cap_waker);
-        assert!(cap_fut.as_mut().poll(&mut cap_cx).is_pending());
-        // Dropping cap_fut triggers CapacityWakeGuard -> wake_owner_or_pending.
+        let cap_c = publisher.wait_capacity(needed);
+        tokio::pin!(cap_c);
+        let (_cap_c_hits, cap_c_waker) = count_waker();
+        let mut cap_c_cx = Context::from_waker(&cap_c_waker);
+        assert!(cap_c.as_mut().poll(&mut cap_c_cx).is_pending());
     }
-    assert_eq!(
-        owner_hits.0.load(Ordering::Relaxed),
-        before_owner + 1,
-        "CapacityWakeGuard must specifically wake the parked io_owner"
-    );
-    assert_eq!(
-        sibling_hits.0.load(Ordering::Relaxed),
-        before_sibling,
-        "CapacityWakeGuard must not wake a non-owner sibling when io_owner has a waker"
-    );
+    assert_eq!(owner_hits.0.load(Ordering::Relaxed), before_owner);
+    assert_eq!(sibling_hits.0.load(Ordering::Relaxed), before_sibling);
 
+    // Deliver ACKs while cap_a and cap_b remain parked; t1's socket waker must still fire.
     let _ = release_tx.send(());
-    assert!(
-        timeout(Duration::from_secs(2), publisher.wait_ack(t1))
-            .await??
-            .sequence
-            > 0
-    );
-    assert!(
-        timeout(Duration::from_secs(2), publisher.wait_ack(t2))
-            .await??
-            .sequence
-            > 0
-    );
+    timeout(Duration::from_secs(2), async {
+        while owner_hits.0.load(Ordering::Relaxed) == before_owner {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert!(timeout(Duration::from_secs(2), publisher.wait_ack(t1)).await??.sequence > 0);
+    assert!(timeout(Duration::from_secs(2), publisher.wait_ack(t2)).await??.sequence > 0);
+    assert!(cap_a_hits.0.load(Ordering::Relaxed) >= 1);
+    assert!(cap_b_hits.0.load(Ordering::Relaxed) >= 1);
+    assert!(matches!(cap_a.as_mut().poll(&mut cap_a_cx), Poll::Ready(Ok(()))));
+    assert!(matches!(cap_b.as_mut().poll(&mut cap_b_cx), Poll::Ready(Ok(()))));
+    let _ = done_tx.send(());
     server.await??;
     assert_eq!(publisher.in_flight(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn release_owner_clears_paused_waker_and_capacity_owner_hands_off_on_drop() -> Result<()> {
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let (ack_b_tx, ack_b_rx) = oneshot::channel::<()>();
+    let (ack_rest_tx, ack_rest_rx) = oneshot::channel::<()>();
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await?;
+        mock_handshake(&mut sock, 1_048_576).await?;
+        let replies = read_hpub_replies(&mut sock, 3).await?;
+        let _ = ack_b_rx.await;
+        send_ack(&mut sock, &replies[1], 2).await?;
+        let _ = ack_rest_rx.await;
+        send_ack(&mut sock, &replies[2], 3).await?;
+        send_ack(&mut sock, &replies[0], 1).await?;
+        let _ = done_rx.await;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let mut cfg = PublisherConfig::plain(addr);
+    cfg.max_in_flight = 4;
+    cfg.ack_timeout = Duration::from_secs(2);
+    let publisher = Publisher::connect(cfg).await?;
+
+    let payload = [0x55u8; 16];
+    let ta = publisher.enqueue_slice(b"metrics.v1.r", b"metrics", None, b"ra", &payload)?;
+    let tb = publisher.enqueue_slice(b"metrics.v1.r", b"metrics", None, b"rb", &payload)?;
+    let tc = publisher.enqueue_slice(b"metrics.v1.r", b"metrics", None, b"rc", &payload)?;
+
+    let (wa_hits, wa_waker) = count_waker();
+    let (wb_hits, wb_waker) = count_waker();
+    let (wc_hits, wc_waker) = count_waker();
+    let mut cx_a = Context::from_waker(&wa_waker);
+    let mut cx_b = Context::from_waker(&wb_waker);
+    let mut cx_c = Context::from_waker(&wc_waker);
+
+    assert!(publisher.poll_ack(ta, &mut cx_a).is_pending());
+    assert!(publisher.poll_ack(ta, &mut cx_a).is_pending());
+    assert!(publisher.poll_ack(tb, &mut cx_b).is_pending());
+    assert!(publisher.poll_ack(tc, &mut cx_c).is_pending());
+
+    // Pause A (the owner) and verify ownership hands off to B, clearing A's waker.
+    let wa_before = wa_hits.0.load(Ordering::Relaxed);
+    publisher.release_owner(ta);
+    assert_eq!(wa_hits.0.load(Ordering::Relaxed), wa_before);
+    assert_eq!(wb_hits.0.load(Ordering::Relaxed), 1);
+
+    // B takes ownership, receives its ACK first, and must hand off to C (never paused A).
+    assert!(publisher.poll_ack(tb, &mut cx_b).is_pending());
+    let _ = ack_b_tx.send(());
+    let ack_b = timeout(Duration::from_secs(2), publisher.wait_ack(tb)).await??;
+    assert_eq!(ack_b.sequence, 2);
+    assert_eq!(wa_hits.0.load(Ordering::Relaxed), wa_before);
+    assert!(wc_hits.0.load(Ordering::Relaxed) >= 1);
+
+    // Also verify non-owner release_owner clears waker before C takes ownership.
+    let td = publisher.enqueue_slice(b"metrics.v1.r", b"metrics", None, b"rd", &payload)?;
+    let (wd_hits, wd_waker) = count_waker();
+    let mut cx_d = Context::from_waker(&wd_waker);
+    assert!(publisher.poll_ack(tc, &mut cx_c).is_pending());
+    assert!(publisher.poll_ack(td, &mut cx_d).is_pending());
+    publisher.release_owner(td);
+    let _ = ack_rest_tx.send(());
+    let ack_c = timeout(Duration::from_secs(2), publisher.wait_ack(tc)).await??;
+    assert_eq!(ack_c.sequence, 3);
+    assert_eq!(wd_hits.0.load(Ordering::Relaxed), 0);
+
+    // Paused A retained its pending slot and resolves immediately when resumed.
+    let ack_a = timeout(Duration::from_secs(2), publisher.wait_ack(ta)).await??;
+    assert_eq!(ack_a.sequence, 1);
+    publisher.cancel(td);
+    let _ = done_tx.send(());
+    server.await??;
+
+    // Verify capacity-owner drop hands off to another parked capacity waiter.
+    let listener2 = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr2 = listener2.local_addr()?;
+    let srv2 = tokio::spawn(async move {
+        let (mut sock, _) = listener2.accept().await?;
+        mock_handshake(&mut sock, 1_048_576).await?;
+        let _ = read_hpub_replies(&mut sock, 2).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok::<_, anyhow::Error>(())
+    });
+    let mut cfg2 = PublisherConfig::plain(addr2);
+    cfg2.max_in_flight = 2;
+    let pub2 = Publisher::connect(cfg2).await?;
+    let s1 = pub2.enqueue_slice(b"metrics.v1.c", b"metrics", None, b"c1", &payload)?;
+    let s2 = pub2.enqueue_slice(b"metrics.v1.c", b"metrics", None, b"c2", &payload)?;
+    let needed = payload.len() + pub2.header_overhead_bound(b"metrics.v1.c".len(), 7, 2);
+    let (w2_hits, w2_waker) = count_waker();
+    let mut w2_cx = Context::from_waker(&w2_waker);
+    let cap2 = pub2.wait_capacity(needed);
+    tokio::pin!(cap2);
+    {
+        let cap1 = pub2.wait_capacity(needed);
+        tokio::pin!(cap1);
+        let (_w1_hits, w1_waker) = count_waker();
+        let mut w1_cx = Context::from_waker(&w1_waker);
+        assert!(cap1.as_mut().poll(&mut w1_cx).is_pending());
+        assert!(cap2.as_mut().poll(&mut w2_cx).is_pending());
+    }
+    assert_eq!(w2_hits.0.load(Ordering::Relaxed), 1);
+    pub2.cancel(s1);
+    pub2.cancel(s2);
+    srv2.abort();
     Ok(())
 }
 
@@ -317,7 +459,6 @@ async fn handshake_rejects_starttls_injection_and_oversized_frames() -> Result<(
         client_cert_pem: None,
         client_key_pem: None,
         tls_first: false,
-        hybrid_key_exchange: false,
     });
     let err = match Publisher::connect(cfg).await {
         Ok(_) => anyhow::bail!("expected STARTTLS plaintext injection error"),

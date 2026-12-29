@@ -7,6 +7,8 @@ mod auth;
 mod frame;
 mod json;
 
+use std::borrow::Cow;
+
 use bytes::BytesMut;
 use thiserror::Error;
 
@@ -41,34 +43,36 @@ pub enum ProtocolError {
     BufferTooSmall,
 }
 
-/// Successful JetStream `PubAck` borrowed directly from the socket buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Successful JetStream `PubAck` borrowed directly from the socket buffer
+/// when unescaped, or decoded when JSON escapes are present.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PubAck<'a> {
-    pub stream: &'a str,
+    pub stream: Cow<'a, str>,
     pub seq: u64,
-    pub domain: Option<&'a str>,
+    pub domain: Option<Cow<'a, str>>,
     pub duplicate: bool,
 }
 
-/// Error JetStream `PubAck` borrowed directly from the socket buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Error JetStream `PubAck` borrowed directly from the socket buffer
+/// when unescaped, or decoded when JSON escapes are present.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PubAckError<'a> {
     pub code: u16,
     pub err_code: u16,
-    pub description: &'a str,
+    pub description: Cow<'a, str>,
 }
 
 /// Parsed response to a JetStream `HPUB`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PubAckResponse<'a> {
     Ack(PubAck<'a>),
     Error(PubAckError<'a>),
 }
 
 /// Relevant fields from the server's `INFO` JSON payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServerInfo<'a> {
-    pub nonce: Option<&'a str>,
+    pub nonce: Option<Cow<'a, str>>,
     pub tls_required: bool,
     pub tls_available: bool,
     pub max_payload: Option<usize>,
@@ -114,7 +118,7 @@ pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> 
             stream = if s.consume_null() {
                 None
             } else {
-                Some(s.read_string_raw()?)
+                Some(s.read_string()?)
             };
             Ok(())
         }
@@ -126,7 +130,7 @@ pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> 
             domain = if s.consume_null() {
                 None
             } else {
-                Some(s.read_string_raw()?)
+                Some(s.read_string()?)
             };
             Ok(())
         }
@@ -164,7 +168,7 @@ pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> 
 fn parse_pub_ack_error<'a>(scan: &mut Scanner<'a>) -> Result<PubAckError<'a>, ProtocolError> {
     let mut code = None;
     let mut err_code = 0u16;
-    let mut description = "";
+    let mut description = Cow::Borrowed("");
     scan.read_object(|key, s| match key {
         "code" => {
             code = Some(u16::try_from(s.read_u64()?).map_err(|_| ProtocolError::InvalidPubAck)?);
@@ -176,9 +180,9 @@ fn parse_pub_ack_error<'a>(scan: &mut Scanner<'a>) -> Result<PubAckError<'a>, Pr
         }
         "description" => {
             description = if s.consume_null() {
-                ""
+                Cow::Borrowed("")
             } else {
-                s.read_string_raw()?
+                s.read_string()?
             };
             Ok(())
         }
@@ -203,7 +207,7 @@ pub fn parse_server_info(bytes: &[u8]) -> Result<ServerInfo<'_>, ProtocolError> 
             info.nonce = if s.consume_null() {
                 None
             } else {
-                Some(s.read_string_raw()?)
+                Some(s.read_string()?)
             };
             Ok(())
         }
@@ -286,6 +290,25 @@ pub(crate) struct HpubHeaderMeta {
     pub(crate) wire_header_len: usize,
 }
 
+#[inline]
+pub(crate) fn hpub_meta_len(msg_id_len: usize, expected_stream_len: usize) -> Option<usize> {
+    HDR_PREFIX
+        .len()
+        .checked_add(msg_id_len)?
+        .checked_add(HDR_STREAM.len())?
+        .checked_add(expected_stream_len)?
+        .checked_add(HDR_END.len())
+}
+
+#[inline]
+pub(crate) fn hpub_total_len(
+    msg_id_len: usize,
+    expected_stream_len: usize,
+    payload_len: usize,
+) -> Option<usize> {
+    hpub_meta_len(msg_id_len, expected_stream_len)?.checked_add(payload_len)
+}
+
 impl HpubHeaderMeta {
     #[inline]
     pub(crate) fn new(
@@ -300,12 +323,7 @@ impl HpubHeaderMeta {
         let mut hdr_buf = [0u8; 20];
         let mut tot_buf = [0u8; 20];
         let tok_len = format_u64_hex_trimmed(token, &mut tok_buf).len();
-        let meta_len = HDR_PREFIX
-            .len()
-            .checked_add(msg_id_len)
-            .and_then(|n| n.checked_add(HDR_STREAM.len()))
-            .and_then(|n| n.checked_add(expected_stream_len))
-            .and_then(|n| n.checked_add(HDR_END.len()))
+        let meta_len = hpub_meta_len(msg_id_len, expected_stream_len)
             .ok_or(ProtocolError::BufferTooSmall)?;
         let total_len = meta_len
             .checked_add(payload_len)

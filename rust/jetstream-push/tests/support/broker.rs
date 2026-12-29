@@ -162,7 +162,6 @@ impl Broker {
             client_cert_pem: Some(cli_cert.pem().into_bytes()),
             client_key_pem: Some(cli_key.serialize_pem().into_bytes()),
             tls_first: false,
-            hybrid_key_exchange: true,
         };
         Ok((broker, tls, other_ca.pem().into_bytes()))
     }
