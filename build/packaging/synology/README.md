@@ -3,7 +3,9 @@
 This target wraps a trusted, checksummed ServiceRadar Compose release from
 the same source version. It is for fresh installations on x86_64 DSM 7.2.1-69057+
 with Container Manager 20.10.23-1432+. It does not migrate pre-existing
-Compose projects or include optional Compose profiles.
+Compose projects. By default, the SPK publishes only the web interface
+on loopback. You can enable [remote agents](#optional-remote-agents) and
+[ingestion listeners](#optional-ingestion-listeners) independently.
 The result is unsigned. Do not disable DSM signature checks or change global
 trust settings to install it.
 
@@ -43,8 +45,7 @@ need verification.
    `ssh -L 18080:127.0.0.1:18080 user@nas.example.com`. Open
    <http://localhost:18080> and sign in as `root@localhost` with the password
    you chose in Package Center. The SSH account needs local forwarding to
-   `127.0.0.1:18080`. Confirm the local agent connects. The trial publishes
-   no remote ingestion or gateway ports by default.
+   `127.0.0.1:18080`. Confirm the local agent connects.
 4. Stop the package in Package Center. Verify the project stops and the URL
    becomes unreachable. Start it again and verify the same login and data.
    Back up the package data before upgrades or removal. Do not use uninstall as
@@ -84,9 +85,11 @@ stored outside the data directory are unaffected.
 
 ## Optional remote agents
 
-For a site-specific SPK, add both `--agent-host monitor.example.com` and
-`--lan-ip 192.0.2.10` to the build command, substituting the DNS name and
-private IPv4 address of the NAS. Use a distinct revision for that build.
+Set `NAS_LAN_IPV4` to the private IPv4 address of the NAS. Add
+`--agent-host monitor.example.com` and `--lan-ip "$NAS_LAN_IPV4"` to the
+build command, substituting your DNS name. If you also enable
+[ingestion listeners](#optional-ingestion-listeners), specify `--lan-ip`
+only once and use an address that meets the listener requirements.
 The DNS name must resolve to that address from the agent host. In DSM,
 configure a reverse proxy with a trusted HTTPS certificate on port 443
 to HTTP on 127.0.0.1 port 18080. Preserve the Host header and enable
@@ -100,8 +103,46 @@ TCP 50052 with mTLS, verifying the gateway certificate using the
 agent-gateway.serviceradar identity bundled by the server. Test from a
 second host. Confirm enrollment, configuration delivery and new telemetry
 after startup. External enrollment has not yet been verified on DSM.
-No other backend ports are published. External syslog, OTLP, flow and
-trap ingestion are outside this trial. Flows require StarRocks.
+
+## Optional ingestion listeners
+
+Choose only the listeners you need when building the SPK. Set
+`NAS_LAN_IPV4` to a stable, private IPv4 address assigned to the NAS
+(RFC 1918). For example, to include all three listeners, run
+
+```sh
+bazel run --config=remote --platforms=@platforms//host //build/packaging/synology:spk -- \
+  "$PWD/serviceradar-compose-$(cat VERSION).tar.gz" --revision 2 \
+  --lan-ip "$NAS_LAN_IPV4" --syslog-port 5514 --otlp-port 14317 --trap-port 1162
+```
+
+Omit any unwanted port flag. Each host port must be in 1-65535 and unique
+per transport. If you also specify `--agent-host`, remote enrollment
+reserves TCP 443 for the DSM HTTPS reverse proxy and TCP 50052 for the
+agent gateway on the same address. The builder cannot check which other
+ports DSM already uses. Before installing, verify the ports are free and
+restrict access to known senders with a site firewall. The SPK adds no
+firewall rules.
+
+| Option | Sender requirements |
+| --- | --- |
+| `--syslog-port` | Send one message per UDP datagram or one line per TCP message. Both transports use the selected host port. Syslog is plaintext. |
+| `--otlp-port` | Use OTLP/gRPC over TCP with mutual TLS. The collector listens internally on 4317. OTLP/HTTP is unavailable. |
+| `--trap-port` | Send SNMPv1 or v2c traps or v2c informs over UDP. This enables trapd on internal port 1162 with a persistent spool in private package storage. Polling on UDP 161 is separate. |
+
+For OTLP, configure the sender to trust the deployment CA (`root.pem`)
+and verify the collector's certificate as `log-collector.serviceradar`.
+Use this TLS server name when connecting to the NAS address. Each sender
+needs its own client certificate signed by the deployment CA and the
+corresponding private key. Provision these separately. The SPK does not
+enroll OTLP clients. Never distribute CA or collector private keys.
+
+The package tests check rendered configuration. Live ingestion still
+needs verification on DSM. After installation, send one synthetic log
+or trap per selected transport and check `in:logs time:last_15m` for
+the new message or trap OID with its timestamp. Confirm unselected
+ports remain unpublished in Container Manager. NetFlow, IPFIX and sFlow
+require StarRocks and are unavailable in this package.
 
 ## DSM compatibility
 
