@@ -9,7 +9,8 @@ use serde_json::Value;
 use serviceradar_gnmi_collector::{
     config::{CapabilitiesReport, OnChangeEventKind},
     ocsf::{
-        OCSF_EVENT_SUBJECT, OCSF_VERSION, OcsfIdGenerator, write_capabilities_probe_event,
+        OCSF_EVENT_SUBJECT, OCSF_VERSION, OcsfIdGenerator,
+        build_notification_ocsf_event_with_id_gen, write_capabilities_probe_event,
         write_lifecycle_gap_event, write_notification_ocsf_event,
     },
 };
@@ -308,5 +309,41 @@ fn uuidv7_generator_is_rfc9562_valid_and_strictly_monotonic(tc: TestCase) {
         }
         prev_str = cur_str;
         prev_bytes = cur_bytes;
+    }
+
+    let mut pb_gen = OcsfIdGenerator::from_seed(seed);
+    let mut pb_out = Vec::new();
+    let mut prev_pb = Uuid::nil();
+    let mut pb_ms = tc.draw(
+        gs::integers::<u64>()
+            .min_value(1)
+            .max_value((1u64 << 48) - 1024),
+    );
+    for i in 0..steps.min(32) {
+        match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => {}
+            1 => pb_ms = pb_ms.saturating_sub(tc.draw(gs::integers::<u64>().max_value(50))).max(1),
+            _ => pb_ms = pb_ms.saturating_add(tc.draw(gs::integers::<u64>().max_value(5))),
+        }
+        pb_out.clear();
+        let id = build_notification_ocsf_event_with_id_gen(
+            &mut pb_out,
+            &mut pb_gen,
+            "pool",
+            "rep",
+            "dev",
+            None,
+            OnChangeEventKind::InterfaceOperStatus,
+            pb_ms.saturating_mul(1_000_000),
+            "DOWN",
+            &[],
+        )
+        .expect("valid protobuf OCSF event");
+        let id_str = id.to_string();
+        assert_rfc9562_uuidv7(&id_str);
+        if i > 0 {
+            assert!(id > prev_pb, "protobuf UUIDv7 regressed at {i}: {id} <= {prev_pb}");
+        }
+        prev_pb = id;
     }
 }

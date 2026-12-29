@@ -374,16 +374,14 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
         let proxy_listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let proxy_addr = proxy_listener.local_addr()?;
         let broker_addr = broker.addr;
-        let a_in_flight = Arc::new(tokio::sync::Notify::new());
-        let a_in_flight_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let release_a_ack = Arc::new(tokio::sync::Notify::new());
+        let (a_in_flight_tx, mut a_in_flight_rx) = watch::channel(false);
+        let (release_a_ack_tx, release_a_ack_rx) = watch::channel(false);
         let a_ack_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         let proxy_task = {
             let subject_a = subject_a.clone();
-            let a_in_flight = Arc::clone(&a_in_flight);
-            let a_in_flight_flag = Arc::clone(&a_in_flight_flag);
-            let release_a_ack = Arc::clone(&release_a_ack);
+            let a_in_flight_tx = a_in_flight_tx.clone();
+            let release_a_ack_rx = release_a_ack_rx.clone();
             let a_ack_released = Arc::clone(&a_ack_released);
             tokio::spawn(async move {
                 loop {
@@ -396,9 +394,8 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                     let (cli_rd, cli_wr) = cli.into_split();
                     let (srv_rd, srv_wr) = srv.into_split();
                     let subject_a = subject_a.clone();
-                    let a_in_flight = Arc::clone(&a_in_flight);
-                    let a_in_flight_flag = Arc::clone(&a_in_flight_flag);
-                    let release_a_ack = Arc::clone(&release_a_ack);
+                    let a_in_flight_tx = a_in_flight_tx.clone();
+                    let mut release_a_ack_rx = release_a_ack_rx.clone();
                     let a_ack_released = Arc::clone(&a_ack_released);
                     let held_reply = Arc::new(tokio::sync::Mutex::new(None::<String>));
                     let held_reply_c2s = Arc::clone(&held_reply);
@@ -423,11 +420,9 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                                 if reader.read_exact(&mut payload).await.is_err() {
                                     break;
                                 }
-                                if subj == subject_a
-                                    && !a_in_flight_flag.swap(true, Ordering::SeqCst)
-                                {
+                                if subj == subject_a && !*a_in_flight_tx.borrow() {
                                     *held_reply_c2s.lock().await = Some(reply.to_owned());
-                                    a_in_flight.notify_waiters();
+                                    let _ = a_in_flight_tx.send(true);
                                 }
                                 if wr.write_all(line.as_bytes()).await.is_err()
                                     || wr.write_all(&payload).await.is_err()
@@ -460,12 +455,12 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                         let mut line = String::new();
                         loop {
                             line.clear();
-                            let release_fut = release_a_ack.notified();
-                            tokio::pin!(release_fut);
                             let n = if held_frame.is_some() {
                                 tokio::select! {
                                     biased;
-                                    () = &mut release_fut => {
+                                    _ = async {
+                                        let _ = release_a_ack_rx.wait_for(|&v| v).await;
+                                    } => {
                                         if let Some(frame) = held_frame.take() {
                                             a_ack_released.store(true, Ordering::SeqCst);
                                             if wr.write_all(&frame).await.is_err() {
@@ -502,7 +497,7 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                                     .await
                                     .as_deref()
                                     .is_some_and(|r| r == subj);
-                                if is_held_a && !a_ack_released.load(Ordering::SeqCst) {
+                                if is_held_a && !*release_a_ack_rx.borrow() {
                                     let mut frame = Vec::with_capacity(line.len() + payload.len());
                                     frame.extend_from_slice(line.as_bytes());
                                     frame.extend_from_slice(&payload);
@@ -547,11 +542,9 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
         )))
         .await?;
 
-        let stall_started = Arc::new(tokio::sync::Notify::new());
-        let release_redeem = Arc::new(tokio::sync::Notify::new());
+        let (stall_started_tx, mut stall_started_rx) = watch::channel(false);
+        let (release_redeem_tx, mut release_redeem_rx) = watch::channel(false);
         let stall_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stall_started_srv = Arc::clone(&stall_started);
-        let release_redeem_srv = Arc::clone(&release_redeem);
         let stall_done_srv = Arc::clone(&stall_done);
         let grant_a_hits = Arc::new(AtomicUsize::new(0));
         let hits_srv = Arc::clone(&grant_a_hits);
@@ -567,8 +560,8 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                 let ttl_ms = if grant_id == "grant-stall-a" {
                     let hit = hits_srv.fetch_add(1, Ordering::SeqCst);
                     if hit == 1 {
-                        stall_started_srv.notify_waiters();
-                        release_redeem_srv.notified().await;
+                        let _ = stall_started_tx.send(true);
+                        let _ = release_redeem_rx.wait_for(|&v| v).await;
                         stall_done_srv.store(true, Ordering::SeqCst);
                     }
                     2_000u64
@@ -741,13 +734,13 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
         // Place target A in-flight with its PubAck held by the proxy so A holds
         // Publisher::io_owner when mid-stream credential renewal begins.
         let _ = tx_a.send(make_update("eth0", 1));
-        timeout(Duration::from_secs(5), a_in_flight.notified())
+        timeout(Duration::from_secs(5), a_in_flight_rx.wait_for(|&v| v))
             .await
-            .context("target A never flushed HPUB before renewal")?;
-        timeout(Duration::from_secs(5), stall_started.notified())
+            .context("target A never flushed HPUB before renewal")??;
+        timeout(Duration::from_secs(5), stall_started_rx.wait_for(|&v| v))
             .await
-            .context("target A never entered credential renewal")?;
-        assert!(a_in_flight_flag.load(Ordering::SeqCst));
+            .context("target A never entered credential renewal")??;
+        assert!(*a_in_flight_rx.borrow());
         assert!(!a_ack_released.load(Ordering::SeqCst));
         assert!(!stall_done.load(Ordering::SeqCst));
 
@@ -784,8 +777,8 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
             "target A ticket must still be unacknowledged while B completes acknowledged publishes"
         );
 
-        release_redeem.notify_waiters();
-        release_a_ack.notify_waiters();
+        let _ = release_redeem_tx.send(true);
+        let _ = release_a_ack_tx.send(true);
         let _ = shutdown_ctrl.send(true);
         let _ = tokio::task::spawn_blocking(move || daemon_handle.join()).await?;
         redeem_task.abort();

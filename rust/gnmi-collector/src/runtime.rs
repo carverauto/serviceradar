@@ -46,7 +46,10 @@ use crate::{
         run_dialout_listener,
     },
     leases::{DEFAULT_LEASE_BUCKET, LeaseOwnershipMask, PoolLeaseManager, validate_pool_id},
-    ocsf::{build_capabilities_probe_event, build_lifecycle_gap_event, notification_from_attrs},
+    ocsf::{
+        OcsfIdGenerator, build_capabilities_probe_event_with_id_gen,
+        build_lifecycle_gap_event_with_id_gen, notification_from_attrs,
+    },
     projection::{MappedSample, SampleValue},
 };
 

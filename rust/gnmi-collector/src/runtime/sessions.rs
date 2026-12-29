@@ -63,9 +63,10 @@ pub(super) async fn require_and_redeem_grant(
         let current_grant = grant_rx.borrow_and_update().clone();
         let Some(grant) = current_grant.filter(|g| !g.grant_id.trim().is_empty()) else {
             warn!(device_uid = %desired.device_uid, "missing gNMI credential grant; refusing to subscribe");
-            nats.events.emit(|out| {
-                build_lifecycle_gap_event(
+            nats.events.emit(|out, id_gen| {
+                build_lifecycle_gap_event_with_id_gen(
                     out,
+                    id_gen,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -102,9 +103,10 @@ pub(super) async fn require_and_redeem_grant(
             Ok(lease) => return GrantAcquireResult::Ready(grant, Box::new(lease)),
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %err, "credential grant redemption failed");
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -283,9 +285,10 @@ pub(super) async fn run_dialin_target_loop(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "gNMI connect/subscribe failed");
                 counters.borrow_mut().reconnects += 1;
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -336,9 +339,10 @@ pub(super) async fn run_dialin_target_loop(
         match outcome {
             SessionLoopOutcome::Cancelled | SessionLoopOutcome::LeaseExpired => return,
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,

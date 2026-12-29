@@ -87,9 +87,10 @@ pub(super) async fn drive_subscription_with_credentials(
             let unconfirmed =
                 sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
             if unconfirmed > 0 {
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -308,9 +309,10 @@ pub(super) async fn drive_subscription_with_credentials(
                 let unconfirmed =
                     sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
                 if unconfirmed > 0 {
-                    nats.events.emit(|out| {
-                        build_lifecycle_gap_event(
+                    nats.events.emit(|out, id_gen| {
+                        build_lifecycle_gap_event_with_id_gen(
                             out,
+                            id_gen,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -332,9 +334,10 @@ pub(super) async fn drive_subscription_with_credentials(
 
                 match step_res {
                     Ok(Event::Synchronized) => {
-                        nats.events.emit(|out| {
-                            build_lifecycle_gap_event(
+                        nats.events.emit(|out, id_gen| {
+                            build_lifecycle_gap_event_with_id_gen(
                                 out,
+                                id_gen,
                                 &config.pool_id,
                                 &config.replica_id,
                                 &desired.device_uid,
@@ -353,9 +356,10 @@ pub(super) async fn drive_subscription_with_credentials(
                         dropped_points,
                         reason,
                     }) => {
-                        nats.events.emit(|out| {
-                            build_lifecycle_gap_event(
+                        nats.events.emit(|out, id_gen| {
+                            build_lifecycle_gap_event_with_id_gen(
                                 out,
+                                id_gen,
                                 &config.pool_id,
                                 &config.replica_id,
                                 &desired.device_uid,
@@ -376,9 +380,10 @@ pub(super) async fn drive_subscription_with_credentials(
                         attrs,
                         attr_len,
                     }) => {
-                        nats.events.emit(|out| {
+                        nats.events.emit(|out, id_gen| {
                             notification_from_attrs(
                                 out,
+                                id_gen,
                                 &config.pool_id,
                                 &config.replica_id,
                                 &desired.device_uid,
@@ -409,9 +414,10 @@ pub(super) async fn drive_subscription_with_credentials(
                             return SessionLoopOutcome::LeaseExpired;
                         }
                         warn!(device_uid = %desired.device_uid, unconfirmed_points = total_unconfirmed, error = %format!("{err:#}"), "gNMI session error; marking gap and reconnecting");
-                        nats.events.emit(|out| {
-                            build_lifecycle_gap_event(
+                        nats.events.emit(|out, id_gen| {
+                            build_lifecycle_gap_event_with_id_gen(
                                 out,
+                                id_gen,
                                 &config.pool_id,
                                 &config.replica_id,
                                 &desired.device_uid,

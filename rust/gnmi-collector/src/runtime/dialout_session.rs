@@ -152,9 +152,10 @@ pub(super) async fn run_dialout_session(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "dial-out reverse Subscribe failed; closing tunnel for replacement registration");
                 counters.borrow_mut().reconnects += 1;
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -219,9 +220,10 @@ pub(super) async fn run_dialout_session(
                 }
             }
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,

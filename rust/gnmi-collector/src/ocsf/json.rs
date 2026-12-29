@@ -6,99 +6,6 @@
 use super::*;
 use bytes::{BufMut, BytesMut};
 
-const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
-
-/// Per-worker UUIDv7 generator seeded once from the OS CSPRNG using RFC 9562
-/// §6.2 Method 1 monotonic 12-bit sub-millisecond counter in `rand_a`.
-pub struct OcsfIdGenerator {
-    seed: u64,
-    counter: u64,
-    last_ms: u64,
-    seq: u16,
-}
-
-impl Default for OcsfIdGenerator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl OcsfIdGenerator {
-    pub fn new() -> Self {
-        let raw = *Uuid::new_v4().as_bytes();
-        let seed = u64::from_le_bytes([
-            raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
-        ]);
-        Self::from_seed(seed)
-    }
-
-    pub const fn from_seed(seed: u64) -> Self {
-        Self {
-            seed,
-            counter: 0,
-            last_ms: 0,
-            seq: 0,
-        }
-    }
-
-    #[inline]
-    pub fn next_uuidv7_into<'a>(&mut self, unix_ms: u64, out: &'a mut [u8; 36]) -> &'a str {
-        let mut ts_ms = unix_ms;
-        let rand_a = if ts_ms <= self.last_ms {
-            ts_ms = self.last_ms;
-            self.seq = self.seq.wrapping_add(1) & 0x0fff;
-            if self.seq == 0 {
-                ts_ms = ts_ms.saturating_add(1);
-                self.last_ms = ts_ms;
-                self.seq = (splitmix64(self.seed ^ ts_ms) as u16) & 0x07ff;
-            }
-            self.seq
-        } else {
-            self.last_ms = ts_ms;
-            // Clear the MSB so at least 2048 sequential IDs fit in one millisecond before rollover.
-            self.seq = (splitmix64(self.seed ^ ts_ms) as u16) & 0x07ff;
-            self.seq
-        };
-        self.counter = self.counter.wrapping_add(1);
-        let rand_b = splitmix64(
-            self.seed ^ self.counter ^ (u64::from(rand_a) << 32) ^ ts_ms.rotate_left(17),
-        );
-        let ts = ts_ms.to_be_bytes();
-        let ra = rand_a.to_be_bytes();
-        let rb = rand_b.to_be_bytes();
-        let mut bytes = [0u8; 16];
-        bytes[0..6].copy_from_slice(&ts[2..8]);
-        bytes[6] = (ra[0] & 0x0f) | 0x70;
-        bytes[7] = ra[1];
-        bytes[8] = (rb[0] & 0x3f) | 0x80;
-        bytes[9..16].copy_from_slice(&rb[1..8]);
-        format_uuid_lower(&bytes, out)
-    }
-}
-
-#[inline]
-fn splitmix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
-}
-
-#[inline]
-fn format_uuid_lower<'a>(bytes: &[u8; 16], out: &'a mut [u8; 36]) -> &'a str {
-    let mut pos = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        if matches!(i, 4 | 6 | 8 | 10) {
-            out[pos] = b'-';
-            pos += 1;
-        }
-        out[pos] = HEX_LOWER[(b >> 4) as usize];
-        out[pos + 1] = HEX_LOWER[(b & 0x0f) as usize];
-        pos += 2;
-    }
-    std::str::from_utf8(&out[..]).expect("UUID hex is ASCII")
-}
-
 struct JsonWriter<'a> {
     out: &'a mut BytesMut,
     first: bool,
@@ -242,42 +149,17 @@ fn write_observable(
     w: &mut JsonWriter<'_>,
     name: &str,
     type_name: &str,
-    type_id: i32,
-    value: &str,
+    type_id: i64,
+    value: ObservableValue<'_>,
 ) {
-    if value.is_empty() {
-        return;
-    }
     w.comma();
     w.begin_obj();
     w.kv_str("name", name);
     w.kv_str("type", type_name);
-    w.kv_i32("type_id", type_id);
-    w.kv_str("value", value);
-    w.end_obj();
-}
-
-fn write_observables(
-    w: &mut JsonWriter<'_>,
-    device_uid: Option<&str>,
-    endpoint: Option<&str>,
-    attrs: &[(&str, &str)],
-) {
-    w.key("observables");
-    w.begin_arr();
-    if let Some(uid) = device_uid.filter(|s| !s.is_empty()) {
-        write_observable(w, "device.uid", "Hostname", 1, uid);
-    }
-    if let Some(ep) = endpoint.and_then(|s| s.strip_prefix("dialout://").or(Some(s))) {
-        let (host_opt, port_opt) = split_host_port(ep);
-        if let Some(host) = host_opt {
-            if host.parse::<std::net::IpAddr>().is_ok() {
-                write_observable(w, "dst_endpoint.ip", "IP Address", 2, host);
-            } else {
-                write_observable(w, "dst_endpoint.hostname", "Hostname", 1, host);
-            }
-        }
-        if let Some(port) = port_opt {
+    w.kv_i64("type_id", type_id);
+    match value {
+        ObservableValue::Text(s) => w.kv_str("value", s),
+        ObservableValue::Port(port) => {
             let mut pbuf = [0u8; 5];
             let mut i = 5usize;
             let mut p = port;
@@ -290,81 +172,95 @@ fn write_observables(
                 }
             }
             let pstr = std::str::from_utf8(&pbuf[i..]).expect("ASCII port");
-            write_observable(w, "dst_endpoint.port", "Port", 8, pstr);
+            w.kv_str("value", pstr);
         }
     }
-    for &(k, v) in attrs {
-        match k {
-            "neighbor" | "ip" | "src_ip" | "dst_ip" if v.parse::<std::net::IpAddr>().is_ok() => {
-                write_observable(w, k, "IP Address", 2, v);
-            }
-            "mac" | "mac_address" => {
-                write_observable(w, k, "MAC Address", 3, v);
-            }
-            "interface" | "component" => {
-                write_observable(w, k, "Hostname", 1, v);
-            }
-            _ => {}
-        }
-    }
-    w.end_arr();
-}
-
-fn write_metadata(w: &mut JsonWriter<'_>, pool_id: &str, replica_id: &str) {
-    w.key("metadata");
-    w.begin_obj();
-    w.kv_str("version", OCSF_VERSION);
-    w.key("product");
-    w.begin_obj();
-    w.kv_str("name", "serviceradar-gnmi-collector");
-    w.kv_str("vendor_name", "Carver Automation Corporation");
-    w.kv_str("uid", replica_id);
-    w.end_obj();
-    w.key("extensions");
-    w.begin_arr();
-    w.comma();
-    w.begin_obj();
-    w.kv_str("name", "gnmi");
-    w.kv_str("uid", pool_id);
-    w.end_obj();
-    w.end_arr();
     w.end_obj();
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_envelope_head(
-    w: &mut JsonWriter<'_>,
-    id_gen: &mut OcsfIdGenerator,
-    time_ms: u64,
-    class_uid: i32,
-    category_uid: i32,
-    activity_id: i32,
-    severity_id: i32,
-    status_id: i32,
-    status_detail: Option<&str>,
-    log_provider: &str,
-) {
-    let mut id_buf = [0u8; 36];
-    let id = id_gen.next_uuidv7_into(time_ms, &mut id_buf);
-    w.begin_obj();
-    w.kv_str("id", id);
-    w.kv_u64("time", time_ms);
-    w.kv_i32("class_uid", class_uid);
-    w.kv_i32("category_uid", category_uid);
-    w.kv_i32("activity_id", activity_id);
-    w.kv_i64(
-        "type_uid",
-        i64::from(class_uid) * 100 + i64::from(activity_id),
-    );
-    w.kv_i32("severity_id", severity_id);
-    w.kv_str("severity", severity_label(severity_id));
-    w.kv_i32("status_id", status_id);
-    w.kv_str("status", if status_id == 1 { "Success" } else { "Failure" });
-    w.kv_opt_str("status_detail", status_detail);
-    w.kv_str("source", "gnmi");
-    w.kv_str("source_type", "gnmi-collector");
-    w.kv_str("log_provider", log_provider);
-    w.kv_str("log_name", OCSF_EVENT_SUBJECT);
+impl Event<'_> {
+    fn encode_json<'a>(
+        &self,
+        out: &mut BytesMut,
+        id_gen: &mut OcsfIdGenerator,
+        attrs: impl Iterator<Item = (&'a str, &'a str)>,
+        unmapped: impl FnOnce(&mut JsonWriter<'_>),
+    ) {
+        let mut id_buf = [0u8; 36];
+        let id = id_gen.next_uuidv7_into(self.time_ms, &mut id_buf);
+        let scan_endpoint = self.scan_endpoint();
+        let mut w = JsonWriter::new(out);
+        w.begin_obj();
+        w.kv_str("id", id);
+        w.kv_u64("time", self.time_ms);
+        w.kv_i32("class_uid", self.class_uid);
+        w.kv_i32("category_uid", self.category_uid());
+        w.kv_i32("activity_id", self.activity_id);
+        w.kv_i64("type_uid", self.type_uid());
+        w.kv_i32("severity_id", self.severity_id);
+        w.kv_str("severity", severity_label(self.severity_id));
+        w.kv_i32("status_id", self.status_id);
+        w.kv_str("status", self.status_label());
+        w.kv_opt_str("status_detail", self.detail);
+        w.kv_str("source", "gnmi");
+        w.kv_str("source_type", "gnmi-collector");
+        w.kv_str("log_provider", self.log_provider());
+        w.kv_str("log_name", OCSF_EVENT_SUBJECT);
+        w.key("message");
+        w.out.put_u8(b'"');
+        for part in self.message {
+            write_json_str_inner(w.out, part);
+        }
+        w.out.put_u8(b'"');
+        w.key("metadata");
+        w.begin_obj();
+        w.kv_str("version", OCSF_VERSION);
+        w.key("product");
+        w.begin_obj();
+        w.kv_str("name", "serviceradar-gnmi-collector");
+        w.kv_str("vendor_name", "Carver Automation Corporation");
+        w.kv_str("uid", self.replica_id);
+        w.end_obj();
+        w.key("extensions");
+        w.begin_arr();
+        w.comma();
+        w.begin_obj();
+        w.kv_str("name", "gnmi");
+        w.kv_str("uid", self.pool_id);
+        w.end_obj();
+        w.end_arr();
+        w.end_obj();
+        w.key("device");
+        w.begin_obj();
+        w.kv_str("uid", self.device_uid_value());
+        if let Some(endpoint) = scan_endpoint {
+            w.kv_str("name", endpoint);
+        }
+        w.end_obj();
+        if let Some(endpoint) = scan_endpoint {
+            w.key("dst_endpoint");
+            w.begin_obj();
+            w.kv_str("svc_name", "gnmi");
+            w.kv_str("hostname", endpoint);
+            w.end_obj();
+        }
+        w.key("observables");
+        w.begin_arr();
+        for_each_observable(
+            self.device_uid,
+            self.endpoint,
+            attrs,
+            |name, kind, type_id, val| {
+                write_observable(&mut w, name, kind, type_id, val);
+            },
+        );
+        w.end_arr();
+        w.key("unmapped");
+        w.begin_obj();
+        unmapped(&mut w);
+        w.end_obj();
+        w.end_obj();
+    }
 }
 
 /// Serialize an OCSF v1.7.0 `6007` (`category_uid: 6`) event directly into `out`.
@@ -376,83 +272,45 @@ pub fn write_capabilities_probe_event(
     device_uid: Option<&str>,
     report: &CapabilitiesReport,
 ) {
-    let time_ms = now_unix_ms();
-    let (activity_id, severity_id, status_id) = if report.supported {
-        (2, 1, 1)
-    } else {
-        (6, 3, 2)
-    };
-    let mut w = JsonWriter::new(out);
-    write_envelope_head(
-        &mut w,
-        id_gen,
-        time_ms,
-        6007,
-        6,
+    let (activity_id, severity_id, status_id, message) = capabilities_probe_spec(report);
+    Event {
+        pool_id,
+        replica_id,
+        device_uid,
+        endpoint: Some(&report.endpoint),
+        time_ms: now_unix_ms(),
+        class_uid: 6007,
         activity_id,
         severity_id,
         status_id,
-        report.error_detail.as_deref(),
-        "gnmi-capabilities",
-    );
-    w.key("message");
-    w.out.put_u8(b'"');
-    if report.supported {
-        w.out.put_slice(b"gNMI Capabilities verified on ");
-        write_json_str_inner(w.out, &report.endpoint);
-        w.out.put_slice(b" (PROTO + openconfig-interfaces)");
-    } else {
-        w.out.put_slice(b"gNMI Capabilities check failed on ");
-        write_json_str_inner(w.out, &report.endpoint);
-        w.out.put_slice(b": ");
-        write_json_str_inner(
-            w.out,
-            report
-                .error_detail
-                .as_deref()
-                .unwrap_or("incompatible target"),
+        detail: report.error_detail.as_deref(),
+        message: &message,
+    }
+    .encode_json(out, id_gen, std::iter::empty(), |w| {
+        w.kv_str("pool_id", pool_id);
+        w.kv_str("replica_id", replica_id);
+        w.kv_str("gnmi_version", &report.gnmi_version);
+        w.kv_bool("has_proto", report.has_proto);
+        w.kv_bool(
+            "openconfig_interfaces_supported",
+            report.openconfig_interfaces_supported,
         );
-    }
-    w.out.put_u8(b'"');
-    write_metadata(&mut w, pool_id, replica_id);
-    w.key("device");
-    w.begin_obj();
-    w.kv_str("uid", device_uid.unwrap_or(&report.endpoint));
-    w.kv_str("name", &report.endpoint);
-    w.end_obj();
-    w.key("dst_endpoint");
-    w.begin_obj();
-    w.kv_str("svc_name", "gnmi");
-    w.kv_str("hostname", &report.endpoint);
-    w.end_obj();
-    write_observables(&mut w, device_uid, Some(&report.endpoint), &[]);
-    w.key("unmapped");
-    w.begin_obj();
-    w.kv_str("pool_id", pool_id);
-    w.kv_str("replica_id", replica_id);
-    w.kv_str("gnmi_version", &report.gnmi_version);
-    w.kv_bool("has_proto", report.has_proto);
-    w.kv_bool(
-        "openconfig_interfaces_supported",
-        report.openconfig_interfaces_supported,
-    );
-    w.kv_bool("openconfig_qos", report.openconfig_qos);
-    w.kv_bool(
-        "openconfig_platform_transceiver",
-        report.openconfig_platform_transceiver,
-    );
-    w.kv_bool("wjh_supported", report.wjh_supported);
-    w.key("supported_encodings");
-    w.begin_arr();
-    for enc in &report.supported_encodings {
-        w.write_str_item(enc);
-    }
-    w.end_arr();
-    w.kv_bool("supported", report.supported);
-    w.kv_u64("latency_ms", report.latency_ms);
-    w.kv_opt_str("error_code", report.error_code.as_deref());
-    w.end_obj();
-    w.end_obj();
+        w.kv_bool("openconfig_qos", report.openconfig_qos);
+        w.kv_bool(
+            "openconfig_platform_transceiver",
+            report.openconfig_platform_transceiver,
+        );
+        w.kv_bool("wjh_supported", report.wjh_supported);
+        w.key("supported_encodings");
+        w.begin_arr();
+        for enc in &report.supported_encodings {
+            w.write_str_item(enc);
+        }
+        w.end_arr();
+        w.kv_bool("supported", report.supported);
+        w.kv_u64("latency_ms", report.latency_ms);
+        w.kv_opt_str("error_code", report.error_code.as_deref());
+    });
 }
 
 /// Serialize an OCSF v1.7.0 `1008` (`category_uid: 1`) event directly into `out`.
@@ -471,35 +329,25 @@ pub fn write_lifecycle_gap_event(
     reason: &str,
     dropped_points: usize,
 ) {
-    let time_ms = now_unix_ms();
-    let mut w = JsonWriter::new(out);
-    write_envelope_head(
-        &mut w,
-        id_gen,
-        time_ms,
-        1008,
-        1,
+    Event {
+        pool_id,
+        replica_id,
+        device_uid: Some(device_uid),
+        endpoint,
+        time_ms: now_unix_ms(),
+        class_uid: 1008,
         activity_id,
         severity_id,
         status_id,
-        Some(reason),
-        "gnmi-collector",
-    );
-    w.kv_str("message", message);
-    write_metadata(&mut w, pool_id, replica_id);
-    w.key("device");
-    w.begin_obj();
-    w.kv_str("uid", device_uid);
-    w.end_obj();
-    write_observables(&mut w, Some(device_uid), endpoint, &[]);
-    w.key("unmapped");
-    w.begin_obj();
-    w.kv_str("pool_id", pool_id);
-    w.kv_str("replica_id", replica_id);
-    w.kv_str("reason", reason);
-    w.kv_u64("dropped_points", dropped_points as u64);
-    w.end_obj();
-    w.end_obj();
+        detail: Some(reason),
+        message: &[message],
+    }
+    .encode_json(out, id_gen, std::iter::empty(), |w| {
+        w.kv_str("pool_id", pool_id);
+        w.kv_str("replica_id", replica_id);
+        w.kv_str("reason", reason);
+        w.kv_u64("dropped_points", dropped_points as u64);
+    });
 }
 
 /// Serialize an OCSF v1.7.0 event (`4001` or `1008`) for an `ON_CHANGE` gNMI update or WJH drop directly into `out`.
@@ -516,73 +364,31 @@ pub fn write_notification_ocsf_event(
     value: &str,
     attrs: &[(&str, &str)],
 ) {
-    let time_ms = ns_to_ms(timestamp_ns);
-    let (class_uid, category_uid, activity_id, severity_id, status_id, msg_prefix) = match kind {
-        OnChangeEventKind::InterfaceOperStatus => {
-            let down = value.eq_ignore_ascii_case("DOWN")
-                || value.eq_ignore_ascii_case("LOWER_LAYER_DOWN")
-                || value.eq_ignore_ascii_case("NOT_PRESENT");
-            (
-                4001,
-                4,
-                if down { 4 } else { 6 },
-                if down { 3 } else { 1 },
-                if down { 2 } else { 1 },
-                "gNMI interface oper-status transition on ",
-            )
-        }
-        OnChangeEventKind::BgpSessionState => {
-            let est = value.eq_ignore_ascii_case("ESTABLISHED");
-            (
-                4001,
-                4,
-                if est { 6 } else { 3 },
-                if est { 1 } else { 4 },
-                if est { 1 } else { 2 },
-                "gNMI BGP session-state transition on ",
-            )
-        }
-        OnChangeEventKind::HardwareDropWjh => (1008, 1, 2, 4, 2, "gNMI hardware drop (WJH) on "),
-    };
-    let mut w = JsonWriter::new(out);
-    write_envelope_head(
-        &mut w,
-        id_gen,
-        time_ms,
+    let (class_uid, activity_id, severity_id, status_id, prefix) = notification_spec(kind, value);
+    Event {
+        pool_id,
+        replica_id,
+        device_uid: Some(device_uid),
+        endpoint,
+        time_ms: ns_to_ms(timestamp_ns),
         class_uid,
-        category_uid,
         activity_id,
         severity_id,
         status_id,
-        Some(value),
-        "gnmi-collector",
-    );
-    w.key("message");
-    w.out.put_u8(b'"');
-    w.out.put_slice(msg_prefix.as_bytes());
-    write_json_str_inner(w.out, device_uid);
-    w.out.put_slice(b": ");
-    write_json_str_inner(w.out, value);
-    w.out.put_u8(b'"');
-    write_metadata(&mut w, pool_id, replica_id);
-    w.key("device");
-    w.begin_obj();
-    w.kv_str("uid", device_uid);
-    w.end_obj();
-    write_observables(&mut w, Some(device_uid), endpoint, attrs);
-    w.key("unmapped");
-    w.begin_obj();
-    w.kv_str("pool_id", pool_id);
-    w.kv_str("replica_id", replica_id);
-    w.kv_str("state", value);
-    w.key("attributes");
-    w.begin_obj();
-    for &(k, v) in attrs {
-        w.kv_str(k, v);
+        detail: Some(value),
+        message: &[prefix, device_uid, ": ", value],
     }
-    w.end_obj();
-    w.end_obj();
-    w.end_obj();
+    .encode_json(out, id_gen, attrs.iter().copied(), |w| {
+        w.kv_str("pool_id", pool_id);
+        w.kv_str("replica_id", replica_id);
+        w.kv_str("state", value);
+        w.key("attributes");
+        w.begin_obj();
+        for &(k, v) in attrs {
+            w.kv_str(k, v);
+        }
+        w.end_obj();
+    });
 }
 
 #[inline]

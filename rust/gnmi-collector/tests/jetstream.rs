@@ -1005,12 +1005,10 @@ async fn shared_slot_table_capacity_wait_drains_oldest_ack_in_fifo_order() -> Re
         let received_by_dev = std::sync::Arc::new(tokio::sync::Mutex::new(
             std::collections::HashMap::<String, Vec<String>>::new(),
         ));
-        let four_in_flight = std::sync::Arc::new(tokio::sync::Notify::new());
-        let release_acks = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (four_in_flight_tx, mut four_in_flight_rx) = tokio::sync::watch::channel(false);
+        let (release_acks_tx, release_acks_rx) = tokio::sync::watch::channel(false);
         let accepts_srv = std::sync::Arc::clone(&accepts);
         let recv_srv = std::sync::Arc::clone(&received_by_dev);
-        let four_srv = std::sync::Arc::clone(&four_in_flight);
-        let rel_srv = std::sync::Arc::clone(&release_acks);
 
         let srv = tokio::spawn(async move {
             loop {
@@ -1019,8 +1017,8 @@ async fn shared_slot_table_capacity_wait_drains_oldest_ack_in_fifo_order() -> Re
                 };
                 accepts_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let recv = std::sync::Arc::clone(&recv_srv);
-                let four = std::sync::Arc::clone(&four_srv);
-                let rel = std::sync::Arc::clone(&rel_srv);
+                let four = four_in_flight_tx.clone();
+                let mut rel = release_acks_rx.clone();
                 tokio::spawn(async move {
                     let (rd, mut wr) = sock.into_split();
                     let mut reader = BufReader::new(rd);
@@ -1060,8 +1058,8 @@ async fn shared_slot_table_capacity_wait_drains_oldest_ack_in_fifo_order() -> Re
                             if !released_initial {
                                 buffered_replies.push(reply);
                                 if buffered_replies.len() == 4 {
-                                    four.notify_waiters();
-                                    rel.notified().await;
+                                    let _ = four.send(true);
+                                    let _ = rel.wait_for(|&v| v).await;
                                     released_initial = true;
                                     for r in buffered_replies.drain(..) {
                                         seq += 1;
@@ -1191,14 +1189,14 @@ async fn shared_slot_table_capacity_wait_drains_oldest_ack_in_fifo_order() -> Re
                     Ok::<_, anyhow::Error>(sub_b.stats().dropped_points)
                 });
 
-                four_in_flight.notified().await;
+                let _ = four_in_flight_rx.wait_for(|&v| v).await;
                 assert_eq!(publisher.in_flight(), 4);
                 tx_a.send(make_update(30)).unwrap();
                 tx_a.send(make_update(40)).unwrap();
                 tx_b.send(make_update(300)).unwrap();
                 tx_b.send(make_update(400)).unwrap();
                 sleep(Duration::from_millis(30)).await;
-                release_acks.notify_waiters();
+                let _ = release_acks_tx.send(true);
 
                 let (ra, rb) = tokio::join!(ha, hb);
                 assert_eq!(ra??, 0);
