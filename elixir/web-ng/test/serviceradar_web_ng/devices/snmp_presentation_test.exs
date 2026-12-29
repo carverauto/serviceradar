@@ -85,6 +85,61 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
     assert %{value: "11", state: nil} = reading(%{summary | value: "11"}, [])
   end
 
+  # Synology MIB Guide, System, Disk, RAID, Ebox and SHA status tables.
+  test "Synology states depend on the object and preserve even unrecognized codes" do
+    cases = [
+      {"1.5.4.0", "", 1, ~w(Available Unavailable Connecting Disconnected Others)},
+      {"2.1.1.5.7", "7", 6, ["Disconnected"]},
+      {"3.1.1.3.7", "7", 13,
+       [
+         "Data scrubbing",
+         "Creating volume",
+         "Removing volume",
+         "Mounting SSD cache",
+         "Unmounting SSD cache",
+         "Resuming SHR expansion",
+         "Converting SHR to pool",
+         "Migrating SHR-1 to SHR-2",
+         "Unknown"
+       ]},
+      {"105.1.1.3.7", "7", 1, ~w(Normal Poor Disconnected)},
+      {"105.1.1.4.7", "7", 1, ~w(Normal Poor Disconnected)},
+      {"106.3.0", "", 1, ~w(Enabled Disabled)},
+      {"106.5.0", "", 0, ~w(Normal Warning Critical Upgrading Processing)},
+      {"106.6.0", "", 0, ~w(Normal Abnormal Disconnected Empty)}
+    ]
+
+    for {suffix, index, first, labels} <- cases,
+        {state, code} <- Enum.with_index(labels ++ [nil], first) do
+      value = Integer.to_string(code)
+      fact = %{@used | oid: ".1.3.6.1.4.1.6574." <> suffix, oid_index: index, value: value}
+      assert %{value: ^value, state: ^state, unit: nil} = reading(fact, [])
+    end
+  end
+
+  test "Synology storage and space I/O distinguish load, bytes and unrelated columns" do
+    for table <- ["101", "102"], column <- 8..14 do
+      oid = "1.3.6.1.4.1.6574.#{table}.1.1.#{column}.4.7"
+      result = reading(%{@used | oid: oid}, [])
+      assert result.value == "12345"
+
+      case column do
+        load when load in 8..11 -> assert result.unit == "%"
+        bytes when bytes in 12..13 -> assert result.unit == "bytes"
+        14 -> assert is_nil(result.unit)
+      end
+    end
+  end
+
+  test "heartbeat and SMB command measurements retain their native scale" do
+    cases = [{"106.7.0", "", "kB/s"}, {"106.8.0", "", "µs"}, {"111.2.1.4.3", "3", "µs"}]
+
+    for {suffix, index, unit} <- cases do
+      fact = %{@used | oid: "1.3.6.1.4.1.6574." <> suffix, oid_index: index, value: "0"}
+      assert %{unit: ^unit, value: "0", state: nil} = reading(fact, [])
+    end
+  end
+
   test "smb performance tables resolve companion labels only from their own table" do
     tables = [
       {"1.3.6.1.4.1.6574.111.1.1", "cpu0"},

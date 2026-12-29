@@ -28,18 +28,27 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   }
 
   @normal %{"1" => "Normal", "2" => "Failed"}
+  @ebox_power %{"1" => "Normal", "2" => "Poor", "3" => "Disconnected"}
   @states %{
     (@syno <> ".1.1.0") => @normal,
     (@syno <> ".1.3.0") => @normal,
     (@syno <> ".1.4.1.0") => @normal,
     (@syno <> ".1.4.2.0") => @normal,
+    (@syno <> ".1.5.4.0") => %{
+      "1" => "Available",
+      "2" => "Unavailable",
+      "3" => "Connecting",
+      "4" => "Disconnected",
+      "5" => "Others"
+    },
     (@syno <> ".1.8.0") => %{"1" => "Normal", "2" => "Overheating"},
     (@disk <> ".5") => %{
       "1" => "Normal",
       "2" => "Initialized",
       "3" => "Not initialized",
       "4" => "System partition failed",
-      "5" => "Crashed"
+      "5" => "Crashed",
+      "6" => "Disconnected"
     },
     (@disk <> ".13") => %{"1" => "Normal", "2" => "Warning", "3" => "Critical", "4" => "Failing"},
     (@raid <> ".3") => %{
@@ -54,7 +63,16 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       "9" => "Assembling",
       "10" => "Canceling",
       "11" => "Degraded",
-      "12" => "Crashed"
+      "12" => "Crashed",
+      "13" => "Data scrubbing",
+      "14" => "Creating volume",
+      "15" => "Removing volume",
+      "16" => "Mounting SSD cache",
+      "17" => "Unmounting SSD cache",
+      "18" => "Resuming SHR expansion",
+      "19" => "Converting SHR to pool",
+      "20" => "Migrating SHR-1 to SHR-2",
+      "21" => "Unknown"
     },
     (@raid <> ".7") => %{
       "0" => "Unknown",
@@ -67,6 +85,22 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       "7" => "Repairing",
       "8" => "Processing",
       "9" => "Updating firmware"
+    },
+    (@syno <> ".105.1.1.3") => @ebox_power,
+    (@syno <> ".105.1.1.4") => @ebox_power,
+    (@syno <> ".106.3.0") => %{"1" => "Enabled", "2" => "Disabled"},
+    (@syno <> ".106.5.0") => %{
+      "0" => "Normal",
+      "1" => "Warning",
+      "2" => "Critical",
+      "3" => "Upgrading",
+      "4" => "Processing"
+    },
+    (@syno <> ".106.6.0") => %{
+      "0" => "Normal",
+      "1" => "Abnormal",
+      "2" => "Disconnected",
+      "3" => "Empty"
     }
   }
 
@@ -77,6 +111,21 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
     (@disk <> ".6") => "°C",
     (@raid <> ".4") => "bytes",
     (@raid <> ".5") => "bytes",
+    (@syno <> ".101.1.1.8") => "%",
+    (@syno <> ".101.1.1.9") => "%",
+    (@syno <> ".101.1.1.10") => "%",
+    (@syno <> ".101.1.1.11") => "%",
+    (@syno <> ".101.1.1.12") => "bytes",
+    (@syno <> ".101.1.1.13") => "bytes",
+    (@syno <> ".102.1.1.8") => "%",
+    (@syno <> ".102.1.1.9") => "%",
+    (@syno <> ".102.1.1.10") => "%",
+    (@syno <> ".102.1.1.11") => "%",
+    (@syno <> ".102.1.1.12") => "bytes",
+    (@syno <> ".102.1.1.13") => "bytes",
+    (@syno <> ".106.7.0") => "kB/s",
+    (@syno <> ".106.8.0") => "µs",
+    (@syno <> ".111.2.1.4") => "µs",
     (@storage <> ".4") => "bytes",
     (@storage <> ".5") => "allocation units",
     (@storage <> ".6") => "allocation units"
