@@ -37,40 +37,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorActiveIpCrossHandoffTest do
   end
 
   test "concurrent opposite-order IP swaps succeed without dual holders", %{actor: actor} do
-    pairs =
-      for i <- 1..@pair_count do
-        a_id = "xhandoff-a-#{i}-#{Ecto.UUID.generate()}"
-        b_id = "xhandoff-b-#{i}-#{Ecto.UUID.generate()}"
-        ip_a = unique_test_ip()
-        ip_b = unique_test_ip()
-
-        assert :ok =
-                 SyncIngestor.ingest_updates(
-                   [
-                     integration_update(a_id, ip_a, "a-#{i}"),
-                     integration_update(b_id, ip_b, "b-#{i}")
-                   ],
-                   actor: actor
-                 )
-
-        a_uid = device_uid_for_integration!(a_id, actor)
-        b_uid = device_uid_for_integration!(b_id, actor)
-
-        %{
-          a_id: a_id,
-          b_id: b_id,
-          a_uid: a_uid,
-          b_uid: b_uid,
-          ip_a: ip_a,
-          ip_b: ip_b
-        }
-      end
-
-    uids = Enum.flat_map(pairs, fn p -> [p.a_uid, p.b_uid] end)
-
-    on_exit(fn ->
-      cleanup_devices!(uids)
-    end)
+    pairs = seed_pairs!(actor)
 
     # Task 1 swaps A↔B in ascending pair order; task 2 swaps in reverse.
     # That is the lock-order pattern that previously 40P01'd when only release
@@ -106,17 +73,52 @@ defmodule ServiceRadar.Inventory.SyncIngestorActiveIpCrossHandoffTest do
     assert :ok = Task.await(task_fwd, 120_000)
     assert :ok = Task.await(task_rev, 120_000)
 
-    for p <- pairs do
-      {:ok, a} = Device.get_by_uid(p.a_uid, false, actor: actor)
-      {:ok, b} = Device.get_by_uid(p.b_uid, false, actor: actor)
+    # Compare the full list, including any extra holders of a contested IP.
+    expected = Enum.flat_map(pairs, fn p -> [{p.ip_a, p.b_uid}, {p.ip_b, p.a_uid}] end)
+    assert_owners(expected, actor)
+  end
 
-      # Both writers applied the same final swap; no dual holders on either IP.
-      assert a.ip == p.ip_b
-      assert b.ip == p.ip_a
+  defp seed_pairs!(actor) do
+    pairs =
+      for i <- 1..@pair_count do
+        %{
+          a_id: "xhandoff-a-#{i}-#{Ecto.UUID.generate()}",
+          b_id: "xhandoff-b-#{i}-#{Ecto.UUID.generate()}",
+          ip_a: unique_test_ip(),
+          ip_b: unique_test_ip()
+        }
+      end
 
-      assert owner_uids_for_ip(p.ip_a, actor) == [p.b_uid]
-      assert owner_uids_for_ip(p.ip_b, actor) == [p.a_uid]
-    end
+    ids = Enum.flat_map(pairs, fn p -> [p.a_id, p.b_id] end)
+
+    # Resolve any committed rows even if the seed fails. Once both sides are
+    # known, retain their exact UIDs for cleanup independently of the swap.
+    on_exit(:devices, fn -> cleanup_devices!(identifiers(ids, actor)) end)
+
+    updates =
+      Enum.flat_map(Enum.with_index(pairs, 1), fn {p, i} ->
+        [
+          integration_update(p.a_id, p.ip_a, "a-#{i}"),
+          integration_update(p.b_id, p.ip_b, "b-#{i}")
+        ]
+      end)
+
+    assert :ok = SyncIngestor.ingest_updates(updates, actor: actor)
+    seeded = identifiers(ids, actor)
+    on_exit(:devices, fn -> cleanup_devices!(seeded) end)
+
+    assert Enum.sort(Enum.map(seeded, & &1.identifier_value)) == Enum.sort(ids)
+    by_id = Map.new(seeded, &{&1.identifier_value, &1.device_id})
+    assert length(Enum.uniq(Map.values(by_id))) == length(ids)
+
+    pairs =
+      Enum.map(pairs, fn p ->
+        Map.merge(p, %{a_uid: Map.fetch!(by_id, p.a_id), b_uid: Map.fetch!(by_id, p.b_id)})
+      end)
+
+    initial = Enum.flat_map(pairs, fn p -> [{p.ip_a, p.a_uid}, {p.ip_b, p.b_uid}] end)
+    assert_owners(initial, actor)
+    pairs
   end
 
   defp integration_update(integration_id, ip, hostname) do
@@ -131,30 +133,28 @@ defmodule ServiceRadar.Inventory.SyncIngestorActiveIpCrossHandoffTest do
     }
   end
 
-  defp device_uid_for_integration!(integration_id, actor) do
-    {:ok, identifiers} =
-      DeviceIdentifier
-      |> Ash.Query.filter(
-        identifier_type == :integration_id and identifier_value == ^integration_id
-      )
-      |> Ash.read(actor: actor)
-
-    assert [%DeviceIdentifier{device_id: uid}] = List.wrap(identifiers)
-    uid
+  defp identifiers(ids, actor) do
+    DeviceIdentifier
+    |> Ash.Query.filter(identifier_type == :integration_id and identifier_value in ^ids)
+    |> Ash.Query.select([:identifier_value, :device_id])
+    |> Ash.read!(actor: actor)
   end
 
-  defp owner_uids_for_ip(ip, actor) do
-    {:ok, devices} =
+  defp assert_owners(expected, actor) do
+    ips = Enum.map(expected, &elem(&1, 0))
+
+    owners =
       Device
-      |> Ash.Query.filter(ip == ^ip and is_nil(deleted_at))
-      |> Ash.read(actor: actor)
-      |> ServiceRadar.Ash.Page.unwrap()
+      |> Ash.Query.filter(ip in ^ips and is_nil(deleted_at))
+      |> Ash.Query.select([:uid, :ip])
+      |> ServiceRadar.Ash.Page.stream!(actor: actor)
+      |> Enum.map(&{&1.ip, &1.uid})
 
-    devices |> Enum.map(& &1.uid) |> Enum.sort()
+    assert Enum.sort(owners) == Enum.sort(expected)
   end
 
-  defp cleanup_devices!(uids) do
-    uids = Enum.uniq(uids)
+  defp cleanup_devices!(identifiers) do
+    uids = Enum.map(identifiers, & &1.device_id)
 
     Repo.query!("DELETE FROM platform.device_identifiers WHERE device_id = ANY($1::text[])", [
       uids
