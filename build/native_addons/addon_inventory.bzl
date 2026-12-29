@@ -30,6 +30,7 @@ ADDON_BUNDLES = [
             ("addon.yaml", "//addons/webhook:addon.yaml"),
             ("config.schema.json", "//addons/webhook:config.schema.json"),
         ],
+        "pushed_artifact_tarball": True,
     },
     # NOTE: the advisory-producer add-on was retired and local advisory feeds
     # were later replaced by the external vulnerability service client in
