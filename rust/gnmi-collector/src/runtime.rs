@@ -2693,8 +2693,7 @@ async fn drive_subscription_with_credentials(
         };
         if cred_lease.is_expired(now) {
             sub.close(publisher);
-            let _ =
-                sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
+            let _ = sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
             return SessionLoopOutcome::CredentialRevokedOrExpired;
         }
         sync_sleep(lease_sleep.as_mut(), &mut lease_armed_at, Some(lease_dl));
