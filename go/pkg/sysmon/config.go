@@ -70,11 +70,12 @@ type Config struct {
 	// Without explicit roots only the hierarchy root is sampled. Roots
 	// name subtrees under /sys/fs/cgroup. Globs match hierarchy paths,
 	// e.g. /system.slice/*.service, and exclusions prune entire subtrees.
-	CollectCgroups bool     `json:"collect_cgroups,omitempty"`
-	CgroupRoots    []string `json:"cgroup_roots,omitempty"`
-	CgroupInclude  []string `json:"cgroup_include,omitempty"`
-	CgroupExclude  []string `json:"cgroup_exclude,omitempty"`
-	CgroupLimit    int      `json:"cgroup_limit,omitempty"`
+	CollectCgroups  bool     `json:"collect_cgroups,omitempty"`
+	CgroupRoots     []string `json:"cgroup_roots,omitempty"`
+	CgroupInclude   []string `json:"cgroup_include,omitempty"`
+	CgroupExclude   []string `json:"cgroup_exclude,omitempty"`
+	CgroupLimit     int      `json:"cgroup_limit,omitempty"`
+	cgroupDecodeErr error
 
 	// ProcessLimit bounds the number of process metrics retained per sample.
 	// Values <= 0 collect every process.

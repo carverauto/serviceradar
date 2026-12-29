@@ -116,17 +116,18 @@ func computeConfigHash(cfg sysmon.Config) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// Start the refresh loop for both normal startup and gateway enablement
-// after disabled boot. The caller holds s.mu.
+// Start one watcher per service lifetime, including a disabled boot.
+// The caller holds s.mu.
 func (s *SysmonService) startConfigRefresh(ctx context.Context) {
-	s.stopRefresh = make(chan struct{})
+	s.runCtx, s.stopRefresh = context.WithCancel(ctx)
 	s.refreshDone = make(chan struct{})
-	go s.configRefreshLoop(ctx)
+	s.started = true
+	go s.configRefreshLoop(s.runCtx, s.refreshDone)
 }
 
 // configRefreshLoop periodically checks for config updates.
-func (s *SysmonService) configRefreshLoop(ctx context.Context) {
-	defer close(s.refreshDone)
+func (s *SysmonService) configRefreshLoop(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
 
 	// Add jitter to avoid thundering herd
 	jitter := time.Duration(rand.Int63n(int64(refreshJitterMax)))
@@ -144,9 +145,6 @@ func (s *SysmonService) configRefreshLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			s.logger.Debug().Msg("Config refresh loop stopping due to context cancellation")
-			return
-		case <-s.stopRefresh:
-			s.logger.Debug().Msg("Config refresh loop stopping due to stop signal")
 			return
 		case <-ticker.C:
 			s.checkConfigUpdate()
@@ -241,6 +239,10 @@ func (s *SysmonService) ApplyRemoteConfig(config sysmon.Config) error {
 }
 
 func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) error {
+	if s.runCtx != nil && s.runCtx.Err() != nil {
+		return s.runCtx.Err()
+	}
+
 	newHash := computeConfigHash(config)
 	if s.configSource == source && s.configHash == newHash {
 		return nil
@@ -262,13 +264,19 @@ func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) e
 			return fmt.Errorf("failed to create sysmon collector: %w", err)
 		}
 
-		if err := collector.Start(context.Background()); err != nil {
+		ctx := s.runCtx
+		if ctx == nil {
+			// A gateway profile may also initialize a service before Start.
+			ctx = context.Background()
+		}
+		if err := collector.Start(ctx); err != nil {
 			return fmt.Errorf("failed to start sysmon collector: %w", err)
 		}
 
 		s.collector = collector
-		s.startConfigRefresh(context.Background())
-		s.started = true
+		if !s.started {
+			s.startConfigRefresh(ctx)
+		}
 	}
 
 	s.config = parsed

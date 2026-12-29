@@ -266,13 +266,21 @@ func (c *DefaultCollector) Collect(ctx context.Context) (*MetricSample, error) {
 	// Update timestamp to reflect collection completion
 	sample.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 
-	// Store as latest and add to buffer
+	return c.storeSample(config, sample), nil
+}
+
+// CPU sampling may block across a reconfiguration. Reconfigure installs
+// a new immutable snapshot, so an older cycle can no longer publish data
+// after the operator disables sampling or switches workload sources.
+func (c *DefaultCollector) storeSample(config *ParsedConfig, sample *MetricSample) *MetricSample {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.config != config {
+		return nil
+	}
 	c.latest = sample
 	c.buffer.Write(sample)
-	c.mu.Unlock()
-
-	return sample, nil
+	return sample
 }
 
 // InjectSpike writes `count` synthetic spike samples for `metric` ("cpu" or

@@ -183,7 +183,7 @@ func TestDockerSnapshotUsesOriginalTimeOnceAndEnforcesTransitionCutoff(t *testin
 	require.True(t, foundCgroup)
 }
 
-func TestDockerSnapshotBufferedMixedDrainSkipsAndAdvancesCutoff(t *testing.T) {
+func TestDockerSnapshotOverlappingBufferedCgroupStaysSuppressed(t *testing.T) {
 	dir := t.TempDir()
 	id := strings.Repeat("d", 64)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "workload-identity-snapshot.path"), []byte(filepath.Join(dir, "latest.json")), 0600))
@@ -210,9 +210,10 @@ func TestDockerSnapshotBufferedMixedDrainSkipsAndAdvancesCutoff(t *testing.T) {
 		config:    &sysmon.ParsedConfig{Enabled: true, CollectCgroups: false},
 	}
 
-	// Buffered cgroup sample followed by a host-only sample must neither attach
-	// Docker metrics to this drain nor allow the pre-drain snapshot on the next drain.
+	// The cgroup observation overlaps this Docker row, even though the
+	// snapshot was completed later. The row stays ineligible after the drain.
 	mixed := syntheticSysmonSamples(2)
+	mixed[0].Timestamp = time.Unix(0, observed).UTC().Format(time.RFC3339Nano)
 	mixed[0].Cgroups = []sysmon.CgroupMetric{{
 		Path: "/buffered.slice", ResetAnchor: "boot:1:2",
 		Gauges: map[string]uint64{"memory.current": 64},

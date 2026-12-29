@@ -79,9 +79,10 @@ type SysmonService struct {
 	dockerCutoff          int64
 
 	// Config refresh
-	rawConfig    sysmon.Config // Original config for hash comparison
-	configHash   string        // Hash of current config for change detection
-	stopRefresh  chan struct{} // Signal to stop refresh loop
+	rawConfig    sysmon.Config   // Original config for hash comparison
+	configHash   string          // Hash of current config for change detection
+	runCtx       context.Context // Lifetime shared by refresh and collectors enabled after boot
+	stopRefresh  context.CancelFunc
 	refreshDone  chan struct{} // Signal that refresh loop has stopped
 	configSource string        // Host settings source, independent of local cgroup selectors
 
@@ -146,13 +147,16 @@ func (s *SysmonService) Start(ctx context.Context) error {
 		config, source = s.loadConfig()
 	}
 
-	// Check if sysmon is enabled
+	// Keep watching for local enablement without parsing unused sampling
+	// options or creating a collector while disabled.
 	if !config.Enabled {
-		s.recordCgroupCutoffLocked(s.config, nil)
-		s.config = nil
+		disabled := &sysmon.ParsedConfig{Enabled: false}
+		s.recordCgroupCutoffLocked(s.config, disabled)
+		s.config = disabled
 		s.rawConfig = config
 		s.configHash = computeConfigHash(config)
 		s.configSource = source
+		s.startConfigRefresh(ctx)
 		s.logger.Info().Msg("Sysmon is disabled in configuration")
 		return nil
 	}
@@ -189,7 +193,6 @@ func (s *SysmonService) Start(ctx context.Context) error {
 
 	s.startConfigRefresh(ctx)
 
-	s.started = true
 	s.logger.Info().
 		Str("source", source).
 		Str("config_hash", s.configHash[:min(8, len(s.configHash))]).
@@ -214,27 +217,23 @@ func (s *SysmonService) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	// Mark as stopping to prevent concurrent Stop() calls from re-entering
-	// and attempting to close an already-closed channel
+	// Detach this run before waiting. A subsequent disabled start must
+	// never return samples from, or reconfigure, a stopped collector.
 	s.started = false
-
-	// Stop the config refresh loop
 	if s.stopRefresh != nil {
-		close(s.stopRefresh)
+		s.stopRefresh()
 	}
+	done, collector := s.refreshDone, s.collector
+	s.collector = nil
+	s.recordCgroupCutoffLocked(s.config, nil)
 	s.mu.Unlock()
 
-	awaitConfigRefreshLoop(ctx, s.refreshDone, s.logger, "Timeout waiting for config refresh loop to stop")
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.collector != nil {
-		if err := s.collector.Stop(); err != nil {
+	awaitConfigRefreshLoop(ctx, done, s.logger, "Timeout waiting for config refresh loop to stop")
+	if collector != nil {
+		if err := collector.Stop(); err != nil {
 			return fmt.Errorf("failed to stop sysmon collector: %w", err)
 		}
 	}
-	s.recordCgroupCutoffLocked(s.config, nil)
 
 	s.logger.Info().Msg("Sysmon service stopped")
 	return nil
@@ -247,7 +246,7 @@ func (s *SysmonService) GetStatus(ctx context.Context) (*proto.StatusResponse, e
 
 	start := time.Now()
 
-	if !s.started || s.collector == nil {
+	if !s.enabledLocked() || s.collector == nil {
 		return &proto.StatusResponse{
 			Available:    false,
 			ServiceName:  SysmonServiceName,
@@ -342,7 +341,11 @@ func (s *SysmonService) collectorOptions() []sysmon.CollectorOption {
 func (s *SysmonService) IsEnabled() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.started && s.config != nil && s.config.Enabled
+	return s.enabledLocked()
+}
+
+func (s *SysmonService) enabledLocked() bool {
+	return s.started && s.config != nil && s.config.Enabled && (s.runCtx == nil || s.runCtx.Err() == nil)
 }
 
 // GetLatestSample returns the most recent metric sample.

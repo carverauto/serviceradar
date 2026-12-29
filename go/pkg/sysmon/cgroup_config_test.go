@@ -102,6 +102,7 @@ func TestConfigUnmarshalIsolatesWrongTypedCgroupFields(t *testing.T) {
 		{"cgroup_include", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_include":123}`},
 		{"cgroup_exclude", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_exclude":{}}`},
 		{"cgroup_limit", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_limit":"32"}`},
+		{"cgroup_limit", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_limit":123456789012345678901234567890}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -114,6 +115,19 @@ func TestConfigUnmarshalIsolatesWrongTypedCgroupFields(t *testing.T) {
 			}
 			if cfg.CollectCgroups || len(cfg.CgroupRoots) != 0 || len(cfg.CgroupInclude) != 0 || len(cfg.CgroupExclude) != 0 || cfg.CgroupLimit != 0 {
 				t.Fatalf("malformed cgroup fields not cleared: %+v", cfg)
+			}
+			err := cfg.CgroupDecodeError()
+			if err == nil || !strings.Contains(err.Error(), tc.name) {
+				t.Fatalf("expected a nonfatal diagnostic for %s, got %v", tc.name, err)
+			}
+			if strings.Contains(err.Error(), "123456789012345678901234567890") {
+				t.Fatal("diagnostic includes the raw JSON number")
+			}
+			if err := json.Unmarshal([]byte(`{"collect_cgroups":true,"cgroup_limit":4}`), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.CgroupDecodeError() != nil || !cfg.CollectCgroups || cfg.CgroupLimit != 4 {
+				t.Fatalf("valid configuration did not recover after a malformed field: %+v", cfg)
 			}
 		})
 	}

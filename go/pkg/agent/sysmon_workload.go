@@ -97,40 +97,49 @@ func (s *SysmonService) advanceDockerCutoffLocked(ts int64) {
 }
 
 func (s *SysmonService) recordCgroupCutoffLocked(prev, next *sysmon.ParsedConfig) {
-	if prev != nil && prev.Enabled && prev.CollectCgroups && (next == nil || !next.Enabled || !next.CollectCgroups) {
+	// A Docker scan may span an interval where sysmon was disabled or
+	// cgroups owned coverage. Only rows observed after the switch qualify.
+	if prev == nil {
+		return
+	}
+	if next == nil || !next.Enabled || (!next.CollectCgroups && (!prev.Enabled || prev.CollectCgroups)) {
 		s.advanceDockerCutoffLocked(time.Now().UnixNano())
 	}
 }
 
-func hasCgroupSamples(samples []*sysmon.MetricSample) bool {
-	for _, sample := range samples {
-		if sample != nil && len(sample.Cgroups) > 0 {
-			return true
+// Record coverage even when the service has since been disabled. A late
+// drain must not discard fresh Docker data collected after the switch.
+func (s *SysmonService) dockerSampleIndexLocked(samples []*sysmon.MetricSample, now time.Time) int {
+	index := -1
+	for i, sample := range samples {
+		if sample == nil {
+			continue
+		}
+		if len(sample.Cgroups) == 0 {
+			index = i
+			continue
+		}
+
+		index = -1
+		for _, group := range sample.Cgroups {
+			at := group.ObservedAtUnixNano
+			if at == 0 {
+				at = parseMetricTimeNano(sample.Timestamp, now)
+			}
+			if at <= uint64(now.UnixNano()) {
+				s.advanceDockerCutoffLocked(int64(at))
+			}
 		}
 	}
-	return false
+	return index
 }
 
 // Drain hands ownership to the edge queue. A retry reuses the original sample
 // and timestamp. Never mutate a sample that Latest may still be serving.
 func (s *SysmonService) appendDockerResources(samples []*sysmon.MetricSample) {
 	now := time.Now()
-	if s.config == nil || !s.config.Enabled {
-		return
-	}
-	if s.config.CollectCgroups {
-		s.advanceDockerCutoffLocked(now.UnixNano())
-		return
-	}
-	if len(samples) == 0 {
-		return
-	}
-	if hasCgroupSamples(samples) {
-		s.advanceDockerCutoffLocked(now.UnixNano())
-		return
-	}
-	index := len(samples) - 1
-	if samples[index] == nil {
+	index := s.dockerSampleIndexLocked(samples, now)
+	if s.config == nil || !s.config.Enabled || s.config.CollectCgroups || index < 0 {
 		return
 	}
 	path := filepath.Join(filepath.Dir(workloadSnapshotPath(s.configDir)), "resource-metrics.json")
@@ -166,12 +175,14 @@ func withLocalCgroups(config, local sysmon.Config) sysmon.Config {
 // prevent the gateway from disabling sysmon. Validate this optional portion
 // independently from host settings, which may be supplied by another source.
 func (s *SysmonService) validateLocalCgroups(cfg sysmon.Config) sysmon.Config {
-	if cfg.CollectCgroups {
+	err := cfg.CgroupDecodeError()
+	if err == nil && cfg.CollectCgroups {
 		scope := withLocalCgroups(sysmon.Config{}, cfg)
-		if _, err := scope.Parse(); err != nil {
-			s.logger.Warn().Err(err).Msg("Ignoring invalid local cgroup settings")
-			return withLocalCgroups(cfg, sysmon.Config{})
-		}
+		_, err = scope.Parse()
+	}
+	if err != nil {
+		s.logger.Warn().Err(err).Msg("Ignoring invalid local cgroup settings")
+		return withLocalCgroups(cfg, sysmon.Config{})
 	}
 	return cfg
 }

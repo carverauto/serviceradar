@@ -38,6 +38,7 @@ go_test(
     srcs = [
         "cgroup_config_test.go",
         "cgroup_linux_test.go",
+        "collector_reconfigure_test.go",
         "collector_test.go",
         "process_test.go",
     ],

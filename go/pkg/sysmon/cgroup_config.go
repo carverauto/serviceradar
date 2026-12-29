@@ -80,7 +80,14 @@ func validCgroupSelector(s string, root bool) bool {
 	return err == nil
 }
 
+// CgroupDecodeError reports a rejected workload field without invalidating
+// independently decoded host settings.
+func (c *Config) CgroupDecodeError() error {
+	return c.cgroupDecodeErr
+}
+
 func (c *Config) UnmarshalJSON(data []byte) error {
+	c.cgroupDecodeErr = nil
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return nil
 	}
@@ -96,51 +103,30 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	if err := c.unmarshalCgroupFields(raw.CollectCgroups, raw.CgroupRoots, raw.CgroupInclude, raw.CgroupExclude, raw.CgroupLimit); err != nil {
+	for _, field := range []struct {
+		name  string
+		value json.RawMessage
+		dst   any
+		want  string
+	}{
+		{"collect_cgroups", raw.CollectCgroups, &c.CollectCgroups, "a boolean"},
+		{"cgroup_roots", raw.CgroupRoots, &c.CgroupRoots, "an array of strings"},
+		{"cgroup_include", raw.CgroupInclude, &c.CgroupInclude, "an array of strings"},
+		{"cgroup_exclude", raw.CgroupExclude, &c.CgroupExclude, "an array of strings"},
+		{"cgroup_limit", raw.CgroupLimit, &c.CgroupLimit, "an integer"},
+	} {
+		if len(field.value) == 0 || json.Unmarshal(field.value, field.dst) == nil {
+			continue
+		}
+		// JSON type errors may include the input value. Keep only the field
+		// and expected type, and discard the entire workload scope.
+		c.cgroupDecodeErr = fmt.Errorf("%w: %s must be %s", errInvalidCgroupConfig, field.name, field.want)
 		c.CollectCgroups = false
 		c.CgroupRoots = nil
 		c.CgroupInclude = nil
 		c.CgroupExclude = nil
 		c.CgroupLimit = 0
+		break
 	}
-	return nil
-}
-
-func (c *Config) unmarshalCgroupFields(collect, roots, include, exclude, limit json.RawMessage) error {
-	collectCgroups := c.CollectCgroups
-	cgroupRoots := c.CgroupRoots
-	cgroupInclude := c.CgroupInclude
-	cgroupExclude := c.CgroupExclude
-	cgroupLimit := c.CgroupLimit
-	if len(collect) > 0 {
-		if err := json.Unmarshal(collect, &collectCgroups); err != nil {
-			return err
-		}
-	}
-	if len(roots) > 0 {
-		if err := json.Unmarshal(roots, &cgroupRoots); err != nil {
-			return err
-		}
-	}
-	if len(include) > 0 {
-		if err := json.Unmarshal(include, &cgroupInclude); err != nil {
-			return err
-		}
-	}
-	if len(exclude) > 0 {
-		if err := json.Unmarshal(exclude, &cgroupExclude); err != nil {
-			return err
-		}
-	}
-	if len(limit) > 0 {
-		if err := json.Unmarshal(limit, &cgroupLimit); err != nil {
-			return err
-		}
-	}
-	c.CollectCgroups = collectCgroups
-	c.CgroupRoots = cgroupRoots
-	c.CgroupInclude = cgroupInclude
-	c.CgroupExclude = cgroupExclude
-	c.CgroupLimit = cgroupLimit
 	return nil
 }
