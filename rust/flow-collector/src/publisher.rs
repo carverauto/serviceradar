@@ -604,10 +604,8 @@ impl Publisher {
         Ok(())
     }
 
-    /// Publish `batch` (if any) then one chunk of `retry_q`, updating readiness
-    /// and retry schedule from pass stats. Returns `true` when the pass left
-    /// publishing blocked for this loop iteration (disconnect, missing stream,
-    /// active quarantine, or unready publisher).
+    /// Process either a fresh batch or one retry chunk. A `true` result blocks
+    /// a follow-up pass in this iteration, even if stream recovery succeeded.
     #[allow(clippy::too_many_arguments)]
     async fn handle_publish_pass(
         &mut self,

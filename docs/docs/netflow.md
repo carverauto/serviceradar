@@ -56,6 +56,15 @@ embedded flow and attribution messages. It merges valid occurrences using
 the last value supplied for each scalar field and concatenates AS path
 entries and BGP communities in wire order.
 
+If a publish acknowledgement is uncertain, the flow collector finishes the
+current group and pauses both new publishes and retries until it reconnects
+and verifies stream ownership. Time spent waiting for the acknowledgement
+counts against the retry limit derived from the stream's deduplication window.
+The collector drops expired batches to avoid publishing duplicates.
+
+Both a missing stream (JetStream error `10059`) and an expected-stream
+mismatch (`10060`) stop subsequent groups and trigger stream recovery.
+
 The NetFlow dashboard and `in:flows` require warehouse reads. The dashboard
 throughput sparkline and device Flows-tab presence probes also route through
 `Readers`: without the warehouse, the sparkline renders empty and the probes

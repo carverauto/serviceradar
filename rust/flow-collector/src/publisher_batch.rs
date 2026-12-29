@@ -34,7 +34,8 @@ pub(crate) struct PendingPublish {
     pub(crate) content_type: Option<&'static str>,
     /// UDP accept / first channel enqueue (never-attempted TTL basis).
     pub(crate) ingress_at: Instant,
-    /// When the message was first attempted on the publishing socket.
+    /// Submission time of the first retained attempt, including the ACK wait
+    /// in the deduplication budget.
     pub(crate) first_attempt_at: Option<Instant>,
     /// Sticky: once an ACK was ambiguous, never switch to never-attempted TTL
     /// (a later definitive negative must not clear the uncertainty horizon).
