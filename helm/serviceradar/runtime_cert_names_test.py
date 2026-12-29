@@ -24,7 +24,7 @@ LEAF_HOST = "leaf.example.com"
 GATEWAY_HOST = "gateway.example.com"
 
 
-def render(leaf_host="", gateway_host="", media_worker=False):
+def render(leaf_host="", gateway_host="", media_worker=False, collector_enrollment=False):
     text = SCRIPT.read_text(encoding="utf-8")
     text = text.replace("{{ .Release.Namespace }}", "example")
     text = text.replace(
@@ -37,6 +37,12 @@ def render(leaf_host="", gateway_host="", media_worker=False):
         text,
     )
     text = text.replace("{{ .Values.agentGateway.publicHostname }}", gateway_host)
+    text = re.sub(
+        r'\n?\{\{- if ne "true" \(include "serviceradar\.collectorEnrollmentEnabled" \.\) \}\}(.*?)\n?\{\{- end \}\}',
+        lambda m: "" if collector_enrollment else m.group(1),
+        text,
+        flags=re.DOTALL,
+    )
     text = re.sub(
         r'\n?\{\{- if eq \(include "serviceradar\.vantageEnabled" \.\) "true" \}\}(.*?)\n?\{\{- end \}\}',
         lambda m: m.group(1) if media_worker else "",
