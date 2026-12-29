@@ -36,13 +36,13 @@ import (
 )
 
 // Offline fixture access shares the production facade, but never a live writer.
-// Restart appends logs so outage probes retain their original byte offsets.
+// Start after Close, including on the first write before any agent has run.
 func (h *harness) withAgentStorage(t *testing.T, visit func(*agent.RecordSpool)) {
 	t.Helper()
 	h.agent.Stop()
 	defer func() {
-		if err := h.agent.Restart(); err != nil {
-			t.Errorf("restart agent after offline storage access: %v", err)
+		if err := h.agent.Start(); err != nil {
+			t.Errorf("start agent after offline storage access: %v", err)
 		}
 	}()
 	storage, err := openFixtureStorage(h.agent.SpoolDir)
@@ -257,7 +257,7 @@ func TestOfflineFixtureAppearsInAgentGenerationInventory(t *testing.T) {
 	}
 }
 
-// The fixture writer depends on Stop reaping the former process and Restart
+// The fixture writer depends on Stop reaping the former process and Start
 // preserving log offsets. A small process exercises those OS boundaries without
 // pretending to exercise the real agent/gateway protocol.
 func TestAgentRestartReapsProcessAndPreservesLogs(t *testing.T) {
@@ -266,11 +266,24 @@ func TestAgentRestartReapsProcessAndPreservesLogs(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho started\nexec sleep 60\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	process := &AgentProcess{binaryPath: binary, workDir: dir, stdoutPath: filepath.Join(dir, "stdout.log"), stderrPath: filepath.Join(dir, "stderr.log")}
+	process, err := PrepareAgent(binary, dir, "127.0.0.1:12345", "gateway.example.test",
+		"fixture-agent", "ca.pem", "agent.pem", "agent-key.pem", agentPollInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer process.Stop()
+	if process.cmd != nil {
+		t.Fatal("agent can send Hello before the fixture registers its identity")
+	}
+	h := &harness{agent: process}
 	for starts := 1; starts <= 2; starts++ {
-		if err := process.Restart(); err != nil {
-			t.Fatal(err)
+		h.withAgentStorage(t, func(*agent.RecordSpool) {
+			if process.cmd != nil {
+				t.Fatal("agent running during offline fixture access")
+			}
+		})
+		if process.cmd == nil {
+			t.Fatal("agent did not start after the spool closed")
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for {
