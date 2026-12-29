@@ -53,8 +53,8 @@ pub(super) fn apply_metadata_identity_filter<'a>(
 
     for value in values {
         if keys == LOG_DEVICE_IDENTITY_KEYS && device_id_field(&filter.field) {
-            // Device pages query device_id:<uid>. Attribute ILIKE over last_24h
-            // logs times out; match syslog source columns and inventory IPs only.
+            // Scanning attributes with ILIKE can time out over the device
+            // page's last_24h window. Resolve identities through inventory.
             clauses.push(device_inventory_identity_clause(&value));
         } else {
             clauses.push(metadata_identity_clause(&value, keys));

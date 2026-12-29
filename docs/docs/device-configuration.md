@@ -22,7 +22,12 @@ The device details page groups enrichment metadata by source instead of dumping 
 
 Redundant alias summaries and opaque "additional metadata keys" counts are intentionally hidden. IP aliases are shown in the dedicated IP Aliases table, and raw/debug payload keys stay out of the details card.
 
-The Logs tab runs a bounded `in:logs device_id:"..." time:last_24h` SRQL query and shows a zero-row state immediately while the query completes. Use the "Open full logs view" link when operators need broader log filtering.
+The **Logs** tab searches the last 24 hours using the
+[SRQL device filter](./srql-language-reference.md#logs) and separate
+`source` and `source_ip` queries for known device names and addresses.
+When the device has a non-IP hostname, the tab also searches
+`service_name` for that hostname. The tab initially shows zero rows while
+the queries run. Use "Open full logs view" for broader filtering.
 
 Provider-neutral northbound action results are shown in the device Action History section for users with `northbound.actions.view`. Retained Ansible-provider invocations are excluded; canonical Ansible evidence appears only in the Ansible Operations history under `ansible.runs.view`. Launch feedback should direct operators to Action History, and target summaries should omit nil or unavailable fields.
 
