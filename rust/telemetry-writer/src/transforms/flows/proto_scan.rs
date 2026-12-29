@@ -74,14 +74,30 @@ fn read_ip_bytes<'a>(r: &mut wire::WireReader<'a>) -> Result<&'a [u8], wire::Wir
 }
 
 #[inline]
-fn validate_packed_varints(bytes: &[u8]) -> Result<bool, wire::WireError> {
+fn checked_u32(value: u64) -> Result<u32, wire::WireError> {
+    u32::try_from(value).map_err(|_| wire::WireError::new("FlowMessage uint32 overflow"))
+}
+
+#[inline]
+fn validate_enum(value: u64) -> Result<(), wire::WireError> {
+    // Proto3 enums are open int32s. Negative values are sign-extended to 64 bits.
+    i32::try_from(value.cast_signed())
+        .map(|_| ())
+        .map_err(|_| wire::WireError::new("FlowMessage enum overflow"))
+}
+
+#[inline]
+fn validate_packed_varints(tag: u32, bytes: &[u8]) -> Result<(), wire::WireError> {
     let mut pr = wire::WireReader::new(bytes);
-    let mut any = false;
     while !pr.is_eof() {
-        let _ = pr.read_varint()?;
-        any = true;
+        let value = pr.read_varint()?;
+        if tag == 103 {
+            validate_enum(value)?;
+        } else {
+            checked_u32(value)?;
+        }
     }
-    Ok(any)
+    Ok(())
 }
 
 #[inline(always)]
@@ -97,6 +113,7 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
             let value = r.read_varint()?;
             match tag {
                 1 => {
+                    validate_enum(value)?;
                     f.flow_type = value;
                     saw_flow_field = true;
                 }
@@ -106,14 +123,14 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
                 }
                 9 => f.bytes = value,
                 10 => f.packets = value,
-                14 => f.src_as = value as u32,
-                15 => f.dst_as = value as u32,
+                14 => f.src_as = checked_u32(value)?,
+                15 => f.dst_as = checked_u32(value)?,
                 18 => {
-                    f.in_if = value as u32;
+                    f.in_if = checked_u32(value)?;
                     saw_flow_field = true;
                 }
                 19 => {
-                    f.out_if = value as u32;
+                    f.out_if = checked_u32(value)?;
                     saw_flow_field = true;
                 }
                 20 => {
@@ -132,7 +149,7 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
                     saw_flow_field = true;
                 }
                 26 => {
-                    f.tcp_flags = value as u32;
+                    f.tcp_flags = checked_u32(value)?;
                     saw_flow_field = true;
                 }
                 27 => {
@@ -172,8 +189,13 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
                     saw_flow_field = true;
                 }
                 102 => {
+                    checked_u32(value)?;
                     f.has_as_path = true;
                     saw_flow_field = true;
+                }
+                103 => validate_enum(value)?,
+                4 | 13 | 16 | 17 | 23..=25 | 29..=38 | 70 | 71 | 80 | 81 | 101 | 104 | 106 => {
+                    checked_u32(value)?;
                 }
                 6 | 7 | 11 | 12 | 82 | 100 | 105 | 107 => {
                     return Err(wire::WireError::new(
@@ -209,9 +231,10 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
                     saw_flow_field = true;
                 }
             }
-            (102, wire::WIRE_LEN_DELIM) => {
+            (80 | 81 | 101..=104, wire::WIRE_LEN_DELIM) => {
                 let packed = r.read_len_delimited()?;
-                if validate_packed_varints(packed)? {
+                validate_packed_varints(tag, packed)?;
+                if tag == 102 && !packed.is_empty() {
                     f.has_as_path = true;
                     saw_flow_field = true;
                 }
@@ -220,13 +243,10 @@ pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, 
                 f.protocol_name = r.read_str()?;
                 saw_flow_field = true;
             }
-            (12 | 80 | 81 | 82 | 101 | 103 | 104 | 105, wire::WIRE_LEN_DELIM) => {
+            (12 | 82 | 105, wire::WIRE_LEN_DELIM) => {
                 let _ = r.read_len_delimited()?;
             }
-            (
-                1 | 3 | 4 | 6 | 7 | 9..=38 | 70 | 71 | 80..=82 | 100..=107 | 110..=116,
-                _,
-            ) => {
+            (1 | 3 | 4 | 6 | 7 | 9..=38 | 70 | 71 | 80..=82 | 100..=107 | 110..=116, _) => {
                 return Err(wire::WireError::new(
                     "unexpected wire type for FlowMessage field",
                 ));
@@ -272,7 +292,9 @@ pub(super) fn scan_attributed_flow<'a>(
         }
     }
     if event_type != ATTRIBUTED_EVENT_TYPE {
-        return Err(wire::WireError::new("unexpected attributed flow event_type"));
+        return Err(wire::WireError::new(
+            "unexpected attributed flow event_type",
+        ));
     }
     let Some(fb) = flow_bytes else {
         return Err(wire::WireError::new("missing flow in attributed envelope"));
@@ -318,6 +340,7 @@ pub(super) fn scan_attributed_flow<'a>(
     Ok((flow, attr))
 }
 
+// Called only after scan_flow_message validated all packed and unpacked values.
 pub(super) fn write_packed_u32_field_json(bytes: &[u8], field_num: u32, dst: &mut String) {
     dst.push('[');
     let mut r = wire::WireReader::new(bytes);
