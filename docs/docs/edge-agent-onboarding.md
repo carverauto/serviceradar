@@ -277,14 +277,25 @@ Unlike embedded SNMP polling, high-frequency gNMI streaming runs in the
 dedicated `serviceradar-gnmi-collector` daemon enrolled into a `hub` or site
 `local-leaf` pool (single collector or HA pair):
 
-1. Create an onboarding package for `gnmi` (`ManagedComponent` type
-   `gnmi-collector`, `CollectorPackage` `:gnmi`) bound to a host agent:
+1. Create a collector package (or 2-replica HA pair) for `gnmi`
+   (`ManagedComponent` type `gnmi-collector`, `CollectorPackage` `:gnmi`) via
+   `srctl collector create` (use `--target-nats hub` without `--edge-site` for
+   central hub pools):
 
    ```bash
-   srctl edge package create --label "site-east-gnmi-01" --component-type gnmi --site "site-east"
+   srctl collector create \
+     --collector-type gnmi \
+     --pool-id "pool-east-01" \
+     --target-nats local-leaf \
+     --edge-site "site-east" \
+     --ha-pair \
+     --core-url https://<SERVICERADAR_HOST> \
+     --api-key "<api-key>"
    ```
 
-2. Enroll the host with `srctl enroll --core-url https://<SERVICERADAR_HOST> --token "collectorpkg-v2:<token>"`.
+2. Enroll each replica host with `srctl enroll --core-url https://<SERVICERADAR_HOST> --token "collectorpkg-v2:<token>"`
+   (or `srctl collector enroll --collector-type gnmi --pool-id "pool-east-01" --target-nats local-leaf --edge-site "site-east" --core-url https://<SERVICERADAR_HOST> --token "collectorpkg-v2:<token>"`
+   to also write `gnmi-collector.env` and `gnmi-collector.json`).
    Collectors on a `local-leaf` site read desired targets from a local
    JetStream mirror of `KV_serviceradar-gnmi-desired`, coordinate 128-block
    leases locally in `KV_gnmi_block_leases`, and redeem device credentials into

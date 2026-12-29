@@ -181,7 +181,48 @@ in the credentials directory and sets mode `0600` on it and any bundled private 
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 
-## `edge package` — onboarding package management
+## `collector` -- gNMI pool provisioning, rendering, and enrollment
+
+Provisions, renders, or enrolls collector bundles (including `gnmi` single-node,
+`--replicas <N>`, and active-active `--ha-pair` pools against either `hub` or
+`local-leaf` NATS topologies).
+
+```bash
+srctl collector create --collector-type gnmi --pool-id pool-east-01 --target-nats local-leaf --edge-site site-east --ha-pair --core-url https://serviceradar.example.com --api-key "<api-key>"
+srctl collector render --collector-type gnmi --pool-id pool-hub-01 --target-nats hub --ha-pair --config-dir /etc/serviceradar --output env
+srctl collector enroll --collector-type gnmi --pool-id pool-east-01 --target-nats local-leaf --edge-site site-east --core-url https://serviceradar.example.com --token "collectorpkg-v2:<token>"
+```
+
+| Subcommand | Purpose |
+|------------|---------|
+| `create` | Provision collector package(s) via `/api/admin/collectors` (requires `--api-key` or `--bearer`), emit `collectorpkg-v2` tokens, and optionally write `gnmi-collector.env` / `gnmi-collector.json` when `--config-dir` is specified. |
+| `render` | Render `gnmi-collector.env` and `gnmi-collector.json` locally (`text`, `json`, or `env` output) without calling Core API. |
+| `enroll` | Redeem a `collectorpkg-v2` `--token` and install pool configuration (or provision via `--api-key`/`--bearer` when `--token` is omitted). |
+
+| Flag | Description |
+|------|-------------|
+| `--collector-type` | Collector type (`gnmi`, `gnmi-collector`, `flowgger`, `trapd`, `netflow`, `sflow`, `otel`, `falcosidekick`, `bmp`; default `gnmi`). |
+| `--pool-id` | Collector pool identifier (defaults to `pool-hub-01` for `hub` or `pool-<edge-site>` for `local-leaf`). |
+| `--replica-id` | Collector replica identifier (or prefix when `--replicas > 1`). |
+| `--target-nats` | Target NATS topology: `hub` or `local-leaf` (default `hub`). |
+| `--edge-site` | Edge site ID or slug (required when `--target-nats local-leaf`). |
+| `--nats-url` | Explicit NATS server URL override. |
+| `--ha-pair` | Emit an active-active 2-replica HA pair (shorthand for `--replicas 2`). |
+| `--replicas` | Number of collector replicas in the pool (default `1`). |
+| `--desired-bucket` | NATS KV desired-state bucket name (default `serviceradar-gnmi-desired`). |
+| `--lease-bucket` | NATS KV 128-block lease bucket name (default `gnmi_block_leases`). |
+| `--partition` | ServiceRadar partition identifier (default `default`). |
+| `--config-dir` | Directory to write `gnmi-collector.env` / `gnmi-collector.json` bundles. |
+| `--output` | Output format: `text`, `json`, or `env` (default `text`). |
+| `--core-url` | Core API base URL. |
+| `--api-key` / `--bearer` | API key or bearer auth for Core API calls. |
+| `--token` | Collector enrollment token (`collectorpkg-v2`). |
+| `--force` | Overwrite existing config, certificates, or keys. |
+| `--ca-file` | CA bundle path for verifying the Core API TLS certificate. |
+
+See [gNMI Streaming Telemetry](./gnmi.md) for deployment architecture and NATS KV lease details.
+
+## `edge package` -- onboarding package management
 
 The `edge package` command group manages onboarding packages issued by core.
 These packages produce the tokens consumed by `enroll`.
@@ -288,7 +329,7 @@ srctl admin nats generate-bootstrap-token
 These subcommands accept `--core-url` and `--api-key`/`--bearer` for
 authentication, and support `--output json`.
 
-## `auth` — device-code login
+## `auth` -- device-code login
 
 Authenticates against a ServiceRadar instance with the device-code flow
 (RFC 8628) and stores the issued JWT in the shared JS CLI credential store.

@@ -96,23 +96,45 @@ Enroll a `gnmi-collector` pool or HA pair using `srctl` (shipped in
 `serviceradar-cli`) and `edge-onboarding` against either the central `hub` or a
 site `local-leaf` NATS domain:
 
-1. **Create the collector package** in the web UI or via `srctl`:
+1. **Create the collector pool package(s)** in the web UI or via `srctl`:
 
    ```bash
-   srctl edge package create \
-     --label "fabric-east-gnmi-01" \
-     --component-type gnmi \
-     --site "site-east"
+   srctl collector create \
+     --collector-type gnmi \
+     --pool-id "fabric-east-01" \
+     --target-nats local-leaf \
+     --edge-site "site-east" \
+     --ha-pair \
+     --core-url https://serviceradar.example.com \
+     --api-key "<api-key>"
    ```
 
-   This registers a `ManagedComponent` of type `gnmi-collector` (and a
-   `CollectorPackage` of type `:gnmi`) bound to its host agent (`host_agent_id`)
-   and scoped NATS permissions.
+   Use `--target-nats hub` (omit `--edge-site`) for a central hub pool,
+   `--replicas <N>` for non-pair pools, `--bearer "<token>"` instead of
+   `--api-key`, or `srctl collector render` to generate `gnmi-collector.env`
+   and `gnmi-collector.json` without provisioning packages. This registers
+   `ManagedComponent` records of type `gnmi-collector` (and `CollectorPackage`
+   records of type `:gnmi`) bound to their host agents (`host_agent_id`) and
+   scoped NATS permissions, and emits a `collectorpkg-v2:<token>` per replica.
 
-2. **Enroll the collector host** using the generated onboarding token:
+2. **Enroll the collector host(s)** using the generated onboarding token:
 
    ```bash
    sudo /usr/local/bin/srctl enroll \
+     --core-url https://serviceradar.example.com \
+     --token "collectorpkg-v2:<token>"
+   ```
+
+   Or pass `--collector-type gnmi` and pool flags to `srctl collector enroll`
+   to redeem `collectorpkg-v2:<token>` and write `gnmi-collector.env` /
+   `gnmi-collector.json` in one step:
+
+   ```bash
+   sudo /usr/local/bin/srctl collector enroll \
+     --collector-type gnmi \
+     --pool-id "fabric-east-01" \
+     --target-nats local-leaf \
+     --edge-site "site-east" \
      --core-url https://serviceradar.example.com \
      --token "collectorpkg-v2:<token>"
    ```
