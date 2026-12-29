@@ -30,9 +30,12 @@ pub(super) async fn redeem_grant_into_lease(
 
 pub(super) async fn wait_for_lease_expiry(lease_mask: &LeaseOwnershipMask, block_id: u16) {
     loop {
-        match lease_mask.deadline(block_id) {
-            Some(dl) => tokio::time::sleep_until(dl.into()).await,
-            None => return,
+        let now = Instant::now();
+        match lease_mask.deadline_at(block_id, now) {
+            Some(dl) if dl.saturating_duration_since(now) > LEASE_EXPIRY_JITTER_GUARD => {
+                tokio::time::sleep_until(dl.into()).await;
+            }
+            _ => return,
         }
     }
 }
@@ -126,6 +129,7 @@ pub(super) async fn run_dialin_target_loop(
     desired: DesiredTarget,
     lease_mask: Arc<LeaseOwnershipMask>,
     publisher: Publisher,
+    reconnect_gate: ReconnectGate,
     nats: WorkerNats,
     counters: Rc<RefCell<WorkerCounters>>,
     mut cancel: watch::Receiver<bool>,
@@ -307,9 +311,10 @@ pub(super) async fn run_dialin_target_loop(
             }
         };
         sub.set_lease_guard(Arc::clone(&lease_mask), block_id);
+        sub.set_reconnect_gate(reconnect_gate.clone());
         let _active_guard = ActiveSessionGuard::acquire(&counters);
+        let session_started = Instant::now();
 
-        backoff = Duration::from_millis(250);
         let outcome = drive_subscription_with_credentials(
             &config,
             &desired,
@@ -356,6 +361,9 @@ pub(super) async fn run_dialin_target_loop(
             }
             SessionLoopOutcome::ReconnectRequested => {
                 counters.borrow_mut().reconnects += 1;
+                if session_started.elapsed() >= Duration::from_secs(30) {
+                    backoff = Duration::from_millis(250);
+                }
                 let jitter = Duration::from_millis((attempt.wrapping_mul(37)) % 250);
                 attempt += 1;
                 tokio::select! {

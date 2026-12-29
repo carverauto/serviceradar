@@ -101,8 +101,25 @@ pub async fn serve_probe_requests(
             _ = stop.wait_for(|&s| s) => break,
             Some(()) = active.next(), if !active.is_empty() => {},
             () = events.drive_idle() => {},
-            msg = sub.next(), if active.len() < events::WINDOW => {
+            msg = sub.next() => {
                 let Some(msg) = msg else {break};
+                if active.len() >= MAX_CONCURRENT_PROBES {
+                    if let Some(reply) = msg.reply {
+                        let body = serde_json::to_vec(&ProbeErrorResponse {
+                            supported: false,
+                            has_proto: false,
+                            openconfig_interfaces_supported: false,
+                            supported_models: Vec::new(),
+                            gnmi_version: String::new(),
+                            latency_ms: 0,
+                            error_code: "probe_busy".to_owned(),
+                            error_detail: "max concurrent gNMI Capabilities probes reached".to_owned(),
+                        })
+                        .unwrap_or_default();
+                        let _ = client.publish(reply, body.into()).await;
+                    }
+                    continue;
+                }
                 active.push(async move {
                     handle_probe_message(config,client,events,&msg.payload,msg.reply).await;
                 });
@@ -136,7 +153,11 @@ async fn probe_report(
     nats_client: &async_nats::Client,
     req: &ProbeRequest,
 ) -> CapabilitiesReport {
-    let timeout_dur = Duration::from_millis(req.timeout_ms.unwrap_or(5_000).max(100));
+    let timeout_dur = Duration::from_millis(
+        req.timeout_ms
+            .unwrap_or(5_000)
+            .clamp(100, MAX_PROBE_TIMEOUT_MS),
+    );
     let started = Instant::now();
     match execute_probe_request(config, nats_client, req, timeout_dur).await {
         Ok(r) => r,

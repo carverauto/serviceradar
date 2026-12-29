@@ -9,8 +9,8 @@ pub(super) async fn apply_desired_snapshot(
     config: &DaemonConfig,
     leases: &PoolLeaseManager,
     lease_mask: &Arc<LeaseOwnershipMask>,
-    dialout_index: &Arc<DialOutTargetIndex>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &WorkerNats,
     counters: &Rc<RefCell<WorkerCounters>>,
     desired_by_key: &mut HashMap<String, (u64, DesiredTarget)>,
@@ -18,9 +18,6 @@ pub(super) async fn apply_desired_snapshot(
     active_targets: &mut HashMap<String, ActiveTarget>,
     snapshot: Vec<(String, u64, DesiredTarget)>,
 ) {
-    if worker_id == 0 {
-        dialout_index.replace_all(&snapshot);
-    }
     let mut next_by_key: HashMap<String, (u64, DesiredTarget)> = HashMap::new();
     let mut next_by_device: HashMap<String, String> = HashMap::new();
     for (key, kv_rev, target) in snapshot {
@@ -65,6 +62,7 @@ pub(super) async fn apply_desired_snapshot(
             leases,
             lease_mask,
             publisher,
+            reconnect_gate,
             nats_client,
             counters,
             active_targets,
@@ -80,6 +78,7 @@ pub(super) async fn handle_dialout_arrival(
     leases: &PoolLeaseManager,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &WorkerNats,
     counters: &Rc<RefCell<WorkerCounters>>,
     desired_by_key: &HashMap<String, (u64, DesiredTarget)>,
@@ -103,23 +102,32 @@ pub(super) async fn handle_dialout_arrival(
         || desired.connection_mode != TargetConnectMode::DialOutGrpctunnel
         || desired.device_uid != arrival.device_uid
         || desired.dialout_lookup_key() != arrival.tunnel_target_id
+        || desired.dialout_peer_identity() != arrival.desired.dialout_peer_identity()
     {
         let _ = arrival.cancel_tx.send(true);
         return;
     }
+    let peer_identity = arrival.desired.dialout_peer_identity().to_owned();
     stop_active_target(active_targets, &arrival.device_uid).await;
     spawn_dialout_target_task(
         config,
         lease_mask,
         publisher,
+        reconnect_gate,
         nats_client,
         counters,
         active_targets,
         desired,
         arrival.tunnel_target_id,
-        arrival.channel,
+        peer_identity,
+        DialOutSource::Duplex(arrival.tunnel_io),
         arrival.cancel_tx,
     );
+}
+
+enum DialOutSource {
+    Duplex(tokio::io::DuplexStream),
+    Attached(tonic::transport::Channel),
 }
 
 pub(super) fn prune_finished_targets(active_targets: &mut HashMap<String, ActiveTarget>) {
@@ -145,6 +153,7 @@ pub(super) async fn reconcile_single_target(
     leases: &PoolLeaseManager,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &WorkerNats,
     counters: &Rc<RefCell<WorkerCounters>>,
     active_targets: &mut HashMap<String, ActiveTarget>,
@@ -168,8 +177,13 @@ pub(super) async fn reconcile_single_target(
         return;
     }
 
+    let desired_max_bytes = desired
+        .profile
+        .max_bytes
+        .map_or(config.batch.max_bytes, |b| b.min(config.batch.max_bytes));
     if let Some(existing) = active_targets.get_mut(&device_uid)
         && existing.desired.stream_config_eq(&desired)
+        && existing.effective_max_bytes <= config.batch.max_bytes
     {
         if existing.desired.credential_grant != desired.credential_grant {
             let _ = existing.grant_tx.send(desired.credential_grant.clone());
@@ -182,10 +196,10 @@ pub(super) async fn reconcile_single_target(
         if let Some(mut entry) = active_targets.remove(&device_uid) {
             let same_dialout_identity = entry.desired.connection_mode
                 == TargetConnectMode::DialOutGrpctunnel
-                && entry
-                    .dialout
-                    .as_ref()
-                    .is_some_and(|t| t.tunnel_target_id == desired.dialout_lookup_key());
+                && entry.dialout.as_ref().is_some_and(|t| {
+                    t.tunnel_target_id == desired.dialout_lookup_key()
+                        && t.peer_identity == desired.dialout_peer_identity()
+                });
             let mut dialout = entry.dialout.take();
             let _ = entry.cancel_tx.send(true);
             if !same_dialout_identity && let Some(ref tunnel) = dialout {
@@ -195,22 +209,27 @@ pub(super) async fn reconcile_single_target(
             if same_dialout_identity && dialout.as_ref().is_some_and(|t| !*t.tunnel_cancel.borrow())
             {
                 let tunnel = dialout.take().expect("checked present");
-                debug!(worker_id, device_uid = %device_uid, "restarting dial-out gNMI Subscribe on live tunnel with updated profile");
-                spawn_dialout_target_task(
-                    config,
-                    lease_mask,
-                    publisher,
-                    nats_client,
-                    counters,
-                    active_targets,
-                    desired,
-                    tunnel.tunnel_target_id,
-                    tunnel.channel,
-                    tunnel.tunnel_cancel,
-                );
-                return;
-            }
-            if let Some(tunnel) = dialout {
+                let attached = tunnel.channel.borrow().clone();
+                if let Some(channel) = attached {
+                    debug!(worker_id, device_uid = %device_uid, "restarting dial-out gNMI Subscribe on live tunnel with updated profile");
+                    spawn_dialout_target_task(
+                        config,
+                        lease_mask,
+                        publisher,
+                        reconnect_gate,
+                        nats_client,
+                        counters,
+                        active_targets,
+                        desired,
+                        tunnel.tunnel_target_id,
+                        tunnel.peer_identity,
+                        DialOutSource::Attached(channel),
+                        tunnel.tunnel_cancel,
+                    );
+                    return;
+                }
+                let _ = tunnel.tunnel_cancel.send(true);
+            } else if let Some(tunnel) = dialout {
                 let _ = tunnel.tunnel_cancel.send(true);
             }
         }
@@ -218,11 +237,12 @@ pub(super) async fn reconcile_single_target(
     }
 
     stop_active_target(active_targets, &device_uid).await;
-    debug!(worker_id, device_uid = %device_uid, "starting dial-in gNMI target task");
+    debug!(worker_id, device_uid = %device_uid, max_bytes = desired_max_bytes, "starting dial-in gNMI target task");
     spawn_dialin_target_task(
         config,
         lease_mask,
         publisher,
+        reconnect_gate,
         nats_client,
         counters,
         active_targets,
@@ -230,7 +250,7 @@ pub(super) async fn reconcile_single_target(
     );
 }
 
-pub(super) async fn terminate_task(mut task: JoinHandle<()>, deadline: Instant) {
+async fn terminate_task(mut task: JoinHandle<()>, deadline: Instant) {
     if tokio::time::timeout_at(deadline.into(), &mut task)
         .await
         .is_err()
@@ -240,7 +260,7 @@ pub(super) async fn terminate_task(mut task: JoinHandle<()>, deadline: Instant) 
     }
 }
 
-async fn terminate_tasks_concurrently(tasks: Vec<JoinHandle<()>>, deadline: Instant) {
+pub(super) async fn terminate_tasks_concurrently(tasks: Vec<JoinHandle<()>>, deadline: Instant) {
     if tasks.is_empty() {
         return;
     }
@@ -306,10 +326,12 @@ pub(super) async fn stop_all_active_targets(
     stop_entries_concurrently(entries, deadline, true).await;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_dialin_target_task(
     config: &DaemonConfig,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &WorkerNats,
     counters: &Rc<RefCell<WorkerCounters>>,
     active_targets: &mut HashMap<String, ActiveTarget>,
@@ -318,9 +340,14 @@ fn spawn_dialin_target_task(
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let (grant_tx, grant_rx) = watch::channel(desired.credential_grant.clone());
     let device_uid = desired.device_uid.clone();
+    let effective_max_bytes = desired
+        .profile
+        .max_bytes
+        .map_or(config.batch.max_bytes, |b| b.min(config.batch.max_bytes));
     let cfg = config.clone();
     let mask = Arc::clone(lease_mask);
     let pub_handle = publisher.clone();
+    let gate = reconnect_gate.clone();
     let nats = nats_client.clone();
     let ctrs = Rc::clone(counters);
     let desired_clone = desired.clone();
@@ -331,6 +358,7 @@ fn spawn_dialin_target_task(
             desired_clone,
             mask,
             pub_handle,
+            gate,
             nats,
             ctrs,
             cancel_rx,
@@ -343,6 +371,7 @@ fn spawn_dialin_target_task(
         device_uid,
         ActiveTarget {
             desired,
+            effective_max_bytes,
             cancel_tx,
             grant_tx,
             dialout: None,
@@ -356,24 +385,36 @@ fn spawn_dialout_target_task(
     config: &DaemonConfig,
     lease_mask: &Arc<LeaseOwnershipMask>,
     publisher: &Publisher,
+    reconnect_gate: &ReconnectGate,
     nats_client: &WorkerNats,
     counters: &Rc<RefCell<WorkerCounters>>,
     active_targets: &mut HashMap<String, ActiveTarget>,
     desired: DesiredTarget,
     tunnel_target_id: String,
-    channel: tonic::transport::Channel,
+    peer_identity: String,
+    source: DialOutSource,
     tunnel_cancel: watch::Sender<bool>,
 ) {
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let (grant_tx, grant_rx) = watch::channel(desired.credential_grant.clone());
     let device_uid = desired.device_uid.clone();
+    let effective_max_bytes = desired
+        .profile
+        .max_bytes
+        .map_or(config.batch.max_bytes, |b| b.min(config.batch.max_bytes));
     let cfg = config.clone();
     let mask = Arc::clone(lease_mask);
     let pub_handle = publisher.clone();
+    let gate = reconnect_gate.clone();
     let nats = nats_client.clone();
     let ctrs = Rc::clone(counters);
     let desired_clone = desired.clone();
-    let session_channel = channel.clone();
+    let session_peer_identity = peer_identity.clone();
+    let channel_slot = Rc::new(RefCell::new(match &source {
+        DialOutSource::Duplex(_) => None,
+        DialOutSource::Attached(ch) => Some(ch.clone()),
+    }));
+    let session_channel_slot = Rc::clone(&channel_slot);
     let session_tunnel_cancel = tunnel_cancel.clone();
     let mut arrival_cancel = tunnel_cancel.subscribe();
 
@@ -386,13 +427,49 @@ fn spawn_dialout_target_task(
             }
             let _ = merged_tx.send(true);
         });
+        let channel = match source {
+            DialOutSource::Attached(ch) => ch,
+            DialOutSource::Duplex(tunnel_io) => {
+                let stream_win = desired_clone
+                    .profile
+                    .stream_window_bytes
+                    .unwrap_or(256 * 1024);
+                let conn_win = desired_clone
+                    .profile
+                    .connection_window_bytes
+                    .unwrap_or(1024 * 1024);
+                let mut attach_cancel = merged_rx.clone();
+                let res = tokio::select! {
+                    biased;
+                    _ = attach_cancel.wait_for(|&c| c) => {
+                        merger.abort();
+                        return;
+                    }
+                    r = attach_dialout_channel(tunnel_io, stream_win, conn_win) => r,
+                };
+                match res {
+                    Ok(ch) => {
+                        *session_channel_slot.borrow_mut() = Some(ch.clone());
+                        ch
+                    }
+                    Err(err) => {
+                        warn!(device_uid = %desired_clone.device_uid, error = %format!("{err:#}"), "dial-out HTTP/2 attach on worker failed");
+                        let _ = session_tunnel_cancel.send(true);
+                        merger.abort();
+                        return;
+                    }
+                }
+            }
+        };
         run_dialout_session(
             cfg,
             desired_clone,
+            session_peer_identity,
             mask,
-            session_channel,
+            channel,
             session_tunnel_cancel,
             pub_handle,
+            gate,
             nats,
             ctrs,
             merged_rx,
@@ -406,11 +483,13 @@ fn spawn_dialout_target_task(
         device_uid,
         ActiveTarget {
             desired,
+            effective_max_bytes,
             cancel_tx,
             grant_tx,
             dialout: Some(DialOutTunnelHandle {
                 tunnel_target_id,
-                channel,
+                peer_identity,
+                channel: channel_slot,
                 tunnel_cancel,
             }),
             task,

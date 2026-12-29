@@ -11,7 +11,7 @@ use tokio::time::{Instant as Deadline, timeout_at};
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-pub(super) const WINDOW: usize = 8;
+const WINDOW: usize = 8;
 const QUEUE: usize = 24;
 const ATTEMPTS: usize = 3;
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -57,7 +57,9 @@ impl BufferPool {
     }
 
     fn take(&self) -> Vec<u8> {
-        self.buffers.borrow_mut().pop().unwrap_or_default()
+        self.buffers.borrow_mut().pop().unwrap_or_else(|| {
+            Vec::with_capacity(if self.limit == 0 { 0 } else { MAX_EVENT_BYTES })
+        })
     }
 
     fn put(&self, mut buf: Vec<u8>) {
@@ -102,7 +104,6 @@ impl Frame {
 #[derive(Clone)]
 pub(super) struct EventOutput {
     tx: mpsc::Sender<Frame>,
-    publisher: Rc<RefCell<Publisher>>,
     buffers: Rc<BufferPool>,
 }
 
@@ -112,11 +113,9 @@ impl EventOutput {
         publisher: Publisher,
     ) -> (Self, JoinHandle<Result<()>>) {
         let (tx, rx) = mpsc::channel::<Frame>(QUEUE);
-        let publisher = Rc::new(RefCell::new(publisher));
         let buffers = Rc::new(BufferPool::new(QUEUE + WINDOW));
         let output = Self {
             tx,
-            publisher: publisher.clone(),
             buffers: buffers.clone(),
         };
         let stream = config.events_stream.clone();
@@ -133,10 +132,6 @@ impl EventOutput {
             Ok(())
         });
         (output, driver)
-    }
-
-    pub(super) fn replace_publisher(&self, publisher: Publisher) {
-        *self.publisher.borrow_mut() = publisher;
     }
 
     pub(super) fn emit(&self, build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>) {
@@ -250,7 +245,7 @@ impl<'a> ProbeLink<'a> {
 }
 
 enum Link<'a> {
-    Worker(&'a RefCell<Publisher>),
+    Worker(&'a Publisher),
     Probe(&'a ProbeLink<'a>),
 }
 
@@ -293,7 +288,7 @@ async fn publish_with_retries(
         let deadline = frame.deadline.min(now + ATTEMPT_TIMEOUT);
         let result = timeout_at(deadline, async {
             let (current, probe) = match &link {
-                Link::Worker(p) => (p.borrow().clone(), None),
+                Link::Worker(p) => ((*p).clone(), None),
                 Link::Probe(p) => {
                     let cached = p.acquire().await?;
                     ((*cached).clone(), Some((*p, cached)))

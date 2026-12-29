@@ -9,8 +9,8 @@ pub(super) async fn run_worker(
     mut config: DaemonConfig,
     nats_cfg: ValidatedNatsEndpoint,
     lease_mask: Arc<LeaseOwnershipMask>,
-    dialout_index: Arc<DialOutTargetIndex>,
     mut dialout_rx: mpsc::Receiver<DialOutArrival>,
+    mut desired_rx: mpsc::Receiver<WorkerDesiredMsg>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let Some(nats_client) =
@@ -21,10 +21,11 @@ pub(super) async fn run_worker(
     };
     let js: JsContext = async_nats::jetstream::new(nats_client.clone());
 
-    let mut publisher = match connect_push_publisher(&nats_cfg, &mut stop).await {
+    let publisher = match connect_push_publisher(&nats_cfg, &mut stop).await {
         Some(p) => p,
         None => return Ok(()),
     };
+    let reconnect_gate = ReconnectGate::default();
     let base_max_bytes = config.batch.max_bytes;
     config.batch.max_bytes =
         effective_batch_max_bytes(base_max_bytes, &publisher, &config.metrics_stream)?;
@@ -52,86 +53,60 @@ pub(super) async fn run_worker(
     let mut key_by_device: HashMap<String, String> = HashMap::new();
     let counters = Rc::new(RefCell::new(WorkerCounters::default()));
 
-    let mut watcher = match DesiredWatcher::bind_with_snapshot(
-        &js,
-        &config.desired_bucket,
-        &config.pool_id,
-    )
-    .await
-    {
-        Ok((w, snapshot)) => {
-            apply_desired_snapshot(
-                worker_id,
-                &config,
-                &leases,
-                &lease_mask,
-                &dialout_index,
-                &publisher,
-                &nats_client,
-                &counters,
-                &mut desired_by_key,
-                &mut key_by_device,
-                &mut active_targets,
-                snapshot,
-            )
-            .await;
-            Some(w)
-        }
-        Err(err) => {
-            warn!(worker_id, bucket = %config.desired_bucket, error = %err, "desired KV bucket unavailable on startup; will retry");
-            None
-        }
-    };
-
     let mut reconcile_tick = tokio::time::interval(Duration::from_secs(1));
     reconcile_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut desired_retry_tick = tokio::time::interval(Duration::from_secs(2));
-    desired_retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut self_telemetry_tick = tokio::time::interval(config.self_telemetry_interval);
     self_telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut self_id_gen = IngressIdGenerator::new();
-    let mut self_buf = BytesMut::with_capacity(4096);
+    let mut self_buf = BytesMut::with_capacity(SELF_TELEMETRY_BATCH_CONFIG.max_bytes);
     let self_device = format!("gnmi-collector:{}:{}", config.pool_id, config.replica_id);
     let self_route = Route::new(&config.partition, &config.replica_id, &self_device).ok();
     let mut self_builder = self_route
         .as_ref()
-        .map(|r| build_self_telemetry_builder(r, config.batch));
+        .map(|r| build_self_telemetry_builder(r, config.batch.max_bytes));
     let worker_label = format!("core-{worker_id}");
+
+    let mut pub_backoff = Duration::from_millis(250);
+    let mut next_pub_reconnect: Option<Instant> = None;
+    let pub_reconnect_sleep = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(pub_reconnect_sleep);
+    let mut pub_reconnect_armed_at: Option<Instant> = None;
     let mut reconnect_stop = stop.clone();
+    let mut last_pub_gen = publisher.generation();
+    let mut fatal_err: Option<anyhow::Error> = None;
 
     loop {
+        sync_sleep(
+            pub_reconnect_sleep.as_mut(),
+            &mut pub_reconnect_armed_at,
+            next_pub_reconnect,
+        );
         tokio::select! {
             biased;
             _ = stop.wait_for(|&s| s) => {
                 info!(worker_id, "worker received shutdown; closing active subscriptions and releasing block leases");
                 break;
             }
-            Some(arrival) = dialout_rx.recv() => {
-                handle_dialout_arrival(
-                    &config,
-                    &leases,
-                    &lease_mask,
-                    &publisher,
-                    &nats_client,
-                    &counters,
-                    &desired_by_key,
-                    &key_by_device,
-                    &mut active_targets,
-                    arrival,
-                )
-                .await;
-            }
-            ev = async {
-                match watcher.as_mut() {
-                    Some(w) => w.next_event().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                match ev {
-                    Some(DesiredEvent::Upsert { key, kv_revision, target }) => {
-                        if worker_id == 0 {
-                            dialout_index.upsert_rev(&key, kv_revision, &target);
-                        }
+            Some(msg) = desired_rx.recv() => {
+                match msg {
+                    WorkerDesiredMsg::Snapshot(snapshot) => {
+                        apply_desired_snapshot(
+                            worker_id,
+                            &config,
+                            &leases,
+                            &lease_mask,
+                            &publisher,
+                            &reconnect_gate,
+                            &nats_client,
+                            &counters,
+                            &mut desired_by_key,
+                            &mut key_by_device,
+                            &mut active_targets,
+                            snapshot,
+                        )
+                        .await;
+                    }
+                    WorkerDesiredMsg::Event(DesiredEvent::Upsert { key, kv_revision, target }) => {
                         if let Some((prev_rev, _)) = desired_by_key.get(&key)
                             && kv_revision <= *prev_rev
                         {
@@ -164,6 +139,7 @@ pub(super) async fn run_worker(
                                 &leases,
                                 &lease_mask,
                                 &publisher,
+                                &reconnect_gate,
                                 &nats_client,
                                 &counters,
                                 &mut active_targets,
@@ -172,10 +148,7 @@ pub(super) async fn run_worker(
                             .await;
                         }
                     }
-                    Some(DesiredEvent::Delete { key, kv_revision }) => {
-                        if worker_id == 0 {
-                            dialout_index.remove_by_key_rev(&key, kv_revision);
-                        }
+                    WorkerDesiredMsg::Event(DesiredEvent::Delete { key, kv_revision }) => {
                         let should_remove = desired_by_key
                             .get(&key)
                             .is_some_and(|(prev_rev, _)| kv_revision >= *prev_rev);
@@ -186,36 +159,52 @@ pub(super) async fn run_worker(
                             stop_active_target(&mut active_targets, &old.device_uid).await;
                         }
                     }
-                    None => {
-                        watcher = None;
-                    }
                 }
             }
-            _ = desired_retry_tick.tick(), if watcher.is_none() => {
-                if let Ok((w, snapshot)) =
-                    DesiredWatcher::bind_with_snapshot(&js, &config.desired_bucket, &config.pool_id)
-                        .await
-                {
-                    apply_desired_snapshot(
-                        worker_id,
-                        &config,
-                        &leases,
-                        &lease_mask,
-                        &dialout_index,
-                        &publisher,
-                        &nats_client,
-                        &counters,
-                        &mut desired_by_key,
-                        &mut key_by_device,
-                        &mut active_targets,
-                        snapshot,
-                    )
-                    .await;
-                    watcher = Some(w);
-                }
+            Some(arrival) = dialout_rx.recv() => {
+                handle_dialout_arrival(
+                    &config,
+                    &leases,
+                    &lease_mask,
+                    &publisher,
+                    &reconnect_gate,
+                    &nats_client,
+                    &counters,
+                    &desired_by_key,
+                    &key_by_device,
+                    &mut active_targets,
+                    arrival,
+                )
+                .await;
             }
             _ = reconcile_tick.tick() => {
                 prune_finished_targets(&mut active_targets);
+
+                let cur_pub_gen = publisher.generation();
+                if cur_pub_gen != last_pub_gen && publisher.is_connected() {
+                    last_pub_gen = cur_pub_gen;
+                    if let Err(err) = apply_reconnected_max_bytes(
+                        worker_id,
+                        base_max_bytes,
+                        &mut config,
+                        &publisher,
+                        &leases,
+                        &lease_mask,
+                        &reconnect_gate,
+                        &nats_client,
+                        &counters,
+                        &desired_by_key,
+                        &key_by_device,
+                        &mut active_targets,
+                        self_route.as_ref(),
+                        &mut self_builder,
+                    )
+                    .await
+                    {
+                        fatal_err = Some(err);
+                        break;
+                    }
+                }
 
                 let expired_first = leases.prune_expired(&lease_mask);
                 if !expired_first.is_empty() {
@@ -224,36 +213,52 @@ pub(super) async fn run_worker(
                 }
 
                 let kv_budget = config.lease_renew_interval.min(Duration::from_secs(5));
-                let (acquired, mut lost) = match tokio::time::timeout(
-                    kv_budget,
-                    leases.reconcile(&js, &lease_mask),
-                )
-                .await
-                {
-                    Ok(res) => res,
-                    Err(_) => {
-                        warn!(worker_id, "lease reconcile timed out; pruning expired leases");
-                        (Vec::new(), leases.prune_expired(&lease_mask))
+                let mut acquired = Vec::new();
+                let mut lost = Vec::new();
+                let mut reconcile_timed_out = false;
+                match tokio::time::timeout(kv_budget, leases.reconcile(&js, &lease_mask)).await {
+                    Ok((a, l)) => {
+                        acquired.extend(a);
+                        lost.extend(l);
                     }
-                };
+                    Err(_) => {
+                        reconcile_timed_out = true;
+                        warn!(worker_id, "lease reconcile timed out; recovering pending events and pruning expired leases");
+                        leases.take_pending(&mut acquired, &mut lost);
+                        lost.extend(leases.prune_expired(&lease_mask));
+                    }
+                }
                 match tokio::time::timeout(kv_budget, leases.renew_due(&lease_mask)).await {
                     Ok(renew_lost) => lost.extend(renew_lost),
                     Err(_) => {
-                        warn!(worker_id, "lease renewal timed out; pruning expired leases");
+                        warn!(worker_id, "lease renewal timed out; recovering pending events and pruning expired leases");
+                        leases.take_pending(&mut acquired, &mut lost);
                         lost.extend(leases.prune_expired(&lease_mask));
                     }
                 }
                 lost.extend(leases.prune_expired(&lease_mask));
+                lost.extend(leases.draining.iter().copied());
+                lost.sort_unstable();
+                lost.dedup();
 
                 if !lost.is_empty() {
                     stop_targets_for_blocks(&mut active_targets, &lost, TASK_STOP_TIMEOUT).await;
-                    leases.release_draining(&lease_mask).await;
                 }
-                if !acquired.is_empty() {
+                if !leases.draining.is_empty() {
+                    let _ =
+                        tokio::time::timeout(kv_budget, leases.release_draining(&lease_mask)).await;
+                }
+                if reconcile_timed_out || !acquired.is_empty() {
                     let acq_set: HashSet<u16> = acquired.into_iter().collect();
                     let to_start: Vec<DesiredTarget> = desired_by_key
                         .values()
-                        .filter(|(_, t)| acq_set.contains(&t.block_id()))
+                        .filter(|(_, t)| {
+                            acq_set.contains(&t.block_id())
+                                || (reconcile_timed_out
+                                    && t.enabled
+                                    && t.connection_mode == TargetConnectMode::DialIn
+                                    && leases.holds_block(t.block_id()))
+                        })
                         .map(|(_, t)| t.clone())
                         .collect();
                     for t in to_start {
@@ -263,6 +268,7 @@ pub(super) async fn run_worker(
                             &leases,
                             &lease_mask,
                             &publisher,
+                            &reconnect_gate,
                             &nats_client,
                             &counters,
                             &mut active_targets,
@@ -275,60 +281,123 @@ pub(super) async fn run_worker(
             _ = self_telemetry_tick.tick() => {
                 if let (Some(route), Some(builder)) = (self_route.as_ref(), self_builder.as_mut()) {
                     let snapshot = *counters.borrow();
-                    emit_self_telemetry(
-                        route,
-                        builder,
-                        &publisher,
-                        &config.metrics_stream,
-                        &worker_label,
-                        &snapshot,
-                        &mut self_id_gen,
-                        &mut self_buf,
-                    )
-                    .await;
+                    tokio::select! {
+                        biased;
+                        _ = reconnect_stop.wait_for(|&s| s) => break,
+                        () = emit_self_telemetry(
+                            route,
+                            builder,
+                            &publisher,
+                            &config.metrics_stream,
+                            &worker_label,
+                            &snapshot,
+                            &mut self_id_gen,
+                            &mut self_buf,
+                        ) => {}
+                    }
                 }
             }
-            idle_res = publisher.drive_idle() => {
-                if let Err(err) = idle_res {
-                    warn!(worker_id, error = %err, "jetstream-push publisher disconnected; reconnecting");
-                    stop_all_active_targets(&mut active_targets, Instant::now() + TASK_STOP_TIMEOUT)
-                        .await;
-                    let Some(new_pub) = connect_push_publisher(&nats_cfg, &mut reconnect_stop).await
-                    else {
-                        break;
-                    };
-                    let new_max_bytes = match effective_batch_max_bytes(
-                        base_max_bytes,
-                        &new_pub,
-                        &config.metrics_stream,
-                    ) {
-                        Ok(v) => v,
-                        Err(err) => {
-                            error!(worker_id, error = %err, "invalid broker max_payload after reconnect");
-                            return Err(err);
-                        }
-                    };
-                    nats_client.events.replace_publisher(new_pub.clone());
-                    publisher = new_pub;
-                    config.batch.max_bytes = new_max_bytes;
-                    self_builder = self_route
-                        .as_ref()
-                        .map(|r| build_self_telemetry_builder(r, config.batch));
-                    let existing: Vec<DesiredTarget> =
-                        desired_by_key.values().map(|(_, t)| t.clone()).collect();
-                    for t in existing {
-                        reconcile_single_target(
+            _ = pub_reconnect_sleep.as_mut(), if pub_reconnect_armed_at.is_some() => {
+                pub_reconnect_armed_at = None;
+                next_pub_reconnect = None;
+                let res = tokio::select! {
+                    biased;
+                    _ = reconnect_stop.wait_for(|&s| s) => break,
+                    r = reconnect_gate.reconnect_once(&publisher) => r,
+                };
+                match res {
+                    Ok(()) => {
+                        pub_backoff = Duration::from_millis(250);
+                        last_pub_gen = publisher.generation();
+                        match apply_reconnected_max_bytes(
                             worker_id,
-                            &config,
+                            base_max_bytes,
+                            &mut config,
+                            &publisher,
                             &leases,
                             &lease_mask,
-                            &publisher,
+                            &reconnect_gate,
                             &nats_client,
                             &counters,
+                            &desired_by_key,
+                            &key_by_device,
                             &mut active_targets,
-                            t,
+                            self_route.as_ref(),
+                            &mut self_builder,
                         )
-                        .await;
+                        .await
+                        {
+                            Ok(()) => {}
+                            Err(err) => {
+                                fatal_err = Some(err);
+                                break;
+                            }
+                        }
+                    }
+                    Err(err) if is_fatal_publish_error(&err) => {
+                        error!(worker_id, error = %err, "unrecoverable publisher auth/protocol error");
+                        fatal_err = Some(anyhow::Error::msg(err));
+                        break;
+                    }
+                    Err(err) => {
+                        warn!(worker_id, error = %err, retry_ms = pub_backoff.as_millis() as u64, "in-place publisher reconnect failed; retrying");
+                        next_pub_reconnect = Some(Instant::now() + pub_backoff);
+                        pub_backoff = (pub_backoff * 2).min(Duration::from_secs(10));
+                    }
+                }
+            }
+            idle_res = publisher.drive_idle(), if next_pub_reconnect.is_none() => {
+                if let Err(err) = idle_res {
+                    if is_fatal_publish_error(&err) {
+                        error!(worker_id, error = %err, "fatal publisher error; stopping worker targets");
+                        fatal_err = Some(anyhow::Error::msg(err));
+                        break;
+                    }
+                    warn!(worker_id, error = %err, "jetstream-push publisher disconnected; reconnecting in-place without tearing down healthy gNMI streams");
+                    let res = tokio::select! {
+                        biased;
+                        _ = reconnect_stop.wait_for(|&s| s) => break,
+                        r = reconnect_gate.reconnect_once(&publisher) => r,
+                    };
+                    match res {
+                        Ok(()) => {
+                            pub_backoff = Duration::from_millis(250);
+                            last_pub_gen = publisher.generation();
+                            match apply_reconnected_max_bytes(
+                                worker_id,
+                                base_max_bytes,
+                                &mut config,
+                                &publisher,
+                                &leases,
+                                &lease_mask,
+                                &reconnect_gate,
+                                &nats_client,
+                                &counters,
+                                &desired_by_key,
+                                &key_by_device,
+                                &mut active_targets,
+                                self_route.as_ref(),
+                                &mut self_builder,
+                            )
+                            .await
+                            {
+                                Ok(()) => {}
+                                Err(err) => {
+                                    fatal_err = Some(err);
+                                    break;
+                                }
+                            }
+                        }
+                        Err(err) if is_fatal_publish_error(&err) => {
+                            error!(worker_id, error = %err, "unrecoverable publisher auth/protocol error");
+                            fatal_err = Some(anyhow::Error::msg(err));
+                            break;
+                        }
+                        Err(err) => {
+                            warn!(worker_id, error = %err, retry_ms = pub_backoff.as_millis() as u64, "in-place publisher reconnect failed; scheduling retry");
+                            next_pub_reconnect = Some(Instant::now() + pub_backoff);
+                            pub_backoff = (pub_backoff * 2).min(Duration::from_secs(10));
+                        }
                     }
                 }
             }
@@ -342,5 +411,66 @@ pub(super) async fn run_worker(
         .release_all_with_deadline(deadline, &lease_mask)
         .await;
     drop(nats_client);
-    events::drain(event_driver, deadline, "gNMI event acknowledgements").await
+    let drained = events::drain(event_driver, deadline, "gNMI event acknowledgements").await;
+    match fatal_err {
+        Some(err) => Err(err),
+        None => drained,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_reconnected_max_bytes(
+    worker_id: usize,
+    base_max_bytes: usize,
+    config: &mut DaemonConfig,
+    publisher: &Publisher,
+    leases: &PoolLeaseManager,
+    lease_mask: &Arc<LeaseOwnershipMask>,
+    reconnect_gate: &ReconnectGate,
+    nats_client: &WorkerNats,
+    counters: &Rc<RefCell<WorkerCounters>>,
+    desired_by_key: &HashMap<String, (u64, DesiredTarget)>,
+    key_by_device: &HashMap<String, String>,
+    active_targets: &mut HashMap<String, ActiveTarget>,
+    self_route: Option<&Route>,
+    self_builder: &mut Option<BatchBuilder>,
+) -> Result<()> {
+    let new_max_bytes =
+        effective_batch_max_bytes(base_max_bytes, publisher, &config.metrics_stream)?;
+    if new_max_bytes < config.batch.max_bytes {
+        warn!(
+            worker_id,
+            prev_max_bytes = config.batch.max_bytes,
+            new_max_bytes,
+            "broker lowered max_payload after reconnect; re-clamping affected targets"
+        );
+        config.batch.max_bytes = new_max_bytes;
+        *self_builder = self_route.map(|r| build_self_telemetry_builder(r, new_max_bytes));
+        let affected: Vec<DesiredTarget> = active_targets
+            .iter()
+            .filter(|(_, entry)| entry.effective_max_bytes > new_max_bytes)
+            .filter_map(|(dev, _)| {
+                key_by_device
+                    .get(dev)
+                    .and_then(|k| desired_by_key.get(k))
+                    .map(|(_, t)| t.clone())
+            })
+            .collect();
+        for t in affected {
+            reconcile_single_target(
+                worker_id,
+                config,
+                leases,
+                lease_mask,
+                publisher,
+                reconnect_gate,
+                nats_client,
+                counters,
+                active_targets,
+                t,
+            )
+            .await;
+        }
+    }
+    Ok(())
 }

@@ -222,7 +222,7 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
         data_tx
             .send(Data {
                 tag,
-                data: Vec::new(),
+                data: Bytes::new(),
                 close: false,
             })
             .await?;
@@ -251,11 +251,11 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
                     },
                     n = reader.read(&mut buf) => match n {
                         Ok(0) | Err(_) => {
-                            let _ = data_tx.send(Data { tag, data: Vec::new(), close: true }).await;
+                            let _ = data_tx.send(Data { tag, data: Bytes::new(), close: true }).await;
                             break;
                         }
                         Ok(n) => {
-                            if data_tx.send(Data { tag, data: buf[..n].to_vec(), close: false }).await.is_err() {
+                            if data_tx.send(Data { tag, data: Bytes::copy_from_slice(&buf[..n]), close: false }).await.is_err() {
                                 break;
                             }
                         }
@@ -325,14 +325,10 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
         })
         .await??;
 
-        // Rotate credential material via KV -> dial-out worker reopens Subscribe on the live tunnel.
+        // Profile update (sample interval) on the live dial-out target restarts Subscribe
+        // while keeping the underlying mTLS HTTP/2 tunnel open (TunnelCloseGuard disarmed).
         desired.revision = 2;
-        desired.credential_grant = Some(CredentialGrantRef {
-            grant_id: "grant-do-2".into(),
-            secret_ref: Some("cred:do-2".into()),
-            purpose: Some("gnmi_subscribe".into()),
-            expires_at: None,
-        });
+        desired.profile.sample_interval_ms = Some(200);
         desired_kv
             .put(
                 "pool.pool-d.target.dialout-worker-01",
@@ -349,11 +345,59 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
             }
         })
         .await??;
+        assert!(
+            !bridge_handle.is_finished(),
+            "live dial-out tunnel must stay open across profile update"
+        );
+
+        // Rotate credential material via KV -> dial-out worker reopens Subscribe on the live tunnel.
+        desired.revision = 3;
+        desired.credential_grant = Some(CredentialGrantRef {
+            grant_id: "grant-do-2".into(),
+            secret_ref: Some("cred:do-2".into()),
+            purpose: Some("gnmi_subscribe".into()),
+            expires_at: None,
+        });
+        desired_kv
+            .put(
+                "pool.pool-d.target.dialout-worker-01",
+                serde_json::to_vec(&desired)?.into(),
+            )
+            .await?;
+
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if sub_calls.load(Ordering::SeqCst) >= 3 {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+
+        // Changing server_name while keeping tunnel_target_id must close the live tunnel
+        // instead of reusing the channel for the replacement target identity.
+        desired.revision = 4;
+        desired.server_name = Some("replacement-leaf.tunnel".into());
+        desired_kv
+            .put(
+                "pool.pool-d.target.dialout-worker-01",
+                serde_json::to_vec(&desired)?.into(),
+            )
+            .await?;
+
+        timeout(Duration::from_secs(5), bridge_handle)
+            .await
+            .context("changing server_name must close the existing dial-out tunnel")??;
+        assert_eq!(
+            sub_calls.load(Ordering::SeqCst),
+            3,
+            "old dial-out peer must not receive replacement Subscribe after server_name change"
+        );
 
         let _ = shutdown_ctrl.send(true);
         let _ = tokio::task::spawn_blocking(move || daemon_handle.join()).await?;
         gnmi_srv_task.abort();
-        bridge_handle.abort();
         redeem_task.abort();
         Ok(())
     })

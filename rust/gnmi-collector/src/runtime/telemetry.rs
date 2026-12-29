@@ -15,7 +15,7 @@ pub(super) fn effective_batch_max_bytes(
     Ok(effective)
 }
 
-pub(super) fn build_self_telemetry_builder(route: &Route, batch: BatchConfig) -> BatchBuilder {
+pub(super) fn build_self_telemetry_builder(route: &Route, max_bytes_cap: usize) -> BatchBuilder {
     let mut mask = [false; MetricId::COUNT];
     mask[MetricId::CollectorActiveSessions.index()] = true;
     mask[MetricId::CollectorPublishQueueDepth.index()] = true;
@@ -23,6 +23,10 @@ pub(super) fn build_self_telemetry_builder(route: &Route, batch: BatchConfig) ->
     mask[MetricId::CollectorDroppedPoints.index()] = true;
     mask[MetricId::CollectorGapEvents.index()] = true;
     mask[MetricId::CollectorPubackLatencyNs.index()] = true;
+    let batch = BatchConfig {
+        max_bytes: SELF_TELEMETRY_BATCH_CONFIG.max_bytes.min(max_bytes_cap),
+        ..SELF_TELEMETRY_BATCH_CONFIG
+    };
     BatchBuilder::for_compiled_profile(route, batch, mask)
 }
 
