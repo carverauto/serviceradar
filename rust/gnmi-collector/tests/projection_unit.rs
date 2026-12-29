@@ -955,8 +955,8 @@ fn capabilities_validation_derives_required_models_from_compiled_subscriptions()
         gnmi::{CapabilityResponse, Encoding, ModelData},
     };
 
-    let optics = CompiledProfile::from_preset(ProfilePreset::OpticsDom, Duration::from_secs(5))
-        .unwrap();
+    let optics =
+        CompiledProfile::from_preset(ProfilePreset::OpticsDom, Duration::from_secs(5)).unwrap();
     let optics_only_caps = CapabilityResponse {
         supported_encodings: vec![Encoding::Proto as i32],
         supported_models: vec![ModelData {

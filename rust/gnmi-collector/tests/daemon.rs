@@ -38,8 +38,8 @@ use serviceradar_gnmi_collector::{
     },
     ocsf::OCSF_EVENT_SUBJECT,
     runtime::{
-        CollectorDaemon, DaemonConfig, PROBE_REQUEST_SCHEMA_V1, ProbeRequest,
-        handle_probe_message, probe_queue_group, probe_subject, run_probe_and_emit,
+        CollectorDaemon, DaemonConfig, PROBE_REQUEST_SCHEMA_V1, ProbeRequest, handle_probe_message,
+        probe_queue_group, probe_subject, run_probe_and_emit,
     },
 };
 use serviceradar_telemetry_writer::{

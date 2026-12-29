@@ -34,8 +34,8 @@ use bytes::Bytes;
 use serviceradar_telemetry_proto::StateFamily;
 use tracing::{debug, warn};
 
-pub use self::queue::{PendingPublish, PendingPublishQueue};
 use self::queue::PubKind;
+pub use self::queue::{PendingPublish, PendingPublishQueue};
 use super::{CoreWorker, Io};
 use crate::transforms::TransformOutputs;
 use crate::worker::nats::prost_encode_bytes;
@@ -43,7 +43,6 @@ use crate::worker::nats::prost_encode_bytes;
 pub(super) const INITIAL_PUBLISH_BACKOFF: Duration = Duration::from_millis(100);
 pub(super) const PUBLISH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const DEFAULT_MAX_IN_FLIGHT_PUBS: usize = 32;
-
 
 /// Outcome of a single bounded JetStream publish attempt.
 pub(super) enum PublishAttempt {
@@ -90,16 +89,23 @@ pub(super) async fn publish_once_with_timeout(
 impl CoreWorker {
     pub(super) fn queue_outputs(&mut self, msg_idx: u32, table_loads: u32) {
         let out = &mut self.outputs;
-        out.state_inputs.retain(|input| StateFamily::try_from(input.family).is_ok());
+        out.state_inputs
+            .retain(|input| StateFamily::try_from(input.family).is_ok());
         if table_loads == 0 && !out.deferred_candidates.is_empty() {
-            warn!(msg_idx, "dropping deferred reference-only candidates without table loads");
+            warn!(
+                msg_idx,
+                "dropping deferred reference-only candidates without table loads"
+            );
             out.recycle_deferred();
         }
         let states = out.state_inputs.len() as u32;
-        self.tracker.add_candidate_acks(msg_idx,
-            (out.candidates.len() + out.deferred_candidates.len() + out.republishes.len()) as u32);
+        self.tracker.add_candidate_acks(
+            msg_idx,
+            (out.candidates.len() + out.deferred_candidates.len() + out.republishes.len()) as u32,
+        );
         self.tracker.add_state_acks(msg_idx, states);
-        self.pending_pubs.stage_outputs(msg_idx, table_loads > 0, out);
+        self.pending_pubs
+            .stage_outputs(msg_idx, table_loads > 0, out);
     }
 
     pub(super) fn notify(
@@ -117,7 +123,10 @@ impl CoreWorker {
         let client = client.clone();
         self.notifications.spawn_local(async move {
             let send = client.publish(subject, payload);
-            if !matches!(tokio::time::timeout(PUBLISH_ATTEMPT_TIMEOUT, send).await, Ok(Ok(()))) {
+            if !matches!(
+                tokio::time::timeout(PUBLISH_ATTEMPT_TIMEOUT, send).await,
+                Ok(Ok(()))
+            ) {
                 debug!("flush notification publish failed");
             }
         });
@@ -150,14 +159,19 @@ impl CoreWorker {
             self.tracker.complete_state_ack(msg_idx);
         }
         self.pending_pubs.fill(&mut self.outputs, now);
-        self.pending_pubs.spawn_due(&io.js, Instant::now(), deadline);
+        self.pending_pubs
+            .spawn_due(&io.js, Instant::now(), deadline);
     }
 }
 
 impl PendingPublishQueue {
     pub fn stage_outputs(&mut self, msg_idx: u32, waiting_store: bool, out: &mut TransformOutputs) {
         assert!(self.source.is_none());
-        self.seen.stage(msg_idx, out.state_inputs.len() as u32, &mut out.pending_seen_keys);
+        self.seen.stage(
+            msg_idx,
+            out.state_inputs.len() as u32,
+            &mut out.pending_seen_keys,
+        );
         out.candidates.reverse();
         out.republishes.reverse();
         out.state_inputs.reverse();
@@ -166,14 +180,20 @@ impl PendingPublishQueue {
     }
 
     pub fn fill(&mut self, outputs: &mut TransformOutputs, now: Instant) {
-        let Some((msg_idx, waiting_store)) = self.source else { return };
+        let Some((msg_idx, waiting_store)) = self.source else {
+            return;
+        };
         while let Some(candidate) = outputs.candidates.last() {
-            if !self.enqueue_candidate(msg_idx, candidate, false, now) { return; }
+            if !self.enqueue_candidate(msg_idx, candidate, false, now) {
+                return;
+            }
             let candidate = outputs.candidates.pop().unwrap();
             outputs.recycle_candidate(candidate);
         }
         while let Some(next) = outputs.republishes.last() {
-            if !self.can_admit(next.payload.len()) { return; }
+            if !self.can_admit(next.payload.len()) {
+                return;
+            }
             let republish = outputs.republishes.pop().unwrap();
             let mut headers = HeaderMap::new();
             for (k, v) in &republish.headers {
@@ -181,7 +201,9 @@ impl PendingPublishQueue {
             }
             self.push(PendingPublish {
                 msg_idx,
-                kind: republish.horizon_expires_us.map_or(PubKind::Republish, PubKind::Horizon),
+                kind: republish
+                    .horizon_expires_us
+                    .map_or(PubKind::Republish, PubKind::Horizon),
                 subject: republish.subject,
                 msg_id: String::new(),
                 encoded: Vec::new(),
@@ -195,12 +217,16 @@ impl PendingPublishQueue {
         }
 
         while let Some(input) = outputs.state_inputs.last() {
-            if !self.enqueue_state(msg_idx, input, waiting_store, now) { return; }
+            if !self.enqueue_state(msg_idx, input, waiting_store, now) {
+                return;
+            }
             let input = outputs.state_inputs.pop().unwrap();
             outputs.recycle_input(input);
         }
         while let Some(candidate) = outputs.deferred_candidates.last() {
-            if !self.enqueue_candidate(msg_idx, candidate, waiting_store, now) { return; }
+            if !self.enqueue_candidate(msg_idx, candidate, waiting_store, now) {
+                return;
+            }
             let candidate = outputs.deferred_candidates.pop().unwrap();
             outputs.recycle_candidate(candidate);
         }

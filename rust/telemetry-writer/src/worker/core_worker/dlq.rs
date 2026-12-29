@@ -102,7 +102,11 @@ impl CoreWorker {
         reason: &str,
         detail: &str,
     ) {
-        let Some(state) = self.tracker.get(msg_idx).filter(|state| !state.dead_lettered) else {
+        let Some(state) = self
+            .tracker
+            .get(msg_idx)
+            .filter(|state| !state.dead_lettered)
+        else {
             return;
         };
         let handle = &state.handle;
@@ -117,8 +121,7 @@ impl CoreWorker {
             warn!(%stream, stream_seq, "dead letter without its source message");
             return;
         };
-        let (subject, headers, payload) =
-            build_dead_letter(source, target, handle, reason, detail);
+        let (subject, headers, payload) = build_dead_letter(source, target, handle, reason, detail);
         let pending = PendingDlq {
             msg_idx,
             bi,
@@ -158,12 +161,16 @@ impl CoreWorker {
             if self.dlq_tasks.len() >= 32 || deadline.is_some_and(|d| now >= d) {
                 break;
             }
-            let Some(item) = self.pending_dlqs.pop_front() else { break };
+            let Some(item) = self.pending_dlqs.pop_front() else {
+                break;
+            };
             if item.next_attempt_at > now {
                 self.pending_dlqs.push_back(item);
                 continue;
             }
-            let Some(state) = self.tracker.get(item.msg_idx) else { continue };
+            let Some(state) = self.tracker.get(item.msg_idx) else {
+                continue;
+            };
             let handle = super::ingest::clone_handle(&state.handle);
             let js = io.js.clone();
             let client = io.client.clone();
@@ -246,29 +253,51 @@ fn build_dead_letter(
         if let Some((contract, version, event, agent)) =
             crate::transforms::edge_record::dead_letter_identity(&msg.payload)
         {
-            let token = contract.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
-                .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("_").to_ascii_lowercase();
+            let token = contract
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("_")
+                .to_ascii_lowercase();
             let token = token.trim_matches('_');
             let token = if token.is_empty() { "unknown" } else { token };
             subject.push_str(&format!(".{token}.v{version}"));
-            headers.insert("Sr-Edge-Dlq-Contract", sanitize_header(&format!("{contract}/{version}")).as_str());
+            headers.insert(
+                "Sr-Edge-Dlq-Contract",
+                sanitize_header(&format!("{contract}/{version}")).as_str(),
+            );
             headers.insert("Sr-Edge-Dlq-Event-Id", event.as_str());
             headers.insert("Sr-Edge-Dlq-Agent-Id", sanitize_header(&agent).as_str());
         } else {
             subject.push_str(".unknown.v0");
         }
-        let lane = subject[EDGE_DLQ_PREFIX.len()..].split('.').next().unwrap_or_default();
+        let lane = subject[EDGE_DLQ_PREFIX.len()..]
+            .split('.')
+            .next()
+            .unwrap_or_default();
         let expected = format!("TELEMETRY_EDGE_RECORD_DLQ_V1_{}", lane.to_ascii_uppercase());
         let now = chrono::Utc::now().to_rfc3339();
         headers.insert("Nats-Expected-Stream", expected.as_str());
-        headers.insert("Nats-Msg-Id", format!("edge-dlq:{stream}:{stream_seq}").as_str());
+        headers.insert(
+            "Nats-Msg-Id",
+            format!("edge-dlq:{stream}:{stream_seq}").as_str(),
+        );
         headers.insert("Sr-Edge-Dlq-Version", "1");
         headers.insert("Sr-Edge-Dlq-Source-Subject", msg.subject.as_str());
         headers.insert("Sr-Edge-Dlq-Reason", sanitize_header(reason).as_str());
-        headers.insert("Sr-Edge-Dlq-Reason-Detail", sanitize_header(detail).as_str());
+        headers.insert(
+            "Sr-Edge-Dlq-Reason-Detail",
+            sanitize_header(detail).as_str(),
+        );
         headers.insert("Sr-Edge-Dlq-Source-Stream", stream);
-        headers.insert("Sr-Edge-Dlq-Source-Sequence", stream_seq.to_string().as_str());
-        headers.insert("Sr-Edge-Dlq-Attempts", handle.delivered.to_string().as_str());
+        headers.insert(
+            "Sr-Edge-Dlq-Source-Sequence",
+            stream_seq.to_string().as_str(),
+        );
+        headers.insert(
+            "Sr-Edge-Dlq-Attempts",
+            handle.delivered.to_string().as_str(),
+        );
         headers.insert("Sr-Edge-Dlq-First-Failed-At", now.as_str());
         headers.insert("Sr-Edge-Dlq-Last-Failed-At", now.as_str());
         if let Some(stored) = super::ingest::published_us_from_reply(handle.reply.as_str())

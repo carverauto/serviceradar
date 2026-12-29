@@ -158,32 +158,32 @@ impl GNmi for Target {
             }
             Scenario::AiFabricFull | Scenario::AiFabricPush(_) => {
                 Ok(Response::new(gnmi::CapabilityResponse {
-                supported_models: vec![
-                    gnmi::ModelData {
-                        name: "openconfig-interfaces".into(),
-                        organization: "OpenConfig working group".into(),
-                        version: "2.4.0".into(),
-                    },
-                    gnmi::ModelData {
-                        name: "openconfig-qos".into(),
-                        organization: "OpenConfig working group".into(),
-                        version: "0.9.0".into(),
-                    },
-                    gnmi::ModelData {
-                        name: "openconfig-platform-transceiver".into(),
-                        organization: "OpenConfig working group".into(),
-                        version: "0.7.0".into(),
-                    },
-                    gnmi::ModelData {
-                        name: "what-just-happened".into(),
-                        organization: "Synthetic Lab".into(),
-                        version: "1.0.0".into(),
-                    },
-                ],
-                supported_encodings: vec![Encoding::Proto as i32],
-                g_nmi_version: "0.10.0".into(),
-                ..Default::default()
-            }))
+                    supported_models: vec![
+                        gnmi::ModelData {
+                            name: "openconfig-interfaces".into(),
+                            organization: "OpenConfig working group".into(),
+                            version: "2.4.0".into(),
+                        },
+                        gnmi::ModelData {
+                            name: "openconfig-qos".into(),
+                            organization: "OpenConfig working group".into(),
+                            version: "0.9.0".into(),
+                        },
+                        gnmi::ModelData {
+                            name: "openconfig-platform-transceiver".into(),
+                            organization: "OpenConfig working group".into(),
+                            version: "0.7.0".into(),
+                        },
+                        gnmi::ModelData {
+                            name: "what-just-happened".into(),
+                            organization: "Synthetic Lab".into(),
+                            version: "1.0.0".into(),
+                        },
+                    ],
+                    supported_encodings: vec![Encoding::Proto as i32],
+                    g_nmi_version: "0.10.0".into(),
+                    ..Default::default()
+                }))
             }
             _ => Ok(Response::new(gnmi::CapabilityResponse {
                 supported_models: vec![gnmi::ModelData {

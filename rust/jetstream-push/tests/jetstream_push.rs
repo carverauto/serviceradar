@@ -252,9 +252,8 @@ async fn hpub_total_size_enforces_broker_max_payload_distinct_from_config_limit(
         let addr = listener.local_addr()?;
         let handle = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await?;
-            let info = format!(
-                "INFO {{\"headers\":true,\"max_payload\":{broker_max_payload}}}\r\n"
-            );
+            let info =
+                format!("INFO {{\"headers\":true,\"max_payload\":{broker_max_payload}}}\r\n");
             sock.write_all(info.as_bytes()).await?;
             let mut buf = [0u8; 4096];
             let mut acc = Vec::new();
@@ -324,13 +323,7 @@ async fn hpub_total_size_enforces_broker_max_payload_distinct_from_config_limit(
         Err(PublishError::PayloadTooLarge)
     ));
     assert!(matches!(
-        publisher.enqueue(
-            b"metrics.v1.a",
-            b"metrics",
-            None,
-            b"m1",
-            Bytes::from(over)
-        ),
+        publisher.enqueue(b"metrics.v1.a", b"metrics", None, b"m1", Bytes::from(over)),
         Err(PublishError::PayloadTooLarge)
     ));
     assert_eq!(publisher.in_flight(), 0);
@@ -341,13 +334,7 @@ async fn hpub_total_size_enforces_broker_max_payload_distinct_from_config_limit(
         .await?;
     assert_eq!(ack1.sequence, 1);
     let ack2 = publisher
-        .publish(
-            b"metrics.v1.a",
-            b"metrics",
-            None,
-            b"m1",
-            Bytes::from(exact),
-        )
+        .publish(b"metrics.v1.a", b"metrics", None, b"m1", Bytes::from(exact))
         .await?;
     assert_eq!(ack2.sequence, 2);
     srv.await??;

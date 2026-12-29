@@ -33,15 +33,27 @@ async fn stale_acquisition_and_renewal_exclude_the_block() {
     let mut cfg = WriterConfig::default_with_nats(&nats.url);
     cfg.worker_count = 1;
     cfg.ordered_block_ids = vec![0, 1];
-    nats.js.create_key_value(async_nats::jetstream::kv::Config {
-        bucket: cfg.lease_bucket.clone(),
-        ..Default::default()
-    }).await.unwrap();
+    nats.js
+        .create_key_value(async_nats::jetstream::kv::Config {
+            bucket: cfg.lease_bucket.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     let metrics = WorkerMetrics::default();
     let mut manager = LeaseManager::new(0, &cfg);
     manager.fencing.check_and_advance(0, u64::MAX).unwrap();
     assert!(!manager.ensure_assigned(&nats.js, &metrics, &mut []).await);
-    assert!(manager.client.as_ref().unwrap().current(0).await.unwrap().is_some());
+    assert!(
+        manager
+            .client
+            .as_ref()
+            .unwrap()
+            .current(0)
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(!manager.holds_block(0));
     assert!(manager.holds_block(1));
     let revision = manager.held[&1].revision;
@@ -72,26 +84,37 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
     );
     let mut bindings = vec![b0, b2];
     let nats = crate::test_nats::start_nats().await;
-    let stream = nats.js.create_stream(async_nats::jetstream::stream::Config {
-        name: logs.stream.to_owned(),
-        subjects: vec!["logs.>".to_owned()],
-        ..Default::default()
-    }).await.unwrap();
+    let stream = nats
+        .js
+        .create_stream(async_nats::jetstream::stream::Config {
+            name: logs.stream.to_owned(),
+            subjects: vec!["logs.>".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     for state in &mut bindings {
         let block = state.lease_block_id.unwrap();
-        stream.create_consumer(async_nats::jetstream::consumer::pull::Config {
-            durable_name: Some(state.durable.clone()),
-            filter_subject: format!("logs.v1.b{block:03}.>"),
-            ack_wait: Duration::from_millis(400),
-            ..Default::default()
-        }).await.unwrap();
+        stream
+            .create_consumer(async_nats::jetstream::consumer::pull::Config {
+                durable_name: Some(state.durable.clone()),
+                filter_subject: format!("logs.v1.b{block:03}.>"),
+                ack_wait: Duration::from_millis(400),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         let config = jetstream_pull::PullConfig {
             in_progress_interval: Duration::from_millis(if block == 0 { 100 } else { 5000 }),
             ..Default::default()
         };
         let binder = jetstream_pull::BindOnlyConsumer::new(
-            async_nats::jetstream::new(nats.client.clone()), logs.stream, state.durable.clone(), config,
-        ).unwrap();
+            async_nats::jetstream::new(nats.client.clone()),
+            logs.stream,
+            state.durable.clone(),
+            config,
+        )
+        .unwrap();
         state.session = Some(binder.into_session_with_retry(true).await.unwrap());
     }
     assert!(bindings.iter().all(|b| b.session.is_some()));
@@ -128,7 +151,10 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
     assert_eq!(sibling.progress_interval(), Duration::from_millis(200));
     assert_eq!(sibling.next_heartbeat(), None);
     let publisher = async_nats::connect(&nats.url).await.unwrap();
-    publisher.publish("logs.v1.b002.example", "ok".into()).await.unwrap();
+    publisher
+        .publish("logs.v1.b002.example", "ok".into())
+        .await
+        .unwrap();
     publisher.flush().await.unwrap();
     sibling.pull(1, 1 << 20).await.unwrap().unwrap();
     let delivery = sibling.next_message().await.unwrap().unwrap();
@@ -136,7 +162,10 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
     assert!(sibling.next_heartbeat().is_some());
     let (_tx, mut stop) = tokio::sync::watch::channel(false);
     let mut first = bindings[0].session.take().unwrap();
-    publisher.publish("logs.v1.b000.example", "other".into()).await.unwrap();
+    publisher
+        .publish("logs.v1.b000.example", "other".into())
+        .await
+        .unwrap();
     publisher.flush().await.unwrap();
     let slow_pull = async {
         tokio::time::sleep(Duration::from_millis(650)).await;
@@ -144,8 +173,14 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
         first.next_message().await.unwrap().unwrap()
     };
     let other = super::super::acks::broker_wait(
-        &mut bindings, &mut stop, false, Instant::now() + Duration::from_secs(2), slow_pull,
-    ).await.unwrap();
+        &mut bindings,
+        &mut stop,
+        false,
+        Instant::now() + Duration::from_secs(2),
+        slow_pull,
+    )
+    .await
+    .unwrap();
     let mut batcher = first.create_ack_batcher();
     batcher.queue_ack(other.handle);
     let slow_ack = async {
@@ -153,8 +188,14 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
         batcher.flush().await.unwrap()
     };
     let report = super::super::acks::broker_wait(
-        &mut bindings, &mut stop, false, Instant::now() + Duration::from_secs(2), slow_ack,
-    ).await.unwrap();
+        &mut bindings,
+        &mut stop,
+        false,
+        Instant::now() + Duration::from_secs(2),
+        slow_ack,
+    )
+    .await
+    .unwrap();
     assert_eq!(report.acks_sent, 1);
     bindings[0].session = Some(first);
     revoke_blocks(&mut held, &[0], &mut bindings, Instant::now());
@@ -165,8 +206,12 @@ async fn revoke_blocks_removes_lease_and_clears_only_matching_ordered_bindings()
         &mut bindings,
         Instant::now() + Duration::from_secs(2),
         tokio::time::sleep(Duration::from_millis(650)),
-    ).await;
-    publisher.publish("logs.v1.b002.example", "second".into()).await.unwrap();
+    )
+    .await;
+    publisher
+        .publish("logs.v1.b002.example", "second".into())
+        .await
+        .unwrap();
     publisher.flush().await.unwrap();
     let sibling = bindings[1].session.as_mut().unwrap();
     sibling.pull(1, 1 << 20).await.unwrap().unwrap();

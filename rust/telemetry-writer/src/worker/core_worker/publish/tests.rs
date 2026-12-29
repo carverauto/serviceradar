@@ -65,7 +65,12 @@ fn state_pub(msg_idx: u32, subject: &str, now: Instant) -> PendingPublish {
 fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
     let mut queue = PendingPublishQueue::new(Duration::from_secs(1));
     for id in 1..=3 {
-        queue.enqueue_candidate(id, &synthetic_candidate("r1", "g1", 1, 8), true, Instant::now());
+        queue.enqueue_candidate(
+            id,
+            &synthetic_candidate("r1", "g1", 1, 8),
+            true,
+            Instant::now(),
+        );
     }
     let now = Instant::now();
     queue.release_deferred_publications(3);
@@ -88,12 +93,8 @@ fn deferred_candidate_waits_for_store_commit_and_drops_on_cancel() {
 #[test]
 fn publish_retry_is_bounded_and_never_commits_seen_keys_on_failure() {
     let now = Instant::now();
-    let mut queue = PendingPublishQueue::with_limits(
-        4,
-        16,
-        Duration::from_millis(200),
-        Duration::from_secs(1),
-    );
+    let mut queue =
+        PendingPublishQueue::with_limits(4, 16, Duration::from_millis(200), Duration::from_secs(1));
     let mut out = crate::transforms::TransformOutputs::with_capacity(4);
     let fresh = |out: &mut crate::transforms::TransformOutputs| {
         out.clear();
@@ -182,7 +183,9 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
             queue.push(addon);
         }
         let mut ledger = state_pub(4, "state.v1.edge_record_ledger.b000", now);
-        ledger.kind = PubKind::DeferredState { waiting_store: true };
+        ledger.kind = PubKind::DeferredState {
+            waiting_store: true,
+        };
         queue.push(ledger);
         let first = queue.pop_due(now).unwrap();
         let second = queue.pop_due(now).unwrap();
@@ -201,7 +204,12 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
             queue.release_deferred_publications(4);
         }
         let ledger = queue.pop_due(now).unwrap();
-        assert_eq!(ledger.kind, PubKind::DeferredState { waiting_store: false });
+        assert_eq!(
+            ledger.kind,
+            PubKind::DeferredState {
+                waiting_store: false
+            }
+        );
         queue.record_acked(ledger, &mut report);
         assert!(queue.is_empty());
     }
@@ -209,9 +217,8 @@ fn ledger_requires_store_commit_and_successful_addon_publication() {
 
 #[test]
 fn large_fanout_resumes_in_order_across_store_commit() {
-    let mut queue = PendingPublishQueue::with_limits(
-        1, 2, Duration::from_secs(1), Duration::from_secs(1),
-    );
+    let mut queue =
+        PendingPublishQueue::with_limits(1, 2, Duration::from_secs(1), Duration::from_secs(1));
     let mut outputs = crate::transforms::TransformOutputs::with_capacity(8);
     for i in 0..7 {
         let candidate = synthetic_candidate("rule", "group", 1, 8 + i);
@@ -274,7 +281,8 @@ fn missing_stream_completes_only_optional_status_delivery() {
 fn trace_refresh_requires_store_commit_then_puback() {
     use crate::transforms::{TransformOutputs, logs::rules_promo::mark_state_input_seen};
     use serviceradar_telemetry_proto::{StateFamily, StateInput};
-    let mut queue = PendingPublishQueue::with_limits(2, 8, Duration::from_secs(1), Duration::from_secs(1));
+    let mut queue =
+        PendingPublishQueue::with_limits(2, 8, Duration::from_secs(1), Duration::from_secs(1));
     let mut out = TransformOutputs::default();
     let now = Instant::now();
     let key = "trace-refresh-example-minute";
@@ -311,7 +319,8 @@ fn oversized_candidate_runs_alone_and_keeps_store_barrier() {
     let mut candidate = synthetic_candidate("rule", "group", 1, 8);
     candidate.rule_read_fields_json = "x".repeat(16 * 1024 * 1024);
     out.deferred_candidates.push(candidate);
-    out.deferred_candidates.push(synthetic_candidate("rule", "group", 1, 9));
+    out.deferred_candidates
+        .push(synthetic_candidate("rule", "group", 1, 9));
     let now = Instant::now();
     queue.stage_outputs(5, true, &mut out);
     queue.fill(&mut out, now);

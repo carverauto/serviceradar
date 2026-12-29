@@ -1515,7 +1515,7 @@ async fn wait_for_lease_expiry(lease_mask: &LeaseOwnershipMask, block_id: u16) {
 }
 
 enum GrantAcquireResult {
-    Ready(CredentialGrantRef, CredentialLease),
+    Ready(CredentialGrantRef, Box<CredentialLease>),
     Stopped,
     RetryAfterBackoff,
 }
@@ -1571,7 +1571,7 @@ async fn require_and_redeem_grant(
         };
 
         match redeem_res {
-            Ok(lease) => return GrantAcquireResult::Ready(grant, lease),
+            Ok(lease) => return GrantAcquireResult::Ready(grant, Box::new(lease)),
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %err, "credential grant redemption failed");
                 let ev = build_lifecycle_gap_event(
@@ -1639,7 +1639,7 @@ async fn run_dialin_target_loop(
         )
         .await
         {
-            GrantAcquireResult::Ready(g, l) => (g, l),
+            GrantAcquireResult::Ready(g, l) => (g, *l),
             GrantAcquireResult::Stopped => return,
             GrantAcquireResult::RetryAfterBackoff => {
                 tokio::select! {
@@ -1889,7 +1889,7 @@ async fn run_dialout_session(
         )
         .await
         {
-            GrantAcquireResult::Ready(g, l) => (g, l),
+            GrantAcquireResult::Ready(g, l) => (g, *l),
             GrantAcquireResult::Stopped | GrantAcquireResult::RetryAfterBackoff => return,
         };
 
