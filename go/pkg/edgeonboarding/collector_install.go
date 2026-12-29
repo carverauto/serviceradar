@@ -23,6 +23,7 @@ const (
 	hostCertsComplete          = "complete"
 	preflightHostCertsRequired = "host_certs_required"
 	preflightCertsExist        = "certs_exist"
+	collectorCredsFileKey      = "creds_file"
 )
 
 var (
@@ -152,7 +153,7 @@ func validateJSONCredsValue(name string, data []byte, dec *json.Decoder) error {
 			}
 			keyEnd := dec.InputOffset()
 			key, _ := keyTok.(string)
-			if key == "nats_creds_file" || key == "creds_file" {
+			if key == agentConfigKeyNATSCredsFile || key == collectorCredsFileKey {
 				rawKey := bytes.TrimSpace(bytes.TrimLeft(data[keyStart:keyEnd], " \t\r\n,{"))
 				valStart := dec.InputOffset()
 				valTok, err := dec.Token()
@@ -200,7 +201,7 @@ func validateTOMLCollectorCreds(name string, data []byte) error {
 		}
 		key := strings.TrimSpace(lhs)
 		if isCollectorCredsKey(key) {
-			if (key != "nats_creds_file" && key != "creds_file") || !isExactTOMLStringLiteral(rhs, want) {
+			if (key != agentConfigKeyNATSCredsFile && key != collectorCredsFileKey) || !isExactTOMLStringLiteral(rhs, want) {
 				return fmt.Errorf("%w: unsupported NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
 			}
 			continue
@@ -217,7 +218,7 @@ func isCollectorCredsKey(key string) bool {
 		key = key[idx+1:]
 	}
 	key = strings.Trim(strings.TrimSpace(key), `"'`)
-	return key == "nats_creds_file" || key == "creds_file"
+	return key == agentConfigKeyNATSCredsFile || key == collectorCredsFileKey
 }
 
 func isExactTOMLStringLiteral(rhs, want string) bool {
