@@ -763,7 +763,7 @@ fn classify_gnmi_tls_alpn_h2(flow: &Flow, payload: &[u8]) -> Option<f32> {
     if flow.transport_protocol != "tcp" {
         return None;
     }
-    if !GNMI_PORTS.contains(&flow.source_port) && !GNMI_PORTS.contains(&flow.destination_port) {
+    if !GNMI_PORTS.contains(&flow.destination_port) {
         return None;
     }
     if crate::ja4::tls_client_hello_has_alpn(payload, b"h2") {
@@ -1105,24 +1105,34 @@ mod tests {
         let h2_only_hello = tls_client_hello_with_sni_and_alpn(b"router-01.example.com", &[b"h2"]);
 
         for port in [6030u16, 9339, 57400, 50051] {
-            for (src_port, dst_port) in [(49152, port), (port, 49152)] {
-                for hello in [&h2_only_hello, &multi_alpn_hello] {
-                    let events = pipeline.analyze_packet(
-                        "eth0",
-                        999,
-                        LinkType::RawIp,
-                        &tcp_packet(src_port, dst_port, hello),
-                    );
-                    assert_eq!(events.len(), 1, "port {src_port}->{dst_port}");
-                    let event = &events[0];
-                    assert_eq!(event.protocol, "gnmi.candidate");
-                    assert_eq!(event.dissector_id, "gnmi_tls_alpn_h2");
-                    assert!((event.confidence - 0.97).abs() < 1e-6);
-                    assert_eq!(event.source_port, u32::from(src_port));
-                    assert_eq!(event.destination_port, u32::from(dst_port));
-                    assert_eq!(event.transport_protocol, "tcp");
-                    assert_eq!(event.observed_at_unix_nano, 999);
-                }
+            for hello in [&h2_only_hello, &multi_alpn_hello] {
+                let events = pipeline.analyze_packet(
+                    "eth0",
+                    999,
+                    LinkType::RawIp,
+                    &tcp_packet(49152, port, hello),
+                );
+                assert_eq!(events.len(), 1, "port 49152->{port}");
+                let event = &events[0];
+                assert_eq!(event.protocol, "gnmi.candidate");
+                assert_eq!(event.dissector_id, "gnmi_tls_alpn_h2");
+                assert!((event.confidence - 0.97).abs() < 1e-6);
+                assert_eq!(event.source_port, 49152);
+                assert_eq!(event.destination_port, u32::from(port));
+                assert_eq!(event.transport_protocol, "tcp");
+                assert_eq!(event.observed_at_unix_nano, 999);
+            }
+
+            for dst_port in [443u16, 49152] {
+                let reverse_events = pipeline.analyze_packet(
+                    "eth0",
+                    999,
+                    LinkType::RawIp,
+                    &tcp_packet(port, dst_port, &h2_only_hello),
+                );
+                assert_eq!(reverse_events.len(), 1, "port {port}->{dst_port}");
+                assert_eq!(reverse_events[0].protocol, "tls");
+                assert_eq!(reverse_events[0].dissector_id, "tls_sni");
             }
         }
 

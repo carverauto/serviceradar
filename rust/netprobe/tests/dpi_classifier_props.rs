@@ -343,10 +343,24 @@ fn top_level_dpi_dispatch_never_panics_and_respects_ot_opt_in(tc: TestCase) {
     let pkt = eth_ipv4(is_tcp, vlan, sp, dp, &payload);
 
     let pipeline = DpiPipeline::phase2();
-    assert_eq!(
-        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &pkt),
-        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &pkt)
-    );
+    let events = pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &pkt);
+    assert!(events.len() <= 1);
+    for event in &events {
+        assert_eq!(event.source_ip, "192.0.2.10");
+        assert_eq!(event.destination_ip, "198.51.100.20");
+        assert_eq!(event.source_port, u32::from(sp));
+        assert_eq!(event.destination_port, u32::from(dp));
+        assert_eq!(event.transport_protocol, if is_tcp { "tcp" } else { "udp" });
+        assert_eq!(event.interface_name, "eth0");
+        assert_eq!(event.observed_at_unix_nano, 1_000);
+        assert_ne!(event.protocol, "gnmi.candidate");
+        if payload.first() != Some(&0x16) {
+            assert_ne!(event.protocol, "tls");
+        }
+        if !is_tcp {
+            assert_eq!(event.protocol, "quic");
+        }
+    }
     assert_eq!(
         DpiPipeline::observe_ot_classification_packet(
             &pkt,
@@ -635,20 +649,49 @@ fn gnmi_candidate_dpi_invariants_and_sni_privacy(tc: TestCase) {
     let has_h2 = tc.draw(gs::booleans());
     let prepend_http1 = tc.draw(gs::booleans());
     let with_sni = tc.draw(gs::booleans());
-    let fuzz_payload = tc.draw(gs::binary().max_size(512));
+    let non_hello_is_tls_record = tc.draw(gs::booleans());
+    let raw_lead = tc.draw(gs::integers::<u8>().max_value(254));
+    let tail = tc.draw(gs::binary().max_size(512));
 
     let (src_port, dst_port) = if reverse {
-        (port, 49152)
+        (port, 443)
     } else {
         (49152, port)
     };
 
-    // Arbitrary bytes on a gNMI port never panic and are deterministic.
-    let fuzz_pkt = eth_ipv4(true, vlan, src_port, dst_port, &fuzz_payload);
-    assert_eq!(
-        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &fuzz_pkt),
-        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &fuzz_pkt)
+    let mut non_hello_payload = Vec::with_capacity(6 + tail.len());
+    if non_hello_is_tls_record {
+        let hs_type = if raw_lead >= 0x01 {
+            raw_lead + 1
+        } else {
+            raw_lead
+        };
+        let record_len = (4 + tail.len()).min(u16::MAX as usize) as u16;
+        non_hello_payload.extend_from_slice(&[0x16, 0x03, 0x03]);
+        non_hello_payload.extend_from_slice(&record_len.to_be_bytes());
+        non_hello_payload.push(hs_type);
+    } else {
+        let record_type = if raw_lead >= 0x16 {
+            raw_lead + 1
+        } else {
+            raw_lead
+        };
+        non_hello_payload.push(record_type);
+    }
+    non_hello_payload.extend_from_slice(&tail);
+
+    let non_hello_pkt = eth_ipv4(true, vlan, 49152, port, &non_hello_payload);
+    let non_hello_events =
+        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &non_hello_pkt);
+    assert!(non_hello_events.len() <= 1);
+    assert!(
+        non_hello_events
+            .iter()
+            .all(|e| e.protocol != "gnmi.candidate")
     );
+    if !non_hello_is_tls_record {
+        assert!(non_hello_events.iter().all(|e| e.protocol != "tls"));
+    }
 
     let mut alpns: Vec<&[u8]> = Vec::new();
     if prepend_http1 {
@@ -664,8 +707,8 @@ fn gnmi_candidate_dpi_invariants_and_sni_privacy(tc: TestCase) {
     let pkt = eth_ipv4(is_tcp, vlan, src_port, dst_port, &hello);
     let events = pipeline.analyze_packet("eth0", 4_321, LinkType::Ethernet, &pkt);
 
-    let is_gnmi_port = matches!(port, 6030 | 9339 | 57400 | 50051);
-    if is_tcp && is_gnmi_port && has_h2 {
+    let is_gnmi_dst = matches!(dst_port, 6030 | 9339 | 57400 | 50051);
+    if is_tcp && is_gnmi_dst && has_h2 {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].protocol, "gnmi.candidate");
         assert_eq!(events[0].dissector_id, "gnmi_tls_alpn_h2");
