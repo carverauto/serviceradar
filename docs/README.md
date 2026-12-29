@@ -2,6 +2,10 @@
 
 This website is built using [Docusaurus](https://docusaurus.io/), a modern static website generator.
 
+Search runs in the browser. During development and production builds, the site
+uses Python 3.9+ and the repository's `build/docs_bundle` helper to index public
+documentation. Run `npm test` in `docs/` to check search ranking and snippets.
+
 ### Installation
 
 ```
