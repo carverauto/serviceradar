@@ -21,6 +21,7 @@ serviceradar-integration-db = { path = "../../rust/integration-db" }
 runfiles = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true, features = ["macros"] }
+hegeltest = { workspace = true }
 http = { workspace = true }
 pretty_assertions = { workspace = true }
 rustls = { workspace = true, features = ["ring"] }
