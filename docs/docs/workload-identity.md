@@ -156,7 +156,7 @@ For Docker CPU, memory, task and disk readings, see
 Measure running containers on Docker hosts, including systems that use
 cgroup v1. The collector uses [one-shot stats](https://docs.docker.com/reference/api/engine/version-history/#v141-api-changes)
 from Docker Engine API 1.41 or later. In **Settings > Agents > Add-ons**,
-configure Workload Identity 0.1.14 with the following assignment.
+configure Workload Identity 0.1.15 with the following assignment.
 
 ```json
 {

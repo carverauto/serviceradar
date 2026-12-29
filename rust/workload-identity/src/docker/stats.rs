@@ -1,13 +1,13 @@
 //! One-shot resource readings for running containers selected by docker-status.
 //! Keep them out of inventory so advancing counters never invalidate identity.
 use super::{docker_read, status};
-use crate::CriContainerLookup;
+use crate::{CriContainerLookup, now_unix_nano};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::{
     task::JoinSet,
@@ -85,15 +85,6 @@ fn unix_nanos(timestamp: &str) -> Option<u64> {
         .timestamp_nanos_opt()
         .and_then(|n| u64::try_from(n).ok())
         .filter(|n| *n > 0)
-}
-
-fn now_unix_nano() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_nanos()).ok())
-        .and_then(|n| u64::try_from(n).ok())
-        .unwrap_or(0)
 }
 
 fn in_observation_window(observed: u64, completed: u64) -> bool {
@@ -278,7 +269,9 @@ impl Poll {
         timeouts += active.len();
         active.shutdown().await;
 
-        let observed_at_unix_nano = now_unix_nano();
+        // The agent reads signed nanoseconds. Use the same completion time for
+        // filtering and publishing, and fail closed if the clock is out of range.
+        let observed_at_unix_nano = i64::try_from(now_unix_nano()).map_or(0, |n| n as u64);
         let mut workloads = Vec::with_capacity(results.len());
         for (index, (start, readings)) in results {
             if !in_observation_window(readings.observed_at_unix_nano, observed_at_unix_nano) {
@@ -312,4 +305,15 @@ impl Poll {
             diagnostic,
         }
     }
+}
+
+#[test]
+fn observation_window_includes_completion_and_exactly_five_minutes() {
+    let completed = i64::MAX as u64;
+    let oldest = completed - 300_000_000_000;
+    assert!(in_observation_window(completed, completed));
+    assert!(in_observation_window(oldest, completed));
+    assert!(!in_observation_window(oldest - 1, completed));
+    assert!(!in_observation_window(completed + 1, completed));
+    assert!(!in_observation_window(0, 0));
 }

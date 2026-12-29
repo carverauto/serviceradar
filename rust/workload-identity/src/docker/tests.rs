@@ -63,11 +63,7 @@ async fn one_shot_stats_keeps_the_request_open_until_docker_replies() {
                 Err(_) => r#"{"pids_stats":{"current":7}}"#,
                 other => panic!("unexpected read after GET headers: {other:?}"),
             };
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(reply.as_bytes()).await.unwrap();
+        send_reply(stream, "200 OK", body).await;
     };
     let (reply, ()) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(
@@ -92,17 +88,7 @@ async fn run(script: Vec<(String, u16, serde_json::Value)>, limit: usize) -> Res
                 request.lines().next().unwrap(),
                 format!("GET {path} HTTP/1.1")
             );
-            let body = payload.to_string();
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
+            send_reply(stream, &format!("{status} Test"), payload).await;
         }
     };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
@@ -241,10 +227,10 @@ async fn accept_stats(listener: &UnixListener, count: usize) -> Vec<(String, Uni
     .expect("stats requests must overlap before any replies arrive")
 }
 
-async fn send_reply(mut stream: UnixStream, status: u16, body: serde_json::Value) {
+async fn send_reply(mut stream: UnixStream, status: &str, body: impl std::fmt::Display) {
     let body = body.to_string();
     let reply = format!(
-        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(reply.as_bytes()).await.unwrap();
@@ -256,14 +242,8 @@ async fn stats_then_inspect_at(
     read: &str,
 ) -> UnixStream {
     let (id, stream) = request;
-    send_reply(
-        stream,
-        200,
-        json!({
-            "id":id, "read":read, "pids_stats":{"current":7}
-        }),
-    )
-    .await;
+    let body = json!({"id":id, "read":read, "pids_stats":{"current":7}});
+    send_reply(stream, "200 OK", body).await;
     tokio::time::timeout(Duration::from_secs(1), async {
         let (mut check, _) = listener.accept().await.unwrap();
         let headers = request_headers(&mut check).await;
@@ -284,7 +264,8 @@ async fn stats_then_inspect(listener: &UnixListener, request: (String, UnixStrea
 async fn respond_stats_at(listener: &UnixListener, request: (String, UnixStream), read: &str) {
     let mut row = example(&request.0, "running");
     row["State"]["StartedAt"] = json!("1970-01-01T00:00:01Z");
-    send_reply(stats_then_inspect_at(listener, request, read).await, 200, row).await;
+    let stream = stats_then_inspect_at(listener, request, read).await;
+    send_reply(stream, "200 OK", row).await;
 }
 
 async fn respond_stats(listener: &UnixListener, request: (String, UnixStream)) {
@@ -403,12 +384,8 @@ async fn partial_stats_diagnostic_counts_failure_classes_without_response_detail
         ),
         ("200 OK", "{}"),
     ] {
-        let (_, mut stream) = accept_stats(&listener, 1).await.pop().unwrap();
-        let reply = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(reply.as_bytes()).await.unwrap();
+        let (_, stream) = accept_stats(&listener, 1).await.pop().unwrap();
+        send_reply(stream, status, body).await;
     }
     respond_stats(&listener, accept_stats(&listener, 1).await.pop().unwrap()).await;
     let (results, diagnostic) = client.await.unwrap();
@@ -439,7 +416,8 @@ async fn stats_must_belong_to_the_same_running_instance() {
             _ => {}
         }
         let inspect = stats_then_inspect(&listener, request).await;
-        send_reply(inspect, if i == 3 { 404 } else { 200 }, row).await;
+        let status = if i == 3 { "404 Not Found" } else { "200 OK" };
+        send_reply(inspect, status, row).await;
     }
     let (results, diagnostic) = client.await.unwrap();
     assert_eq!(results, json!([]));
