@@ -339,21 +339,62 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   test "angle-delimited Markdown destinations retain their URLs and pass through the URL policy" do
     content = """
     [Notes](</notes> "Open notes") ![Status](</status.svg>) [Details]( <#changes> )
-    [Blocked](<javascript:alert(1)>) ![Blocked](<javascript:alert(2)>)
+    [Mail](<mailto:support@example.org>) [Call](<tel:+15550100>)
+    [Contact](<support@example.org>) ![Contact](<support@example.org>)
+    [Blocked](<javascript:alert(1)>) ![Blocked](<javascript:alert(2)>) [Ftp](<ftp://example.org/file>)
+
+    Standalone <support@example.org>.
     """
 
     for document <- render_both(content) do
-      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["/notes", "#changes", "#"]
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
+               "/notes",
+               "#changes",
+               "mailto:support@example.org",
+               "tel:+15550100",
+               "#",
+               "#",
+               "#",
+               "mailto:support@example.org"
+             ]
+
       assert document |> LazyHTML.query("a[title]") |> LazyHTML.attribute("title") == ["Open notes"]
-      assert document |> LazyHTML.query("img") |> LazyHTML.attribute("src") == ["/status.svg", ""]
+      assert document |> LazyHTML.query("img") |> LazyHTML.attribute("src") == ["/status.svg", "", ""]
     end
   end
 
   test "indented list prose keeps raw attributes literal" do
-    for space <- [" ", "\n    "],
-        document <- render_both("- Item\n\n    <span#{space}title=\"![hidden](/hidden.svg)\">Label</span>") do
+    for {indent, space} <- [
+          {"    ", " "},
+          {"    ", "\n    "},
+          {"    ", "\n  "},
+          {"  ", "\n    "},
+          {"\t", "\n  "}
+        ],
+        document <- render_both("- Item\n\n#{indent}<span#{space}title=\"![hidden](/hidden.svg)\">Label</span>") do
       assert Enum.empty?(LazyHTML.query(document, "img"))
       assert LazyHTML.text(document) =~ ~s{title="![hidden](/hidden.svg)">Label</span>}
+    end
+  end
+
+  test "multiline indented code blocks preserve de-indented HTML lines" do
+    content = """
+        <span
+        title="example">
+          body
+        </span>
+
+    # Upgrade
+
+    - [x] ready
+    """
+
+    for document <- render_both(content) do
+      assert document |> LazyHTML.query("pre > code") |> LazyHTML.text() ==
+               "<span\ntitle=\"example\">\n  body\n</span>\n"
+
+      assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Upgrade"
+      assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
     end
   end
 
