@@ -152,7 +152,7 @@ func TestDescribeShardParseErrorWithholdsOutput(t *testing.T) {
 	describeShardRlocation = stub
 	t.Cleanup(func() { describeShardRlocation = orig })
 
-	_, err := describeShard()
+	_, err := describeShard(t.Context())
 	if err == nil {
 		t.Fatal("describeShard accepted a truncated document")
 	}

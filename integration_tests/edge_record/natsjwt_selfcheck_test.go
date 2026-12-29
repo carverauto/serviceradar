@@ -29,8 +29,7 @@ import (
 // TestStartEmbeddedNATSJetStreamRoundTrip proves the JWT trust chain
 // actually works: a real nats.go client authenticates with the generated
 // .creds file, creates a JetStream stream, publishes, and reads the message
-// back, exactly the capability AGENT_GATEWAY_NATS_CREDS_FILE /
-// EVENT_WRITER_NATS_CREDS_FILE need in the real harness.
+// back using the same credentials as the composed harness clients.
 func TestStartEmbeddedNATSJetStreamRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 
@@ -298,11 +297,9 @@ func TestEmbeddedNATSRestartRefusesLiveServer(t *testing.T) {
 	}
 }
 
-// TestStartEmbeddedNATSAcceptsEventWriterReservations creates file streams
-// with the max_bytes the core EventWriter declares for its largest streams
-// (ServiceRadar.EventWriter.Config: flows 10 GiB, events 8 GiB, the
-// edge-record stream 1 GiB). The EventWriter treats a rejected stream as a
-// failed connection and then consumes nothing, so each must be accepted.
+// TestStartEmbeddedNATSAcceptsEventWriterReservations retains its original
+// selector. It checks the embedded broker's capacity for simultaneous file
+// reservations independently of the writer's live stream configuration.
 func TestStartEmbeddedNATSAcceptsEventWriterReservations(t *testing.T) {
 	dir := t.TempDir()
 

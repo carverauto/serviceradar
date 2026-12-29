@@ -33,11 +33,23 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
 
     alias ServiceRadarWebNGWeb.CameraLive.Index
 
-    def mount(_params, %{"scope" => scope}, socket) do
+    def mount(_params, %{"scope" => scope} = session, socket) do
       {:ok, socket} = Index.mount(%{}, %{}, assign(socket, :current_scope, scope))
       {:noreply, socket} = Index.handle_params(%{"layout" => "4"}, "/cameras", socket)
-      {:ok, socket}
+      {:ok, observe_relays(socket, session)}
     end
+
+    defp observe_relays(socket, %{"observer" => observer}) do
+      attach_hook(socket, :rendered_relays, :after_render, fn rendered ->
+        for %{camera_source_id: camera, session: %{id: relay}} <- rendered.assigns.camera_tiles do
+          send(observer, {:relay_rendered, self(), camera, relay})
+        end
+
+        rendered
+      end)
+    end
+
+    defp observe_relays(socket, _session), do: socket
 
     defdelegate handle_info(message, socket), to: Index
     defdelegate handle_async(name, result, socket), to: Index
@@ -195,7 +207,8 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     waiting = Map.put(candidate("front", "agent-1"), :relay_retry, refused)
     Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit -> [waiting] end)
     # Not awaited: the retry's open stays running.
-    {:ok, view, _html} = live_isolated(build_conn(), Page, session: %{"scope" => scope()})
+    session = %{"scope" => scope(), "observer" => self()}
+    {:ok, view, _html} = live_isolated(build_conn(), Page, session: session)
 
     assert_receive {:asked, "front", _layout}, 10_000
     assert_receive {:asked, "front", retry}, 10_000
@@ -208,7 +221,9 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     refute_received {:asked, _camera, _opener}
 
     send(retry, {:answer, {:ok, %RelaySession{id: "relay-front", status: :opening}}})
-    render_async(view)
+    # The task exiting and the LiveView applying its answer are separate events.
+    page = view.pid
+    assert_receive {:relay_rendered, ^page, "front", "relay-front"}
     assert has_element?(view, "#front", "relay-front")
     refute_received {:asked, _camera, _opener}
   end

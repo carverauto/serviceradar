@@ -17,6 +17,7 @@
 package verticalslice
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -164,7 +165,7 @@ func (p *AgentProcess) Restart() error {
 		return fmt.Errorf("verticalslice: open agent stderr log: %w", err)
 	}
 
-	cmd := exec.Command(p.binaryPath, "--config", p.ConfigPath)
+	cmd := exec.CommandContext(context.Background(), p.binaryPath, "--config", p.ConfigPath)
 	cmd.Stdout = stdoutFile
 	cmd.Stderr = stderrFile
 	cmd.Dir = p.workDir

@@ -65,6 +65,7 @@ type TelemetryWriterProcess struct {
 // StartTelemetryWriter launches serviceradar-telemetry-writer against the
 // embedded NATS broker and shard CNPG database and waits for /readyz.
 func StartTelemetryWriter(
+	ctx context.Context,
 	binaryPath, workDir string,
 	cfg TelemetryWriterConfig,
 	timeout time.Duration,
@@ -145,32 +146,41 @@ func StartTelemetryWriter(
 		close(p.exited)
 	}()
 
-	if err := p.waitReady(timeout); err != nil {
+	if err := p.waitReady(ctx, timeout); err != nil {
 		p.Stop()
 		return nil, err
 	}
 	return p, nil
 }
 
-func (p *TelemetryWriterProcess) waitReady(timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func (p *TelemetryWriterProcess) earlyExitError() error {
+	var state any
+	if p.cmd != nil {
+		state = p.cmd.ProcessState
+	}
+	return fmt.Errorf(
+		"%w (%v)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
+		errors.Join(errWriterExit, p.waitErr), state,
+		tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
+	)
+}
+
+func (p *TelemetryWriterProcess) waitReady(ctx context.Context, timeout time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
 	var lastStatus int
 	var lastBody string
 	var lastErr error
 
-	for ctx.Err() == nil {
+	for waitCtx.Err() == nil {
 		select {
 		case <-p.exited:
-			return fmt.Errorf(
-				"%w (%s)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
-				errors.Join(errWriterExit, p.waitErr), p.cmd.ProcessState, tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
-			)
+			return p.earlyExitError()
 		default:
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.HealthURL, nil)
+		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, p.HealthURL, nil)
 		if err != nil {
 			return fmt.Errorf("build telemetry-writer readiness request: %w", err)
 		}
@@ -187,12 +197,21 @@ func (p *TelemetryWriterProcess) waitReady(timeout time.Duration) error {
 		} else {
 			lastErr = err
 		}
-		time.Sleep(100 * time.Millisecond)
+
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-p.exited:
+			timer.Stop()
+			return p.earlyExitError()
+		case <-waitCtx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 
 	return fmt.Errorf(
 		"%w at %s within %s (last status=%d body=%s)\n--- stdout tail ---\n%s\n--- stderr tail ---\n%s",
-		errors.Join(errWriterUnready, lastErr), p.HealthURL, timeout, lastStatus, redactSecrets(lastBody, p.secrets),
+		errors.Join(errWriterUnready, lastErr, waitCtx.Err()), p.HealthURL, timeout, lastStatus, redactSecrets(lastBody, p.secrets),
 		tailFile(p.stdoutPath, 4000, p.secrets), tailFile(p.stderrPath, 4000, p.secrets),
 	)
 }

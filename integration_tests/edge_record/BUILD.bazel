@@ -62,7 +62,18 @@ _HARNESS_SRCS = [
     "release_env_selfcheck_test.go",
     "releases.go",
     "telemetry_writer.go",
+    "vertical_ack_test.go",
+    "vertical_boot_test.go",
+    "vertical_delivery_test.go",
+    "vertical_fencing_test.go",
+    "vertical_ledger_test.go",
+    "vertical_outage_test.go",
+    "vertical_probe_test.go",
+    "vertical_queries_test.go",
+    "vertical_restart_test.go",
+    "vertical_shard_test.go",
     "vertical_slice_test.go",
+    "vertical_streams_test.go",
     "spool_fixture_test.go",
 ]
 
