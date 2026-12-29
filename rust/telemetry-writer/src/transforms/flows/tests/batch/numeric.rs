@@ -24,35 +24,51 @@ fn routed_flow() -> Vec<u8> {
 }
 
 fn assert_rejected(flow: &[u8]) {
+    let valid = routed_flow();
     let batch = encode_flow_batch(&[flow]);
+    let batch_after_valid = encode_flow_batch(&[&valid, flow]);
     let mut attributed = Vec::new();
     pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut attributed);
     pb::bytes(2, flow, &mut attributed);
+    let mut attributed_merged = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut attributed_merged);
+    pb::bytes(2, flow, &mut attributed_merged);
+    pb::bytes(2, &valid, &mut attributed_merged);
+    for (payload, content_type) in [
+        (flow, None),
+        (&attributed, None),
+        (&attributed_merged, None),
+        (&batch, Some(FLOW_BATCH_CONTENT_TYPE)),
+        (&batch_after_valid, Some(FLOW_BATCH_CONTENT_TYPE)),
+    ] {
+        assert_transform_rejected(payload, content_type, "invalid_flow_protobuf");
+    }
+}
+
+fn assert_transform_rejected(payload: &[u8], content_type: Option<&str>, expected_reason: &str) {
     let snapshots = SnapshotRegistry::new();
     let ctx = TransformContext {
         snapshots: &snapshots,
         starrocks_enabled: true,
         msg_idx: 0,
     };
-    for (payload, content_type) in [
-        (flow, None),
-        (&attributed, None),
-        (&batch, Some(FLOW_BATCH_CONTENT_TYPE)),
-    ] {
-        let mut sinks = make_sinks();
-        let mut out = TransformOutputs::default();
-        let outcome = transform_flows(
-            &flow_msg_view("flows.raw.netflow", payload, content_type),
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(reason(&outcome), "invalid_flow_protobuf");
-        assert!(sinks.iter().all(|s| s.row_count() == 0));
-        assert!(out.is_empty());
-    }
+    let mut sinks = make_sinks();
+    let mut out = TransformOutputs::default();
+    let outcome = transform_flows(
+        &flow_msg_view("flows.raw.netflow", payload, content_type),
+        &ctx,
+        &mut ScratchArena::with_defaults(),
+        &mut sinks,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(reason(&outcome), expected_reason);
+    assert!(
+        sinks
+            .iter()
+            .all(|s| s.row_count() == 0 && s.bytes().is_empty() && s.slices().is_empty())
+    );
+    assert!(out.is_empty());
 }
 
 #[test]
@@ -69,6 +85,75 @@ fn truncated_packed_values_reject_the_whole_record() {
         pb::bytes(tag, &[1, 0x80], &mut flow);
         assert_rejected(&flow);
     }
+}
+
+#[test]
+fn late_batch_rejection_and_repeated_attribution_occurrences_leave_no_output() {
+    let valid = routed_flow();
+
+    let mut out_of_range_frame = routed_flow();
+    pb::uint(9, u64::MAX, &mut out_of_range_frame);
+    let range_batch = encode_flow_batch(&[&valid, &out_of_range_frame]);
+    assert_transform_rejected(
+        &range_batch,
+        Some(FLOW_BATCH_CONTENT_TYPE),
+        "flow_field_out_of_range",
+    );
+
+    let mut truncated_batch = encode_flow_batch(&[&valid]);
+    truncated_batch.extend_from_slice(&[0x0a, 0x10, 0x01]);
+    assert_transform_rejected(
+        &truncated_batch,
+        Some(FLOW_BATCH_CONTENT_TYPE),
+        "invalid_flow_batch_protobuf",
+    );
+
+    let mut bad_attr = Vec::new();
+    pb::uint(1, 1 << 32, &mut bad_attr);
+    let mut good_attr = Vec::new();
+    pb::uint(1, 42, &mut good_attr);
+    let mut envelope = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut envelope);
+    pb::bytes(2, &valid, &mut envelope);
+    pb::bytes(3, &bad_attr, &mut envelope);
+    pb::bytes(3, &good_attr, &mut envelope);
+    assert_transform_rejected(&envelope, None, "invalid_flow_protobuf");
+}
+
+#[test]
+fn repeated_attributed_flow_occurrences_merge_as_path_and_communities() {
+    use serviceradar_telemetry_proto::state_input::Payload;
+
+    let mut first = routed_flow();
+    pb::uint(101, 65537, &mut first);
+    let mut second = Vec::new();
+    pb::uint(19, 8, &mut second);
+    pb::uint(101, 65538, &mut second);
+    pb::uint(102, 64497, &mut second);
+
+    let mut envelope = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut envelope);
+    pb::bytes(2, &first, &mut envelope);
+    pb::bytes(2, &second, &mut envelope);
+
+    let mut outputs = TransformOutputs::default();
+    let (outcome, mut sinks) =
+        run_with_outputs(transform_flows, "flows.raw.netflow", &envelope, &mut outputs);
+    assert_eq!(outcome, TransformOutcome::Stored);
+    let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
+    assert_eq!(row["input_snmp"], 7);
+    assert_eq!(row["output_snmp"], 8);
+    let bgp = outputs
+        .state_inputs
+        .iter()
+        .find_map(|s| match &s.payload {
+            Some(Payload::BgpRoutingObservation(b)) => Some(b),
+            _ => None,
+        })
+        .expect("bgp observation");
+    let meta: Value = serde_json::from_str(&bgp.metadata_json).unwrap();
+    assert_eq!(meta["as_path"], serde_json::json!([64496, 64497]));
+    assert_eq!(meta["bgp_communities"], serde_json::json!([65537, 65538]));
 }
 
 #[test]
