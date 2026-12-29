@@ -1,8 +1,9 @@
 defmodule ServiceRadarWebNG.Topology.WorldSupervisor do
   @moduledoc """
-  Owns the per-web-node native world, bounded tile tasks and publication loader.
+  Owns the per-web-node native world and bounded tile tasks.
 
-  Losing the cache restarts the loader so its remembered generation cannot
+  By default, the publication loader starts after the cache. Losing the
+  cache restarts the loader so its remembered generation cannot
   prevent a cold rebuild. Losing only the loader retains the last good world.
   """
 
@@ -81,7 +82,15 @@ defmodule ServiceRadarWebNG.Topology.WorldSupervisor do
       type: :supervisor
     }
 
-    children = [group(:tile_cache, cache_children), dependents]
+    cache = group(:tile_cache, cache_children)
+
+    children =
+      if Application.get_env(:serviceradar_web_ng, :topology_world_workers_enabled, true) do
+        [cache, dependents]
+      else
+        [cache]
+      end
+
     Supervisor.init(children, strategy: :rest_for_one)
   end
 

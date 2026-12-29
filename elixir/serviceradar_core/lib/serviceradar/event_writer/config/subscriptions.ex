@@ -2,7 +2,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
   @moduledoc false
 
   alias ServiceRadar.EventWriter.Config.Flows
-  alias ServiceRadar.EventWriter.Config.Options
   alias ServiceRadar.EventWriter.Config.Streams
   alias ServiceRadar.EventWriter.Config.Validation
 
@@ -19,30 +18,22 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
       %{
         name: "EVENTS",
         stream_name: "events",
-        subject: "events.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "events.>"
       },
       %{
         name: "PDNS_OCSF",
         stream_name: "events",
-        subject: "pdns.ocsf",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "pdns.ocsf"
       },
       %{
         name: "FALCO",
         stream_name: "events",
-        subject: "falco.logs",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "falco.logs"
       },
       %{
         name: "TRIVY",
         stream_name: "trivy_reports",
-        subject: "trivy.report.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "trivy.report.>"
       },
       %{
         name: "K8S_INVENTORY",
@@ -51,8 +42,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
         # (inventory.k8s.public_endpoints[+.>] — not the broader inventory.k8s.>).
         subject: "inventory.k8s.public_endpoints",
         # Full-cluster snapshots; process one message at a time.
-        batch_size: 1,
-        batch_timeout: 2_000,
         stream_retention: "limits",
         stream_storage: "file",
         stream_discard: "old",
@@ -63,23 +52,17 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
       %{
         name: "OTEL_METRICS",
         stream_name: "events",
-        subject: "otel.metrics.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "otel.metrics.>"
       },
       %{
         name: "OTEL_TRACES",
         stream_name: "events",
-        subject: "otel.traces.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "otel.traces.>"
       },
       %{
         name: "LOGS",
         stream_name: "events",
-        subject: "logs.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "logs.>"
       },
       metrics(profile),
       Streams.scan_results_stream(),
@@ -93,30 +76,22 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
       %{
         name: "ARANCINI_CAUSAL",
         stream_name: "ARANCINI_CAUSAL",
-        subject: "arancini.updates.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "arancini.updates.>"
       },
       %{
         name: "ARANCINI_PEERS",
         stream_name: "ARANCINI_CAUSAL",
-        subject: "arancini.peers.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "arancini.peers.>"
       },
       %{
         name: "ARANCINI_ROUTERS",
         stream_name: "ARANCINI_CAUSAL",
-        subject: "arancini.routers.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "arancini.routers.>"
       },
       %{
         name: "SIEM_CAUSAL",
         stream_name: "events",
-        subject: "siem.events.>",
-        batch_size: 100,
-        batch_timeout: 1_000
+        subject: "siem.events.>"
       },
       Streams.analytics_predictions_stream(),
       Streams.analytics_inventory_stream(),
@@ -127,8 +102,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
     ]
   end
 
-  # The two boot configurations and library defaults have distinct delivery
-  # limits. Preserve the order used by each entry point when starting workers.
   defp edge_retention_streams(:default),
     do: [Streams.edge_record_dead_letter_stream(), Streams.edge_record_recovery_stream()]
 
@@ -140,8 +113,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
       name: "METRICS",
       stream_name: "metrics",
       subject: "metrics.>",
-      batch_size: 500,
-      batch_timeout: 500,
       stream_retention: "limits",
       stream_storage: "file",
       stream_discard: "old",
@@ -150,19 +121,11 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
       stream_max_age: 1_800_000_000_000
     }
 
-    Map.merge(base, metrics_delivery(profile))
-  end
-
-  defp metrics_delivery(:core), do: %{consumer_pull_batch_size: 4, consumer_max_deliver: 5}
-  defp metrics_delivery(:release), do: %{consumer_pull_batch_size: 4, consumer_max_deliver: -1}
-
-  defp metrics_delivery(:default) do
-    %{
-      # Suppress exact redeliveries within two minutes using Nats-Msg-Id.
-      stream_duplicate_window: 120_000_000_000,
-      consumer_pull_batch_size: 64,
-      consumer_max_deliver: 5
-    }
+    if profile == :default do
+      Map.put(base, :stream_duplicate_window, 120_000_000_000)
+    else
+      base
+    end
   end
 
   defp load_streams(config) do
@@ -177,22 +140,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
     Enum.each(streams, &Validation.assert_valid_event_writer_stream_subject!/1)
     streams
   end
-
-  def tune_events_consumer(%{name: "EVENTS"} = stream) do
-    overrides = [
-      consumer_pull_batch_size: "EVENT_WRITER_EVENTS_PULL_BATCH_SIZE",
-      consumer_max_ack_pending: "EVENT_WRITER_EVENTS_MAX_ACK_PENDING"
-    ]
-
-    Enum.reduce(overrides, stream, fn {key, env}, acc ->
-      case Options.load_positive_int(env, nil, nil) do
-        nil -> acc
-        size -> Map.put(acc, key, size)
-      end
-    end)
-  end
-
-  def tune_events_consumer(stream), do: stream
 
   def load_non_flow_streams(config) do
     config

@@ -610,8 +610,8 @@ end
 
 If `bulk_insert_host_results/1` is private, make it public with a `@doc false` rather than reaching around it from the test; the test must exercise the real upsert query, because the merge semantics are the thing under test.
 
-Add these helpers to the test module. The `Ash.create` shape matches
-`sweep_results_flow_e2e_test.exs:72-84`:
+Add these helpers to the test module. For the `SweepGroup` creation pattern, see
+`ingest results updates devices and execution stats` in `sweep_results_flow_e2e_test.exs`.
 
 ```elixir
   defp insert_execution do

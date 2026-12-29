@@ -175,61 +175,77 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 	t.Setenv(onboardingTokenPrivateKeyEnv, testOnboardingTokenPrivateKey)
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "agent.json")
-	certDir := filepath.Join(dir, "certs")
+	readFile := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(data)
+	}
 	ca := []byte("-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, err := testAgentBundleWith(t, withAgentConfig(`{
-  "agent_id": "agent-enrolled",
-  "partition": "edge-a",
-  "host_ip": "203.0.113.10"
-}`), withCAChain(ca)).WriteTo(w)
-		if !assert.NoError(t, err) {
-			return
-		}
+		_, err := testAgentBundleWith(t, withAgentConfig(`{"agent_id":"agent-enrolled","partition":"edge-a","host_ip":"203.0.113.10"}`), withCAChain(ca)).WriteTo(w)
+		assert.NoError(t, err)
 	}))
 	defer server.Close()
-
 	token, err := EncodeToken("pkg-trust", "download-token", server.URL)
 	require.NoError(t, err)
-	require.NoError(t, EnrollAgentFromToken(context.Background(), EnrollOptions{
-		Token:          token,
-		ConfigPath:     configPath,
-		CertDir:        certDir,
-		HTTPClient:     server.Client(),
-		RestartService: noopRestartService,
-	}))
 
-	identity, err := os.ReadFile(filepath.Join(dir, "host-trust", "identity.json"))
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"agent_id":"agent-enrolled","partition":"edge-a"}`, string(identity))
-	trustCA, err := os.ReadFile(filepath.Join(dir, "host-trust", "ca.pem"))
-	require.NoError(t, err)
-	assert.Equal(t, ca, trustCA)
-	runtimeCA, err := os.ReadFile(filepath.Join(certDir, "ca-chain.pem"))
-	require.NoError(t, err)
-	assert.Equal(t, ca, runtimeCA)
-	_, err = os.Stat(filepath.Join(certDir, "root.pem"))
-	assert.True(t, os.IsNotExist(err))
+	for _, skip := range []bool{false, true} {
+		mode := map[bool]string{false: "force", true: "skip-overwrite"}[skip]
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath, certDir := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
+			collectorCreds := filepath.Join(dir, "creds", defaultCollectorNATSCredsName)
+			require.NoError(t, os.MkdirAll(certDir, 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Dir(collectorCreds), 0o755))
+			require.NoError(t, os.WriteFile(configPath, []byte(`{"agent_id":"prior-agent"}`), 0o644))
+			require.NoError(t, os.WriteFile(collectorCreds, []byte("prior-collector-creds"), 0o600))
+			for _, name := range []string{"component.pem", "component-key.pem", "ca-chain.pem", "collector.pem", "collector-key.pem"} {
+				require.NoError(t, os.WriteFile(filepath.Join(certDir, name), []byte("prior-"+name), 0o600))
+			}
 
-	require.NoError(t, os.WriteFile(configPath, []byte(`{"agent_id":"replaced","partition":"replaced"}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(certDir, "ca-chain.pem"), []byte("replaced-ca"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("renewed-cert"), 0o644))
-	identity, err = os.ReadFile(filepath.Join(dir, "host-trust", "identity.json"))
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"agent_id":"agent-enrolled","partition":"edge-a"}`, string(identity))
-	trustCA, err = os.ReadFile(filepath.Join(dir, "host-trust", "ca.pem"))
-	require.NoError(t, err)
-	assert.Equal(t, ca, trustCA)
+			require.NoError(t, EnrollAgentFromToken(context.Background(), EnrollOptions{
+				Token: token, SkipOverwrite: skip, ConfigPath: configPath, CertDir: certDir,
+				HTTPClient: server.Client(), RestartService: noopRestartService,
+			}))
 
-	info, err := os.Stat(filepath.Join(dir, "host-trust", "identity.json"))
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
-	dirInfo, err := os.Stat(certDir)
-	require.NoError(t, err)
-	assert.True(t, dirInfo.IsDir())
-	assert.NotEqual(t, os.FileMode(0), dirInfo.Mode().Perm()&0o200)
+			cfgBackups, err := filepath.Glob(configPath + ".bak.*")
+			require.NoError(t, err)
+			require.Len(t, cfgBackups, 1)
+			assert.JSONEq(t, `{"agent_id":"prior-agent"}`, readFile(t, cfgBackups[0]))
+
+			backups, err := filepath.Glob(certDir + ".bak.*")
+			require.NoError(t, err)
+			require.Len(t, backups, 1)
+			for _, name := range []string{"component.pem", "component-key.pem", "ca-chain.pem"} {
+				assert.Equal(t, "prior-"+name, readFile(t, filepath.Join(backups[0], name)))
+			}
+			for _, name := range []string{"collector.pem", "collector-key.pem"} {
+				assert.Equal(t, "prior-"+name, readFile(t, filepath.Join(certDir, name)))
+				assert.NoFileExists(t, filepath.Join(backups[0], name))
+			}
+			assert.Equal(t, "prior-collector-creds", readFile(t, collectorCreds))
+
+			assert.JSONEq(t, `{"agent_id":"agent-enrolled","partition":"edge-a"}`, readFile(t, filepath.Join(dir, "host-trust", "identity.json")))
+			assert.Equal(t, string(ca), readFile(t, filepath.Join(dir, "host-trust", "ca.pem")))
+			assert.Equal(t, string(ca), readFile(t, filepath.Join(certDir, "ca-chain.pem")))
+			assert.NoFileExists(t, filepath.Join(certDir, "root.pem"))
+
+			require.NoError(t, os.WriteFile(configPath, []byte(`{"agent_id":"replaced","partition":"replaced"}`), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(certDir, "ca-chain.pem"), []byte("replaced-ca"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("renewed-cert"), 0o644))
+			assert.JSONEq(t, `{"agent_id":"agent-enrolled","partition":"edge-a"}`, readFile(t, filepath.Join(dir, "host-trust", "identity.json")))
+			assert.Equal(t, string(ca), readFile(t, filepath.Join(dir, "host-trust", "ca.pem")))
+
+			info, err := os.Stat(filepath.Join(dir, "host-trust", "identity.json"))
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+			dirInfo, err := os.Stat(certDir)
+			require.NoError(t, err)
+			assert.True(t, dirInfo.IsDir())
+			assert.NotEqual(t, os.FileMode(0), dirInfo.Mode().Perm()&0o200)
+		})
+	}
 }
 
 func TestEnrollAgentCoreHostOverridesEmbeddedTokenURL(t *testing.T) {
@@ -458,7 +474,7 @@ func TestBackupPrunesOldBackupsKeepingLatestN(t *testing.T) {
 
 	require.NoError(t, os.MkdirAll(certDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("current"), 0o600))
-	backupDir, err := backupDirectory(certDir)
+	backupDir, err := backupAgentCertificates(certDir)
 	require.NoError(t, err)
 	assert.DirExists(t, backupDir)
 

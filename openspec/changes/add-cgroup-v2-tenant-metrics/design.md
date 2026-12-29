@@ -1,5 +1,5 @@
 ## Context
-ServiceRadar already treats metrics as source-neutral telemetry that must be published to JetStream before persistence. Issue 3790 extends that model to cgroup-v2 hosts where a single device can host many tenant workloads. The product must not create a new stream, table, or UI family for one collector just because the source is cgroup-v2.
+ServiceRadar already treats metrics as source-neutral telemetry that must be published to JetStream before persistence. [Issue #3493](https://github.com/carverauto/serviceradar/issues/3493) extends that model to cgroup-v2 hosts where a single device can host many tenant workloads. The product must not create a new stream, table, or UI family for one collector just because the source is cgroup-v2.
 
 The counter behavior needed for `cpu.stat` and `io.stat` is specified in `add-monotonic-counter-metric-semantics`. This change builds on that contract by adding cgroup identity and collection scope.
 
@@ -27,3 +27,31 @@ The counter behavior needed for `cpu.stat` and `io.stat` is specified in `add-mo
 2. Emit cgroup metrics through the unified metric pipeline with reset anchors and raw counters.
 3. Add SRQL/web views that only appear when cgroup metrics are present.
 4. Revisit first-class cgroup or tenant resources after query/cardinality data is available.
+
+## First delivery for GitHub #3493
+
+A workload is a dimension of a device. This delivery covers Linux slices
+and Docker containers. It does not assign customer accounts, authorize on
+observed labels or introduce an inventory resource. Explicit account mapping
+and dashboard presets remain follow-up work.
+
+- The operator can enable the cgroup-v2 reader in the node's sysmon.json.
+  An empty root list selects only the root. Explicit roots enable bounded
+  traversal. Gateway profiles still control whether sysmon runs.
+- A host without cgroup v2 can run the signed Workload Identity add-on
+  with Docker status and resource collection enabled. Only the add-on holds
+  the daemon socket. It publishes a separate bounded snapshot for sysmon.
+  Explicit cgroup collection takes priority over Docker metrics on that host.
+  Neither path requires StarRocks or a DSM Web API credential.
+- The existing metrics grant, edge spool, JetStream projection and telemetry
+  writer carry sysmon.workload. Keep the exact uint64 value alongside the
+  numeric representation. Point tags identify the path or container. Metadata
+  holds descriptive names, slice, pod UID and Compose context. A cgroup's
+  boot ID, device and inode (ctime fallback when boot ID is unavailable)
+  or a Docker container's ID and start time form the reset anchor.
+- GET /api/devices/:uid/workloads and Device Details share device
+  authorization, metric permissions and a bounded SRQL time-series query.
+  Report the newest memory and task gauges. Calculate CPU cores and I/O
+  rates from exact raw integer pairs only within one device, agent,
+  partition and instance. A reset, decrease or gap over five minutes has
+  no rate. A new baseline is never interpreted as counter wrap.

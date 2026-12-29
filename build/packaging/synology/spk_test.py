@@ -4,8 +4,11 @@ import gzip
 import http.server
 import io
 import json
+import os
 from pathlib import Path
 import re
+import secrets
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -14,6 +17,7 @@ import tomllib
 import unittest
 
 import yaml
+from python.runfiles import runfiles
 
 from build.packaging.synology import spk
 
@@ -27,24 +31,42 @@ class SynologyPackageTest(unittest.TestCase):
             "serviceradar/docker/compose/flowgger.docker.toml": (
                 b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
             ),
-            "serviceradar/docker-compose.yml": yaml.safe_dump({"services": {
-                "core-elx": {
-                    "image": "example.invalid/core:v1.15.1",
-                    "environment": ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME}}"],
+            "serviceradar/docker-compose.yml": yaml.safe_dump({
+                "volumes": {"admin-creds": None, "cnpg-credentials": None, "nats-creds": None},
+                "services": {
+                    "core-elx": {
+                        "image": "example.invalid/core:v1.15.1",
+                        "environment": ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME}}"],
+                        "volumes": [
+                            "${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}:"
+                            "/var/lib/serviceradar/rules/device-enrichment:ro",
+                        ],
+                    },
+                    "web-ng": {"image": "example.invalid/ui:v1.15.1", **web_options},
+                    "config-updater": {
+                        "image": "alpine:3.24",
+                        "command": "sh /bootstrap-admin.sh",
+                        "volumes": ["admin-creds:/etc/serviceradar/admin", "./bootstrap-admin.sh:/bootstrap-admin.sh:ro"],
+                    },
+                    "telemetry-writer": {
+                        "image": "example.invalid/writer:1",
+                        "volumes": [{
+                            "type": "volume",
+                            "source": "cnpg-credentials",
+                            "target": "/etc/serviceradar/cnpg",
+                            "read_only": True,
+                            "volume": {"subpath": "writer"},
+                        }],
+                    },
+                    "agent-gateway": {"image": "example.invalid/gateway:1", "ports": ["50052:50052"]},
+                    "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
+                    "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
+                    "db-credentials": {"image": "alpine:3.24",
+                                       "depends_on": {"cnpg-migrator": {}}},
+                    "dgraph": {"image": "example.invalid/graph:3", "cpus": "2.0", "ports": ["8080:8080"]},
+                    "optional": {"profiles": ["optional"]},
                 },
-                "web-ng": {"image": "example.invalid/ui:v1.15.1", **web_options},
-                "config-updater": {
-                    "image": "alpine:3.24",
-                    "command": "sh /bootstrap-admin.sh",
-                    "volumes": ["admin-creds:/etc/serviceradar/admin", "./bootstrap-admin.sh:/bootstrap-admin.sh:ro"],
-                },
-                "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
-                "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
-                "db-credentials": {"image": "alpine:3.24",
-                                   "depends_on": {"cnpg-migrator": {}}},
-                "dgraph": {"image": "example.invalid/graph:3", "cpus": "2.0", "ports": ["8080:8080"]},
-                "optional": {"profiles": ["optional"]},
-            }}).encode(),
+            }).encode(),
         }))
 
     def parse_info(self, text):
@@ -56,6 +78,217 @@ class SynologyPackageTest(unittest.TestCase):
             self.assertNotIn(key, info, f"duplicate INFO key: {key}")
             info[key] = value
         return info
+
+    def test_agent_access_is_explicit_and_uses_verified_gateway_identity(self):
+        def render(**settings):
+            files = spk.project_files(self.source, "1.15.1", **settings)
+            return yaml.safe_load(files["serviceradar/compose.yaml"])["services"]
+
+        self.assertNotIn("ports", render()["agent-gateway"])
+        host = "monitor.example.com"
+        services = render(agent_host=host, lan_ip="192.0.2.10")
+        self.assertEqual(services["agent-gateway"]["ports"], ["192.0.2.10:50052:50052"])
+        self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
+        env = services["web-ng"]["environment"]
+        self.assertIn("PHX_HOST=monitor.example.com", env)
+        self.assertEqual([v for v in env if v.startswith("PHX_CHECK_ORIGIN=")], [
+            "PHX_CHECK_ORIGIN=https://monitor.example.com,http://localhost:18080,http://127.0.0.1:18080"
+        ])
+        self.assertIn("SERVICERADAR_GATEWAY_ADDR=monitor.example.com:50052", env)
+        self.assertIn("SERVICERADAR_GATEWAY_SERVER_NAME=agent-gateway.serviceradar", env)
+        for name, address in [(host, None), (None, "192.0.2.10"), (host, "0.0.0.0"),
+                              (host, "127.0.0.1"), ("https://example.com/", "192.0.2.10")]:
+            with self.assertRaises(ValueError):
+                render(agent_host=name, lan_ip=address)
+
+    def test_private_bind_mounts(self):
+        rules = "${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}"
+        source = self.release(volumes=[
+            "admin-creds:/admin:ro",
+            "${NATS_CREDS_DIR:-nats-creds}:/creds:ro",
+            f"{rules}:/var/lib/serviceradar/rules/device-enrichment",
+        ])
+        project = yaml.safe_load(spk.project_files(source, "1.15.1")["serviceradar/compose.yaml"])
+        self.assertNotIn("volumes", project)
+        root = "/var/packages/ServiceRadar/var/data/"
+        services = project["services"]
+        mounts = services["web-ng"]["volumes"]
+        self.assertIn(root + "admin-creds:/admin:ro", mounts)
+        self.assertIn(root + "nats-creds:/creds:ro", mounts)
+        self.assertIn(root + "device-enrichment-rules:/var/lib/serviceradar/rules/device-enrichment", mounts)
+        self.assertIn(root + "device-enrichment-rules:/var/lib/serviceradar/rules/device-enrichment:ro",
+                      services["core-elx"]["volumes"])
+        self.assertIn(root + "cnpg-credentials/writer:/etc/serviceradar/cnpg:ro",
+                      services["telemetry-writer"]["volumes"])
+        self.assertIn(root + "admin-creds:/etc/serviceradar/admin",
+                      services["config-updater"]["volumes"])
+        self.assertEqual(services["storage-init"]["volumes"],
+                         [root + "device-enrichment-rules:/storage/device-enrichment-rules"])
+        self.assertEqual(services["web-ng"]["depends_on"]["storage-init"],
+                         {"condition": "service_completed_successfully"})
+        self.assertEqual(services["core-elx"]["depends_on"]["storage-init"],
+                         {"condition": "service_completed_successfully"})
+        for bad in (
+            "../outside:/admin",
+            "./../outside:/admin",
+            "/etc/shadow:/admin:ro",
+            "${HOST_SECRET:-/etc/shadow}:/admin:ro",
+            "unknown:/admin",
+            {"type": "bind", "source": "/etc/shadow", "target": "/admin"},
+            {"type": "volume", "source": "cnpg-credentials", "target": "/admin", "volume": {"subpath": "../other"}},
+            {"type": "volume", "source": "unknown", "target": "/admin"},
+            {"type": "volume", "source": "cnpg-credentials", "target": "/admin", "volume": {"nocopy": True}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                spk.project_files(self.release(volumes=[bad]), "1.15.1")
+
+    def test_writer_bind_is_specific_to_read_only_writer_credentials(self):
+        mount = {
+            "type": "volume", "source": "cnpg-credentials",
+            "target": "/etc/serviceradar/cnpg", "read_only": True,
+            "volume": {"subpath": "writer"},
+        }
+        invalid = [
+            ("web-ng", mount),
+            ("telemetry-writer", {**mount, "read_only": False}),
+            ("telemetry-writer", {**mount, "source": "admin-creds"}),
+            ("telemetry-writer", {**mount, "volume": {}}),
+            ("telemetry-writer", {**mount, "volume": {"subpath": "writer/other"}}),
+            ("telemetry-writer", {**mount, "target": "/other"}),
+        ]
+        for service, item in invalid:
+            project = {
+                "volumes": {"cnpg-credentials": {}, "admin-creds": {}},
+                "services": {service: {"volumes": [item]}},
+            }
+            with self.subTest(service=service, mount=item), self.assertRaises(ValueError):
+                spk.bind_storage(project)
+
+    def test_packages_verified_compose_release_archive(self):
+        locator = runfiles.Create()
+        archive_bytes = Path(locator.Rlocation(os.environ["COMPOSE_ARCHIVE"])).read_bytes()
+        version = Path(locator.Rlocation(os.environ["RELEASE_VERSION"])).read_text().strip()
+        root = "/var/packages/ServiceRadar/var/data/"
+        for revision, kwargs in ((1, {}), (2, {"agent_host": "monitor.example.com", "lan_ip": "192.0.2.10"})):
+            with self.subTest(revision=revision, kwargs=kwargs):
+                outer_bytes = spk.package(archive_bytes, version, revision, **kwargs)
+                with tarfile.open(fileobj=io.BytesIO(outer_bytes), mode="r:") as outer:
+                    postinst = outer.extractfile("scripts/postinst").read()
+                    payload = outer.extractfile("package.tgz").read()
+                with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as inner:
+                    project = yaml.safe_load(inner.extractfile("serviceradar/compose.yaml"))
+                self.assertNotIn("volumes", project)
+                services = project["services"]
+                self.assertNotIn("cnpg-migrator", services)
+                for name, service in services.items():
+                    for mount in service.get("volumes", []):
+                        self.assertIsInstance(mount, str, name)
+                        source = mount.split(":", 1)[0]
+                        self.assertTrue(source.startswith(("./", root)), f"{name}: {mount}")
+                        self.assertNotIn("docker.sock", source, name)
+                self.assertIn(root + "cnpg-credentials/writer:/etc/serviceradar/cnpg:ro",
+                              services["telemetry-writer"]["volumes"])
+                self.assertNotIn(root + "cnpg-credentials:/etc/serviceradar/cnpg:ro",
+                                 services["telemetry-writer"]["volumes"])
+                self.assertIn(root + "device-enrichment-rules:/var/lib/serviceradar/rules/device-enrichment",
+                              services["web-ng"]["volumes"])
+                self.assertIn(root + "device-enrichment-rules:/var/lib/serviceradar/rules/device-enrichment:ro",
+                              services["core-elx"]["volumes"])
+                self.assertEqual(services["storage-init"]["volumes"], [
+                    root + "datasvc-data:/storage/datasvc-data",
+                    root + "device-enrichment-rules:/storage/device-enrichment-rules",
+                    root + "log-collector-data:/storage/log-collector-data",
+                    root + "logs:/storage/logs",
+                ])
+                for name in ("datasvc", "log-collector", "web-ng", "core-elx"):
+                    self.assertEqual(services[name]["depends_on"]["storage-init"],
+                                     {"condition": "service_completed_successfully"})
+                published = {name: svc["ports"] for name, svc in services.items() if "ports" in svc}
+                expected_ports = {"caddy": ["127.0.0.1:18080:80"]}
+                if kwargs:
+                    expected_ports["agent-gateway"] = ["192.0.2.10:50052:50052"]
+                self.assertEqual(published, expected_ports)
+                with tempfile.TemporaryDirectory() as tmp:
+                    password = secrets.token_hex(12)
+                    env = {
+                        "SYNOPKG_PKG_STATUS": "INSTALL",
+                        "SYNOPKG_PKGVAR": tmp,
+                        "wizard_sr_password": password,
+                        "wizard_sr_confirm": password,
+                    }
+                    subprocess.run(["sh"], input=postinst, env=env, check=True, capture_output=True)
+                    for path in (
+                        "data/cnpg-credentials",
+                        "data/cnpg-credentials/writer",
+                        "data/device-enrichment-rules",
+                        "data/datasvc-data",
+                        "data/log-collector-data",
+                        "data/logs",
+                        "data/bootstrap",
+                    ):
+                        self.assertTrue((Path(tmp) / path).is_dir(), path)
+
+    def test_uninstall_only_stages_private_data_on_confirmed_removal(self):
+        with tarfile.open(fileobj=io.BytesIO(spk.package(self.source, "1.15.1", 1))) as archive:
+            step, = json.load(archive.extractfile("WIZARD_UIFILES/uninstall_uifile"))
+            keep, delete = step["items"][0]["subitems"]
+            self.assertIs(keep["defaultValue"], True)
+            self.assertIs(delete["defaultValue"], False)
+            hook = archive.extractfile("scripts/preuninst").read()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            var, scratch = root / "var", root / "scratch"
+            data = var / "data"
+            data.mkdir(parents=True)
+            scratch.mkdir()
+            (data / "record").write_text("synthetic")
+            (var / "other").touch()
+
+            def run(status, choice, retain=None):
+                env = {"SYNOPKG_PKG_STATUS": status, "SYNOPKG_PKGVAR": str(var),
+                       "SYNOPKG_PKGTMP": str(scratch)}
+                if choice is not None:
+                    env[delete["key"]] = choice
+                if retain is not None:
+                    env[keep["key"]] = retain
+                return subprocess.run(["sh"], input=hook, env=env, capture_output=True)
+
+            for status, choice, retain in (
+                ("UPGRADE", "true", "false"),
+                ("UNINSTALL", None, None),
+                ("UNINSTALL", None, "false"),
+                ("UNINSTALL", "", "false"),
+                ("UNINSTALL", "true", None),
+                ("UNINSTALL", "true", ""),
+                ("UNINSTALL", "true", "no"),
+                ("UNINSTALL", "false", "true"),
+                ("UNINSTALL", "yes", "false"),
+                ("UNINSTALL", "true", "true"),
+            ):
+                with self.subTest(status=status, choice=choice, retain=retain):
+                    self.assertEqual(run(status, choice, retain).returncode, 0)
+                    self.assertTrue((data / "record").exists())
+            scratch.rmdir()
+            self.assertNotEqual(run("UNINSTALL", "true", "false").returncode, 0)
+            scratch.mkdir()
+            data.rename(var / "saved")
+            data.symlink_to(var / "saved")
+            self.assertNotEqual(run("UNINSTALL", "true", "false").returncode, 0)
+            data.unlink()
+            (var / "saved").rename(data)
+            self.assertEqual(run("UNINSTALL", "true", "false").returncode, 0)
+            self.assertFalse(data.exists())
+            self.assertTrue((var / "other").exists())
+            self.assertEqual((scratch / "serviceradar-delete/record").read_text(), "synthetic")
+
+    def test_dsm_package_center_icons(self):
+        data = spk.package(self.source, "1.15.1", 1)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            for name, size in (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256)):
+                with self.subTest(name=name):
+                    header = archive.extractfile(name).read(24)
+                    self.assertEqual(header[:16], b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+                    self.assertEqual(struct.unpack(">II", header[16:]), (size, size))
 
     def test_container_manager_owns_one_socket_free_project(self):
         data = spk.package(self.source, "1.15.1", 1)
@@ -85,7 +318,10 @@ class SynologyPackageTest(unittest.TestCase):
             for entry in [listeners["input"], *listeners["inputs"]]:
                 self.assertEqual(entry["listen"], "0.0.0.0:1514")
         services = compose["services"]
-        self.assertEqual(set(services), {"caddy", "config-updater", "web-ng", "core-elx", "db-credentials", "dgraph"})
+        self.assertEqual(set(services), {
+            "caddy", "agent-gateway", "config-updater", "web-ng", "core-elx",
+            "db-credentials", "dgraph", "telemetry-writer",
+        })
         self.assertNotIn("depends_on", services["db-credentials"])
         self.assertEqual(services["db-credentials"]["user"], "0:0")
         self.assertEqual(services["core-elx"]["user"], "10001:10001")
@@ -122,18 +358,21 @@ class SynologyPackageTest(unittest.TestCase):
                                         env={**env, password: secret, confirm: secret})
                 self.assertNotIn(secret.encode(), result.stdout + result.stderr)
 
-            staged = root / "bootstrap/admin-password"
+            self.assertTrue((root / "data/admin-creds").is_dir())
+            self.assertEqual((root / "data").stat().st_mode & 0o777, 0o700)
+            staged = root / "data/bootstrap/admin-password"
             self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
             self.assertEqual(staged.read_text(), secret)
             with tarfile.open(fileobj=io.BytesIO(payload)) as inner:
                 project = yaml.safe_load(inner.extractfile("serviceradar/compose.yaml"))
                 worker = project["services"]["config-updater"]
-                self.assertIn("/var/packages/ServiceRadar/var/bootstrap:/bootstrap", worker["volumes"])
+                self.assertIn("/var/packages/ServiceRadar/var/data/bootstrap:/bootstrap", worker["volumes"])
                 source, target, mode = next(v.split(":") for v in worker["volumes"]
                                             if v.endswith(":/dsm-bootstrap.sh:ro"))
                 script = inner.extractfile("serviceradar/" + source.removeprefix("./")).read()
                 self.assertEqual(worker["command"], ["sh", target])
                 self.assertEqual(worker["working_dir"], "/")
+            (root / "bootstrap").symlink_to(root / "data/bootstrap")
             admin = root / "etc/serviceradar/admin"
             admin.mkdir(parents=True)
             destination = admin / "admin-password"

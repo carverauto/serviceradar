@@ -1,13 +1,8 @@
 defmodule ServiceRadar.EventWriter.ConsumerSetup do
   @moduledoc """
-  NATS plumbing shared by the two halves of EventWriter consumer setup.
-
-  `ServiceRadar.EventWriter.ConsumerReconciler` runs once per deployment, on the
-  coordinator, and creates or reconciles every stream and durable consumer.
-  `ServiceRadar.EventWriter.Producer` runs in every core replica and only binds
-  to those durables. Both open their own unlinked NATS connection, name a
-  configured stream's durable the same way, check that the stream it resolved to
-  is the one a flow consumer must use, and describe a failure in the same terms.
+  NATS connection, durable naming and stream checks for
+  `ServiceRadar.EventWriter.ConsumerReconciler`. The Rust writer binds to
+  the provisioned durables using the same naming convention.
   """
 
   alias ServiceRadar.EventWriter.Config
@@ -171,14 +166,10 @@ defmodule ServiceRadar.EventWriter.ConsumerSetup do
     )
   end
 
-  @doc """
-  The durable a configured stream consumes from. A stream may name a
-  pre-existing durable in `:durable_source_name`, so JetStream resumes the existing
-  ACK cursor instead of creating a new durable.
-  """
+  @doc "The shared durable for a stream declaration."
   @spec durable_name(Config.t(), map()) :: String.t()
   def durable_name(%Config{consumer_name: base}, stream) do
-    Config.durable_name(base, Map.get(stream, :durable_source_name) || stream.name)
+    Config.durable_name(base, stream.name)
   end
 
   @doc """

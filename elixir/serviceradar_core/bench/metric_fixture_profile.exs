@@ -4,10 +4,12 @@ defmodule ServiceRadar.Bench.MetricFixtureProfile do
   alias Serviceradar.Metric.V1.MetricBatch
 
   @default_fixture_dir "tmp/metric-fixtures/demo-smoke-cli"
-  @default_observed_messages_per_second 0.683
-  @default_current_agents 13
-  @default_target_agents 50_000
-  @default_durable_consumers 3
+  # Invented inputs for the generated benchmark corpus. A standalone run
+  # can override the model independently of the encoded fixture sizes.
+  @default_observed_messages_per_second 1.0
+  @default_current_agents 10
+  @default_target_agents 100
+  @default_durable_consumers 2
 
   def run do
     fixture_dir = env("METRIC_FIXTURE_PROFILE_DIR", @default_fixture_dir)
@@ -166,7 +168,7 @@ defmodule ServiceRadar.Bench.MetricFixtureProfile do
     IO.puts("files=#{report.totals.files}")
     IO.puts("")
 
-    IO.puts("Captured fixture shape")
+    IO.puts("Fixture shape")
     IO.puts("payload_bytes=#{report.totals.bytes}")
     IO.puts("metric_points=#{report.totals.points}")
     IO.puts("metrics=#{report.totals.metrics}")
@@ -176,7 +178,7 @@ defmodule ServiceRadar.Bench.MetricFixtureProfile do
     IO.puts("avg_points_per_metric=#{fmt(report.averages.points_per_metric)}")
     IO.puts("")
 
-    IO.puts("Observed demo rate model")
+    IO.puts("Rate model (synthetic defaults)")
     IO.puts("assumed_current_agents=#{report.current_agents}")
     IO.puts("observed_messages_per_second=#{fmt(report.observed.messages_per_second)}")
     IO.puts("observed_points_per_second=#{fmt(report.observed.points_per_second)}")

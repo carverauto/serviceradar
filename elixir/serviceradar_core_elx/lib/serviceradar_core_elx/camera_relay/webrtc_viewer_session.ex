@@ -305,10 +305,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
   # The browser's ICE list arrives without TURN credentials (web-ng mints
   # those for the browser only). This peer mints its own for the TURN servers
   # it is configured with. Those are external relays, which cannot reach its host
-  # address, so a relay candidate has to exist on both sides. With no such
-  # server the ICE credential backend is `none` here and the browser's
-  # relay pairs with this peer's host candidate. `ice_transport_policy` stays
-  # `:all`, so host and server-reflexive pairs are still tried first.
+  # address, so a relay candidate has to exist on both sides. With a single-hop
+  # chart TURN relay (`:webrtc_single_hop_turn_host`), core-elx's media ports
+  # only accept UDP from that relay and pair via core-elx's host candidate:
+  # external STUN lookups would both produce unreachable srflx candidates and
+  # block ExICE.ICEAgent in synchronous `:inet.gethostbyname/1` calls, which can
+  # time out `PeerConnection.set_remote_description/2` (5s default) and crash
+  # `ExWebRTCSink`.
   defp peer_ice_servers(state, opts) do
     %{ice_servers: ice_servers} =
       IceCredentials.peer_ice_servers(
@@ -318,8 +321,45 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
         session_id: state.viewer_session_id
       )
 
-    ice_servers
+    filter_single_hop_ice_servers(ice_servers, single_hop_turn_host(opts))
   end
+
+  defp single_hop_turn_host(opts) do
+    Keyword.get(
+      opts,
+      :single_hop_turn_host,
+      Application.get_env(:serviceradar_core_elx, :webrtc_single_hop_turn_host)
+    )
+  end
+
+  defp filter_single_hop_ice_servers(ice_servers, host) when host in [nil, ""], do: ice_servers
+
+  defp filter_single_hop_ice_servers(ice_servers, host) do
+    host = String.downcase(host)
+
+    Enum.flat_map(ice_servers, fn server ->
+      urls = Map.get(server, :urls) || Map.get(server, "urls") || []
+
+      case Enum.reject(List.wrap(urls), &drop_single_hop_url?(&1, host)) do
+        [] -> []
+        kept -> [put_urls(server, kept)]
+      end
+    end)
+  end
+
+  defp put_urls(%{urls: _} = server, urls), do: %{server | urls: urls}
+  defp put_urls(%{"urls" => _} = server, urls), do: %{server | "urls" => urls}
+  defp put_urls(server, urls), do: Map.put(server, :urls, urls)
+
+  defp drop_single_hop_url?(url, host) when is_binary(url) do
+    case url |> String.downcase() |> String.split([":", "?"]) do
+      [scheme | _rest] when scheme in ["stun", "stuns"] -> true
+      [scheme, url_host | _rest] when scheme in ["turn", "turns"] -> url_host == host
+      _other -> false
+    end
+  end
+
+  defp drop_single_hop_url?(_url, _host), do: false
 
   # The process may already be gone (its sink crashed).
   defp close_signaling(state) do
@@ -332,18 +372,48 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
     :exit, _reason -> :ok
   end
 
-  defp apply_or_hold_candidate(%{answer_sdp: answer_sdp} = state, candidate) when is_binary(answer_sdp) do
+  defp apply_or_hold_candidate(state, candidate) do
+    if mdns_candidate?(candidate) do
+      state
+    else
+      do_apply_or_hold_candidate(state, candidate)
+    end
+  end
+
+  defp do_apply_or_hold_candidate(%{answer_sdp: answer_sdp} = state, candidate) when is_binary(answer_sdp) do
     signal_candidate(state, candidate)
     state
   end
 
   # Bounded: a browser gathers a handful of candidates per offer, and an
   # unanswered viewer expires with its session TTL anyway.
-  defp apply_or_hold_candidate(%{pending_candidates: pending} = state, candidate) do
+  defp do_apply_or_hold_candidate(%{pending_candidates: pending} = state, candidate) do
     if length(pending) < @max_pending_candidates do
       %{state | signaling_state: "candidate_buffered", pending_candidates: pending ++ [candidate]}
     else
       state
+    end
+  end
+
+  # Browsers obfuscate LAN host candidates as `<uuid>.local` mDNS names.
+  # Forwarding them into ExICE triggers synchronous 3s multicast lookups on
+  # 224.0.0.251:5353 inside the cluster pod, stalling ExICE.ICEAgent and
+  # timing out PeerConnection calls.
+  defp mdns_candidate?(candidate) do
+    line =
+      case candidate do
+        %{"candidate" => value} when is_binary(value) -> value
+        %{candidate: value} when is_binary(value) -> value
+        value when is_binary(value) -> value
+        _other -> nil
+      end
+
+    case is_binary(line) && String.split(String.trim(line)) do
+      [_foundation, _component, _transport, _priority, address | _rest] ->
+        address |> String.downcase() |> String.ends_with?(".local")
+
+      _other ->
+        false
     end
   end
 

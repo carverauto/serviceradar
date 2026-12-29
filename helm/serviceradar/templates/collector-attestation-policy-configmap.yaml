@@ -1,0 +1,56 @@
+{{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+{{- $allowed := list -}}
+{{- if default false (default (dict) .Values.flowCollector).enabled -}}
+  {{- $allowed = append $allowed (dict
+        "namespace" .Release.Namespace
+        "service_account" (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "flowCollector"))
+        "collector_type" "flow_collector") -}}
+{{- end -}}
+{{- $logCollector := default (dict) .Values.logCollector -}}
+{{- if or (not (hasKey $logCollector "enabled")) $logCollector.enabled -}}
+  {{- $allowed = append $allowed (dict
+        "namespace" .Release.Namespace
+        "service_account" (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "logCollector"))
+        "collector_type" "log_collector") -}}
+{{- end -}}
+{{- $trapd := default (dict) .Values.trapd -}}
+{{- if or (not (hasKey $trapd "enabled")) $trapd.enabled -}}
+  {{- $allowed = append $allowed (dict
+        "namespace" .Release.Namespace
+        "service_account" (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "trapd"))
+        "collector_type" "trapd") -}}
+{{- end -}}
+{{- if default false (default (dict) .Values.bmpCollector).enabled -}}
+  {{- $allowed = append $allowed (dict
+        "namespace" .Release.Namespace
+        "service_account" (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "bmpCollector"))
+        "collector_type" "bmp") -}}
+{{- end -}}
+{{- if default false (default (dict) .Values.k8sInventory).enabled -}}
+  {{- $allowed = append $allowed (dict
+        "namespace" .Release.Namespace
+        "service_account" (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "k8sInventory"))
+        "collector_type" "k8s_inventory") -}}
+{{- end -}}
+{{- if default false (default (dict) .Values.trivySidecar).enabled -}}
+  {{- $allowed = append $allowed (dict
+        "namespace" .Release.Namespace
+        "service_account" (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "trivySidecar"))
+        "collector_type" "trivy_sidecar") -}}
+{{- end -}}
+{{- $policy := dict
+      "audience" (include "serviceradar.collectorEnrollmentAudience" .)
+      "certificate_ttl" (include "serviceradar.collectorEnrollmentCertificateTtl" .)
+      "allowed_service_accounts" $allowed -}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: serviceradar-collector-attestation-policy
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: collector-enrollment
+data:
+  collector-attestation-policy.yaml: |
+{{ toYaml $policy | indent 4 }}
+{{- end }}

@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Zero-allocation RFC 8259 JSON scanner primitives for borrowed NATS payloads.
+//! RFC 8259 JSON scanner primitives for borrowed NATS payloads.
 
 use std::borrow::Cow;
 
@@ -91,11 +91,7 @@ impl<'a> Scanner<'a> {
     /// Reads a JSON string, borrowing directly when unescaped and decoding on escapes.
     pub(super) fn read_string(&mut self) -> Result<Cow<'a, str>, ProtocolError> {
         let (raw, has_escape) = self.read_string_raw()?;
-        if has_escape {
-            Ok(Cow::Owned(unescape_validated(raw)))
-        } else {
-            Ok(Cow::Borrowed(raw))
-        }
+        Ok(decode_validated(raw, has_escape))
     }
 
     fn skip_escape(&mut self) -> Result<(), ProtocolError> {
@@ -305,10 +301,11 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
-    /// Iterates key-value pairs of a JSON object, passing the decoded key to `f`.
-    pub(super) fn read_object(
+    /// Iterates key-value pairs of a JSON object, passing the raw key slice and
+    /// escape flag without allocating.
+    pub(super) fn read_object_raw(
         &mut self,
-        mut on_field: impl FnMut(&str, &mut Self) -> Result<(), ProtocolError>,
+        mut on_field: impl FnMut(&'a str, bool, &mut Self) -> Result<(), ProtocolError>,
     ) -> Result<(), ProtocolError> {
         self.skip_ws();
         self.expect_byte(b'{')?;
@@ -318,11 +315,11 @@ impl<'a> Scanner<'a> {
         }
         loop {
             self.skip_ws();
-            let key = self.read_string()?;
+            let (key, has_escape) = self.read_string_raw()?;
             self.skip_ws();
             self.expect_byte(b':')?;
             self.skip_ws();
-            on_field(&key, self)?;
+            on_field(key, has_escape, self)?;
             self.skip_ws();
             if self.consume_if(b',') {
                 continue;
@@ -334,6 +331,25 @@ impl<'a> Scanner<'a> {
 }
 
 #[inline]
+pub(super) fn decode_validated(raw: &str, has_escape: bool) -> Cow<'_, str> {
+    if has_escape {
+        Cow::Owned(unescape_validated(raw))
+    } else {
+        Cow::Borrowed(raw)
+    }
+}
+
+/// Compares a validated raw JSON string slice (without quotes) against expected
+/// UTF-8 bytes without allocating, even when escape sequences are present.
+#[inline]
+pub(super) fn json_string_eq_bytes(raw: &str, has_escape: bool, expected: &[u8]) -> bool {
+    if !has_escape {
+        return raw.as_bytes() == expected;
+    }
+    json_escaped_eq_bytes(raw.as_bytes(), expected)
+}
+
+#[inline]
 fn parse_hex4(slice: &[u8]) -> u16 {
     let mut val = 0u16;
     for &b in slice {
@@ -342,11 +358,69 @@ fn parse_hex4(slice: &[u8]) -> u16 {
     val
 }
 
+/// Decodes a validated escape starting at `bytes[i]` (immediately after `\`).
+/// Returns `(decoded_utf8_bytes, bytes_consumed_after_backslash)`.
+#[inline]
+fn decode_escape<'b>(bytes: &[u8], i: usize, ch_buf: &'b mut [u8; 4]) -> (&'b [u8], usize) {
+    match bytes[i] {
+        b'"' => (b"\"", 1),
+        b'\\' => (b"\\", 1),
+        b'/' => (b"/", 1),
+        b'b' => (b"\x08", 1),
+        b'f' => (b"\x0c", 1),
+        b'n' => (b"\n", 1),
+        b'r' => (b"\r", 1),
+        b't' => (b"\t", 1),
+        b'u' => {
+            let first = parse_hex4(&bytes[i + 1..i + 5]);
+            let (code, adv) = if (0xd800..=0xdbff).contains(&first) {
+                let low = parse_hex4(&bytes[i + 7..i + 11]);
+                let c = 0x10000 + ((u32::from(first) - 0xd800) << 10) + (u32::from(low) - 0xdc00);
+                (c, 11)
+            } else {
+                (u32::from(first), 5)
+            };
+            let ch = char::from_u32(code).expect("validated Unicode scalar");
+            (ch.encode_utf8(ch_buf).as_bytes(), adv)
+        }
+        _ => unreachable!("escape validated by read_string_raw"),
+    }
+}
+
+fn json_escaped_eq_bytes(bytes: &[u8], expected: &[u8]) -> bool {
+    let mut rem = expected;
+    let mut chunk_start = 0usize;
+    let mut i = 0usize;
+    let mut ch_buf = [0u8; 4];
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        if chunk_start < i {
+            let Some(rest) = rem.strip_prefix(&bytes[chunk_start..i]) else {
+                return false;
+            };
+            rem = rest;
+        }
+        i += 1;
+        let (decoded, adv) = decode_escape(bytes, i, &mut ch_buf);
+        let Some(rest) = rem.strip_prefix(decoded) else {
+            return false;
+        };
+        rem = rest;
+        i += adv;
+        chunk_start = i;
+    }
+    rem == &bytes[chunk_start..]
+}
+
 fn unescape_validated(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut chunk_start = 0usize;
     let mut i = 0usize;
+    let mut ch_buf = [0u8; 4];
     while i < bytes.len() {
         if bytes[i] != b'\\' {
             i += 1;
@@ -356,31 +430,9 @@ fn unescape_validated(raw: &str) -> String {
             out.push_str(&raw[chunk_start..i]);
         }
         i += 1;
-        match bytes[i] {
-            b'"' => out.push('"'),
-            b'\\' => out.push('\\'),
-            b'/' => out.push('/'),
-            b'b' => out.push('\u{0008}'),
-            b'f' => out.push('\u{000c}'),
-            b'n' => out.push('\n'),
-            b'r' => out.push('\r'),
-            b't' => out.push('\t'),
-            b'u' => {
-                let first = parse_hex4(&bytes[i + 1..i + 5]);
-                i += 4;
-                if (0xd800..=0xdbff).contains(&first) {
-                    let low = parse_hex4(&bytes[i + 3..i + 7]);
-                    i += 6;
-                    let code =
-                        0x10000 + ((u32::from(first) - 0xd800) << 10) + (u32::from(low) - 0xdc00);
-                    out.push(char::from_u32(code).expect("validated surrogate pair"));
-                } else {
-                    out.push(char::from_u32(u32::from(first)).expect("validated BMP scalar"));
-                }
-            }
-            _ => unreachable!("escape validated by read_string_raw"),
-        }
-        i += 1;
+        let (decoded, adv) = decode_escape(bytes, i, &mut ch_buf);
+        out.push_str(std::str::from_utf8(decoded).expect("valid UTF-8 escape"));
+        i += adv;
         chunk_start = i;
     }
     if chunk_start < bytes.len() {
@@ -417,5 +469,29 @@ pub(super) fn write_json_escaped(buf: &mut bytes::BytesMut, s: &str) {
             }
             _ => buf.extend_from_slice(&[b]),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_string_eq_bytes;
+
+    #[test]
+    fn json_string_eq_bytes_handles_all_escapes_and_surrogates() {
+        assert!(json_string_eq_bytes("metrics", false, b"metrics"));
+        assert!(!json_string_eq_bytes("metrics", false, b"other"));
+        assert!(json_string_eq_bytes(r"met\u0072ics", true, b"metrics"));
+        assert!(json_string_eq_bytes(
+            r#"a\b\f\n\r\t\"\\\/b"#,
+            true,
+            b"a\x08\x0c\n\r\t\"\\/b"
+        ));
+        assert!(json_string_eq_bytes(
+            r"x\uD83D\uDE00y",
+            true,
+            "x😀y".as_bytes()
+        ));
+        assert!(!json_string_eq_bytes(r"\u0065x", true, b"e"));
+        assert!(!json_string_eq_bytes(r"\u0065", true, b"ex"));
     }
 }

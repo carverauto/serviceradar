@@ -86,10 +86,8 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 		return err
 	}
 
-	if opts.SkipOverwrite {
-		if err := backupExistingAgentAssets(opts.ConfigPath, certDir, opts.Logf); err != nil {
-			return err
-		}
+	if err := backupExistingAgentAssets(opts.ConfigPath, certDir, opts.Logf); err != nil {
+		return err
 	}
 
 	if err := installAgentBundle(opts.ConfigPath, certDir, updatedConfig, bundle); err != nil {
@@ -185,14 +183,12 @@ func backupExistingAgentAssets(configPath, certDir string, logf func(string, ...
 			logf("Existing agent config backed up to %s", backupPath)
 		}
 	}
-	if anyCertExists(certDir) {
-		backupDir, err := backupDirectory(certDir)
-		if err != nil {
-			return err
-		}
-		if logf != nil && backupDir != "" {
-			logf("Existing agent certs backed up to %s", backupDir)
-		}
+	backupDir, err := backupAgentCertificates(certDir)
+	if err != nil {
+		return err
+	}
+	if logf != nil && backupDir != "" {
+		logf("Existing agent certs backed up to %s", backupDir)
 	}
 
 	return nil

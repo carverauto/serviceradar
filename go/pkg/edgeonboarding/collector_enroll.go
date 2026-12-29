@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -19,9 +20,13 @@ import (
 const (
 	collectorTokenV2Prefix = "collectorpkg-v2:"
 
+	collectorSyslogConfig         = "flowgger.toml"
+	collectorOTELConfig           = "otel.toml"
 	defaultCollectorNATSCredsName = "nats-collector.creds"
-	legacySharedNATSCredsPath     = "/etc/serviceradar/creds/nats.creds"
-	collectorCredsPath            = "/etc/serviceradar/creds/" + defaultCollectorNATSCredsName
+	collectorConfigDir            = "/etc/serviceradar"
+	collectorCertsDir             = collectorConfigDir + "/certs"
+	collectorCredsDir             = collectorConfigDir + "/creds"
+	collectorCredsPath            = collectorCredsDir + "/" + defaultCollectorNATSCredsName
 )
 
 var (
@@ -80,11 +85,6 @@ func InstallCollectorBundle(dir string, opts CollectorEnrollOptions) error {
 	if strings.TrimSpace(opts.Token) != "" || strings.TrimSpace(dir) == "" {
 		return fmt.Errorf("%w: choose either a collector directory or a token", ErrCollectorBundleIncomplete)
 	}
-	switch opts.ConfigFile {
-	case "flowgger.toml", "otel.toml", "flow-collector.json", "trapd.json":
-	default:
-		return fmt.Errorf("%w: --config-file must name the native collector input", ErrCollectorBundleIncomplete)
-	}
 	target, err := prepareCollectorInstall(opts.ConfigFile, opts)
 	if err != nil {
 		return err
@@ -99,6 +99,7 @@ func InstallCollectorBundle(dir string, opts CollectorEnrollOptions) error {
 type collectorInstall struct {
 	configDir, certsDir, credsPath string
 	configs                        []string
+	configPaths                    map[string][]byte
 	hostCerts                      string
 	owner                          fileOwner
 	skipOverwrite                  bool
@@ -110,15 +111,26 @@ func prepareCollectorInstall(primary string, opts CollectorEnrollOptions) (*coll
 	if err != nil {
 		return nil, err
 	}
-	if len(names) == 0 {
-		return nil, ErrCollectorBundleIncomplete
+	configDir, err := filepath.Abs(defaultIfEmpty(opts.ConfigDir, collectorConfigDir))
+	if err != nil {
+		return nil, fmt.Errorf("resolve collector config directory: %w", err)
 	}
-	credsDir := defaultIfEmpty(opts.CredsDir, "/etc/serviceradar/creds")
+	certsDir, err := filepath.Abs(defaultIfEmpty(opts.CertsDir, collectorCertsDir))
+	if err != nil {
+		return nil, fmt.Errorf("resolve collector certificates directory: %w", err)
+	}
+	credsDir, err := filepath.Abs(defaultIfEmpty(opts.CredsDir, collectorCredsDir))
+	if err != nil {
+		return nil, fmt.Errorf("resolve collector credentials directory: %w", err)
+	}
 	dest := &collectorInstall{
-		configDir: defaultIfEmpty(opts.ConfigDir, "/etc/serviceradar"),
-		certsDir:  defaultIfEmpty(opts.CertsDir, "/etc/serviceradar/certs"),
+		configDir: configDir,
+		certsDir:  certsDir,
 		credsPath: filepath.Join(credsDir, defaultCollectorNATSCredsName),
 		configs:   names, skipOverwrite: opts.SkipOverwrite, logf: opts.Logf,
+	}
+	if err := dest.prepareConfigPaths(); err != nil {
+		return nil, err
 	}
 	// Refuse local conflicts before sending a single-use token to Core.
 	if err := dest.checkDestinations(); err != nil {
@@ -135,11 +147,59 @@ func prepareCollectorInstall(primary string, opts CollectorEnrollOptions) (*coll
 	return dest, nil
 }
 
-func (dest *collectorInstall) checkDestinations() error {
-	if !dest.skipOverwrite {
-		return nil
+// Service managers need absolute paths even when srctl received relative
+// directories. The generator uses JSON string literals in JSON and TOML.
+func (dest *collectorInstall) prepareConfigPaths() error {
+	paths := map[string]string{
+		collectorCredsPath: dest.credsPath,
+		collectorCertsDir:  dest.certsDir,
 	}
-	return checkCollectorDestinations(dest.configDir, dest.credsPath, dest.configs)
+	for _, name := range collectorCertNames() {
+		paths[collectorCertsDir+"/"+name] = filepath.Join(dest.certsDir, name)
+	}
+	for _, name := range []string{collectorSyslogConfig, collectorOTELConfig} {
+		paths[collectorConfigDir+"/"+name] = filepath.Join(dest.configDir, name)
+	}
+	dest.configPaths = make(map[string][]byte)
+	for source, target := range paths {
+		if source == target {
+			continue
+		}
+		literal, err := json.Marshal(target)
+		if err != nil {
+			return fmt.Errorf("encode collector path: %w", err)
+		}
+		dest.configPaths[source] = literal
+	}
+	return nil
+}
+
+// Only rewrite generated path settings. A partition or another operator
+// value can contain exactly the same text as a default path.
+const collectorPathKey = `(?:config_file|cert_dir|cert_file|key_file|ca_file|` +
+	`nats_tls_ca_file|nats_tls_cert|nats_tls_key|nats_creds_file|creds_file)`
+
+var collectorPathSetting = regexp.MustCompile(
+	`(?m)(?:^[ \t]*` + collectorPathKey + `[ \t]*=[ \t]*|` +
+		`"` + collectorPathKey + `"\s*:\s*)"` + collectorConfigDir + `/[^"\\\r\n]*"`,
+)
+
+func (dest *collectorInstall) rewriteConfig(data []byte) []byte {
+	if len(dest.configPaths) == 0 {
+		return data
+	}
+	return collectorPathSetting.ReplaceAllFunc(data, func(setting []byte) []byte {
+		start := bytes.Index(setting, []byte(`"/`))
+		source := setting[start+1 : len(setting)-1]
+		if literal, ok := dest.configPaths[string(source)]; ok {
+			return append(setting[:start:start], literal...)
+		}
+		return setting
+	})
+}
+
+func (dest *collectorInstall) checkDestinations() error {
+	return checkCollectorDestinations(dest.configDir, dest.certsDir, dest.credsPath, dest.configs, dest.skipOverwrite)
 }
 
 func (dest *collectorInstall) bundlePaths() []string {
@@ -160,8 +220,12 @@ func (dest *collectorInstall) validate(files bundleFiles) (bool, error) {
 		return false, ErrCollectorBundleIncomplete
 	}
 	for _, name := range dest.configs {
-		if len(files["config/"+name]) == 0 {
+		data := files["config/"+name]
+		if len(data) == 0 {
 			return false, fmt.Errorf("%w: missing or empty %s", ErrCollectorBundleIncomplete, name)
+		}
+		if err := validateCollectorConfig(name, data); err != nil {
+			return false, err
 		}
 	}
 	if err := dest.checkDestinations(); err != nil {
@@ -190,7 +254,7 @@ func (dest *collectorInstall) install(files bundleFiles) error {
 		return err
 	}
 	for _, name := range dest.configs {
-		data := normalizeCollectorCredsPath(files["config/"+name], dest.credsPath)
+		data := dest.rewriteConfig(files["config/"+name])
 		if err := dest.owner.writeFile(filepath.Join(dest.configDir, name), data, 0o644); err != nil {
 			return fmt.Errorf("write collector config: %w", err)
 		}
@@ -199,14 +263,6 @@ func (dest *collectorInstall) install(files bundleFiles) error {
 		dest.logf("Collector enrollment complete. Wrote %s in %s, certs in %s, creds to %s", strings.Join(dest.configs, ", "), dest.configDir, dest.certsDir, dest.credsPath)
 	}
 	return nil
-}
-
-func normalizeCollectorCredsPath(data []byte, credsPath string) []byte {
-	data = bytes.ReplaceAll(data, []byte(legacySharedNATSCredsPath), []byte(credsPath))
-	if credsPath != collectorCredsPath {
-		data = bytes.ReplaceAll(data, []byte(collectorCredsPath), []byte(credsPath))
-	}
-	return data
 }
 
 func parseCollectorToken(raw, overrideBaseURL string) (*collectorTokenPayload, error) {

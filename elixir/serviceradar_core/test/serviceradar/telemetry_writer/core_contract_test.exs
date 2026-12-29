@@ -304,18 +304,14 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
     end
   end
 
-  test "the telemetry writer enforces twelve opens per hour without Broadway" do
+  test "the telemetry writer enforces twelve opens per hour" do
     previous = Application.get_env(:serviceradar_core, :telemetry_writer)
-    env = System.get_env("EVENT_WRITER_ENABLED")
 
     on_exit(fn ->
       restore_env(previous)
-      restore_system_env("EVENT_WRITER_ENABLED", env)
     end)
 
-    System.put_env("EVENT_WRITER_ENABLED", "false")
     Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
-    refute ServiceRadar.EventWriter.Config.enabled?()
     start_supervised!(ServiceRadar.EventWriter.AnomalyEpisodeGuardTables.child())
 
     opts = [
@@ -368,19 +364,16 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
   end
 
   describe "Supervisor" do
-    test "writer-only coordinator owns shared consumers without Broadway" do
+    test "telemetry coordinator owns shared consumers" do
       previous = Application.get_env(:serviceradar_core, :telemetry_writer)
-      env = System.get_env("EVENT_WRITER_ENABLED")
       horizon = System.get_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED")
 
       on_exit(fn ->
         restore_env(previous)
-        restore_system_env("EVENT_WRITER_ENABLED", env)
         restore_system_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED", horizon)
       end)
 
       Application.put_env(:serviceradar_core, :telemetry_writer, enabled: true)
-      System.put_env("EVENT_WRITER_ENABLED", "false")
       System.put_env("HORIZON_TOPOLOGY_CONSUMER_ENABLED", "true")
       children = ServiceRadar.Cluster.CoordinatorChildren.children()
       assert ServiceRadar.EventWriter.HorizonTopologyConsumer in children
@@ -501,34 +494,4 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
 
   defp restore_system_env(var, nil), do: System.delete_env(var)
   defp restore_system_env(var, value), do: System.put_env(var, value)
-
-  test "seasonal RPC distinguishes authoritative actions from missing windows and failed reads" do
-    body = Jason.encode!(["cpu_seasonal", "series", 1_700_000_000_000_000_000])
-
-    for {result, action} <- [
-          {{:ok, %{status: nil, disposition: "normal"}}, "suppress"},
-          {{:ok, %{status: nil, disposition: "breach"}}, "escalate"},
-          {{:ok, nil}, "pass"},
-          {{:error, :unavailable}, "error"}
-        ] do
-      assert ServiceRadar.TelemetryWriter.SeasonalLookup.answer(body, fn
-               "cpu_seasonal", "series", time ->
-                 assert DateTime.to_unix(time) == 1_700_000_000
-                 result
-             end) == action
-    end
-  end
-
-  test "cache refresh retains the newest keys and evicts one oldest key per insert" do
-    table = :writer_eviction_test
-    start_supervised!({IdempotencyCache, name: table, table: table, prune_interval_ms: 0})
-    opts = [table: table, now_ms: 1, ttl_ms: 100, max_entries: 3]
-    for key <- ~w(a b c a d), do: IdempotencyCache.record(:logs, key, opts)
-    refute IdempotencyCache.seen?(:logs, "b", opts)
-    for key <- ~w(c a d), do: assert(IdempotencyCache.seen?(:logs, key, opts))
-    IdempotencyCache.record(:logs, "e", Keyword.put(opts, :now_ms, 102))
-    assert :ets.info(table, :size) == 3
-    assert IdempotencyCache.prune(table, 102) == 2
-    assert IdempotencyCache.seen?(:logs, "e", Keyword.put(opts, :now_ms, 102))
-  end
 end

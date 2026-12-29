@@ -17,7 +17,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
@@ -50,6 +50,14 @@ const CRI_CONFIG_FILES: &[&str] = &[
     "/etc/crictl.yaml",
     "/var/lib/rancher/k3s/agent/etc/crictl.yaml",
 ];
+
+/// Wall-clock time for inventory and resource snapshots, or zero before the epoch.
+pub fn now_unix_nano() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Default)]
 pub enum RuntimeSource {

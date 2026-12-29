@@ -182,6 +182,9 @@ spec:
         - name: logs
           mountPath: /var/log/serviceradar
       initContainers:
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      {{- include "serviceradar.collectorEnrollmentInitContainers" (dict "root" . "collectorType" "flow_collector" "certName" "flow-collector") | nindent 6 }}
+      {{- else }}
       - name: wait-for-cert-files
         image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
         {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
@@ -203,15 +206,20 @@ spec:
         - name: cert-data
           mountPath: /etc/serviceradar/certs
           readOnly: true
+      {{- end }}
       volumes:
       - name: flow-collector-config
         configMap:
           name: serviceradar-flow-collector-config
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      {{- include "serviceradar.collectorEnrollmentVolumes" . | nindent 6 }}
+      {{- else }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
           items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "ca.crt" "flow-collector.pem" "flow-collector-key.pem") | indent 12 }}
+      {{- end }}
       {{- if .Values.flowCollector.ipfixTlsSecretName }}
       - name: ipfix-tls
         secret:

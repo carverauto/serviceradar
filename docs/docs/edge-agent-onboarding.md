@@ -76,7 +76,7 @@ After install, confirm the CLI exists:
 
 In the web UI:
 
-1. Go to **Settings → Agent Deploy** (`/settings/agents/deploy`)
+1. Go to **Settings -> Agent Deploy** (`/settings/agents/deploy`)
 2. Click **Create Agent Package** (opens edge package creation)
 3. Fill in the required fields (gateway, agent ID/label, etc.)
 4. Submit and copy the edgepkg token from the success modal
@@ -104,7 +104,7 @@ sudo /usr/local/bin/srctl enroll --core-url https://<SERVICERADAR_HOST> --token 
 Notes:
 
 - Treat the token as a secret (it grants enrollment).
-- Enrollment **automates agent identity and mTLS** — you do not generate or
+- Enrollment **automates agent identity and mTLS** -- you do not generate or
   distribute certificates by hand for standard Cloud or chart-managed installs.
 - Bundle/package download tokens are accepted only in explicit request headers or POST bodies, never in URL query strings.
 - Enrollment requires verified HTTPS. `srctl enroll` no longer supports an insecure TLS bypass.
@@ -120,6 +120,10 @@ Notes:
   Helm deployment. Correct that deployment value and issue a new package if the
   agent is dialing the web hostname on `50052` or another unreachable endpoint.
 - If you need to re-enroll, generate a new agent package to get a fresh token.
+  Even with `--force`, `srctl` makes timestamped backups of the existing agent
+  configuration, `component.pem`, `component-key.pem` and `ca-chain.pem`.
+  The CA chain stays in place until replacement. Collector certificates and
+  credentials stay in their original locations.
   Re-enrollment is also how an existing packaged Linux host publishes host-trust
   for managed installation. The layout is in
   [Managed component certificates](https://github.com/carverauto/serviceradar/blob/staging/docs/managed-component-certificates.md).
@@ -218,8 +222,8 @@ Onboarding just gets the agent connected. The next step is enabling the collecti
 
 Sysmon profiles control host metrics collection from enrolled agents.
 
-1. Go to **Settings → Host Health** (`/settings/sysmon`)
-2. Create a baseline profile (example: “Default Host Metrics”)
+1. Go to **Settings -> Host Health** (`/settings/sysmon`)
+2. Create a baseline profile (example: "Default Host Metrics")
 3. Set **Target Query** to apply broadly, for example:
    - `in:devices` (apply to all devices)
    - `in:devices tags.role:server` (only servers)
@@ -270,6 +274,40 @@ SNMP profiles configure embedded agent SNMP polling.
 3. Add targets/credentials and enable polling
 
 See: [SNMP Ingest Guide](./snmp.md)
+
+### gNMI Streaming Collector Pools (`local-leaf` / `hub`)
+
+Unlike embedded SNMP polling, high-frequency gNMI streaming runs in the
+dedicated `serviceradar-gnmi-collector` daemon enrolled into a `hub` or site
+`local-leaf` pool (single collector or HA pair):
+
+1. Create a collector package (or 2-replica HA pair) for `gnmi`
+   (`ManagedComponent` type `gnmi-collector`, `CollectorPackage` `:gnmi`) via
+   `srctl collector create` (use `--target-nats hub` without `--edge-site` for
+   central hub pools):
+
+   ```bash
+   srctl collector create \
+     --collector-type gnmi \
+     --pool-id "pool-east-01" \
+     --target-nats local-leaf \
+     --edge-site "site-east" \
+     --ha-pair \
+     --core-url https://<SERVICERADAR_HOST> \
+     --api-key "<api-key>"
+   ```
+
+2. Enroll each replica host with `srctl enroll --core-url https://<SERVICERADAR_HOST> --token "collectorpkg-v2:<token>"`
+   (or `srctl collector enroll --collector-type gnmi --pool-id "pool-east-01" --target-nats local-leaf --edge-site "site-east" --core-url https://<SERVICERADAR_HOST> --token "collectorpkg-v2:<token>"`
+   to also write `gnmi-collector.env` and `gnmi-collector.json`).
+   Collectors on a `local-leaf` site read desired targets from a local
+   JetStream mirror of `KV_serviceradar-gnmi-desired`, coordinate 128-block
+   leases locally in `KV_gnmi_block_leases`, and redeem device credentials into
+   RAM only via `serviceradar.control.gnmi.credentials.redeem`.
+3. Configure credentials and a gNMI profile under **Settings -> Networks ->
+   gNMI** (`/settings/networks/gnmi`).
+
+See: [gNMI Streaming Telemetry](./gnmi.md) and [ServiceRadar CLI](./cli-reference.md)
 
 ### Discovery / Mapper
 

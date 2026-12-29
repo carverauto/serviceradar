@@ -214,6 +214,9 @@ spec:
       serviceAccountName: {{ (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "logCollector")) }}
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       initContainers:
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      {{- include "serviceradar.collectorEnrollmentInitContainers" (dict "root" . "collectorType" "log_collector" "certName" "log-collector") | nindent 6 }}
+      {{- else }}
       - name: wait-for-cert-files
         image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
         {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
@@ -235,6 +238,7 @@ spec:
         - name: cert-data
           mountPath: /etc/serviceradar/certs
           readOnly: true
+      {{- end }}
       containers:
       - name: log-collector
         image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-log-collector" "service" "logCollector") }}
@@ -301,11 +305,15 @@ spec:
       - name: log-collector-config
         configMap:
           name: serviceradar-log-collector-config
+      {{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+      {{- include "serviceradar.collectorEnrollmentVolumes" . | nindent 6 }}
+      {{- else }}
       - name: cert-data
         secret:
           secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
           items:
 {{ include "serviceradar.runtimeCertItems" (list "root.pem" "log-collector.pem" "log-collector-key.pem") | indent 12 }}
+      {{- end }}
       {{- if $otlpAuth.enabled }}
       - name: otlp-ingest-auth
         secret:

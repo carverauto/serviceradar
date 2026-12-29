@@ -85,32 +85,29 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.BundleFiles do
   end
 
   defp unit_check_command(service) do
-    pattern = Shell.literal("^#{service}\\.service ")
+    pattern = Shell.literal("^#{service}\\.service[[:space:]]")
     message = Shell.literal("Install the #{service} package first.")
     "(systemctl list-unit-files | grep #{pattern} >/dev/null || { echo #{message} >&2; exit 1; })"
   end
 
   def generate_update_script(package) do
+    service = Configuration.service_name(package.collector_type)
+
     """
     #!/bin/bash
     # This bundle's single-use token was already redeemed at download.
     set -e
 
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    SERVICE_NAME=#{Shell.literal(Configuration.service_name(package.collector_type))}
 
     if [ "$EUID" -ne 0 ]; then
         echo "Error: This script must be run as root (use sudo)" >&2
         exit 1
     fi
 
-    if ! systemctl list-unit-files | grep -q "^$SERVICE_NAME\\.service "; then
-        echo "Install the $SERVICE_NAME package first." >&2
-        exit 1
-    fi
-
+    #{unit_check_command(service)}
     /usr/local/bin/srctl enroll --force --collector-bundle "$SCRIPT_DIR" --config-file #{Shell.literal(Configuration.filename(package))}
-    systemctl restart "$SERVICE_NAME"
+    systemctl restart #{Shell.literal(service)}
     """
   end
 

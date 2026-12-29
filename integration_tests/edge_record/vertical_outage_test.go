@@ -19,6 +19,7 @@ package verticalslice
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,7 +46,7 @@ import (
 //     it, which means the gateway withheld its durability ack. The entry
 //     stays above the local reclaim watermark, readable on the spool, and
 //     absent from CNPG until JetStream is re-enabled. Then it lands.
-//  2. RedeliveryAfterEventWriterRollback publishes a fresh fixture. The ingest
+//  2. RedeliveryAfterLedgerRollback publishes a fresh fixture. The ingest
 //     probe raises inside its FIRST CNPG transaction, after every write
 //     succeeded, so the transaction really rolls back. Core must not
 //     ACK it: the probe sees a second delivery of the SAME stored message and
@@ -87,7 +88,7 @@ func (h *harness) testGroupD(t *testing.T) {
 
 	t.Run("NATSCutAfterSpoolCommit", h.testNATSCutAfterSpoolCommit)
 
-	t.Run("RedeliveryAfterEventWriterRollback", h.testRedeliveryAfterLedgerRollback)
+	t.Run("RedeliveryAfterLedgerRollback", h.testRedeliveryAfterLedgerRollback)
 
 	t.Run("RedeliveryAfterCoreKill", h.testRedeliveryAfterCoreKill)
 
@@ -263,26 +264,40 @@ func (h *harness) testRedeliveryAfterCoreKill(t *testing.T) {
 	// first delivery before its commit, then SIGKILL core.
 	// This is deliberately NOT ReleaseProcess.Stop: Stop runs the
 	// release's graceful `stop` first, which allows a graceful drain, so
-	// the redelivery path would never execute. The SIGKILLed process is
-	// reaped by the Stop cleanup newHarness registered for it.
+	// the redelivery path would never execute. Wait for the old process to exit
+	// before reusing its health port and extracted release.
 	h.waitIngestObservation(t, fx4.EventID, probeBeforeCommit, 1)
 	storedSeq := h.requireOneStoredStateEdgePayload(t, fx4.RecordBytes)
-	if floor := h.edgeRecordAckFloor(t); floor >= storedSeq {
+	before := h.edgeRecordConsumerInfo(t)
+	if floor := before.AckFloor.Stream; floor >= storedSeq {
 		t.Fatalf("durable ack floor %d reached stream sequence %d while its only delivery is held before commit", floor, storedSeq)
 	}
-	redeliveryDeadline := time.Now().Add(h.edgeRecordConsumerInfo(t).Config.AckWait + pollTimeout)
-	if h.coreProc == nil || h.coreProc.cmd == nil || h.coreProc.cmd.Process == nil {
+	deliveredAt, retryAt, err := firstRetryEligibility(before, storedSeq)
+	if err != nil {
+		t.Fatalf("first retry eligibility for sequence %d: %v", storedSeq, err)
+	}
+	core := h.coreProc
+	if core == nil || core.cmd == nil || core.cmd.Process == nil {
 		t.Fatal("core release has no OS process to SIGKILL")
 	}
-	if err := h.coreProc.cmd.Process.Kill(); err != nil {
+	logDir := filepath.Join(h.dir, "core-restart")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatalf("create restart log directory: %v", err)
+	}
+	killedAt := time.Now()
+	if err := core.cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL core release: %v", err)
 	}
+	select {
+	case <-core.exited:
+	case <-time.After(releaseStopTimeout):
+		t.Fatal("killed core did not exit")
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
 
-	coreTarPath := mustRlocation(t, coreReleaseTarRlocation)
-	restarted, err := StartRelease(
-		t.Context(),
-		coreTarPath, "serviceradar_core_elx", filepath.Join(h.dir, "core-restart"),
-		h.coreEnv, fmt.Sprintf("http://127.0.0.1:%d/health", h.coreEnv.MetricsPort), 90*time.Second,
+	restarted, err := StartExtractedRelease(
+		t.Context(), core.RootDir, core.Name, logDir, h.coreEnv, core.HealthURL, 90*time.Second,
 	)
 	if err != nil {
 		t.Fatalf("restart core release: %v", err)
@@ -293,19 +308,24 @@ func (h *harness) testRedeliveryAfterCoreKill(t *testing.T) {
 	// Groups E and F) would then hit a node that no longer exists.
 	h.t.Cleanup(restarted.Stop)
 	h.coreProc = restarted
-	h.connectTrustCore(t)
-	h.installIngestProbe(t)
-
-	var n int
-	for time.Now().Before(redeliveryDeadline) {
-		n = h.rpcQueryCount(t, eventLedgerExistsSQL(fx4.NetworkScopeID, fx4.EventID))
-		if n == 1 {
-			break
+	readyAt := time.Now()
+	sql := eventLedgerExistsSQL(fx4.NetworkScopeID, fx4.EventID)
+	var obs ledgerPoll
+	// Later groups use the gateway and probe. This redelivery already lives in
+	// STATE_V1 and needs neither, so observe it before doing either setup RPC.
+	defer h.installIngestProbe(t)
+	defer h.connectTrustCore(t)
+	defer func() {
+		if obs.count != 1 {
+			t.Errorf("sequence %d after Core restart: ledger rows=%d, queries=%d, held=%s, restart=%s, observation=%s, ack wait=%s\n%s",
+				storedSeq, obs.count, obs.attempts, killedAt.Sub(deliveredAt), readyAt.Sub(killedAt), obs.elapsed, retryAt.Sub(deliveredAt), h.pipelineDiagnostics(t))
 		}
-		time.Sleep(pollInterval)
-	}
-	if n != 1 {
-		t.Fatalf("fixture was not redelivered/processed after core restarted (count=%d)", n)
+	}()
+	pollLedgerRow(retryAt, &obs, func() int {
+		return h.rpcQueryCount(t, sql)
+	})
+	if obs.count != 1 {
+		return
 	}
 	h.assertSweepDomain(t, fx4)
 	h.requireConsumedWithoutRepublish(t, storedSeq)

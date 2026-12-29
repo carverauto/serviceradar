@@ -12,30 +12,29 @@ tests:
   # Sprig's `default true $x.flag` treats false as empty, so an explicit false
   # rendered as true. These flags go through serviceradar.boolDefaultTrue, which
   # keeps "absent means true" and lets false through.
-  - it: renders EVENT_WRITER_ENABLED true when the flag is absent
+  - it: renders TELEMETRY_WRITER_ENABLED true when the flag is absent
     template: templates/core.yaml
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: EVENT_WRITER_ENABLED
+            name: TELEMETRY_WRITER_ENABLED
             value: "true"
           count: 1
         documentSelector:
           path: kind
           value: Deployment
 
-  - it: renders EVENT_WRITER_ENABLED false when the flag is false
+  - it: omits TELEMETRY_WRITER_ENABLED when the flag is false
     template: templates/core.yaml
     set:
-      core.eventWriter.enabled: false
+      telemetryWriter.enabled: false
     asserts:
-      - contains:
+      - notContains:
           path: spec.template.spec.containers[0].env
+          any: true
           content:
-            name: EVENT_WRITER_ENABLED
-            value: "false"
-          count: 1
+            name: TELEMETRY_WRITER_ENABLED
         documentSelector:
           path: kind
           value: Deployment
@@ -43,14 +42,13 @@ tests:
   - it: treats the string "false" as false
     template: templates/core.yaml
     set:
-      core.eventWriter.enabled: "false"
+      telemetryWriter.enabled: "false"
     asserts:
-      - contains:
+      - notContains:
           path: spec.template.spec.containers[0].env
+          any: true
           content:
-            name: EVENT_WRITER_ENABLED
-            value: "false"
-          count: 1
+            name: TELEMETRY_WRITER_ENABLED
         documentSelector:
           path: kind
           value: Deployment

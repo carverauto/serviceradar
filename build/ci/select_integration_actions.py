@@ -66,10 +66,16 @@ WEB_NG_TARGETS = (
     " //elixir/web-ng:plugin_config_cli_db_test"
     " //rust/dgraph-topology:schema_lifecycle_test))"
 )
+GO_RACE_TARGETS = (
+    "tests(//go/...) except attr(tags, '{excluded}', //go/...)"
+).format(
+    excluded="|".join(_TAG.format(tag) for tag in ("integration_test", "acceptance_test", "benchmark", "manual")),
+)
 
 ACTIONS = {
     "core": (CORE_TARGETS, "/tmp/serviceradar-skip-core-integration"),
     "web_ng": (WEB_NG_TARGETS, "/tmp/serviceradar-skip-web-ng-db"),
+    "go_race": (GO_RACE_TARGETS, "/tmp/serviceradar-skip-go-race"),
 }
 
 # Paths that can change the build graph, external dependencies, or the shared test

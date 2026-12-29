@@ -14,10 +14,11 @@ explicit `tls_client_config` behavior are unchanged.
 
 The patch also prunes closed `oneshot::Sender` entries from
 `ConnectionHandler`'s request `Multiplexer::senders` map both on reconnect
-and periodically every 256 request inserts. This prevents unbounded memory
-growth when request/reply callers (such as JetStream `PubAck` waiters) time
-out and drop their receivers without the client disconnecting, while keeping
-open in-flight requests intact across reconnects.
+and periodically every 256 request inserts (backporting the leak fix merged
+upstream in `nats-io/nats.rs#1641` after `0.53.0` was published). This prevents
+unbounded memory growth when request/reply callers (such as JetStream `PubAck`
+waiters) time out and drop their receivers without the client disconnecting,
+while keeping open in-flight requests intact across reconnects.
 
 Remove the path patch and refresh the crate mirror when the registry client
 offers an equivalent provider option and multiplexer cleanup.

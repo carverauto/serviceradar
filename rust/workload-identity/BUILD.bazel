@@ -8,6 +8,7 @@ package(default_visibility = ["//visibility:public"])
 
 WORKLOAD_IDENTITY_DEPS = [
     "@crates//:anyhow",
+    "@crates//:chrono",
     "@crates//:clap",
     "@crates//:hyper-util",
     "@crates//:log",

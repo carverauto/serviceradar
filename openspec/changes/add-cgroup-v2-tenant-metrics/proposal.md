@@ -1,7 +1,7 @@
 # Change: Add cgroup-v2 tenant resource metrics
 
 ## Why
-Issue 3790 calls out that host-level sysmon metrics are not enough for ApisCP-style multi-tenant hosts where each account maps to a cgroup or systemd slice. Operators need per-tenant CPU, memory, process, and IO signals that flow through the same JetStream metric contract as host, SNMP, OTEL, and plugin metrics.
+[Issue #3493](https://github.com/carverauto/serviceradar/issues/3493) calls out that host-level sysmon metrics are not enough for ApisCP-style multi-tenant hosts where each account maps to a cgroup or systemd slice. Operators need per-tenant CPU, memory, process, and IO signals that flow through the same JetStream metric contract as host, SNMP, OTEL, and plugin metrics.
 
 ## What Changes
 - Add a sysmon cgroup-v2 collector that reads configured cgroup roots and emits per-cgroup resource metrics through the unified metric pipeline.

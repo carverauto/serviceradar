@@ -43,12 +43,8 @@ defmodule ServiceRadarCoreElx.EdgeRecordLagScrapeTest do
 
   test "EDGE_RECORD backlog is scraped under subject_class edge_record", %{port: port} do
     config = %Config{
-      enabled: true,
       nats: %{host: "127.0.0.1", port: 4222, tls: false},
-      batch_size: 1,
-      batch_timeout: 1_000,
       consumer_name: "serviceradar-event-writer",
-      producer_name: nil,
       streams: [
         Config.edge_record_stream(),
         %{
@@ -58,11 +54,8 @@ defmodule ServiceRadarCoreElx.EdgeRecordLagScrapeTest do
           processor: ServiceRadar.EventWriter.Processors.Sweep
         }
       ],
-      consumer_pull_batch_size: 1,
       max_ack_pending: 1,
-      processor_concurrency: 1,
       ack_wait_ns: 1,
-      max_deliver: 1,
       consumer_lag_poll_interval_ms: 30_000
     }
 
@@ -74,7 +67,11 @@ defmodule ServiceRadarCoreElx.EdgeRecordLagScrapeTest do
     assert edge.durable == "serviceradar-event-writer-edge-record"
     assert sweep.subject_class == "sweep"
 
-    assert ConsumerLagReporter.polled_stream_names(refs) == ["TELEMETRY_EDGE_RECORD_V1_BULK", "events"]
+    assert ConsumerLagReporter.polled_stream_names(refs) == [
+             "TELEMETRY_EDGE_RECORD_V1_BULK",
+             "events",
+             "SNMP_TRAPS"
+           ]
 
     # JetStream consumer INFO fields. Lag must be pending + ack pending.
     # Delivered up to 10 while the stream now starts at 31: 20 sequences lost.

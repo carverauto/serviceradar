@@ -17,10 +17,8 @@ defmodule ServiceRadar.Observability.AnomalyDisposition.PeakProfile do
   so a row is matched by the finding's `device_id` within the metric scope — NOT the
   canonical series_key (the seasonal worker consumes this same device_id-keyed shape).
 
-  The verb name + output columns (`center`/`p05`/`p95`/`bucket_count`) were verified
-  against the real SRQL implementation (`rust/srql/src/query/timeseries_metrics.rs`
-  `build_profile_hour_of_week_peak_query`) — an earlier `agg:max` + `mad` guess was
-  rejected by the live DB.
+  For the peak profile SQL and output columns, see `build_profile_hour_of_week_peak_query`
+  in `rust/srql/src/query/timeseries_metrics/profiles.rs`.
 
   Building this fetcher and checking it against a real DB surfaced — and then fixed — a
   CRITICAL routing bug that had also silently broken the production seasonal feed: the

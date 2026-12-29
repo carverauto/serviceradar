@@ -7,8 +7,8 @@ For SPIRE compatibility and upgrade guidance, see [Migrating off SPIRE](./migrat
 
 # Architecture
 
-ServiceRadar is an IT operations and network management platform — covering network
-monitoring, observability, and security analytics — built on an Elixir/ERTS control plane
+ServiceRadar is an IT operations and network management platform -- covering network
+monitoring, observability, and security analytics -- built on an Elixir/ERTS control plane
 and a single Go edge agent. The agent runs collectors and sandboxed Wasm plugins, then
 streams results to the platform over mTLS gRPC.
 
@@ -147,14 +147,25 @@ plan `core` availability as the availability of alerting itself.
 
 ## Bulk Telemetry Pipeline (NATS JetStream)
 
-Collectors publish bulk telemetry into JetStream (commonly the `events` and
-`metrics` streams). The platform runs:
+Collectors (including `serviceradar-flow-collector`, `serviceradar-bmp-collector`,
+`serviceradar-log-collector` with embedded OTel, and `serviceradar-gnmi-collector`)
+publish bulk telemetry into JetStream (commonly the `events`, `flows`,
+`ARANCINI_CAUSAL`, and `metrics` streams) using `rust/jetstream-push` on
+single-threaded per-core `LocalSet` publishers. The platform runs:
 
+- `rust/telemetry-writer` pulling from JetStream and writing exclusively to
+  StarRocks when enabled, or CNPG when StarRocks is disabled (NetFlow/sFlow/IPFIX
+  require StarRocks)
 - in-process Zen normalization and persistence workers inside `serviceradar_core`
 - EventWriter, whose logs consumer also promotes logs that match an event rule
   into OCSF events as it stores them
 
-See [Data Pipeline](./data-pipeline.md).
+For streaming network telemetry (`serviceradar-gnmi-collector`), `core` projects
+desired target assignments into NATS KV (`serviceradar-gnmi-desired`, mirrored
+from hub to `local-leaf` sites) while collector HA replicas coordinate via
+local 128-block fenced leases (`gnmi_block_leases`) and redeem short-lived
+credential grants into RAM over `serviceradar.control.gnmi.credentials.redeem`.
+See [Data Pipeline](./data-pipeline.md) and [gNMI Streaming Telemetry](./gnmi.md).
 
 ### Kubernetes HA Profile
 

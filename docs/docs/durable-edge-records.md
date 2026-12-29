@@ -554,16 +554,16 @@ nothing. Delete a message only after investigating it. See the
 
 ### Messages expired before delivery
 
-If an EventWriter durable falls behind the first sequence a stream still
-retains while messages are pending for it, the stream has discarded messages
-the consumer never received. EventWriter reports this as
-`serviceradar_event_writer_consumer_expired_before_delivery_value` and logs it
-once when it starts and once when it stops, and
-`ServiceRadarEventWriterMessagesExpiredBeforeDelivery` fires. The primary and
+If the Rust telemetry writer has pending messages and its durable falls behind
+the first sequence the stream retains, the stream has discarded messages the
+writer never received. Core logs when this loss starts and stops and exposes
+`serviceradar_event_writer_consumer_expired_before_delivery_value`.
+The `ServiceRadarEventWriterMessagesExpiredBeforeDelivery` alert uses this
+metric. The primary and
 audit edge-record streams have no `MaxAge` and refuse new messages when full,
 so this should not happen on them; if it does, a message was removed by hand
-or the stream still uses the pre-upgrade `Limits` shape. Check the EventWriter
-consumer and the stream configuration.
+or the stream still uses the pre-upgrade `Limits` shape. Check the Rust
+writer's delivery progress on the named durable and the stream configuration.
 
 ## Operating the pipeline
 

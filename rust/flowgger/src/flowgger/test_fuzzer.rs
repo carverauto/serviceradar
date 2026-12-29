@@ -47,7 +47,7 @@ mod tests {
     const DEFAULT_OUTPUT_FILENAME: &str = "output.log";
     const DEFAULT_QUEUE_SIZE: usize = 10_000_000;
 
-    const DEFAULT_OUTPUT_FORMAT: &str = "gelf";
+    use crate::flowgger::DEFAULT_OUTPUT_FORMAT;
     const DEFAULT_OUTPUT_FRAMING: &str = "noop";
     const DEFAULT_OUTPUT_TYPE: &str = "file";
 
@@ -194,7 +194,6 @@ mod tests {
             None => match (output_format, output_type) {
                 ("capnp", _) | (_, "kafka") => "noop",
                 (_, "debug") | ("ltsv", _) => "line",
-                ("gelf", _) => "nul",
                 _ => DEFAULT_OUTPUT_FRAMING,
             },
         };

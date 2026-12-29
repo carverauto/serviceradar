@@ -170,6 +170,14 @@ they match the query, the same as sweep-discovered hosts.
 | `flow_attribution.tcp/udp/quic` | `false` | Stored on the profile only. Not compiled onto the agent wire (`flow_attribution` is reserved in `VisibilityConfig`). NetFlow-to-PID joins are the netprobe add-on, not this toggle. |
 | `process_snapshot_interval_s` | `0` | Seconds between listening-socket snapshots. `0` disables. Prefer the add-on field of the same name. |
 
+With DPI enabled, `tls` also admits `gnmi.candidate` events. Netprobe flags
+possible gNMI when a TLS ClientHello offers `h2` anywhere in its ALPN list
+on TCP destination port 6030, 9339, 57400, or 50051. Other HTTP/2 services
+can match. The `gnmi_tls_alpn_h2` classification scores 0.97 and takes
+precedence over `tls_sni` (0.95 with SNI, 0.75 without). The event includes
+the source and destination IPs and ports and the transport protocol, but
+omits the raw SNI hostname.
+
 Compiled agent config looks like:
 
 ```json
