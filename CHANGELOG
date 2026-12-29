@@ -1,3 +1,58 @@
+# ServiceRadar v1.16.2
+
+This patch release unifies collector enrollment, per-instance certificates,
+and broker-enforced revocation across Kubernetes, Docker Compose, and edge
+deployments, raises NATS `max_control_line` to `16384` for scoped JWT
+`CONNECT` lines across Helm, Compose, and Linux packages, ships the
+streaming gNMI collector, control plane, NATS KV desired-state sync, and
+zero-allocation `jetstream-push` publisher across collectors, adds Docker
+container and per-workload Sysmon resource metrics plus Synology DSM
+monitoring templates, resolves `EventLive.Show` OCSF nested `actor.process`
+crashes and `ExWebRTCSink` STUN/mDNS `set_remote_description` timeouts, and
+fixes `webhook_addon_bundle` pushed-artifact tarball emission so release
+publishing completes cleanly.
+
+## Highlights since v1.16.1
+
+- **Unified collector enrollment & enforced revocation:** Add
+  `CollectorInstance` per-pod/container identities, `KubernetesTokenReviewer`
+  (`TokenReview`) attested enrollment, `CollectorAttestation` and
+  `CollectorFleet` domain services, broker `CONNZ` live connectivity
+  observation, `srctl collector enroll --mode kubernetes|token` and
+  `collector renew` sidecar loops, Helm `TokenReview` RBAC / attestation
+  policy / memory-backed `emptyDir` templates, and the unified
+  `/admin/collectors` + `/api/admin/collectors*` fleet and single-instance
+  revocation surface (#8134, #8157, #8171, #8172, #8173, #8175).
+- **NATS control-line headroom, demo reliability & WebRTC fixes:** Raise
+  `max_control_line` to `16384` across Helm, Docker Compose, and packaged
+  NATS configs so scoped `core.creds` / `platform.creds` JWT `CONNECT` lines
+  succeed cleanly, share Core's NATS connection in demo deployments, handle
+  nested OCSF `actor.process` maps in `EventLive.Show`, strip unnecessary
+  single-hop server-side STUN lookups and drop browser `.local` mDNS ICE
+  candidates in `core-elx` WebRTC sessions, and prevent UUID corruption in
+  SRQL alert queries (#8146, #8148, #8169, #8170, #8180).
+- **Zero-allocation `jetstream-push`, streaming gNMI & collector hardening:**
+  Introduce the zero-allocation `jetstream-push` crate and adopt it across
+  collectors (including pipelined Flowgger syslog batches), add the streaming
+  gNMI collector daemon, control plane, NATS KV leases, and Netprobe TLS
+  ALPN gNMI candidate detection, enforce protobuf-only raw flow ingestion
+  with malformed-field rejection without dropping sibling records, and adopt
+  Arancini's disjoint-family BMP route fast path (#8132, #8151, #8153,
+  #8158, #8159, #8161, #8162, #8165, #8178, #8196).
+- **Workload metrics, Synology monitoring & docs search:** Collect and
+  display per-workload Sysmon and Docker container resource metrics, add
+  Synology DSM SNMP templates, gauge support, data retention controls, and
+  Compose enrollment signing key provisioning, share the device availability
+  uptime bar component, and add keyboard-accessible search to the public
+  documentation site (#8127, #8128, #8130, #8135, #8137, #8192, #8193).
+- **Release & CI pipeline fixes:** Emit pushed-artifact tarballs for
+  `webhook_addon_bundle` (`0.1.3`) to unblock `Publish Native Add-ons` and
+  release finalization, retire the legacy `EventWriter` large-ingestion
+  release gate, stop discarding `BazelCI` analysis caches, trim
+  `dockerfile-builds` PR triggers, and stabilize Core and Web-NG database
+  integration suites (#8122, #8138, #8154, #8160, #8190, #8194, #8204,
+  #8205).
+
 # ServiceRadar v1.16.1
 
 This patch release stabilizes NATS JetStream under high cardinality and
