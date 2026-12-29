@@ -29,8 +29,8 @@ use super::{
     out_of_range, well_known_service,
 };
 
-/// Counts non-empty `FlowMessage` frames in a `FlowBatch` envelope without
-/// decoding individual flows. Falls back to `1` for non-empty malformed payloads.
+/// Estimates the number of non-empty frames without decoding individual flows.
+/// A malformed envelope can yield a partial count even if the entire batch is rejected.
 pub(super) fn count_batch_frames(payload: &[u8]) -> u64 {
     if payload.is_empty() {
         return 0;
