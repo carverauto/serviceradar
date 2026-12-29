@@ -6,3 +6,57 @@ helm:
   - name: image.name
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
+  - name: core.migrations.expectedVersion
+    value: '20261229070000'
+    forcestring: true
+  - name: image.digests.agent
+    value: sha256:163b1545c03f5061c31722ebf727b2c601ec4f117882850801718a0060e81143
+    forcestring: true
+  - name: image.digests.agentGateway
+    value: sha256:391126620fadcaa536bd1314a151df036bf17e25063fe936b0b87a33cc67d2af
+    forcestring: true
+  - name: image.digests.bmpCollector
+    value: sha256:f34deabe1765040948276308bd077b0bac5a5cc8b539451e83cb61dfd06a3123
+    forcestring: true
+  - name: image.digests.core
+    value: sha256:9b91107c55d1c7f985b2a3932f8da8d3c646b6deddaae6fc9c423b49b0105474
+    forcestring: true
+  - name: image.digests.datasvc
+    value: sha256:b04de93b9b188505da222c5ccb9ca3910b1359be54e15eec5f7c0fed4428daf5
+    forcestring: true
+  - name: image.digests.dgraphMigrate
+    value: sha256:db29f4cf893b00e4743dd24cbfe235ca994e7a009b8410af6355cd15495c0e3c
+    forcestring: true
+  - name: image.digests.faker
+    value: sha256:70fa16548db6f1016985019382b35b5ce41c49151fd8945f15db17375a4c0b81
+    forcestring: true
+  - name: image.digests.flowCollector
+    value: sha256:a53ee6b9904bdf93e636735f96fe341c2d2bada1c6da350404d46449284cdbf9
+    forcestring: true
+  - name: image.digests.k8sInventory
+    value: sha256:e9d936394429864c729c54d3ca22b2d7a51e1bb5e36ed70e2c52df25d48f1863
+    forcestring: true
+  - name: image.digests.logCollector
+    value: sha256:b8a100c6c34bcd3a474f08ba966aa0f1b76e88237665b1e845e5f44f1b18619f
+    forcestring: true
+  - name: image.digests.nvr
+    value: sha256:b28c21420e154049b922e68965462b5e86b61ac6d43dd0c1fe1aa831679e4709
+    forcestring: true
+  - name: image.digests.telemetryWriter
+    value: sha256:3729bbccceb2147185e90a37b1e347c007501381e71310e02978f3b5ef4a0a9a
+    forcestring: true
+  - name: image.digests.tools
+    value: sha256:9a29a2628748226e625525c91fe339fc33b929b5ca240b2e3e4aa2d3324db548
+    forcestring: true
+  - name: image.digests.trapd
+    value: sha256:01b76fe341e104404a7f84adb0bcaa83c6d9389e71e1e5af48d70aff7b15af80
+    forcestring: true
+  - name: image.digests.trivySidecar
+    value: sha256:89748feffecec09d86442d4e3ce36ba1295339c8c4b3c70552092deaa469d2bc
+    forcestring: true
+  - name: image.digests.turnRelay
+    value: sha256:e06dfe72a8a6969c5af771a96165d07760e5e0cdeb9b1cb852a6c6f5bc1723a8
+    forcestring: true
+  - name: image.digests.webNg
+    value: sha256:815906a866cefc651d2af238932378ba030b84fb2ff8c508288acd6a6d8b1d55
+    forcestring: true
