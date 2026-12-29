@@ -42,17 +42,27 @@ pub(crate) struct PendingPublish {
 }
 
 impl PendingPublish {
-    pub(crate) fn mark_attempted(mut self) -> Self {
+    #[cfg(test)]
+    pub(crate) fn mark_attempted(self) -> Self {
+        self.mark_attempted_at(Instant::now())
+    }
+
+    pub(crate) fn mark_attempted_at(mut self, at: Instant) -> Self {
         if self.first_attempt_at.is_none() {
-            self.first_attempt_at = Some(Instant::now());
+            self.first_attempt_at = Some(at);
         }
         self
     }
 
-    pub(crate) fn mark_ambiguous(mut self) -> Self {
+    #[cfg(test)]
+    pub(crate) fn mark_ambiguous(self) -> Self {
+        self.mark_ambiguous_at(Instant::now())
+    }
+
+    pub(crate) fn mark_ambiguous_at(mut self, at: Instant) -> Self {
         self.ever_ambiguous = true;
         if self.first_attempt_at.is_none() {
-            self.first_attempt_at = Some(Instant::now());
+            self.first_attempt_at = Some(at);
         }
         self
     }
@@ -70,6 +80,7 @@ impl PendingPublish {
 pub(crate) struct InFlightFlow {
     item: PendingPublish,
     bytes: usize,
+    submitted_at: Instant,
     fut: SlotFuture,
 }
 
@@ -126,7 +137,7 @@ pub(crate) enum GroupEvent {
     NotReady(PendingPublish),
     SubmitErr(PendingPublish, PushError),
     Ack(PendingPublish, usize),
-    AckErr(PendingPublish, PushError),
+    AckErr(PendingPublish, PushError, Instant),
 }
 
 /// Submits up to [`PUBLISH_CONCURRENCY`] pre-encoded flow batches through
@@ -168,6 +179,7 @@ pub(crate) async fn submit_and_drain_group(
             &[]
         };
 
+        let submitted_at = Instant::now();
         match push
             .submit_slot(
                 item.subject.as_bytes(),
@@ -181,7 +193,12 @@ pub(crate) async fn submit_and_drain_group(
             .await
         {
             Ok(fut) => {
-                scratch.in_flight.push(InFlightFlow { item, bytes, fut });
+                scratch.in_flight.push(InFlightFlow {
+                    item,
+                    bytes,
+                    submitted_at,
+                    fut,
+                });
             }
             Err(err) => {
                 on_event(GroupEvent::SubmitErr(item, err));
@@ -199,7 +216,11 @@ pub(crate) async fn submit_and_drain_group(
                         let finished = in_flight.swap_remove(idx);
                         match res {
                             Ok(_ack) => on_event(GroupEvent::Ack(finished.item, finished.bytes)),
-                            Err(err) => on_event(GroupEvent::AckErr(finished.item, err)),
+                            Err(err) => on_event(GroupEvent::AckErr(
+                                finished.item,
+                                err,
+                                finished.submitted_at,
+                            )),
                         }
                     }
                     Poll::Pending => idx += 1,
