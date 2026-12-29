@@ -144,7 +144,6 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1.0", default-features = false }
 hyper-util = "0.1"
-io-uring = "0.7"
 kafka = { version = "0.10", default-features = false }
 lazy_static = "1.4"
 libc = "0.2"

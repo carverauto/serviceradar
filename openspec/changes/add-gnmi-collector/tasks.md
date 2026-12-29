@@ -1,16 +1,21 @@
 ## 1. First Rust vertical slice after approval
 
 The [collector harness](../../../rust/gnmi-collector/README.md) exercises
-the single-counter path with a synthetic TLS peer and a real JetStream
-broker. It uses async-nats directly pending shared publisher extraction.
-The first paired ARM64 run covers one worker and one target. The full
-qualification matrix, deployment policy fallback tests and standalone
-collector process remain open. Portable TCP remains the default.
+the single-counter path over portable TCP with a synthetic TLS peer and a
+real JetStream broker. It uses `async-nats` directly pending shared
+publisher extraction, explicitly rejects delete notifications (including
+mixed update/delete notifications) until stateful delete handling lands in
+task 3.1, and validates the borrowed protobuf path with Hegel property
+tests, zero-allocation checks and Criterion benchmarks. A paired Linux
+ARM64 `io_uring` prototype failed the CPU and tail-latency qualification
+gates in design section 6, so `io_uring` and multi-backend transport
+selection were removed in favor of portable TCP only. The standalone
+collector process and shared publisher extraction remain open.
 
 - [ ] 1.1 Pin OpenConfig proto imports, generate Rust bindings and add Cargo and Bazel targets for the sans-I/O library, collector and synthetic TLS test peer.
 - [ ] 1.2 Drive one interface counter through Capabilities, STREAM, borrowed decoding, pooled MetricBatch encoding and the shared publisher to a real test JetStream. Decode independently and compare exact values.
-- [ ] 1.3 Prototype portable and per-worker Linux io_uring adapters with automatic runtime selection, portable policy fallback and harness-only explicit adapter selection. Check Longshore socket and HTTP/2 readiness, verify ALPN h2, split frames, short writes, cancellation and pool recovery without Monoio.
-- [ ] 1.4 Run the paired ARM64 comparison in design section 6 using explicit adapter selection in the comparison harness. Report the actual active backend for each run, never count a fallback run as io_uring, record allocation and copy counts and reject a default switch that misses the stated gates. Repeat for x86-64 before changing its default.
+- [x] 1.3 Use portable TCP via `tonic::transport::Endpoint::connect` with verified TLS (AWS-LC), ALPN h2, bounded HTTP/2 windows, deadlines, cancellation/reconnect coverage, Hegel property tests and Criterion benchmarks for borrowed projection and encoding (revisiting Longshore HTTP/2 only if ALPN and client interfaces become available).
+- [x] 1.4 Evaluate a Linux ARM64 `io_uring` prototype against portable TCP under design section 6; record the failed CPU and tail-latency qualification outcome, remove `io_uring` completely, and keep portable TCP as the sole transport across platforms.
 
 ## 2. Control plane and ownership
 

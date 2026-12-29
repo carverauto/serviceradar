@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A loopback OpenConfig target shared by the integration test and transport comparison.
+//! A loopback OpenConfig target for the end-to-end JetStream integration test.
 
 use serviceradar_gnmi_collector::gnmi::{
     self, Encoding, Notification, Path, PathElem, SubscribeRequest, SubscribeResponse,
@@ -125,28 +125,18 @@ impl GNmi for Target {
             ));
         }
 
-        // Build updates lazily so even long runs remain bounded by gRPC flow control.
-        // Keep the stream open after the final sample, as a quiet device would.
+        // Build updates lazily and keep the stream open after the final sample,
+        // as a quiet device would.
         let events = [update(0), Event::SyncResponse(true)]
             .into_iter()
             .chain((1..self.count).map(update))
-            .map(|event| SubscribeResponse {
-                response: Some(event),
-                ..Default::default()
+            .map(|event| {
+                Ok(SubscribeResponse {
+                    response: Some(event),
+                    ..Default::default()
+                })
             });
-        // Replay 20 points every 10 ms. An unpaced peer can fill HTTP/2
-        // buffers with the entire comparison stream during warmup.
-        let start = tokio::time::Instant::now();
-        let stream = tokio_stream::iter(events.enumerate())
-            .then(move |(index, event)| async move {
-                let point = index.saturating_sub(1); // Skip the sync frame.
-                if point != 0 && point.is_multiple_of(20) {
-                    let offset = std::time::Duration::from_millis(10 * (point / 20) as u64);
-                    tokio::time::sleep_until(start + offset).await;
-                }
-                Ok(event)
-            })
-            .chain(tokio_stream::pending());
+        let stream = tokio_stream::iter(events).chain(tokio_stream::pending());
         Ok(Response::new(Box::pin(stream)))
     }
 }

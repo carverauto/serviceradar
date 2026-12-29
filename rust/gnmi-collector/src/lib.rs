@@ -9,7 +9,6 @@ pub mod gnmi {
 
 pub mod batch;
 pub mod projection;
-pub mod transport;
 
 mod client;
 pub use client::{Event, Subscription};

@@ -80,17 +80,13 @@ The collector SHALL publish single-target binary batches on authorized `metrics.
 - **WHEN** a component attempts to publish outside its assignments or administer streams
 - **THEN** the broker denies the operation
 
-### Requirement: Transport selection by measurement
-The collector SHALL use automatic transport selection with portable readiness I/O fallback at runtime, without an operator-facing backend override, and SHALL evaluate a Linux io_uring adapter via explicit selection in the comparison harness under the same TLS, gRPC, mapping and PubAck workload before selecting a platform default.
+### Requirement: Portable TCP transport
+The collector SHALL use portable TCP with verified TLS, negotiated HTTP/2 ALPN, and bounded flow-control windows, without Linux io_uring or a backend-selection surface.
 
-#### Scenario: Restricted runtime
-- **WHEN** the collector starts on a runtime where io_uring setup is unavailable
-- **THEN** automatic selection falls back to portable readiness I/O and reports the active backend without requesting extra privileges
+#### Scenario: Verified TLS and ALPN h2
+- **WHEN** the collector dials an assigned target over portable TCP
+- **THEN** it verifies the server certificate against the configured server name and trust roots, requires negotiated HTTP/2 ALPN, and fails closed without connecting on verification failure
 
-#### Scenario: Harness backend reporting
-- **WHEN** the comparison harness runs a paired benchmark selecting portable readiness I/O and Linux io_uring
-- **THEN** each run reports the actual active backend and a run that falls back to portable readiness I/O is never counted as io_uring
-
-#### Scenario: Cancellation with pending I/O
-- **WHEN** a session closes while the kernel still holds an operation
-- **THEN** buffers remain unavailable for reuse until final completion and no late data reaches the replacement session
+#### Scenario: Cancellation and reconnect
+- **WHEN** an active subscription step is cancelled or fails before completion
+- **THEN** the existing session is discarded so subsequent steps fail closed and a replacement subscription opens cleanly with a fresh snapshot and sync without leaking stale data from the cancelled session

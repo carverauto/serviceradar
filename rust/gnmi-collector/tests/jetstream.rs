@@ -15,12 +15,12 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, stream};
 use prost::Message;
-use serviceradar_gnmi_collector::{Event, Subscription, batch::Route, transport::Transport};
+use serviceradar_gnmi_collector::{Event, Subscription, batch::Route};
 use serviceradar_metric_proto::MetricBatch;
 use tokio::time::{sleep, timeout};
 
-// Every comparison uses the same provider for both ends of the TLS stream,
-// including builds that unify Tonic's tls-ring and tls-aws-lc features.
+// Both ends of the TLS stream use the AWS-LC provider, including builds
+// that unify Tonic's tls-ring and tls-aws-lc features.
 fn install_aws_lc() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -86,11 +86,10 @@ impl Broker {
     }
 }
 
-async fn open(peer: &peer::Peer, transport: Transport, name: &str) -> Result<Subscription> {
+async fn open(peer: &peer::Peer, name: &str) -> Result<Subscription> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(peer.ca.clone().into())?;
     Subscription::open(
-        transport,
         peer.addr,
         name,
         roots,
@@ -100,18 +99,42 @@ async fn open(peer: &peer::Peer, transport: Transport, name: &str) -> Result<Sub
     .await
 }
 
+async fn assert_stored(
+    stream: &stream::Stream,
+    sequence: u64,
+    sample_index: u64,
+) -> Result<()> {
+    let message = stream.get_raw_message(sequence).await?;
+    assert_eq!(
+        message.subject.as_str(),
+        "metrics.v1.b022.gnmi.cmFjay5h.cmVhZGVyKzE.ZGV2aWNlLzc"
+    );
+    let batch = MetricBatch::decode(message.payload)?;
+    assert_eq!(
+        message.headers.get("Nats-Msg-Id").unwrap().as_str(),
+        batch.ingress_id
+    );
+    let point = &batch.metrics[0].points[0];
+    assert_eq!(
+        point.raw_value,
+        (9_007_199_254_740_993u64 + sample_index).to_string()
+    );
+    assert_eq!(point.attributes[0].value, "port/1");
+    assert_eq!(
+        point.observed_at_unix_nano,
+        1_700_000_000_000_000_000 + sample_index * 1_000_000
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn tls_stream_to_confirmed_native_metric() -> Result<()> {
     install_aws_lc();
     timeout(Duration::from_secs(20), async {
         let target = peer::start(4).await?;
         let (_broker, js, mut stream) = Broker::start().await?;
-        assert!(
-            open(&target, Transport::automatic(), "wrong.invalid")
-                .await
-                .is_err()
-        );
-        let mut sub = open(&target, Transport::automatic(), "localhost").await?;
+        assert!(open(&target, "wrong.invalid").await.is_err());
+        let mut sub = open(&target, "localhost").await?;
         for idx in 0..2 {
             if idx == 1 {
                 assert!(matches!(
@@ -123,26 +146,7 @@ async fn tls_stream_to_confirmed_native_metric() -> Result<()> {
                 anyhow::bail!("missing confirmed point")
             };
             assert_eq!(sequence, idx + 1);
-            let message = stream.get_raw_message(sequence).await?;
-            assert_eq!(
-                message.subject.as_str(),
-                "metrics.v1.b022.gnmi.cmFjay5h.cmVhZGVyKzE.ZGV2aWNlLzc"
-            );
-            let batch = MetricBatch::decode(message.payload)?;
-            assert_eq!(
-                message.headers.get("Nats-Msg-Id").unwrap().as_str(),
-                batch.ingress_id
-            );
-            let point = &batch.metrics[0].points[0];
-            assert_eq!(
-                point.raw_value,
-                (9_007_199_254_740_993u64 + idx).to_string()
-            );
-            assert_eq!(point.attributes[0].value, "port/1");
-            assert_eq!(
-                point.observed_at_unix_nano,
-                1_700_000_000_000_000_000 + idx * 1_000_000
-            );
+            assert_stored(&stream, sequence, idx).await?;
         }
         // A broker rejection must neither report successful handoff nor store the point.
         assert!(sub.step(&js, "wrong-stream").await.is_err());
@@ -154,6 +158,54 @@ async fn tls_stream_to_confirmed_native_metric() -> Result<()> {
     .await?
 }
 
-#[cfg(target_os = "linux")]
-#[path = "support/compare.rs"]
-mod compare;
+#[tokio::test]
+async fn cancelled_step_discards_session_and_allows_clean_reconnect() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(20), async {
+        let target = peer::start(2).await?;
+        let (_broker, js, mut stream) = Broker::start().await?;
+        let mut sub = open(&target, "localhost").await?;
+
+        let Event::Stored { sequence, .. } = sub.step(&js, "metrics").await? else {
+            anyhow::bail!("missing initial snapshot point")
+        };
+        assert_eq!(sequence, 1);
+        assert!(matches!(
+            sub.step(&js, "metrics").await?,
+            Event::Synchronized
+        ));
+        let Event::Stored { sequence, .. } = sub.step(&js, "metrics").await? else {
+            anyhow::bail!("missing post-sync point")
+        };
+        assert_eq!(sequence, 2);
+
+        // Cancel an in-flight step waiting on the quiet peer.
+        assert!(
+            timeout(Duration::from_millis(50), sub.step(&js, "metrics"))
+                .await
+                .is_err()
+        );
+        // The cancelled session must remain closed rather than resume.
+        assert!(sub.step(&js, "metrics").await.is_err());
+
+        // Reconnecting opens a fresh session with a new snapshot and sync.
+        let mut reconnected = open(&target, "localhost").await?;
+        let Event::Stored { sequence, .. } = reconnected.step(&js, "metrics").await? else {
+            anyhow::bail!("missing reconnected snapshot point")
+        };
+        assert_eq!(sequence, 3);
+        assert_stored(&stream, sequence, 0).await?;
+        assert!(matches!(
+            reconnected.step(&js, "metrics").await?,
+            Event::Synchronized
+        ));
+        let Event::Stored { sequence, .. } = reconnected.step(&js, "metrics").await? else {
+            anyhow::bail!("missing reconnected post-sync point")
+        };
+        assert_eq!(sequence, 4);
+        assert_stored(&stream, sequence, 1).await?;
+        assert_eq!(stream.info().await?.state.messages, 4);
+        Ok(())
+    })
+    .await?
+}

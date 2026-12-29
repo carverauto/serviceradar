@@ -3380,17 +3380,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "io-uring"
-version = "0.7.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42a8b27af47f173c8ccb750868620435d2afc8190ca314356f9dc29470274123"
-dependencies = [
- "bitflags 2.13.1",
- "cfg-if",
- "libc",
-]
-
-[[package]]
 name = "ipnet"
 version = "2.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7055,10 +7044,9 @@ dependencies = [
  "async-nats",
  "base64 0.23.1",
  "bytes",
+ "criterion",
+ "hegeltest",
  "http",
- "hyper-util",
- "io-uring",
- "libc",
  "prost",
  "prost-types",
  "rcgen",
@@ -7071,7 +7059,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "tower",
  "uuid",
 ]
 

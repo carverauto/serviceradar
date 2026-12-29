@@ -196,50 +196,42 @@ offsets or unique tags. Verify this limit on both backends. The profile
 does not create SNMP facts or sysmon interface state. Reuse normal writer
 retry, commit, candidate publication and dead-letter ordering.
 
-## 6. Measure Linux io_uring in the first vertical slice
+## 6. Portable TCP transport and io_uring qualification outcome
 
-Build two interchangeable socket adapters for the same Rust gRPC client.
-Use a portable readiness baseline (epoll on Linux) and a Linux io_uring
-adapter with a ring per worker, batched submissions and completions,
-worker-owned buffer pools and cancellation tracked through final completion.
-Use an owned-buffer transport below rustls and h2. Account for any copies
-needed by AsyncRead rather than assuming a readiness interface lends a
-buffer to the kernel beyond a poll. Exercise short reads, partial writes,
-cancellation races, buffer exhaustion and reconnect. Feature-probe under
-the deployment policy at startup, use automatic selection with portable
-fallback when io_uring is unavailable, and report the active adapter. Do
-not expose an operator-facing backend override or explicit io_uring startup
-failure mode; keep explicit adapter selection scoped to the comparison
-harness. No privileged container or kernel policy changes.
+The collector uses portable TCP only through `tonic::transport::Endpoint::connect`
+on Tokio's portable readiness I/O, with `TCP_NODELAY`, rustls using AWS-LC,
+verified TLS server name and trust roots, negotiated HTTP/2 ALPN, bounded
+HTTP/2 connection and stream flow-control windows, and explicit connect/setup
+and publish deadlines. There is no multi-backend transport abstraction,
+operator-facing backend override, or privileged container/kernel policy
+requirement.
 
-Longshore's longshore_tls separates handshake setup from caller-buffer record
-processing. longshore_stream drives plain and TLS operations through Io.
-Its add-http2 design proposes per-stream rings and returning flow credit as
-borrowed ranges are released. Apply that ownership rule at the gRPC message
-boundary. Check the actual HTTP/2 implementation and ALPN support again
-at implementation time. The merged design alone supplies no client crate.
-Evaluate Longshore's UringIo for the socket adapter without forking TLS
-or implementing HPACK. File direct I/O has no file here. AF_XDP would put
-TCP transport responsibilities below the existing TLS and HTTP/2 stack
-into scope without evidence of a packet bottleneck.
+A paired Linux ARM64 comparison prototype that evaluated a worker-owned
+`io_uring` socket adapter against portable TCP under identical synthetic
+TLS, gRPC, borrowed projection and real JetStream PubAck load failed both
+the CPU/point and tail-latency qualification gates (which required at least
+10% lower median CPU/point at matched throughput with no more than 5% p99
+regression). Consequently, `io_uring` was rejected and removed from the
+collector, and portable TCP is the sole transport across platforms.
 
-On Linux ARM64, compare identical synthetic TLS streams through real
-JetStream PubAcks with one and multiple cores, few busy and many quiet
-targets, bursts and a throttled broker. Repeat on x86-64 before selecting
-defaults there. Hold core budget, peer, certificates, load, batching and
-broker settings fixed. Select the portable and Linux io_uring adapters
-explicitly inside the comparison harness, report the actual active backend
-for every run, and fail or discard any run that falls back to portable
-readiness I/O rather than counting it as io_uring. Use at least five paired
-runs after warmup. Record the active backend, acknowledged points/core/s,
-CPU/point, syscalls, allocations and copied bytes/point, peak retained
-memory, p50/p99 receipt-to-PubAck, gaps, retries and stored row parity.
-Separate handshake, transport, mapping and broker costs. Require zero steady-state heap allocations in the warmed borrowed
-mapping loop with reserved output capacity. Measure the complete path
-separately. Proposed default threshold per platform is at least 10% lower
-median CPU/point at matched throughput with no more than 5% p99 regression,
-no extra loss or ownership errors, and the same memory cap. Otherwise keep
-the portable default. No throughput result is assumed.
+Longshore's buffer-ownership rule still applies at the gRPC message and
+`MetricBatch` boundary: borrow complete deframed protobuf slices, encode
+directly into reserved worker-local storage, and require zero steady-state
+heap allocations in the warmed borrowed mapping loop. Longshore's TLS and
+HTTP/2 interfaces can be revisited if a future release exposes negotiated
+ALPN and a suitable HTTP/2 client interface without forking TLS or
+reimplementing HPACK.
+
+Verify the borrowed protobuf projection and `MetricBatch` encoding path
+with Hegel property tests against an independent generated-prost oracle
+and Criterion benchmarks over synthetic inputs constructed outside timing
+loops, alongside zero-allocation checks and real JetStream integration
+tests covering verified TLS, sync, PubAck confirmation, cancellation and
+reconnect. Loom applies only when there is production shared
+synchronization to model; the portable single-worker path introduces no
+custom concurrency or shared mutable state, so no vacuous Loom model is
+added. TLA+ applies later at the cross-worker assignment/generation
+handoff if warranted.
 
 ## 7. Rollout and rollback
 

@@ -1,7 +1,9 @@
 load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("//build:benchmarks.bzl", "rust_benchmark")
 
 cargo_build_script(
     name = "build_script",
@@ -48,7 +50,11 @@ rust_test(
 
 rust_test(
     name = "gnmi_jetstream_test",
-    srcs = glob(["tests/**/*.rs"]),
+    srcs = [
+        "tests/jetstream.rs",
+        "tests/support/allocations.rs",
+        "tests/support/peer.rs",
+    ],
     crate_root = "tests/jetstream.rs",
     data = ["//third_party/binaries:nats_server_linux_amd64"],
     env = {"NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)"},
@@ -61,4 +67,41 @@ rust_test(
         normal = True,
         normal_dev = True,
     ),
+)
+
+rust_test(
+    name = "projection_props_test",
+    srcs = [
+        "tests/projection_props.rs",
+        "tests/support/oracle.rs",
+    ],
+    crate_root = "tests/projection_props.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "//rust/metric-proto:serviceradar_metric_proto",
+        "@crates//:bytes",
+        "@crates//:hegeltest",
+        "@crates//:prost",
+    ],
+)
+
+rust_binary(
+    name = "projection_bench_bin",
+    srcs = ["benches/projection.rs"],
+    crate_root = "benches/projection.rs",
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "@crates//:bytes",
+        "@crates//:criterion",
+        "@crates//:prost",
+    ],
+)
+
+rust_benchmark(
+    name = "projection_bench",
+    binary = ":projection_bench_bin",
 )

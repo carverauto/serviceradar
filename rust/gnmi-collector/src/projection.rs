@@ -30,7 +30,6 @@ pub struct Sample<'a> {
 pub enum Response<'a> {
     Sync,
     Sample(Sample<'a>),
-    Delete,
 }
 
 pub fn valid_interface(name: &str) -> bool {
@@ -63,13 +62,14 @@ pub fn parse(frame: &[u8]) -> Parsed<Response<'_>> {
 }
 
 fn notification(bytes: &[u8]) -> Parsed<Response<'_>> {
-    let (mut timestamp, mut prefix, mut member, mut atomic) = (None, None, None, None);
+    let (mut timestamp, mut prefix, mut update, mut atomic) = (None, None, None, None);
     let mut fields = Fields(bytes);
     while let Some((tag, field)) = fields.next()? {
         match tag {
             1 => once(&mut timestamp, field.uint()?)?,
             2 => once(&mut prefix, field.bytes()?)?,
-            4 | 5 => once(&mut member, (tag, field.bytes()?))?,
+            4 => once(&mut update, field.bytes()?)?,
+            5 => return Err("unsupported delete notification"),
             6 if field.uint()? <= 1 => once(&mut atomic, ())?,
             6 => return Err("invalid atomic flag"),
             _ => {}
@@ -80,11 +80,7 @@ fn notification(bytes: &[u8]) -> Parsed<Response<'_>> {
         .ok_or("invalid observation timestamp")?;
     let mut path = Path::default();
     path.extend(prefix.unwrap_or_default())?;
-    let (tag, member) = member.ok_or("empty notification")?;
-    if tag == 5 {
-        path.extend(member)?;
-        return Ok(Response::Delete);
-    }
+    let member = update.ok_or("empty notification")?;
 
     let (mut relative, mut value, mut duplicates) = (None, None, None);
     let mut fields = Fields(member);
@@ -139,7 +135,6 @@ enum Node {
 }
 
 // Both the prefix and the relative path advance this same fixed-depth matcher.
-// A delete may stop on a subtree, while a sample must reach a leaf.
 #[derive(Default)]
 struct Path<'a> {
     node: Node,
@@ -213,7 +208,7 @@ fn interface_key(bytes: &[u8]) -> Parsed<&str> {
 }
 
 // Never apply protobuf's last-one-wins semantics to ambiguous attributes or
-// oneof members. The single-point profile also uses this for update/delete.
+// oneof members. The single-point profile also uses this for update.
 fn once<T>(slot: &mut Option<T>, value: T) -> Parsed<()> {
     if slot.replace(value).is_some() {
         return Err("multiple gNMI fields");
@@ -410,13 +405,25 @@ mod tests {
         let sync = frame(Body::SyncResponse(true));
         assert_eq!(parse(&sync), Ok(Response::Sync));
         assert!(parse(&frame(Body::SyncResponse(false))).is_err());
-        let mut input = observation("test/3", "in-octets", 2, Value::UintVal(0));
+        let input = observation("test/3", "in-octets", 2, Value::UintVal(0));
         let mut ambiguous = frame(Body::Update(input.clone()));
         ambiguous.extend_from_slice(&sync);
         assert!(parse(&ambiguous).is_err());
-        input.update.clear();
-        input.delete.push(GnmiPath::default());
-        assert_eq!(parse(&frame(Body::Update(input))), Ok(Response::Delete));
+
+        let mut delete_only = input.clone();
+        delete_only.update.clear();
+        delete_only.delete.push(GnmiPath::default());
+        assert_eq!(
+            parse(&frame(Body::Update(delete_only))),
+            Err("unsupported delete notification")
+        );
+
+        let mut mixed = input;
+        mixed.delete.push(GnmiPath::default());
+        assert_eq!(
+            parse(&frame(Body::Update(mixed))),
+            Err("unsupported delete notification")
+        );
     }
 
     #[test]

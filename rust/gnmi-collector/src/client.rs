@@ -10,7 +10,6 @@ use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, message::PublishMessage};
 use bytes::{Buf, Bytes, BytesMut};
 use http::uri::PathAndQuery;
-use hyper_util::rt::TokioIo;
 use tokio::time::timeout;
 use tonic::{
     Status, Streaming,
@@ -25,7 +24,6 @@ use crate::{
     batch::Route,
     gnmi::{self, g_nmi_client::GNmiClient},
     projection::{self, MAX_FRAME_BYTES, Response},
-    transport::Transport,
 };
 
 // Preserve the original protobuf frame. Tonic's DecodeBuf delegates
@@ -89,7 +87,6 @@ fn request(interval_ns: u64) -> gnmi::SubscribeRequest {
 
 pub enum Event {
     Synchronized,
-    Deleted,
     Stored { sequence: u64, latency: Duration },
 }
 
@@ -105,7 +102,6 @@ pub struct Subscription {
 impl Subscription {
     /// Start the in-octets profile with verified TLS, ALPN h2 and initial values.
     pub async fn open(
-        transport: Transport,
         addr: SocketAddr,
         server_name: &str,
         roots: rustls::RootCertStore,
@@ -119,6 +115,7 @@ impl Subscription {
             .domain_name(server_name)
             .trust_anchors(roots.roots);
         let endpoint = Endpoint::from_shared(format!("https://{addr}"))?
+            .tcp_nodelay(true)
             // Limit read-ahead while the consumer is waiting for a PubAck.
             .http2_adaptive_window(false)
             .initial_connection_window_size(MAX_FRAME_BYTES as u32)
@@ -126,12 +123,7 @@ impl Subscription {
             .tls_config(tls)?
             .connect_timeout(Duration::from_secs(5));
         let frames = timeout(Duration::from_secs(10), async {
-            let channel = endpoint
-                .connect_with_connector(tower::service_fn(move |_| {
-                    let transport = transport.clone();
-                    async move { transport.connect(addr).await.map(TokioIo::new) }
-                }))
-                .await?;
+            let channel = endpoint.connect().await?;
             let caps = GNmiClient::new(channel.clone())
                 .max_decoding_message_size(MAX_FRAME_BYTES)
                 .capabilities(gnmi::CapabilityRequest::default())
@@ -191,7 +183,6 @@ impl Subscription {
         let received = unix_nanos()?;
         let sample = match projection::parse(&frame).map_err(anyhow::Error::msg)? {
             Response::Sync => return Ok(Event::Synchronized),
-            Response::Delete => return Ok(Event::Deleted),
             Response::Sample(sample) => sample,
         };
         ensure!(
