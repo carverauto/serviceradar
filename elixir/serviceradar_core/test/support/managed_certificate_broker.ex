@@ -436,19 +436,22 @@ defmodule ServiceRadar.TestSupport.ManagedCertificateBroker do
 
   # Keep only the failure class. Child arguments, TLS options and stack
   # frames can contain the connection settings.
-  defp format_startup_reason({%{__exception__: true, __struct__: type}, _stack}),
-    do: inspect(type)
+  defp format_startup_reason({exception, _stack}) when is_exception(exception),
+    do: "startup exception"
 
-  defp format_startup_reason({:tls_alert, {alert, _}}) when is_atom(alert),
-    do: "TLS alert: #{alert}"
-
+  defp format_startup_reason({:tls_alert, _}), do: "TLS alert"
   defp format_startup_reason({:options, _}), do: "invalid TLS options"
-  defp format_startup_reason("timed out waiting for info" = reason), do: reason
+  defp format_startup_reason("timed out waiting for info"), do: "timed out waiting for info"
 
   defp format_startup_reason("NATS Server does not support headers" <> _),
     do: "unsupported NATS headers"
 
-  defp format_startup_reason(reason) when is_atom(reason), do: inspect(reason)
+  defp format_startup_reason(:econnrefused), do: "econnrefused"
+  defp format_startup_reason(:econnreset), do: "econnreset"
+  defp format_startup_reason(:closed), do: "closed"
+  defp format_startup_reason(:timeout), do: "timeout"
+  defp format_startup_reason(:etimedout), do: "etimedout"
+  defp format_startup_reason(:nxdomain), do: "nxdomain"
   defp format_startup_reason(_reason), do: "connection failed"
 
   defp log_tail(path) do
