@@ -168,6 +168,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
     readonly_doc = LazyHTML.from_fragment(readonly_html)
     assert readonly_doc |> LazyHTML.query("#gnmi-onboard-candidate-button") |> Enum.any?()
     assert Enum.empty?(LazyHTML.query(readonly_doc, "#test-gnmi-capabilities-button"))
+
+    non_gnmi_html =
+      render_component(&InterfaceComponents.gnmi_telemetry_card/1,
+        device_uid: "sr:synth-linux-host-01",
+        gnmi_context: %{candidate: nil, assignment: nil, capabilities: nil, assignments: []},
+        can_probe_gnmi: true,
+        gnmi_probe_loading: false,
+        gnmi_probe_result: nil,
+        gnmi_probe_error: nil,
+        timezone: "Etc/UTC"
+      )
+
+    non_gnmi_doc = LazyHTML.from_fragment(non_gnmi_html)
+    assert Enum.empty?(LazyHTML.query(non_gnmi_doc, "#device-gnmi-panel"))
   end
 
   test "InterfaceLive.Show.Data.load_interface loads matching interface on multi-interface gNMI device" do

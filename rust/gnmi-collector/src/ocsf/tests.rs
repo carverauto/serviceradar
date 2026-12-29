@@ -196,7 +196,7 @@ fn notification_kind_and_state_determine_class_activity_severity_and_status() {
             kind,
             0,
             state,
-            &[],
+            &[] as &[(&str, &str)],
         )
         .unwrap();
         let event = decoded(&out, id);
