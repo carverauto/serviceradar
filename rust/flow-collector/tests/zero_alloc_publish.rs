@@ -176,7 +176,7 @@ async fn flow_batch_content_type_and_steady_state_zero_allocs() -> Result<()> {
                 GroupEvent::Expired(_) => panic!("unexpected expired warmup item"),
                 GroupEvent::NotReady(_) => panic!("unexpected not-ready warmup item"),
                 GroupEvent::SubmitErr(_, err) => panic!("unexpected warmup submit error: {err}"),
-                GroupEvent::AckErr(_, err) => panic!("unexpected warmup ack error: {err}"),
+                GroupEvent::AckErr(_, err, _) => panic!("unexpected warmup ack error: {err}"),
             },
         )
         .await;
@@ -203,7 +203,7 @@ async fn flow_batch_content_type_and_steady_state_zero_allocs() -> Result<()> {
                 GroupEvent::Expired(_) => panic!("unexpected expired item"),
                 GroupEvent::NotReady(_) => panic!("unexpected not-ready item"),
                 GroupEvent::SubmitErr(_, err) => panic!("unexpected submit error: {err}"),
-                GroupEvent::AckErr(_, err) => panic!("unexpected ack error: {err}"),
+                GroupEvent::AckErr(_, err, _) => panic!("unexpected ack error: {err}"),
             },
         )
         .await;

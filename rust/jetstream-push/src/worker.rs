@@ -447,8 +447,6 @@ struct Shared {
     queue: Mutex<VecDeque<QueuedPublish>>,
     wake: WorkerWake,
     reconnect_requested: AtomicBool,
-    reconnect_tx: watch::Sender<u64>,
-    _reconnect_rx: watch::Receiver<u64>,
     state_tx: watch::Sender<(u64, bool)>,
     state_rx: watch::Receiver<(u64, bool)>,
     shutdown: AtomicBool,
@@ -469,7 +467,6 @@ impl Shared {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let free = (0..cap).rev().collect::<Vec<_>>();
-        let (reconnect_tx, reconnect_rx) = watch::channel(0u64);
         let (state_tx, state_rx) = watch::channel((0u64, false));
         Self {
             slots,
@@ -478,8 +475,6 @@ impl Shared {
             queue: Mutex::new(VecDeque::with_capacity(cap)),
             wake: WorkerWake::new(),
             reconnect_requested: AtomicBool::new(false),
-            reconnect_tx,
-            _reconnect_rx: reconnect_rx,
             state_tx,
             state_rx,
             shutdown: AtomicBool::new(false),
@@ -700,10 +695,6 @@ impl PushClient {
             .shared
             .reconnect_requested
             .store(true, Ordering::Release);
-        self.inner
-            .shared
-            .reconnect_tx
-            .send_modify(|n| *n = n.wrapping_add(1));
         self.inner.shared.wake.wake();
     }
 
@@ -932,11 +923,20 @@ impl EndpointPool {
         let mut resolved = Vec::new();
         let mut last_err = None;
         for spec in &self.specs {
-            let addrs_res = match &self.resolver {
-                Some(resolver) => (resolver)(&spec.host, spec.port).await,
-                None => tokio::net::lookup_host((spec.host.as_str(), spec.port))
-                    .await
-                    .map(|iter| iter.collect::<Vec<_>>()),
+            let lookup = async {
+                match &self.resolver {
+                    Some(resolver) => (resolver)(&spec.host, spec.port).await,
+                    None => tokio::net::lookup_host((spec.host.as_str(), spec.port))
+                        .await
+                        .map(|iter| iter.collect::<Vec<_>>()),
+                }
+            };
+            let addrs_res = match tokio::time::timeout(self.connect_timeout, lookup).await {
+                Ok(res) => res,
+                Err(_) => Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("DNS resolution timed out after {:?}", self.connect_timeout),
+                )),
             };
             match addrs_res {
                 Ok(addrs) if !addrs.is_empty() => {
@@ -1229,7 +1229,6 @@ async fn run_worker(
     let mut pending_cmd_needed: usize = 0;
     let mut publisher: Option<Publisher> = Some(initial);
     let mut push_gen: u64 = 1;
-    let mut reconnect_rx = shared.reconnect_tx.subscribe();
     let mut last_policy_refresh = tokio::time::Instant::now();
     let sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(sleep);
@@ -1287,7 +1286,6 @@ async fn run_worker(
             let _ = shared.wake.take_pending();
 
             if shared.reconnect_requested.swap(false, Ordering::AcqRel) {
-                let _ = reconnect_rx.borrow_and_update();
                 pub_ref.release_idle();
                 needs_reconnect = true;
                 return Poll::Ready(());
@@ -1301,9 +1299,13 @@ async fn run_worker(
                 }
                 if let Err(reason) = auth.ensure_authorized() {
                     pub_ref.release_idle();
-                    fail_in_flight(&shared, &mut in_flight, &mut active_indices, || {
-                        PushError::post_enqueue(PushErrorKind::Unauthorized(reason.clone()))
-                    });
+                    fail_in_flight(
+                        &shared,
+                        &mut in_flight,
+                        &mut active_indices,
+                        Some(pub_ref),
+                        || PushError::post_enqueue(PushErrorKind::Unauthorized(reason.clone())),
+                    );
                     fail_queued(&shared, &mut pending_cmd, || {
                         PushError::pre_enqueue(PushErrorKind::Unauthorized(reason.clone()))
                     });
@@ -1334,7 +1336,12 @@ async fn run_worker(
                     }
                     Poll::Ready(Err(err)) => {
                         let active = in_flight[slot_idx].take().unwrap();
-                        if matches!(err, PublishError::Disconnected | PublishError::Io(_)) {
+                        if matches!(
+                            err,
+                            PublishError::Disconnected
+                                | PublishError::Io(_)
+                                | PublishError::Protocol(_)
+                        ) {
                             needs_reconnect = true;
                         }
                         shared.complete_slot(
@@ -1390,9 +1397,13 @@ async fn run_worker(
                         ))),
                     );
                     pub_ref.release_idle();
-                    fail_in_flight(&shared, &mut in_flight, &mut active_indices, || {
-                        PushError::post_enqueue(PushErrorKind::Unauthorized(reason.clone()))
-                    });
+                    fail_in_flight(
+                        &shared,
+                        &mut in_flight,
+                        &mut active_indices,
+                        Some(pub_ref),
+                        || PushError::post_enqueue(PushErrorKind::Unauthorized(reason.clone())),
+                    );
                     fail_queued(&shared, &mut pending_cmd, || {
                         PushError::pre_enqueue(PushErrorKind::Unauthorized(reason.clone()))
                     });
@@ -1447,20 +1458,14 @@ async fn run_worker(
                     )
                 };
                 let queue_full_needed = if matches!(enqueue_res, Err(PublishError::QueueFull)) {
-                    let inline_payload = if cmd.req.payload.len() <= INLINE_PAYLOAD_LIMIT {
-                        cmd.req.payload.len()
-                    } else {
-                        0
-                    };
-                    Some(
-                        inline_payload
-                            + pub_ref.header_overhead_bound_with_headers(
-                                cmd.req.subject.as_slice().len(),
-                                cmd.req.expected_stream.as_slice().len(),
-                                cmd.req.msg_id.as_slice().len(),
-                                hdr_slice,
-                            ),
-                    )
+                    // On QueueFull the inline attempt already fell back to vectored
+                    // enqueue_with_headers, which only requires header bytes in write_buf.
+                    Some(pub_ref.header_overhead_bound_with_headers(
+                        cmd.req.subject.as_slice().len(),
+                        cmd.req.expected_stream.as_slice().len(),
+                        cmd.req.msg_id.as_slice().len(),
+                        hdr_slice,
+                    ))
                 } else {
                     None
                 };
@@ -1475,7 +1480,12 @@ async fn run_worker(
                                 shared.complete_slot(slot_idx, generation, Ok(ack));
                             }
                             Poll::Ready(Err(err)) => {
-                                if matches!(err, PublishError::Disconnected | PublishError::Io(_)) {
+                                if matches!(
+                                    err,
+                                    PublishError::Disconnected
+                                        | PublishError::Io(_)
+                                        | PublishError::Protocol(_)
+                                ) {
                                     needs_reconnect = true;
                                 }
                                 shared.complete_slot(
@@ -1508,7 +1518,11 @@ async fn run_worker(
                         }
                         break;
                     }
-                    Err(err @ (PublishError::Disconnected | PublishError::Io(_))) => {
+                    Err(
+                        err @ (PublishError::Disconnected
+                        | PublishError::Io(_)
+                        | PublishError::Protocol(_)),
+                    ) => {
                         needs_reconnect = true;
                         shared.complete_slot(
                             cmd.slot_idx,
@@ -1628,7 +1642,6 @@ async fn run_worker(
                 shared.wake.register(cx.waker());
                 let _ = shared.wake.take_pending();
                 if shared.reconnect_requested.swap(false, Ordering::AcqRel) {
-                    let _ = reconnect_rx.borrow_and_update();
                     needs_reconnect = true;
                     return Poll::Ready(Ok(()));
                 }
@@ -1655,7 +1668,10 @@ async fn run_worker(
             .await;
 
             if !needs_reconnect && let Err(err) = wait_res {
-                if matches!(err, PublishError::Disconnected | PublishError::Io(_)) {
+                if matches!(
+                    err,
+                    PublishError::Disconnected | PublishError::Io(_) | PublishError::Protocol(_)
+                ) {
                     needs_reconnect = true;
                 } else if let Some(cmd) = pending_cmd.take() {
                     shared.complete_slot(
@@ -1673,9 +1689,13 @@ async fn run_worker(
         if needs_reconnect {
             let _ = shared.state_tx.send((push_gen, false));
             if let Some(reason) = policy_revoked_reason.take() {
-                fail_in_flight(&shared, &mut in_flight, &mut active_indices, || {
-                    PushError::post_enqueue(PushErrorKind::Unauthorized(reason.clone()))
-                });
+                fail_in_flight(
+                    &shared,
+                    &mut in_flight,
+                    &mut active_indices,
+                    publisher.as_ref(),
+                    || PushError::post_enqueue(PushErrorKind::Unauthorized(reason.clone())),
+                );
                 fail_queued(&shared, &mut pending_cmd, || {
                     PushError::pre_enqueue(PushErrorKind::Unauthorized(reason.clone()))
                 });
@@ -1698,9 +1718,13 @@ async fn run_worker(
                 }
                 continue;
             }
-            fail_in_flight(&shared, &mut in_flight, &mut active_indices, || {
-                PushError::post_enqueue(PushErrorKind::Disconnected)
-            });
+            fail_in_flight(
+                &shared,
+                &mut in_flight,
+                &mut active_indices,
+                publisher.as_ref(),
+                || PushError::post_enqueue(PushErrorKind::Disconnected),
+            );
             fail_queued(&shared, &mut pending_cmd, || {
                 PushError::pre_enqueue(PushErrorKind::Disconnected)
             });
@@ -1757,9 +1781,13 @@ async fn run_worker(
     if let Some(auth) = &authorizer {
         auth.on_disconnect();
     }
-    fail_in_flight(&shared, &mut in_flight, &mut active_indices, || {
-        PushError::post_enqueue(PushErrorKind::Disconnected)
-    });
+    fail_in_flight(
+        &shared,
+        &mut in_flight,
+        &mut active_indices,
+        publisher.as_ref(),
+        || PushError::post_enqueue(PushErrorKind::Disconnected),
+    );
     fail_queued(&shared, &mut pending_cmd, || {
         PushError::pre_enqueue(PushErrorKind::Disconnected)
     });
@@ -1791,10 +1819,14 @@ fn fail_in_flight(
     shared: &Shared,
     in_flight: &mut [Option<ActiveTicket>],
     active_indices: &mut Vec<usize>,
+    pub_ref: Option<&Publisher>,
     make_err: impl Fn() -> PushError,
 ) {
     for idx in active_indices.drain(..) {
         if let Some(active) = in_flight[idx].take() {
+            if let Some(p) = pub_ref {
+                p.cancel(active.ticket);
+            }
             shared.complete_slot(active.slot_idx, active.generation, Err(make_err()));
         }
     }
@@ -2558,5 +2590,153 @@ mod tests {
 
         drop(push);
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn reconnect_with_in_flight_publish_cancels_publisher_slots() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (hpub_tx, hpub_rx) = std::sync::mpsc::channel::<()>();
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+
+        std::thread::spawn(move || {
+            // Connection 1 completes handshake, receives HPUB, and stalls without ACKing.
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                );
+                let _ = stream.flush();
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line.trim().starts_with("PING") {
+                        let _ = stream.write_all(b"PONG\r\n");
+                        let _ = stream.flush();
+                    } else if line.starts_with("HPUB ") {
+                        let _ = hpub_tx.send(());
+                        break;
+                    }
+                    line.clear();
+                }
+                // Hold connection 1 open off-thread so connection 2 can be accepted immediately.
+                std::thread::spawn(move || {
+                    let _ = hold_rx.recv();
+                    drop(stream);
+                });
+            }
+
+            // Connection 2 ACKs every HPUB normally.
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                );
+                let _ = stream.flush();
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut sid = String::from("1");
+                let mut seq = 0u64;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let parts: Vec<_> = line.split_whitespace().collect();
+                    match parts.first().copied() {
+                        Some("PING") => {
+                            if stream.write_all(b"PONG\r\n").is_err() {
+                                break;
+                            }
+                            let _ = stream.flush();
+                        }
+                        Some("SUB") => {
+                            if let Some(s) = parts.last() {
+                                sid = (*s).to_string();
+                            }
+                        }
+                        Some("HPUB") => {
+                            let reply = parts[2];
+                            let total: usize = parts[4].parse().unwrap_or(0);
+                            let mut body = vec![0u8; total + 2];
+                            if reader.read_exact(&mut body).is_err() {
+                                break;
+                            }
+                            seq += 1;
+                            let ack = format!(r#"{{"stream":"TEST","seq":{seq}}}"#);
+                            let msg = format!("MSG {reply} {sid} {}\r\n{ack}\r\n", ack.len());
+                            if stream.write_all(msg.as_bytes()).is_err() {
+                                break;
+                            }
+                            let _ = stream.flush();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let mut cfg = PublisherConfig::plain(addr);
+        cfg.max_in_flight = 1;
+        cfg.ack_timeout = Duration::from_secs(5);
+        let opts =
+            PushClientOptions::from_publisher_configs("test-slot-reclaim", vec![cfg]).unwrap();
+        let push = PushClient::connect(opts).await.expect("connect");
+
+        let stalled = push
+            .submit_slot(
+                b"test.subj",
+                b"TEST",
+                None,
+                b"stalled-1",
+                &[],
+                Bytes::from_static(b"payload"),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("submit stalled");
+
+        hpub_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first HPUB reached mock broker");
+
+        let mut gen_rx = push.subscribe_generation();
+        push.request_reconnect();
+
+        let err = tokio::time::timeout(Duration::from_secs(2), stalled)
+            .await
+            .expect("stalled publish did not fail on reconnect")
+            .expect_err("expected disconnect error");
+        assert_eq!(err.kind, PushErrorKind::Disconnected);
+        assert!(err.was_attempted());
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let (generation, connected) = *gen_rx.borrow_and_update();
+                if generation >= 2 && connected {
+                    break;
+                }
+                gen_rx.changed().await.expect("state channel");
+            }
+        })
+        .await
+        .expect("reconnected to generation 2");
+
+        // capacity (1) + 2 publishes must all succeed without zombie QueueFull/Timeout slots.
+        for i in 0..3u64 {
+            let id = format!("after-{i}");
+            let ack = push
+                .publish(
+                    b"test.subj",
+                    b"TEST",
+                    None,
+                    id.as_bytes(),
+                    &[],
+                    Bytes::from_static(b"ok"),
+                    Duration::from_secs(2),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("post-reconnect publish {i} failed: {e}"));
+            assert_eq!(ack.sequence, i + 1);
+        }
+
+        drop(hold_tx);
     }
 }

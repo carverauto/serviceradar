@@ -526,40 +526,47 @@ impl Publisher {
                 batcher.flush_all(&mut batch);
             }
 
+            let mut fresh_blocked = false;
             if !batch.is_empty() {
-                self.handle_publish_pass(
-                    &client,
-                    &admin_js,
-                    &mut batch,
-                    &mut retry_q,
-                    max_retry_queue,
-                    &mut max_retry_age,
-                    &mut publisher_ready,
-                    &mut quarantine,
-                    &mut next_retry_at,
-                    &mut retry_backoff,
-                    max_backoff,
-                    false, // fresh pass does not drive retry backoff schedule
-                )
-                .await?;
+                fresh_blocked = self
+                    .handle_publish_pass(
+                        &client,
+                        &admin_js,
+                        &mut batch,
+                        &mut retry_q,
+                        max_retry_queue,
+                        &mut max_retry_age,
+                        &mut publisher_ready,
+                        &mut quarantine,
+                        &mut next_retry_at,
+                        &mut retry_backoff,
+                        max_backoff,
+                        false, // fresh pass does not drive retry backoff schedule
+                    )
+                    .await?;
             }
 
-            if !retry_q.is_empty() && Instant::now() >= next_retry_at {
-                self.handle_publish_pass(
-                    &client,
-                    &admin_js,
-                    &mut Vec::new(), // empty fresh; drain retry_q directly
-                    &mut retry_q,
-                    max_retry_queue,
-                    &mut max_retry_age,
-                    &mut publisher_ready,
-                    &mut quarantine,
-                    &mut next_retry_at,
-                    &mut retry_backoff,
-                    max_backoff,
-                    true,
-                )
-                .await?;
+            if !fresh_blocked
+                && quarantine.is_none()
+                && !retry_q.is_empty()
+                && Instant::now() >= next_retry_at
+            {
+                let _ = self
+                    .handle_publish_pass(
+                        &client,
+                        &admin_js,
+                        &mut Vec::new(), // empty fresh; drain retry_q directly
+                        &mut retry_q,
+                        max_retry_queue,
+                        &mut max_retry_age,
+                        &mut publisher_ready,
+                        &mut quarantine,
+                        &mut next_retry_at,
+                        &mut retry_backoff,
+                        max_backoff,
+                        true,
+                    )
+                    .await?;
             }
 
             if closed {
@@ -598,7 +605,9 @@ impl Publisher {
     }
 
     /// Publish `batch` (if any) then one chunk of `retry_q`, updating readiness
-    /// and retry schedule from pass stats.
+    /// and retry schedule from pass stats. Returns `true` when the pass left
+    /// publishing blocked for this loop iteration (disconnect, missing stream,
+    /// active quarantine, or unready publisher).
     #[allow(clippy::too_many_arguments)]
     async fn handle_publish_pass(
         &mut self,
@@ -614,7 +623,12 @@ impl Publisher {
         retry_backoff: &mut Duration,
         max_backoff: Duration,
         drive_retry_schedule: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        if quarantine.is_some() {
+            append_retry_bounded(retry_q, std::mem::take(batch), max_retry_queue);
+            return Ok(true);
+        }
+
         // Merge fresh batch into a local pending for one pass, or process retry_q.
         let result = if !batch.is_empty() {
             self.publish_and_requeue(client, batch, retry_q, max_retry_queue, *max_retry_age)
@@ -625,7 +639,7 @@ impl Publisher {
                 .await?
         };
 
-        match result {
+        let blocked = match result {
             PublishPassResult::StreamMissing => {
                 *publisher_ready = self
                     .recover_owned_stream(client, admin_js, max_retry_age, "stream missing")
@@ -633,6 +647,7 @@ impl Publisher {
                 if drive_retry_schedule {
                     *next_retry_at = Instant::now() + *retry_backoff;
                 }
+                true
             }
             PublishPassResult::Disconnected => {
                 if *publisher_ready {
@@ -643,6 +658,7 @@ impl Publisher {
                     *retry_backoff = min(retry_backoff.saturating_mul(2), max_backoff);
                     *next_retry_at = Instant::now() + *retry_backoff;
                 }
+                true
             }
             PublishPassResult::Quarantined(held) => {
                 if *publisher_ready {
@@ -650,11 +666,12 @@ impl Publisher {
                     // keep the in-memory readiness state consistent.
                     *publisher_ready = false;
                 }
-                *quarantine = Some(held);
+                merge_quarantine(quarantine, held);
                 if drive_retry_schedule {
                     *retry_backoff = min(retry_backoff.saturating_mul(2), max_backoff);
                     *next_retry_at = Instant::now() + *retry_backoff;
                 }
+                true
             }
             PublishPassResult::Reconnected {
                 succeeded,
@@ -678,25 +695,26 @@ impl Publisher {
                         max_backoff,
                     );
                 }
+                !*publisher_ready
             }
             PublishPassResult::Completed {
                 succeeded,
                 retryable,
             } => {
-                if !drive_retry_schedule {
-                    return Ok(());
+                if drive_retry_schedule {
+                    update_retry_schedule(
+                        retry_q,
+                        succeeded,
+                        retryable,
+                        next_retry_at,
+                        retry_backoff,
+                        max_backoff,
+                    );
                 }
-                update_retry_schedule(
-                    retry_q,
-                    succeeded,
-                    retryable,
-                    next_retry_at,
-                    retry_backoff,
-                    max_backoff,
-                );
+                !*publisher_ready
             }
-        }
-        Ok(())
+        };
+        Ok(blocked)
     }
 
     fn drain_fresh_batch(&mut self, batcher: &mut FlowBatcher) -> (Vec<PendingPublish>, bool) {
@@ -825,7 +843,7 @@ impl Publisher {
                 }
                 PublishPassResult::Quarantined(held) => {
                     *publisher_ready = false;
-                    *quarantine = Some(held);
+                    merge_quarantine(quarantine, held);
                 }
                 PublishPassResult::Reconnected {
                     succeeded,
@@ -1073,9 +1091,9 @@ impl Publisher {
                         host_slice_metrics.record_publish_count(&item.subject, item.flow_count, bytes);
                         succeeded += 1;
                     }
-                    GroupEvent::AckErr(mut item, e) => {
+                    GroupEvent::AckErr(mut item, e, submitted_at) => {
                         if e.was_attempted() {
-                            item = item.mark_attempted();
+                            item = item.mark_attempted_at(submitted_at);
                         }
                         let disposition = classify_push_error(&e);
                         match disposition {
@@ -1108,13 +1126,17 @@ impl Publisher {
                                     "NATS publish ACK ambiguous for subject {} id={}: {} — will force-reconnect then retry",
                                     item.subject, item.msg_id, e
                                 );
-                                ambiguous.push_back(item.mark_ambiguous());
+                                ambiguous.push_back(item.mark_ambiguous_at(submitted_at));
                             }
                         }
                     }
                 },
             )
             .await;
+            if !ambiguous.is_empty() || stream_missing || !self.is_transport_connected(client) {
+                failed.extend(batch_iter);
+                break;
+            }
         }
 
         // Wait for a new connection generation before requeueing ambiguous
@@ -1782,6 +1804,20 @@ impl PublishQuarantine {
     }
 }
 
+fn merge_quarantine(quarantine: &mut Option<PublishQuarantine>, mut incoming: PublishQuarantine) {
+    if let Some(existing) = quarantine.as_mut() {
+        if incoming.generation > existing.generation {
+            existing.generation = incoming.generation;
+            existing.saw_not_connected = incoming.saw_not_connected;
+        } else if incoming.generation == existing.generation {
+            existing.saw_not_connected |= incoming.saw_not_connected;
+        }
+        existing.items.append(&mut incoming.items);
+    } else {
+        *quarantine = Some(incoming);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublishDisposition {
     Transient,
@@ -1795,6 +1831,9 @@ enum PublishDisposition {
 }
 
 fn classify_push_error(err: &PushError) -> PublishDisposition {
+    if err.is_stream_missing() {
+        return PublishDisposition::StreamMissing;
+    }
     match &err.kind {
         PushErrorKind::NoResponders => PublishDisposition::StreamMissing,
         PushErrorKind::BrokerError {
@@ -1802,7 +1841,7 @@ fn classify_push_error(err: &PushError) -> PublishDisposition {
             err_code,
             description,
         } => {
-            if *err_code == 10059 {
+            if matches!(*err_code, 10059 | 10060) {
                 PublishDisposition::StreamMissing
             } else if matches!(*err_code, 10070 | 10071)
                 || (*code == 400 && description.contains("max_payload"))
@@ -3276,6 +3315,14 @@ mod tests {
             PublishDisposition::StreamMissing
         );
         assert_eq!(
+            classify_push_error(&PushError::post_enqueue(PushErrorKind::BrokerError {
+                code: 400,
+                err_code: 10060,
+                description: "wrong expected stream".into(),
+            })),
+            PublishDisposition::StreamMissing
+        );
+        assert_eq!(
             classify_push_error(&PushError::pre_enqueue(PushErrorKind::PayloadTooLarge)),
             PublishDisposition::Permanent
         );
@@ -3313,6 +3360,132 @@ mod tests {
         assert!(item.first_attempt_at.is_some());
         assert!(item.ever_ambiguous);
         assert!(!past_retry_horizon(&item, Duration::from_secs(90)));
+    }
+
+    #[tokio::test]
+    async fn ack_err_stamps_first_attempt_at_submission_time() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (_stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                );
+                let _ = stream.flush();
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line.trim().starts_with("PING") {
+                        let _ = stream.write_all(b"PONG\r\n");
+                        let _ = stream.flush();
+                        break;
+                    }
+                    line.clear();
+                }
+                let _ = stop_rx.recv();
+            }
+        });
+
+        let push = PushClient::connect(
+            PushClientOptions::from_publisher_configs(
+                "flow-test-attempt-ts",
+                vec![jetstream_push::PublisherConfig::plain(addr)],
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("connect");
+
+        let mut items = VecDeque::from([PendingPublish::new("flows.raw.test".into(), vec![1])]);
+        let mut scratch = PublishScratch::new();
+        let before_submit = Instant::now();
+        let mut observed = None;
+        submit_and_drain_group(
+            &push,
+            b"flows",
+            None,
+            Duration::from_millis(200),
+            Duration::from_secs(90),
+            &mut scratch,
+            || true,
+            || items.pop_front(),
+            |event| {
+                if let GroupEvent::AckErr(item, err, submitted_at) = event {
+                    let completed_at = Instant::now();
+                    let stamped = item.mark_ambiguous_at(submitted_at);
+                    observed = Some((err, stamped.first_attempt_at.unwrap(), completed_at));
+                }
+            },
+        )
+        .await;
+
+        let (err, first_attempt_at, completed_at) = observed.expect("expected AckErr timeout");
+        assert_eq!(err.kind, PushErrorKind::Timeout);
+        assert!(err.was_attempted());
+        assert!(first_attempt_at >= before_submit);
+        assert!(
+            completed_at.saturating_duration_since(first_attempt_at) >= Duration::from_millis(150),
+            "first_attempt_at must be stamped at submission, not after ack_timeout"
+        );
+    }
+
+    #[test]
+    fn merge_quarantine_preserves_existing_items_and_generation_barrier() {
+        let mut first = VecDeque::new();
+        first.push_back(PendingPublish::new("flows.raw.a".into(), vec![1]));
+        let mut second = VecDeque::new();
+        second.push_back(PendingPublish::new("flows.raw.b".into(), vec![2]));
+        let mut third = VecDeque::new();
+        third.push_back(PendingPublish::new("flows.raw.c".into(), vec![3]));
+
+        let mut quarantine = None;
+        merge_quarantine(
+            &mut quarantine,
+            PublishQuarantine {
+                generation: 2,
+                saw_not_connected: true,
+                items: first,
+            },
+        );
+        // Same-generation quarantine keeps all prior items and the observed disconnect.
+        merge_quarantine(
+            &mut quarantine,
+            PublishQuarantine {
+                generation: 2,
+                saw_not_connected: false,
+                items: second,
+            },
+        );
+        let held = quarantine.as_ref().expect("quarantine present");
+        assert_eq!(held.generation, 2);
+        assert!(held.saw_not_connected);
+        let subjects: Vec<&str> = held.items.iter().map(|i| i.subject.as_ref()).collect();
+        assert_eq!(subjects, vec!["flows.raw.a", "flows.raw.b"]);
+
+        // Advancing to a newer generation resets the disconnect flag while preserving items.
+        merge_quarantine(
+            &mut quarantine,
+            PublishQuarantine {
+                generation: 3,
+                saw_not_connected: false,
+                items: third,
+            },
+        );
+        let held = quarantine.as_mut().expect("quarantine present");
+        assert_eq!(held.generation, 3);
+        assert!(!held.saw_not_connected);
+        assert!(!observes_push_generation_change(
+            held.generation,
+            &mut held.saw_not_connected,
+            true,
+            3
+        ));
+        let subjects: Vec<&str> = held.items.iter().map(|i| i.subject.as_ref()).collect();
+        assert_eq!(subjects, vec!["flows.raw.a", "flows.raw.b", "flows.raw.c"]);
     }
 
     #[test]

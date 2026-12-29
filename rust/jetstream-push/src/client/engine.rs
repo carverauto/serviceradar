@@ -327,7 +327,10 @@ impl PublisherInner {
             return Err(PublishError::PayloadTooLarge);
         }
         let free = self.write_buf.len() - (self.write_end - self.write_start);
-        if free < inline_total {
+        if free < inline_total
+            || (!self.pending_writes.is_empty()
+                && self.pending_writes.len() + 4 > self.pending_writes.capacity())
+        {
             self.slots.cancel(ticket.token, ticket.generation);
             return Err(PublishError::QueueFull);
         }
@@ -365,7 +368,11 @@ impl PublisherInner {
             .saturating_add(payload.len())
             .saturating_add(2);
         let free = self.write_buf.len() - (self.write_end - self.write_start);
-        if payload.len() <= INLINE_PAYLOAD_LIMIT && free >= inline_total {
+        if payload.len() <= INLINE_PAYLOAD_LIMIT
+            && free >= inline_total
+            && (self.pending_writes.is_empty()
+                || self.pending_writes.len() + 4 <= self.pending_writes.capacity())
+        {
             self.write_inline_frame(
                 ticket,
                 subject,
