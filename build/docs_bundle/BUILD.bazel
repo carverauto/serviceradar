@@ -2,6 +2,11 @@ load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
 
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//build/contracts:__pkg__"],
+)
+
 # Builds the release docs bundle (//docs:docs_bundle). Standard library only, so
 # .github/workflows/docs-pages.yml also runs it directly for the sitemap check.
 py_library(

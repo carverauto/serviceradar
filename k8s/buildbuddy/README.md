@@ -292,7 +292,8 @@ the lockstep rule was retired). After changing `docker/images/Dockerfile.workflo
 2. Pin the protected receipt digest in the three places that reference it: every `container_image` in `buildbuddy.yaml`
    (`grep 'buildbuddy-workflow-runner:' buildbuddy.yaml` re-derives the list),
    `warmup_additional_images` in `k8s/buildbuddy/values-workflows.yaml`, and the pinned image
-   strings in `build/contracts/ci_heavy_gate_contract_test.py`. Push the image BEFORE
+   strings under [`build/contracts/ci_gate/`](../../build/contracts/ci_gate/)
+   (`git grep 'buildbuddy-workflow-runner:' -- build/contracts/ci_gate/`). Push the image BEFORE
    moving any reference -- the PR's own BazelCI workflow runs in the new image.
 3. The warm-list half takes effect at the next workflow-fleet Helm rollout; nothing else is
    needed for workflow steps, which name the image per run from `buildbuddy.yaml`.
