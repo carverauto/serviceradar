@@ -39,12 +39,8 @@ pub(super) async fn connect_with_tls(
     }
 }
 
-/// The fixture's TLS material, as PEM CONTENT.
-///
-/// It used to be paths, which is why this file carried machinery to turn a PEM into a temporary
-/// file: `PGSSLROOTCERT` was a path, `SRQL_TEST_DATABASE_CA_CERT` was either a path or PEM, and
-/// the consumer only accepted a path. srql now takes content, so all of that is gone -- along
-/// with the four variables, which could each disagree about which server was being verified.
+/// The fixture passes PEM bytes directly to SRQL's TLS connector so verification
+/// does not depend on a temporary certificate file.
 pub(super) struct FixtureTlsConfig {
     pub(super) ca_pem: Option<Vec<u8>>,
     pub(super) client_cert_pem: Option<Vec<u8>>,
