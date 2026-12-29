@@ -169,8 +169,8 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		err := EnrollCollectorFromToken(context.Background(), opts)
 		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
 		assert.False(t, consumed.Load())
-		assert.False(t, fileExists(filepath.Join(configDir, "log-collector.toml")))
-		assert.False(t, fileExists(filepath.Join(credsDir, defaultCollectorNATSCredsName)))
+		assert.NoFileExists(t, filepath.Join(configDir, "log-collector.toml"))
+		assert.NoFileExists(t, filepath.Join(credsDir, defaultCollectorNATSCredsName))
 
 		require.NoError(t, os.MkdirAll(certsDir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "collector.pem"), []byte("host-cert\n"), 0o644))
@@ -211,7 +211,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		err := EnrollCollectorFromToken(context.Background(), opts)
 		require.ErrorIs(t, err, ErrCollectorCertsExist)
 		assert.False(t, consumed.Load())
-		assert.False(t, fileExists(filepath.Join(configDir, "otel.toml")))
+		assert.NoFileExists(t, filepath.Join(configDir, "otel.toml"))
 
 		opts.SkipOverwrite = false
 		require.NoError(t, EnrollCollectorFromToken(context.Background(), opts))
@@ -287,8 +287,8 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		})
 		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
 		require.ErrorContains(t, err, "partial bundled certificates")
-		assert.False(t, fileExists(filepath.Join(configDir, "otel.toml")))
-		assert.False(t, fileExists(filepath.Join(configDir, "log-collector.toml")))
+		assert.NoFileExists(t, filepath.Join(configDir, "otel.toml"))
+		assert.NoFileExists(t, filepath.Join(configDir, "log-collector.toml"))
 		certData, err := os.ReadFile(filepath.Join(certsDir, "collector.pem"))
 		require.NoError(t, err)
 		assert.Equal(t, "host-cert\n", string(certData))
@@ -379,7 +379,7 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	creds, err := os.ReadFile(scopedCredsPath)
 	require.NoError(t, err)
 	assert.Equal(t, "collector-creds", string(creds))
-	assert.False(t, fileExists(filepath.Join(credsDir, "nats.creds")))
+	assert.NoFileExists(t, filepath.Join(credsDir, "nats.creds"))
 
 	assertInstalledSetting(t, configDir, "flowgger.toml", scopedCredsPath, "output", "nats_creds_file")
 	assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")

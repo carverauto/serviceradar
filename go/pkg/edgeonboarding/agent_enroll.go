@@ -219,7 +219,11 @@ func backupExistingAgentAssets(configPath, certDir, natsCredsPath string, logf f
 	if err := backupLegacyAgentNATSCreds(configPath, natsCredsPath, logf); err != nil {
 		return err
 	}
-	if fileExists(configPath) {
+	configExists, err := existingDestinationFile(configPath, errAgentDestinationInvalid)
+	if err != nil {
+		return err
+	}
+	if configExists {
 		backupPath, err := backupFile(configPath)
 		if err != nil {
 			return err

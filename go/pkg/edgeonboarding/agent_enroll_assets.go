@@ -48,7 +48,11 @@ func preflightAgentDestinations(opts EnrollOptions) error {
 
 	natsCredsPath := resolveAgentNATSCredsPath(opts.NATSCredsPath)
 	for _, path := range legacyAgentNATSCredsCandidates(live, natsCredsPath) {
-		if !fileExists(path) {
+		exists, err := existingDestinationFile(path, errAgentDestinationInvalid)
+		if err != nil {
+			return err
+		}
+		if !exists {
 			continue
 		}
 		if err := checkDestinationDir(filepath.Dir(path), errAgentDestinationInvalid); err != nil {

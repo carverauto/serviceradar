@@ -119,7 +119,11 @@ func backupLegacyAgentNATSCreds(configPath, configuredPath string, logf func(str
 	}
 
 	for _, path := range legacyAgentNATSCredsCandidates(live, configuredPath) {
-		if !fileExists(path) {
+		exists, err := existingDestinationFile(path, errAgentDestinationInvalid)
+		if err != nil {
+			return err
+		}
+		if !exists {
 			continue
 		}
 

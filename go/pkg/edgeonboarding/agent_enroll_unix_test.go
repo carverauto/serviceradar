@@ -376,3 +376,97 @@ func TestEnrollAgentResolvesConfigPathConsistentlyAcrossPreflightAndInstall(t *t
 	require.NoError(t, err)
 	require.Empty(t, entries)
 }
+
+func TestEnrollAgentRejectsInvalidLegacyCredsCandidates(t *testing.T) {
+	t.Setenv(onboardingTokenPrivateKeyEnv, testOnboardingTokenPrivateKey)
+	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
+
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer server.Close()
+	token, err := EncodeToken("pkg-legacy-creds", "download-token", server.URL)
+	require.NoError(t, err)
+
+	bundle := &bundlePayload{
+		ConfigJSON:    []byte(`{"agent_id":"agent-enrolled","partition":"edge-a","host_ip":"192.0.2.10"}`),
+		ComponentCert: []byte("cert"), ComponentKey: []byte("key"), CAChain: []byte("ca"),
+	}
+	setupKind := func(t *testing.T, name, dir string) (string, error, string, string, string, func()) {
+		t.Helper()
+		switch name {
+		case "non-directory parent":
+			blocker := filepath.Join(dir, "blocker")
+			require.NoError(t, os.WriteFile(blocker, []byte("keep-blocker"), 0o600))
+			return filepath.Join(blocker, "nats-agent.creds"), syscall.ENOTDIR, "", blocker, "keep-blocker", func() {}
+		case "directory candidate":
+			target := filepath.Join(dir, "creds-dir")
+			sentinel := filepath.Join(target, "keep")
+			require.NoError(t, os.Mkdir(target, 0o700))
+			require.NoError(t, os.WriteFile(sentinel, []byte("keep-dir"), 0o600))
+			return target, nil, "is a directory", sentinel, "keep-dir", func() {}
+		default:
+			if os.Geteuid() == 0 {
+				t.Skip("root can bypass directory search permissions")
+			}
+			locked := filepath.Join(dir, "locked")
+			target := filepath.Join(locked, "nats-agent.creds")
+			require.NoError(t, os.Mkdir(locked, 0o700))
+			require.NoError(t, os.WriteFile(target, []byte("prior-creds"), 0o600))
+			require.NoError(t, os.Chmod(locked, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+			return target, os.ErrPermission, "", target, "prior-creds", func() { require.NoError(t, os.Chmod(locked, 0o700)) }
+		}
+	}
+
+	for _, source := range []string{"configured", "live-config"} {
+		for _, kind := range []string{"non-directory parent", "directory candidate", "unsearchable parent"} {
+			t.Run(source+"/"+kind, func(t *testing.T) {
+				dir := t.TempDir()
+				target, wantErr, wantMsg, keepPath, keepWant, unlock := setupKind(t, kind, dir)
+				configPath := filepath.Join(dir, "agent.json")
+				opts := EnrollOptions{
+					Token: token, ConfigPath: configPath, CertDir: filepath.Join(dir, "certs"),
+					NATSCredsPath: filepath.Join(dir, "missing", "nats-agent.creds"),
+					HTTPClient:    server.Client(), RestartService: noopRestartService,
+				}
+				cfg := map[string]string{"agent_id": "prior"}
+				if source == "configured" {
+					opts.NATSCredsPath = target
+				} else {
+					cfg["nats_creds_file"] = target
+				}
+				priorCfg, marshalErr := json.Marshal(cfg)
+				require.NoError(t, marshalErr)
+				require.NoError(t, os.WriteFile(configPath, priorCfg, 0o600))
+
+				for _, runErr := range []error{
+					EnrollAgentFromToken(t.Context(), opts),
+					publishAgentBundle(t.Context(), opts, bundle),
+				} {
+					require.ErrorIs(t, runErr, errAgentDestinationInvalid)
+					require.ErrorContains(t, runErr, target)
+					if wantErr != nil {
+						require.ErrorIs(t, runErr, wantErr)
+					}
+					if wantMsg != "" {
+						require.ErrorContains(t, runErr, wantMsg)
+					}
+				}
+				require.Zero(t, requests.Load())
+				gotCfg, readErr := os.ReadFile(configPath)
+				require.NoError(t, readErr)
+				require.JSONEq(t, string(priorCfg), string(gotCfg))
+				unlock()
+				gotKeep, readErr := os.ReadFile(keepPath)
+				require.NoError(t, readErr)
+				require.Equal(t, keepWant, string(gotKeep))
+				backups, globErr := filepath.Glob(target + ".bak.*")
+				require.NoError(t, globErr)
+				require.Empty(t, backups)
+			})
+		}
+	}
+}

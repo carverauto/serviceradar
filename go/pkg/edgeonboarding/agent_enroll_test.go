@@ -106,7 +106,7 @@ func TestEnrollAgentRemovesLegacyNATSConfigAndBacksUpCreds(t *testing.T) {
 
 	assert.NotContains(t, config, "nats_url")
 	assert.NotContains(t, config, "nats_creds_file")
-	assert.False(t, fileExists(credsPath))
+	assert.NoFileExists(t, credsPath)
 
 	backups, err := filepath.Glob(credsPath + ".bak.*")
 	require.NoError(t, err)
@@ -147,7 +147,7 @@ func TestEnrollAgentIgnoresLegacyNATSCredsFromBundle(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.False(t, fileExists(credsPath))
+	assert.NoFileExists(t, credsPath)
 
 	var config map[string]interface{}
 	data, err := os.ReadFile(configPath)

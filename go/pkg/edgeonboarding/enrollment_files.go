@@ -62,9 +62,18 @@ func (owner fileOwner) writeFile(path string, data []byte, mode os.FileMode) err
 	return nil
 }
 
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+func existingDestinationFile(target string, invalid error) (bool, error) {
+	info, err := os.Lstat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("%w: check destination %s: %w", invalid, target, err)
+	case info.IsDir():
+		return false, fmt.Errorf("%w: %s is a directory", invalid, target)
+	default:
+		return true, nil
+	}
 }
 
 func existingDestinationDir(dir string, invalid error) (string, error) {
@@ -111,19 +120,14 @@ func checkDestinationDir(dir string, invalid error) error {
 }
 
 func checkDestinationTarget(target string, conflict, invalid error, skipOverwrite bool) error {
-	info, err := os.Lstat(target)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("%w: check destination %s: %w", invalid, target, err)
-	case info.IsDir():
-		return fmt.Errorf("%w: %s is a directory", invalid, target)
-	case skipOverwrite && conflict != nil:
-		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", conflict, target)
-	default:
-		return nil
+	exists, err := existingDestinationFile(target, invalid)
+	if err != nil {
+		return err
 	}
+	if exists && skipOverwrite && conflict != nil {
+		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", conflict, target)
+	}
+	return nil
 }
 
 // Resolve the identity once through the system account database. Only the
