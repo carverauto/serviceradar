@@ -63,14 +63,18 @@ go_test(
         "nats_bootstrap_acl_integration_test.go",
         "nats_bootstrap_acl_test.go",
         "nats_bootstrap_collectors_test.go",
+        "nats_bootstrap_gnmi_test.go",
         "rperf_retirement_test.go",
     ],
     embed = [":cli"],
     deps = [
         "//go/pkg/nats/accounts",
+        "//go/pkg/telemetryfields",
+        "//proto/metric/v1:metricpb",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
+        "@org_golang_google_protobuf//proto",
         "@org_golang_x_crypto//bcrypt",
     ],
 )
