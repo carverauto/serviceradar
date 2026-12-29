@@ -68,20 +68,26 @@ not an arbitrary NAS address.
 
 ### Check storage and listeners before startup
 
-The log collector, data service and web server run as UID 10001. On a
-fresh extraction, verify both writable directories have owner and group
-`10001:10001` and mode `750`. Run these checks in the extracted project.
+The log collector, data service and web server run as UID 10001. Confirm
+the bind sources in `docker compose config` before checking permissions.
+Keep the output private because it can contain secrets. If a saved
+`.env` sets `DEVICE_ENRICHMENT_RULES_DIR_HOST` or `NATS_CREDS_SEED_DIR`,
+check the corresponding host paths instead of the defaults below.
+
+On a fresh extraction with standard rootful Docker, verify that logs and
+device rules have owner and group `10001:10001` and mode `750`.
 
 ```sh
 stat -c '%u:%g %a %n' logs docker/compose/rules/device-enrichment docker/compose/creds
 ```
 
 Non-root extraction can discard numeric ownership. On a standard rootful
-Docker host, an administrator can correct the two empty directories with
+Docker host, an administrator can correct the two empty default directories with
 `chown 10001:10001 logs docker/compose/rules/device-enrichment` and
 `chmod 750 logs docker/compose/rules/device-enrichment`. For a share with
 ACLs or remapped container users, grant the mapped application user access
 and verify it before startup. Repeat the checks after any correction.
+Do not change ownership of existing data during this step.
 
 The credential seed directory (`docker/compose/creds`) should show
 `0:0 755` after extraction as root. A non-root extraction may leave it
@@ -93,8 +99,8 @@ ownership changes recursively or to the seed directory.
 Compare the rendered ports with host listeners and Docker port mappings.
 Changing the web ports leaves other listeners in place, including Dgraph
 on loopback ports 8080 and 9080. Restrict access with the host or upstream
-firewall, including NATS, syslog, OTLP and the data service. Keep the
-rendered configuration and bootstrap logs private.
+firewall, including NATS, syslog, OTLP and the data service. Keep bootstrap
+logs private because they contain the initial password.
 
 ```sh
 docker compose config --quiet
