@@ -302,6 +302,7 @@ services:
       - SERVICERADAR_ADMIN_EMAIL=${SERVICERADAR_ADMIN_EMAIL:-root@localhost}
     volumes:
       - admin-creds:/etc/serviceradar/admin
+      - onboarding-signing:/etc/serviceradar/onboarding-signing
       - webrtc-turn-secret:/etc/serviceradar/webrtc-turn
       - ./docker/compose/bootstrap-admin.sh:/bootstrap-admin.sh:ro
     command: sh /bootstrap-admin.sh
@@ -1337,6 +1338,7 @@ services:
       - SECRET_KEY_BASE_FILE=/etc/serviceradar/admin/secret-key-base
       - SERVICERADAR_METRICS_PORT=${SERVICERADAR_METRICS_PORT:-9090}
       - SERVICERADAR_METRICS_TOKEN_FILE=/etc/serviceradar/admin/web-ng-metrics-token
+      - SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY_FILE=/etc/serviceradar/onboarding-signing/seed
       - PLUGIN_STORAGE_BACKEND=filesystem
       - PLUGIN_STORAGE_PATH=/var/lib/serviceradar/plugin-packages
       - PLUGIN_STORAGE_SIGNING_SECRET_FILE=/etc/serviceradar/admin/plugin-storage-signing-secret
@@ -1387,6 +1389,7 @@ services:
     volumes:
       - cert-data:/etc/serviceradar/certs:ro
       - admin-creds:/etc/serviceradar/admin:ro
+      - onboarding-signing:/etc/serviceradar/onboarding-signing:ro
       - webrtc-turn-secret:/etc/serviceradar/webrtc-turn:ro
       - ./docker/compose/ssl_dist.web.conf:/etc/serviceradar/ssl_dist.conf:ro
       - cloak-key:/etc/serviceradar/cloak:ro
@@ -1483,6 +1486,8 @@ volumes:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_cloak-key"
   admin-creds:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_admin-creds"
+  onboarding-signing:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_onboarding-signing"
   webrtc-turn-secret:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_webrtc-turn-secret"
   webrtc-turn-tls:

@@ -87,6 +87,20 @@ services stay up. For a private first login with the sample HTTP port, run
 config-updater. Verify agent connectivity in the UI and record a test inventory
 item. Restart the host and confirm login, the item and agent connectivity.
 
+On first startup, config-updater creates the agent enrollment signing key.
+Include the `onboarding-signing` volume (named `serviceradar_onboarding-signing`
+by default) in protected backups. Restoring a different key invalidates
+outstanding enrollment tokens. Keep the private key on the server.
+
+By default, web-ng reads the key from the read-only volume through
+`SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY_FILE`. If you previously set
+`SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY` in the web-ng container, it
+takes precedence. Unset it completely to use the file. An empty value
+disables signing.
+
+Signing a package does not publish the internal gateway. Remote
+agents also need trusted HTTPS for enrollment and a reachable mTLS gateway.
+
 ## Upgrade and recovery
 
 1. Download and verify the new archive in a different parent directory.
