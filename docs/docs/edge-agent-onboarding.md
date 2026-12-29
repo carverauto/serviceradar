@@ -126,6 +126,10 @@ Notes:
   download and any different directory selected by the package afterward.
   It checks the nearest existing parent of each missing directory. When
   certificates need a backup, their parent directory must also be writable.
+- On Unix, when running as root with a custom `--config` directory, make
+  sure the directory is root-owned and neither group-writable nor
+  world-writable. The configuration and `host-trust` directories cannot
+  be symlinks.
 - If you need to re-enroll, generate a new agent package to get a fresh token.
   Even with `--force`, `srctl` first copies any existing `component.pem`,
   `component-key.pem` and `ca-chain.pem` to a timestamped directory alongside

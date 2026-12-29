@@ -249,19 +249,6 @@ tokens (rejecting agent tokens) and must name the signed input or its
 and `log-collector.toml`. Selecting `flowgger.toml` fails before sending the
 token, even with `--force`.
 
-Before sending a collector token, `srctl` tries to create and remove a temporary
-file in each configuration, credential and certificate directory, using the
-nearest existing parent for a missing directory.
-
-If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
-and `ca-chain.pem` first. All three must be nonempty and readable by `srctl`.
-On packaged Unix installations the `serviceradar` account also needs read
-access to each file and search access to its parent directories. A key that
-only root can read will fail this check even when you run `srctl` with sudo.
-They can stay on a read-only mount even when you use `--force` to replace
-configuration. If the bundle includes certificates, the directory must be
-writable. Correct a failed certificate preflight and retry with the same token.
-
 ### Install an extracted collector bundle
 
 From the trusted extracted directory, run `sudo ./update.sh` or invoke its
@@ -286,9 +273,21 @@ directory private because it contains credentials.
 
 ### Native collector files
 
-Both enrollment paths use the same installer. For the log collector, it replaces
-`log-collector.toml` with a launcher that enables only the selected input
-and installs the matching `flowgger.toml` or `otel.toml`.
+Both enrollment paths check destinations before reading the bundle. With
+`--token`, these checks run before `srctl` sends the token, so you can correct
+a failed destination check and retry with the same token.
+
+`srctl` tries to create and remove a temporary file in each configuration,
+credential and certificate directory, using the nearest existing parent for
+a missing directory. On packaged Unix installations, the `serviceradar` account
+needs search (execute) permission on each existing directory along all three
+paths, even when you run `srctl` with sudo.
+
+If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
+and `ca-chain.pem` first. All three must be nonempty and readable by `srctl`
+and the collector service account. They can stay on a read-only mount even
+when you use `--force` to replace configuration. If the bundle includes
+certificates, the directory must be writable.
 
 Both paths resolve relative `--config-dir`, `--cert-dir` and `--creds-dir` values
 from the working directory where you run `srctl`. The installed configuration
@@ -312,9 +311,15 @@ setting below points to the exact absolute path of `nats-collector.creds`.
 | `log-collector.toml` | `creds_file` under `[rules.nats]` unless the OTEL launcher omits rules |
 
 Each JSON file must have a single top-level `nats_creds_file` setting.
-The log launcher must enable only the selected input. Its `config_file`
-must resolve to the installed input file. If a setting still selects the
-shared `nats.creds`, generate a new collector package.
+If a setting still selects the shared `nats.creds`, generate a new collector
+package.
+
+For log collectors, `srctl` installs `log-collector.toml` and the selected
+input file (`flowgger.toml` or `otel.toml`). The launcher must enable the
+selected input and explicitly disable the other because both default to
+enabled. The selected input's `config_file` must match the installed absolute
+path after rewriting.
+Omitting it selects the default path under `/etc/serviceradar`.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 
