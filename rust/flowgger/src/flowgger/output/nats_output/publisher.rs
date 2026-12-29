@@ -1,21 +1,96 @@
 use super::*;
+use jetstream_push::{slots::MAX_META_LEN, worker::WorkerConfigError};
+use serviceradar_cert_policy::push::CheckedEndpoint;
+
+fn validate_token(name: &str, value: &str) -> Result<(), WorkerConfigError> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(WorkerConfigError::Invalid(format!(
+            "{name} must be a non-empty printable ASCII token without whitespace"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_jetstream_name(name: &str, value: &str) -> Result<(), WorkerConfigError> {
+    if value.is_empty() || value.len() > MAX_META_LEN {
+        return Err(WorkerConfigError::Invalid(format!(
+            "{name} must be 1..={MAX_META_LEN} bytes, got {} bytes",
+            value.len()
+        )));
+    }
+    validate_token(name, value)?;
+    if value
+        .bytes()
+        .any(|byte| matches!(byte, b'.' | b'*' | b'>' | b'/' | b'\\'))
+    {
+        return Err(WorkerConfigError::Invalid(format!(
+            "{name} must not contain '.', '*', '>', '/', or '\\'"
+        )));
+    }
+    Ok(())
+}
 
 pub(super) struct NATSPublisher {
     pub(super) cfg: NATSConfig,
 }
 
 impl NATSPublisher {
+    fn push_endpoint(&self) -> PushEndpoint<'_> {
+        PushEndpoint {
+            url: &self.cfg.url,
+            creds_file: self.cfg.creds_file.as_deref(),
+            ca_file: self.cfg.tls_ca.as_deref(),
+            cert_file: self.cfg.tls_cert.as_deref(),
+            key_file: self.cfg.tls_key.as_deref(),
+        }
+    }
+
+    fn validate(&self) -> Result<CheckedEndpoint<'_>, WorkerConfigError> {
+        if self.cfg.timeout.is_zero() {
+            return Err(WorkerConfigError::Invalid(
+                "output.nats_timeout must be positive".into(),
+            ));
+        }
+        validate_token("output.nats_subject", &self.cfg.subject)?;
+        validate_jetstream_name("output.nats_stream", &self.cfg.stream)?;
+        if let Some(domain) = &self.cfg.domain {
+            validate_jetstream_name("output.nats_domain", domain)?;
+        }
+        if self.cfg.cert_policy_file.is_none() && self.cfg.cert_policy_local_leaf_file.is_some() {
+            return Err(WorkerConfigError::Invalid(
+                "local leaf binding requires a managed certificate policy file".into(),
+            ));
+        }
+        self.push_endpoint()
+            .validate(self.cfg.cert_policy_file.is_some())
+    }
+
+    #[cfg(test)]
     pub(super) async fn connect_once(&self) -> Result<NATSConnection, async_nats::Error> {
-        // Start with default connect options.
-        // The outer worker owns long-lived reconnect policy. Keeping each
-        // async-nats client to one automatic reconnect prevents an abandoned
-        // client from retaining an ambiguous publish indefinitely.
+        self.connect_checked(&self.validate()?).await
+    }
+
+    async fn connect_checked(
+        &self,
+        endpoint: &CheckedEndpoint<'_>,
+    ) -> Result<NATSConnection, async_nats::Error> {
+        // The control connection provisions the stream and tracks trust policy.
+        // Only the dedicated PushClient sends syslog data.
         let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
             ConnectOptions::new().max_reconnects(1),
         );
 
         if let Some(creds_file) = &self.cfg.creds_file {
-            options = options.credentials_file(creds_file).await?;
+            options = match options.credentials_file(creds_file).await {
+                Ok(options) => options,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    return Err(WorkerConfigError::Invalid(
+                        "invalid NATS USER JWT or key in credentials file".into(),
+                    )
+                    .into());
+                }
+                Err(e) => return Err(e.into()),
+            };
         }
 
         // Apply CA file if provided, to verify the server's certificate.
@@ -31,7 +106,7 @@ impl NATSPublisher {
         // Connect to the server using the constructed options.
         let (client, cert_policy) = serviceradar_cert_policy::nats::connect(
             options,
-            &self.cfg.url,
+            endpoint.servers(),
             self.cfg.cert_policy_file.as_deref(),
             self.cfg.cert_policy_local_leaf_file.as_deref(),
             self.cfg.tls_ca.as_deref(),
@@ -39,6 +114,13 @@ impl NATSPublisher {
             self.cfg.tls_key.as_deref(),
         )
         .await?;
+        let mut push_options =
+            endpoint.options("flowgger-js-push", self.cfg.timeout, cert_policy.as_ref())?;
+        push_options.max_in_flight = self.cfg.max_inflight;
+        // A single record may exceed the batch target, but never the
+        // worker's byte budget. The broker also enforces its own ceiling.
+        push_options.max_payload_bytes = self.cfg.max_inflight_bytes;
+
         let builder = ContextBuilder::new()
             .timeout(self.cfg.timeout)
             .ack_timeout(self.cfg.timeout);
@@ -67,15 +149,18 @@ impl NATSPublisher {
         let stream = js.get_stream(&self.cfg.stream).await?;
         let duplicate_window = stream.cached_info().config.duplicate_window;
 
+        let push = PushClient::connect(push_options).await?;
+
         Ok(NATSConnection {
             cert_policy,
             client,
-            js,
+            push,
             duplicate_window,
         })
     }
 
     pub(super) async fn connect_with_retry(&self) -> Result<NATSConnection, async_nats::Error> {
+        let endpoint = self.validate()?;
         let mut attempt: u32 = 0;
         let mut backoff = min(
             self.cfg.connect_initial_backoff,
@@ -84,11 +169,20 @@ impl NATSPublisher {
 
         loop {
             attempt += 1;
-            match self.connect_once().await {
+            match self.connect_checked(&endpoint).await {
                 Ok(conn) => return Ok(conn),
                 Err(err) => {
                     if err.is::<nats_stream_limit::StreamCreateRefused>() {
                         eprintln!("NATS stream creation refused: {err}");
+                        return Err(err);
+                    }
+
+                    if matches!(err.downcast_ref(), Some(WorkerConfigError::Invalid(_)))
+                        || matches!(
+                            err.downcast_ref(),
+                            Some(serviceradar_cert_policy::Error::InvalidConfig(_))
+                        )
+                    {
                         return Err(err);
                     }
 
@@ -113,40 +207,14 @@ impl NATSPublisher {
         }
     }
 
-    async fn publish_once(
-        &self,
-        js: &jetstream::Context,
-        subject: &str,
-        publish: PublishMessage,
-    ) -> Result<(), PublishFailure> {
-        // Start the dedupe clock before handing the request to async-nats. If
-        // send_publish succeeds, the server could persist the record at any
-        // point after this instant even when its ACK never reaches us.
-        let possible_store_started = Instant::now();
-        let ack: PublishAckFuture =
-            js.send_publish(subject.to_owned(), publish)
-                .await
-                .map_err(|error| PublishFailure {
-                    stage: PublishStage::Send,
-                    error,
-                    possible_store_started: None,
-                })?;
-
-        ack.await.map(|_| ()).map_err(|error| PublishFailure {
-            stage: PublishStage::Acknowledgment,
-            error,
-            possible_store_started: Some(possible_store_started),
-        })
-    }
-
     pub(super) async fn publish_with_retry(
         &self,
         shared: &AsyncMutex<Arc<NATSConnection>>,
-        subject: &str,
-        publish: PublishMessage,
-        message_id: &str,
-        payload_size: usize,
+        message: &Message,
     ) -> Result<(), String> {
+        let subject = &self.cfg.subject;
+        let message_id = message.id();
+        let payload_size = message.payload.len();
         let mut connection = shared.lock().await.clone();
         let mut retry_count = 0_u64;
         let mut first_possible_store = None;
@@ -200,17 +268,20 @@ impl NATSPublisher {
                 connection = self.reconnect(shared, &connection, retry_deadline).await?;
                 continue;
             }
-            match self
-                .publish_once(&connection.js, subject, publish.clone())
-                .await
-            {
+            match message.publish(&connection.push, &self.cfg).await {
                 Ok(()) => return Ok(()),
-                Err(failure) if permanent_publish_error(failure.error.kind()) => {
+                Err(failure) if permanent_publish_error(&failure.error.kind) => {
                     eprintln!(
                         "Dropping NATS record message_id={message_id} subject={} bytes={payload_size}: permanent {} error: {}",
                         subject, failure.stage, failure.error
                     );
                     return Ok(());
+                }
+                Err(failure) if matches!(failure.error.kind, PushErrorKind::InvalidInput(_)) => {
+                    return Err(format!(
+                        "NATS {} rejected invalid input for message_id={message_id} subject={}: {}",
+                        failure.stage, subject, failure.error
+                    ));
                 }
                 Err(failure) => {
                     if let Some(possible_store_started) = failure.possible_store_started {

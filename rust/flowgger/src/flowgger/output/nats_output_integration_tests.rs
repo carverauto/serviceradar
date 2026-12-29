@@ -29,14 +29,18 @@ impl Broker {
         permissions: &str,
         extra: &[A],
     ) -> Self {
+        let config = format!("jetstream {{ max_file_store: {max_file_store} }}\n{permissions}");
+        Self::start_with_config(&config, extra)
+    }
+
+    fn start_with_config<A: AsRef<std::ffi::OsStr>>(settings: &str, extra: &[A]) -> Self {
         let address = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
         let storage = tempfile::tempdir().unwrap();
         let config = storage.path().join("nats.conf");
-        let jetstream = format!("jetstream {{ max_file_store: {max_file_store} }}\n{permissions}");
-        std::fs::write(&config, jetstream).unwrap();
+        std::fs::write(&config, settings).unwrap();
         let executable = std::env::var("NATS_SERVER_BIN").unwrap_or_else(|_| "nats-server".into());
         let process = Command::new(executable)
             .args(["--jetstream", "--addr", "127.0.0.1", "--port"])
@@ -62,13 +66,17 @@ impl Broker {
     }
 
     async fn connect_with(&mut self, options: impl Fn() -> ConnectOptions) -> jetstream::Context {
+        jetstream::new(self.client_with(options).await)
+    }
+
+    async fn client_with(&mut self, options: impl Fn() -> ConnectOptions) -> async_nats::Client {
         timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(status) = self.process.try_wait().unwrap() {
                     panic!("NATS test broker exited before becoming ready: {status}");
                 }
                 match options().connect(&self.url).await {
-                    Ok(client) => return jetstream::new(client),
+                    Ok(client) => return client,
                     Err(_) => sleep(Duration::from_millis(10)).await,
                 }
             }
@@ -154,6 +162,62 @@ nats_max_inflight_bytes = {bytes}
         },
         tx,
     )
+}
+
+#[test]
+fn named_domain_stores_normalized_syslog_with_expected_stream_and_message_id() {
+    let runtime = RtBuilder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut broker = Broker::start_with_config::<&str>(
+            r#"jetstream { domain: "SYNTHETIC_EDGE", max_file_store: 5000000000 }"#,
+            &[],
+        );
+        let client = broker.client_with(ConnectOptions::new).await;
+        let js = jetstream::with_domain(client, "SYNTHETIC_EDGE");
+        let (worker, tx) = worker_with(
+            &broker.url,
+            1,
+            4096,
+            2_000,
+            r#"nats_domain = "SYNTHETIC_EDGE""#,
+        );
+        tx.send(record_frame("sha256:synthetic", "edge record"))
+            .unwrap();
+        drop(tx);
+        timeout(Duration::from_secs(10), worker.run())
+            .await
+            .expect("the publisher did not drain the named domain's ACK")
+            .unwrap();
+
+        let stream = js.get_stream("SYNTHETIC_LOGS").await.unwrap();
+        assert_eq!(stream.cached_info().state.messages, 1);
+        let record = stream.get_raw_message(1).await.unwrap();
+        assert_eq!(record.subject.as_str(), "logs.normalized.syslog");
+        let header = |name: &str| record.headers.get(name).map(|v| v.to_string());
+        assert_eq!(
+            header("Nats-Expected-Stream").as_deref(),
+            Some("SYNTHETIC_LOGS")
+        );
+        assert!(header("Nats-Msg-Id").is_some_and(|id| !id.trim().is_empty()));
+        assert_eq!(
+            header("Content-Type").as_deref(),
+            Some("application/x-protobuf")
+        );
+        assert_eq!(
+            header("Sr-Log-Schema").as_deref(),
+            Some("otlp-normalized-v1")
+        );
+        assert_eq!(header("Sr-Ruleset-Id").as_deref(), Some("sha256:synthetic"));
+        let batch = Batch {
+            payload: record.payload.to_vec(),
+            ruleset: String::new(),
+            records: 0,
+        };
+        assert_eq!(bodies(&batch), ["edge record"]);
+    });
 }
 
 #[test]
@@ -291,7 +355,6 @@ fn records_failing_together_share_one_replacement_connection() {
             })
             .await
             .unwrap();
-        let before = broker.next_client_id().await;
         let (worker, tx) = worker_with(&broker.url, PENDING as usize, 1024 * 1024, 1_000, "");
         for sequence in 0..PENDING as u8 {
             tx.send(sized_record(b'a' + sequence, 64)).unwrap();
@@ -309,6 +372,9 @@ fn records_failing_together_share_one_replacement_connection() {
         })
         .await
         .expect("publisher did not send every admitted record");
+        // Exclude startup connections from the retry budget. At most one new
+        // control connection and one publisher should serve the whole window.
+        let before = broker.next_client_id().await;
 
         // Restore ACKs before the first timeout. The original attempts stay
         // unacknowledged; the retries are acknowledged as duplicates.
@@ -321,13 +387,14 @@ fn records_failing_together_share_one_replacement_connection() {
             .unwrap()
             .unwrap();
 
-        let replacements = broker.next_client_id().await - before - 2;
+        // Subtract the final observation connection itself.
+        let replacements = broker.next_client_id().await - before - 1;
         assert!(
             replacements >= 1,
             "the ACK timeouts never replaced the publisher connection"
         );
         assert!(
-            replacements < PENDING,
+            replacements <= 2,
             "{replacements} replacement connections for {PENDING} records that failed together"
         );
         assert_eq!(stream.info().await.unwrap().state.messages, PENDING);
@@ -372,5 +439,7 @@ fn certificate_policy_without_managed_tls_inputs_fails_closed() {
 
 #[path = "nats_output/batch_tests.rs"]
 mod batch_tests;
+#[path = "nats_output/publish_tests.rs"]
+mod publish_tests;
 #[path = "nats_output/tls_tests.rs"]
 mod tls_tests;

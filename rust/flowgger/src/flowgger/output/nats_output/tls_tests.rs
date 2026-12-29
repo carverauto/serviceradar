@@ -100,17 +100,6 @@ fn revoked_broker_certificate_fails_the_publisher_with_acknowledgments_pending()
                     .require_tls(true)
             })
             .await;
-        // Records are stored but never acknowledged, so both stay pending.
-        let mut stream = js
-            .create_stream(jetstream::stream::Config {
-                name: "SYNTHETIC_LOGS".into(),
-                subjects: vec!["logs.normalized.syslog".into()],
-                no_ack: true,
-                duplicate_window: Duration::from_secs(120),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
         let binding = privileged.path().join("binding.json");
         let bind = |endpoint: &str| {
             std::fs::write(
@@ -134,12 +123,81 @@ nats_cert_policy_file = {policy:?}
 nats_cert_policy_local_leaf_file = {binding:?}"#
             ),
         );
+        let mut unlimited_cfg = worker.cfg.clone();
+        unlimited_cfg.connect_attempts = 0;
+        unlimited_cfg.connect_initial_backoff = Duration::from_millis(250);
+        unlimited_cfg.connect_max_backoff = Duration::from_millis(250);
+        let unlimited = NATSPublisher { cfg: unlimited_cfg };
+
         bind("tls://127.0.0.1:1");
-        let publisher = NATSPublisher {
-            cfg: worker.cfg.clone(),
-        };
-        let err = publisher.connect_once().await.err().unwrap();
+        let err = timeout(Duration::from_secs(3), unlimited.connect_with_retry())
+            .await
+            .expect("mismatched local-leaf binding entered unlimited retry loop")
+            .err()
+            .expect("mismatched local-leaf binding must fail startup");
         assert!(err.to_string().contains("endpoint differs"), "{err}");
+
+        std::fs::write(&binding, r#"{"version":2,"endpoint":"tls://127.0.0.1:1"}"#).unwrap();
+        let err = timeout(Duration::from_secs(3), unlimited.connect_with_retry())
+            .await
+            .expect("invalid local-leaf binding entered unlimited retry loop")
+            .err()
+            .expect("invalid local-leaf binding must fail startup");
+        assert!(
+            err.to_string().contains("invalid enrolled local leaf binding"),
+            "{err}"
+        );
+
+        let socket_path = privileged.path().join("policy.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let fifo_path = privileged.path().join("policy.fifo");
+        let fifo_status = Command::new("mkfifo").arg(&fifo_path).status().unwrap();
+        assert!(fifo_status.success(), "mkfifo failed");
+        for path in [&socket_path, &fifo_path] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let mut bad_cfg = unlimited.cfg.clone();
+            bad_cfg.cert_policy_file = Some(path.clone());
+            bad_cfg.cert_policy_local_leaf_file = None;
+            let err = timeout(
+                Duration::from_secs(3),
+                NATSPublisher { cfg: bad_cfg }.connect_with_retry(),
+            )
+            .await
+            .expect("non-regular policy path entered unlimited retry loop")
+            .err()
+            .expect("non-regular policy path must fail startup");
+            assert!(err.to_string().contains("regular file"), "{err}");
+        }
+
+        let mut not_dir_cfg = unlimited.cfg.clone();
+        not_dir_cfg.cert_policy_local_leaf_file = Some(policy.join("binding.json"));
+        let err = timeout(
+            Duration::from_secs(3),
+            NATSPublisher { cfg: not_dir_cfg }.connect_with_retry(),
+        )
+        .await
+        .expect("non-directory binding path entered unlimited retry loop")
+        .err()
+        .expect("non-directory binding path must fail startup");
+        assert!(err.to_string().contains("regular file"), "{err}");
+
+        assert!(
+            js.get_stream("SYNTHETIC_LOGS").await.is_err(),
+            "static managed-policy error must not touch streams"
+        );
+
+        // Records are stored but never acknowledged, so both stay pending.
+        let mut stream = js
+            .create_stream(jetstream::stream::Config {
+                name: "SYNTHETIC_LOGS".into(),
+                subjects: vec!["logs.normalized.syslog".into()],
+                no_ack: true,
+                duplicate_window: Duration::from_secs(120),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         bind(&broker.url);
         tx.send(sized_record(b'a', 64)).unwrap();
         tx.send(sized_record(b'b', 64)).unwrap();

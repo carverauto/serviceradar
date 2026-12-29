@@ -54,6 +54,7 @@ _FLOWGGER_FEATURES = [
 rust_library(
     name = "flowgger_lib",
     srcs = glob(["src/**/*.rs"]),
+    compile_data = ["//rust/jetstream-push:tests/support/allocations.rs"],
     crate_features = _FLOWGGER_FEATURES,
     crate_name = "flowgger",
     crate_root = "src/lib.rs",
@@ -64,9 +65,11 @@ rust_library(
     ) + [
         ":build_script",
         "//rust/cert-policy:cert_policy",
+        "//rust/jetstream-push:jetstream_push",
         "//rust/zen-normalize:zen_normalize",
         "@crates//:async-nats",
         "@crates//:base64",
+        "@crates//:futures",
         "@crates//:prost",
     ],
 )

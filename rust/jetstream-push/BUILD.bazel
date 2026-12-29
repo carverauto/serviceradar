@@ -4,6 +4,11 @@ load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(
+    ["tests/support/allocations.rs"],
+    visibility = ["//rust/flowgger:__pkg__"],
+)
+
 rust_library(
     name = "jetstream_push",
     srcs = glob(["src/**/*.rs"]),

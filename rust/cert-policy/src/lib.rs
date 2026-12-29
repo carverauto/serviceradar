@@ -20,6 +20,8 @@ use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
 pub mod nats;
 pub mod nats_stream;
 pub mod nats_stream_limit;
+#[cfg(feature = "jetstream-push")]
+pub mod push;
 pub mod server;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -40,6 +42,8 @@ pub enum Error {
     InvalidSnapshot,
     #[error("certificate policy state is poisoned")]
     Poisoned,
+    #[error("{0}")]
+    InvalidConfig(&'static str),
 }
 
 #[derive(Debug, Default)]
@@ -318,6 +322,14 @@ impl ServerCertVerifier for PolicyVerifier {
     }
 }
 
+fn map_policy_path_io(error: std::io::Error) -> Box<dyn std::error::Error + Send + Sync> {
+    if error.kind() == std::io::ErrorKind::NotADirectory {
+        Error::InvalidConfig("certificate policy file must be a privileged regular file").into()
+    } else {
+        error.into()
+    }
+}
+
 pub(crate) fn read_privileged_json<T: DeserializeOwned>(
     path: &Path,
 ) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
@@ -326,29 +338,44 @@ pub(crate) fn read_privileged_json<T: DeserializeOwned>(
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))
     {
-        return Err("certificate policy path must be absolute without parent traversal".into());
+        return Err(Error::InvalidConfig(
+            "certificate policy path must be absolute without parent traversal",
+        )
+        .into());
     }
     // A root-owned file in a writable directory can be replaced. Require the
     // entire installation path to be controlled by the privileged host agent.
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        for ancestor in path.ancestors() {
-            let metadata = std::fs::metadata(ancestor)?;
+        for (index, ancestor) in path.ancestors().enumerate() {
+            let metadata = std::fs::metadata(ancestor).map_err(map_policy_path_io)?;
+            if (index == 0 && !metadata.is_file()) || (index > 0 && !metadata.is_dir()) {
+                return Err(Error::InvalidConfig(
+                    "certificate policy file must be a privileged regular file",
+                )
+                .into());
+            }
             if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-                return Err("certificate policy file and parents must be root-owned and not group/world writable".into());
+                return Err(Error::InvalidConfig("certificate policy file and parents must be root-owned and not group/world writable").into());
             }
         }
     }
     #[cfg(not(unix))]
-    return Err("managed certificate policy file ownership is unsupported on this platform".into());
-    let file = std::fs::File::open(path)?;
+    return Err(Error::InvalidConfig(
+        "managed certificate policy file ownership is unsupported on this platform",
+    )
+    .into());
+    let file = std::fs::File::open(path).map_err(map_policy_path_io)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = file.metadata()?;
-        if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || !metadata.is_file() {
-            return Err("certificate policy file must be a privileged regular file".into());
+        if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+            return Err(Error::InvalidConfig(
+                "certificate policy file must be a privileged regular file",
+            )
+            .into());
         }
     }
     Ok(serde_json::from_reader(file)?)
