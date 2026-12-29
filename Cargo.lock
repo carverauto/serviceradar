@@ -191,7 +191,7 @@ dependencies = [
 [[package]]
 name = "arancini-lib"
 version = "0.8.0"
-source = "git+https://github.com/carverauto/arancini.git?rev=f5140db164c7ca3e60a93f46162d11ec0653da62#f5140db164c7ca3e60a93f46162d11ec0653da62"
+source = "git+https://github.com/carverauto/arancini.git?rev=eaa119c0e9541ee31f4ace1b0696c962cfebab01#eaa119c0e9541ee31f4ace1b0696c962cfebab01"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
