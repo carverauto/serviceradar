@@ -2,11 +2,14 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityIntegrationTest do
   use ServiceRadar.DataCase, async: true
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ComponentCertificate
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
+  alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadar.Edge.InfrastructureCertificateAdoption
   alias ServiceRadar.Edge.ManagedCertificatePolicyKey
   alias ServiceRadar.Edge.ManagedComponent
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.RevokedComponentCertificate
   alias ServiceRadar.Edge.RuntimeCertificateRotation
 
@@ -803,6 +806,111 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityIntegrationTest do
 
     assert Enum.sort(Enum.map(recorded, & &1.fingerprint)) ==
              Enum.sort([first.fingerprint, rotated.fingerprint])
+  end
+
+  test "snapshot loads collector configuration and scopes gnmi probe subscriptions to each collector pool",
+       ctx do
+    site =
+      EdgeSite
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "Example gNMI site", slug: "example-gnmi-#{System.unique_integer([:positive])}"},
+        ctx.opts
+      )
+      |> Ash.create!(ctx.opts)
+
+    edge_package =
+      CollectorPackage
+      |> Ash.Changeset.for_create(
+        :create_attested,
+        %{
+          collector_type: :gnmi,
+          deployment_mode: :edge_leaf,
+          attestation_mode: :bootstrap_token,
+          workload_identity: "edge:gnmi:#{Ecto.UUID.generate()}",
+          site: site.slug,
+          edge_site_id: site.id,
+          config_overrides: %{"pool_id" => "edge-pool-a"}
+        },
+        ctx.opts
+      )
+      |> Ash.create!(ctx.opts)
+
+    attested_package =
+      CollectorPackage
+      |> Ash.Changeset.for_create(
+        :create_attested,
+        %{
+          collector_type: :gnmi,
+          deployment_mode: :kubernetes,
+          attestation_mode: :kubernetes_sa,
+          workload_identity: "k8s:monitoring:gnmi:#{Ecto.UUID.generate()}",
+          site: "monitoring",
+          metadata: %{"pool_id" => "k8s-pool-b"}
+        },
+        ctx.opts
+      )
+      |> Ash.create!(ctx.opts)
+
+    edge_id = "collector-#{edge_package.id}"
+    attested_id = "collector-#{attested_package.id}"
+
+    assert {:ok, edge_component} =
+             Authority.enroll_component(
+               %{
+                 component_id: edge_id,
+                 component_type: "gnmi-collector",
+                 partition_id: "example-partition",
+                 edge_site_id: site.id,
+                 collector_id: edge_package.id,
+                 attestation_mode: :bootstrap_token
+               },
+               ctx.opts
+             )
+
+    assert is_nil(edge_component.nats_permissions)
+
+    assert {:ok, attested_component} =
+             Authority.enroll_component(
+               %{
+                 component_id: attested_id,
+                 component_type: "gnmi-collector",
+                 partition_id: "monitoring",
+                 collector_id: attested_package.id,
+                 attestation_mode: :kubernetes_sa
+               },
+               ctx.opts
+             )
+
+    assert is_nil(attested_component.nats_permissions)
+
+    edge_fp = fingerprint(edge_id)
+    attested_fp = fingerprint(attested_id)
+
+    assert {:ok, _} =
+             Authority.record_issuance(edge_id, %{ctx.metadata | fingerprint: edge_fp}, ctx.opts)
+
+    assert {:ok, _} =
+             Authority.record_issuance(
+               attested_id,
+               %{ctx.metadata | fingerprint: attested_fp},
+               ctx.opts
+             )
+
+    assert {:ok, snapshot} = Authority.snapshot()
+    domain = ManagedComponentNatsPermissions.jetstream_domain(site.id)
+
+    edge_perms = Map.fetch!(snapshot.nats_permissions, edge_fp)
+    assert "serviceradar.control.gnmi.probe.edge-pool-a" in edge_perms.subscribe
+    refute "serviceradar.control.gnmi.probe.*" in edge_perms.subscribe
+    refute "serviceradar.control.gnmi.probe.k8s-pool-b" in edge_perms.subscribe
+    assert "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in edge_perms.publish
+    assert "$JS.#{domain}.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in edge_perms.publish
+
+    attested_perms = Map.fetch!(snapshot.nats_permissions, attested_fp)
+    assert "serviceradar.control.gnmi.probe.k8s-pool-b" in attested_perms.subscribe
+    refute "serviceradar.control.gnmi.probe.*" in attested_perms.subscribe
+    refute "serviceradar.control.gnmi.probe.edge-pool-a" in attested_perms.subscribe
   end
 
   defp issued_certificate(root) do

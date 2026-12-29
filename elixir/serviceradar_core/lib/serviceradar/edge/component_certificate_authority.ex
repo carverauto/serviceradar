@@ -294,6 +294,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthority do
 
     transaction(fn ->
       with {:ok, components} <- read_snapshot_components(ManagedComponent, opts),
+           {:ok, components} <- Ash.load(components, :collector, opts),
            {:ok, certificates} <-
              ComponentCertificate
              |> Ash.Query.filter(not_after > ^now and generation == component.generation)

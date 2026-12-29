@@ -322,13 +322,47 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
         metadata: %{"pool_id" => "core-a"}
       })
 
-    gnmi_leaf =
-      ManagedComponentNatsPermissions.for_component(%ServiceRadar.Edge.ManagedComponent{
-        component_id: "col-gnmi-leaf",
-        component_type: "gnmi-collector",
+    gnmi_leaf_component = %ManagedComponent{
+      component_id: "col-gnmi-leaf",
+      component_type: "gnmi-collector",
+      edge_site_id: site,
+      collector: %CollectorPackage{
+        collector_type: :gnmi,
         edge_site_id: site,
-        nats_permissions: %{"pool_id" => "edge-a"}
+        config_overrides: %{"pool_id" => "edge-a"}
+      }
+    }
+
+    gnmi_attested_component = %ManagedComponent{
+      component_id: "col-gnmi-attested",
+      component_type: "gnmi-collector",
+      collector: %CollectorPackage{
+        collector_type: :gnmi,
+        metadata: %{"pool_id" => "k8s-a"}
+      }
+    }
+
+    gnmi_unloaded =
+      ManagedComponentNatsPermissions.for_component(%ManagedComponent{
+        component_id: "col-gnmi-unloaded",
+        component_type: "gnmi-collector"
       })
+
+    leaf_fp = String.duplicate("1", 64)
+    attested_fp = String.duplicate("2", 64)
+
+    gnmi_snapshot =
+      ManagedComponentNatsPermissions.snapshot(
+        [gnmi_leaf_component, gnmi_attested_component],
+        [
+          %{component_id: "col-gnmi-leaf", fingerprint: leaf_fp, role: "client"},
+          %{component_id: "col-gnmi-attested", fingerprint: attested_fp, role: "client"}
+        ],
+        [leaf_fp, attested_fp]
+      )
+
+    gnmi_leaf = gnmi_snapshot[leaf_fp]
+    gnmi_attested = gnmi_snapshot[attested_fp]
 
     k8s =
       ManagedComponentNatsPermissions.for_component(%{
@@ -359,10 +393,27 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
 
     assert "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_leaf.publish
     assert "$JS.API.STREAM.CREATE.KV_gnmi_block_leases" in gnmi_leaf.publish
+
     assert "$JS.edge_00000000000040008000000000000123.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_leaf.publish
 
     assert "$JS.edge_00000000000040008000000000000123.API.STREAM.CREATE.KV_gnmi_block_leases" in gnmi_leaf.publish
     assert "serviceradar.control.gnmi.probe.edge-a" in gnmi_leaf.subscribe
+    refute "serviceradar.control.gnmi.probe.*" in gnmi_leaf.subscribe
+
+    refute Enum.any?(
+             gnmi_leaf.subscribe,
+             &nats_subject_allows?(&1, "serviceradar.control.gnmi.probe.other-pool")
+           )
+
+    assert "serviceradar.control.gnmi.probe.k8s-a" in gnmi_attested.subscribe
+    refute "serviceradar.control.gnmi.probe.*" in gnmi_attested.subscribe
+
+    refute Enum.any?(
+             gnmi_attested.subscribe,
+             &nats_subject_allows?(&1, "serviceradar.control.gnmi.probe.edge-a")
+           )
+
+    assert "serviceradar.control.gnmi.probe.*" in gnmi_unloaded.subscribe
 
     assert Enum.any?(k8s.publish, &nats_subject_allows?(&1, "inventory.k8s.public_endpoints"))
     assert Enum.any?(k8s.publish, &nats_subject_allows?(&1, "inventory.k8s.nodes"))

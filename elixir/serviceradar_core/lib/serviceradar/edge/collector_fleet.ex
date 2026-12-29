@@ -251,7 +251,10 @@ defmodule ServiceRadar.Edge.CollectorFleet do
           active_certificate?(cert, comp, revoked_index, now),
           instance = Map.get(instance_by_fingerprint, cert.fingerprint),
           is_nil(instance) or instance.status != :revoked do
-        perms = ManagedComponentNatsPermissions.for_component(comp) || %{}
+        perms =
+          comp
+          |> Map.put(:collector, pkg)
+          |> ManagedComponentNatsPermissions.for_component() || %{}
 
         %{
           id: cert.fingerprint,

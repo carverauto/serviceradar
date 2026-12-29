@@ -303,13 +303,16 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   end
 
   defp gnmi_pool_id(component) do
+    collector = if is_map(component), do: Map.get(component, :collector), else: nil
+
     candidates = [
       Map.get(component, :pool_id),
       Map.get(component, "pool_id"),
-      nested_value(component, :metadata, "pool_id", :pool_id),
       nested_value(component, :config_overrides, "pool_id", :pool_id),
+      nested_value(component, :metadata, "pool_id", :pool_id),
       nested_value(component, :nats_permissions, "pool_id", :pool_id),
-      component |> Map.get(:collector) |> nested_value(:config_overrides, "pool_id", :pool_id)
+      nested_value(collector, :config_overrides, "pool_id", :pool_id),
+      nested_value(collector, :metadata, "pool_id", :pool_id)
     ]
 
     Enum.find_value(candidates, "*", fn
