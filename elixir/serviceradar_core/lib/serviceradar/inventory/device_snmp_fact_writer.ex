@@ -14,12 +14,9 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
     * `metadata["data_type"]` is the OID's declared type, and
       `metadata["oid_index"]` is the raw walk index - empty for a scalar get.
 
-  The index is taken from its own field rather than recovered from
-  `tags["interface_uid"]`, which looks equivalent and is not: for a scalar get on
-  a non-interface OID whose last arc is a positive integer, `ifIndexForSNMPPoint`
-  falls through to `parseIfIndexFromOID` and yields `"ifindex:<last arc>"`. That
-  would record an index for a reading that has none - silently, stably, and
-  wrongly.
+  Use the raw walk index from metadata. Older agents can supply an
+  `interface_uid` for an unrelated reading whose last OID arc is positive.
+  A scalar GET still has an empty walk index.
 
   A reading whose device could not be resolved is skipped before it reaches the
   database. `device_uid` is a foreign key to `ocsf_devices.uid`, so such a row

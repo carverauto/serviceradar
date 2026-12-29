@@ -86,11 +86,7 @@ func buildSNMPMetricBatch(results []snmpMetricResult, ctx metricEnvelopeContext)
 			Scale:        result.Scale,
 			CounterWidth: metricCounterWidth(result.CounterWidth, kind),
 			Points:       []*metricpb.MetricPoint{point},
-			Tags: entries(map[string]string{
-				"target":        result.Target,
-				"host":          result.Host,
-				"interface_uid": result.InterfaceUID,
-			}),
+			Tags:         snmpSeriesTags(result),
 			Metadata: entries(map[string]string{
 				"data_type": result.DataType,
 				"oid":       result.OID,
@@ -109,6 +105,19 @@ func buildSNMPMetricBatch(results []snmpMetricResult, ctx metricEnvelopeContext)
 	}
 
 	return batch, nil
+}
+
+// Keep walked rows distinct without labeling a disk, pool or sensor as a port.
+// Existing interface series retain their original tags. The full OID stays
+// in metadata, including when a counter switches to its high-capacity OID.
+func snmpSeriesTags(result snmpMetricResult) []*metricpb.StringMapEntry {
+	tags := map[string]string{"target": result.Target, "host": result.Host}
+	if result.InterfaceUID != "" {
+		tags["interface_uid"] = result.InterfaceUID
+	} else if result.OIDIndex != "" {
+		tags["oid_index"] = result.OIDIndex
+	}
+	return entries(tags)
 }
 
 // snmpPointMetadata carries the per-point facts that must NOT fork the metric

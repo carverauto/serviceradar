@@ -114,13 +114,18 @@ walk hits either bound it stops there and the rows collected so far are still
 reported, with a warning naming the bound - a runaway table cannot stall the poll
 loop.
 
-Each discovered row becomes its own data point named `<name>::index:<oid-suffix>`
-(for example `cppmServiceName::index:3`), reusing the existing `name::label` series
-identity convention. The bare index is also carried on the data point as
-`oid_index`. Because the index is the OID suffix below the walked root, rows from
-parallel column subtrees that share an index are the same table row, which is what
-makes columns like `cppmServiceName`, `cppmServicePort` and `cppmServiceCount`
-joinable after collection.
+The poller buffers each row as `<name>::index:<oid-suffix>`. The metric
+envelope keeps the full instance OID and raw walk suffix in point metadata.
+Join columns by device, table and complete suffix. Drive 3 and pool 3 belong
+to different tables, and sensor rows 4.2 and 4.20 are distinct.
+
+For [IF-MIB](https://www.rfc-editor.org/rfc/rfc2863) ifTable and ifXTable
+instances the agent sets `if_index` and `interface_uid`. Other walked rows
+use the `oid_index` series tag. GETs have no walk suffix. Older agents put
+`index:<suffix>` in `interface_uid` for non-interface walks and could assign
+an interface number from an unrelated GET. Upgrading starts new series for
+affected metrics. Use the OID and index in metadata to find older readings.
+Existing interface counters keep their series.
 
 ### Logger Configuration
 

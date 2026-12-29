@@ -210,7 +210,8 @@ func TestBuildSNMPDrainedResultsDoesNotTreatNonIfTableWalkIndexAsIfIndex(t *test
 	results := (&PushLoop{}).buildSNMPDrainedResults(statuses, metrics, "")
 	require.Len(t, results, 1)
 	require.Equal(t, "cppmServiceCount", results[0].Metric)
-	require.Equal(t, "index:3", results[0].InterfaceUID)
+	require.Empty(t, results[0].InterfaceUID)
+	require.Equal(t, "3", results[0].OIDIndex)
 	require.Nil(t, results[0].IfIndex)
 }
 

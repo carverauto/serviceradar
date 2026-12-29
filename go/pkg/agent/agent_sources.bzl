@@ -325,6 +325,7 @@ AGENT_TEST_SRCS = [
     "push_loop_netprobe_attach_test.go",
     "push_loop_plugin_results_test.go",
     "push_loop_snmp_test.go",
+    "snmp_device_identity_test.go",
     "push_loop_source_ip_test.go",
     "push_loop_metrics_edge_test.go",
     "push_loop_offline_test.go",

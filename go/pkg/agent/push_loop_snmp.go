@@ -31,9 +31,8 @@ type snmpMetricResult struct {
 	HostName string
 	Metric   string
 	OID      string
-	// Raw walk-row index; empty for a scalar get. Carried explicitly because
-	// the only other place it survives is InterfaceUID, which folds it together
-	// with a derived ifIndex and cannot be told apart from one downstream.
+	// A complete walk suffix, including every part of a composite index.
+	// GETs have no walk index, even when the instance OID ends in a positive number.
 	OIDIndex                   string
 	Value                      interface{}
 	RawValue                   interface{}
@@ -134,7 +133,7 @@ func (p *PushLoop) buildSNMPDrainedResults(
 			delta = oidConfig.Delta
 		}
 
-		metricName, parsedUID := parseSNMPMetricName(oidName)
+		metricName, _, _ := strings.Cut(oidName, "::")
 
 		for _, point := range points {
 			pointDataType := dataType
@@ -156,7 +155,7 @@ func (p *PushLoop) buildSNMPDrainedResults(
 			if pointOID == "" {
 				pointOID = instanceOID(oidValue, point.OIDIndex)
 			}
-			ifIndex := ifIndexForSNMPPoint(pointOID, oidValue, point)
+			ifIndex := ifIndexForSNMPPoint(pointOID, point.OIDIndex)
 
 			result := snmpMetricResult{
 				Target:                     targetName,
@@ -179,13 +178,13 @@ func (p *PushLoop) buildSNMPDrainedResults(
 				ResetAnchor:                point.ResetAnchor,
 				SysUpTime:                  point.SysUpTime,
 				IfCounterDiscontinuityTime: point.IfCounterDiscontinuityTime,
-				InterfaceUID:               interfaceUIDForSNMPPoint(parsedUID, ifIndex, point.OIDIndex),
 				ProfileID:                  profileID,
 				Error:                      point.Error,
 			}
 
 			if ifIndex != nil {
 				result.IfIndex = ifIndex
+				result.InterfaceUID = "ifindex:" + strconv.Itoa(*ifIndex)
 			}
 
 			results = append(results, result)
@@ -200,7 +199,7 @@ func lookupOIDConfig(oidConfigs map[string]snmpchecker.OIDConfig, oidName string
 		return cfg, true
 	}
 
-	base, _ := parseSNMPMetricName(oidName)
+	base, _, _ := strings.Cut(oidName, "::")
 	if base != "" && base != oidName {
 		if cfg, ok := oidConfigs[base]; ok {
 			return cfg, true
@@ -225,92 +224,36 @@ func instanceOID(configOID, index string) string {
 	return strings.TrimSuffix(configOID, ".") + "." + strings.TrimPrefix(index, ".")
 }
 
-func ifIndexForSNMPPoint(instance, configOID string, point snmpchecker.DataPoint) *int {
-	if isInterfaceTableOID(configOID) || isInterfaceTableOID(instance) {
-		if idx := parseIfIndexToken(point.OIDIndex); idx != nil {
-			return idx
+// Only an IF-MIB ifEntry or ifXEntry instance identifies an interface.
+// A walk index on a storage table, or a numeric GET suffix, does not.
+// RFC 2863 defines a single positive Integer32 index for both tables.
+func ifIndexForSNMPPoint(instance, walkIndex string) *int {
+	const (
+		ifEntry  = "1.3.6.1.2.1.2.2.1."
+		ifXEntry = "1.3.6.1.2.1.31.1.1.1."
+	)
+	oid := strings.TrimPrefix(strings.TrimSpace(instance), ".")
+	suffix, ok := strings.CutPrefix(oid, ifEntry)
+	maxColumn := 22
+	if !ok {
+		suffix, ok = strings.CutPrefix(oid, ifXEntry)
+		if !ok {
+			return nil
 		}
-
-		return parseIfIndexFromOID(instance)
+		maxColumn = 19
 	}
-
-	if point.OIDIndex == "" {
-		return parseIfIndexFromOID(configOID)
-	}
-
-	return nil
-}
-
-func interfaceUIDForSNMPPoint(parsedUID string, ifIndex *int, oidIndex string) string {
-	if ifIndex != nil {
-		return "ifindex:" + strconv.Itoa(*ifIndex)
-	}
-
-	if parsedUID != "" {
-		return parsedUID
-	}
-
-	if oidIndex != "" {
-		return "index:" + oidIndex
-	}
-
-	return ""
-}
-
-func isInterfaceTableOID(oid string) bool {
-	oid = strings.TrimPrefix(strings.TrimSpace(oid), ".")
-
-	return strings.HasPrefix(oid, "1.3.6.1.2.1.2.2.1.") ||
-		strings.HasPrefix(oid, "1.3.6.1.2.1.31.1.1.1.")
-}
-
-func parseIfIndexToken(token string) *int {
-	token = strings.TrimSpace(token)
-	if token == "" || strings.Contains(token, ".") {
+	column, index, found := strings.Cut(suffix, ".")
+	if !found || (walkIndex != "" && walkIndex != index) {
 		return nil
 	}
-
-	value, err := strconv.Atoi(token)
-	if err != nil || value <= 0 {
+	col, err := strconv.ParseUint(column, 10, 8)
+	if err != nil || col == 0 || int(col) > maxColumn {
 		return nil
 	}
-
-	return &value
-}
-
-func parseSNMPMetricName(raw string) (string, string) {
-	if raw == "" {
-		return "", ""
-	}
-
-	parts := strings.SplitN(raw, "::", 2)
-	if len(parts) == 2 {
-		return parts[0], parts[1]
-	}
-
-	return raw, ""
-}
-
-func parseIfIndexFromOID(oid string) *int {
-	oid = strings.TrimSpace(oid)
-	if oid == "" {
+	value, err := strconv.ParseUint(index, 10, 31)
+	if err != nil || value == 0 {
 		return nil
 	}
-
-	parts := strings.Split(oid, ".")
-	if len(parts) == 0 {
-		return nil
-	}
-
-	last := parts[len(parts)-1]
-	if last == "" {
-		return nil
-	}
-
-	value, err := strconv.Atoi(last)
-	if err != nil || value <= 0 {
-		return nil
-	}
-
-	return &value
+	idx := int(value)
+	return &idx
 }
