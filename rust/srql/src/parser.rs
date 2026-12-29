@@ -44,6 +44,7 @@ pub fn parse(input: &str) -> Result<QueryAst> {
     let mut unsupported = false;
     let mut context = None;
     let mut unsupported_context = false;
+    let mut unsupported_history = false;
     let mut filters = Vec::new();
     let mut order = Vec::new();
     let mut limit = None;
@@ -71,6 +72,11 @@ pub fn parse(input: &str) -> Result<QueryAst> {
             _ => false,
         };
         unsupported |= ambiguous_or_ignored || matches!(key.as_str(), "sort" | "order");
+        // A quoted empty index explicitly requests a GET. Reject a missing
+        // value and ambiguous clauses before normalization erases the difference.
+        unsupported_history |= ambiguous_or_ignored
+            || (key == "oid_index" && raw_value.is_empty())
+            || matches!(key.as_str(), "include_deleted" | "window_scan");
         unsupported_context |=
             ambiguous_or_ignored || matches!(key.as_str(), "select" | "fields" | "project");
         match key.as_str() {
@@ -238,6 +244,16 @@ pub fn parse(input: &str) -> Result<QueryAst> {
         ServiceError::InvalidRequest("queries must include an in:<entity> token".into())
     })?;
 
+    if unsupported_history
+        && entity == Entity::SnmpMetrics
+        && filters
+            .iter()
+            .any(|f| matches!(f.field.as_str(), "base_oid" | "oid_index"))
+    {
+        return Err(ServiceError::InvalidRequest(
+            "ambiguous or unsupported SNMP history clause".into(),
+        ));
+    }
     if provider && unsupported {
         return Err(ServiceError::InvalidRequest(
             "ambiguous or unsupported provider clause".into(),

@@ -52,7 +52,11 @@ pub fn translate_request(
     // seasonal-disposition profile query failed here.)
     let is_profile_stats = starrocks::is_profile_stats(&plan);
 
-    let (sql, params) = if read_model.is_some() {
+    let warehouse = matches!(request.mode.as_deref(), Some("starrocks" | "starrocks_raw"))
+        .then_some(config.starrocks_database.as_str());
+    let (sql, params) = if let Some(history) = super::snmp_history::compile(&plan, warehouse)? {
+        (history.sql, history.params)
+    } else if read_model.is_some() {
         (String::new(), Vec::new())
     } else if request.mode.as_deref() == Some("starrocks") {
         let compiled =

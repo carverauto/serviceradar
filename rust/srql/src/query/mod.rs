@@ -52,6 +52,7 @@ mod public_endpoints;
 mod rum_beacons;
 mod security_events;
 mod services;
+mod snmp_history;
 mod source_fact_disagreements;
 mod stats_common;
 mod sweep_coverage;

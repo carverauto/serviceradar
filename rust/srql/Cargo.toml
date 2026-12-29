@@ -37,9 +37,14 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
 
 [dev-dependencies]
+criterion = { workspace = true }
 hegeltest = { workspace = true }
 pretty_assertions = { workspace = true }
 serial_test = { workspace = true }
+
+[[bench]]
+name = "snmp_history"
+harness = false
 
 [features]
 # OFF by default, and it must stay off. Enabling it puts openssl-src -- the entire OpenSSL

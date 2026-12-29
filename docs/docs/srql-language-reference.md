@@ -1551,6 +1551,30 @@ schema) cover generic time-series data, including SNMP counters.
 Sortable fields: `timestamp`, `gateway_id`, `metric_name`, `metric_type`,
 `device_id`, `value`.
 
+### Exact SNMP history
+
+For a numeric WALK reading, pass the device ID, the column's base OID and
+the complete row index. For a GET, use the full instance OID and an
+explicitly quoted empty index. Keep the terminal `.0` of a scalar or the
+row suffix of an exact instance GET.
+
+```text
+in:snmp_metrics device_id:"sr:sample" base_oid:1.3.6.1.4.1.32473.1.7 oid_index:"4.2" time:last_24h
+in:snmp_metrics device_id:"sr:sample" base_oid:1.3.6.1.4.1.32473.2.0 oid_index:"" time:last_24h
+```
+
+The first query excludes row `4.20` and rows from other columns with the
+same index. The response preserves the stored `oid`, including any leading
+dot, and returns `base_oid` without that dot. It includes `device_id`,
+`oid_index`, `timestamp`, `metric_name`, `value`, `unit`, `data_type` and
+`snmp_profile_id`. Missing type and profile metadata appear as null.
+
+Use all three selectors with a single exact value each. The query returns
+raw samples for the last hour unless you supply `time:`. It supports
+`sort:timestamp:asc` or `sort:timestamp:desc` (default), `limit:` and cursor
+pagination. For interface queries, keep using `if_index` without these OID
+selectors.
+
 ### gnmi_metrics
 
 `in:gnmi_metrics` (aliases `in:gnmi_metric`, `in:gnmi`, or equivalent
