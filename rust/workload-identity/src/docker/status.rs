@@ -148,6 +148,18 @@ pub async fn collect(socket: &Path, requested: usize) -> Result<Collection> {
     }
 }
 
+async fn inspect(socket: &Path, id: &str) -> Result<ContainerStatus> {
+    docker_read(socket, &format!("/containers/{id}/json"), MAX_DETAIL_BYTES).await
+}
+
+pub(super) async fn running_start(socket: &Path, id: &str) -> Result<Option<String>> {
+    let row = inspect(socket, id).await?;
+    if row.id != id || row.state.status != "running" {
+        return Ok(None);
+    }
+    Ok(row.state.started_at)
+}
+
 async fn collect_bounded(socket: &Path, requested: usize) -> Result<Collection> {
     let limit = requested.min(MAX_CONTAINERS);
     ensure!(limit > 0, "max_identities must be positive");
@@ -160,8 +172,7 @@ async fn collect_bounded(socket: &Path, requested: usize) -> Result<Collection> 
     let listed = ids.len();
     for item in ids.into_iter().take(limit) {
         ensure!(valid_id(&item.id), "invalid Docker container id");
-        let route = format!("/containers/{}/json", item.id);
-        let detail: Result<ContainerStatus> = docker_read(socket, &route, MAX_DETAIL_BYTES).await;
+        let detail = inspect(socket, &item.id).await;
         match detail.and_then(|mut row| {
             ensure!(row.id == item.id, "mismatched Docker container identity");
             let started_at = row.state.started_at.take();

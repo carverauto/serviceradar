@@ -173,18 +173,23 @@ leave `collect_cgroups` off on that host. Direct cgroup collection takes
 precedence over the entire Docker snapshot.
 
 After publishing inventory, the collector samples up to the first 128 running
-containers with valid start times. It reads at most four containers at once,
-with a 3-second timeout and a 1 MiB response limit per request. After 10
-seconds it cancels outstanding reads and keeps completed samples in inventory
-order. Stopped containers remain in inventory. Denied or timed-out requests
-leave gaps. The collector waits at least 10 seconds between refreshes.
+containers with valid start times. After each usable stats reply, it inspects
+that container again to confirm the full ID, running state and start time.
+If the container stopped or restarted, the collector discards the sample
+and leaves inventory intact. The next refresh can establish a new baseline.
+
+At most four containers are sampled at once. Stats and verification share
+a 3-second timeout per container. Each response is limited to 1 MiB. After
+10 seconds the collector cancels outstanding reads and keeps verified samples
+in inventory order. It waits at least 10 seconds between refreshes.
 
 For partial results, the add-on logs counts only. `timeouts` includes reads
 canceled at the 10-second deadline. `request_or_decode_errors` counts failed
 requests and undecodable replies. `invalid_or_empty` counts decoded replies
-with an invalid time, mismatched ID or no usable measurements. `skipped`
-counts running containers left unqueried because of missing or invalid start
-times, the container limit or the deadline.
+with an invalid time, mismatched ID or no usable measurements.
+`unverified_instance` counts re-inspections that could not confirm the same
+running instance. `skipped` counts containers left unqueried because of
+invalid or missing start times, the container limit or the deadline.
 
 The collector writes `resource-metrics.json` (up to 1 MiB) beside `latest.json`.
 CPU time in microseconds and block I/O bytes and operations are cumulative.

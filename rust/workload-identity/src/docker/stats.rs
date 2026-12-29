@@ -1,6 +1,6 @@
 //! One-shot resource readings for running containers selected by docker-status.
 //! Keep them out of inventory so advancing counters never invalidate identity.
-use super::docker_read;
+use super::{docker_read, status};
 use crate::CriContainerLookup;
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use tokio::{
 const MAX_WORKLOADS: usize = 128;
 const MAX_IN_FLIGHT: usize = 4;
 const MAX_STATS_BYTES: u64 = 1024 * 1024;
-const GET_TIMEOUT: Duration = Duration::from_secs(3);
+const SAMPLE_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
@@ -165,6 +165,25 @@ enum Failure {
     Timeout,
     RequestOrDecode,
     InvalidOrEmpty,
+    UnverifiedInstance,
+}
+
+async fn verified_readings(socket: &Path, id: &str, start: u64) -> Result<Readings, Failure> {
+    let path = format!("/containers/{id}/stats?stream=false&one-shot=true");
+    let stats = docker_read::<ContainerStats>(socket, &path, MAX_STATS_BYTES)
+        .await
+        .map_err(|_| Failure::RequestOrDecode)?;
+    let readings = stats.readings(id, start).ok_or(Failure::InvalidOrEmpty)?;
+
+    // Docker keeps the full ID across restarts. A sample from the next run can
+    // have a valid read time yet belong to a different set of counters.
+    let current = status::running_start(socket, id)
+        .await
+        .map_err(|_| Failure::RequestOrDecode)?;
+    if current.as_deref().and_then(unix_nanos) != Some(start) {
+        return Err(Failure::UnverifiedInstance);
+    }
+    Ok(readings)
 }
 
 /// Holds the daemon's per-run start times separately from identity records.
@@ -194,8 +213,8 @@ impl Poll {
         }
     }
 
-    /// Each request owns one socket. The poller alone manages admission,
-    /// deadlines and ordering. A slow peer never blocks a free slot.
+    /// Each task owns one slot and timeout across stats and re-inspection.
+    /// The poller alone manages admission, deadlines and ordering.
     pub async fn collect(mut self, identities: &[CriContainerLookup]) -> Report<'_> {
         let deadline = Instant::now() + POLL_TIMEOUT;
         let mut results = BTreeMap::new();
@@ -204,18 +223,16 @@ impl Poll {
         let mut timeouts = 0;
         let mut errors = 0;
         let mut invalid = 0;
+        let mut unverified = 0;
         let mut requests = identities.iter().enumerate().filter_map(|(index, row)| {
             let start = self.starts.remove(&row.container_id)?;
             let socket = self.socket.clone();
             let id = row.container_id.clone();
             Some(async move {
-                let path = format!("/containers/{id}/stats?stream=false&one-shot=true");
-                let request = docker_read::<ContainerStats>(&socket, &path, MAX_STATS_BYTES);
-                let stats = timeout_at(deadline.min(Instant::now() + GET_TIMEOUT), request)
+                let until = deadline.min(Instant::now() + SAMPLE_TIMEOUT);
+                let readings = timeout_at(until, verified_readings(&socket, &id, start))
                     .await
-                    .map_err(|_| Failure::Timeout)?
-                    .map_err(|_| Failure::RequestOrDecode)?;
-                let readings = stats.readings(&id, start).ok_or(Failure::InvalidOrEmpty)?;
+                    .map_err(|_| Failure::Timeout)??;
                 Ok((index, start, readings))
             })
         });
@@ -234,6 +251,7 @@ impl Poll {
                 }
                 Err(Failure::Timeout) => timeouts += 1,
                 Err(Failure::InvalidOrEmpty) => invalid += 1,
+                Err(Failure::UnverifiedInstance) => unverified += 1,
                 Err(Failure::RequestOrDecode) => errors += 1,
             }
         }
@@ -260,7 +278,7 @@ impl Poll {
             format!(
                 "Docker metrics collected for {} of {} running containers \
                  (timeouts={timeouts}, request_or_decode_errors={errors}, \
-                 invalid_or_empty={invalid}, skipped={skipped})",
+                 invalid_or_empty={invalid}, unverified_instance={unverified}, skipped={skipped})",
                 workloads.len(),
                 self.running,
             )

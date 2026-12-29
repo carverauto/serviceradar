@@ -220,6 +220,10 @@ async fn accept_stats(listener: &UnixListener, count: usize) -> Vec<(String, Uni
             let (mut stream, _) = listener.accept().await.unwrap();
             let headers = request_headers(&mut stream).await;
             let id = headers.split('/').nth(2).unwrap().to_owned();
+            assert_eq!(
+                headers.lines().next().unwrap(),
+                format!("GET /containers/{id}/stats?stream=false&one-shot=true HTTP/1.1")
+            );
             active.push((id, stream));
         }
         active
@@ -228,14 +232,42 @@ async fn accept_stats(listener: &UnixListener, count: usize) -> Vec<(String, Uni
     .expect("stats requests must overlap before any replies arrive")
 }
 
-async fn respond_stats((id, mut stream): (String, UnixStream)) {
-    let body =
-        json!({"id":id,"read":"1970-01-01T00:00:02Z","pids_stats":{"current":7}}).to_string();
+async fn send_reply(mut stream: UnixStream, status: u16, body: serde_json::Value) {
+    let body = body.to_string();
     let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(reply.as_bytes()).await.unwrap();
+}
+
+async fn stats_then_inspect(listener: &UnixListener, request: (String, UnixStream)) -> UnixStream {
+    let (id, stream) = request;
+    send_reply(
+        stream,
+        200,
+        json!({
+            "id":id, "read":"1970-01-01T00:00:02Z", "pids_stats":{"current":7}
+        }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (mut check, _) = listener.accept().await.unwrap();
+        let headers = request_headers(&mut check).await;
+        assert_eq!(
+            headers.lines().next().unwrap(),
+            format!("GET /containers/{id}/json HTTP/1.1")
+        );
+        check
+    })
+    .await
+    .expect("after stats, verify the same container")
+}
+
+async fn respond_stats(listener: &UnixListener, request: (String, UnixStream)) {
+    let mut row = example(&request.0, "running");
+    row["State"]["StartedAt"] = json!("1970-01-01T00:00:01Z");
+    send_reply(stats_then_inspect(listener, request).await, 200, row).await;
 }
 
 #[tokio::test]
@@ -253,10 +285,10 @@ async fn stats_reads_overlap_within_a_fixed_bound_and_publish_in_inventory_order
     );
     // Release a slot out of order. The fifth request should immediately fill it.
     active.sort_by(|a, b| a.0.cmp(&b.0));
-    respond_stats(active.pop().unwrap()).await;
-    respond_stats(accept_stats(&listener, 1).await.pop().unwrap()).await;
+    respond_stats(&listener, active.pop().unwrap()).await;
+    respond_stats(&listener, accept_stats(&listener, 1).await.pop().unwrap()).await;
     for request in active.into_iter().rev() {
-        respond_stats(request).await;
+        respond_stats(&listener, request).await;
     }
     let (published, diagnostic) = client.await.unwrap();
     assert!(diagnostic.is_none());
@@ -303,7 +335,7 @@ async fn stalled_stats_reads_close_at_request_and_pass_deadlines() {
         diagnostic.as_deref(),
         Some(
             "Docker metrics collected for 0 of 20 running containers \
-              (timeouts=12, request_or_decode_errors=0, invalid_or_empty=0, skipped=8)"
+              (timeouts=12, request_or_decode_errors=0, invalid_or_empty=0, unverified_instance=0, skipped=8)"
         )
     );
     assert!(
@@ -325,7 +357,7 @@ async fn a_stats_read_in_the_third_second_is_usable() {
     tokio::time::resume();
     // Give the request timer an opportunity to fire before sending the response.
     tokio::time::sleep(Duration::from_millis(10)).await;
-    respond_stats(request).await;
+    respond_stats(&listener, request).await;
     let (results, diagnostic) = client.await.unwrap();
     assert!(diagnostic.is_none());
     assert_eq!(results[0]["gauges"]["pids.current"], 7);
@@ -357,14 +389,76 @@ async fn partial_stats_diagnostic_counts_failure_classes_without_response_detail
         );
         stream.write_all(reply.as_bytes()).await.unwrap();
     }
-    respond_stats(accept_stats(&listener, 1).await.pop().unwrap()).await;
+    respond_stats(&listener, accept_stats(&listener, 1).await.pop().unwrap()).await;
     let (results, diagnostic) = client.await.unwrap();
     assert_eq!(results.as_array().unwrap().len(), 1);
     assert_eq!(
         diagnostic.as_deref(),
         Some(
             "Docker metrics collected for 1 of 6 running containers \
-              (timeouts=0, request_or_decode_errors=2, invalid_or_empty=3, skipped=0)"
+              (timeouts=0, request_or_decode_errors=2, invalid_or_empty=3, unverified_instance=0, skipped=0)"
         )
     );
+}
+
+#[tokio::test]
+async fn stats_must_belong_to_the_same_running_instance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("stats.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = poll_containers(&socket, 4);
+    let requests = accept_stats(&listener, 4).await;
+    for (i, request) in requests.into_iter().enumerate() {
+        let mut row = example(&request.0, "running");
+        row["State"]["StartedAt"] = json!("1970-01-01T00:00:01Z");
+        match i {
+            0 => row["State"]["Status"] = json!("exited"),
+            1 => row["Id"] = json!("e".repeat(64)),
+            2 => row["State"]["StartedAt"] = json!(null),
+            _ => {}
+        }
+        let inspect = stats_then_inspect(&listener, request).await;
+        send_reply(inspect, if i == 3 { 404 } else { 200 }, row).await;
+    }
+    let (results, diagnostic) = client.await.unwrap();
+    assert_eq!(results, json!([]));
+    assert_eq!(
+        diagnostic.as_deref(),
+        Some(
+            "Docker metrics collected for 0 of 4 running containers \
+              (timeouts=0, request_or_decode_errors=1, invalid_or_empty=0, unverified_instance=3, skipped=0)"
+        )
+    );
+}
+
+#[tokio::test]
+async fn reinspection_uses_the_original_slot_and_remaining_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("stats.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = poll_containers(&socket, 5);
+    let mut active = accept_stats(&listener, 4).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    let mut inspect = stats_then_inspect(&listener, active.pop().unwrap()).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), listener.accept())
+            .await
+            .is_err(),
+        "a re-inspection must still occupy one slot"
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1_100)).await;
+    tokio::time::resume();
+    let closed = tokio::time::timeout(Duration::from_millis(300), inspect.read(&mut [0u8; 1]))
+        .await
+        .expect("re-inspection cannot restart the three-second timeout")
+        .unwrap();
+    assert_eq!(closed, 0);
+    respond_stats(&listener, accept_stats(&listener, 1).await.pop().unwrap()).await;
+    let (results, diagnostic) = client.await.unwrap();
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["container_id"], format!("{:064x}", 5));
+    assert!(diagnostic.unwrap().contains("timeouts=4,"));
 }

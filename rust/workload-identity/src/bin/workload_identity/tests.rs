@@ -223,6 +223,68 @@ mod docker_status_tests {
     }
 
     #[tokio::test]
+    async fn restart_during_sampling_preserves_inventory_and_discards_the_unverified_reading() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg: Config = serde_json::from_str(
+            r#"{"runtime":{"type":"docker-status"},"collect_docker_metrics":true}"#,
+        )
+        .unwrap();
+        cfg.root = Some(root.path().to_owned());
+        cfg.spool_dir = root.path().to_owned();
+        let mut start = "1970-01-01T00:00:01.000000001Z";
+        let id = "f".repeat(64);
+        let server = serve(&root.path().join("run/docker.sock"), move |path| {
+            if path == "/containers/json?all=true" {
+                return (200, json!([{"Id":id}]).to_string());
+            }
+            if path == format!("/containers/{id}/json") {
+                return (
+                    200,
+                    json!({
+                        "Id":id, "Name":"/worker",
+                        "State":{"Status":"running","StartedAt":start}
+                    })
+                    .to_string(),
+                );
+            }
+            assert_eq!(
+                path,
+                format!("/containers/{id}/stats?stream=false&one-shot=true")
+            );
+            start = "1970-01-01T00:00:01.000000002Z";
+            (
+                200,
+                json!({
+                    "id":id, "read":"1970-01-01T00:00:02Z",
+                    "cpu_stats":{"cpu_usage":{"total_usage":7000}}
+                })
+                .to_string(),
+            )
+        });
+
+        let metrics = || {
+            let bytes = fs::read(root.path().join("resource-metrics.json")).unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        collect_once(&cfg).await.unwrap();
+        let inventory = read_snapshot(root.path());
+        assert_eq!(inventory["count"], 1);
+        assert_eq!(metrics()["workloads"], json!([]));
+        collect_once(&cfg).await.unwrap();
+        assert_eq!(
+            read_snapshot(root.path())["identities"],
+            inventory["identities"]
+        );
+        let stable = metrics();
+        assert_eq!(
+            stable["workloads"][0]["reset_anchor"],
+            format!("{}:1000000002", "f".repeat(64))
+        );
+        assert_eq!(stable["workloads"][0]["counters"]["cpu.usage_usec"], 7);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn more_than_128_metrics_targets_keeps_complete_inventory() {
         let root = tempfile::tempdir().unwrap();
         let mut cfg: Config = serde_json::from_str(
