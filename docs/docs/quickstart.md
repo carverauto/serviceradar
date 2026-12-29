@@ -41,13 +41,35 @@ Wait until `cnpg`, `dgraph`, `core-elx`, `agent-gateway`, `agent`, `web-ng`, and
 
 ### Option B: Kubernetes (Helm OCI)
 
+#### 1. Cluster administrator prepares the namespace
+
+- Create the release namespace with `kubectl create namespace serviceradar` if it is missing.
+- Install the [CloudNativePG operator](https://github.com/cloudnative-pg/charts/tree/main/charts/cloudnative-pg) with its CRDs and RBAC if the cluster does not already have it. Verify that it watches `serviceradar`. Run `kubectl api-resources --api-group=postgresql.cnpg.io` and check for namespaced `Cluster` and `Pooler` resources at `postgresql.cnpg.io/v1`.
+- Provide the `encrypted` StorageClass for CNPG and NATS or set `global.storage.encryptedStorageClassName` to your encrypted class. Agent and Dgraph claims use the default class. The agent gateway requests a `LoadBalancer` Service by default.
+- Grant the installer permission in `serviceradar` to manage those CNPG resources, Deployments, StatefulSets, Jobs, Services, ConfigMaps, Secrets, PVCs, NetworkPolicies, PodDisruptionBudgets, ServiceAccounts, Roles and RoleBindings. The installer must be able to grant the chart's ServiceAccounts access to read Pods, Services and Endpoints, manage bootstrap Secrets and scale Deployments on upgrade.
+
+#### 2. Namespace installer deploys ServiceRadar
+
+Use the namespace the administrator prepared. Leave `cnpg.namespace` and `dgraph.namespaceOverride` unset. The following options are off by default and can require privileges outside the release namespace.
+
+| Option | Extra access when enabled |
+| --- | --- |
+| `k8sInventory.enabled`, `trivySidecar.enabled` | Each creates a ClusterRole and ClusterRoleBinding. |
+| `gatewayApi.enabled` | Managed mode creates a cluster-wide GatewayClass and requires Gateway API and Envoy Gateway. |
+| `dgraph.backups.nfs.enabled` | Full or incremental NFS backups create a PersistentVolume. |
+| `networkPolicy.enabled`, `networkPolicy.calicoLogDenied.enabled` | With `networkPolicy.egress.allowKubeAPIServer=true` (default), Helm reads the `kubernetes` Service and Endpoints in `default`. |
+
+Keep Helm hooks enabled. They need DNS and Kubernetes API access to generate Secrets, certificates and NATS credentials. Post-install hooks initialize Dgraph. If you enable network policies, set `networkPolicy.ingress.cnpgOperator.namespace` to the operator's namespace (default `cnpg-system`).
+
+To apply your own settings, append `-f my-values.yaml` to the install command.
+
 ```bash
-helm show chart oci://ghcr.io/carverauto/charts/serviceradar | grep '^version'
-helm upgrade --install serviceradar oci://ghcr.io/carverauto/charts/serviceradar \
-  --version <chart-version> -n serviceradar --create-namespace -f my-values.yaml
+chart=oci://ghcr.io/carverauto/charts/serviceradar
+version=$(helm show chart "$chart" | awk '/^version:/ {print $2}')
+helm upgrade --install serviceradar "$chart" -n serviceradar --version "${version:?Check the chart version}"
 ```
 
-Leave `global.imageTag` unset so every first-party image (except digest-pinned `serviceradar-cnpg`) matches `--version`. See [Helm Configuration](./helm-configuration.md) for production values and [StarRocks](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md) if you plan to collect NetFlow/sFlow/IPFIX.
+Leave `global.imageTag` unset to use the chart's matching images. See [Helm Configuration](./helm-configuration.md) for production values and [StarRocks](https://github.com/carverauto/serviceradar/blob/staging/k8s/starrocks/README.md) if you plan to collect NetFlow/sFlow/IPFIX.
 
 ### Option C: ServiceRadar Cloud
 
