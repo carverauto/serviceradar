@@ -221,6 +221,8 @@ config :serviceradar_core,
   nats_enabled: false,
   service_heartbeat_enabled: false,
   state_monitor_enabled: false,
+  # FleetKeeper's periodic database reads run outside the test sandbox.
+  vulnerability_fleet_keeper_enabled: false,
   event_batcher_enabled: false,
   health_check_runner_enabled: false,
   health_check_registrar_enabled: false
