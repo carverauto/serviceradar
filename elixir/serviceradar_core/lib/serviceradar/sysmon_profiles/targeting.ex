@@ -26,8 +26,8 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
   @items "\\s*#{@item}(?:\\s*,\\s*#{@item})*\\s*"
   @value ~r/\A(?:#{@item}|\(#{@items}\)|\[#{@items}\])\z/u
   @order_clause ~S/[a-z_][a-z0-9_.-]*(?:\s*:(?:asc|desc))?/
-  @order_clauses "\\s*#{@order_clause}(?:\\s*,\\s*#{@order_clause})*\\s*"
-  @order_token ~r/\A(?:sort|order):(["']?)#{@order_clauses}\1\z/iu
+  @order_clauses ~r/\A\s*#{@order_clause}(?:\s*,\s*#{@order_clause})*\s*\z/iu
+  @quoted_order ~r/\A(["'])((?:(?!\1)[^\\]|\\.)+)\1\z/su
 
   @spec preview(term(), term()) :: {:ok, non_neg_integer()} | {:error, String.t() | Ash.Error.t()}
   def preview(query, actor) do
@@ -109,7 +109,7 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
     tokens = DeviceHostnameRdns.srql_tokens(normalized)
 
     terms =
-      if filters == [], do: tokens, else: Enum.reject(tokens, &Regex.match?(@order_token, &1))
+      if filters == [], do: tokens, else: Enum.reject(tokens, &order_token?/1)
 
     case terms do
       ["in:devices" | tokens] when length(tokens) == length(filters) ->
@@ -122,6 +122,24 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
 
       _ ->
         false
+    end
+  end
+
+  defp order_token?(token) do
+    case String.split(token, ":", parts: 2) do
+      [key, value] ->
+        String.downcase(key) in ["sort", "order"] and
+          Regex.match?(@order_clauses, decode_order_value(value))
+
+      _ ->
+        false
+    end
+  end
+
+  defp decode_order_value(value) do
+    case Regex.run(@quoted_order, value) do
+      [_, _quote, inner] -> Regex.replace(~r/\\(.)/su, inner, fn _, ch -> ch end)
+      nil -> value
     end
   end
 

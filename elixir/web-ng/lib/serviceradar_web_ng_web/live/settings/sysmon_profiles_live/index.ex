@@ -122,7 +122,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   @impl true
   def handle_event("validate_profile", %{"form" => params}, socket) do
     scope = socket.assigns.current_scope
-    params = transform_array_fields(params, original_profile(socket))
+    params = transform_array_fields(params, socket.assigns.selected_profile)
     target_query = Map.get(params, "target_query")
     device_count = count_target_devices(scope, target_query)
     ash_form = Form.validate(socket.assigns.ash_form, params)
@@ -147,7 +147,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   end
 
   def handle_event("save_profile", %{"form" => params}, socket) do
-    params = transform_array_fields(params, original_profile(socket))
+    params = transform_array_fields(params, socket.assigns.selected_profile)
     ash_form = Form.validate(socket.assigns.ash_form, params)
     scope = socket.assigns.current_scope
 
@@ -419,9 +419,6 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   defp current_form_params(ash_form) do
     Map.new(Form.params(ash_form) || %{}, fn {k, v} -> {to_string(k), v} end)
   end
-
-  defp original_profile(%{assigns: %{show_form: :edit_profile, selected_profile: profile}}), do: profile
-  defp original_profile(_socket), do: nil
 
   defp transform_array_fields(params, original) do
     params
