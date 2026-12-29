@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -36,25 +37,38 @@ import (
 )
 
 // Offline fixture access shares the production facade, but never a live writer.
-// Restart appends logs so outage probes retain their original byte offsets.
-func (h *harness) withAgentStorage(t *testing.T, visit func(*agent.RecordSpool)) {
-	t.Helper()
+// Start after Close, including on the first write before any agent has run.
+func (h *harness) withAgentStorage(tb testing.TB, visit func(*agent.RecordSpool)) {
+	tb.Helper()
+	initial := !h.agent.started
 	h.agent.Stop()
+
+	// Never send Hello if the first fixture aborts. Restore an existing
+	// sender even if an offline assertion aborts a later visit.
+	visited := false
 	defer func() {
-		if err := h.agent.Restart(); err != nil {
-			t.Errorf("restart agent after offline storage access: %v", err)
+		if initial && !visited {
+			return
+		}
+		if err := h.agent.Start(); err != nil {
+			if initial {
+				tb.Fatalf("start agent: %v", err)
+			}
+			tb.Errorf("restart agent after offline storage access: %v", err)
 		}
 	}()
+
 	storage, err := openFixtureStorage(h.agent.SpoolDir)
 	if err != nil {
-		t.Fatalf("open agent storage: %v", err)
+		tb.Fatalf("open agent storage: %v", err)
 	}
 	defer func() {
 		if err := storage.Close(); err != nil {
-			t.Errorf("close agent storage: %v", err)
+			tb.Errorf("close agent storage: %v", err)
 		}
 	}()
 	visit(storage)
+	visited = true
 }
 
 func openFixtureStorage(dir string) (*agent.RecordSpool, error) {
@@ -257,7 +271,7 @@ func TestOfflineFixtureAppearsInAgentGenerationInventory(t *testing.T) {
 	}
 }
 
-// The fixture writer depends on Stop reaping the former process and Restart
+// The fixture writer depends on Stop reaping the former process and Start
 // preserving log offsets. A small process exercises those OS boundaries without
 // pretending to exercise the real agent/gateway protocol.
 func TestAgentRestartReapsProcessAndPreservesLogs(t *testing.T) {
@@ -266,11 +280,24 @@ func TestAgentRestartReapsProcessAndPreservesLogs(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho started\nexec sleep 60\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	process := &AgentProcess{binaryPath: binary, workDir: dir, stdoutPath: filepath.Join(dir, "stdout.log"), stderrPath: filepath.Join(dir, "stderr.log")}
+	process, err := PrepareAgent(binary, dir, "127.0.0.1:12345", "gateway.example.test",
+		"fixture-agent", "ca.pem", "agent.pem", "agent-key.pem", agentPollInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer process.Stop()
+	if process.cmd != nil {
+		t.Fatal("agent can send Hello before the fixture registers its identity")
+	}
+	h := &harness{agent: process}
 	for starts := 1; starts <= 2; starts++ {
-		if err := process.Restart(); err != nil {
-			t.Fatal(err)
+		h.withAgentStorage(t, func(*agent.RecordSpool) {
+			if process.cmd != nil {
+				t.Fatal("agent running during offline fixture access")
+			}
+		})
+		if process.cmd == nil {
+			t.Fatal("agent did not start after the spool closed")
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for {
@@ -291,5 +318,118 @@ func TestAgentRestartReapsProcessAndPreservesLogs(t *testing.T) {
 		if command.ProcessState == nil {
 			t.Fatal("Stop returned before reaping the agent")
 		}
+	}
+
+	if err := os.Remove(binary); err != nil {
+		t.Fatal(err)
+	}
+	restartTB, restartReturned := runWithAgentStorage(t, h, func(testing.TB, *agent.RecordSpool) {})
+	if !restartReturned {
+		t.Fatal("later restart failure unexpectedly aborted the test")
+	}
+	if len(restartTB.fatals) != 0 || len(restartTB.errors) != 1 || !strings.Contains(restartTB.errors[0], "restart agent after offline storage access:") {
+		t.Fatalf("later restart failure got fatals=%v errors=%v, want one restart error", restartTB.fatals, restartTB.errors)
+	}
+	if process.cmd != nil {
+		t.Fatal("failed restart left a running command")
+	}
+}
+
+type storageTestTB struct {
+	testing.TB
+	fatals []string
+	errors []string
+}
+
+func (*storageTestTB) Helper() {}
+
+func (tb *storageTestTB) Fatalf(format string, args ...any) {
+	tb.fatals = append(tb.fatals, fmt.Sprintf(format, args...))
+	runtime.Goexit()
+}
+
+func (tb *storageTestTB) Errorf(format string, args ...any) {
+	tb.errors = append(tb.errors, fmt.Sprintf(format, args...))
+}
+
+func runWithAgentStorage(t *testing.T, h *harness, visit func(testing.TB, *agent.RecordSpool)) (*storageTestTB, bool) {
+	t.Helper()
+	tb := &storageTestTB{TB: t}
+	returned := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.withAgentStorage(tb, func(storage *agent.RecordSpool) {
+			visit(tb, storage)
+		})
+		returned = true
+	}()
+	<-done
+	return tb, returned
+}
+
+func TestInitialAgentLaunchFailureIsFatal(t *testing.T) {
+	dir := t.TempDir()
+	missing, err := PrepareAgent(filepath.Join(dir, "missing-agent"), dir, "127.0.0.1:12345",
+		"gateway.example.test", "fixture-agent", "ca.pem", "agent.pem", "agent-key.pem", agentPollInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer missing.Stop()
+
+	tb, returned := runWithAgentStorage(t, &harness{agent: missing}, func(testing.TB, *agent.RecordSpool) {})
+	if returned {
+		t.Fatal("initial launch failure returned instead of aborting fatally")
+	}
+	if len(tb.fatals) != 1 || !strings.Contains(tb.fatals[0], "start agent:") || len(tb.errors) != 0 {
+		t.Fatalf("initial launch failure got fatals=%v errors=%v, want one start fatal", tb.fatals, tb.errors)
+	}
+	if missing.cmd != nil || missing.started {
+		t.Fatalf("failed initial launch mutated state: cmd=%v started=%v", missing.cmd, missing.started)
+	}
+
+	validDir := t.TempDir()
+	binary := filepath.Join(validDir, "agent-lifecycle")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 60\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareAgent(binary, validDir, "127.0.0.1:12345", "gateway.example.test",
+		"fixture-agent", "ca.pem", "agent.pem", "agent-key.pem", agentPollInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Stop()
+
+	abortTB, abortReturned := runWithAgentStorage(t, &harness{agent: prepared}, func(tb testing.TB, _ *agent.RecordSpool) {
+		tb.Helper()
+		tb.Fatalf("visit failed")
+	})
+	if abortReturned {
+		t.Fatal("aborted initial visit returned")
+	}
+	if len(abortTB.fatals) != 1 || abortTB.fatals[0] != "visit failed" || len(abortTB.errors) != 0 {
+		t.Fatalf("aborted initial visit got fatals=%v errors=%v", abortTB.fatals, abortTB.errors)
+	}
+	if prepared.cmd != nil || prepared.started {
+		t.Fatalf("aborted initial visit started agent: cmd=%v started=%v", prepared.cmd, prepared.started)
+	}
+
+	h := &harness{agent: prepared}
+	h.withAgentStorage(t, func(*agent.RecordSpool) {})
+	if prepared.cmd == nil || !prepared.started {
+		t.Fatalf("initial start failed: cmd=%v started=%v", prepared.cmd, prepared.started)
+	}
+	restartAbortTB, restartAbortReturned := runWithAgentStorage(t, h, func(tb testing.TB, _ *agent.RecordSpool) {
+		tb.Helper()
+		tb.Fatalf("later visit failed")
+	})
+	if restartAbortReturned {
+		t.Fatal("aborted later visit returned")
+	}
+	if len(restartAbortTB.fatals) != 1 || restartAbortTB.fatals[0] != "later visit failed" || len(restartAbortTB.errors) != 0 {
+		t.Fatalf("aborted later visit got fatals=%v errors=%v", restartAbortTB.fatals, restartAbortTB.errors)
+	}
+	if prepared.cmd == nil {
+		t.Fatal("aborted later visit left previously running agent stopped")
 	}
 }

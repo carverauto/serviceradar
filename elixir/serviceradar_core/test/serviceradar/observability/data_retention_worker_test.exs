@@ -28,7 +28,7 @@ defmodule ServiceRadar.Observability.DataRetentionWorkerTest do
     assert hypertable_drop_after("ocsf_events") == "14 days"
   end
 
-  test "worker reconciles default and configured retention and chunk intervals for high-volume hypertables" do
+  test "worker reconciles default retention and chunk intervals for high-volume hypertables" do
     log =
       capture_log(fn ->
         assert :ok = DataRetentionWorker.reconcile_timescale_tables([])
@@ -47,7 +47,11 @@ defmodule ServiceRadar.Observability.DataRetentionWorkerTest do
       assert hypertable_drop_after(table) == expected_drop_after, table
       assert chunk_interval_hours(table) == expected_chunk_hours, table
     end
+  end
 
+  # A second reconciliation in the same sandbox would still hold the default
+  # policy locks while waiting for a running Timescale refresh job to finish.
+  test "worker reconciles configured retention and chunk intervals for high-volume hypertables" do
     override_log =
       capture_log(fn ->
         assert :ok =

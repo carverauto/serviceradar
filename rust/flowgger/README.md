@@ -46,17 +46,50 @@ messages and their encoded payload bytes. Set the count to `1` for serial
 publishing. Both values must be positive integers. A record larger than the byte
 budget fails the output explicitly rather than waiting forever or being dropped.
 
-These limits apply **per `nats_threads` worker**, including records waiting for
-retry. Each worker still owns a connection and stream reconciliation. A retry
-retains its original message ID, payload and admission slot; reconnects within a
-worker are coordinated. Concurrent publishing does not guarantee completion order.
-Closing the input queue drains pending publishes before flushing. An ambiguous
-ACK failure is retried only within the stream's duplicate window; send failures
-before possible persistence retain the configured connection retry policy.
+These limits apply **per `nats_threads` worker**, including batches waiting for
+retry. Each worker opens two NATS connections. The control connection checks
+the stream and reads its duplicate window. The shared Rust `jetstream-push`
+publisher sends the encoded bytes on a dedicated connection. Each connection
+verifies its own broker when managed certificate policy is active.
 
-A fatal output error still stops the collector. Records already admitted get one
-`output.nats_timeout` to be acknowledged first; the error then reports how many
-were abandoned. Records still in the input queue are not published.
+Set `output.nats_url` to one or more comma-separated broker addresses using
+`nats://` or `tls://` and a nonzero port. A trailing slash is allowed. Omit
+inline credentials, non-root paths, queries and fragments.
+
+For authentication, use `output.nats_creds_file` or supply both
+`output.nats_tls_cert` and `output.nats_tls_key`. TLS requires
+`output.nats_tls_ca_file`. Managed certificate policy requires all three TLS
+files. If you set `output.nats_cert_policy_local_leaf_file`, also set
+`output.nats_cert_policy_file` and specify exactly one broker whose host and
+port match the enrolled local leaf binding.
+
+Use absolute paths without `..` for the policy and local leaf binding.
+On Unix, both must be regular files. The files and their parent directories
+must be owned by root and must not allow group or other users to write.
+Flowgger stops connection attempts on violations of these rules. A missing
+file remains retryable under `output.nats_connect_attempts`.
+
+Use 1 to 128 printable ASCII characters without whitespace or `.`, `*`, `>`,
+`/`, and `\` for `output.nats_stream` (default `events`) and, if set,
+`output.nats_domain`.
+Set `output.nats_threads` to a positive worker count (default `1`).
+Use nonnegative retry counts and delays. Setting `output.nats_connect_attempts`
+to `0` (the default) allows unlimited retries. Set `output.nats_timeout` to a
+positive number of milliseconds (default `30000`). Flowgger rejects invalid broker addresses,
+binding mismatches and violations of these limits before connecting or
+changing the stream, even with unlimited connection retries.
+
+Retries retain the original message ID, payload, ruleset header (if present)
+and admission slot. Each worker coordinates reconnects and drains pending
+publishes when the input queue closes. Acknowledgments can arrive out of order.
+After the first possible write, the worker allows up to 90 seconds for retries,
+reserving a full publish timeout within the stream's duplicate window.
+Failures before a possible write follow the configured connection retry policy.
+
+A fatal output error stops the collector. The worker stops reading the input
+queue and allows one `output.nats_timeout` to drain admitted batches, including
+the open batch. If the deadline expires, the error reports the number of pending
+and staged batches, even though the message labels them as records.
 
 To compare windows on a workstation, run the synthetic benchmark once per
 window. It needs `nats-server` on `PATH` or in `NATS_SERVER_BIN`, and reports
@@ -67,19 +100,22 @@ cargo run --release --features nats-output --example publish_window_bench -- \
     --window 1 --records 200000 --bytes 256
 ```
 
-The limits cover pending encoded payloads, not total process memory. Each worker
-also has a one-entry async queue, at most one record held by its blocking bridge,
-and at most one encoded record staged for byte admission. The upstream Flowgger
-record queue and client/TLS buffers have their own memory costs. One persistent
-bridge thread per worker keeps an idle synchronous queue off the Tokio runtime.
+The byte limit covers encoded payloads awaiting acknowledgment. Each worker
+can also hold one staged batch and an open batch. The upstream record queue,
+control connection and TLS buffers have separate memory costs. Workers read
+buffered records directly and poll pending publishes between reads. A dedicated
+thread handles a blocking read when the queue is empty or another worker holds
+it. Each worker can have only one such read outstanding.
 
 ## Normalized batches
 
 The NATS output sends OTLP `ExportLogsServiceRequest` batches on
 `logs.normalized.syslog`. This is the only accepted `output.nats_subject`. Each
-message carries `Content-Type: application/x-protobuf`, a `Nats-Msg-Id` and
-`Sr-Log-Schema: otlp-normalized-v1`. While the first rule bundle is loading,
-the built-in mapping supplies the columns and `Sr-Ruleset-Id` is absent.
+message carries `Content-Type: application/x-protobuf`, `Nats-Msg-Id`,
+`Nats-Expected-Stream` and `Sr-Log-Schema: otlp-normalized-v1`. The publisher
+checks the stream and any configured `output.nats_domain` on acknowledgments.
+While the first rule bundle loads, the built-in mapping supplies the columns
+and `Sr-Ruleset-Id` is absent.
 Once rules are active, their digest identifies each batch. Changing the
 digest closes the current batch. `output.fields` supplies constant fields to
 rules. The transport supplies `_remote_addr`.
@@ -87,10 +123,7 @@ rules. The transport supplies `_remote_addr`.
 A batch closes at `output.nats_batch_max_records` records (default
 `256`), `output.nats_batch_max_bytes` bytes (default `262144`, capped at
 `output.nats_max_inflight_bytes`) or `output.nats_batch_max_age_ms` after its
-first record (default `100`). All three must be positive integers. A batch is
-retried with the bytes and message ID it was first sent with, and an open batch
-is published within the same drain as other admitted records when the output
-fails.
+first record (default `100`). All three must be positive integers.
 
 ## Support
 This fork is maintained for ServiceRadar. We welcome contributions aligned with this use case but cannot support other applications.

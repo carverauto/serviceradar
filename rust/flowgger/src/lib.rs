@@ -5,6 +5,10 @@ extern crate may;
 #[cfg(feature = "capnp-recompile")]
 pub mod record_capnp;
 
+#[cfg(all(test, feature = "nats-output"))]
+#[path = "../../jetstream-push/tests/support/allocations.rs"]
+mod allocations;
+
 pub mod flowgger;
 
 pub use flowgger::{DEFAULT_SYSLOG_LISTEN, health_tls_config, start_pipeline};

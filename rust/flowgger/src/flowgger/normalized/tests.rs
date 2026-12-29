@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 mod bench;
+pub(crate) use bench::criterion;
 mod props;
 mod provenance;
 

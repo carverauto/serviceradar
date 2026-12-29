@@ -4,9 +4,9 @@ use anyhow::{Result, anyhow};
 use std::sync::Arc;
 
 use async_nats::{Client, ConnectOptions, jetstream};
-use jetstream_push::{PeerAuthorizer, PushClient, PushClientOptions, worker::parse_endpoint_specs};
+use jetstream_push::PushClient;
 use log::{debug, error, info, warn};
-use serviceradar_cert_policy::nats::PeerGuard;
+use serviceradar_cert_policy::push::PushEndpoint;
 
 use super::stream::ensure_stream;
 use super::{NATSConfig, NATSOutput};
@@ -16,22 +16,6 @@ type ConnectionLease = (
     u64,
     Option<Arc<serviceradar_cert_policy::nats::Guard>>,
 );
-
-struct CertPolicyPeer(PeerGuard);
-
-impl PeerAuthorizer for CertPolicyPeer {
-    fn ensure_authorized(&self) -> std::result::Result<(), String> {
-        self.0.ensure_authorized().map_err(|e| e.to_string())
-    }
-
-    fn on_disconnect(&self) {
-        self.0.clear_peer();
-    }
-
-    fn refresh_policy(&self) {
-        self.0.refresh_policy();
-    }
-}
 
 #[derive(Default)]
 pub(super) struct ConnectionState {
@@ -96,40 +80,16 @@ impl NATSOutput {
         config: &NATSConfig,
         cert_policy: Option<&serviceradar_cert_policy::nats::Guard>,
     ) -> Result<PushClient> {
-        let (managed_tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) =
-            if let Some(guard) = cert_policy {
-                let ca = config
-                    .tls_ca
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("managed NATS TLS requires a CA file"))?;
-                let cert = config
-                    .tls_cert
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("managed NATS TLS requires a client certificate"))?;
-                let key = config
-                    .tls_key
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("managed NATS TLS requires a private key"))?;
-                let (tls, peer_guard) = guard
-                    .peer_tls(&config.url, ca, cert, key)
-                    .map_err(anyhow::Error::from_boxed)?;
-                (Some(tls), Some(Arc::new(CertPolicyPeer(peer_guard))))
-            } else {
-                (None, None)
-            };
-
-        let endpoints = parse_endpoint_specs(
-            &config.url,
-            config.creds_file.as_deref(),
-            false,
-            false,
-            config.tls_ca.as_deref(),
-            config.tls_cert.as_deref(),
-            config.tls_key.as_deref(),
-            managed_tls,
-        )?;
-        let opts = PushClientOptions::new("otel-js-push", endpoints, config.timeout)
-            .with_authorizer(authorizer);
+        let opts = PushEndpoint {
+            url: &config.url,
+            creds_file: config.creds_file.as_deref(),
+            ca_file: config.tls_ca.as_deref(),
+            cert_file: config.tls_cert.as_deref(),
+            key_file: config.tls_key.as_deref(),
+        }
+        .validate(cert_policy.is_some())?
+        .options("otel-js-push", config.timeout, cert_policy)
+        .map_err(anyhow::Error::from_boxed)?;
         Ok(PushClient::connect(opts).await?)
     }
 

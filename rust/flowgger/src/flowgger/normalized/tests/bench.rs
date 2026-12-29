@@ -44,7 +44,7 @@ fn bundled_syslog_rules() -> Vec<(String, String)> {
         .collect()
 }
 
-fn criterion() -> Criterion {
+pub(crate) fn criterion() -> Criterion {
     let seconds = std::env::var("FLOWGGER_BENCH_SECONDS")
         .ok()
         .and_then(|seconds| seconds.parse().ok())

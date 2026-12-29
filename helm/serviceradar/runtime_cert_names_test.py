@@ -7,51 +7,40 @@ other certificate: under NATS certificate authorization every client
 certificate is admitted by its recorded fingerprint, so a fleet-wide reissue
 to change one server certificate is a needless risk.
 
-The script is the chart's own files/generate-certs.sh, rendered here for the
-template expressions it contains. An expression this renderer does not know
-fails the test rather than being dropped.
+Render the generator ConfigMap with the chart's own helpers so changes to
+collector enrollment and other feature gates reach the script under test.
 """
+from functools import cache
 import hashlib
 import os
-import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).parent / "files" / "generate-certs.sh"
+from chart_render import render_document
+
 LEAF_HOST = "leaf.example.com"
-GATEWAY_HOST = "gateway.example.com"
 
 
-def render(leaf_host="", gateway_host="", media_worker=False):
-    text = SCRIPT.read_text(encoding="utf-8")
-    text = text.replace("{{ .Release.Namespace }}", "example")
-    text = text.replace(
-        '{{ include "serviceradar.natsLeafCertSans" . }}',
-        f",DNS:{leaf_host}" if leaf_host else "",
+@cache
+def render(leaf_host="", media_worker=False, enrolled=False):
+    overrides = {"vantage.enabled": media_worker}
+    if leaf_host:
+        overrides["nats.leafnodes.tls.extraDnsNames"] = [leaf_host]
+    if enrolled:
+        overrides["collectors.enrollment.mode"] = "enrolled"
+    scripts = render_document(
+        "templates/cert-scripts-configmap.yaml",
+        overrides,
+        namespace="example",
+        kind="ConfigMap",
+        name="serviceradar-cert-scripts",
     )
-    text = re.sub(
-        r"\{\{- if \.Values\.agentGateway\.publicHostname \}\}(.*?)\{\{- end \}\}",
-        lambda m: m.group(1) if gateway_host else "",
-        text,
-    )
-    text = text.replace("{{ .Values.agentGateway.publicHostname }}", gateway_host)
-    text = re.sub(
-        r'\n?\{\{- if eq \(include "serviceradar\.vantageEnabled" \.\) "true" \}\}(.*?)\n?\{\{- end \}\}',
-        lambda m: m.group(1) if media_worker else "",
-        text,
-        flags=re.DOTALL,
-    )
-    text = re.sub(
-        r'\{\{- if eq \(include "serviceradar\.boolDefaultTrue" \(list \(default \(dict\) \.Values\.telemetryWriter\) "enabled"\)\) "true" \}\}(.*?)\{\{- end \}\}',
-        r"\1",
-        text,
-        flags=re.DOTALL,
-    )
-    if "{{" in text:
-        raise AssertionError("generate-certs.sh has a template expression this test does not render")
-    return text
+    script = scripts["data"]["generate-certs.sh"]
+    if "{{" in script:
+        raise AssertionError("unrendered template expression in generate-certs.sh")
+    return script
 
 
 def run(cert_dir, script, **env):
@@ -95,6 +84,18 @@ class RuntimeCertNamesTest(unittest.TestCase):
         self.certs = Path(self.tmp.name) / "certs"
         run(self.certs, render())
         self.issued = digests(self.certs)
+
+    def test_enrolled_collectors_do_not_receive_static_keypairs(self):
+        enrolled = self.certs.parent / "enrolled"
+        run(enrolled, render(enrolled=True))
+        issued = digests(enrolled)
+        for name in ("core", "nats", "telemetry-writer"):
+            self.assertIn(f"{name}.pem", issued)
+            self.assertIn(f"{name}-key.pem", issued)
+        for name in ("log-collector", "flow-collector", "bmp-collector", "trivy-sidecar", "k8s-inventory", "trapd"):
+            for filename in (f"{name}.pem", f"{name}-key.pem"):
+                self.assertIn(filename, self.issued)
+                self.assertNotIn(filename, issued)
 
     def test_unchanged_names_reissue_nothing(self):
         self.assertEqual(run(self.certs, render(), NAMES_ONLY="true"), [])

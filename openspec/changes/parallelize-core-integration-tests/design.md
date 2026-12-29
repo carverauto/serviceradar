@@ -286,11 +286,11 @@ owner, and leaves that serial owner's trigger enabled.
 The shared-owner path legitimately multiplexes cooperating processes through one sandbox owner,
 so bursts can queue at that ownership proxy even while the Repo pool still has capacity. The
 default 50 ms queue bound is too short for that supported path: the focused regression observes a
-waiting query being dropped after roughly 984 ms under sustained concurrent checkouts. The test
-Repo therefore uses finite 1,000 ms `queue_target` and `queue_interval` defaults, preserves the
-existing environment overrides and pool sizes, and must pass both that focused RED/GREEN regression
-and a complete fixed-lane wave. This is a measured bound, not a general timeout ratchet; it must
-not be raised toward the 20-second checkout timeout to conceal starvation or lost ownership.
+waiting query being dropped after roughly 984 ms under sustained concurrent checkouts. Integration
+lanes inherit the finite `queue_target` and `queue_interval` defaults and environment overrides from
+[Core's test configuration](../../../elixir/serviceradar_core/config/test.exs). Keep pool sizes
+unchanged and verify both the focused regression and a complete fixed-lane wave. Do not raise the
+queue bound toward the 20-second checkout timeout to conceal starvation or lost ownership.
 
 The current `with_repo_owner/1` shared-owner helper cannot enforce that rule because it receives no
 ExUnit context. It is replaced by `with_repo_owner(context, fun)`, which requires the caller's test

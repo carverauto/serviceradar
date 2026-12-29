@@ -9,7 +9,7 @@ path = "src/lib.rs"
 doctest = false
 
 [dependencies]
-serviceradar-cert-policy = { path = "../cert-policy" }
+serviceradar-cert-policy = { path = "../cert-policy", features = ["jetstream-push"] }
 addon-sdk = { path = "../addon-sdk" }
 anyhow = { workspace = true }
 async-nats = { workspace = true }

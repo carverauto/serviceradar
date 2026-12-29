@@ -42,13 +42,54 @@ defmodule ServiceRadar.Edge.CollectorPackage do
   alias ServiceRadar.Changes.AfterAction
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadar.Edge.PubSub
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
 
-  @package_fields [:collector_type, :site, :hostname, :config_overrides, :edge_site_id]
+  @manage_check {ActorHasPermission, permission: "settings.edge.manage"}
+
+  @collector_types [
+    :log_collector,
+    :flowgger,
+    :otel,
+    :flow_collector,
+    :netflow,
+    :sflow,
+    :trapd,
+    :bmp,
+    :gnmi,
+    :k8s_inventory,
+    :trivy_sidecar,
+    :falcosidekick
+  ]
+
+  @package_fields [
+    :collector_type,
+    :site,
+    :hostname,
+    :config_overrides,
+    :metadata,
+    :edge_site_id,
+    :deployment_mode,
+    :attestation_mode,
+    :workload_identity
+  ]
+
+  @attested_fields [
+    :collector_type,
+    :site,
+    :hostname,
+    :deployment_mode,
+    :attestation_mode,
+    :workload_identity,
+    :config_overrides,
+    :metadata,
+    :edge_site_id
+  ]
 
   postgres do
     table "collector_packages"
     repo ServiceRadar.Repo
     schema "platform"
+    identity_wheres_to_sql unique_workload_identity: "workload_identity IS NOT NULL"
   end
 
   state_machine do
@@ -66,6 +107,8 @@ defmodule ServiceRadar.Edge.CollectorPackage do
       transition :revoke,
         from: [:pending, :provisioning, :ready, :downloaded, :installed],
         to: :revoked
+
+      transition :reenroll, from: :revoked, to: :installed
     end
   end
 
@@ -171,6 +214,45 @@ defmodule ServiceRadar.Edge.CollectorPackage do
 
           # Enqueue async provisioning
           ServiceRadar.Edge.Workers.ProvisionCollectorWorker.enqueue(package.id)
+        end)
+      end
+    end
+
+    create :create_attested do
+      description "Create or bind an attested logical collector package without legacy provisioning"
+      accept @attested_fields
+      upsert? true
+      upsert_identity :unique_workload_identity
+      upsert_fields [:hostname, :metadata]
+
+      argument :user_name, :string do
+        allow_nil? true
+        description "Optional custom user name for the logical collector"
+      end
+
+      change fn changeset, _context ->
+        collector_type = Ash.Changeset.get_attribute(changeset, :collector_type)
+        site = Ash.Changeset.get_attribute(changeset, :site) || "default"
+
+        user_name =
+          case Ash.Changeset.get_argument(changeset, :user_name) do
+            name when is_binary(name) and name != "" ->
+              name
+
+            _ ->
+              random_suffix = 4 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+              "#{collector_type}-#{site}-#{random_suffix}"
+          end
+
+        changeset
+        |> Ash.Changeset.change_attribute(:user_name, user_name)
+        |> Ash.Changeset.change_attribute(:status, :installed)
+        |> Ash.Changeset.change_attribute(:installed_at, DateTime.utc_now())
+      end
+
+      change fn changeset, _context ->
+        AfterAction.after_action_result(changeset, fn package ->
+          __MODULE__.broadcast_created(package)
         end)
       end
     end
@@ -301,14 +383,42 @@ defmodule ServiceRadar.Edge.CollectorPackage do
         end)
       end
     end
+
+    update :reenroll do
+      description "Re-enable a revoked collector package for a new issuance generation"
+      require_atomic? false
+      accept []
+
+      change transition_state(:installed)
+
+      change fn changeset, _context ->
+        old_status = Ash.Changeset.get_data(changeset, :status)
+
+        changeset
+        |> Ash.Changeset.change_attribute(:revoked_at, nil)
+        |> Ash.Changeset.change_attribute(:revoke_reason, nil)
+        |> Ash.Changeset.change_attribute(:installed_at, DateTime.utc_now())
+        |> AfterAction.after_action(fn package ->
+          __MODULE__.broadcast_status_changed(package, old_status, :installed)
+        end)
+      end
+    end
   end
 
   policies do
     import ServiceRadar.Policies
 
     system_bypass()
-    admin_action_type([:read, :create])
-    admin_action(:revoke)
+
+    policy action_type([:read, :create]) do
+      authorize_if is_admin()
+      authorize_if @manage_check
+    end
+
+    policy action([:revoke, :reenroll]) do
+      authorize_if is_admin()
+      authorize_if @manage_check
+    end
   end
 
   changes do
@@ -320,19 +430,31 @@ defmodule ServiceRadar.Edge.CollectorPackage do
     attribute :collector_type, :atom do
       allow_nil? false
       public? true
-
-      constraints one_of: [
-                    :flowgger,
-                    :trapd,
-                    :netflow,
-                    :sflow,
-                    :otel,
-                    :falcosidekick,
-                    :bmp,
-                    :gnmi
-                  ]
-
+      constraints one_of: @collector_types
       description "Type of collector"
+    end
+
+    attribute :deployment_mode, :atom do
+      allow_nil? false
+      default :edge_host
+      public? true
+      constraints one_of: [:kubernetes, :docker_compose, :edge_host, :edge_leaf]
+      description "Runtime deployment mode of the collector"
+    end
+
+    attribute :attestation_mode, :atom do
+      allow_nil? false
+      default :enrollment_token
+      public? true
+      constraints one_of: [:kubernetes_sa, :bootstrap_token, :host_agent, :enrollment_token]
+      description "Attestation mode used to enroll the collector"
+    end
+
+    attribute :workload_identity, :string do
+      allow_nil? true
+      public? true
+
+      description "Deterministic logical identity for attested collectors (e.g. k8s:<ns>:<sa>:<type>)"
     end
 
     attribute :user_name, :string do
@@ -459,6 +581,13 @@ defmodule ServiceRadar.Edge.CollectorPackage do
       description "Collector-specific configuration overrides"
     end
 
+    attribute :metadata, :map do
+      allow_nil? true
+      default %{}
+      public? true
+      description "Collector placement and runtime metadata"
+    end
+
     attribute :edge_site_id, :uuid do
       allow_nil? true
       public? true
@@ -473,6 +602,11 @@ defmodule ServiceRadar.Edge.CollectorPackage do
     has_one :managed_component, ServiceRadar.Edge.ManagedComponent do
       source_attribute :id
       destination_attribute :collector_id
+    end
+
+    has_many :instances, ServiceRadar.Edge.CollectorInstance do
+      source_attribute :id
+      destination_attribute :collector_package_id
     end
 
     belongs_to :nats_credential, NatsCredential do
@@ -499,6 +633,9 @@ defmodule ServiceRadar.Edge.CollectorPackage do
 
   identities do
     identity :unique_user_name, [:user_name]
+
+    identity :unique_workload_identity, [:workload_identity],
+      where: expr(not is_nil(workload_identity))
   end
 
   # PubSub broadcast helpers - delegates to ServiceRadar.Edge.PubSub

@@ -246,6 +246,16 @@ class DocsOnlyCiContractTest(unittest.TestCase):
                         _triggers(filter_patterns or ["**"], ["elixir/web-ng/priv/mcp/srql-cookbook.md"])
                     )
 
+    def test_native_version_gate_covers_otel_publisher_dependencies(self):
+        workflow = self.workflows["native-addon-version-bumps.yml"]
+        events = _push_or_pull_request_filters(workflow)
+        for event in ("push", "pull_request"):
+            for crate in ("jetstream-push", "cert-policy"):
+                for source in ("src/lib.rs", "src/client/engine.rs", "BUILD.bazel", "Cargo.toml"):
+                    path = f"rust/{crate}/{source}"
+                    with self.subTest(event=event, path=path):
+                        self.assertTrue(github_filter_matches(events[event], path))
+
     def test_required_buildbuddy_actions_start_on_every_staging_pull_request(self):
         # BuildBuddy has no path filters: a required action that did not start would leave
         # its status pending forever, so each one triggers on every staging pull request and

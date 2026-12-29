@@ -25,6 +25,7 @@ defmodule ServiceRadarWebNG.DataCase do
   use ExUnit.CaseTemplate
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias ServiceRadarWebNG.TestSupport.WebTestEnv
 
   using do
     quote do
@@ -64,9 +65,29 @@ defmodule ServiceRadarWebNG.DataCase do
   end
 
   def setup_sandbox(tags) do
-    # Use ServiceRadar.Repo directly for sandbox operations (from serviceradar_core)
-    pid = Sandbox.start_owner!(ServiceRadar.Repo, shared: not tags[:async])
+    shared? = not tags[:async]
+    pid = Sandbox.start_owner!(ServiceRadar.Repo, shared: shared?)
+
+    # A plugin assignment can leave an agent config dispatch using this transaction
+    # after the LiveView test returns. ExUnit runs callbacks in reverse order, so
+    # even if the drain fails we still release the owner and restore manual mode.
+    if shared?, do: on_exit(fn -> Sandbox.mode(ServiceRadar.Repo, :manual) end)
     on_exit(fn -> Sandbox.stop_owner(pid) end)
+
+    if shared? do
+      # Device detail loaders share this single connection. Cancelling a sibling
+      # mid-query at the batch deadline can disconnect the sandbox before the
+      # LiveView makes its next query.
+      WebTestEnv.put_env!(:device_task_max_concurrency, 1)
+
+      # Finish the audit outbox insert before this owner releases the checkout.
+      WebTestEnv.put_env!(:serviceradar_core, :audit_writer_async?, false)
+
+      tasks = Code.ensure_loaded!(ServiceRadar.TestSupport.SandboxTasks)
+      on_exit(&tasks.drain_dependency_dispatcher_tasks/0)
+    end
+
+    :ok
   end
 
   # Rows an unboxed test commits without naming them: outbox and other Oban jobs that Ash

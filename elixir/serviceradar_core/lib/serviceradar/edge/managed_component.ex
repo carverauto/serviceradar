@@ -25,17 +25,19 @@ defmodule ServiceRadar.Edge.ManagedComponent do
     "datasvc",
     "zen"
   ]
-  @types @infrastructure_types ++
-           [
-             "agent",
-             "nats-leaf",
-             "log-collector",
-             "flow-collector",
-             "bmp-collector",
-             "gnmi-collector",
-             "trapd",
-             "addon"
-           ]
+  @host_agent_required_types [
+    "agent",
+    "nats-leaf",
+    "log-collector",
+    "flow-collector",
+    "bmp-collector",
+    "gnmi-collector",
+    "k8s-inventory",
+    "trivy-sidecar",
+    "trapd",
+    "addon"
+  ]
+  @types @infrastructure_types ++ @host_agent_required_types
 
   def infrastructure_types, do: @infrastructure_types
   def infrastructure_type?(type), do: type in @infrastructure_types
@@ -63,7 +65,8 @@ defmodule ServiceRadar.Edge.ManagedComponent do
         :host_agent_id,
         :server_hosts,
         :edge_site_id,
-        :collector_id
+        :collector_id,
+        :attestation_mode
       ]
 
       validate attribute_in(:component_type, @types)
@@ -72,16 +75,8 @@ defmodule ServiceRadar.Edge.ManagedComponent do
 
       validate present(:host_agent_id),
         where: [
-          attribute_in(:component_type, [
-            "agent",
-            "nats-leaf",
-            "log-collector",
-            "flow-collector",
-            "bmp-collector",
-            "gnmi-collector",
-            "trapd",
-            "addon"
-          ])
+          attribute_equals(:attestation_mode, :host_agent),
+          attribute_in(:component_type, @host_agent_required_types)
         ]
     end
 
@@ -91,6 +86,7 @@ defmodule ServiceRadar.Edge.ManagedComponent do
       validate attribute_in(:component_type, @infrastructure_types)
       validate InfrastructureNatsPermissions
       change {StampCertificateActor, attribute: :generation_started_by}
+      change set_attribute(:attestation_mode, :infrastructure_adopted)
       change set_attribute(:nats_permissions, arg(:permissions))
     end
 
@@ -137,6 +133,20 @@ defmodule ServiceRadar.Edge.ManagedComponent do
     attribute :component_type, :string do
       allow_nil? false
       public? true
+    end
+
+    attribute :attestation_mode, :atom do
+      allow_nil? false
+      default :host_agent
+      public? true
+
+      constraints one_of: [
+                    :host_agent,
+                    :kubernetes_sa,
+                    :bootstrap_token,
+                    :enrollment_token,
+                    :infrastructure_adopted
+                  ]
     end
 
     attribute :partition_id, :string do

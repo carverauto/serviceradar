@@ -298,6 +298,15 @@ impl TransformOutputs {
         }
     }
 
+    pub(crate) fn truncate_state_and_seen(&mut self, state_len: usize, seen_len: usize) {
+        while self.state_inputs.len() > state_len {
+            if let Some(input) = self.state_inputs.pop() {
+                self.recycle_input(input);
+            }
+        }
+        self.pending_seen_keys.truncate(seen_len);
+    }
+
     pub fn clear(&mut self) {
         while let Some(candidate) = self.candidates.pop() {
             self.recycle_candidate(candidate);

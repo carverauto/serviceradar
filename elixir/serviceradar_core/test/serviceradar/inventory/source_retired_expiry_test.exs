@@ -6,9 +6,9 @@ defmodule ServiceRadar.Inventory.SourceRetiredExpiryTest do
   guard, and the tombstone it leaves is one only an operator restore revives: a sync update that
   reaches it through evidence is withheld.
 
-  Each test marks its own records by setting `source_retired_at` directly (the mark is the
-  pass's input; `SourceRetirementTest` covers how a retirement sets it) and runs passes scoped
-  to its own uids, so it cannot touch another test's rows.
+  Each test sets `source_retired_at` directly and scopes the grace pass to its own uids
+  so it cannot touch another test's rows. `SourceRetirementMarkTest` covers how a
+  retirement sets the mark.
   """
 
   use ServiceRadar.DataCase, async: false

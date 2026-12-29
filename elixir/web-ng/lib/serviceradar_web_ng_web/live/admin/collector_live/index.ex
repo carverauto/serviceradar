@@ -1,20 +1,14 @@
 defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
   @moduledoc """
-  LiveView for managing collector packages.
-
-  This is a single-deployment UI - each instance serves one account.
-  Schema context is implicit from the PostgreSQL search_path.
-
-  Admin view for:
-  - Creating collector packages (flowgger, trapd, netflow, otel, falcosidekick)
-  - Viewing issued NATS credentials
-  - Revoking collector credentials
+  LiveView for the unified Data Collectors control plane across Kubernetes,
+  Docker Compose, edge host, and edge leaf deployments.
   """
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.Edge.CollectorFleet
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.EdgeSite
-  alias ServiceRadar.Edge.NatsCredential
+  alias ServiceRadar.Edge.PubSub, as: EdgeCollectorPubSub
   alias ServiceRadarWebNG.Capabilities
   alias ServiceRadarWebNG.Collectors.PubSub, as: CollectorPubSub
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator
@@ -26,11 +20,34 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
   require Ash.Query
 
   @collector_types [
+    {"Log Collector", :log_collector},
+    {"Syslog (Flowgger)", :flowgger},
+    {"OpenTelemetry", :otel},
+    {"Flow Collector", :flow_collector},
+    {"NetFlow Collector", :netflow},
+    {"sFlow Collector", :sflow},
+    {"SNMP Trap Receiver", :trapd},
+    {"BMP Collector", :bmp},
+    {"gNMI Collector", :gnmi},
+    {"K8s Inventory", :k8s_inventory},
+    {"Trivy Sidecar", :trivy_sidecar},
+    {"Falcosidekick (Falco)", :falcosidekick}
+  ]
+
+  @package_collector_types [
     {"Syslog Collector (Flowgger)", :flowgger},
     {"SNMP Trap Receiver", :trapd},
     {"NetFlow Collector", :netflow},
+    {"sFlow Collector", :sflow},
     {"OpenTelemetry Collector", :otel},
     {"Falcosidekick (Falco)", :falcosidekick}
+  ]
+
+  @deployment_modes [
+    {"Kubernetes", "kubernetes"},
+    {"Docker Compose", "docker_compose"},
+    {"Edge Host", "edge_host"},
+    {"Edge Leaf", "edge_leaf"}
   ]
 
   @impl true
@@ -38,12 +55,10 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "settings.edge.manage") do
-      actor = get_actor(socket)
-
-      # Subscribe to real-time updates for collectors
       if connected?(socket) do
         CollectorPubSub.subscribe_collectors()
         CollectorPubSub.subscribe_nats()
+        Phoenix.PubSub.subscribe(ServiceRadar.PubSub, EdgeCollectorPubSub.collectors_topic())
         Process.send_after(self(), :refresh_deployments, 10_000)
       end
 
@@ -51,6 +66,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
         socket
         |> assign(:page_title, "Collectors")
         |> assign(:collector_types, @collector_types)
+        |> assign(:package_collector_types, @package_collector_types)
+        |> assign(:deployment_modes, @deployment_modes)
         |> assign(:collectors_enabled, Capabilities.collectors_enabled?())
         |> assign(:show_create_modal, false)
         |> assign(:show_details_modal, false)
@@ -59,14 +76,18 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
         |> assign(:created_download_token, nil)
         |> assign(:created_install_command, nil)
         |> assign(:created_install_command_error, nil)
+        |> assign(:filter_mode, nil)
         |> assign(:filter_status, nil)
         |> assign(:filter_type, nil)
-        |> load_account_status(actor)
-        |> assign(packages: [], credentials: [], edge_sites: [])
+        |> load_account_status()
+        |> assign(packages: [], grants: [], edge_sites: [])
 
       socket =
         if connected?(socket) do
-          socket |> load_packages(actor) |> load_credentials(actor) |> load_edge_sites(actor)
+          socket
+          |> load_packages(scope)
+          |> load_grants(scope)
+          |> load_edge_sites(scope)
         else
           socket
         end
@@ -92,17 +113,22 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
   end
 
   defp load_package_details(socket, id) do
-    actor = get_actor(socket)
+    scope = socket.assigns.current_scope
 
-    case get_package(id, actor) do
-      {:ok, package} ->
+    case get_collector_detail(id, scope) do
+      {:ok, collector} ->
         socket
-        |> assign(:selected_package, package)
+        |> assign(:selected_package, collector)
         |> assign(:show_details_modal, true)
 
       {:error, :not_found} ->
         socket
-        |> put_flash(:error, "Package not found")
+        |> put_flash(:error, "Collector not found")
+        |> push_navigate(to: ~p"/admin/collectors")
+
+      {:error, _reason} ->
+        socket
+        |> put_flash(:error, "Failed to load collector details")
         |> push_navigate(to: ~p"/admin/collectors")
     end
   end
@@ -135,7 +161,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
 
   def handle_event("create_package", params, socket) do
     if socket.assigns.collectors_enabled do
-      actor = get_actor(socket)
+      scope = socket.assigns.current_scope
 
       collector_type = params["collector_type"]
       site = params["site"]
@@ -145,7 +171,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
 
       base_url = ServiceRadarWebNGWeb.Endpoint.url()
 
-      case create_package(actor, collector_type, site, hostname, edge_site_id, base_url) do
+      case create_package(scope, collector_type, site, hostname, edge_site_id, base_url) do
         {:ok, package, download_token} ->
           {command, command_error, flash_kind, flash_message} =
             case CollectorBundleGenerator.update_command(package, base_url: base_url) do
@@ -163,7 +189,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
            |> assign(:created_download_token, download_token)
            |> assign(:created_install_command, command)
            |> assign(:created_install_command_error, command_error)
-           |> load_packages(actor)
+           |> load_packages(scope)
            |> put_flash(flash_kind, flash_message)}
 
         {:error, _reason} ->
@@ -175,33 +201,99 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
   end
 
   def handle_event("revoke_package", %{"id" => id}, socket) do
-    actor = get_actor(socket)
+    scope = socket.assigns.current_scope
 
-    case revoke_package(id, actor) do
-      {:ok, _} ->
+    case CollectorFleet.revoke_collector(id, "Revoked from admin UI", scope: scope) do
+      {:ok, _result} ->
         {:noreply,
          socket
          |> assign(:show_details_modal, false)
          |> assign(:selected_package, nil)
-         |> load_packages(actor)
-         |> load_credentials(actor)
-         |> put_flash(:info, "Package revoked")}
+         |> load_packages(scope)
+         |> load_grants(scope)
+         |> put_flash(:info, "Collector revoked")}
 
       {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to revoke package")}
+        {:noreply, put_flash(socket, :error, "Failed to revoke collector")}
+    end
+  end
+
+  def handle_event("reenroll_collector", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    case CollectorFleet.reenroll_collector(id, scope: scope) do
+      {:ok, _result} ->
+        socket =
+          socket
+          |> load_packages(scope)
+          |> load_grants(scope)
+          |> put_flash(:info, "Collector re-enrolled for a new generation")
+
+        socket =
+          if socket.assigns.show_details_modal && socket.assigns.selected_package &&
+               socket.assigns.selected_package.id == id do
+            load_package_details(socket, id)
+          else
+            socket
+          end
+
+        {:noreply, socket}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Failed to re-enroll collector")}
+    end
+  end
+
+  def handle_event("revoke_instance", %{"collector_id" => collector_id, "instance_id" => instance_id}, socket) do
+    scope = socket.assigns.current_scope
+
+    case CollectorFleet.revoke_instance(collector_id, instance_id, "Revoked from admin UI", scope: scope) do
+      {:ok, _result} ->
+        socket =
+          socket
+          |> load_packages(scope)
+          |> load_grants(scope)
+          |> put_flash(:info, "Collector instance revoked")
+
+        socket =
+          if socket.assigns.show_details_modal && socket.assigns.selected_package &&
+               socket.assigns.selected_package.id == collector_id do
+            load_package_details(socket, collector_id)
+          else
+            socket
+          end
+
+        {:noreply, socket}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Failed to revoke collector instance")}
     end
   end
 
   def handle_event("filter", params, socket) do
-    actor = get_actor(socket)
-    status = params["status"]
-    type = params["collector_type"]
+    scope = socket.assigns.current_scope
+
+    mode =
+      if Map.has_key?(params, "deployment_mode"),
+        do: normalize_filter(params["deployment_mode"]),
+        else: socket.assigns.filter_mode
+
+    status =
+      if Map.has_key?(params, "status"),
+        do: normalize_filter(params["status"]),
+        else: socket.assigns.filter_status
+
+    type =
+      if Map.has_key?(params, "collector_type"),
+        do: normalize_filter(params["collector_type"]),
+        else: socket.assigns.filter_type
 
     {:noreply,
      socket
-     |> assign(:filter_status, if(status == "", do: nil, else: status))
-     |> assign(:filter_type, if(type == "", do: nil, else: type))
-     |> load_packages(actor)}
+     |> assign(:filter_mode, mode)
+     |> assign(:filter_status, status)
+     |> assign(:filter_type, type)
+     |> load_packages(scope)}
   end
 
   def handle_event(event, _params, socket) when event in ["copy_command", "copy_token"] do
@@ -222,13 +314,13 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
   end
 
   def handle_event("refresh", _params, socket) do
-    actor = get_actor(socket)
+    scope = socket.assigns.current_scope
 
     {:noreply,
      socket
-     |> load_account_status(actor)
-     |> load_packages(actor)
-     |> load_credentials(actor)}
+     |> load_account_status()
+     |> load_packages(scope)
+     |> load_grants(scope)}
   end
 
   # PubSub event handlers for real-time updates
@@ -236,8 +328,31 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
   @impl true
   def handle_info(:refresh_deployments, socket) do
     Process.send_after(self(), :refresh_deployments, 10_000)
-    actor = get_actor(socket)
-    socket = socket |> load_packages(actor) |> load_edge_sites(actor)
+    scope = socket.assigns.current_scope
+
+    socket =
+      socket
+      |> load_packages(scope)
+      |> load_grants(scope)
+      |> load_edge_sites(scope)
+
+    socket =
+      if socket.assigns.selected_package && socket.assigns.show_details_modal do
+        load_package_details(socket, socket.assigns.selected_package.id)
+      else
+        socket
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_info({:collector_instances_observed, _summary}, socket) do
+    scope = socket.assigns.current_scope
+
+    socket =
+      socket
+      |> load_packages(scope)
+      |> load_grants(scope)
 
     socket =
       if socket.assigns.selected_package && socket.assigns.show_details_modal do
@@ -250,45 +365,41 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
   end
 
   def handle_info({:package_created, _package}, socket) do
-    actor = get_actor(socket)
-    {:noreply, load_packages(socket, actor)}
+    {:noreply, load_packages(socket, socket.assigns.current_scope)}
   end
 
   def handle_info({:package_updated, _package, _old_status, _new_status}, socket) do
-    actor = get_actor(socket)
+    scope = socket.assigns.current_scope
 
     {:noreply,
      socket
-     |> load_packages(actor)
-     |> put_flash(:info, "Package status updated")}
+     |> load_packages(scope)
+     |> load_grants(scope)
+     |> put_flash(:info, "Collector status updated")}
   end
 
   def handle_info({:package_revoked, _package}, socket) do
-    actor = get_actor(socket)
+    scope = socket.assigns.current_scope
 
     {:noreply,
      socket
-     |> load_packages(actor)
-     |> load_credentials(actor)
-     |> put_flash(:info, "Package revoked")}
+     |> load_packages(scope)
+     |> load_grants(scope)
+     |> put_flash(:info, "Collector revoked")}
   end
 
   def handle_info({:credential_created, _credential}, socket) do
-    actor = get_actor(socket)
-    {:noreply, load_credentials(socket, actor)}
+    {:noreply, load_grants(socket, socket.assigns.current_scope)}
   end
 
   def handle_info({:credential_revoked, _credential}, socket) do
-    actor = get_actor(socket)
-    {:noreply, load_credentials(socket, actor)}
+    {:noreply, load_grants(socket, socket.assigns.current_scope)}
   end
 
   def handle_info({:nats_status_updated, _status}, socket) do
-    actor = get_actor(socket)
-    {:noreply, load_account_status(socket, actor)}
+    {:noreply, load_account_status(socket)}
   end
 
-  # Catch-all for unhandled messages
   def handle_info(_msg, socket), do: {:noreply, socket}
 
   @impl true
@@ -296,7 +407,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
 
   # Data loading
 
-  defp load_account_status(socket, _actor) do
+  defp load_account_status(socket) do
     status = NatsDeploymentStatus.current()
 
     socket
@@ -305,62 +416,50 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
     |> assign(:account_public_key, status.account_public_key)
   end
 
-  defp load_packages(socket, actor) do
+  defp load_packages(socket, scope) do
+    filter_mode = socket.assigns[:filter_mode]
     filter_status = socket.assigns[:filter_status]
     filter_type = socket.assigns[:filter_type]
 
-    query =
-      CollectorPackage
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.load([:edge_site, :deployment_status, managed_component: :current_operation])
-      |> Ash.Query.sort(inserted_at: :desc)
-      |> Ash.Query.limit(50)
-
-    query =
-      if filter_status do
-        Ash.Query.filter(query, deployment_status == ^filter_status)
-      else
-        query
-      end
-
-    query =
-      if filter_type do
-        type_atom = String.to_existing_atom(filter_type)
-        Ash.Query.filter(query, collector_type == ^type_atom)
-      else
-        query
-      end
+    fleet_filters =
+      %{}
+      |> maybe_put_filter(:deployment_mode, filter_mode)
+      |> maybe_put_filter(:collector_type, filter_type)
 
     packages =
-      case Ash.read(query, actor: actor) do
-        {:ok, packages} -> packages
-        {:error, _} -> []
+      case CollectorFleet.list_collectors(fleet_filters, scope: scope) do
+        {:ok, summaries} ->
+          summaries = Enum.take(summaries, 100)
+          enriched_map = load_package_enrichments(Enum.map(summaries, & &1.id), scope)
+
+          summaries
+          |> Enum.map(&merge_enrichment(&1, Map.get(enriched_map, &1.id)))
+          |> filter_by_deployment_status(filter_status)
+
+        {:error, _} ->
+          []
       end
 
     assign(socket, :packages, packages)
   end
 
-  defp load_credentials(socket, actor) do
-    credentials =
-      case NatsCredential
-           |> Ash.Query.for_read(:read)
-           |> Ash.Query.sort(inserted_at: :desc)
-           |> Ash.Query.limit(20)
-           |> Ash.read(actor: actor) do
-        {:ok, creds} -> creds
+  defp load_grants(socket, scope) do
+    grants =
+      case CollectorFleet.list_active_grants(scope: scope) do
+        {:ok, rows} -> rows
         {:error, _} -> []
       end
 
-    assign(socket, :credentials, credentials)
+    assign(socket, :grants, grants)
   end
 
-  defp load_edge_sites(socket, actor) do
+  defp load_edge_sites(socket, scope) do
     sites =
       case EdgeSite
            |> Ash.Query.for_read(:read)
            |> Ash.Query.filter(deployment_status in ["active", "installed"])
            |> Ash.Query.sort(name: :asc)
-           |> Ash.read(actor: actor) do
+           |> Ash.read(scope: scope) do
         {:ok, sites} -> sites
         {:error, _} -> []
       end
@@ -368,9 +467,75 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
     assign(socket, :edge_sites, sites)
   end
 
+  defp get_collector_detail(id, scope) do
+    with {:ok, detail} <- CollectorFleet.get_collector(id, scope: scope) do
+      enriched_map = load_package_enrichments([detail.id], scope)
+      {:ok, merge_enrichment(detail, Map.get(enriched_map, detail.id))}
+    end
+  end
+
+  defp load_package_enrichments([], _scope), do: %{}
+
+  defp load_package_enrichments(ids, scope) do
+    case CollectorPackage
+         |> Ash.Query.for_read(:read)
+         |> Ash.Query.filter(id in ^ids)
+         |> Ash.Query.load([:edge_site, :deployment_status, managed_component: :current_operation])
+         |> Ash.read(scope: scope) do
+      {:ok, rows} -> Map.new(rows, &{&1.id, &1})
+      {:error, _} -> %{}
+    end
+  end
+
+  defp merge_enrichment(summary, nil) do
+    summary
+    |> Map.put_new(:deployment_status, to_string(summary.status))
+    |> Map.put_new(:managed_component, nil)
+    |> Map.put_new(:edge_site, nil)
+    |> Map.put_new(:error_message, nil)
+    |> Map.put_new(:instances, [])
+  end
+
+  defp merge_enrichment(summary, %CollectorPackage{} = package) do
+    edge_site =
+      case package.edge_site do
+        %Ash.NotLoaded{} -> nil
+        other -> other
+      end
+
+    managed_component =
+      case package.managed_component do
+        %Ash.NotLoaded{} -> nil
+        other -> other
+      end
+
+    summary
+    |> Map.put(:deployment_status, package.deployment_status || to_string(summary.status))
+    |> Map.put(:managed_component, managed_component)
+    |> Map.put(:edge_site, edge_site)
+    |> Map.put(:error_message, package.error_message)
+    |> Map.put_new(:instances, [])
+  end
+
+  defp filter_by_deployment_status(collectors, nil), do: collectors
+
+  defp filter_by_deployment_status(collectors, status) do
+    Enum.filter(collectors, fn collector ->
+      collector.deployment_status == status || to_string(collector.status) == status
+    end)
+  end
+
+  defp maybe_put_filter(filters, _key, nil), do: filters
+  defp maybe_put_filter(filters, key, value), do: Map.put(filters, key, value)
+
+  defp normalize_filter(nil), do: nil
+  defp normalize_filter(""), do: nil
+  defp normalize_filter(value) when is_binary(value), do: String.trim(value)
+  defp normalize_filter(_), do: nil
+
   # Actions
 
-  defp create_package(actor, collector_type, site, hostname, edge_site_id, base_url) do
+  defp create_package(scope, collector_type, site, hostname, edge_site_id, base_url) do
     attrs = %{
       collector_type: String.to_existing_atom(collector_type),
       site: site,
@@ -378,39 +543,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Index do
       edge_site_id: edge_site_id
     }
 
-    CollectorEnrollment.issue(attrs, actor, base_url)
-  end
-
-  defp get_package(id, actor) do
-    case CollectorPackage
-         |> Ash.Query.for_read(:read)
-         |> Ash.Query.load([:deployment_status, managed_component: :current_operation])
-         |> Ash.Query.filter(id == ^id)
-         |> Ash.read_one(actor: actor) do
-      {:ok, nil} -> {:error, :not_found}
-      {:ok, package} -> {:ok, package}
-      {:error, error} -> {:error, error}
-    end
-  end
-
-  defp revoke_package(id, actor) do
-    case get_package(id, actor) do
-      {:ok, package} ->
-        package
-        |> Ash.Changeset.for_update(:revoke)
-        |> Ash.Changeset.set_argument(:reason, "Revoked from admin UI")
-        |> Ash.update(actor: actor)
-
-      error ->
-        error
-    end
-  end
-
-  defp get_actor(socket) do
-    case socket.assigns[:current_scope] do
-      %{user: user} when not is_nil(user) -> user
-      _ -> nil
-    end
+    CollectorEnrollment.issue(attrs, scope.user, base_url)
   end
 
   defp collectors_disabled_message do

@@ -702,10 +702,10 @@ Verify locally before pushing: `bash scripts/check-native-addon-version-bumps.sh
 ## Adding a new `elixir/serviceradar_core` test file
 
 Every test source selected by
-[`ordinary_core_test_sources()`](../build/contracts/ci_heavy_gate_contract_test.py) must have a row in
+[`ordinary_core_test_sources()`](../build/contracts/ci_gate/inputs.py) must have a row in
 `elixir/serviceradar_core/test/INTEGRATION_SOURCE_DISPOSITIONS.tsv`, or
-`ci_heavy_gate_contract_test.py`'s
-`test_integration_disposition_inventory_is_exhaustive_and_concrete` fails.
+[`test_integration_disposition_inventory_is_exhaustive_and_concrete`](../build/contracts/ci_gate/dispositions.py)
+fails.
 This check runs in **`make test` / BazelCI**, but not in `mix test` or the
 Elixir Quality GitHub Action. A new test file can therefore look completely green
 through normal local iteration and PR checks, then fail BazelCI alone — unless the

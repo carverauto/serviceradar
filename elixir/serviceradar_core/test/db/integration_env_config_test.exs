@@ -265,6 +265,55 @@ defmodule ServiceRadar.DB.IntegrationEnvConfigTest do
     end
   end
 
+  describe "fixture CA download" do
+    @url "https://ca.example.test/fixture.crt"
+    @dns {:error,
+          {:failed_connect,
+           [{:to_address, {~c"ca.example.test", 443}}, {:inet, [:inet], :nxdomain}]}}
+
+    test "recovers from a failed lookup with the same URL and peer verification" do
+      pem = "-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----"
+      {request, attempts} = responses([@dns, {:ok, {{~c"HTTP/1.1", 200, ~c"OK"}, [], pem}}])
+      assert FixtureConfig.fetch_ca!(@url, request) == pem
+      assert attempts.() == 2
+    end
+
+    test "a persistent name resolution failure stops after three attempts" do
+      {request, attempts} = responses([@dns, @dns, @dns])
+      assert_raise RuntimeError, ~r/nxdomain/, fn -> FixtureConfig.fetch_ca!(@url, request) end
+      assert attempts.() == 3
+    end
+
+    test "connection, TLS, HTTP and certificate errors stop immediately" do
+      for {response, message} <- [
+            {{:error,
+              {:failed_connect,
+               [{:to_address, {~c"ca.example.test", 443}}, {:inet, [], :econnrefused}]}},
+             ~r/econnrefused/},
+            {{:error, {:tls_alert, :unknown_ca}}, ~r/unknown_ca/},
+            {{:ok, {{~c"HTTP/1.1", 503, ~c"Unavailable"}, [], ""}}, ~r/HTTP 503/},
+            {{:ok, {{~c"HTTP/1.1", 200, ~c"OK"}, [], "invalid"}}, ~r/not PEM/}
+          ] do
+        {request, attempts} = responses([response])
+        assert_raise RuntimeError, message, fn -> FixtureConfig.fetch_ca!(@url, request) end
+        assert attempts.() == 1
+      end
+    end
+  end
+
+  defp responses(replies) do
+    counter = :counters.new(1, [])
+
+    request = fn :get, {url, []}, options, [body_format: :binary] ->
+      assert url == ~c"https://ca.example.test/fixture.crt"
+      assert options[:ssl][:verify] == :verify_peer
+      :counters.add(counter, 1, 1)
+      Enum.fetch!(replies, :counters.get(counter, 1) - 1)
+    end
+
+    {request, fn -> :counters.get(counter, 1) end}
+  end
+
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
 end

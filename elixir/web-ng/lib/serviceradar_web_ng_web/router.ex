@@ -1373,11 +1373,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/managed-components/:id/certificates/:fingerprint/revoke", ManagedComponentController, :revoke_certificate)
     post("/nats/certificate-authorization/bootstrap", ManagedComponentController, :bootstrap_nats)
 
-    # Collector package management
+    # Collector package management & unified fleet API
     get("/collectors", CollectorController, :index)
     post("/collectors", CollectorController, :create)
+    get("/collectors/grants", CollectorController, :grants)
     get("/collectors/:id", CollectorController, :show)
+    get("/collectors/:id/instances", CollectorController, :instances)
     post("/collectors/:id/revoke", CollectorController, :revoke)
+    post("/collectors/:id/reenroll", CollectorController, :reenroll)
+    post("/collectors/:id/instances/:instance_id/revoke", CollectorController, :revoke_instance)
 
     # NATS account & credentials
     get("/nats/account", CollectorController, :account_status)
@@ -1429,6 +1433,8 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     post("/edge/gnmi/credentials/redeem", GnmiEdgeCredentialController, :redeem)
     post("/edge-packages/:id/bundle", EdgeController, :bundle)
+    post("/collectors/enroll/attested", CollectorEnrollmentController, :enroll_attested)
+    post("/collectors/renew", CollectorEnrollmentController, :renew)
     post("/collectors/:id/bundle", CollectorController, :bundle)
     put("/plugin-packages/:id/blob", PluginPackageController, :upload_blob)
     post("/plugin-packages/:id/blob/download", PluginPackageController, :download_blob)

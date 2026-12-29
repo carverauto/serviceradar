@@ -213,13 +213,16 @@ defmodule ServiceRadar.DB.FixtureConfig do
   # Not a secret and not authenticated by us: a CA bundle is what a client needs BEFORE it can
   # authenticate anything, so it is published unauthenticated -- the same bootstrap shape as
   # fetching a JWKS.
-  defp fetch_ca!(url) do
+  @doc false
+  def fetch_ca!(url, request \\ &:httpc.request/4) do
     {:ok, _} = Application.ensure_all_started(:inets)
     {:ok, _} = Application.ensure_all_started(:ssl)
 
-    case :httpc.request(:get, {String.to_charlist(url), []}, http_options(url),
-           body_format: :binary
-         ) do
+    get = fn ->
+      request.(:get, {String.to_charlist(url), []}, http_options(url), body_format: :binary)
+    end
+
+    case request_ca(get, [250, 500]) do
       {:ok, {{_version, 200, _reason}, _headers, body}} ->
         # A bundle that is not a certificate is a misrouted request -- a proxy error page, a
         # login redirect -- and handing it to :ssl produces "invalid certificate" far from the
@@ -235,6 +238,20 @@ defmodule ServiceRadar.DB.FixtureConfig do
 
       {:error, reason} ->
         raise "fetch CA bundle #{url}: #{inspect(reason)}"
+    end
+  end
+
+  # The guarded test runners can transiently fail DNS resolution while
+  # fetching the fixture CA. No TLS or HTTP exchange has started at this point.
+  defp request_ca(get, delays) do
+    case {get.(), delays} do
+      {{:error, {:failed_connect, [{:to_address, _}, {family, _, :nxdomain}]}}, [delay | rest]}
+      when family in [:inet, :inet6] ->
+        Process.sleep(delay)
+        request_ca(get, rest)
+
+      {response, _} ->
+        response
     end
   end
 

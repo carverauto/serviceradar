@@ -109,6 +109,13 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   # Downloaded packages enable a single input. Keep their publish scope to
   # that input while sharing stream-management subjects with managed hosts.
   @doc "NATS grants for one downloadable collector package."
+  def for_package(%{collector_type: :log_collector} = package) do
+    grants(
+      ["logs.normalized.syslog", "logs.otel", "otel.traces.>", "otel.metrics.>"] ++
+        stream_requests(package, "events") ++ rule_requests(package)
+    )
+  end
+
   def for_package(%{collector_type: :flowgger} = package) do
     grants(
       ["logs.normalized.syslog"] ++ stream_requests(package, "events") ++ rule_requests(package)
@@ -119,12 +126,34 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
     grants(["otel.traces.>", "otel.metrics.>", "logs.otel"] ++ stream_requests(package, "events"))
   end
 
+  def for_package(%{collector_type: :flow_collector} = package) do
+    grants(["flows.raw.netflow", "flows.raw.sflow"] ++ stream_requests(package, "flows"))
+  end
+
   def for_package(%{collector_type: type} = package) when type in [:netflow, :sflow] do
     grants(["flows.raw.#{type}"] ++ stream_requests(package, "flows"))
   end
 
   def for_package(%{collector_type: :trapd, site: site}),
     do: grants(trap_subjects(site || "default"))
+
+  def for_package(%{collector_type: :bmp} = package) do
+    grants(
+      ["arancini.updates.>", "arancini.peers.>", "arancini.routers.>"] ++
+        stream_requests(package, "ARANCINI_CAUSAL")
+    )
+  end
+
+  def for_package(%{collector_type: :k8s_inventory} = package) do
+    grants(
+      ["inventory.k8s.public_endpoints", "inventory.k8s.nodes"] ++
+        stream_requests(package, "k8s_inventory")
+    )
+  end
+
+  def for_package(%{collector_type: :trivy_sidecar} = package) do
+    grants(["trivy.report.>"] ++ stream_requests(package, "trivy_reports"))
+  end
 
   def for_package(%{collector_type: :falcosidekick}),
     do: %{publish_allow: ["events.falco.>"], subscribe_allow: []}
@@ -143,12 +172,15 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   defp grants(subjects), do: %{publish_allow: subjects, subscribe_allow: ["_INBOX.>"]}
 
+  defp jetstream_api_prefix(component) do
+    case edge_site_id(component) do
+      nil -> "$JS.API"
+      id -> "$JS.#{jetstream_domain(id)}.API"
+    end
+  end
+
   defp stream_requests(component, stream) do
-    api =
-      case edge_site_id(component) do
-        nil -> "$JS.API"
-        id -> "$JS.#{jetstream_domain(id)}.API"
-      end
+    api = jetstream_api_prefix(component)
 
     requests = for action <- ["INFO", "CREATE", "UPDATE"], do: "#{api}.STREAM.#{action}.#{stream}"
 
@@ -329,6 +361,20 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       subjects: ["arancini.updates.>", "arancini.peers.>", "arancini.routers.>"],
       stream: "ARANCINI_CAUSAL"
     }
+
+  def transport("gnmi-collector"),
+    do: %{
+      subjects: ["metrics.v1.*.gnmi.>", "events.ocsf.gnmi.>", "events.v1.*.ocsf.gnmi"],
+      stream: "events"
+    }
+
+  def transport("k8s-inventory"),
+    do: %{
+      subjects: ["inventory.k8s.public_endpoints", "inventory.k8s.nodes"],
+      stream: "k8s_inventory"
+    }
+
+  def transport("trivy-sidecar"), do: %{subjects: ["trivy.report.>"], stream: "trivy_reports"}
 
   def transport(_), do: nil
 

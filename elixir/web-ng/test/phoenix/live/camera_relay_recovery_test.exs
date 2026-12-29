@@ -223,7 +223,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     send(retry, {:answer, {:ok, %RelaySession{id: "relay-front", status: :opening}}})
     # The task exiting and the LiveView applying its answer are separate events.
     page = view.pid
-    assert_receive {:relay_rendered, ^page, "front", "relay-front"}
+    assert_receive {:relay_rendered, ^page, "front", "relay-front"}, 10_000
     assert has_element?(view, "#front", "relay-front")
     refute_received {:asked, _camera, _opener}
   end

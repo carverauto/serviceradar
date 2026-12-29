@@ -75,13 +75,17 @@ defmodule ServiceRadar.Edge.ManagedComponentRegistration do
     end
   end
 
+  def service_for(:log_collector), do: "log-collector"
   def service_for(:flowgger), do: "log-collector"
   def service_for(:otel), do: "log-collector"
+  def service_for(:flow_collector), do: "flow-collector"
   def service_for(:netflow), do: "flow-collector"
   def service_for(:sflow), do: "flow-collector"
   def service_for(:trapd), do: "trapd"
   def service_for(:bmp), do: "bmp-collector"
   def service_for(:gnmi), do: "gnmi-collector"
+  def service_for(:k8s_inventory), do: "k8s-inventory"
+  def service_for(:trivy_sidecar), do: "trivy-sidecar"
   def service_for(_), do: nil
 
   defp source(%{"edge_site_id" => id} = params, "nats-leaf", opts) when is_binary(id) do

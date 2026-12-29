@@ -202,13 +202,15 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(twProc.Stop)
 	h.twProc = twProc
 
-	agentProc, err := StartAgent(
+	// Group A registers this UID in Core. Starting the sender here would let
+	// its Hello race that registration. The first spool write starts it.
+	agentProc, err := PrepareAgent(
 		agentBinaryPath, filepath.Join(dir, "agent"), h.gatewayAddr, h.gatewayServerName,
 		certSet.AgentComponentID, certSet.CACertPath, certSet.AgentCertPath, certSet.AgentKeyPath,
 		agentPollInterval,
 	)
 	if err != nil {
-		t.Fatalf("start agent: %v", err)
+		t.Fatalf("prepare agent: %v", err)
 	}
 	t.Cleanup(agentProc.Stop)
 	h.agent = agentProc

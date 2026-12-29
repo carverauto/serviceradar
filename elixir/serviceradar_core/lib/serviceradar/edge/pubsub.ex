@@ -74,6 +74,13 @@ defmodule ServiceRadar.Edge.PubSub do
     safe_broadcast(nats_credentials_topic(), event)
   end
 
+  @doc """
+  Broadcast a collector instance presence or enrollment update.
+  """
+  def broadcast_collector_instances_observed(summary) do
+    safe_broadcast(collectors_topic(), {:collector_instances_observed, summary})
+  end
+
   # Safe broadcast - silently ignores if PubSub is not running
   defp safe_broadcast(topic, event) do
     case Process.whereis(@pubsub) do

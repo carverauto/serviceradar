@@ -8,12 +8,14 @@ use {
         batch::{Batch, Batcher, Limits},
     },
     crate::flowgger::{config::Config, merger::Merger},
-    async_nats::jetstream::{
-        context::{ContextBuilder, PublishAckFuture, PublishError, PublishErrorKind},
-        message::PublishMessage,
+    async_nats::{
+        Client, ConnectOptions,
+        jetstream::{self, context::ContextBuilder},
     },
-    async_nats::{Client, ConnectOptions, jetstream},
+    futures::stream::{FuturesUnordered, StreamExt},
+    jetstream_push::{IngressIdGenerator, PushClient, PushError, PushErrorKind},
     serviceradar_cert_policy::nats_stream_limit::{self, StreamSetup},
+    serviceradar_cert_policy::push::PushEndpoint,
     std::{
         any::Any,
         cmp::{max, min},
@@ -25,8 +27,7 @@ use {
     },
     tokio::{
         runtime::Builder as RtBuilder,
-        sync::{Mutex as AsyncMutex, mpsc},
-        task::JoinSet,
+        sync::Mutex as AsyncMutex,
         time::{sleep, timeout},
     },
 };
@@ -68,17 +69,16 @@ fn retry_delay(backoff: Duration, remaining: Duration) -> Option<Duration> {
     (backoff < remaining).then_some(backoff)
 }
 
-fn new_message_id() -> String {
-    format!("flowgger-{:032x}", rand::random::<u128>())
-}
-
-fn permanent_publish_error(kind: PublishErrorKind) -> bool {
-    matches!(
-        kind,
-        PublishErrorKind::MaxPayloadExceeded
-            | PublishErrorKind::WrongLastMessageId
-            | PublishErrorKind::WrongLastSequence
-    )
+fn permanent_publish_error(kind: &PushErrorKind) -> bool {
+    use jetstream::ErrorCode;
+    match kind {
+        PushErrorKind::PayloadTooLarge => true,
+        PushErrorKind::BrokerError { err_code, .. } => matches!(
+            ErrorCode(u64::from(*err_code)),
+            ErrorCode::STREAM_WRONG_LAST_MESSAGE_ID | ErrorCode::STREAM_WRONG_LAST_SEQUENCE
+        ),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,14 +99,14 @@ impl std::fmt::Display for PublishStage {
 #[derive(Debug)]
 struct PublishFailure {
     stage: PublishStage,
-    error: PublishError,
+    error: PushError,
     possible_store_started: Option<Instant>,
 }
 
 struct NATSConnection {
     cert_policy: Option<serviceradar_cert_policy::nats::Guard>,
     client: Client,
-    js: jetstream::Context,
+    push: PushClient,
     duplicate_window: Duration,
 }
 
@@ -120,37 +120,6 @@ fn panic_message(payload: &Box<dyn Any + Send>) -> String {
     }
 }
 
-fn receive_records(
-    arx: Arc<Mutex<Receiver<Vec<u8>>>>,
-) -> Result<mpsc::Receiver<Result<Vec<u8>, String>>, String> {
-    let (tx, rx) = mpsc::channel(1);
-    thread::Builder::new()
-        .name("flowgger-nats-queue".into())
-        .spawn(move || {
-            loop {
-                let record = match arx.lock() {
-                    Ok(receiver) => match receiver.recv() {
-                        Ok(bytes) => Ok(bytes),
-                        Err(_) => break,
-                    },
-                    Err(_) => {
-                        let _ = tx.blocking_send(Err(
-                            "Flowgger NATS output queue mutex is poisoned".into(),
-                        ));
-                        break;
-                    }
-                };
-                // Release the shared receiver lock before applying backpressure so
-                // other configured NATS workers can continue receiving records.
-                if tx.blocking_send(record).is_err() {
-                    break;
-                }
-            }
-        })
-        .map_err(|error| format!("Failed to start Flowgger NATS queue bridge: {error}"))?;
-    Ok(rx)
-}
-
 fn positive_size(cfg: &Config, key: &str, default: usize) -> usize {
     match cfg.lookup(key) {
         None => default,
@@ -162,9 +131,13 @@ fn positive_size(cfg: &Config, key: &str, default: usize) -> usize {
 }
 
 mod config;
+mod input;
+mod message;
 mod publisher;
 use config::NATSConfig;
 pub use config::NATSOutput;
+use input::receive_records;
+use message::Message;
 use publisher::NATSPublisher;
 
 struct NATSWorker {
@@ -174,17 +147,18 @@ struct NATSWorker {
 
 impl NATSWorker {
     async fn run(self) -> Result<(), String> {
-        let publisher = Arc::new(NATSPublisher {
+        let publisher = NATSPublisher {
             cfg: self.cfg.clone(),
-        });
-        let connection = Arc::new(AsyncMutex::new(Arc::new(
+        };
+        let connection = AsyncMutex::new(Arc::new(
             publisher
                 .connect_with_retry()
                 .await
                 .map_err(|err| format!("NATS initial connection failed: {err}"))?,
-        )));
-        let mut records = receive_records(Arc::clone(&self.arx))?;
-        let mut pending = JoinSet::new();
+        ));
+        let mut records = receive_records(self.arx)?;
+        let mut ids = IngressIdGenerator::new();
+        let mut pending = FuturesUnordered::new();
         let mut pending_bytes = 0usize;
         let mut staged: Option<Batch> = None;
         let mut batcher = Batcher::new(self.cfg.limits);
@@ -198,33 +172,13 @@ impl NATSWorker {
                 && pending.len() < self.cfg.max_inflight
                 && message.payload.len() <= self.cfg.max_inflight_bytes - pending_bytes
             {
-                let Batch {
-                    payload, ruleset, ..
-                } = staged.take().unwrap();
-                let (schema, schema_value) = normalized::SCHEMA_HEADER;
-                let payload_size = payload.len();
-                let message_id = new_message_id();
-                let mut publish = PublishMessage::build()
-                    .payload(payload.into())
-                    .header("Content-Type", "application/x-protobuf")
-                    .header(schema, schema_value)
-                    .message_id(&message_id);
-                if !ruleset.is_empty() {
-                    publish = publish.header(normalized::RULESET_HEADER, ruleset.as_str());
-                }
-                let publisher = Arc::clone(&publisher);
-                let connection = Arc::clone(&connection);
+                let message = Message::new(staged.take().unwrap(), &mut ids);
+                let payload_size = message.payload.len();
+                let publisher = &publisher;
+                let connection = &connection;
                 pending_bytes += payload_size;
-                pending.spawn(async move {
-                    let result = publisher
-                        .publish_with_retry(
-                            &connection,
-                            &publisher.cfg.subject,
-                            publish,
-                            &message_id,
-                            payload_size,
-                        )
-                        .await;
+                pending.push(async move {
+                    let result = publisher.publish_with_retry(connection, &message).await;
                     (payload_size, result)
                 });
                 continue;
@@ -251,11 +205,10 @@ impl NATSWorker {
             let mut failure = None;
             tokio::select! {
                 // Surface failures before accepting more records when both are
-                // ready. Completed tasks still occupy their admission slots.
+                // ready. Poll new publishes before reading the next buffered record.
                 biased;
-                completion = pending.join_next(), if !pending.is_empty() => {
-                    let (size, result) = completion.unwrap()
-                        .map_err(|err| format!("Flowgger NATS publish task failed: {err}"))?;
+                completion = pending.next(), if !pending.is_empty() => {
+                    let (size, result) = completion.expect("pending publish");
                     pending_bytes -= size;
                     failure = result.err();
                 }

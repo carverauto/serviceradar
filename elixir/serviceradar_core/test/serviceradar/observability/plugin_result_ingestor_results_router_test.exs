@@ -6,6 +6,7 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
   alias ServiceRadar.Ingestion.RuntimeMetrics
   alias ServiceRadar.Observability.PluginResultAttemptPruneWorker
   alias ServiceRadar.Observability.PluginResultQuarantine
+  alias ServiceRadar.TestSupport.BusySandbox
 
   defmodule BudgetIngestor do
     @moduledoc false
@@ -291,56 +292,52 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
         )
       end
 
-      # The guarded sandbox can take over twice its 3 s queue target to shed a lookup.
-      lane = start_retained_lane!(worker_timeout_ms: 10_000)
       parent = self()
       handler_id = "quarantine-timeout-#{System.unique_integer([:positive])}"
-
-      holder =
-        spawn_link(fn ->
-          Repo.checkout(fn ->
-            send(parent, :sandbox_checked_out)
-
-            receive do
-              :release_sandbox -> :ok
-            after
-              15_000 -> :ok
-            end
-          end)
-        end)
-
-      assert_receive :sandbox_checked_out, 1_000
-
-      :telemetry.attach_many(
-        handler_id,
-        [
-          [:serviceradar, :plugin_result_quarantine, :store_failed],
-          [:service_radar, :repo, :query]
-        ],
-        fn event, _measurements, metadata, _config ->
-          case event do
-            [:serviceradar, :plugin_result_quarantine, :store_failed] ->
-              if metadata.operation == :lookup, do: send(holder, :release_sandbox)
-              send(parent, {:quarantine_store_failed, metadata})
-
-            [:service_radar, :repo, :query] ->
-              if Keyword.get(metadata[:options] || [], :caller) ==
-                   {PluginResultQuarantine, :lookup} do
-                send(parent, {:quarantine_repo_query, metadata[:options]})
-              end
-          end
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(handler_id) end)
-
       before_failed = store_failed_metric_counter()
       status = retained_status("fail-open-on-store-timeout")
 
       log =
-        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
-          assert :ok = admit_and_await(lane, status, 15_000)
+        BusySandbox.with_held_connection(fn repo, holder ->
+          processor = fn result ->
+            BusySandbox.with_repo(repo, fn -> ResultIngestor.process_retained_plugin(result) end)
+          end
+
+          # After the forced lookup timeout the real handler persists its failure marker.
+          # Give those writes their own room inside the test lane's outer deadline.
+          deadline = 25_000
+          limits = [worker_timeout_ms: 20_000, gateway_call_timeout_ms: deadline]
+          lane = start_retained_lane!(limits, processor)
+
+          :telemetry.attach_many(
+            handler_id,
+            [
+              [:serviceradar, :plugin_result_quarantine, :store_failed],
+              [:service_radar, :repo, :query]
+            ],
+            fn event, _measurements, metadata, _config ->
+              case event do
+                [:serviceradar, :plugin_result_quarantine, :store_failed] ->
+                  if metadata.operation == :lookup, do: send(holder, :release_sandbox)
+                  send(parent, {:quarantine_store_failed, metadata})
+
+                [:service_radar, :repo, :query] ->
+                  if Keyword.get(metadata[:options] || [], :caller) ==
+                       {PluginResultQuarantine, :lookup} do
+                    send(parent, {:quarantine_repo_query, metadata[:options]})
+                  end
+              end
+            end,
+            nil
+          )
+
+          try do
+            ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+              assert :ok = admit_and_await(lane, status, deadline)
+            end)
+          after
+            :telemetry.detach(handler_id)
+          end
         end)
 
       assert_receive {:failing_handler_ingest,
@@ -456,7 +453,10 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
     result
   end
 
-  defp start_retained_lane!(overrides \\ []) do
+  defp start_retained_lane!(
+         overrides \\ [],
+         processor \\ {ResultIngestor, :process_retained_plugin, []}
+       ) do
     suffix = System.unique_integer([:positive])
     task_sup = start_supervised!({Task.Supervisor, name: :"retained_task_#{suffix}"}, id: :task)
 
@@ -471,10 +471,10 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
        ordering: :unordered,
        task_supervisor: task_sup,
        lease_supervisor: lease_sup,
-       processor: {ResultIngestor, :process_retained_plugin, []},
+       processor: processor,
        on_execution_timeout: {PluginResultQuarantine, :record_execution_timeout, []},
        source_max_bytes: 16 * 1_024 * 1_024,
-       gateway_max_ms: 15_000,
+       gateway_max_ms: Keyword.get(overrides, :gateway_call_timeout_ms, 15_000),
        config:
          Keyword.merge(
            [
