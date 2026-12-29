@@ -1,4 +1,4 @@
-defmodule ServiceRadarWebNG.TestSupport.CameraAccessLiveFixtures do
+defmodule ServiceRadarWebNGWeb.CameraAccessLiveFixtures do
   @moduledoc false
 
   import ExUnit.Assertions

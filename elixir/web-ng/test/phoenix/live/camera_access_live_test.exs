@@ -23,8 +23,8 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       user!: 1
     ]
 
-  import ServiceRadarWebNG.TestSupport.CameraAccessLiveFixtures
   import ServiceRadarWebNG.TestSupport.WebTestEnv, only: [put_env!: 2]
+  import ServiceRadarWebNGWeb.CameraAccessLiveFixtures
 
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Identity.RBAC
