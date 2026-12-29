@@ -1582,3 +1582,89 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
     })
     .await?
 }
+
+#[tokio::test]
+async fn desired_watcher_bind_delivers_existing_targets_and_live_updates() -> Result<()> {
+    use serviceradar_gnmi_collector::desired::{DesiredEvent, DesiredWatcher};
+
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let broker = Broker::start().await?;
+        let desired_kv = broker
+            .js
+            .create_key_value(kv::Config {
+                bucket: "serviceradar-gnmi-desired".into(),
+                ..Default::default()
+            })
+            .await?;
+
+        let mut target = DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
+            revision: 1,
+            pool_id: "pool-bind".into(),
+            partition_id: "default".into(),
+            device_uid: "sr:bind-dev-01".into(),
+            connection_mode: TargetConnectMode::DialIn,
+            endpoint: "127.0.0.1:57400".into(),
+            server_name: Some("localhost".into()),
+            tunnel_target_id: None,
+            tls: None,
+            ca_pem: None,
+            profile: DesiredProfile::default(),
+            block_id: None,
+            enabled: true,
+            credential_grant: None,
+        };
+        desired_kv
+            .put(
+                "pool.pool-bind.target.dev1",
+                serde_json::to_vec(&target)?.into(),
+            )
+            .await?;
+
+        let mut watcher =
+            DesiredWatcher::bind(&broker.js, "serviceradar-gnmi-desired", "pool-bind").await?;
+
+        match timeout(Duration::from_secs(2), watcher.next_event())
+            .await
+            .context("timed out waiting for pre-existing target from DesiredWatcher::bind")?
+        {
+            Some(DesiredEvent::Upsert {
+                key,
+                target: got,
+                ..
+            }) => {
+                assert_eq!(key, "pool.pool-bind.target.dev1");
+                assert_eq!(got.device_uid, "sr:bind-dev-01");
+                assert_eq!(got.revision, 1);
+            }
+            other => anyhow::bail!("expected initial Upsert from bind, got {other:?}"),
+        }
+
+        target.revision = 2;
+        desired_kv
+            .put(
+                "pool.pool-bind.target.dev1",
+                serde_json::to_vec(&target)?.into(),
+            )
+            .await?;
+
+        match timeout(Duration::from_secs(2), watcher.next_event())
+            .await
+            .context("timed out waiting for live update from DesiredWatcher::bind")?
+        {
+            Some(DesiredEvent::Upsert {
+                key,
+                target: got,
+                ..
+            }) => {
+                assert_eq!(key, "pool.pool-bind.target.dev1");
+                assert_eq!(got.revision, 2);
+            }
+            other => anyhow::bail!("expected live Upsert from bind, got {other:?}"),
+        }
+
+        Ok(())
+    })
+    .await?
+}
