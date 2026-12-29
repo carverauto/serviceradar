@@ -504,31 +504,63 @@ async fn uncertain_publish_retries_original_msg_id_and_accounts_on_exhaustion() 
 async fn lease_sleep_sub_ms_expiry_does_not_busy_spin() -> Result<()> {
     install_aws_lc();
     timeout(Duration::from_secs(5), async {
-        let target = peer::start(1).await?;
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let target = peer::start_scenario(peer::Scenario::PushOnly(std::sync::Arc::new(
+            std::sync::Mutex::new(Some(rx)),
+        )))
+        .await?;
         let (_broker, publisher, _stream) = Broker::start().await?;
         let mut sub = open_with(&target, "localhost", single_point_config()).await?;
         let mask =
             std::sync::Arc::new(serviceradar_gnmi_collector::leases::LeaseOwnershipMask::new());
         let block = serviceradar_gnmi_collector::leases::block_for_device("device/7");
-        // Sub-millisecond remaining TTL exercises the jitter guard path.
-        mask.set_deadline(
-            block,
-            std::time::Instant::now() + Duration::from_micros(500),
+        mask.set_for(block, Duration::from_millis(40));
+        assert!(
+            mask.holds(block),
+            "lease must be initially held before step starts"
+        );
+        assert!(
+            mask.deadline(block).is_some(),
+            "lease deadline must be representable in the future"
         );
         sub.set_lease_guard(mask, block);
-        let started = std::time::Instant::now();
-        let err = sub
-            .step(&publisher, "metrics")
-            .await
-            .expect_err("sub-ms lease must expire cleanly");
+
+        let local = tokio::task::LocalSet::new();
+        let (err, sibling_ticks, elapsed) = local
+            .run_until(async {
+                let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let ticks_task = std::sync::Arc::clone(&ticks);
+                let sibling = tokio::task::spawn_local(async move {
+                    loop {
+                        sleep(Duration::from_millis(5)).await;
+                        ticks_task.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+                let started = std::time::Instant::now();
+                let err = sub
+                    .step(&publisher, "metrics")
+                    .await
+                    .expect_err("lease must expire cleanly");
+                let elapsed = started.elapsed();
+                sibling.abort();
+                (
+                    err,
+                    ticks.load(std::sync::atomic::Ordering::SeqCst),
+                    elapsed,
+                )
+            })
+            .await;
         assert!(
             err.to_string().contains("lease expired"),
             "unexpected err: {err}"
         );
         assert!(
-            started.elapsed() < Duration::from_millis(200),
-            "lease expiry took too long: {:?}",
-            started.elapsed()
+            sibling_ticks >= 2,
+            "sibling task made insufficient progress ({sibling_ticks} ticks) while waiting on lease_sleep"
+        );
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "lease expiry took too long: {elapsed:?}"
         );
         Ok(())
     })

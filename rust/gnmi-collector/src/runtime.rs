@@ -1326,6 +1326,7 @@ async fn run_worker(
                         &ocsf_emitter,
                         &counters,
                         &desired_by_key,
+                        &key_by_device,
                         &mut active_targets,
                         self_route.as_ref(),
                         &mut self_builder,
@@ -1416,18 +1417,15 @@ async fn run_worker(
                     tokio::select! {
                         biased;
                         _ = reconnect_stop.wait_for(|&s| s) => break,
-                        _ = tokio::time::timeout(
-                            Duration::from_millis(500),
-                            emit_self_telemetry(
-                                route,
-                                builder,
-                                &publisher,
-                                &config.metrics_stream,
-                                &worker_label,
-                                &snapshot,
-                                &mut self_id_gen,
-                                &mut self_buf,
-                            ),
+                        () = emit_self_telemetry(
+                            route,
+                            builder,
+                            &publisher,
+                            &config.metrics_stream,
+                            &worker_label,
+                            &snapshot,
+                            &mut self_id_gen,
+                            &mut self_buf,
                         ) => {}
                     }
                 }
@@ -1456,6 +1454,7 @@ async fn run_worker(
                             &ocsf_emitter,
                             &counters,
                             &desired_by_key,
+                            &key_by_device,
                             &mut active_targets,
                             self_route.as_ref(),
                             &mut self_builder,
@@ -1510,6 +1509,7 @@ async fn run_worker(
                                 &ocsf_emitter,
                                 &counters,
                                 &desired_by_key,
+                                &key_by_device,
                                 &mut active_targets,
                                 self_route.as_ref(),
                                 &mut self_builder,
@@ -1564,6 +1564,7 @@ async fn apply_reconnected_max_bytes(
     ocsf_emitter: &Rc<RefCell<OcsfEmitter>>,
     counters: &Rc<RefCell<WorkerCounters>>,
     desired_by_key: &HashMap<String, (u64, DesiredTarget)>,
+    key_by_device: &HashMap<String, String>,
     active_targets: &mut HashMap<String, ActiveTarget>,
     self_route: Option<&Route>,
     self_builder: &mut Option<BatchBuilder>,
@@ -1583,9 +1584,9 @@ async fn apply_reconnected_max_bytes(
             .iter()
             .filter(|(_, entry)| entry.effective_max_bytes > new_max_bytes)
             .filter_map(|(dev, _)| {
-                desired_by_key
-                    .values()
-                    .find(|(_, t)| &t.device_uid == dev)
+                key_by_device
+                    .get(dev)
+                    .and_then(|k| desired_by_key.get(k))
                     .map(|(_, t)| t.clone())
             })
             .collect();

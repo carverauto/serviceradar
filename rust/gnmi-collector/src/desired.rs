@@ -334,8 +334,19 @@ impl DesiredWatcher {
         bucket: &str,
         pool_id: &str,
     ) -> Result<Self> {
-        let (watcher, _) = Self::bind_with_snapshot(js, bucket, pool_id).await?;
-        Ok(watcher)
+        let store = js
+            .get_key_value(bucket)
+            .await
+            .with_context(|| format!("bind desired KV bucket '{bucket}'"))?;
+        let pattern = target_watch_pattern(pool_id);
+        let watch = store
+            .watch_with_history(&pattern)
+            .await
+            .with_context(|| format!("watch desired KV pattern '{pattern}'"))?;
+        Ok(Self {
+            pool_id: pool_id.to_owned(),
+            watch,
+        })
     }
 
     pub async fn bind_with_snapshot(
