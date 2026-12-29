@@ -14,13 +14,15 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, stream};
+use jetstream_push::{Publisher, PublisherConfig};
 use prost::Message;
-use serviceradar_gnmi_collector::{Event, Subscription, batch::Route};
+use serviceradar_gnmi_collector::{
+    Event, Profile, SessionConfig, Subscription,
+    batch::{BatchConfig, Route},
+};
 use serviceradar_metric_proto::MetricBatch;
 use tokio::time::{sleep, timeout};
 
-// Both ends of the TLS stream use the AWS-LC provider, including builds
-// that unify Tonic's tls-ring and tls-aws-lc features.
 fn install_aws_lc() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -43,7 +45,7 @@ impl Drop for Broker {
 }
 
 impl Broker {
-    async fn start() -> Result<(Self, jetstream::Context, stream::Stream)> {
+    async fn start() -> Result<(Self, Publisher, stream::Stream)> {
         let dir = tempfile::tempdir()?;
         let addr = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
         let bin = std::env::var_os("NATS_SERVER_BIN").unwrap_or_else(|| "nats-server".into());
@@ -82,21 +84,39 @@ impl Broker {
                 ..Default::default()
             })
             .await?;
-        Ok((broker, js, stream))
+        let publisher = Publisher::connect(PublisherConfig::plain(addr))
+            .await
+            .map_err(anyhow::Error::msg)?;
+        Ok((broker, publisher, stream))
     }
 }
 
-async fn open(peer: &peer::Peer, name: &str) -> Result<Subscription> {
+async fn open_with(peer: &peer::Peer, name: &str, cfg: SessionConfig) -> Result<Subscription> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(peer.ca.clone().into())?;
-    Subscription::open(
+    Subscription::open_with_config(
         peer.addr,
         name,
         roots,
         Duration::from_secs(1),
         Route::new("rack.a", "reader+1", "device/7").map_err(anyhow::Error::msg)?,
+        cfg,
     )
     .await
+}
+
+fn single_point_config() -> SessionConfig {
+    SessionConfig {
+        profile: Profile {
+            batch: BatchConfig {
+                max_points: 1,
+                max_bytes: 4096,
+                max_age: Duration::from_millis(100),
+            },
+            ..Profile::in_octets_only()
+        },
+        ..SessionConfig::default()
+    }
 }
 
 async fn assert_stored(stream: &stream::Stream, sequence: u64, sample_index: u64) -> Result<()> {
@@ -128,26 +148,30 @@ async fn tls_stream_to_confirmed_native_metric() -> Result<()> {
     install_aws_lc();
     timeout(Duration::from_secs(20), async {
         let target = peer::start(4).await?;
-        let (_broker, js, mut stream) = Broker::start().await?;
-        assert!(open(&target, "wrong.invalid").await.is_err());
-        let mut sub = open(&target, "localhost").await?;
+        let (_broker, publisher, mut stream) = Broker::start().await?;
+        assert!(
+            open_with(&target, "wrong.invalid", single_point_config())
+                .await
+                .is_err()
+        );
+        let mut sub = open_with(&target, "localhost", single_point_config()).await?;
+        let gen0 = sub.generation();
         for idx in 0..2 {
             if idx == 1 {
-                assert!(matches!(
-                    sub.step(&js, "metrics").await?,
-                    Event::Synchronized
-                ));
+                assert_eq!(sub.step(&publisher, "metrics").await?, Event::Synchronized);
             }
-            let Event::Stored { sequence } = sub.step(&js, "metrics").await? else {
+            let Event::Stored { sequence, points } = sub.step(&publisher, "metrics").await? else {
                 anyhow::bail!("missing confirmed point")
             };
             assert_eq!(sequence, idx + 1);
+            assert_eq!(points, 1);
             assert_stored(&stream, sequence, idx).await?;
         }
-        // A broker rejection must neither report successful handoff nor store the point.
-        assert!(sub.step(&js, "wrong-stream").await.is_err());
-        // A fourth sample is already queued. The failed session cannot consume it.
-        assert!(sub.step(&js, "metrics").await.is_err());
+        // A broker rejection must fail closed, bump generation, and not store the point.
+        assert!(sub.step(&publisher, "wrong-stream").await.is_err());
+        assert_ne!(sub.generation(), gen0);
+        // The fourth sample is queued; the failed session cannot consume it.
+        assert!(sub.step(&publisher, "metrics").await.is_err());
         assert_eq!(stream.info().await?.state.messages, 2);
         Ok(())
     })
@@ -159,48 +183,159 @@ async fn cancelled_step_discards_session_and_allows_clean_reconnect() -> Result<
     install_aws_lc();
     timeout(Duration::from_secs(20), async {
         let target = peer::start(2).await?;
-        let (_broker, js, mut stream) = Broker::start().await?;
-        let mut sub = open(&target, "localhost").await?;
+        let (_broker, publisher, mut stream) = Broker::start().await?;
+        let mut sub = open_with(&target, "localhost", single_point_config()).await?;
+        let gen0 = sub.generation();
 
-        let Event::Stored { sequence } = sub.step(&js, "metrics").await? else {
-            anyhow::bail!("missing initial snapshot point")
-        };
-        assert_eq!(sequence, 1);
-        assert!(matches!(
-            sub.step(&js, "metrics").await?,
-            Event::Synchronized
-        ));
-        let Event::Stored { sequence } = sub.step(&js, "metrics").await? else {
-            anyhow::bail!("missing post-sync point")
-        };
-        assert_eq!(sequence, 2);
+        assert_eq!(
+            sub.step(&publisher, "metrics").await?,
+            Event::Stored {
+                sequence: 1,
+                points: 1
+            }
+        );
+        assert_eq!(sub.step(&publisher, "metrics").await?, Event::Synchronized);
+        assert_eq!(
+            sub.step(&publisher, "metrics").await?,
+            Event::Stored {
+                sequence: 2,
+                points: 1
+            }
+        );
 
         // Cancel an in-flight step waiting on the quiet peer.
         assert!(
-            timeout(Duration::from_millis(50), sub.step(&js, "metrics"))
+            timeout(Duration::from_millis(50), sub.step(&publisher, "metrics"))
                 .await
                 .is_err()
         );
+        assert_ne!(sub.generation(), gen0);
         // The cancelled session must remain closed rather than resume.
-        assert!(sub.step(&js, "metrics").await.is_err());
+        assert!(sub.step(&publisher, "metrics").await.is_err());
 
         // Reconnecting opens a fresh session with a new snapshot and sync.
-        let mut reconnected = open(&target, "localhost").await?;
-        let Event::Stored { sequence } = reconnected.step(&js, "metrics").await? else {
-            anyhow::bail!("missing reconnected snapshot point")
-        };
-        assert_eq!(sequence, 3);
-        assert_stored(&stream, sequence, 0).await?;
-        assert!(matches!(
-            reconnected.step(&js, "metrics").await?,
+        let mut reconnected = open_with(&target, "localhost", single_point_config()).await?;
+        assert_eq!(
+            reconnected.step(&publisher, "metrics").await?,
+            Event::Stored {
+                sequence: 3,
+                points: 1
+            }
+        );
+        assert_stored(&stream, 3, 0).await?;
+        assert_eq!(
+            reconnected.step(&publisher, "metrics").await?,
             Event::Synchronized
-        ));
-        let Event::Stored { sequence } = reconnected.step(&js, "metrics").await? else {
-            anyhow::bail!("missing reconnected post-sync point")
-        };
-        assert_eq!(sequence, 4);
-        assert_stored(&stream, sequence, 1).await?;
+        );
+        assert_eq!(
+            reconnected.step(&publisher, "metrics").await?,
+            Event::Stored {
+                sequence: 4,
+                points: 1
+            }
+        );
+        assert_stored(&stream, 4, 1).await?;
         assert_eq!(stream.info().await?.state.messages, 4);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn flush_timer_keeps_http2_stream_open_and_orders_sync_last() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(20), async {
+        let target = peer::start_scenario(peer::Scenario::Delayed {
+            delay: Duration::from_millis(120),
+        })
+        .await?;
+        let (_broker, publisher, mut stream) = Broker::start().await?;
+        let cfg = SessionConfig {
+            profile: Profile {
+                batch: BatchConfig {
+                    max_points: 16,
+                    max_bytes: 16 * 1024,
+                    max_age: Duration::from_millis(40),
+                },
+                ..Profile::in_octets_only()
+            },
+            ..SessionConfig::default()
+        };
+        let mut sub = open_with(&target, "localhost", cfg).await?;
+
+        // First point arrives immediately and flushes on max_age without closing HTTP/2.
+        assert_eq!(
+            sub.step(&publisher, "metrics").await?,
+            Event::Stored {
+                sequence: 1,
+                points: 1
+            }
+        );
+        assert_stored(&stream, 1, 0).await?;
+
+        // Second point arrives 120ms later on the SAME stream, followed by Sync.
+        // Snapshot-before-sync flushes point 2 BEFORE returning Synchronized.
+        assert_eq!(
+            sub.step(&publisher, "metrics").await?,
+            Event::Stored {
+                sequence: 2,
+                points: 1
+            }
+        );
+        assert_stored(&stream, 2, 1).await?;
+        assert_eq!(sub.step(&publisher, "metrics").await?, Event::Synchronized);
+        assert_eq!(stream.info().await?.state.messages, 2);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn multi_update_atomic_batch_and_oversized_gap() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(20), async {
+        let target = peer::start_scenario(peer::Scenario::MultiUpdateAtomic {
+            first_batch: 3,
+            oversized_batch: 6,
+        })
+        .await?;
+        let (_broker, publisher, mut stream) = Broker::start().await?;
+        let cfg = SessionConfig {
+            profile: Profile {
+                leaves: serviceradar_gnmi_collector::LeafSelection::StandardInterface,
+                batch: BatchConfig {
+                    max_points: 4,
+                    max_bytes: 16 * 1024,
+                    max_age: Duration::from_millis(100),
+                },
+                max_in_flight: 2,
+                ..Profile::standard_interface()
+            },
+            ..SessionConfig::default()
+        };
+        let mut sub = open_with(&target, "localhost", cfg).await?;
+
+        // First atomic 3-leaf batch flushes before the oversized 6-point group is dropped.
+        assert_eq!(
+            sub.step(&publisher, "metrics").await?,
+            Event::Stored {
+                sequence: 1,
+                points: 3
+            }
+        );
+        let msg = stream.get_raw_message(1).await?;
+        let decoded = MetricBatch::decode(msg.payload)?;
+        assert_eq!(decoded.metrics.len(), 3);
+
+        // Oversized 6-point atomic notification reports Gap without closing the session.
+        let Event::Gap { dropped_points, .. } = sub.step(&publisher, "metrics").await? else {
+            anyhow::bail!("expected gap event for oversized atomic notification")
+        };
+        assert_eq!(dropped_points, 6);
+
+        // Stream stays healthy and delivers Synchronized.
+        assert_eq!(sub.step(&publisher, "metrics").await?, Event::Synchronized);
+        assert_eq!(stream.info().await?.state.messages, 1);
         Ok(())
     })
     .await?

@@ -23,6 +23,7 @@ cargo_build_script(
 )
 
 _LOCAL_DEPS = [
+    "//rust/jetstream-push:jetstream_push",
     "//rust/metric-proto:serviceradar_metric_proto",
     "//rust/telemetry-proto:serviceradar_telemetry_proto",
 ]
@@ -46,6 +47,18 @@ rust_test(
         normal = True,
         normal_dev = True,
     ),
+)
+
+rust_test(
+    name = "projection_unit_test",
+    srcs = ["tests/projection_unit.rs"],
+    crate_root = "tests/projection_unit.rs",
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "//rust/metric-proto:serviceradar_metric_proto",
+        "@crates//:bytes",
+        "@crates//:prost",
+    ],
 )
 
 rust_test(
@@ -76,6 +89,26 @@ rust_test(
         "tests/support/oracle.rs",
     ],
     crate_root = "tests/projection_props.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "//rust/metric-proto:serviceradar_metric_proto",
+        "@crates//:bytes",
+        "@crates//:hegeltest",
+        "@crates//:prost",
+    ],
+)
+
+rust_test(
+    name = "batch_props_test",
+    srcs = [
+        "tests/batch_props.rs",
+        "tests/support/oracle.rs",
+    ],
+    crate_root = "tests/batch_props.rs",
     env = {
         "HEGEL_DEFAULT_PROFILE": "ci",
         "HEGEL_TEST_CASES": "256",

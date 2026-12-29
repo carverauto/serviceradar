@@ -8,7 +8,12 @@ pub mod gnmi {
 }
 
 pub mod batch;
+mod batch_wire;
+mod config;
+mod grpc_frame;
 pub mod projection;
+mod wire;
 
 mod client;
-pub use client::{Event, Subscription};
+pub use client::Subscription;
+pub use config::{Event, LeafSelection, Profile, SessionConfig};

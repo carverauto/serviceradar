@@ -15,6 +15,7 @@
 //! Pure zero-copy transform for `metrics.>` carrying
 //! `serviceradar.metric.v1.MetricBatch` protobuf envelopes.
 
+mod gnmi;
 mod series_key;
 pub(crate) use series_key::Series;
 mod projection;
@@ -135,7 +136,30 @@ pub(super) fn transform_projected(
             detail: "expected serviceradar.metric.v1".into(),
         });
     }
-    if let Some((producer, id)) = edge {
+    let mut gnmi_route = gnmi::RouteBuf::new();
+    let is_gnmi = gnmi::is_gnmi(msg.subject, header.identity[0]);
+    if is_gnmi {
+        if edge.is_some() {
+            return Ok(gnmi::reject_edge_route());
+        }
+        if let Err(err) = gnmi::validate(msg.subject, msg.payload, &mut gnmi_route) {
+            return Ok(err.into_outcome());
+        }
+        header.resource.partition = gnmi_route.partition();
+        header.resource.device_id = gnmi_route.device();
+        header.resource.agent_id = "";
+        header.resource.gateway_id = "";
+        header.resource.host_id = "";
+        header.resource.host_ip = "";
+        header.resource.target_device_ip = "";
+        header.identity = [
+            "gnmi",
+            "serviceradar.metric.v1",
+            gnmi_route.collector(),
+            "collector",
+            "",
+        ];
+    } else if let Some((producer, id)) = edge {
         let agent = msg.ingest_agent_id;
         header.resource.agent_id = agent;
         header.resource.partition = msg.ingest_partition;
@@ -167,14 +191,23 @@ pub(super) fn transform_projected(
         header.ingress_id = msg.nats_msg_id.unwrap_or_default();
     }
     let resource = header.resource;
+    let (partition, agent_id) = if is_gnmi {
+        (gnmi_route.partition(), "")
+    } else {
+        (
+            or_default(resource.partition.trim(), msg.ingest_partition.trim()),
+            or_default(resource.agent_id, msg.ingest_agent_id),
+        )
+    };
     let env = MetricEnv {
         msg,
         ctx,
         resource,
         projected: edge.is_some(),
+        is_gnmi,
         header,
-        partition: or_default(resource.partition.trim(), msg.ingest_partition.trim()),
-        agent_id: or_default(resource.agent_id, msg.ingest_agent_id),
+        partition,
+        agent_id,
         gateway_id: or_default(resource.gateway_id.trim(), "unknown"),
         target_ip: or_default(resource.target_device_ip, resource.host_ip),
     };
@@ -190,6 +223,7 @@ struct MetricEnv<'a> {
     ctx: &'a TransformContext<'a>,
     resource: MetricResource<'a>,
     projected: bool,
+    is_gnmi: bool,
     header: BatchHeader<'a>,
     partition: &'a str,
     agent_id: &'a str,
@@ -425,7 +459,9 @@ fn emit_metrics(
             {
                 return Err(MetricFailure::TagLimit);
             }
-            let target = if env.target_ip.is_empty() {
+            let target = if env.is_gnmi {
+                ""
+            } else if env.target_ip.is_empty() {
                 [
                     merged.get("host"),
                     point_meta.get("target_device_ip"),
@@ -489,7 +525,7 @@ fn emit_metrics(
                 ]
                 .iter()
                 .all(|s| s.is_empty());
-            if interface || !snmp_meta.oid.is_empty() {
+            if !env.is_gnmi && (interface || !snmp_meta.oid.is_empty()) {
                 let before = outputs.state_inputs.len();
                 let mut number = wire::StackStr::<384>::new();
                 let raw = if raw_value.is_empty() && !text {
