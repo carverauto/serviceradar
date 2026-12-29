@@ -32,11 +32,9 @@ collector self-telemetry use binary MetricBatch messages. The shared
 PubAcks. The [writer](../telemetry-writer/src/transforms/metrics/gnmi.rs)
 checks the gNMI route and metric profile before emitting rows.
 
-Configure `GNMI_EVENTS_STREAM` (default `events`) and, where applicable,
-`SERVICERADAR_GNMI_NATS_DOMAIN` to match the local store. JetStream
-acknowledgements must match this route. Retries preserve the UUIDv7
-`Nats-Msg-Id` and encoded bytes. Before switching versions, drain both
-the leaves and the hub with the existing writer. Follow the
+Use the [event delivery guide](../../docs/docs/gnmi.md#confirm-event-delivery)
+to configure the expected stream and domain. Before switching versions,
+follow the
 [upgrade and rollback procedure](../../docs/docs/gnmi.md#upgrade-or-roll-back-a-gnmi-pool).
 
 ## Probe a device
@@ -52,10 +50,8 @@ serviceradar-gnmi-collector --probe-capabilities host01.example.com:57400 \
 For authenticated probes, supply `--probe-device-uid` and
 `--probe-credential-grant-id`. The CLI prints a JSON report and exits
 with a nonzero status if the target is unsupported or event delivery fails.
-The pool accepts requests on `serviceradar.control.gnmi.probe.<pool_id>`.
-The responder returns the capability report independently of the storage
-acknowledgement. It logs scan delivery errors. Core caches a valid reply
-without publishing another scan.
+For pool requests and how to interpret the report, see the
+[Capabilities probe guide](../../docs/docs/gnmi.md#stage-2-active-unary-capabilities-probe).
 
 ## Transport
 

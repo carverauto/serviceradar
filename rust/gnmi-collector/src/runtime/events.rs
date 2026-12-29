@@ -73,10 +73,7 @@ impl BufferPool {
 }
 
 impl Frame {
-    fn encode(
-        pool: &BufferPool,
-        build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>,
-    ) -> Result<Self> {
+    fn encode(pool: &BufferPool, build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>) -> Result<Self> {
         let mut payload = pool.take();
         payload.clear();
         let result = build(&mut payload).and_then(|id| {

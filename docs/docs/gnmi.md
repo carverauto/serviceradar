@@ -180,10 +180,13 @@ without altering DIRE identity resolution and records an OCSF Network Activity
 
 ### Stage 2: Active Unary `Capabilities` Probe
 
-From **Device Details > Interfaces** (or `POST /api/v1/gnmi/capabilities/probe`,
-or `serviceradar-gnmi-collector --probe-capabilities <host:port>`), operators
-can run **Test Capabilities**. Core sends the request to one collector in the
-pool on `serviceradar.control.gnmi.probe.<pool_id>`. The collector checks
+Choose **Test Capabilities** under **Device Details > Interfaces** or call
+`POST /api/v1/gnmi/capabilities/probe`. Core sends the request to one
+collector on `serviceradar.control.gnmi.probe.<pool_id>`. For a direct probe,
+run `serviceradar-gnmi-collector --probe-capabilities <host:port>`. The CLI
+contacts the device itself and needs NATS to publish the scan.
+
+In both modes the collector checks
 `PROTO` and `openconfig-interfaces`, reports RoCEv2 and transceiver support,
 and returns the latency, supported models and gNMI version.
 
@@ -331,15 +334,18 @@ The binary writer sends JSON on these routes to dead letter. Mixed versions
 can lose scans or count them twice.
 
 1. Pause scheduled and manual probes, including CLI probes. Stop all gNMI
-   collector replicas and let outstanding publications finish.
+   collector replicas and let outstanding publications finish. Check each
+   replica's exit status and logs. If shutdown reports pending acknowledgements,
+   verify delivery in JetStream before proceeding. A pool probe can return
+   its report while its scan is still pending.
 2. Keep the current writer running. Check every leaf and the hub. Wait for
    source or mirror lag to reach zero, then check that the writer has no
    pending or unacknowledged gNMI deliveries through the last published
    sequence. If a leaf is offline, restore it and verify the drain before
    continuing. Keep the streams and consumer positions intact.
 3. Upgrade the Rust telemetry writer and Core while publishers are stopped.
-   Start one matching collector, run a probe and confirm a single `6007`
-   event for the target in SRQL. Check the event log for delivery errors
+   Start one matching collector, run a pool probe and confirm a single `6007`
+   event for the target in SRQL. Check the collector log for delivery errors
    and the dead-letter stream for rejected events before resuming the pool.
 4. To roll back, repeat steps 1 and 2 with the binary writer running.
    Restore the previous writer and Core, then start one matching older
