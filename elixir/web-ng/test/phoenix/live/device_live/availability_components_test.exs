@@ -63,13 +63,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponentsTest do
     assert LazyHTML.attribute(offline, "data-bucket-start") == ["1999-06-16T00:00:00Z"]
     assert LazyHTML.attribute(offline, "title") == ["Offline (5 min down)"]
 
-    for {swatch, fill, count} <- [
-          {"bg-emerald-500", "fill-emerald-500", "2"},
-          {"bg-red-500", "fill-red-500", "1"},
-          {"bg-sr-line-strong", "fill-sr-line-strong", "46"}
+    for {swatch, status, count} <- [
+          {"bg-emerald-500", "online", "2"},
+          {"bg-red-500", "offline", "1"},
+          {"bg-sr-line-strong", "unknown", "46"}
         ] do
       assert timeline |> LazyHTML.query("span.#{swatch} + span") |> LazyHTML.text() == count
-      assert chart |> LazyHTML.query("rect.#{fill}") |> Enum.count() == String.to_integer(count)
+      buckets = LazyHTML.query(chart, "rect[data-availability-status=#{status}]")
+      assert Enum.count(buckets) == String.to_integer(count)
     end
   end
 

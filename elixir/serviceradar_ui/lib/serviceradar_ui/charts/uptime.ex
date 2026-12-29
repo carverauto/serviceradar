@@ -39,7 +39,6 @@ defmodule ServiceRadarUI.Charts.Uptime do
       <title>{@label}</title>
       <g :for={{segment, x} <- @buckets}>
         <rect
-          class={segment_class(segment.status)}
           fill={segment_fill(segment.status)}
           x={x}
           width={segment.width}
@@ -66,10 +65,6 @@ defmodule ServiceRadarUI.Charts.Uptime do
     </svg>
     """
   end
-
-  defp segment_class(:online), do: "fill-emerald-500"
-  defp segment_class(:offline), do: "fill-red-500"
-  defp segment_class(:unknown), do: "fill-sr-line-strong"
 
   defp segment_fill(:online), do: "var(--color-emerald-500, oklch(69.6% 0.17 162.48))"
   defp segment_fill(:offline), do: "var(--color-red-500, oklch(63.7% 0.237 25.331))"

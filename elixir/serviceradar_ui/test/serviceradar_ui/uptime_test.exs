@@ -19,17 +19,14 @@ defmodule ServiceRadarUI.Charts.UptimeTest do
     assert LazyHTML.attribute(rects, "data-bucket-start") == Enum.map(segments(), & &1.timestamp)
     assert LazyHTML.attribute(rects, "title") == Enum.map(segments(), & &1.title)
 
-    for {class, fill, bucket} <-
-          Enum.zip([
-            ~w(fill-emerald-500 fill-red-500 fill-sr-line-strong),
-            [
-              "var(--color-emerald-500, oklch(69.6% 0.17 162.48))",
-              "var(--color-red-500, oklch(63.7% 0.237 25.331))",
-              "var(--sr-color-line-strong)"
-            ],
-            segments()
-          ]) do
-      rect = LazyHTML.query(bar, "rect.#{class}")
+    fills = [
+      "var(--color-emerald-500, oklch(69.6% 0.17 162.48))",
+      "var(--color-red-500, oklch(63.7% 0.237 25.331))",
+      "var(--sr-color-line-strong)"
+    ]
+
+    for {bucket, fill} <- Enum.zip(segments(), fills) do
+      rect = LazyHTML.query(bar, "rect[data-availability-status=#{bucket.status}]")
       assert LazyHTML.attribute(rect, "fill") == [fill]
       assert LazyHTML.attribute(rect, "data-availability-status") == [to_string(bucket.status)]
       assert rect |> LazyHTML.query("title") |> LazyHTML.text() == bucket.title
