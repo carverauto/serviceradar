@@ -1,0 +1,166 @@
+{{- if .Values.gnmiCollector.enabled }}
+{{- $gnmi := default (dict) .Values.gnmiCollector -}}
+{{- $sa := include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "gnmiCollector") -}}
+{{- $saCfg := default (dict) $gnmi.serviceAccount -}}
+{{- $createSA := include "serviceradar.boolDefaultTrue" (list $saCfg "create") | eq "true" -}}
+{{- $partition := coalesce $gnmi.partition .Values.partitionId (default (dict) .Values.agent).partitionId "default" -}}
+{{- $poolId := default "pool-core-01" $gnmi.poolId -}}
+{{- $np := default (dict) $gnmi.networkPolicy -}}
+{{- $npEnabled := include "serviceradar.boolDefaultTrue" (list $np "enabled") | eq "true" -}}
+{{- $natsPort := int (default 4222 $np.natsPort) -}}
+{{- $terminationGrace := int (default 30 $gnmi.terminationGracePeriodSeconds) -}}
+{{- if $createSA }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-gnmi-collector
+    app.kubernetes.io/component: gnmi-collector
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: serviceradar-gnmi-collector
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-gnmi-collector
+    app.kubernetes.io/component: gnmi-collector
+spec:
+  replicas: {{ if hasKey $gnmi "replicaCount" }}{{ $gnmi.replicaCount }}{{ else }}1{{ end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: serviceradar-gnmi-collector
+  template:
+    metadata:
+      labels:
+        app: serviceradar-gnmi-collector
+        app.kubernetes.io/part-of: serviceradar
+        app.kubernetes.io/name: serviceradar-gnmi-collector
+        app.kubernetes.io/component: gnmi-collector
+        {{- if $npEnabled }}
+        serviceradar.io/dedicated-network-policy: "true"
+        {{- end }}
+      annotations:
+        {{- include "serviceradar.runtimeCertRollAnnotations" . | nindent 8 }}
+        {{- if .Values.global.forceRolloutOnUpgrade }}
+        serviceradar.io/release-revision: {{ .Release.Revision | quote }}
+        {{- end }}
+    spec:
+      {{- include "serviceradar.podDnsConfig" . | nindent 6 }}
+      {{- include "serviceradar.topologySpread" (dict "root" . "app" "serviceradar-gnmi-collector") | nindent 6 }}
+      serviceAccountName: {{ $sa }}
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
+      {{- include "serviceradar.podSecurityContext" . | nindent 6 }}
+      terminationGracePeriodSeconds: {{ $terminationGrace }}
+      initContainers:
+      - name: wait-for-cert-files
+        image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
+        {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
+        command: ["/bin/sh", "-ec"]
+        args:
+        - |
+          for file in /etc/serviceradar/certs/gnmi-collector.pem /etc/serviceradar/certs/gnmi-collector-key.pem /etc/serviceradar/certs/root.pem; do
+            i=0
+            until [ -f "${file}" ]; do
+              i=$((i+1))
+              if [ "${i}" -ge 90 ]; then
+                echo "Timed out waiting for ${file}" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+        volumeMounts:
+        - name: cert-data
+          mountPath: /etc/serviceradar/certs
+          readOnly: true
+      containers:
+      - name: gnmi-collector
+        image: {{ include "serviceradar.imageRepository" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-gnmi-collector") }}{{ include "serviceradar.imageRefSuffix" (dict "Values" .Values "Chart" .Chart "service" "gnmiCollector") }}
+        imagePullPolicy: {{ include "serviceradar.imagePullPolicy" . }}
+        {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
+        env:
+        - name: RUST_LOG
+          value: {{ default "info" $gnmi.logLevel | quote }}
+        - name: NATS_URL
+          value: {{ printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}
+        - name: NATS_CA_FILE
+          value: "/etc/serviceradar/certs/root.pem"
+        - name: NATS_CERT_FILE
+          value: "/etc/serviceradar/certs/gnmi-collector.pem"
+        - name: NATS_KEY_FILE
+          value: "/etc/serviceradar/certs/gnmi-collector-key.pem"
+        - name: NATS_INBOX_PREFIX
+          value: {{ printf "%s.%s" (include "serviceradar.gnmiCollectorNatsInboxPrefix" .) $poolId | quote }}
+        - name: GNMI_POOL_ID
+          value: {{ $poolId | quote }}
+        - name: GNMI_REPLICA_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: GNMI_PARTITION
+          value: {{ $partition | quote }}
+        resources:
+          {{- toYaml $gnmi.resources | nindent 10 }}
+        volumeMounts:
+        - name: cert-data
+          mountPath: /etc/serviceradar/certs
+          readOnly: true
+        - name: logs
+          mountPath: /var/log/serviceradar
+      volumes:
+      - name: cert-data
+        secret:
+          secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
+          items:
+{{ include "serviceradar.runtimeCertItems" (list "root.pem" "gnmi-collector.pem" "gnmi-collector-key.pem") | indent 12 }}
+      - name: logs
+        emptyDir: {}
+{{- if $npEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: serviceradar-gnmi-collector
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-gnmi-collector
+    app.kubernetes.io/component: gnmi-collector
+spec:
+  podSelector:
+    matchLabels:
+      app: serviceradar-gnmi-collector
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: serviceradar-nats
+      ports:
+        - protocol: TCP
+          port: {{ $natsPort }}
+    {{- with $np.targetEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

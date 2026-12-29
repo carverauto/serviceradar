@@ -61,8 +61,16 @@ def generator_job(values):
 
 
 def preserve_decision_script(job_script):
-    """The rendered Job's script up to where it would regenerate, ending there."""
-    head, sep, _ = job_script.partition("export FORCE_REGENERATE=true")
+    """The rendered Job's script with both write branches replaced by markers."""
+    patched, count = re.subn(
+        r"([ \t]*)2\)\n(?:.*?\n)*?[ \t]*;;",
+        r"\g<1>2)\n\g<1>  echo ADD_MISSING\n\g<1>  exit 2\n\g<1>  ;;",
+        job_script,
+        count=1,
+    )
+    if count != 1:
+        raise AssertionError("non-forced additive pass not found in the Job script")
+    head, sep, _ = patched.partition("export FORCE_REGENERATE=true")
     if not sep:
         raise AssertionError("regeneration step not found in the Job script")
     return head + "\necho REGENERATE\nexit 3\n"
@@ -210,6 +218,10 @@ class RuntimeCertMediaWorkerTest(unittest.TestCase):
         )
         if result.returncode == 0 and "preserving current runtime certs" in result.stdout:
             return ("preserve",)
+        if result.returncode == 2 and not result.stderr.strip():
+            found = re.search(r"is missing runtime cert files: (.*)$", result.stdout, re.M)
+            if found:
+                return ("add_missing", sorted(found.group(1).split(", ")))
         if result.returncode == 3 and not result.stderr.strip():
             for reason, pattern in (
                 ("missing", r"is missing runtime cert files: (.*)$"),
@@ -223,10 +235,10 @@ class RuntimeCertMediaWorkerTest(unittest.TestCase):
     def test_keeps_a_secret_that_holds_the_worker_pair(self):
         self.assertEqual(self.decide(self.enabled_certs), ("preserve",))
 
-    def test_regenerates_a_secret_without_the_worker_pair_once_enabled(self):
+    def test_adds_missing_worker_pair_without_forced_regeneration_once_enabled(self):
         self.assertEqual(
             self.decide(self.disabled_certs),
-            ("missing", ["media-worker-key.pem", WORKER_CERT, "vantage-key.pem", VANTAGE_CERT]),
+            ("add_missing", ["media-worker-key.pem", WORKER_CERT, "vantage-key.pem", VANTAGE_CERT]),
         )
 
     def test_regenerates_a_worker_pair_kept_from_before_a_root_rotation(self):

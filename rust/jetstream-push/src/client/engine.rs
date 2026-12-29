@@ -31,7 +31,7 @@ pub(super) struct PublisherInner {
     pub(super) config: PublisherConfig,
     pub(super) stream: Option<Stream>,
     pub(super) slots: SlotTable,
-    pub(super) inbox_prefix: [u8; 64],
+    pub(super) inbox_prefix: [u8; 160],
     pub(super) inbox_prefix_len: usize,
     pub(super) broker_max_payload: Option<usize>,
     pub(super) write_buf: Box<[u8]>,

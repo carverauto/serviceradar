@@ -716,6 +716,31 @@ declare_multiarch_image_index(
 )
 
 declare_service_container_amd64(
+    name = "gnmi_collector_image_amd64",
+    empty_dirs = [
+        "etc/serviceradar/certs",
+        "var/log/serviceradar",
+        "var/lib/serviceradar",
+    ],
+    entrypoint = ["/usr/local/bin/serviceradar-gnmi-collector"],
+    files = {
+        "//rust/gnmi-collector:serviceradar-gnmi-collector": "usr/local/bin/serviceradar-gnmi-collector",
+    },
+    image_title = "serviceradar-gnmi-collector",
+    modes = {
+        "usr/local/bin/serviceradar-gnmi-collector": "0755",
+    },
+    repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-gnmi-collector:local"],
+    runtime = "distroless_cc",
+    workdir = "/var/lib/serviceradar",
+)
+
+declare_multiarch_image_index(
+    name = "gnmi_collector_image_multiarch",
+    image = ":gnmi_collector_image_amd64",
+)
+
+declare_service_container_amd64(
     name = "telemetry_writer_image_amd64",
     empty_dirs = [
         "etc/serviceradar/certs",
@@ -969,6 +994,7 @@ _MULTIARCH_INDEXES = [
     "dgraph_migrate_image_multiarch",
     "faker_image_multiarch",
     "flow_collector_image_multiarch",
+    "gnmi_collector_image_multiarch",
     "k8s_inventory_image_multiarch",
     "log_collector_image_multiarch",
     "nvr_image_multiarch",
@@ -991,6 +1017,7 @@ _DISTROLESS_INDEXES = [
     "dgraph_migrate_image_multiarch",
     "faker_image_multiarch",
     "flow_collector_image_multiarch",
+    "gnmi_collector_image_multiarch",
     "k8s_inventory_image_multiarch",
     "log_collector_image_multiarch",
     "nvr_image_multiarch",

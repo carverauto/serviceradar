@@ -89,9 +89,12 @@ certificate generator that issues the runtime mTLS certificates for you:
   example, a newly added NATS leafnode host name), the hook reissues only that
   certificate from the same root CA, records the replacement in
   `runtime-cert-rotation.json`, and updates the Secret while leaving every
-  other certificate unchanged. A missing required file, a leaf from a previous
-  root, or a `certs.runtimeLayoutVersion` change triggers reissue of the
-  runtime certificate set.
+  other certificate unchanged.
+- When an upgrade adds a required certificate and key, the hook generates
+  the missing pair without rotating existing identities. The hook reissues
+  the runtime certificate set if the root certificate or key is missing,
+  the layout version is missing or changed, a required leaf fails verification,
+  or a required key is missing while its certificate or chain is present.
 - `cert-regenerator-job` provides an explicit rotation path. It is gated by
   `certs.regenerator.enabled`, which defaults to `false` so that upgrades do not
   trigger unexpected certificate rotation. Set it to `true` for a single

@@ -114,7 +114,8 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- end -}}
 {{- end -}}
 {{- $guard = append $guard "addons.returns.>" -}}
-{{- $reservedInboxes := list "_INBOX.serviceradar.>" "_INBOX.integrity-export.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) -}}
+{{- $gnmiCollectorInboxPrefix := printf "%s.>" (include "serviceradar.gnmiCollectorNatsInboxPrefix" .) -}}
+{{- $reservedInboxes := list "_INBOX.serviceradar.>" "_INBOX.integrity-export.>" (printf "%s.>" (include "serviceradar.mediaWorkerNatsInboxPrefix" .)) $gnmiCollectorInboxPrefix -}}
 {{- $users := list -}}
 {{- $evidence := eq (include "serviceradar.recordingEvidenceEnabled" .) "true" -}}
 {{- $evidenceExport := eq (include "serviceradar.recordingEvidenceExportEnabled" .) "true" -}}
@@ -123,7 +124,9 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $bundleRequest := "integrity.rpc.evidence.bundle.v1" -}}
 {{- $bundleResponse := "_INBOX.integrity-export.*" -}}
 {{- $replay := "camera.rpc.recording.replay.v1" -}}
+{{- $gnmiRedeem := "serviceradar.control.gnmi.credentials.redeem" -}}
 {{- $core := printf "CN=serviceradar-core%s" $suffix -}}
+{{- $gnmiCollectorUser := printf "CN=serviceradar-gnmi-collector%s" $suffix -}}
 {{- range $user := $builtin -}}
   {{- /* Only core answers recording event replay requests and only the
          recording reader sends them. A wildcard subscriber could otherwise
@@ -134,6 +137,18 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
         {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $replay) -}}
           {{- $_ := set $grant "deny" (uniq (append (default (list) $grant.deny) $replay)) -}}
         {{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- range $allow := default (list) (default (dict) $user.subscribe).allow -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $gnmiRedeem) -}}
+        {{- $_ := set $user.subscribe "deny" (uniq (append (default (list) $user.subscribe.deny) $gnmiRedeem)) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if ne $user.user $gnmiCollectorUser -}}
+    {{- range $allow := default (list) (default (dict) $user.subscribe).allow -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $gnmiCollectorInboxPrefix) -}}
+        {{- $_ := set $user.subscribe "deny" (uniq (append (default (list) $user.subscribe.deny) $gnmiCollectorInboxPrefix)) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

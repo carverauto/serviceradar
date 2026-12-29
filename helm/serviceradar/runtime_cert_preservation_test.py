@@ -51,12 +51,17 @@ class RuntimeCertPreservationTest(unittest.TestCase):
                 self.assertIn(message, result.stdout)
 
             check(0, "preserving current runtime certs")
-            for name in ("gateway.pem", LAYOUT):
+            for name, expected_code in (
+                ("gateway.pem", 2),
+                ("gateway-key.pem", 1),
+                ("root-key.pem", 1),
+                (LAYOUT, 1),
+            ):
                 with self.subTest(missing=name):
                     path = certs / name
                     contents = path.read_bytes()
                     path.unlink()
-                    check(1, f"missing runtime cert files: {name}")
+                    check(expected_code, f"missing runtime cert files: {name}")
                     path.write_bytes(contents)
 
             # An untrusted leaf stands for one left from before a root rotation, for

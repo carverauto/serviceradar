@@ -1,0 +1,146 @@
+suite: gnmi-collector deployment, digest pin, demo overlay, and cert identity contract
+templates:
+  - templates/gnmi-collector.yaml
+  - templates/core.yaml
+  - templates/cert-generator-job.yaml
+release:
+  namespace: sr-gnmi-test
+tests:
+  - it: renders nothing when disabled by default
+    template: templates/gnmi-collector.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders a hardened multi-replica Deployment with downward replica ID, digest pin, and dedicated policy label
+    template: templates/gnmi-collector.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gnmiCollector:
+        enabled: true
+        replicaCount: 2
+        partition: fabric-a
+      image:
+        registry: registry.example.test/serviceradar
+        digests:
+          gnmiCollector: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - equal:
+          path: spec.template.metadata.labels["serviceradar.io/dedicated-network-policy"]
+          value: "true"
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.test/serviceradar/serviceradar-gnmi-collector@sha256:0000000000000000000000000000000000000000000000000000000000000001
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_REPLICA_ID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_POOL_ID
+            value: pool-core-01
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_INBOX_PREFIX
+            value: _INBOX.gnmi-collector.pool-core-01
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_PARTITION
+            value: fabric-a
+      - isNull:
+          path: spec.template.spec.containers[0].livenessProbe
+      - isNull:
+          path: spec.template.spec.containers[0].readinessProbe
+
+  - it: renders ServiceAccount, Deployment, and empty-ingress NetworkPolicy when enabled
+    template: templates/gnmi-collector.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isEmpty:
+          path: spec.ingress
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+
+  - it: enables a two-replica pool-core-01 deployment in values-demo.yaml
+    template: templates/gnmi-collector.yaml
+    values:
+      - ../values-demo.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - equal:
+          path: spec.template.metadata.labels["serviceradar.io/dedicated-network-policy"]
+          value: "true"
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^registry\.carverauto\.dev/serviceradar/serviceradar-gnmi-collector:'
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_POOL_ID
+            value: pool-core-01
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_INBOX_PREFIX
+            value: _INBOX.gnmi-collector.pool-core-01
+
+  - it: requires gnmi-collector certificate pair in cert-generator-job when enabled
+    template: templates/cert-generator-job.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: gnmi-collector.pem
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: gnmi-collector-key.pem
+
+  - it: projects gnmi-collector public cert into core nats-infrastructure-certs when enabled
+    template: templates/core.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "nats-infrastructure-certs")].secret.items
+          content:
+            key: gnmi-collector.pem
+            path: gnmi-collector.pem

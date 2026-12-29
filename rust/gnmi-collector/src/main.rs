@@ -57,6 +57,10 @@ struct Cli {
     #[arg(long, env = "NATS_TLS_FIRST", default_value_t = false)]
     nats_tls_first: bool,
 
+    /// Custom NATS reply inbox prefix (e.g. `_INBOX.gnmi-collector.pool-core-01`).
+    #[arg(long, env = "NATS_INBOX_PREFIX")]
+    nats_inbox_prefix: Option<String>,
+
     /// NATS KV bucket holding desired gNMI targets.
     #[arg(
         long,
@@ -168,6 +172,7 @@ fn main() -> Result<()> {
         nats_key_file: non_empty(cli.nats_key_file),
         nats_creds_file: non_empty(cli.nats_creds),
         nats_tls_first: cli.nats_tls_first,
+        nats_inbox_prefix: non_empty(cli.nats_inbox_prefix),
         desired_bucket: cli.desired_bucket,
         lease_bucket: cli.lease_bucket,
         metrics_stream: cli.metrics_stream,

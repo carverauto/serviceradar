@@ -25,6 +25,7 @@ RENDERINGS = {
         "flowCollector.enabled": True,
         "k8sInventory.enabled": True,
     },
+    "gnmi collector enabled": {"gnmiCollector.enabled": True},
     "vantage enabled": {"vantage.enabled": True},
 }
 
@@ -101,6 +102,7 @@ def index_users_by_subject(users: list[dict]) -> dict[str, dict]:
 DISABLED_BY_DEFAULT = (
     chart_subject("serviceradar-flow-collector"),
     chart_subject("serviceradar-netflow-collector"),
+    chart_subject("serviceradar-gnmi-collector"),
     chart_subject("serviceradar-k8s-inventory"),
     chart_subject("serviceradar-media-worker"),
     chart_subject("serviceradar-vantage"),

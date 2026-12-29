@@ -346,17 +346,23 @@ impl DesiredWatcher {
             .with_context(|| format!("watch desired KV pattern '{pattern}'"))?;
 
         let mut snapshot = Vec::new();
-        let mut keys = store
-            .keys()
+        let filter = format!("{}{}", store.prefix, pattern);
+        let mut subjects = store
+            .stream
+            .info_with_subjects(filter)
             .await
             .with_context(|| format!("list desired KV keys in '{bucket}'"))?;
-        while let Some(key_res) = keys.next().await {
-            let key = key_res.with_context(|| format!("read desired KV key in '{bucket}'"))?;
-            if !matches_target_key(pool_id, &key) {
+        while let Some(subject_res) = subjects.next().await {
+            let (subject, _) =
+                subject_res.with_context(|| format!("read desired KV key in '{bucket}'"))?;
+            let Some(key) = subject.strip_prefix(&store.prefix) else {
+                continue;
+            };
+            if !matches_target_key(pool_id, key) {
                 continue;
             }
             let Some(entry) = store
-                .entry(&key)
+                .entry(key)
                 .await
                 .with_context(|| format!("read desired KV entry '{key}'"))?
             else {
