@@ -76,6 +76,7 @@ Not every provider takes a rule. A provider's descriptor declares
 | GitHub webhook | No | **Inbound webhooks**, per endpoint. Select an internally encrypted HMAC-SHA256 signing secret. See [GitHub webhook setup and rotation](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md). |
 | Vulnerability service | No | **Settings -> Security -> Vulnerability Service** |
 | S3-Compatible Object Storage (`s3_compatible`) | No | **Settings -> System -> Camera Recording -> Recording & Storage** (`/settings/recording?tab=archive`), writer, optional reader, and optional retention slots; see [Camera archive storage](#camera-archive-storage) |
+| gNMI | Yes | The rule itself (or a gNMI profile). Redeemed in RAM via `CredentialBrokerGrant`; see [gNMI](#gnmi) |
 | SNMP | Yes | The rule itself. A profile can bind the same credential; see [SNMP](#snmp) |
 
 ## Broker grant logs and history
@@ -218,6 +219,7 @@ descriptor declares the available purposes. Common examples follow.
 | `awx` | `automation_execution` |
 | `vulnerability-service` | `vulnerability_check` |
 | `s3_compatible` | `camera_archive_write`, `camera_archive_read`, `camera_archive_retention` |
+| `gnmi` | `gnmi_subscribe` |
 | `snmp` | `snmp_monitoring` |
 
 For plugin rules that provision assignments, each purpose materialises its own
@@ -1006,6 +1008,34 @@ Repository managers without the extra permission can still edit other settings,
 change the URL of a repository without a credential, or remove a credential
 unless the repository uses `gitops_tree` mode, which requires one.
 
+### gNMI
+
+gNMI is a native platform protocol descriptor (`supports_rules: true`, purpose
+`gnmi_subscribe`), backed by encrypted storage in
+`platform.network_credential_secrets` and audited through `CredentialUsage`,
+`GuardCredentialDestroy`, and `CredentialBrokerGrant` (`consumer_kind: :gnmi`).
+
+Unlike static config files, NATS KV desired-state documents
+(`serviceradar-gnmi-desired`) **never contain device passwords or keys**.
+Instead, Core attaches only scoped grant metadata (`grant_id`, `secret_ref`,
+`purpose: "gnmi_subscribe"`, `expires_at`, and `redeem_subject`).
+
+1. **Create the credential.** **New Credential** -> `gNMI - Username and password`
+   (or optional client mTLS reference).
+2. **Create a rule or bind it in a gNMI Profile.** Set purpose `gnmi_subscribe`,
+   verified TLS policy (`verified_tls` with `require_alpn_h2: true`), allowed
+   ports (`6030`, `9339`, `57400`, `50051`), and SRQL target query.
+3. **Memory-only redemption & proactive renewal.** The `serviceradar-gnmi-collector`
+   daemon redeems `grant_id` into RAM only via NATS request-reply
+   (`serviceradar.control.gnmi.credentials.redeem`, authenticated by collector
+   `component_id`, `grant_id`, `device_uid`, and `endpoint`) or Core mTLS HTTP
+   (`POST /api/edge/gnmi/credentials/redeem`). Core proactively renews grants
+   at `<= 50%` remaining TTL and publishes updated KV revisions so healthy gNMI
+   streams renew without dropping; expiry, revocation, or rotation tears down
+   the session and zeroizes in-memory secrets.
+
+See [gNMI Streaming Telemetry](./gnmi.md) for the full 3-step profile workflow.
+
 ### SNMP
 
 SNMP is a protocol ServiceRadar speaks itself, so its descriptor is
@@ -1367,6 +1397,7 @@ host-call entries.
 - [NetBox Integration](./netbox.md)
 - [Ansible Integration](./ansible.md)
 - [SNMP Ingest Guide](./snmp.md)
+- [gNMI Streaming Telemetry](./gnmi.md)
 - [Wasm Plugins](./wasm-plugins.md)
 - [Solution Packs & Declarative Checks](./solution-packs.md)
 - [Camera Recording & NVR](./camera-recording.md)

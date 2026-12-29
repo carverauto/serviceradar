@@ -32,6 +32,7 @@ Expose these only if you are ingesting telemetry from network devices or externa
 | IPFIX native TLS | 4740 | TCP | Mutually authenticated native IPFIX. See [Flow Collector Scaling and Exporter Authentication](./flow-collector-scaling.md). |
 | sFlow | 6343 | UDP | sFlow |
 | OTLP (otel) | 4317 | gRPC | OTEL ingestion over OTLP/gRPC (optional). No OTLP/HTTP `:4318` endpoint is served. |
+| gNMI Dial-Out (`gnmidialout`) | Configured (e.g. 57400) | TCP (mTLS `grpctunnel`) | Optional reverse-tunnel listener for switch-initiated `dial_out_grpctunnel` gNMI sessions. See [gNMI Streaming Telemetry](./gnmi.md). |
 
 ## Kubernetes External Address Map
 
@@ -46,8 +47,23 @@ Keep real deployment addresses in private operations material. Public docs shoul
 | sFlow | `<FLOW_COLLECTOR_ADDRESS>:6343/UDP` | `serviceradar-flow-collector` |
 | SNMP traps | `<TRAP_COLLECTOR_ADDRESS>:162/UDP` | `serviceradar-trapd` |
 | BMP | `<BMP_COLLECTOR_ADDRESS>:11019/TCP` | `serviceradar-bmp-collector` |
+| gNMI Dial-Out | `<GNMI_DIALOUT_ADDRESS>:<PORT>/TCP` | `serviceradar-gnmi-collector` (when `dial_out_grpctunnel` is enabled) |
 
 Prefer private routing, VPN, firewall allow lists, and source CIDR restrictions for these paths. Do not publish real deployment addresses in public documentation.
+
+## Outbound Collector Target Ports (gNMI Dial-In)
+
+When running in `dial_in` mode, `serviceradar-gnmi-collector` opens outbound
+verified-TLS HTTP/2 (`ALPN h2`) connections to monitored switches, and
+`serviceradar-netprobe` passively inspects TLS ClientHello `ALPN h2` on the same
+ports to emit `gnmi.candidate` discovery signals:
+
+| Protocol / Vendor Default | Port | Transport | Notes |
+|---|---|---|---|
+| Arista EOS gNMI | 6030 | TCP (TLS/ALPN `h2`) | Default dial-in target port and passive DPI candidate port |
+| OpenConfig / SONiC / NVIDIA NVOS gNMI | 9339 | TCP (TLS/ALPN `h2`) | Common gNMI target and passive DPI candidate port |
+| Cisco IOS-XR / NX-OS gNMI | 57400 | TCP (TLS/ALPN `h2`) | Common gNMI target and passive DPI candidate port |
+| gRPC / Juniper / generic gNMI | 50051 | TCP (TLS/ALPN `h2`) | Generic gRPC/gNMI target and passive DPI candidate port |
 
 ## Internal-Only (Do Not Expose To Edge Networks)
 

@@ -363,6 +363,11 @@
         },
         {
           "type": "doc",
+          "id": "gnmi",
+          "label": "gNMI"
+        },
+        {
+          "type": "doc",
           "id": "netflow",
           "label": "NetFlow"
         },

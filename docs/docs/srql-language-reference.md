@@ -87,15 +87,15 @@ Notes:
   is not supported.
 - **AND** is implicit: listing multiple filters means all of them must match.
 - **OR** for a single field is the list form `field:(a,b)`. There is no general
-  `OR` keyword across different fields — parenthesized expressions such as
+  `OR` keyword across different fields -- parenthesized expressions such as
   `(dst_port:22 OR src_port:22)` are **not** valid SRQL (they tokenize as a
-  single broken `key:value`). Cross-field “either side” cases use dedicated
+  single broken `key:value`). Cross-field "either side" cases use dedicated
   bidirectional fields instead (see below). Tracking for full boolean groups:
   [issue #3557](https://github.com/carverauto/serviceradar/issues/3557).
 - **Bidirectional flow helpers** (flows / attributed_flows):
-  - `ip:` / `endpoint_ip:` — either endpoint IP
-  - `port:` / `endpoint_port:` — either endpoint port
-  - `cidr:` — either endpoint in a CIDR
+  - `ip:` / `endpoint_ip:` -- either endpoint IP
+  - `port:` / `endpoint_port:` -- either endpoint port
+  - `cidr:` -- either endpoint in a CIDR
   - Prefer these over inventing `(src_* OR dst_*)` syntax
 - **Ranges** are expressed by repeating a numeric field with two comparison bounds:
   `usage_percent:>80 usage_percent:<95`. For rows with a recorded value, use the
@@ -135,7 +135,7 @@ time window, the engine applies a default window.
 
 ### Relative windows
 
-`time:last_<number><unit>` — units are `m` (minutes), `h` (hours), `d` (days), and
+`time:last_<number><unit>` -- units are `m` (minutes), `h` (hours), `d` (days), and
 `y` (years).
 
 ```srql
@@ -173,7 +173,7 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
 
 ## Sorting and pagination
 
-- `sort:<field>[:asc|:desc]` — orders results. Direction defaults to `desc`.
+- `sort:<field>[:asc|:desc]` -- orders results. Direction defaults to `desc`.
   Multiple sort keys are comma-separated: `sort:time:desc,bytes_total`.
   `order:` is an accepted alias for `sort:`.
 - For `in:device_availability_history`, use
@@ -183,7 +183,7 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
   including hostname as a secondary sort key. UID ascending is the final
   tie-breaker. Null hostnames appear last in ascending order and first
   in descending order; empty hostnames remain empty strings.
-- `limit:<n>` — caps the number of rows returned in one page. Must be a
+- `limit:<n>` -- caps the number of rows returned in one page. Must be a
   positive integer. An explicit limit is the limit that runs. When
   `srql_max_limit` is set above zero, that configured maximum still applies.
   Grouped device stats default to 20 groups when `limit:` is omitted. A page
@@ -413,7 +413,7 @@ in:composite_results check:pci-isolation stats:count() as n by verdict
 in:composite_results check:pci-isolation stats:"count() as n by input_key, input_value, input_stale"
 ```
 
-Do not group on `hostname`. Hostname is a second `in:devices uid:(…)`
+Do not group on `hostname`. Hostname is a second `in:devices uid:(...)`
 frame scoped to the current page of result uids.
 
 ### Grouping devices by a tag or metadata key
@@ -443,23 +443,23 @@ address is missing or invalid, the device appears under `Unknown` and does
 not match CIDR or range filters.
 
 Grouped queries return at most **100** rows and default to **20**, so set
-`limit:` explicitly when a dimension has more distinct values than that —
+`limit:` explicitly when a dimension has more distinct values than that --
 otherwise the chart silently shows a subset.
 
 ## Downsampling with `bucket`
 
 For time-series charts, `bucket:` groups rows into fixed time buckets.
 
-- `bucket:<duration>` — bucket width using `s|m|h|d` suffixes (e.g. `bucket:5m`).
-- `agg:<function>` — bucket aggregation: `avg` (default), `min`, `max`, `sum`,
+- `bucket:<duration>` -- bucket width using `s|m|h|d` suffixes (e.g. `bucket:5m`).
+- `agg:<function>` -- bucket aggregation: `avg` (default), `min`, `max`, `sum`,
   `count`, `rate` (per-second rate of change for counters), `rate_sum` (per-second
   rates summed across the series collapsed into a bucket), or `last` (alias
   `latest`: the value of the newest sample in the bucket, for gauges such as a
   position or a battery level). `agg:last` reads raw samples on CNPG and on
   StarRocks. Hourly rollups have no newest-sample column, so this aggregate is
   never served from them.
-- `series:<field>` — splits buckets into one series per distinct value.
-- `value_field:<field>` — which numeric field to aggregate.
+- `series:<field>` -- splits buckets into one series per distinct value.
+- `value_field:<field>` -- which numeric field to aggregate.
 
 ```srql
 in:timeseries_metrics time:last_7d bucket:5m agg:avg series:metric_name
@@ -477,7 +477,7 @@ more buckets than the limit allows:
 
 This matters on long ranges with narrow buckets: `time:last_30d bucket:5m` spans 8640
 buckets, so `limit:100` returns a fraction of the window either way. Widen the bucket
-rather than raising the limit — `bucket:1h` over 30 days is 720 buckets.
+rather than raising the limit -- `bucket:1h` over 30 days is 720 buckets.
 
 ### Flow volume across buckets
 
@@ -552,11 +552,11 @@ fields; using a field that the entity does not support returns an
 | `anomaly_episodes` | | Current and closed detector episodes. Requires `observability.events.view`. |
 | `anomaly_transitions` | | Recorded episode changes and detector evidence. Requires `observability.events.view`. |
 | `security_events` | | Control-plane security audit log. Requires `settings.audit.view`. |
-| `logs` | — | Application and system logs (OpenTelemetry) |
+| `logs` | -- | Application and system logs (OpenTelemetry) |
 | `threat_intel_matches` | `threat_intel_match`, `ioc_matches`, `ioc_match` | Current IP/CIDR cache-to-indicator memberships. Requires `observability.netflow.view`. |
 | `flows` | `flow`, `network_activity` | NetFlow / network activity records (raw 5-tuples) |
 | `attributed_flows` | `attributed_flow`, `flow_attributions`, `flow_attribution` | Flows joined with host process context (and optional public VIP owner) |
-| `public_endpoints` | — | Kubernetes public VIP / Gateway ownership inventory (current snapshot) |
+| `public_endpoints` | -- | Kubernetes public VIP / Gateway ownership inventory (current snapshot) |
 | `websites` | `website`, `web_properties`, `web_property` | L7 web property inventory (canonical origin, edge provider, TLS posture, RUM settings). Kept separate from `devices`. Requires `devices.view`. |
 | `rum` | `rum_beacons`, `rum_beacon` | Boomerang Real User Monitoring beacons. Read from StarRocks when it is enabled, otherwise from CNPG. Requires `observability.metrics.view`. |
 | `camera_sources` | `camera_source`, `cameras`, `camera` | Camera inventory with availability and viewable stream profiles, limited to the cameras the caller may view. |
@@ -582,19 +582,20 @@ fields; using a field that the entity does not support returns an
 | `timeseries_metric_interface_hourly` | `timeseries_metrics_interface_hourly`, `interface_metrics_hourly` | Hourly interface counter rollups keyed by device and `if_index` (configurable retention, default 395 days; see `core.observabilityRetention.hourlyRollupDays`) |
 | `timeseries_metric_disk_hourly` | `timeseries_metrics_disk_hourly` | Hourly `sysmon.disk` gauge rollups keyed by device and mount point (configurable retention, default 395 days; see `core.observabilityRetention.hourlyRollupDays`) |
 | `snmp_metrics` | `snmp` | SNMP-collected metrics |
+| `gnmi_metrics` | `gnmi_metric`, `gnmi` | gNMI streaming metrics (`metric_type = "gnmi"`: interfaces, RoCEv2 QoS, Optics DOM, collector self-telemetry) |
 | `netperf_metrics` | `netperf` | active network performance metrics (shares the time-series schema) |
 | `otel_metrics` | `metrics` | OpenTelemetry span-derived metrics |
 | `traces` | `otel_traces`, `trace_spans` | OpenTelemetry trace spans |
 | `otel_trace_summaries` | `trace_summaries`, `traces_summaries` | See the [OTel storage model](./otel.md#storage-model) and [summary filters](#otel_trace_summaries). |
-| `otel_services` | — | Catalog of OTel `service.name` values that reported logs, traces or metrics (not monitored service checks; see `services`). Requires at least one of `observability.logs.view`, `observability.traces.view`, `observability.metrics.view`. |
+| `otel_services` | -- | Catalog of OTel `service.name` values that reported logs, traces or metrics (not monitored service checks; see `services`). Requires at least one of `observability.logs.view`, `observability.traces.view`, `observability.metrics.view`. |
 | `composite_results` | `composite_check_results`, `composite_verdicts` | Composite-check evaluations. Row queries return per-device verdicts; `stats:count()` groups by check / verdict / vantage (`input_*`). |
 | `endpoint_packages` | `endpoint_package`, `packages`, `endpoint_inventory` | Current and historical endpoint software inventory (installed packages, CPE arrays) |
 | `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
 
-> The engine also exposes specialized entities — device graph (`device_graph`),
+> The engine also exposes specialized entities -- device graph (`device_graph`),
 > topology graph (`graph`, alias `graph_dql`), device updates (`device_updates`),
-> Wi-Fi site mapping (`wifi_sites`, `wifi_access_points`, …), virtualization
-> (`virtualization_hosts`, `virtualization_guests`, …), and field-survey
+> Wi-Fi site mapping (`wifi_sites`, `wifi_access_points`, ...), virtualization
+> (`virtualization_hosts`, `virtualization_guests`, ...), and field-survey
 > datasets. They use the same `key:value` grammar described above.
 >
 > Both graph entities read the Dgraph topology graph. `in:graph dql:"..."`
@@ -668,7 +669,7 @@ for issuance policy and alert handling.
 | `device_id` | `uid` | Unique device identifier |
 | `hostname` | | Device hostname (supports wildcards) |
 | `name` | | Device display name (supports wildcards; does not support lists) |
-| `ip` | | IP address — supports wildcards, CIDR (`10.0.0.0/8`), and ranges (`10.0.0.10-10.0.0.50`), including in grouped `stats:` queries |
+| `ip` | | IP address -- supports wildcards, CIDR (`10.0.0.0/8`), and ranges (`10.0.0.10-10.0.0.50`), including in grouped `stats:` queries |
 | `mac` | | MAC address (normalized; supports wildcards) |
 | `gateway_id` | `gateway` | Associated gateway ID |
 | `agent_id` | | Associated agent ID |
@@ -916,7 +917,7 @@ that endpoint, not how many flows hit it.
 | Field | Notes |
 |---|---|
 | `observed_ip` / `ip` | Cached endpoint |
-| `source` | Feed source (`alienvault_otx`, …) |
+| `source` | Feed source (`alienvault_otx`, ...) |
 | `indicator` | CIDR or IP |
 | `severity` | Integer comparison |
 | `stale:true` | Expired cache/indicator rows, labeled rather than mixed into the default |
@@ -935,7 +936,7 @@ in:threat_intel_matches source:alienvault_otx sort:evaluated_at:desc limit:100
 | `device_id` | | Associated device |
 | `src_endpoint_ip` | `src_ip` | Source IP (supports wildcards) |
 | `dst_endpoint_ip` | `dst_ip` | Destination IP (supports wildcards) |
-| `ip` | `endpoint_ip` | Matches **either** endpoint — all traffic to or from an address |
+| `ip` | `endpoint_ip` | Matches **either** endpoint -- all traffic to or from an address |
 | `cidr` | | Matches flows with **either** endpoint inside a CIDR block |
 | `conversation_a_ip` | `conversation_min_ip` | Canonical first endpoint for bidirectional conversation grouping |
 | `conversation_b_ip` | `conversation_max_ip` | Canonical second endpoint for bidirectional conversation grouping |
@@ -943,7 +944,7 @@ in:threat_intel_matches source:alienvault_otx sort:evaluated_at:desc limit:100
 | `dst_cidr` | | Destination CIDR containment match |
 | `src_endpoint_port` | `src_port` | Source port |
 | `dst_endpoint_port` | `dst_port` | Destination port |
-| `port` | `endpoint_port` | Matches **either** endpoint port — e.g. `port:22` for SSH regardless of direction |
+| `port` | `endpoint_port` | Matches **either** endpoint port -- e.g. `port:22` for SSH regardless of direction |
 | `threat_matched` | | Live cache match on either flow endpoint. Interactive queries default to `time:last_24h` |
 | `threat_source` | | Feed source on the live cache row |
 | `threat_indicator` | | IP or CIDR of the matching indicator |
@@ -975,7 +976,7 @@ in:flows time:last_24h ip:198.51.100.10 sort:time:desc limit:50
 in:flows time:last_1h dst_port:(443,8443)
 ```
 
-Do **not** write `(dst_port:22 OR src_port:22)` — use `port:22` instead.
+Do **not** write `(dst_port:22 OR src_port:22)` -- use `port:22` instead.
 
 ### attributed_flows
 
@@ -991,7 +992,7 @@ with stored attribution need no backfill to display it.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
-| *(all core `flows` endpoint fields)* | | `src_ip`, `dst_ip`, `ip`, `port`, `src_port`, `dst_port`, `protocol_*`, … |
+| *(all core `flows` endpoint fields)* | | `src_ip`, `dst_ip`, `ip`, `port`, `src_port`, `dst_port`, `protocol_*`, ... |
 | `attribution_status` | `status` | `attributed` (has process pid) or `unmatched` |
 | `process` | `process_name`, `comm` | Process name from host socket join |
 | `pid` | `process_pid` | Process id |
@@ -1028,7 +1029,7 @@ appears after the central correlator populates the `public_endpoint` column.
 ### public_endpoints
 
 Current Kubernetes public VIP inventory (LoadBalancer / Gateway / ExternalIP).
-Not a time-series entity — omit or ignore `time:` for inventory scans.
+Not a time-series entity -- omit or ignore `time:` for inventory scans.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
@@ -1038,7 +1039,7 @@ Not a time-series entity — omit or ignore `time:` for inventory scans.
 | `protocol` | | e.g. `TCP` |
 | `namespace` | | Kubernetes namespace |
 | `cluster_id` | | Cluster id |
-| `exposure_class` | | `Gateway`, `LoadBalancer`, … |
+| `exposure_class` | | `Gateway`, `LoadBalancer`, ... |
 | `service_name` | | Service or route backend name |
 | `gateway_name` | | Gateway name |
 | `route_name` | | Route name |
@@ -1165,7 +1166,7 @@ the most recent record per interface.
 | `if_index` | | Interface index (ifIndex) |
 | `if_type` | | Interface type identifier (ifType) |
 | `if_type_name` | | Interface type (human-readable) |
-| `interface_kind` | | Classification (physical, virtual, loopback, tunnel, …) |
+| `interface_kind` | | Classification (physical, virtual, loopback, tunnel, ...) |
 | `if_phys_address` | `mac` | Physical (MAC) address |
 | `if_admin_status` | `admin_status` | Administrative status |
 | `if_oper_status` | `oper_status`, `status` | Operational status |
@@ -1193,7 +1194,7 @@ without `latest:true`) and supports grouping by `device_id`, `if_oper_status`
 
 ### bmp_events
 
-`in:bmp_events` is how you query BGP routing data — peer events and prefix
+`in:bmp_events` is how you query BGP routing data -- peer events and prefix
 advertisements collected via the BGP Monitoring Protocol (BMP).
 
 | Field | Description |
@@ -1550,6 +1551,36 @@ schema) cover generic time-series data, including SNMP counters.
 Sortable fields: `timestamp`, `gateway_id`, `metric_name`, `metric_type`,
 `device_id`, `value`.
 
+### gnmi_metrics
+
+`in:gnmi_metrics` (aliases `in:gnmi_metric`, `in:gnmi`, or equivalent
+`in:timeseries_metrics metric_type:gnmi`) queries gNMI streaming metrics
+persisted in `timeseries_metrics` with `metric_type = "gnmi"`.
+
+| Field | Description |
+|-------|-------------|
+| `device_id` | Canonical device identifier |
+| `interface` | Verbatim interface or component key (preserves slashes such as `Ethernet1/1` or `port/1`) |
+| `metric_name` | Metric name (for example `gnmi.interface.in_octets`, `gnmi.qos.ecn_marked`, `gnmi.transceiver.rx_power`) |
+| `metric_type` | Always `gnmi` for `in:gnmi_metrics` |
+| `partition` | Partition identifier |
+| `collector_id` | Enrolling gNMI collector component identifier |
+| `value` | Numeric metric value |
+
+Supports `bucket:` downsampling (`agg:avg`, `min`, `max`, `sum`, `count`, `rate`,
+`rate_sum`, `last`). For cumulative `uint64` counters (`metric_type = "gnmi"`),
+query-time `rate` / `rate_sum` derives bitrates over positive elapsed device
+time and returns `NULL` whenever `value < previous_value` (counter reset) or
+across staleness gaps, reconnect markers, or `series_key` switches.
+
+```srql
+in:gnmi_metrics device_id:"sr:synthetic-router-01" interface:"Ethernet1/1" metric_name:"gnmi.interface.in_octets" time:last_1h bucket:1m agg:rate
+in:gnmi_metrics metric_name:(gnmi.qos.ecn_marked,gnmi.qos.pfc_rx) time:last_30m bucket:1m agg:rate series:interface
+```
+
+See [gNMI Streaming Telemetry](./gnmi.md) for metric namespaces and OCSF event
+classes (`1008`, `4001`, `6007` queried via `in:events`).
+
 ### timeseries_metric_disk_hourly
 
 `in:timeseries_metric_disk_hourly` reads the hourly continuous aggregate of
@@ -1729,7 +1760,7 @@ in:rum time:last_24h stats:"p75(lcp_ms) as p75_lcp by metric_path"
 | `device_uid` | `device_id` | Host that has the package |
 | `name` | `package` | Package name |
 | `version` | | Installed version |
-| `package_manager` | `manager` | Package manager (`dpkg`, `rpm`, …) |
+| `package_manager` | `manager` | Package manager (`dpkg`, `rpm`, ...) |
 | `purl_canonical` | `canonical_purl`, `purl` | Canonical PURL |
 | `cpe` | `cpes` | Installed CPE array overlap (not NVD version matching) |
 | `cve` | `cve_id` | Package has an active, confirmed, affected assessment for this CVE on the same device (EXISTS) |
@@ -1792,14 +1823,14 @@ seen. `stats:` supports `count()`, `count(distinct cve_id)` (`cve`), and
 | `unsupported time token` / `invalid time literal` | The `time:` value is malformed. Use `last_<n><unit>`, `today`/`yesterday`, or `[start,end]`. |
 | `time range cannot exceed <N> days` | Narrow the window to that entity's cap: 90 days for most queries, 395 for aggregated metric queries, 400 for `in:sweep_coverage`. |
 | `invalid limit` / `limit must be a positive integer` | `limit:` requires a positive integer. |
-| `expected scalar value` / `expected list value` | Operator/value mismatch — e.g. a list value where a scalar is expected. |
+| `expected scalar value` / `expected list value` | Operator/value mismatch -- e.g. a list value where a scalar is expected. |
 | `InvalidRequest` on `in:composite_results stats:` | Unsupported aggregation (only `count()`) or group field. See [Composite-result stats](#composite-result-stats). |
 
 ## See also
 
-- [SRQL Tutorial](./srql-tutorial.md) — step-by-step introduction for new users.
-- [SRQL Cookbook](./srql-cookbook.md) — task-oriented copy-paste recipes.
-- [Threat Investigation](./threat-investigation.md) — CVE, CPE, KEV, and
+- [SRQL Tutorial](./srql-tutorial.md) -- step-by-step introduction for new users.
+- [SRQL Cookbook](./srql-cookbook.md) -- task-oriented copy-paste recipes.
+- [Threat Investigation](./threat-investigation.md) -- CVE, CPE, KEV, and
   vulnerability assessment queries.
 
 ## Agent extension fleet queries
