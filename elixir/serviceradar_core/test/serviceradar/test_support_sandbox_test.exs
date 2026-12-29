@@ -128,7 +128,7 @@ defmodule ServiceRadar.TestSupportSandboxTest do
   # holder already uses for "the connection was genuinely never released".
   @db_wait_ms 5_000
 
-  # A pool default the ownership timer reliably fires within, and a query that outlasts it.
+  # The long unboxed control must hold its connection past the private pool default.
   @short_ownership_timeout_ms 200
   @outlasting_query_s 1.0
 
@@ -397,23 +397,19 @@ defmodule ServiceRadar.TestSupportSandboxTest do
     assert is_nil(TestSupport.sandbox_ownership_timeout(%{}))
   end
 
-  # The pool's ownership timer counts from checkout and disconnects whatever query is in
-  # flight when it fires. These two tests run a query outlasting a deliberately short pool
-  # default, against a private Repo instance so the application pool is untouched.
   test "a short unboxed test keeps the pool's default ownership timeout" do
-    with_short_ownership_repo(fn ->
+    with_short_ownership_repo(fn connection, tag ->
       TestSupport.checkout_repo!(%{sandbox: :unboxed})
 
-      result = Repo.query("SELECT pg_sleep($1::float8)", [@outlasting_query_s])
-
-      assert ownership_timeout_outcome?(result),
-             "expected the pool ownership timer to interrupt the outlasting query, got: " <>
-               inspect(result)
+      # In :auto mode the first checkout starts the ownership timer. Observe the
+      # disconnect itself since a remote query can complete before cancellation arrives.
+      assert Repo.checkout(&Repo.checked_out?/0)
+      assert_receive {:disconnected, ^connection, ^tag}, @db_wait_ms
     end)
   end
 
   test "a long unboxed test owns its connection for the tag-derived ownership timeout" do
-    with_short_ownership_repo(fn ->
+    with_short_ownership_repo(fn _connection, _tag ->
       TestSupport.checkout_repo!(%{sandbox: :unboxed, timeout: 1_800_000})
 
       assert %{rows: [[1]]} =
@@ -521,38 +517,24 @@ defmodule ServiceRadar.TestSupportSandboxTest do
     end
   end
 
-  # The ownership timer disconnects whatever query is in flight when it fires. The
-  # caller sees either the statement cancelled by Postgres (57014/query_canceled) or a
-  # connection error whose wording depends on which side of the teardown wins. The long
-  # unboxed test runs the same query without an error, which rules out an unrelated
-  # connection failure. Anything else -- notably :ok -- means the pool default did not
-  # govern this checkout and must stay red.
-  defp ownership_timeout_outcome?({:error, %Postgrex.Error{postgres: %{code: :query_canceled}}}),
-    do: true
-
-  defp ownership_timeout_outcome?({:error, %DBConnection.ConnectionError{}}), do: true
-
-  defp ownership_timeout_outcome?(_other), do: false
-
   # The pool starts before its only connection is up, and drops a checkout that queues
   # too long. Wait for the connection, so no test depends on how fast the server accepts it.
   defp with_short_ownership_repo(fun) do
-    connected = make_ref()
+    tag = make_ref()
 
     {:ok, repo} =
       Repo.start_link(
         name: nil,
         pool_size: 1,
         ownership_timeout: @short_ownership_timeout_ms,
-        connection_listeners: {[self()], connected}
+        connection_listeners: {[self()], tag}
       )
-
-    assert_receive {:connected, _connection, ^connected}
 
     previous = Repo.put_dynamic_repo(repo)
 
     try do
-      fun.()
+      assert_receive {:connected, connection, ^tag}
+      fun.(connection, tag)
     after
       Repo.put_dynamic_repo(previous)
       Supervisor.stop(repo)
