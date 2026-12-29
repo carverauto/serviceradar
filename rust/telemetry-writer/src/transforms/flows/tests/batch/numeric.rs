@@ -137,8 +137,12 @@ fn repeated_attributed_flow_occurrences_merge_as_path_and_communities() {
     pb::bytes(2, &second, &mut envelope);
 
     let mut outputs = TransformOutputs::default();
-    let (outcome, mut sinks) =
-        run_with_outputs(transform_flows, "flows.raw.netflow", &envelope, &mut outputs);
+    let (outcome, mut sinks) = run_with_outputs(
+        transform_flows,
+        "flows.raw.netflow",
+        &envelope,
+        &mut outputs,
+    );
     assert_eq!(outcome, TransformOutcome::Stored);
     let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
     assert_eq!(row["input_snmp"], 7);
@@ -212,4 +216,81 @@ fn repeated_uint32_has_the_same_limits_in_both_encodings(tc: hegel::TestCase) {
     pb::varint(bad, &mut packed);
     pb::bytes(tag, &packed, &mut flow);
     assert!(scan_flow_message(&flow).is_err());
+}
+
+#[test]
+fn rejected_batch_preserves_prior_rows_and_allows_retry() {
+    use serviceradar_telemetry_proto::state_input::Payload;
+
+    let snapshots = SnapshotRegistry::new();
+    let mut sinks = make_sinks();
+    let mut outputs = TransformOutputs::default();
+    let mut arena = ScratchArena::with_defaults();
+    let apply = |idx,
+                 frames: &[&[u8]],
+                 arena: &mut ScratchArena,
+                 sinks: &mut [TableRowSink],
+                 out: &mut TransformOutputs| {
+        let bytes = encode_flow_batch(frames);
+        let mut msg = flow_msg_view("flows.raw.netflow", &bytes, Some(FLOW_BATCH_CONTENT_TYPE));
+        msg.stream_seq += u64::from(idx);
+        let ctx = TransformContext {
+            snapshots: &snapshots,
+            starrocks_enabled: true,
+            msg_idx: idx,
+        };
+        transform_flows(&msg, &ctx, arena, sinks, out).unwrap()
+    };
+
+    let mut prior = routed_flow();
+    pb::uint(18, 70_101, &mut prior);
+    let mut next = routed_flow();
+    pb::uint(18, 70_102, &mut next);
+    let mut malformed = routed_flow();
+    pb::bytes(102, &[0x80], &mut malformed);
+
+    assert_eq!(
+        apply(0, &[&prior], &mut arena, &mut sinks, &mut outputs),
+        TransformOutcome::Stored
+    );
+    let sink = sink_for(&mut sinks, TableId::OcsfNetworkActivity).unwrap();
+    let rows = sink.bytes().to_vec();
+    let slices = sink.slices().to_vec();
+    let inputs = outputs.state_inputs.clone();
+    let keys = outputs.pending_seen_keys.to_vec();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(inputs.len(), 2);
+
+    let rejected = apply(
+        1,
+        &[&next, &malformed],
+        &mut arena,
+        &mut sinks,
+        &mut outputs,
+    );
+    assert_eq!(reason(&rejected), "invalid_flow_protobuf");
+    let sink = sink_for(&mut sinks, TableId::OcsfNetworkActivity).unwrap();
+    assert_eq!(sink.row_count(), 1);
+    assert_eq!(sink.bytes(), rows);
+    assert_eq!(sink.slices(), slices);
+    assert_eq!(outputs.state_inputs, inputs);
+    assert_eq!(&*outputs.pending_seen_keys, keys);
+
+    assert_eq!(
+        apply(2, &[&next], &mut arena, &mut sinks, &mut outputs),
+        TransformOutcome::Stored
+    );
+    assert_eq!(outputs.pending_seen_keys.len(), 2);
+    let indexes: Vec<_> = outputs
+        .state_inputs
+        .iter()
+        .filter_map(|input| match &input.payload {
+            Some(Payload::NetflowInterfaceCacheEntry(entry)) => Some(entry.if_index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(indexes, [70_101, 70_102]);
+    let sink = sink_for(&mut sinks, TableId::OcsfNetworkActivity).unwrap();
+    assert_eq!(sink.row_count(), 2);
+    assert_eq!(sink.slices()[1].msg_idx, 2);
 }

@@ -372,12 +372,7 @@ pub(super) fn scan_attributed_flow<'a>(
     Ok((flow, attr))
 }
 
-fn append_packed_u32_field_json(
-    bytes: &[u8],
-    field_num: u32,
-    first: &mut bool,
-    dst: &mut String,
-) {
+fn append_packed_u32_field_json(bytes: &[u8], field_num: u32, first: &mut bool, dst: &mut String) {
     let mut r = wire::WireReader::new(bytes);
     while let Ok(Some((tag, wt))) = r.next_tag() {
         if tag == field_num && wt == wire::WIRE_VARINT {
