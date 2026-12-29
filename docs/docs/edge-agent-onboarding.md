@@ -119,9 +119,17 @@ Notes:
   bundle supplies `gateway_addr`, which comes from `webNg.gatewayAddress` in a
   Helm deployment. Correct that deployment value and issue a new package if the
   agent is dialing the web hostname on `50052` or another unreachable endpoint.
+- Before sending the token, `srctl` probes the agent configuration directory,
+  directories containing legacy NATS credentials and the configured certificate
+  directory for write access. For missing directories it probes the nearest
+  existing parent. If there are certificates to back up, the certificate
+  directory's parent must also be writable.
 - If you need to re-enroll, generate a new agent package to get a fresh token.
-  Even with `--force`, `srctl` makes timestamped backups of the existing agent
-  configuration, `component.pem`, `component-key.pem` and `ca-chain.pem`.
+  Even with `--force`, `srctl` first copies any existing `component.pem`,
+  `component-key.pem` and `ca-chain.pem` to a timestamped directory alongside
+  the certificate directory. If the copy fails, the agent configuration and
+  legacy NATS credentials stay in place. Otherwise, `srctl` moves those files
+  to timestamped backups.
   The CA chain stays in place until replacement. Collector certificates and
   credentials stay in their original locations.
   Re-enrollment is also how an existing packaged Linux host publishes host-trust

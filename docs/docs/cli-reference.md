@@ -249,10 +249,15 @@ tokens (rejecting agent tokens) and must name the signed input or its
 and `log-collector.toml`. Selecting `flowgger.toml` fails before sending the
 token, even with `--force`.
 
+Before sending a collector token, `srctl` tries to create and remove a temporary
+file in each configuration, credential and certificate directory, using the
+nearest existing parent for a missing directory.
+
 If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
-and `ca-chain.pem` in the certificate directory first. `srctl` reports whether
-those files are present and nonempty before the server redeems the token.
-If a required file is missing or empty, provision it and retry with the same token.
+and `ca-chain.pem` first. All three must be nonempty and readable by `srctl`.
+They can stay on a read-only mount even when you use `--force` to replace
+configuration. If the bundle includes certificates, the directory must be
+writable. Correct a failed certificate preflight and retry with the same token.
 
 ### Install an extracted collector bundle
 
@@ -291,9 +296,20 @@ before `srctl` sends the token.
 
 `srctl` installs the bundle's `creds/nats.creds` as `nats-collector.creds` in
 the credentials directory, leaving the agent's credentials untouched.
-If an older configuration references the shared `nats.creds` file, `srctl`
-rejects the bundle. Generate a new collector package before retrying.
 The collector credentials and any bundled private key have mode `0600`.
+
+After applying directory overrides, `srctl` checks that the case-sensitive
+setting below points to the exact absolute path of `nats-collector.creds`.
+
+| File | Required setting |
+|------|------------------|
+| `flow-collector.json` or `trapd.json` | Top-level `nats_creds_file` |
+| `flowgger.toml` | `nats_creds_file` under `[output]` |
+| `otel.toml` | `creds_file` under `[nats]` |
+| `log-collector.toml` | `creds_file` under `[rules.nats]` unless the OTEL launcher omits rules |
+
+Duplicate top-level JSON keys are rejected. If the active setting still
+selects the shared `nats.creds`, generate a new collector package.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 
