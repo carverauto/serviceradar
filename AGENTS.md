@@ -26,14 +26,26 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   applies to production, staging, lab, demo and any customer or partner
   environment, and it applies to a value you pasted "just to reproduce a bug".
 
-  This repository's `CLAUDE.md` tabulates the forbidden classes and their
-  reserved replacements, and is the authority; it is not repeated here. The
-  classes cover hostnames and internal naming schemes, site/facility codes, IPs
-  and CIDRs, MAC addresses observed on a live system (an invented MAC may
-  use a real vendor OUI), serials and asset tags, deployment
-  build numbers, GPS coordinates from customer site records, phone numbers, people, namespaces and
-  cluster/tenant/account names, policy/RADIUS/VLAN/SSID names, session and trace
-  IDs, verbatim capture slices, and fleet-scale figures.
+  Forbidden when real; use the reserved alternative:
+
+  | Class | Use instead |
+  | --- | --- |
+  | Hostnames, FQDNs, device/site/closet naming schemes | `host01.example.com`, `SITE01-...` |
+  | Site, region, facility or datacenter codes | invented codes |
+  | IPs and CIDRs, including someone else's RFC1918 plan | `192.0.2.0/24`, `198.51.100.0/24` |
+  | MAC addresses observed on a live system | invented (a real vendor OUI is fine) |
+  | Serial numbers, asset tags, chassis IDs | invented |
+  | Exact firmware/build numbers tied to a deployment | generic version |
+  | GPS coordinates taken from a customer's site records | public coordinates or invented |
+  | Phone numbers, including NOC lines | `555-0100`–`555-0199` |
+  | Person names, emails, usernames, employee IDs | invented |
+  | Namespaces, cluster/tenant/workspace/account names | invented |
+  | Policy, AAA/802.1X, RADIUS, VLAN, SSID names | invented |
+  | Session IDs, syslog/packet captures, trace IDs | hand-constructed |
+  | Fleet scale figures describing a real estate | rounded, invented |
+
+  Public reference data (airport coordinates/codes, vendor product names and
+  OUIs, public place names) is fine in fixtures and demos.
 
   **Removing the organization's name is not sufficient, and treating it as
   sufficient is the specific failure this rule exists to prevent.** A naming
@@ -88,10 +100,9 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   - **Forgejo issue/PR numbers do not map to GitHub numbers.** A doc citing "issue #4851"
     from the Forgejo era does not become GitHub #4851. Find the real GitHub equivalent or
     drop the link; never just swap the hostname.
-  - Sibling repos moved too: `serviceradar-sdk-go` and `serviceradar-sdk-rust` are on
-    GitHub (`github.com/carverauto/...`, which is what every `go.mod` already imports).
-    `serviceradar-ansible`, `crm` and `serviceradar-control` remain on Forgejo, so
-    references to those are correct as-is.
+  - Sibling repos moved too: `serviceradar-sdk-go`, `serviceradar-sdk-rust`, `crm`,
+    `gitops`, `arancini`, and `serviceradar-commercial` (which replaced `serviceradar-control`)
+    are all on GitHub (`github.com/carverauto/...`).
 
   Historical records keep their original references: the `CHANGELOG`, anything under
   `openspec/changes/archive/`, dated `docs/learnings/adlr/` entries, and test fixtures that
@@ -162,7 +173,7 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   rather than read legacy CNPG flow rows. Without StarRocks, the chart refuses
   to render the flow collector, and EventWriter acknowledges flow batches
   without storing them. Do not add a CNPG flow write path back. See
-  `openspec/changes/move-flow-attribution-to-starrocks`, commit `a1c9468b95`,
+  `openspec/changes/archive/2026-10-07-move-flow-attribution-to-starrocks`, commit `a1c9468b95`,
   and `openspec/changes/add-starrocks-telemetry-analytics`.
   Exposure intelligence and its host evidence also require StarRocks, per the
   [product-owner approval of 2026-10-18](https://github.com/carverauto/serviceradar/issues/5745#issuecomment-6255360407)
@@ -175,7 +186,7 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   core MUST NOT ingest a metric path that bypassed JetStream. The legacy
   agent→gateway→core gRPC `StreamStatus` path that writes sysmon metrics directly
   to the database is the one known exception, being migrated to JetStream (see
-  `openspec/changes/add-causal-anomaly-detection`). Status-path MTR traces
+  `openspec/changes/archive/2026-07-04-add-causal-anomaly-detection`). Status-path MTR traces
   use `mtr.results.>` (see `MtrResultPublisher`). A scheduled trace under a current
   `serviceradar.mtr.scheduled_trace` grant is an edge record stored by
   `ServiceRadar.Edge.Projectors.ScheduledMtrTrace` after that JetStream
@@ -214,8 +225,6 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   consumer such as an SNMP profile references it. Existing rule-bound,
   standalone, and direct-bound credentials must remain manageable and continue
   working without secret re-entry while consumers migrate to the unified model.
-  Historical note: PR #4677 chased Dialyzer counts with apply/opaque barriers and
-  MapSet churn; it was fully reverted in #4679. Do not reintroduce that style.
 - **Close the path that creates bad data before you delete it, and never trust a
   deletion you have not re-checked.** Deleting first looks like it worked and is
   not: on 2026-08-23 a phantom device (`169.254.0.1`, an APIPA address a switch
@@ -241,23 +250,15 @@ Keep this managed block so 'openspec update' can refresh the instructions.
     `device_uid` rather than re-deleting and hoping.
 
 - **A verification must be able to FAIL, and you must read what it actually
-  printed.** Three times in one session a check — not the system — was the broken
-  thing, and each was one step from reporting a working fix as broken:
-  a mapper job logged `success` with `last_run_interface_count=307` while writing
-  **zero** rows (the count was stale from an earlier run); a monitor grepped
-  `SyncIngestor result: {:ok` when the log emits a bare `:ok`, so its success
-  counter could never fire; and a run at 21:53 was judged against pods that
-  started at 21:57, so it could only ever reproduce the old behaviour.
-
-  Before believing a green result:
+  printed.** Before believing a green result:
   - **Gate on the artefact, not the job.** Query for rows written after the
-    deploy, for the specific device — a partial run writes some and not others.
+    deploy, for the specific device — a job can log `success` with stale counts
+    while writing zero rows.
   - **Copy the real log line** out of the output before writing a pattern for it.
   - **Confirm the run started after the rollout finished.** Mid-rollout, old and
-    new pods serve simultaneously and the old ones keep producing old behaviour.
+    new pods serve simultaneously and old pods keep producing old behaviour.
   - **Give every check an explicit failure branch.** A check that can only
-    confirm success is indistinguishable from one that is still waiting, which is
-    how "no news" gets reported as "verified".
+    confirm success is indistinguishable from one that is still waiting.
 
 - **Use `ServiceRadar.HTTP.EgressClient` for external artifact downloads.** Its
   [module documentation](elixir/serviceradar_core/lib/serviceradar/http/egress_client.ex)
@@ -284,24 +285,24 @@ Keep this managed block so 'openspec update' can refresh the instructions.
     around cluster-safe session ownership rather than assuming a long-lived
     LiveView process is the only caller.
 
-# Codex Agent Guide for ServiceRadar
+# ServiceRadar Agent Guide
 
-This repository hosts the ServiceRadar monitoring platform. Use this file as the canonical guide when operating as a Codex agent.
+This repository hosts the ServiceRadar monitoring platform.
 
 ## Project Overview
 
-ServiceRadar is a multi-component system made up of Go services (core, sync, registry, agent, faker), a Rust-based SRQL service, CNPG/Timescale storage, a Next.js web UI, and supporting tooling. The repo contains Bazel and Go module definitions alongside Docker/Bazel image targets.
+ServiceRadar is a multi-component monitoring platform built with an Elixir/OTP core and Phoenix LiveView web UI (`elixir/serviceradar_core`, `elixir/serviceradar_core_elx`, `elixir/web-ng`), Go edge agent/collectors/CLI (`go/cmd/`), Rust ingestion/query/anomaly crates (`rust/`), and CNPG/TimescaleDB, StarRocks, Dgraph, and NATS JetStream storage/messaging. Builds and tests are orchestrated with Bazel (`MODULE.bazel`).
 
 ## Repository Layout
 
-- `go/cmd/` – Go binaries (agent, cli, data-services, faker, tools).
-- `go/pkg/` – Shared Go packages: identity map, registry, sync integrations, database clients.
-- `rust/srql/` – SRQL translator/service backed by Diesel + CNPG.
-- `docs/docs/` – User and architecture documentation (notably `architecture.md`, `data-pipeline.md`, `edge-model.md`).
+- `elixir/serviceradar_core/`, `elixir/serviceradar_core_elx/` – Core Elixir/Ash domain and control-plane OTP release.
+- `elixir/web-ng/` – Phoenix LiveView UI and HTTP/JSON API monolith.
+- `go/cmd/`, `go/pkg/` – Go binaries (`agent`, `agent-updater`, `cli`, `data-services`, `faker`, `k8s-inventory`, `tools`, `turn-relay`, `wasm-plugins`, `webhook-addon`, etc.) and shared packages.
+- `rust/` – Rust services and NIFs (`srql`, `telemetry-writer`, `anomaly-core`, `anomaly-addon`, collectors).
+- `docs/docs/` – User and architecture documentation (`architecture.md`, `data-pipeline.md`, `edge-model.md`).
 - `helm/serviceradar/` – Supported Kubernetes installation chart for demo and production deployments.
-- `docker/`, `docker/images/` – Container builds and push targets.
-- `elixir/web-ng/` – Phoenix (next-gen) UI/API monolith.
-- `proto/` – Protobuf definitions and generated Go code.
+- `docker/`, `docker/images/` – Container image definitions.
+- `proto/` – Protobuf definitions and generated bindings.
 
 ## Per-Directory Agent Guides
 
@@ -314,13 +315,11 @@ Before writing or changing any test, load the `test-audit` skill.
   `mix ecto.migrate` replays every migration in the tree instead, which is slow and has
   failed outright against a remote instance. Pass `--no-baseline` only when you deliberately
   want the full replay. **The baseline does not work on a database that already carries
-  TimescaleDB hypertables or AGE graphs, which is every real one** — the schema does not
+  TimescaleDB hypertables, which is every real one** — the schema does not
   round-trip, so the fixture lifecycle replays on an empty database instead. Do not
   reintroduce baselining there; why it cannot work is in
   [docs/agent-runbooks.md](docs/agent-runbooks.md).
-- Rust dep bump (cargo + Bazel in one go): `make update-rust-deps REPIN=workspace`, or `scripts/update-rust-bazel-deps.sh [update-mode] [verify-target]` — runs `cargo update` → `cargo check` → `bazel run //third_party/crate_mirror:sync` → `bazel build`. To only refresh the vendored archives after hand-editing the root `Cargo.toml`: `bazel run //third_party/crate_mirror:sync`. See [Rust Dependency Management](#rust-dependency-management).
-
-Prefer Bazel targets when modifying code that already has BUILD files. Always run gofmt/cargo fmt where applicable (Go formatting handled by `gofmt`, Rust by `cargo fmt`).
+- Rust dep bump (cargo + Bazel in one go): `make update-rust-deps REPIN=workspace`, or `scripts/update-rust-bazel-deps.sh [update-mode] [verify-target]` — runs `cargo update` → `cargo check` → `bazel run //third_party/crate_mirror:sync` → `bazel build`. To only refresh the vendored archives after hand-editing the root `Cargo.toml`: `bazel run //third_party/crate_mirror:sync`. See [Rust Dependency Management](.agents/skills/serviceradar-dependencies/SKILL.md#rust-dependency-management).
 
 ## Socket Firewall
 
@@ -331,7 +330,7 @@ Prefer Socket Firewall for supported dependency-fetching commands. Prefix JavaSc
 - **Go**: run `gofmt` on modified files; keep imports organized; favor existing helper utilities in `pkg/`. Avoid introducing new dependencies without updating `go.mod` and Bazel `MODULE.bazel`/`MODULE.bazel.lock` if required.
 - **Rust**: run `cargo fmt` + `cargo clippy` on touched crates (notably `rust/srql`); leverage existing Diesel helpers + CNPG pooling utilities before adding new abstractions.
 - **Docs**: place new operational runbooks under `docs/` root (alongside `agent-runbooks.md` and `edge-record-dead-letter-runbook.md`), not under `docs/docs/` (that subtree is the published Docusaurus site); keep Markdown ASCII only.
-- **Causal / statistical / streaming-anomaly reasoning**: use the **DeepCausality** library (`deep_causality_core` Flow API plus `deep_causality_data_structures` `SlidingWindow`; source at `~/src/deep_causality`), wrapped by the project-owned **`serviceradar-anomaly-core`** crate (`rust/anomaly-core`). DeepCausality is authored by Marvin Hansen, who guides ServiceRadar's anomaly-engine design. **Do not hand-roll a parallel detector** for rolling z-score, running mean/variance, sliding windows, CSM, or equivalent anomaly decisions in Elixir, Go, or a second Rust crate when `serviceradar-anomaly-core` already provides the primitive. A second implementation must be kept in numeric parity by hand and can drift. **`serviceradar-anomaly-core` is the single source of truth**: it powers the edge anomaly add-on (`rust/anomaly-addon`, agent-sidecar) today and a backfill/backtesting CLI. The legacy central `causal_reasoner_nif` + central analysis pipeline are **being retired** (per-series anomaly moved to the edge; see `openspec/changes/move-anomaly-detection-to-edge`) — do not extend them. If DeepCausality lacks a primitive, add it upstream or to `serviceradar-anomaly-core`, never a divergent reimplementation.
+- **Causal / statistical / streaming-anomaly reasoning**: use the **DeepCausality** library (`deep_causality_core` Flow API plus `deep_causality_data_structures` `SlidingWindow`; source at `~/src/deep_causality`), wrapped by the project-owned **`serviceradar-anomaly-core`** crate (`rust/anomaly-core`). DeepCausality is authored by Marvin Hansen, who guides ServiceRadar's anomaly-engine design. **Do not hand-roll a parallel detector** for rolling z-score, running mean/variance, sliding windows, CSM, or equivalent anomaly decisions in Elixir, Go, or a second Rust crate when `serviceradar-anomaly-core` already provides the primitive. A second implementation must be kept in numeric parity by hand and can drift. **`serviceradar-anomaly-core` is the single source of truth**: it powers the edge anomaly add-on (`rust/anomaly-addon`, agent-sidecar) today and a backfill/backtesting CLI. The legacy central `causal_reasoner_nif` + central analysis pipeline are **being retired** (per-series anomaly moved to the edge; see `openspec/changes/archive/2026-07-04-move-anomaly-detection-to-edge`) — do not extend them. If DeepCausality lacks a primitive, add it upstream or to `serviceradar-anomaly-core`, never a divergent reimplementation.
 Before adding complexity for a speculative or vanishingly unlikely race or security edge case, explain the concrete failure mode, likelihood, and complexity cost to the user and get their buy-in. Do not silently expand scope for theoretical robustness
 
 ## Iron Laws
@@ -368,17 +367,11 @@ to `BUILD_INPUT_PATTERNS` there.
 
 ## When Updating This File
 
-- Add new build/test commands when tooling changes.
-- Keep instructions synchronized with the latest bead notes and related documentation updates.
-- If Bazel credentials or worktree setup change, keep the `.bazelrc.remote` hard rule accurate.
+- Keep build/test commands, Bazel worktree setup, and runbook pointers current when tooling changes.
 
 ## Multitenancy Guardrails
 
 ServiceRadar is single-deployment. Do not add multitenancy features, per-customer routing, or multitenancy bypass modes (`:bypass`, `:bypass_all`, `allow_global` overrides). Keep all access scoped to the deployment and schema defined by the database connection.
-
-## Code Generation
-
-Start with generators wherever possible. They provide a starting point for your code and can be modified if needed.
 
 ## Logs & Tests
 

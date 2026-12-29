@@ -1,6 +1,6 @@
 ---
 name: release-cut-and-demo-roll
-description: Cut a ServiceRadar release and roll the Kubernetes `demo` namespace to the resulting published semver image tag through the guarded ArgoCD release branch. Use when the user asks to update `VERSION` and `CHANGELOG`, run `scripts/cut-release.sh`, push the release refs, wait for published release artifacts, and then refresh `demo` to that released version. Do not use for pre-release local testing with unpublished images; use `$demo-local-rollout` or `$demo-web-ng-fastpath` for that.
+description: Cut a ServiceRadar release and roll the Kubernetes `demo` namespace to the resulting published semver image tag through the guarded ArgoCD release branch. Use when the user asks to update `VERSION` and `CHANGELOG`, run `scripts/cut-release.sh`, push the release refs, wait for published release artifacts, and then refresh `demo` to that released version. Do not use for pre-release local testing with unpublished images; use `$demo-local-rollout` for that.
 ---
 
 # Release Cut And Demo Roll
@@ -43,12 +43,12 @@ Run all of these BEFORE touching `VERSION`. Each one has broken a release alread
    tagging costs a new tag, not a re-run.
 
    ```bash
-   make test   # bazel test -c opt --config=ci //... --test_tag_filters=-integration_test,-acceptance_test
+   make test   # bazel test -c opt --config=remote //... --test_tag_filters=-integration_test,-acceptance_test
    ```
 
    Must end `Build completed successfully` with no `FAIL:`. `go test` / `cargo test` /
    `mix test` do NOT cover this: the Elixir unit shards exist only as bazel targets
-   (`//elixir/serviceradar_core:unit_tests_*`, `//elixir/web-ng:unit_tests_*`), which is how
+   (`//elixir/serviceradar_core:unit_tests`, `//elixir/web-ng:unit_tests_*`), which is how
    two broken Elixir suites reached the v1.4.30 tag.
 
 2. **Duplicate migration versions** -- must print nothing:
@@ -292,8 +292,6 @@ argocd app sync serviceradar-demo-prod --assumeYes
 ```
 
 Do not patch `global.imageTag` directly for a formal release. That creates another live-only override and bypasses the verified `demo/prod-release` source.
-
-Do not use `sr_demo_deploy` for formal releases; that helper rolls `demo` to a `sha-...` tag and is only appropriate for local unpublished test builds.
 
 ## Verify Demo Rollout
 
