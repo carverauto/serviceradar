@@ -174,16 +174,9 @@ rust_library(
 
 ### Two Bazel-only gotchas
 
-**`rust_test(crate = ":x")` does NOT inherit `crate_features`.** They must be repeated, or the
-test compiles a *different* crate than the one that ships:
-
-```python
-rust_test(
-    name = "flowgger_lib_test",
-    crate = ":flowgger_lib",
-    crate_features = ["gelf", "syslog", "tls"],   # must mirror the library
-)
-```
+**`rust_test(crate = ":x")` does not inherit `crate_features`.** Share the library's
+feature list with its tests and benchmarks so they exercise the shipping profile.
+See `_FLOWGGER_FEATURES` in [Flowgger's BUILD file](flowgger/BUILD.bazel).
 
 **Test fixtures need more than `data`.** Bazel runs tests from the runfiles tree, so a bare
 relative path resolves to nothing. Declare the `data` *and* resolve the path (see

@@ -40,17 +40,21 @@ filegroup(
     srcs = ["tests/resources/normalized_log_parity.json"],
 )
 
+# rust_test does not inherit features from its crate. Exercise the same
+# syslog pipeline in tests and benchmarks that the log collector links.
+_FLOWGGER_FEATURES = [
+    "nats-output",
+    "passthrough",
+    "rfc3164",
+    "rfc5424",
+    "syslog",
+    "tls",
+]
+
 rust_library(
     name = "flowgger_lib",
     srcs = glob(["src/**/*.rs"]),
-    crate_features = [
-        "nats-output",
-        "passthrough",
-        "rfc3164",
-        "rfc5424",
-        "syslog",
-        "tls",
-    ],
+    crate_features = _FLOWGGER_FEATURES,
     crate_name = "flowgger",
     crate_root = "src/lib.rs",
     visibility = ["//visibility:public"],
@@ -58,9 +62,9 @@ rust_library(
         cargo_only = True,
         normal = True,
     ) + [
+        ":build_script",
         "//rust/cert-policy:cert_policy",
         "//rust/zen-normalize:zen_normalize",
-        ":build_script",
         "@crates//:async-nats",
         "@crates//:base64",
         "@crates//:prost",
@@ -74,17 +78,7 @@ rust_test(
         "props",
     ],
     crate = ":flowgger_lib",
-    # crate_features are NOT inherited from `crate`; they must mirror flowgger_lib or the
-    # test compiles a different crate than the one that ships.
-    crate_features = [
-        "gelf",
-        "nats-output",
-        "passthrough",
-        "rfc3164",
-        "rfc5424",
-        "syslog",
-        "tls",
-    ],
+    crate_features = _FLOWGGER_FEATURES,
     # Config::from_path tests read these fixtures by relative path.
     data = glob(["tests/resources/*.toml"]) + [
         ":normalized_log_parity",
@@ -106,15 +100,7 @@ rust_test(
     name = "flowgger_properties_test",
     args = ["props"],
     crate = ":flowgger_lib",
-    crate_features = [
-        "gelf",
-        "nats-output",
-        "passthrough",
-        "rfc3164",
-        "rfc5424",
-        "syslog",
-        "tls",
-    ],
+    crate_features = _FLOWGGER_FEATURES,
     data = [":normalized_log_parity"],
     env = {
         # Hegel's CI profile keeps no example database, which a test sandbox cannot write.
@@ -143,15 +129,7 @@ rust_test(
         "bench_normalized_path",
     ],
     crate = ":flowgger_lib",
-    crate_features = [
-        "gelf",
-        "nats-output",
-        "passthrough",
-        "rfc3164",
-        "rfc5424",
-        "syslog",
-        "tls",
-    ],
+    crate_features = _FLOWGGER_FEATURES,
     data = ["//elixir/serviceradar_core:zen_bundled_rules"],
     tags = ["benchmark"],
     deps = all_crate_deps(
@@ -165,24 +143,16 @@ rust_test(
 # //:buildbuddy.yaml runs it on a schedule.
 rust_test(
     name = "flowgger_property_exploration_test",
+    timeout = "long",
     args = ["props"],
     crate = ":flowgger_lib",
-    crate_features = [
-        "gelf",
-        "nats-output",
-        "passthrough",
-        "rfc3164",
-        "rfc5424",
-        "syslog",
-        "tls",
-    ],
+    crate_features = _FLOWGGER_FEATURES,
     data = [":normalized_log_parity"],
     env = {
         "HEGEL_DEFAULT_PROFILE": "ci",
         "HEGEL_DERANDOMIZE": "false",
         "HEGEL_TEST_CASES": "2000000",
     },
-    timeout = "long",
     tags = [
         "external",
         "manual",
@@ -200,15 +170,7 @@ rust_test(
     name = "flowgger_managed_policy_test",
     args = ["revoked_broker_certificate_fails_the_publisher"],
     crate = ":flowgger_lib",
-    crate_features = [
-        "gelf",
-        "nats-output",
-        "passthrough",
-        "rfc3164",
-        "rfc5424",
-        "syslog",
-        "tls",
-    ],
+    crate_features = _FLOWGGER_FEATURES,
     data = ["//third_party/binaries:nats_server_linux_amd64"],
     env = {
         "FLOWGGER_REQUIRE_MANAGED_POLICY_TEST": "1",

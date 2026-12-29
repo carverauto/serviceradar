@@ -94,3 +94,50 @@ fn direct_mapping_matches_rule_fields_including_transport_provenance(tc: hegel::
     let direct = row::unruled(sample, "a", received);
     assert_eq!(direct, expected);
 }
+
+#[hegel::test]
+fn props_udp_peer_wins_over_structured_data_and_extra_fields(tc: hegel::TestCase) {
+    use crate::flowgger::input::udp_input::handle_record_maybe_compressed;
+    use hegel::generators as gs;
+    use std::sync::mpsc::sync_channel;
+
+    let octet = tc.draw(gs::integers::<u8>().min_value(1).max_value(254));
+    let peer: std::net::SocketAddr = if tc.draw(gs::booleans()) {
+        format!("[2001:db8::{octet:x}]:514").parse().unwrap()
+    } else {
+        format!("192.0.2.{octet}:514").parse().unwrap()
+    };
+    let line = br#"<13>1 2030-01-02T03:04:05Z relay.example.com app - - [meta@1 remote_addr="198.51.100.1" detail="synthetic"] message"#;
+    let cfg = Config::from_string(
+        "[output]\npartition = 'lab'\n[output.fields]\n_remote_addr = '198.51.100.2'\n",
+    )
+    .unwrap();
+    // Map the ordinary field through a real rule so a dropped record or
+    // ignored structured data cannot satisfy the source address check.
+    let rules = active(&[(
+        "detail".to_owned(),
+        sets(&[("attributes.detail", "_detail")]),
+    )]);
+    let (tx, rx) = sync_channel(1);
+    handle_record_maybe_compressed(
+        line,
+        peer,
+        &tx,
+        &AutoDecoder::new(&cfg),
+        &encoder(&cfg, rules),
+    )
+    .unwrap();
+    let (_, request) = decode(&rx.try_recv().unwrap());
+    let log = only_record(&request);
+    for (key, expected) in [
+        ("serviceradar.column.source_ip", peer.ip().to_string()),
+        ("_remote_addr", format!("lab:{}", peer.ip())),
+        ("detail", "synthetic".to_owned()),
+    ] {
+        assert_eq!(
+            attribute(log, key),
+            Some(&otlp::any_value::Value::String(expected)),
+            "{key}"
+        );
+    }
+}
