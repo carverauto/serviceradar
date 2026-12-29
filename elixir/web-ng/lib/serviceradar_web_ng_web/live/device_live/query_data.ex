@@ -140,8 +140,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.QueryData do
 
   def device_hostnames(_), do: []
 
-  def logs_queries(device_uid, identities, hostnames \\ [])
-      when is_list(identities) and is_list(hostnames) do
+  def logs_queries(device_uid, identities, hostnames \\ []) when is_list(identities) and is_list(hostnames) do
     identity_queries =
       identities
       |> Enum.reject(&is_nil/1)
