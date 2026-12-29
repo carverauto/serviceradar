@@ -297,11 +297,9 @@ func TestEmbeddedNATSRestartRefusesLiveServer(t *testing.T) {
 	}
 }
 
-// TestStartEmbeddedNATSAcceptsEventWriterReservations creates file streams
-// with the max_bytes the core EventWriter declares for its largest streams
-// (ServiceRadar.EventWriter.Config: flows 10 GiB, events 8 GiB, the
-// edge-record stream 1 GiB). The EventWriter treats a rejected stream as a
-// failed connection and then consumes nothing, so each must be accepted.
+// TestStartEmbeddedNATSAcceptsEventWriterReservations retains its original
+// selector. It checks the embedded broker's capacity for simultaneous file
+// reservations independently of the writer's live stream configuration.
 func TestStartEmbeddedNATSAcceptsEventWriterReservations(t *testing.T) {
 	dir := t.TempDir()
 

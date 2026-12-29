@@ -48,35 +48,18 @@ var fixtureHosts = []struct {
 	{[4]byte{192, 0, 2, 11}, "host04.example.com"},
 }
 
-// FixtureRecord is one committed, self-consistent EdgeRecordV1 (wrapping a
-// SweepObservationBatchV1 payload) plus every independently-computed value a
-// caller needs to assert against CNPG after ingestion, without re-deriving
-// digests/keys through the same code path that built the record (task 0.12
-// groups A/B/C require an INDEPENDENT observation, not a value re-derived by
-// calling back into this helper).
-//
-// The harness also checks ordinary sweep results, execution progress, discovered
-// devices and device availability against Batch's independently chosen host values.
+// FixtureRecord keeps the original sweep record and independent expectations
+// for the ledger, projection and host results. Groups A-C must compare the
+// pipeline's output with these values without deriving them from that output.
 type FixtureRecord struct {
-	// EventID is a UUIDv7 (16 bytes), embedded as EdgeRecordV1.event_id
-	// and retained by the typed append as the spool event ID. Matches
-	// event_ledger.event_id, edge_delivery_slots.event_id,
-	// edge_sweep_batch_slots.event_id (all :uuid columns -- exactly 16
-	// bytes).
+	// EventID is the UUIDv7 shared by the spool, event ledger and both slot tables.
 	EventID []byte
 
-	// RecordBytes is the exact encoded EdgeRecordV1 -- hand this directly to
-	// RecordSpool.PrepareRecord/AppendPrepared unchanged. It is also what
-	// the sender embeds verbatim as EdgeDeliveryFrameV1.record_bytes
-	// (go/pkg/edge/sender/sender.go's buildFrame) after reading it back
-	// through the spool's public read path, so the stored JetStream message
-	// (group B) must equal this slice byte-for-byte.
+	// RecordBytes must reach the spool unchanged. See testGroupB for the
+	// comparison with the Rust writer's decoded STATE_V1 payload.
 	RecordBytes []byte
 
-	// RecordSHA256 is sha256(RecordBytes), computed here independently of
-	// sender.go's own buildFrame (which recomputes it a second time when it
-	// builds the wire frame) -- an independent witness for group B/C
-	// assertions, not a value borrowed from the sender.
+	// RecordSHA256 is computed independently of the sender's frame digest.
 	RecordSHA256 []byte
 
 	// SemanticEnvelopeSHA256 is the record's semantic_envelope_sha256 field
@@ -84,9 +67,7 @@ type FixtureRecord struct {
 	// edge_delivery_slots, and edge_sweep_batch_slots all store.
 	SemanticEnvelopeSHA256 []byte
 
-	// NetworkScopeID is a UUID (16 bytes): EdgeRecordV1.network_scope_id,
-	// and the leading key column of every one of the four ledger/slot
-	// tables above.
+	// NetworkScopeID scopes the ledger and slot keys.
 	NetworkScopeID []byte
 
 	// ExecutionID, ExecutionShard, AssignmentEpoch, BatchSequence together
@@ -98,10 +79,8 @@ type FixtureRecord struct {
 	AssignmentEpoch uint64
 	BatchSequence   uint64
 
-	// ProjectedRowCount is len(projection.SweepProjectionRows(batch)),
-	// computed independently here (not by asking the processor). It is the
-	// expected edge_sweep_batch_slots.projected_row_count AND
-	// edge_sweep_batch_slots.committed_row_count value on first commit.
+	// ProjectedRowCount is the independent expectation for both projected
+	// and committed row counts on the first ledger commit.
 	ProjectedRowCount int
 
 	// Batch is the exact decoded SweepObservationBatchV1 this record's
@@ -115,20 +94,10 @@ type FixtureRecord struct {
 // capabilities with core-issued authority over durable assignments and slots
 // before delivery; offline selfchecks exercise the fixture's wire contract.
 //
-// originPrincipalID MUST equal the exact bytes the gateway will record as
-// edge_delivery_slots.authenticated_agent_id for the RPC session that sends
-// this fixture -- ServiceRadar.EventWriter.Processors.EdgeRecord.ingest/3's
-// check_slot_matches_record/2 (elixir/serviceradar_core/lib/serviceradar/event_writer/processors/edge_record.ex)
-// rejects the WHOLE transaction with :agent_mismatch when
-// producer_context.origin_principal_id disagrees with the transport-header
-// slot's authenticated_agent_id, and edge_record_ingest_server.ex's
-// publish_frame/5 sets that header field to state.identity.component_id --
-// the UTF-8 bytes of ComponentIdentityResolver.resolve_edge_identity/3's parsed
-// CN component-id label, i.e. exactly CertSet.AgentComponentID's bytes for
-// the real agent client certificate this harness generates (certs.go). The
-// caller MUST pass []byte(certSet.AgentComponentID), not a placeholder --
-// except vertical_slice_test.go's Group G, which passes another principal to
-// observe the gateway refuse the record before publication.
+// Pass []byte(certSet.AgentComponentID) as originPrincipalID so the signed
+// record matches the identity the gateway authenticates from the agent's
+// certificate. Group G deliberately breaks this binding to verify rejection
+// before publication.
 func BuildSweepFixture(originPrincipalID []byte) (*FixtureRecord, error) {
 	return buildFixture(primaryFixtureVariant, originPrincipalID)
 }
@@ -148,20 +117,9 @@ func BuildSweepFixtureInScope(networkScopeID, originPrincipalID []byte) (*Fixtur
 	return fx, nil
 }
 
-// BuildConflictingSweepFixture returns a SECOND, independently valid
-// EdgeRecordV1 sharing networkScopeID and originPrincipalID but otherwise
-// different in every content field (different event_id, different
-// batch_sequence, different host set, hence a different RecordSHA256 and
-// SemanticEnvelopeSHA256) -- task 0.12 Group C's delivery-slot conflict
-// probe: "a validly signed, digest-consistent second frame that differs
-// from the accepted fixture only in record content and its corresponding
-// record_sha256, while reusing the same delivery slot." The caller builds
-// an EdgeDeliveryFrameV1 with the SAME (spool_id, sequence) as the first
-// accepted frame but this record's RecordBytes/RecordSHA256, to reuse the
-// same edge_delivery_slots primary key with different bytes. originPrincipalID
-// must be the SAME value passed to BuildSweepFixture (see that function's
-// doc comment) -- the conflict probe reuses the same authenticated agent
-// session, only the record content differs.
+// BuildConflictingSweepFixture changes the record content and digests while
+// preserving the original network scope and authenticated principal. The
+// caller must reuse the first frame's spool ID and sequence (see testGroupC).
 func BuildConflictingSweepFixture(networkScopeID, originPrincipalID []byte) (*FixtureRecord, error) {
 	fx, err := buildFixture(conflictingFixtureVariant, originPrincipalID)
 	if err != nil {

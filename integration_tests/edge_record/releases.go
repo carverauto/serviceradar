@@ -279,8 +279,9 @@ func (p *ReleaseProcess) RPC(ctx context.Context, expr string, timeout time.Dura
 	return strings.TrimSpace(out.String()), nil
 }
 
-// Stop sends the release's own graceful "bin/<releaseName> stop", then kills
-// the process if it has not exited within a short grace period.
+// Stop bounds the graceful stop command independently because the test
+// context is canceled before cleanup. A stalled command skips the usual
+// grace period before killing the release.
 func (p *ReleaseProcess) Stop() {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return
