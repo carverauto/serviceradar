@@ -61,8 +61,8 @@ rust_test(
     name = "serviceradar_telemetry_writer_test",
     crate = ":serviceradar_telemetry_writer",
     data = [
-        "//rust/log-collector:log-collector",
-        "//rust/trapd:trapd",
+        "//rust/log-collector",
+        "//rust/trapd",
         "@nats_server_linux_amd64//:nats_server",
     ],
     env = {
@@ -110,6 +110,7 @@ rust_test(
     name = "transform_floor_gate",
     srcs = glob(["benches/transform_floor/**/*.rs"]) + [
         "fixtures/bmp.rs",
+        "fixtures/gnmi.rs",
         "fixtures/wire.rs",
     ],
     compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
@@ -121,6 +122,7 @@ rust_test(
     name = "bmp_transform_bench",
     srcs = glob(["benches/transform_floor/**/*.rs"]) + [
         "fixtures/bmp.rs",
+        "fixtures/gnmi.rs",
         "fixtures/wire.rs",
     ],
     args = [
@@ -138,12 +140,31 @@ rust_test(
     name = "pdns_transform_bench",
     srcs = glob(["benches/transform_floor/**/*.rs"]) + [
         "fixtures/bmp.rs",
+        "fixtures/gnmi.rs",
         "fixtures/wire.rs",
     ],
     args = [
         "--ignored",
         "--nocapture",
         "bench_pdns_transform",
+    ],
+    compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
+    crate_root = "benches/transform_floor/main.rs",
+    tags = ["benchmark"],
+    deps = _INTEGRATION_TEST_DEPS,
+)
+
+rust_test(
+    name = "gnmi_transform_bench",
+    srcs = glob(["benches/transform_floor/**/*.rs"]) + [
+        "fixtures/bmp.rs",
+        "fixtures/gnmi.rs",
+        "fixtures/wire.rs",
+    ],
+    args = [
+        "--ignored",
+        "--nocapture",
+        "bench_gnmi_transform",
     ],
     compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
     crate_root = "benches/transform_floor/main.rs",
@@ -198,8 +219,10 @@ rust_test(
 rust_test(
     name = "collector_fields_test",
     srcs = [
+        "fixtures/gnmi.rs",
         "tests/collector_fields.rs",
         "tests/collector_fields/event.rs",
+        "tests/collector_fields/gnmi.rs",
         "tests/collector_fields/otlp.rs",
     ],
     crate_root = "tests/collector_fields.rs",

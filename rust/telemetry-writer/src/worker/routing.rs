@@ -243,7 +243,7 @@ pub(crate) fn partition(subject: &str) -> Option<(&str, &str)> {
         return None;
     }
     let id = block.parse::<u16>().ok()?;
-    (id < 128).then_some((prefix, tail))
+    (id < u16::from(serviceradar_telemetry_proto::partition::BLOCK_COUNT)).then_some((prefix, tail))
 }
 
 pub(super) fn logical_subject<'a>(
@@ -253,6 +253,11 @@ pub(super) fn logical_subject<'a>(
     let Some((prefix, tail)) = partition(raw) else {
         return raw.into();
     };
+    // The gNMI validator checks the device against the broker-authorized block.
+    // Stripping the block here makes every real MetricBatch fail that check.
+    if prefix == "metrics" && (tail == "gnmi" || has_child(tail, "gnmi")) {
+        return raw.into();
+    }
     if logical.push_str(prefix) && logical.push_byte(b'.') && logical.push_str(tail) {
         logical.as_str().into()
     } else {

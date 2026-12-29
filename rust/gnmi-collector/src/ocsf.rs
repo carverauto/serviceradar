@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! OCSF v1.7.0 JSON event builders published to `events.ocsf.gnmi.v1`.
+//! OCSF v1.7.0 OTLP KeyValueList events published to `events.ocsf.gnmi.v1`.
 //!
 //! Emits:
 //! - Class `6007` (`category_uid: 6`) for unary `Capabilities` probe results
@@ -10,11 +10,17 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
+use anyhow::{Result, ensure};
 use uuid::Uuid;
 
 use crate::config::{CapabilitiesReport, OnChangeEventKind};
 
+use fields::Fields;
+mod fields;
+#[cfg(test)]
+mod tests;
+
+pub const MAX_EVENT_BYTES: usize = 64 * 1024;
 pub const OCSF_EVENT_SUBJECT: &str = "events.ocsf.gnmi.v1";
 pub const OCSF_VERSION: &str = "1.7.0";
 
@@ -33,13 +39,13 @@ fn ns_to_ms(ns: u64) -> u64 {
     }
 }
 
-fn uuidv7_at_ms(unix_ms: u64) -> String {
+fn uuidv7_at_ms(unix_ms: u64) -> Uuid {
     let mut bytes = *Uuid::new_v4().as_bytes();
     let ts = unix_ms.to_be_bytes();
     bytes[0..6].copy_from_slice(&ts[2..8]);
     bytes[6] = (bytes[6] & 0x0f) | 0x70;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Uuid::from_bytes(bytes).to_string()
+    Uuid::from_bytes(bytes)
 }
 
 fn severity_label(severity_id: i32) -> &'static str {
@@ -79,149 +85,227 @@ fn split_host_port(endpoint: &str) -> (Option<&str>, Option<u16>) {
     (Some(trimmed), None)
 }
 
-fn push_observable(out: &mut Vec<Value>, name: &str, type_name: &str, type_id: i32, value: &str) {
-    if value.is_empty() {
-        return;
+fn observable(items: &mut Fields<'_>, name: &str, kind: &str, id: i64, value: &str) {
+    if !value.is_empty() {
+        items.object_item(|item| {
+            item.text("name", name);
+            item.text("type", kind);
+            item.number("type_id", id);
+            item.text("value", value);
+        });
     }
-    out.push(json!({
-        "name": name,
-        "type": type_name,
-        "type_id": type_id,
-        "value": value,
-    }));
 }
 
-fn build_observables(
-    device_uid: Option<&str>,
-    endpoint: Option<&str>,
-    attrs: &[(String, String)],
-) -> Vec<Value> {
-    let mut out = Vec::new();
-    if let Some(uid) = device_uid.filter(|s| !s.is_empty()) {
-        push_observable(&mut out, "device.uid", "Hostname", 1, uid);
-    }
-    if let Some(ep) = endpoint.and_then(|s| s.strip_prefix("dialout://").or(Some(s))) {
-        let (host_opt, port_opt) = split_host_port(ep);
-        if let Some(host) = host_opt {
-            if host.parse::<std::net::IpAddr>().is_ok() {
-                push_observable(&mut out, "dst_endpoint.ip", "IP Address", 2, host);
-            } else {
-                push_observable(&mut out, "dst_endpoint.hostname", "Hostname", 1, host);
-            }
-        }
-        if let Some(port) = port_opt {
-            push_observable(&mut out, "dst_endpoint.port", "Port", 8, &port.to_string());
-        }
-    }
-    for (k, v) in attrs {
-        match k.as_str() {
-            "neighbor" | "ip" | "src_ip" | "dst_ip" if v.parse::<std::net::IpAddr>().is_ok() => {
-                push_observable(&mut out, k, "IP Address", 2, v);
-            }
-            "mac" | "mac_address" => {
-                push_observable(&mut out, k, "MAC Address", 3, v);
-            }
-            "interface" | "component" => {
-                push_observable(&mut out, k, "Hostname", 1, v);
-            }
-            _ => {}
-        }
-    }
-    out
+struct Event<'a> {
+    pool_id: &'a str,
+    replica_id: &'a str,
+    device_uid: Option<&'a str>,
+    endpoint: Option<&'a str>,
+    attrs: &'a [(String, String)],
+    time_ms: u64,
+    class_uid: i32,
+    activity_id: i32,
+    severity_id: i32,
+    status_id: i32,
+    detail: Option<&'a str>,
+    message: &'a [&'a str],
 }
 
-fn metadata_json(pool_id: &str, replica_id: &str) -> Value {
-    json!({
-        "version": OCSF_VERSION,
-        "product": {
-            "name": "serviceradar-gnmi-collector",
-            "vendor_name": "Carver Automation Corporation",
-            "uid": replica_id,
-        },
-        "extensions": [{
-            "name": "gnmi",
-            "uid": pool_id,
-        }]
-    })
+impl Event<'_> {
+    fn encode(&self, out: &mut Vec<u8>, unmapped: impl Fn(&mut Fields<'_>)) -> Result<Uuid> {
+        ensure!(
+            self.time_ms != 0,
+            "gNMI event timestamp below one millisecond"
+        );
+        ensure!(
+            (1..100).contains(&self.activity_id),
+            "invalid gNMI event activity"
+        );
+        let id = uuidv7_at_ms(self.time_ms);
+        let mut id_buf = Uuid::encode_buffer();
+        let id_text = id.hyphenated().encode_lower(&mut id_buf);
+        let scan_endpoint = self.endpoint.filter(|_| self.class_uid == 6007);
+        let (host, port) = self.endpoint.map_or((None, None), |ep| {
+            split_host_port(ep.strip_prefix("dialout://").unwrap_or(ep))
+        });
+        let ip = host.is_some_and(|h| h.parse::<std::net::IpAddr>().is_ok());
+
+        // The collector wire contract requires strictly increasing keys in every object.
+        fields::encode(out, |event| {
+            event.number("activity_id", self.activity_id.into());
+            event.number("category_uid", (self.class_uid / 1000).into());
+            event.number("class_uid", self.class_uid.into());
+            event.object("device", |device| {
+                if let Some(endpoint) = scan_endpoint {
+                    device.text("name", endpoint);
+                }
+                device.text("uid", self.device_uid.or(scan_endpoint).unwrap_or_default());
+            });
+            if let Some(endpoint) = scan_endpoint {
+                event.object("dst_endpoint", |dst| {
+                    dst.text("hostname", endpoint);
+                    dst.text("svc_name", "gnmi");
+                });
+            }
+            event.text("id", id_text);
+            event.text("log_name", OCSF_EVENT_SUBJECT);
+            event.text(
+                "log_provider",
+                if scan_endpoint.is_some() {
+                    "gnmi-capabilities"
+                } else {
+                    "gnmi-collector"
+                },
+            );
+            event.parts("message", self.message);
+            event.object("metadata", |metadata| {
+                metadata.array("extensions", |items| {
+                    items.object_item(|extension| {
+                        extension.text("name", "gnmi");
+                        extension.text("uid", self.pool_id);
+                    });
+                });
+                metadata.object("product", |product| {
+                    product.text("name", "serviceradar-gnmi-collector");
+                    product.text("uid", self.replica_id);
+                    product.text("vendor_name", "Carver Automation Corporation");
+                });
+                metadata.text("version", OCSF_VERSION);
+            });
+            event.array("observables", |items| {
+                if let Some(uid) = self.device_uid {
+                    observable(items, "device.uid", "Hostname", 1, uid);
+                }
+                if let Some(host) = host {
+                    if ip {
+                        observable(items, "dst_endpoint.ip", "IP Address", 2, host);
+                    } else {
+                        observable(items, "dst_endpoint.hostname", "Hostname", 1, host);
+                    }
+                }
+                if let Some(port) = port {
+                    items.object_item(|item| {
+                        item.text("name", "dst_endpoint.port");
+                        item.text("type", "Port");
+                        item.number("type_id", 8);
+                        item.decimal("value", port.into());
+                    });
+                }
+                for (k, v) in self.attrs {
+                    match k.as_str() {
+                        "neighbor" | "ip" | "src_ip" | "dst_ip"
+                            if v.parse::<std::net::IpAddr>().is_ok() =>
+                        {
+                            observable(items, k, "IP Address", 2, v)
+                        }
+                        "mac" | "mac_address" => observable(items, k, "MAC Address", 3, v),
+                        "interface" | "component" => observable(items, k, "Hostname", 1, v),
+                        _ => {}
+                    }
+                }
+            });
+            event.text("severity", severity_label(self.severity_id));
+            event.number("severity_id", self.severity_id.into());
+            event.text("source", "gnmi");
+            event.text("source_type", "gnmi-collector");
+            event.text(
+                "status",
+                if self.status_id == 1 {
+                    "Success"
+                } else {
+                    "Failure"
+                },
+            );
+            event.optional("status_detail", self.detail);
+            event.number("status_id", self.status_id.into());
+            event.unsigned("time", self.time_ms);
+            event.number("type_uid", (self.class_uid * 100 + self.activity_id).into());
+            event.object("unmapped", &unmapped);
+        })?;
+        Ok(id)
+    }
 }
 
-/// Build an OCSF v1.7.0 `6007` (`category_uid: 6`) event for a `Capabilities` probe.
+/// Append one 6007 scan event, returning its JetStream message ID.
 pub fn build_capabilities_probe_event(
+    out: &mut Vec<u8>,
     pool_id: &str,
     replica_id: &str,
     device_uid: Option<&str>,
     report: &CapabilitiesReport,
-) -> Value {
-    let time_ms = now_unix_ms();
-    let (activity_id, severity_id, status_id, status) = if report.supported {
-        (2, 1, 1, "Success")
-    } else {
-        (6, 3, 2, "Failure")
-    };
-    let message = if report.supported {
-        format!(
-            "gNMI Capabilities verified on {} (PROTO + openconfig-interfaces)",
-            report.endpoint
+) -> Result<Uuid> {
+    let (activity_id, severity_id, status_id, message) = if report.supported {
+        (
+            2,
+            1,
+            1,
+            [
+                "gNMI Capabilities verified on ",
+                report.endpoint.as_str(),
+                " (PROTO + openconfig-interfaces)",
+                "",
+            ],
         )
     } else {
-        format!(
-            "gNMI Capabilities check failed on {}: {}",
-            report.endpoint,
-            report
-                .error_detail
-                .as_deref()
-                .unwrap_or("incompatible target")
+        (
+            6,
+            3,
+            2,
+            [
+                "gNMI Capabilities check failed on ",
+                report.endpoint.as_str(),
+                ": ",
+                report
+                    .error_detail
+                    .as_deref()
+                    .unwrap_or("incompatible target"),
+            ],
         )
     };
-    let observables = build_observables(device_uid, Some(&report.endpoint), &[]);
-    json!({
-        "id": uuidv7_at_ms(time_ms),
-        "time": time_ms,
-        "class_uid": 6007,
-        "category_uid": 6,
-        "activity_id": activity_id,
-        "type_uid": 600700 + activity_id,
-        "severity_id": severity_id,
-        "severity": severity_label(severity_id),
-        "status_id": status_id,
-        "status": status,
-        "status_detail": report.error_detail,
-        "source": "gnmi",
-        "source_type": "gnmi-collector",
-        "log_provider": "gnmi-capabilities",
-        "log_name": OCSF_EVENT_SUBJECT,
-        "message": message,
-        "metadata": metadata_json(pool_id, replica_id),
-        "device": {
-            "uid": device_uid.unwrap_or(&report.endpoint),
-            "name": &report.endpoint,
-        },
-        "dst_endpoint": {
-            "svc_name": "gnmi",
-            "hostname": &report.endpoint,
-        },
-        "observables": observables,
-        "unmapped": {
-            "pool_id": pool_id,
-            "replica_id": replica_id,
-            "gnmi_version": report.gnmi_version,
-            "has_proto": report.has_proto,
-            "openconfig_interfaces_supported": report.openconfig_interfaces_supported,
-            "openconfig_qos": report.openconfig_qos,
-            "openconfig_platform_transceiver": report.openconfig_platform_transceiver,
-            "wjh_supported": report.wjh_supported,
-            "supported_encodings": report.supported_encodings,
-            "supported": report.supported,
-            "latency_ms": report.latency_ms,
-            "error_code": report.error_code,
-        }
+    Event {
+        pool_id,
+        replica_id,
+        device_uid,
+        endpoint: Some(&report.endpoint),
+        attrs: &[],
+        time_ms: now_unix_ms(),
+        class_uid: 6007,
+        activity_id,
+        severity_id,
+        status_id,
+        detail: report.error_detail.as_deref(),
+        message: &message,
+    }
+    .encode(out, |unmapped| {
+        unmapped.optional("error_code", report.error_code.as_deref());
+        unmapped.text("gnmi_version", &report.gnmi_version);
+        unmapped.boolean("has_proto", report.has_proto);
+        unmapped.unsigned("latency_ms", report.latency_ms);
+        unmapped.boolean(
+            "openconfig_interfaces_supported",
+            report.openconfig_interfaces_supported,
+        );
+        unmapped.boolean(
+            "openconfig_platform_transceiver",
+            report.openconfig_platform_transceiver,
+        );
+        unmapped.boolean("openconfig_qos", report.openconfig_qos);
+        unmapped.text("pool_id", pool_id);
+        unmapped.text("replica_id", replica_id);
+        unmapped.boolean("supported", report.supported);
+        unmapped.array("supported_encodings", |items| {
+            for encoding in &report.supported_encodings {
+                items.text_item(encoding);
+            }
+        });
+        unmapped.boolean("wjh_supported", report.wjh_supported);
     })
 }
 
-/// Build an OCSF v1.7.0 `1008` (`category_uid: 1`) event for collector lifecycle,
-/// gap, or fault notifications.
+/// Append one 1008 lifecycle, gap or fault event, returning its JetStream message ID.
 #[allow(clippy::too_many_arguments)]
 pub fn build_lifecycle_gap_event(
+    out: &mut Vec<u8>,
     pool_id: &str,
     replica_id: &str,
     device_uid: &str,
@@ -232,44 +316,33 @@ pub fn build_lifecycle_gap_event(
     message: &str,
     reason: &str,
     dropped_points: usize,
-) -> Value {
-    let time_ms = now_unix_ms();
-    let status = if status_id == 1 { "Success" } else { "Failure" };
-    let observables = build_observables(Some(device_uid), endpoint, &[]);
-    json!({
-        "id": uuidv7_at_ms(time_ms),
-        "time": time_ms,
-        "class_uid": 1008,
-        "category_uid": 1,
-        "activity_id": activity_id,
-        "type_uid": 100800 + activity_id,
-        "severity_id": severity_id,
-        "severity": severity_label(severity_id),
-        "status_id": status_id,
-        "status": status,
-        "status_detail": reason,
-        "source": "gnmi",
-        "source_type": "gnmi-collector",
-        "log_provider": "gnmi-collector",
-        "log_name": OCSF_EVENT_SUBJECT,
-        "message": message,
-        "metadata": metadata_json(pool_id, replica_id),
-        "device": {
-            "uid": device_uid,
-        },
-        "observables": observables,
-        "unmapped": {
-            "pool_id": pool_id,
-            "replica_id": replica_id,
-            "reason": reason,
-            "dropped_points": dropped_points,
-        }
+) -> Result<Uuid> {
+    Event {
+        pool_id,
+        replica_id,
+        device_uid: Some(device_uid),
+        endpoint,
+        attrs: &[],
+        time_ms: now_unix_ms(),
+        class_uid: 1008,
+        activity_id,
+        severity_id,
+        status_id,
+        detail: Some(reason),
+        message: &[message],
+    }
+    .encode(out, |unmapped| {
+        unmapped.unsigned("dropped_points", dropped_points as u64);
+        unmapped.text("pool_id", pool_id);
+        unmapped.text("reason", reason);
+        unmapped.text("replica_id", replica_id);
     })
 }
 
-/// Build an OCSF v1.7.0 event (`4001` or `1008`) for an `ON_CHANGE` gNMI update or WJH hardware drop.
+/// Append one 4001 transition or 1008 WJH event, returning its JetStream message ID.
 #[allow(clippy::too_many_arguments)]
 pub fn build_notification_ocsf_event(
+    out: &mut Vec<u8>,
     pool_id: &str,
     replica_id: &str,
     device_uid: &str,
@@ -278,82 +351,79 @@ pub fn build_notification_ocsf_event(
     timestamp_ns: u64,
     value: &str,
     attrs: &[(String, String)],
-) -> Value {
-    let time_ms = ns_to_ms(timestamp_ns);
-    let (class_uid, category_uid, activity_id, severity_id, status_id, message) = match kind {
+) -> Result<Uuid> {
+    let (class_uid, activity_id, severity_id, status_id, prefix) = match kind {
         OnChangeEventKind::InterfaceOperStatus => {
             let down = value.eq_ignore_ascii_case("DOWN")
                 || value.eq_ignore_ascii_case("LOWER_LAYER_DOWN")
                 || value.eq_ignore_ascii_case("NOT_PRESENT");
             (
                 4001,
-                4,
                 if down { 4 } else { 6 },
                 if down { 3 } else { 1 },
                 if down { 2 } else { 1 },
-                format!("gNMI interface oper-status transition on {device_uid}: {value}"),
+                "gNMI interface oper-status transition on ",
             )
         }
         OnChangeEventKind::BgpSessionState => {
             let est = value.eq_ignore_ascii_case("ESTABLISHED");
             (
                 4001,
-                4,
                 if est { 6 } else { 3 },
                 if est { 1 } else { 4 },
                 if est { 1 } else { 2 },
-                format!("gNMI BGP session-state transition on {device_uid}: {value}"),
+                "gNMI BGP session-state transition on ",
             )
         }
-        OnChangeEventKind::HardwareDropWjh => (
-            1008,
-            1,
-            2,
-            4,
-            2,
-            format!("gNMI hardware drop (WJH) on {device_uid}: {value}"),
-        ),
+        OnChangeEventKind::HardwareDropWjh => (1008, 2, 4, 2, "gNMI hardware drop (WJH) on "),
     };
-    let attr_map: serde_json::Map<String, Value> = attrs
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
-    let observables = build_observables(Some(device_uid), endpoint, attrs);
-    json!({
-        "id": uuidv7_at_ms(time_ms),
-        "time": time_ms,
-        "class_uid": class_uid,
-        "category_uid": category_uid,
-        "activity_id": activity_id,
-        "type_uid": class_uid * 100 + activity_id,
-        "severity_id": severity_id,
-        "severity": severity_label(severity_id),
-        "status_id": status_id,
-        "status": if status_id == 1 { "Success" } else { "Failure" },
-        "status_detail": value,
-        "source": "gnmi",
-        "source_type": "gnmi-collector",
-        "log_provider": "gnmi-collector",
-        "log_name": OCSF_EVENT_SUBJECT,
-        "message": message,
-        "metadata": metadata_json(pool_id, replica_id),
-        "device": {
-            "uid": device_uid,
-        },
-        "observables": observables,
-        "unmapped": {
-            "pool_id": pool_id,
-            "replica_id": replica_id,
-            "state": value,
-            "attributes": Value::Object(attr_map),
-        }
-    })
-}
 
-pub async fn publish_ocsf_event(client: &async_nats::Client, event: &Value) {
-    if let Ok(bytes) = serde_json::to_vec(event)
-        && let Err(err) = client.publish(OCSF_EVENT_SUBJECT, bytes.into()).await
-    {
-        tracing::warn!(subject = OCSF_EVENT_SUBJECT, error = %err, "failed to publish gNMI OCSF event");
+    // Sort borrowed pairs for the map, preserving the original observable order.
+    // Each encoded attribute costs at least nine bytes even with an empty value.
+    ensure!(
+        attrs.len() <= MAX_EVENT_BYTES / 9,
+        "gNMI attributes exceed event size limit"
+    );
+    let mut inline = [("", ""); crate::projection::MAX_POINT_ATTRS];
+    let mut spill;
+    let sorted = if let Some(slots) = inline.get_mut(..attrs.len()) {
+        slots
+    } else {
+        spill = vec![("", ""); attrs.len()];
+        &mut spill[..]
+    };
+    for (dst, (key, value)) in sorted.iter_mut().zip(attrs) {
+        ensure!(!key.is_empty(), "empty gNMI attribute key");
+        *dst = (key.as_str(), value.as_str());
     }
+    sorted.sort_unstable_by_key(|(key, _)| *key);
+    ensure!(
+        sorted.windows(2).all(|p| p[0].0 != p[1].0),
+        "duplicate gNMI attribute key"
+    );
+
+    Event {
+        pool_id,
+        replica_id,
+        device_uid: Some(device_uid),
+        endpoint,
+        attrs,
+        time_ms: ns_to_ms(timestamp_ns),
+        class_uid,
+        activity_id,
+        severity_id,
+        status_id,
+        detail: Some(value),
+        message: &[prefix, device_uid, ": ", value],
+    }
+    .encode(out, |unmapped| {
+        unmapped.object("attributes", |values| {
+            for &(key, value) in sorted.iter() {
+                values.text(key, value);
+            }
+        });
+        unmapped.text("pool_id", pool_id);
+        unmapped.text("replica_id", replica_id);
+        unmapped.text("state", value);
+    })
 }

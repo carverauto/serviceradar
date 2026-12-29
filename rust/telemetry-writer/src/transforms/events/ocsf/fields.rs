@@ -7,6 +7,7 @@ use serviceradar_rule_index::{Node, RecordArena};
 use sonic_rs::{JsonValueTrait, LazyValue};
 
 use crate::transforms::TransformOutcome;
+use crate::transforms::events::collector::EventCodec;
 use crate::transforms::events::{
     axis_rule, collector, epoch_i64_to_micros, non_empty_trimmed, parse_timestamp_micros,
     parse_value_timestamp_micros,
@@ -137,15 +138,22 @@ impl<'a> OcsfEventPayload<'a> {
     pub(super) fn read(
         bytes: &'a [u8],
         subject: &'a str,
-        binary: bool,
+        codec: EventCodec,
         dst: &'a mut String,
         record: &'a mut RecordArena,
     ) -> Result<(Self, &'a str), TransformOutcome> {
+        let gnmi = codec == EventCodec::Gnmi;
+        let binary = codec != EventCodec::Json;
         let initial = || Self {
-            log_name: non_empty_trimmed(Some(subject)),
+            log_name: if gnmi {
+                None
+            } else {
+                non_empty_trimmed(Some(subject))
+            },
             ..Self::default()
         };
         let mut event = initial();
+        let mut gnmi_version = false;
         let json = if binary {
             collector::project_with(bytes, dst, |parent, key, value, span| {
                 if event.needs_index {
@@ -153,6 +161,9 @@ impl<'a> OcsfEventPayload<'a> {
                 }
                 if let Some(parent) = parent {
                     match (parent, key) {
+                        ("metadata", "version") if gnmi => {
+                            gnmi_version = matches!(value, Some(Kv::Str("1.7.0")));
+                        }
                         ("metadata", "event_type") => match value {
                             Some(Kv::Str(text)) => event.metadata_type = Some(text),
                             Some(Kv::Bytes(_)) => event.needs_index = true,
@@ -166,6 +177,28 @@ impl<'a> OcsfEventPayload<'a> {
                         _ => {}
                     }
                     return;
+                }
+                if gnmi {
+                    // OCSF timestamps on this wire are integer milliseconds, even
+                    // for device timestamps too small for epoch-unit inference.
+                    if key == "time" {
+                        if let Some(Kv::Int(ms)) = value
+                            && ms > 0
+                        {
+                            event.time = ms.checked_mul(1_000);
+                        }
+                        return;
+                    }
+                    event.invalid |= match key {
+                        "class_uid" | "category_uid" | "type_uid" | "activity_id"
+                        | "severity_id" | "status_id" => !matches!(value, Some(Kv::Int(_))),
+                        "metadata" | "device" => !matches!(value, Some(Kv::KvList(_))),
+                        "observables" => !matches!(value, Some(Kv::Array(_))),
+                        "actor" | "src_endpoint" | "dst_endpoint" | "unmapped" => {
+                            !matches!(value, None | Some(Kv::KvList(_)))
+                        }
+                        _ => false,
+                    };
                 }
                 let field = match value {
                     None => Field::Null,
@@ -186,6 +219,11 @@ impl<'a> OcsfEventPayload<'a> {
             }
             simdutf8::basic::from_utf8(bytes).map_err(|_| invalid("Invalid UTF-8"))?
         };
+        // Reject before the general event decoder can coerce values, index
+        // the storage projection, or synthesize defaults for internal events.
+        if gnmi && (!gnmi_version || !event.valid_gnmi()) {
+            return Err(super::invalid_gnmi());
+        }
         let index =
             !binary || event.needs_index || event.log_provider == Some(axis_rule::LOG_PROVIDER);
         if index {
@@ -213,6 +251,29 @@ impl<'a> OcsfEventPayload<'a> {
             event.raw_data = Some(json);
         }
         Ok((event, json))
+    }
+
+    fn valid_gnmi(&self) -> bool {
+        let (Some(class), Some(activity)) = (self.class_uid, self.activity_id) else {
+            return false;
+        };
+        !self.invalid
+            && !self.needs_index
+            && matches!(
+                (class, self.category_uid, activity, self.log_provider),
+                (1008, Some(1), 1..=3, Some("gnmi-collector"))
+                    | (4001, Some(4), 2 | 3 | 4 | 6, Some("gnmi-collector"))
+                    | (6007, Some(6), 1 | 2 | 6, Some("gnmi-capabilities"))
+            )
+            && self.type_uid == Some(class * 100 + activity)
+            && self.time.is_some()
+            && self.device.is_some()
+            && self.observables.is_some()
+            && self.status_id.is_some_and(|v| v >= 0)
+            && self.severity_id.is_some_and(|v| v >= 0)
+            && non_empty_trimmed(self.status).is_some()
+            && non_empty_trimmed(self.severity).is_some()
+            && non_empty_trimmed(self.log_name).is_some()
     }
 
     fn set(&mut self, key: &str, value: Field<'a>) {

@@ -9,6 +9,7 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
   alias ServiceRadar.Credentials.NativeDescriptors
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
+  alias ServiceRadar.Gnmi.CapabilitiesProbe
   alias ServiceRadar.Gnmi.DesiredStateCompiler
   alias ServiceRadar.Gnmi.GnmiProfile
   alias ServiceRadar.Gnmi.GnmiTargetAssignment
@@ -100,7 +101,7 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
     assert Exception.message(rule_err) =~ "credential_rule_in_use"
   end
 
-  test "reconcile compiles matching devices into GnmiTargetAssignment, reuses/renews grants, and retires stale entries" do
+  test "reconcile compiles targets and preserves cached capabilities across grant reuse and renewal" do
     unique = System.unique_integer([:positive])
 
     device_uid =
@@ -178,6 +179,23 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
     assert assignment.sync_status == :pending
     first_grant_id = assignment.credential_grant_id
 
+    reply = %{
+      "supported" => true,
+      "has_proto" => true,
+      "openconfig_interfaces_supported" => true,
+      "supported_models" => [%{"name" => "openconfig-interfaces", "version" => "3.0.0"}],
+      "gnmi_version" => "0.10.0",
+      "latency_ms" => 18
+    }
+
+    assert {:ok, %{supported: true}} =
+             CapabilitiesProbe.probe(
+               %{pool_id: profile.pool_id, device_uid: device_uid, endpoint: assignment.endpoint},
+               actor: @admin,
+               request: fn _, _, _ -> {:ok, %{body: Jason.encode!(reply)}} end,
+               publish_ocsf: fn _, _ -> flunk("the collector already published this scan") end
+             )
+
     # Within > 50% TTL remaining, grant is reused rather than re-minted
     assert {:ok, _} =
              DesiredStateCompiler.reconcile(
@@ -217,6 +235,7 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
       )
 
     assert assignment_renewed.credential_grant_id != first_grant_id
+    assert Map.take(assignment_renewed.capabilities_cache, Map.keys(reply)) == reply
 
     {:ok, renewed_grant} =
       CredentialBrokerGrant.get_by_id(assignment_renewed.credential_grant_id, actor: sys_actor)
