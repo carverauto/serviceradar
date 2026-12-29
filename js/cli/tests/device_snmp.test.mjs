@@ -32,3 +32,36 @@ test("devices snmp requests one authorized page and preserves index, raw value a
   assert.match(stdout, /2\.10\s+Bay A\s+0 °C/)
   assert.match(stdout, /--page 4/)
 })
+
+test("devices snmp defaults omitted page to 1 and rejects an explicit --page without a value", async (t) => {
+  const requests = []
+  const page = {
+    device_uid: "sr:example",
+    data: [],
+    pagination: {page: 1, has_more: false},
+  }
+  const server = createServer((req, res) => {
+    requests.push([req.method, req.url])
+    res.writeHead(200, {"content-type": "application/json"})
+    res.end(JSON.stringify(page))
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const instance = `http://127.0.0.1:${server.address().port}`
+  const base = [cli, "devices", "snmp", "--instance", instance, "--uid", page.device_uid]
+  const run = extra => promisify(execFile)(process.execPath, [...base, ...extra], {
+    env: {...process.env, SERVICERADAR_TOKEN: "synthetic-access"},
+  })
+
+  for (const badFlags of [["--page"], ["--page", "--json"]]) {
+    await assert.rejects(() => run(badFlags), (err) => {
+      assert.notEqual(err.code, 0)
+      assert.match(err.stderr, /--page must be an integer between 1 and 100000/)
+      return true
+    })
+  }
+  assert.deepEqual(requests, [])
+
+  assert.deepEqual(JSON.parse((await run(["--json"])).stdout), page)
+  assert.deepEqual(requests, [["GET", "/api/devices/sr%3Aexample/snmp?page=1"]])
+})

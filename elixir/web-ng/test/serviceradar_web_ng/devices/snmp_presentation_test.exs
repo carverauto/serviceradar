@@ -77,6 +77,37 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
     assert %{value: "2", unit: nil} = reading(%{sensor | oid: "1.3.6.1.4.1.6574.1.2.0"}, [])
   end
 
+  test "raid summary decodes both documented unknown codes and preserves unrecognized codes" do
+    summary = %{@used | oid: "1.3.6.1.4.1.6574.3.1.1.7.1", oid_index: "1", oid_name: "synoRaidSummary"}
+
+    assert %{value: "0", state: "Unknown"} = reading(%{summary | value: "0"}, [])
+    assert %{value: "10", state: "Unknown"} = reading(%{summary | value: "10"}, [])
+    assert %{value: "11", state: nil} = reading(%{summary | value: "11"}, [])
+  end
+
+  test "smb performance tables resolve companion labels only from their own table" do
+    tables = [
+      {"1.3.6.1.4.1.6574.111.1.1", "cpu0"},
+      {"1.3.6.1.4.1.6574.111.2.1", "CREATE"},
+      {"1.3.6.1.4.1.6574.111.3.1", "read"}
+    ]
+
+    for {table, name} <- tables do
+      metric = %{@used | oid: table <> ".3.3", oid_index: "3", oid_name: "metric"}
+      companion = %{@used | oid: "." <> table <> ".2.3", oid_index: "3", data_type: "string", value: name}
+
+      assert SNMPPresentation.companion_oids(metric) == [table <> ".2.3", "." <> table <> ".2.3"]
+      assert %{label: ^name, group: "SMB Performance", table_oid: ^table} = reading(metric, [companion])
+
+      mismatched =
+        for {other_table, other_name} <- tables,
+            other_table != table,
+            do: %{companion | oid: "." <> other_table <> ".2.3", value: other_name}
+
+      assert %{label: nil} = reading(metric, mismatched)
+    end
+  end
+
   defp reading(fact, companions, profiles \\ [@profile]) do
     [result] = SNMPPresentation.readings([fact], profiles, companions, @time)
     result

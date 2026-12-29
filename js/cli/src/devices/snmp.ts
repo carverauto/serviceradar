@@ -12,8 +12,8 @@ export async function deviceSnmpCommand(options: Record<string, any>): Promise<v
   if (typeof uid !== "string" || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(uid)) {
     throw new Error("--uid <device UID> is required")
   }
-  const page = String(options.page ?? "1")
-  if (!/^[1-9][0-9]{0,5}$/.test(page) || Number(page) > 100000) {
+  const page = Object.hasOwn(options, "page") ? options.page : "1"
+  if (typeof page !== "string" || !/^[1-9][0-9]{0,5}$/.test(page) || Number(page) > 100000) {
     throw new Error("--page must be an integer between 1 and 100000")
   }
 

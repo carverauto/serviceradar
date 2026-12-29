@@ -21,7 +21,10 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
     (@syno <> ".103.1.1") => "2",
     (@syno <> ".104.1.1") => "3",
     (@syno <> ".105.1.1") => "2",
-    (@syno <> ".107.1.1") => "2"
+    (@syno <> ".107.1.1") => "2",
+    (@syno <> ".111.1.1") => "2",
+    (@syno <> ".111.2.1") => "2",
+    (@syno <> ".111.3.1") => "2"
   }
 
   @normal %{"1" => "Normal", "2" => "Failed"}
@@ -54,6 +57,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       "12" => "Crashed"
     },
     (@raid <> ".7") => %{
+      "0" => "Unknown",
       "1" => "Healthy",
       "2" => "Crashed",
       "3" => "Read only",
