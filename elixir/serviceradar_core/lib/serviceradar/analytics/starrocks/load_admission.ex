@@ -2,11 +2,13 @@ defmodule ServiceRadar.Analytics.StarRocks.LoadAdmission do
   @moduledoc """
   Admission control for the Stream Load requests made by Core.
 
-  Each Core replica admits its share of the deployment's max_in_flight
-  operations, rounded down with a minimum of one. Waiting callers keep their
-  own payloads. This server bounds both the queue and the combined size of
-  the waiting bodies per node. The Rust telemetry writer manages its own
-  loads independently.
+  Core divides the deployment's `max_in_flight` budget by `SERVICERADAR_CORE_REPLICAS`,
+  rounding down with a minimum of one load per replica. A missing or invalid
+  replica count gives each replica the full budget.
+
+  Waiting callers keep their own payloads. This server bounds both the queue
+  and the combined size of the waiting bodies per node. The Rust telemetry
+  writer manages its own loads independently.
   """
 
   use GenServer
