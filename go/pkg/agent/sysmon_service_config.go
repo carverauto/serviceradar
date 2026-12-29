@@ -238,6 +238,13 @@ func (s *SysmonService) ApplyRemoteConfig(config sysmon.Config) error {
 	return s.applyConfigLocked(withLocalCgroups(config, local), configSourceRemote)
 }
 
+func parseServiceConfig(config sysmon.Config) (*sysmon.ParsedConfig, error) {
+	if !config.Enabled {
+		return &sysmon.ParsedConfig{Enabled: false}, nil
+	}
+	return config.Parse()
+}
+
 func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) error {
 	if s.runCtx != nil && s.runCtx.Err() != nil {
 		return s.runCtx.Err()
@@ -248,7 +255,7 @@ func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) e
 		return nil
 	}
 
-	parsed, err := config.Parse()
+	parsed, err := parseServiceConfig(config)
 	if err != nil {
 		return fmt.Errorf("failed to parse sysmon config: %w", err)
 	}

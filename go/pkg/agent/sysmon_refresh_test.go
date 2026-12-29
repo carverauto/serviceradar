@@ -92,3 +92,51 @@ func TestSysmonRefreshAfterRestartIntoDisabledConfig(t *testing.T) {
 		require.NotEmpty(t, svc.DrainMetrics())
 	})
 }
+
+func TestSysmonDisableRefreshIgnoresUnusedSamplingOptions(t *testing.T) {
+	for _, source := range []string{"local", "gateway"} {
+		t.Run(source, func(t *testing.T) {
+			dir := t.TempDir()
+			local := filepath.Join(dir, "sysmon.json")
+			synctest.Test(t, func(t *testing.T) {
+				svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: filepath.Join(dir, "cache.json")})
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
+
+				require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m","collect_cgroups":true}`), 0600))
+				require.NoError(t, svc.Start(t.Context()))
+				synctest.Wait()
+				require.True(t, svc.IsEnabled())
+				require.NotEmpty(t, svc.DrainMetrics())
+
+				if source == "local" {
+					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"sample_interval":"unused","collect_cgroups":true}`), 0600))
+					time.Sleep(defaultRefreshInterval + refreshJitterMax)
+				} else {
+					require.NoError(t, svc.ApplyRemoteConfig(sysmon.Config{Enabled: false, SampleInterval: "unused"}))
+				}
+				synctest.Wait()
+				require.False(t, svc.IsEnabled())
+				status, err := svc.GetStatus(t.Context())
+				require.NoError(t, err)
+				require.False(t, status.Available)
+
+				_ = svc.DrainMetrics()
+				time.Sleep(2 * time.Minute)
+				synctest.Wait()
+				require.Empty(t, svc.DrainMetrics())
+
+				if source == "local" {
+					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m"}`), 0600))
+					time.Sleep(defaultRefreshInterval + refreshJitterMax + time.Minute)
+				} else {
+					require.NoError(t, svc.ApplyRemoteConfig(sysmon.Config{Enabled: true, SampleInterval: "1m"}))
+					time.Sleep(time.Minute)
+				}
+				synctest.Wait()
+				require.True(t, svc.IsEnabled())
+				require.NotEmpty(t, svc.DrainMetrics())
+			})
+		})
+	}
+}

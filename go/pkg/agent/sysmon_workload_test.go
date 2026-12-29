@@ -165,18 +165,18 @@ func TestDockerSnapshotUsesOriginalTimeOnceAndEnforcesTransitionCutoff(t *testin
 
 	// Native cgroup rows without a per-row timestamp keep the host sample timestamp fallback.
 	cgroupSample := syntheticSysmonSamples(1)
+	cgroupSample[0].Timestamp = "2026-04-05T06:07:08.123456789Z"
 	cgroupSample[0].Cgroups = []sysmon.CgroupMetric{{
 		Path: "/alpha.slice", ResetAnchor: "host-anchor",
 		Gauges: map[string]uint64{"pids.current": 3},
 	}}
-	expectedObserved := parseMetricTimeNano(cgroupSample[0].Timestamp, time.Now())
 	cgroupBatch, err := buildSysmonMetricBatch(cgroupSample, metricEnvelopeContext{})
 	require.NoError(t, err)
 	var foundCgroup bool
 	for _, m := range cgroupBatch.Metrics {
 		if m.MetricType == expectedWorkloadMetricType && m.Name == "workload.pids.current" {
 			require.Len(t, m.Points, 1)
-			require.Equal(t, expectedObserved, m.Points[0].ObservedAtUnixNano)
+			require.Equal(t, uint64(1775369228123456789), m.Points[0].ObservedAtUnixNano)
 			foundCgroup = true
 		}
 	}

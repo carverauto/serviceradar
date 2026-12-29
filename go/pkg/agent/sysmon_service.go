@@ -147,22 +147,7 @@ func (s *SysmonService) Start(ctx context.Context) error {
 		config, source = s.loadConfig()
 	}
 
-	// Keep watching for local enablement without parsing unused sampling
-	// options or creating a collector while disabled.
-	if !config.Enabled {
-		disabled := &sysmon.ParsedConfig{Enabled: false}
-		s.recordCgroupCutoffLocked(s.config, disabled)
-		s.config = disabled
-		s.rawConfig = config
-		s.configHash = computeConfigHash(config)
-		s.configSource = source
-		s.startConfigRefresh(ctx)
-		s.logger.Info().Msg("Sysmon is disabled in configuration")
-		return nil
-	}
-
-	// Parse the config
-	parsed, err := config.Parse()
+	parsed, err := parseServiceConfig(config)
 	if err != nil {
 		return fmt.Errorf("failed to parse sysmon config: %w", err)
 	}
@@ -172,6 +157,13 @@ func (s *SysmonService) Start(ctx context.Context) error {
 	s.rawConfig = config
 	s.configHash = computeConfigHash(config)
 	s.configSource = source
+
+	// Keep watching for local enablement without creating a collector while disabled.
+	if !parsed.Enabled {
+		s.startConfigRefresh(ctx)
+		s.logger.Info().Msg("Sysmon is disabled in configuration")
+		return nil
+	}
 
 	// Create the collector
 	collector, err := sysmon.NewCollector(parsed, s.collectorOptions()...)

@@ -101,6 +101,9 @@ func NewCollector(config *ParsedConfig, opts ...CollectorOption) (*DefaultCollec
 	if err != nil {
 		return nil, err
 	}
+	if snapshot.SampleInterval <= 0 {
+		snapshot.SampleInterval = DefaultSampleInterval
+	}
 	c := &DefaultCollector{
 		config:    snapshot,
 		stopCh:    make(chan struct{}),
@@ -125,7 +128,7 @@ func NewCollector(config *ParsedConfig, opts ...CollectorOption) (*DefaultCollec
 	c.hostIP = getLocalIP(context.Background())
 
 	// Initialize CPU collector for frequency sampling
-	c.cpuCollector = NewCPUCollector(config.SampleInterval)
+	c.cpuCollector = NewCPUCollector(snapshot.SampleInterval)
 
 	return c, nil
 }
@@ -374,15 +377,22 @@ func (c *DefaultCollector) Reconfigure(config *ParsedConfig) error {
 	defer c.mu.Unlock()
 
 	oldInterval := c.config.SampleInterval
+	if snapshot.SampleInterval <= 0 {
+		if oldInterval > 0 {
+			snapshot.SampleInterval = oldInterval
+		} else {
+			snapshot.SampleInterval = DefaultSampleInterval
+		}
+	}
 	c.config = snapshot
 
 	// Update CPU collector if sample interval changed
-	if oldInterval != config.SampleInterval {
-		c.cpuCollector = NewCPUCollector(config.SampleInterval)
+	if oldInterval != snapshot.SampleInterval {
+		c.cpuCollector = NewCPUCollector(snapshot.SampleInterval)
 	}
 
 	c.log.Info().
-		Str("sample_interval", config.SampleInterval.String()).
+		Str("sample_interval", snapshot.SampleInterval.String()).
 		Bool("collect_cpu", config.CollectCPU).
 		Bool("collect_memory", config.CollectMemory).
 		Bool("collect_disk", config.CollectDisk).
@@ -436,7 +446,7 @@ func (c *DefaultCollector) collectionLoop(ctx context.Context) {
 			newInterval := c.config.SampleInterval
 			c.mu.RUnlock()
 
-			if newInterval != interval {
+			if newInterval > 0 && newInterval != interval {
 				ticker.Reset(newInterval)
 				interval = newInterval
 			}

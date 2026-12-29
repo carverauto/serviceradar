@@ -82,7 +82,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       if include_metrics? do
         [
           DeviceTaskData.spec(slow_device_task_ms, :metrics, fn ->
-            SysmonMetrics.load_metric_sections(srql_module, sysmon_filters, scope, device_uid: uid)
+            SysmonMetrics.load_metric_sections(srql_module, sysmon_filters, scope)
           end),
           DeviceTaskData.spec(slow_device_task_ms, :process, fn ->
             SysmonMetrics.load_process_metrics(srql_module, sysmon_filters, scope)
