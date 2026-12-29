@@ -18,6 +18,8 @@ package agent
 
 import (
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -96,6 +98,105 @@ type telemetryEdgeItem struct {
 
 func (item telemetryEdgeItem) records() int {
 	return len(item.batch.GetRecords())
+}
+
+var deterministicTelemetryMarshal = proto.MarshalOptions{Deterministic: true}
+
+// coalesceTelemetryItems merges items that share the same producer identity and
+// source into fresh TelemetryBatch structs so the spool packs as many records
+// as fit per EdgeRecordV1 instead of fsyncing one record per drained envelope.
+// It preserves first-seen group order, drain order of records within each
+// group, and does not mutate input protobuf messages. Merged batches stop at
+// maxEdgeTelemetryQueuedRecords so enqueue overflow shedding keeps the newest
+// backlog rather than admitting a single oversized head batch.
+func coalesceTelemetryItems(items []telemetryEdgeItem) []telemetryEdgeItem {
+	if len(items) <= 1 {
+		return items
+	}
+	out := make([]telemetryEdgeItem, 0, len(items))
+	groupIdx := make(map[string]int, len(items))
+	cloned := make([]bool, 0, len(items))
+
+	for _, item := range items {
+		if item.batch == nil {
+			out = append(out, item)
+			cloned = append(cloned, false)
+			continue
+		}
+		key, ok := telemetryCoalesceKey(item)
+		if !ok {
+			out = append(out, item)
+			cloned = append(cloned, false)
+			continue
+		}
+		idx, exists := groupIdx[key]
+		if !exists || len(out[idx].batch.GetRecords())+len(item.batch.GetRecords()) > maxEdgeTelemetryQueuedRecords {
+			groupIdx[key] = len(out)
+			out = append(out, item)
+			cloned = append(cloned, false)
+			continue
+		}
+		if !cloned[idx] {
+			out[idx].batch = cloneTelemetryBatchForCoalesce(out[idx].batch)
+			cloned[idx] = true
+		}
+		dst := out[idx].batch
+		dst.Records = append(dst.Records, item.batch.GetRecords()...)
+		dst.Counters = mergeTelemetryCounters(dst.Counters, item.batch.GetCounters())
+	}
+	return out
+}
+
+func telemetryCoalesceKey(item telemetryEdgeItem) (string, bool) {
+	sourceBytes, err := deterministicTelemetryMarshal.Marshal(item.batch.GetSource())
+	if err != nil {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(item.producerType) + len(item.producerID) + len(sourceBytes) + 16)
+	b.WriteString(strconv.Itoa(len(item.producerType)))
+	b.WriteByte(':')
+	b.WriteString(item.producerType)
+	b.WriteString(strconv.Itoa(len(item.producerID)))
+	b.WriteByte(':')
+	b.WriteString(item.producerID)
+	b.Write(sourceBytes)
+	return b.String(), true
+}
+
+func cloneTelemetryBatchForCoalesce(batch *addonpb.TelemetryBatch) *addonpb.TelemetryBatch {
+	var source *addonpb.TelemetrySource
+	if batch.GetSource() != nil {
+		source, _ = proto.Clone(batch.GetSource()).(*addonpb.TelemetrySource)
+	}
+	var counters *addonpb.TelemetryCounters
+	if batch.GetCounters() != nil {
+		counters, _ = proto.Clone(batch.GetCounters()).(*addonpb.TelemetryCounters)
+	}
+	records := make([]*addonpb.TelemetryRecord, len(batch.GetRecords()))
+	copy(records, batch.GetRecords())
+	return &addonpb.TelemetryBatch{
+		Source:   source,
+		Records:  records,
+		Counters: counters,
+	}
+}
+
+func mergeTelemetryCounters(dst, src *addonpb.TelemetryCounters) *addonpb.TelemetryCounters {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		cloned, _ := proto.Clone(src).(*addonpb.TelemetryCounters)
+		return cloned
+	}
+	dst.Received += src.GetReceived()
+	dst.Filtered += src.GetFiltered()
+	dst.Emitted += src.GetEmitted()
+	dst.Dropped += src.GetDropped()
+	// queue_depth is a point-in-time gauge, so keep the latest sample.
+	dst.QueueDepth = src.GetQueueDepth()
+	return dst
 }
 
 // telemetryBuiltItem is one item expanded into its spooled parts: kept until

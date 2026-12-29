@@ -276,6 +276,7 @@ AGENT_TEST_SRCS = [
     "endpoint_inventory_config_test.go",
     "endpoint_inventory_scan_loop_test.go",
     "endpoint_inventory_spool_service_test.go",
+    "managed_certificate_commands_test.go",
     "mapper_config_gateway_test.go",
     "mapper_service_test.go",
     "metric_envelope_test.go",
