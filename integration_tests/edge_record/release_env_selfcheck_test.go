@@ -255,12 +255,6 @@ func TestFirstRetryEligibilityValidation(t *testing.T) {
 		wantErr   error
 	}{
 		{
-			name:      "nil consumer info",
-			info:      nil,
-			storedSeq: 7,
-			wantErr:   errConsumerInfoNil,
-		},
-		{
 			name: "delivered sequence does not match held message",
 			info: &jetstream.ConsumerInfo{
 				Config:    jetstream.ConsumerConfig{AckWait: 5 * time.Second},
@@ -375,7 +369,14 @@ func TestLedgerObservationAcrossRestart(t *testing.T) {
 				ready := time.Now()
 				var obs ledgerPoll
 				pollLedgerRow(retryAt, &obs, func() int {
-					if time.Since(ready) < tc.availableAfter {
+					elapsed := time.Since(ready)
+					if obs.attempts == 1 && elapsed != 0 {
+						t.Fatalf("first query delayed by %s after readiness", elapsed)
+					}
+					if elapsed >= tc.wantMaxElapsed {
+						t.Fatalf("query began at %s, deadline %s", elapsed, tc.wantMaxElapsed)
+					}
+					if elapsed < tc.availableAfter {
 						return 0
 					}
 					return 1

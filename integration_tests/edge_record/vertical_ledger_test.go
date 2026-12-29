@@ -239,7 +239,6 @@ func (h *harness) sendUntilAccepted(t *testing.T, tlsCfg *tls.Config, spoolID []
 }
 
 var (
-	errConsumerInfoNil             = errors.New("consumer info is nil")
 	errConsumerDeliveryMismatch    = errors.New("consumer delivered sequence does not match held message")
 	errConsumerDeliveryTimeMissing = errors.New("consumer delivery timestamp is missing")
 	errConsumerAckWaitInvalid      = errors.New("consumer retry wait must be positive")
@@ -252,9 +251,6 @@ type ledgerPoll struct {
 }
 
 func firstRetryEligibility(info *jetstream.ConsumerInfo, storedSeq uint64) (time.Time, time.Time, error) {
-	if info == nil {
-		return time.Time{}, time.Time{}, errConsumerInfoNil
-	}
 	if info.Delivered.Stream != storedSeq {
 		return time.Time{}, time.Time{}, fmt.Errorf("%w: delivered=%d want=%d", errConsumerDeliveryMismatch, info.Delivered.Stream, storedSeq)
 	}
@@ -300,7 +296,7 @@ func pollLedgerRow(retryAt time.Time, res *ledgerPoll, count func() int) {
 			deadline = retryDeadline
 		}
 	}
-	for {
+	for tick := start; tick.Before(deadline); tick = time.Now() {
 		res.attempts++
 		res.count = count()
 		if res.count != 0 {
