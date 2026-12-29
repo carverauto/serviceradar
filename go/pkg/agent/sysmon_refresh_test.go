@@ -105,14 +105,14 @@ func TestSysmonDisableRefreshIgnoresUnusedSamplingOptions(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
 
-				require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m","collect_cgroups":true}`), 0600))
+				require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m"}`), 0600))
 				require.NoError(t, svc.Start(t.Context()))
 				synctest.Wait()
 				require.True(t, svc.IsEnabled())
 				require.NotEmpty(t, svc.DrainMetrics())
 
 				if source == localRefreshSource {
-					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"sample_interval":"unused","collect_cgroups":true}`), 0600))
+					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"sample_interval":"unused"}`), 0600))
 					time.Sleep(defaultRefreshInterval + refreshJitterMax)
 				} else {
 					require.NoError(t, svc.ApplyRemoteConfig(sysmon.Config{Enabled: false, SampleInterval: "unused"}))

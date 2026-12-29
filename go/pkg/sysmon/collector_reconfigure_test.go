@@ -3,11 +3,14 @@
 
 package sysmon
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestCollectionAcrossSourceChangeCannotPublishStaleCgroups(t *testing.T) {
-	for _, next := range []ParsedConfig{{Enabled: false}, {Enabled: true, CollectMemory: true}} {
-		c, err := NewCollector(&ParsedConfig{Enabled: true, CollectCgroups: true})
+	for _, next := range []ParsedConfig{{Enabled: false}, {Enabled: true, CollectMemory: true, SampleInterval: time.Second}} {
+		c, err := NewCollector(&ParsedConfig{Enabled: true, CollectCgroups: true, SampleInterval: time.Minute})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -15,6 +18,9 @@ func TestCollectionAcrossSourceChangeCannotPublishStaleCgroups(t *testing.T) {
 		before := c.config
 		if err := c.Reconfigure(&next); err != nil {
 			t.Fatal(err)
+		}
+		if !next.Enabled && c.config.SampleInterval != time.Minute {
+			t.Fatal("disabled configuration replaced the running timer interval")
 		}
 		late := &MetricSample{Cgroups: []CgroupMetric{{Path: "/example.slice"}}}
 		if c.storeSample(before, late) != nil || c.Latest() != nil || len(c.Drain()) != 0 {
