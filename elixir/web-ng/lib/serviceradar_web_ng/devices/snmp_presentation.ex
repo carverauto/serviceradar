@@ -66,8 +66,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       "6" => "Locked",
       "7" => "Repairing",
       "8" => "Processing",
-      "9" => "Updating firmware",
-      "10" => "Unknown"
+      "9" => "Updating firmware"
     }
   }
 

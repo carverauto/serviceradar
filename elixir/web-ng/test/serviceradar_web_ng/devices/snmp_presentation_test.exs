@@ -77,11 +77,11 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
     assert %{value: "2", unit: nil} = reading(%{sensor | oid: "1.3.6.1.4.1.6574.1.2.0"}, [])
   end
 
-  test "raid summary decodes both documented unknown codes and preserves unrecognized codes" do
+  test "raid summary decodes zero as unknown and preserves unrecognized codes" do
     summary = %{@used | oid: "1.3.6.1.4.1.6574.3.1.1.7.1", oid_index: "1", oid_name: "synoRaidSummary"}
 
     assert %{value: "0", state: "Unknown"} = reading(%{summary | value: "0"}, [])
-    assert %{value: "10", state: "Unknown"} = reading(%{summary | value: "10"}, [])
+    assert %{value: "10", state: nil} = reading(%{summary | value: "10"}, [])
     assert %{value: "11", state: nil} = reading(%{summary | value: "11"}, [])
   end
 
