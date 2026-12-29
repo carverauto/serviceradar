@@ -749,3 +749,166 @@ async fn pipelined_reconnect_preserves_fifo_order_without_slot_deadlock() -> Res
     })
     .await?
 }
+
+#[tokio::test]
+async fn shared_publisher_sibling_reconnect_preserves_fifo_with_deferred_frame() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener as TokioTcpListener;
+
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let target_b =
+            peer::start_scenario(peer::Scenario::MultiUpdateNonAtomic { count: 6 }).await?;
+        let listener = TokioTcpListener::bind(("127.0.0.1", 0)).await?;
+        let broker_addr = listener.local_addr()?;
+
+        let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let full_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let conn1_vals = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let accepts_srv = std::sync::Arc::clone(&accepts);
+        let full_srv = std::sync::Arc::clone(&full_notify);
+        let c1_srv = std::sync::Arc::clone(&conn1_vals);
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_idx = accepts_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let full_tx = std::sync::Arc::clone(&full_srv);
+                let c1 = std::sync::Arc::clone(&c1_srv);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = BufReader::new(rd);
+                    let _ = wr
+                        .write_all(
+                            b"INFO {\"server_id\":\"S1\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                        )
+                        .await;
+                    let mut line = String::new();
+                    let mut received = 0usize;
+                    loop {
+                        line.clear();
+                        let Ok(n) = reader.read_line(&mut line).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        if line.starts_with("PING") {
+                            let _ = wr.write_all(b"PONG\r\n").await;
+                        } else if let Some(rest) = line.strip_prefix("HPUB ") {
+                            let parts: Vec<&str> = rest.split_whitespace().collect();
+                            let reply = parts[1].to_owned();
+                            let hdr_len: usize = parts[2].parse().unwrap();
+                            let total_len: usize = parts[3].parse().unwrap();
+                            let mut buf = vec![0u8; total_len + 2];
+                            if reader.read_exact(&mut buf).await.is_err() {
+                                break;
+                            }
+                            received += 1;
+                            if conn_idx == 0 {
+                                // Keep conn 0 open with all 4 slots unacked so Target B parks in wait_capacity.
+                                if received == 4 {
+                                    full_tx.notify_one();
+                                }
+                            } else {
+                                let payload = &buf[hdr_len..total_len];
+                                let batch = MetricBatch::decode(payload).expect("valid MetricBatch");
+                                c1.lock()
+                                    .await
+                                    .push(batch.metrics[0].points[0].raw_value.clone());
+                                let ack = format!("{{\"stream\":\"metrics\",\"seq\":{received}}}");
+                                let msg = format!("MSG {reply} 1 {}\r\n", ack.len());
+                                let _ = wr.write_all(msg.as_bytes()).await;
+                                let _ = wr.write_all(ack.as_bytes()).await;
+                                let _ = wr.write_all(b"\r\n").await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut pcfg = PublisherConfig::plain(broker_addr);
+        pcfg.max_in_flight = 4;
+        pcfg.ack_timeout = Duration::from_secs(2);
+        let publisher = Publisher::connect(pcfg)
+            .await
+            .map_err(anyhow::Error::msg)?;
+
+        // Sibling occupies 1 of the 4 slots on gen 1 so Target B fills slots 2..4 and parks on B4.
+        let sibling = publisher
+            .enqueue_slice(b"metrics.v1.a", b"metrics", None, b"a1", b"x")
+            .map_err(anyhow::Error::msg)?;
+
+        let cfg = SessionConfig {
+            profile: Profile {
+                batch: BatchConfig {
+                    max_points: 1,
+                    max_bytes: 4096,
+                    max_age: Duration::from_millis(100),
+                },
+                max_in_flight: 4,
+                ..Profile::standard_interface()
+            },
+            ..SessionConfig::default()
+        };
+        let mut sub_b = open_with(&target_b, "localhost", cfg).await?;
+
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let pb = publisher.clone();
+                let mut hb = std::pin::pin!(async move {
+                    let mut stored = 0usize;
+                    while stored < 6 {
+                        if let Event::Stored { .. } = sub_b.step(&pb, "metrics").await? {
+                            stored += 1;
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(sub_b.stats().dropped_points)
+                });
+
+                // Drive Target B until all 4 slots are full (sibling + B1..B3) and Target B parks
+                // inside wait_capacity for B4 with deferred_frame pointing at B5..B6.
+                let mut hb_done = None;
+                tokio::select! {
+                    res = &mut hb => hb_done = Some(res),
+                    () = full_notify.notified() => {}
+                }
+                assert!(
+                    hb_done.is_none(),
+                    "Target B must stay parked while SlotTable is full"
+                );
+                assert_eq!(publisher.in_flight(), 4);
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(hb.as_mut().poll(&mut cx).is_pending());
+
+                // Sibling cancels its stale gen-1 ticket and reconnects gen 1 -> 2 while Target B
+                // is parked with deferred_frame + stale pending [B1..B3].
+                publisher.cancel(sibling);
+                let new_gen = publisher.reconnect().await.map_err(anyhow::Error::msg)?;
+                assert_eq!(new_gen, 2);
+
+                let dropped = hb.await?;
+                assert_eq!(dropped, 0);
+                Ok::<_, anyhow::Error>(())
+            })
+            .await?;
+
+        let expected: Vec<String> = ["1000", "2001", "1500", "1003", "2004", "1500"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            *conn1_vals.lock().await,
+            expected,
+            "Target B must re-enqueue stale pending [B1..B3] in strict FIFO order ahead of B4..B6"
+        );
+        assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        srv.abort();
+        Ok(())
+    })
+    .await?
+}

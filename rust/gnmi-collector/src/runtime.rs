@@ -1279,7 +1279,7 @@ async fn run_worker(
                 prune_finished_targets(&mut active_targets);
 
                 let cur_pub_gen = publisher.generation();
-                if cur_pub_gen != last_pub_gen {
+                if cur_pub_gen != last_pub_gen && publisher.is_connected() {
                     last_pub_gen = cur_pub_gen;
                     if let Err(err) = apply_reconnected_max_bytes(
                         worker_id,
