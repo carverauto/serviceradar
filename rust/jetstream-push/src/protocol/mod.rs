@@ -487,7 +487,7 @@ pub(crate) fn validate_extra_headers(
         {
             return Err(ProtocolError::InvalidToken);
         }
-        if value.iter().any(|&b| matches!(b, b'\r' | b'\n' | b'\0')) {
+        if value.iter().any(|&b| b.is_ascii_control()) {
             return Err(ProtocolError::InvalidToken);
         }
     }

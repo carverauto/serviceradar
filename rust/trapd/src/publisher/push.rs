@@ -652,6 +652,7 @@ async fn run_worker(
         .into_boxed_slice();
     let mut active_indices: Vec<usize> = Vec::with_capacity(capacity);
     let mut pending_cmd: Option<QueuedPublish> = None;
+    let mut pending_cmd_needed: usize = 0;
     let mut publisher: Option<Publisher> = Some(initial);
     let sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(sleep);
@@ -855,11 +856,11 @@ async fn run_worker(
                         }
                     }
                     Err(PublishError::QueueFull) => {
-                        let needed = queue_full_needed.unwrap_or(0);
+                        pending_cmd_needed = queue_full_needed.unwrap_or(0);
                         pending_cmd = Some(cmd);
                         if active_indices.is_empty() {
                             pub_ref.release_idle();
-                            wait_capacity_bytes = Some(needed);
+                            wait_capacity_bytes = Some(pending_cmd_needed);
                             return Poll::Ready(());
                         }
                         break;
@@ -889,6 +890,7 @@ async fn run_worker(
 
             let now = tokio::time::Instant::now();
             let mut earliest = None::<tokio::time::Instant>;
+            let prev_active_len = active_indices.len();
             let mut j = 0;
             while j < active_indices.len() {
                 let slot_idx = active_indices[j];
@@ -912,6 +914,25 @@ async fn run_worker(
                     });
                     j += 1;
                 }
+            }
+
+            if let Some(cmd) = pending_cmd.as_ref() {
+                if shared.is_cancelled(cmd.slot_idx, cmd.generation) {
+                    pending_cmd = None;
+                } else if now >= cmd.deadline {
+                    let cmd = pending_cmd.take().unwrap();
+                    shared.complete_slot(cmd.slot_idx, cmd.generation, Err(PushError::Timeout));
+                } else {
+                    earliest = Some(match earliest {
+                        Some(prev) => prev.min(cmd.deadline),
+                        None => cmd.deadline,
+                    });
+                }
+            }
+            if pending_cmd.is_some() && active_indices.is_empty() {
+                pub_ref.release_idle();
+                wait_capacity_bytes = Some(pending_cmd_needed);
+                return Poll::Ready(());
             }
 
             let queue_empty = shared
@@ -945,7 +966,11 @@ async fn run_worker(
             sleep.as_mut().reset(wake_at);
             let _ = sleep.as_mut().poll(cx);
 
-            if shared.wake.take_pending() {
+            if shared.wake.take_pending()
+                || (active_indices.len() < prev_active_len
+                    && (pending_cmd.is_some() || !queue_empty)
+                    && active_indices.len() < pub_ref.capacity())
+            {
                 cx.waker().wake_by_ref();
             }
             Poll::Pending
@@ -953,7 +978,17 @@ async fn run_worker(
         .await;
 
         if let Some(needed) = wait_capacity_bytes {
-            if let Err(err) = pub_ref.wait_capacity(needed).await {
+            let wait_res = if let Some(dl) = pending_cmd.as_ref().map(|c| c.deadline) {
+                sleep.as_mut().reset(dl);
+                tokio::select! {
+                    biased;
+                    res = pub_ref.wait_capacity(needed) => res,
+                    () = &mut sleep => Err(PublishError::Timeout),
+                }
+            } else {
+                pub_ref.wait_capacity(needed).await
+            };
+            if let Err(err) = wait_res {
                 if matches!(err, PublishError::Disconnected | PublishError::Io(_)) {
                     needs_reconnect = true;
                 } else if let Some(cmd) = pending_cmd.take() {

@@ -114,6 +114,15 @@ async fn emitter_dedups_verdicts_and_performs_zero_steady_state_allocations() ->
         "pred:sr:synthetic-01:root_cause"
     );
 
+    // Entity IDs with spaces must be sanitized so Nats-Msg-Id stays valid.
+    let spaced_verdict = Verdict::new(
+        "sr:synthetic spaced 01",
+        Classification::Affected,
+        "synthetic spaced id",
+    );
+    emitter.emit(std::slice::from_ref(&spaced_verdict)).await?;
+    assert_eq!(st.info().await?.state.messages, 2);
+
     // Steady-state zero-alloc check on the LocalSet submission + I/O loop.
     let sanity = allocations::count();
     let _probe = std::hint::black_box(vec![1u8; 64]);
@@ -146,6 +155,6 @@ async fn emitter_dedups_verdicts_and_performs_zero_steady_state_allocations() ->
         before, after
     );
 
-    assert_eq!(st.info().await?.state.messages, 1 + 8 + 64);
+    assert_eq!(st.info().await?.state.messages, 2 + 8 + 64);
     Ok(())
 }

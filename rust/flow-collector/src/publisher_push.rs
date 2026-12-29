@@ -24,7 +24,7 @@ use jetstream_push::{
     AuthConfig, ConfirmedAck, PublishError, PublishTicket, Publisher, PublisherConfig, TlsConfig,
 };
 use log::{debug, warn};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 pub const MAX_INLINE_HEADERS: usize = 4;
 const DEFAULT_MAX_IN_FLIGHT: usize = 256;
@@ -270,6 +270,10 @@ struct Shared {
     queue: Mutex<VecDeque<QueuedPublish>>,
     wake: WorkerWake,
     reconnect_requested: AtomicBool,
+    reconnect_tx: watch::Sender<u64>,
+    _reconnect_rx: watch::Receiver<u64>,
+    state_tx: watch::Sender<(u64, bool)>,
+    state_rx: watch::Receiver<(u64, bool)>,
     shutdown: AtomicBool,
     closed: AtomicBool,
 }
@@ -288,6 +292,8 @@ impl Shared {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let free = (0..cap).rev().collect::<Vec<_>>();
+        let (reconnect_tx, reconnect_rx) = watch::channel(0u64);
+        let (state_tx, state_rx) = watch::channel((0u64, false));
         Self {
             slots,
             free: Mutex::new(free),
@@ -295,6 +301,10 @@ impl Shared {
             queue: Mutex::new(VecDeque::with_capacity(cap)),
             wake: WorkerWake::new(),
             reconnect_requested: AtomicBool::new(false),
+            reconnect_tx,
+            _reconnect_rx: reconnect_rx,
+            state_tx,
+            state_rx,
             shutdown: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         }
@@ -482,11 +492,27 @@ pub struct PushClient {
 }
 
 impl PushClient {
+    pub fn is_closed(&self) -> bool {
+        self.inner.shared.closed.load(Ordering::Acquire)
+    }
+
+    pub fn connection_generation(&self) -> (u64, bool) {
+        *self.inner.shared.state_rx.borrow()
+    }
+
+    pub fn subscribe_generation(&self) -> watch::Receiver<(u64, bool)> {
+        self.inner.shared.state_tx.subscribe()
+    }
+
     pub fn request_reconnect(&self) {
         self.inner
             .shared
             .reconnect_requested
             .store(true, Ordering::Release);
+        self.inner
+            .shared
+            .reconnect_tx
+            .send_modify(|n| *n = n.wrapping_add(1));
         self.inner.shared.wake.wake();
     }
 
@@ -520,6 +546,7 @@ impl PushClient {
                 local.block_on(&rt, async move {
                     let initial = match connect_any(&configs).await {
                         Ok(pub_) => {
+                            let _ = worker_shared.state_tx.send((1, true));
                             let _ = init_tx.send(Ok(()));
                             pub_
                         }
@@ -666,7 +693,10 @@ async fn run_worker(
         .into_boxed_slice();
     let mut active_indices: Vec<usize> = Vec::with_capacity(capacity);
     let mut pending_cmd: Option<QueuedPublish> = None;
+    let mut pending_cmd_needed: usize = 0;
     let mut publisher: Option<Publisher> = Some(initial);
+    let mut push_gen: u64 = 1;
+    let mut reconnect_rx = shared.reconnect_tx.subscribe();
     let sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(sleep);
 
@@ -683,6 +713,7 @@ async fn run_worker(
                 || PushError::Unauthorized(msg.clone()),
             );
             publisher = None;
+            let _ = shared.state_tx.send((push_gen, false));
             if shared.shutdown.load(Ordering::Acquire) {
                 break;
             }
@@ -691,11 +722,16 @@ async fn run_worker(
         }
 
         if publisher.is_none() {
+            let _ = shared.state_tx.send((push_gen, false));
             if shared.shutdown.load(Ordering::Acquire) {
                 break;
             }
             match connect_any(&configs).await {
-                Ok(p) => publisher = Some(p),
+                Ok(p) => {
+                    publisher = Some(p);
+                    push_gen = push_gen.wrapping_add(1).max(1);
+                    let _ = shared.state_tx.send((push_gen, true));
+                }
                 Err(err) => {
                     warn!("jetstream-push reconnect failed: {err:#}");
                     fail_queued(&shared, &mut pending_cmd, || PushError::Disconnected);
@@ -714,6 +750,7 @@ async fn run_worker(
             let _ = shared.wake.take_pending();
 
             if shared.reconnect_requested.swap(false, Ordering::AcqRel) {
+                let _ = reconnect_rx.borrow_and_update();
                 pub_ref.release_idle();
                 needs_reconnect = true;
                 return Poll::Ready(());
@@ -875,11 +912,11 @@ async fn run_worker(
                         }
                     }
                     Err(PublishError::QueueFull) => {
-                        let needed = queue_full_needed.unwrap_or(0);
+                        pending_cmd_needed = queue_full_needed.unwrap_or(0);
                         pending_cmd = Some(cmd);
                         if active_indices.is_empty() {
                             pub_ref.release_idle();
-                            wait_capacity_bytes = Some(needed);
+                            wait_capacity_bytes = Some(pending_cmd_needed);
                             return Poll::Ready(());
                         }
                         break;
@@ -909,6 +946,7 @@ async fn run_worker(
 
             let now = tokio::time::Instant::now();
             let mut earliest = None::<tokio::time::Instant>;
+            let prev_active_len = active_indices.len();
             let mut j = 0;
             while j < active_indices.len() {
                 let slot_idx = active_indices[j];
@@ -932,6 +970,25 @@ async fn run_worker(
                     });
                     j += 1;
                 }
+            }
+
+            if let Some(cmd) = pending_cmd.as_ref() {
+                if shared.is_cancelled(cmd.slot_idx, cmd.generation) {
+                    pending_cmd = None;
+                } else if now >= cmd.deadline {
+                    let cmd = pending_cmd.take().unwrap();
+                    shared.complete_slot(cmd.slot_idx, cmd.generation, Err(PushError::Timeout));
+                } else {
+                    earliest = Some(match earliest {
+                        Some(prev) => prev.min(cmd.deadline),
+                        None => cmd.deadline,
+                    });
+                }
+            }
+            if pending_cmd.is_some() && active_indices.is_empty() {
+                pub_ref.release_idle();
+                wait_capacity_bytes = Some(pending_cmd_needed);
+                return Poll::Ready(());
             }
 
             let queue_empty = shared
@@ -965,7 +1022,11 @@ async fn run_worker(
             sleep.as_mut().reset(wake_at);
             let _ = sleep.as_mut().poll(cx);
 
-            if shared.wake.take_pending() {
+            if shared.wake.take_pending()
+                || (active_indices.len() < prev_active_len
+                    && (pending_cmd.is_some() || !queue_empty)
+                    && active_indices.len() < pub_ref.capacity())
+            {
                 cx.waker().wake_by_ref();
             }
             Poll::Pending
@@ -973,7 +1034,42 @@ async fn run_worker(
         .await;
 
         if let Some(needed) = wait_capacity_bytes {
-            if let Err(err) = pub_ref.wait_capacity(needed).await {
+            let mut wait_res = Ok(());
+            if shared.reconnect_requested.swap(false, Ordering::AcqRel) {
+                let _ = reconnect_rx.borrow_and_update();
+                needs_reconnect = true;
+            } else if let Some(dl) = pending_cmd.as_ref().map(|c| c.deadline) {
+                sleep.as_mut().reset(dl);
+                tokio::select! {
+                    biased;
+                    _ = reconnect_rx.changed() => {
+                        if shared.reconnect_requested.swap(false, Ordering::AcqRel) {
+                            let _ = reconnect_rx.borrow_and_update();
+                        }
+                        needs_reconnect = true;
+                    }
+                    res = pub_ref.wait_capacity(needed) => {
+                        wait_res = res;
+                    }
+                    () = &mut sleep => {
+                        wait_res = Err(PublishError::Timeout);
+                    }
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = reconnect_rx.changed() => {
+                        if shared.reconnect_requested.swap(false, Ordering::AcqRel) {
+                            let _ = reconnect_rx.borrow_and_update();
+                        }
+                        needs_reconnect = true;
+                    }
+                    res = pub_ref.wait_capacity(needed) => {
+                        wait_res = res;
+                    }
+                }
+            }
+            if !needs_reconnect && let Err(err) = wait_res {
                 if matches!(err, PublishError::Disconnected | PublishError::Io(_)) {
                     needs_reconnect = true;
                 } else if let Some(cmd) = pending_cmd.take() {
@@ -990,6 +1086,7 @@ async fn run_worker(
         }
 
         if needs_reconnect {
+            let _ = shared.state_tx.send((push_gen, false));
             fail_all_pending(
                 &shared,
                 &mut in_flight,
@@ -1000,7 +1097,9 @@ async fn run_worker(
             if let Some(pub_existing) = publisher.as_ref() {
                 match pub_existing.reconnect().await {
                     Ok(_) => {
-                        debug!("jetstream-push reconnected");
+                        push_gen = push_gen.wrapping_add(1).max(1);
+                        let _ = shared.state_tx.send((push_gen, true));
+                        debug!("jetstream-push reconnected (generation {push_gen})");
                         continue;
                     }
                     Err(e) => {
@@ -1025,6 +1124,8 @@ async fn run_worker(
             break;
         }
     }
+
+    let _ = shared.state_tx.send((push_gen, false));
 
     fail_all_pending(
         &shared,

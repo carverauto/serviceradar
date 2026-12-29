@@ -331,6 +331,9 @@ fn write_hpub_with_headers_encodes_extra_headers_and_rejects_injection(tc: TestC
         (b"nats-expected-stream".as_slice(), b"override".as_slice()),
         (b"X-Test".as_slice(), b"a\r\nInjected: 1".as_slice()),
         (b"X-Test".as_slice(), b"nul\0byte".as_slice()),
+        (b"X-Test".as_slice(), b"esc\x1bseq".as_slice()),
+        (b"X-Test".as_slice(), b"del\x7fbyte".as_slice()),
+        (b"X-Test".as_slice(), b"vt\x0bbyte".as_slice()),
     ] {
         let mut bad_buf = BytesMut::new();
         assert_eq!(

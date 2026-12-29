@@ -149,11 +149,20 @@ fn severity_id(severity: u8) -> u8 {
     }
 }
 
+/// Sanitize an entity id into an ASCII-graphic `Nats-Msg-Id` component so
+/// ids containing spaces, control characters, or non-ASCII text remain valid.
+fn msg_id_token(entity_id: &str) -> String {
+    entity_id
+        .chars()
+        .map(|c| if c.is_ascii_graphic() { c } else { '_' })
+        .collect()
+}
+
 /// Stable, restart-independent id for a verdict so re-emission is idempotent.
 fn deterministic_prediction_id(verdict: &Verdict) -> String {
     format!(
         "pred:{}:{}",
-        verdict.entity_id,
+        msg_id_token(&verdict.entity_id),
         classification_str(verdict.classification)
     )
 }
@@ -225,5 +234,17 @@ mod tests {
     #[test]
     fn subject_token_sanitizes_unsafe_chars() {
         assert_eq!(subject_token("sr:device:a.b c*d>e"), "sr:device:a_b_c_d_e");
+    }
+
+    #[test]
+    fn deterministic_prediction_id_sanitizes_spaces_and_control_bytes() {
+        let v = Verdict::new(
+            "sr:device:edge 01\t\u{00e9}",
+            Classification::Affected,
+            "synthetic reason",
+        );
+        let id = deterministic_prediction_id(&v);
+        assert_eq!(id, "pred:sr:device:edge_01__:affected");
+        assert!(id.bytes().all(|b| b.is_ascii_graphic()));
     }
 }

@@ -230,3 +230,78 @@ mod concurrent {
         });
     }
 }
+
+#[tokio::test]
+async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (_stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(
+                b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+            );
+            let _ = stream.flush();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim().starts_with("PING") {
+                    let _ = stream.write_all(b"PONG\r\n");
+                    let _ = stream.flush();
+                    break;
+                }
+                line.clear();
+            }
+            let _ = stop_rx.recv();
+        }
+    });
+
+    let mut cfg = jetstream_push::PublisherConfig::plain(addr);
+    cfg.max_in_flight = 64;
+    cfg.write_buf_capacity = 512;
+    cfg.ack_timeout = Duration::from_secs(10);
+
+    let push = push::PushClient::connect(vec![cfg], None)
+        .await
+        .expect("connect stalled server");
+
+    let large = bytes::Bytes::from(vec![b'x'; 256 * 1024]);
+    let mut handles = Vec::new();
+    for i in 0..32u32 {
+        let p = push.clone();
+        let payload = large.clone();
+        handles.push(tokio::spawn(async move {
+            let id = format!("msg-{i:04}");
+            p.publish(
+                b"bmp.raw.test",
+                b"BMP_EVENTS",
+                None,
+                id.as_bytes(),
+                &[],
+                payload,
+                Duration::from_millis(80 + u64::from(i) * 5),
+            )
+            .await
+        }));
+    }
+
+    let results = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            out.push(h.await.expect("join"));
+        }
+        out
+    })
+    .await
+    .expect("pending_cmd stalled past 3s instead of timing out promptly");
+
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r, Err(push::PushError::Timeout))),
+        "expected all stalled publishes to fail with Timeout, got {results:?}"
+    );
+}

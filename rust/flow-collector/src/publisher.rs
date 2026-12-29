@@ -310,7 +310,7 @@ impl Publisher {
                 batcher.flush_all(&mut sealed);
                 append_retry_bounded(&mut retry_q, sealed, max_retry_queue);
 
-                if held.observes_new_generation(&client) {
+                if held.observes_new_generation(self.push.as_ref()) {
                     self.recover_owned_stream(
                         &client,
                         &admin_js,
@@ -713,7 +713,7 @@ impl Publisher {
                     *quarantine = None;
                     continue;
                 }
-                if held.observes_new_generation(client) {
+                if held.observes_new_generation(self.push.as_ref()) {
                     self.recover_owned_stream(
                         client,
                         admin_js,
@@ -1124,16 +1124,15 @@ impl Publisher {
         // old connection may still flush queued commands first.
         let mut reconnected = false;
         if !ambiguous.is_empty() {
-            push.request_reconnect();
             warn!(
-                "Force-reconnecting NATS after {} ambiguous in-flight publish(es); waiting for generation change",
+                "Force-reconnecting jetstream-push after {} ambiguous in-flight publish(es); waiting for generation change",
                 ambiguous.len()
             );
             // Fail readiness closed before requesting a reconnect. It may remain
             // on the old socket for a while, so never reassert until a distinct
-            // generation is observed and stream ownership is re-verified.
+            // push generation is observed and stream ownership is re-verified.
             clear_publisher_ready(&self.config, "ambiguous in-flight publish")?;
-            match force_reconnect_and_await_generation(client).await {
+            match force_reconnect_and_await_push_generation(push, Duration::from_secs(15)).await {
                 Ok(()) => {
                     reconnected = true;
                     while let Some(item) = ambiguous.pop_front() {
@@ -1785,27 +1784,21 @@ impl PendingPublish {
 /// immediately sending a duplicate on the same generation.
 #[derive(Debug)]
 struct PublishQuarantine {
-    generation: Option<ConnGeneration>,
+    generation: u64,
     saw_not_connected: bool,
     items: VecDeque<PendingPublish>,
 }
 
 impl PublishQuarantine {
-    fn observes_new_generation(&mut self, client: &Client) -> bool {
-        let connected = matches!(
-            client.connection_state(),
-            async_nats::connection::State::Connected
-        );
-        let now = if connected {
-            conn_generation(client)
-        } else {
-            None
-        };
-        observes_generation_change(
-            &self.generation,
+    fn observes_new_generation(&mut self, push: Option<&PushClient>) -> bool {
+        let (now, connected) = push
+            .map(PushClient::connection_generation)
+            .unwrap_or((0, false));
+        observes_push_generation_change(
+            self.generation,
             &mut self.saw_not_connected,
             connected,
-            now.as_ref(),
+            now,
         )
     }
 }
@@ -2259,12 +2252,14 @@ async fn wait_until_connected(client: &Client) {
 }
 
 /// Connection generation: client_id is server-local, so pair with server_id.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ConnGeneration {
     server_id: String,
     client_id: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 struct GenerationBarrierFailure {
     before: Option<ConnGeneration>,
@@ -2276,6 +2271,7 @@ struct GenerationBarrierFailure {
     reason: String,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for GenerationBarrierFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -2286,19 +2282,14 @@ impl std::fmt::Display for GenerationBarrierFailure {
     }
 }
 
+#[cfg(test)]
 impl GenerationBarrierFailure {
     fn can_quarantine(&self) -> bool {
         self.reconnect_enqueued
     }
 }
 
-fn conn_generation(client: &Client) -> Option<ConnGeneration> {
-    client.try_server_info().map(|i| ConnGeneration {
-        server_id: i.server_id.clone(),
-        client_id: i.client_id,
-    })
-}
-
+#[cfg(test)]
 fn observes_generation_change(
     before: &Option<ConnGeneration>,
     saw_not_connected: &mut bool,
@@ -2320,62 +2311,105 @@ fn observes_generation_change(
     }
 }
 
-/// force_reconnect only enqueues Reconnect and may still flush the old socket.
-/// Hard-fail unless a different (server_id, client_id) is observed while Connected.
-async fn force_reconnect_and_await_generation(
-    client: &Client,
-) -> std::result::Result<(), GenerationBarrierFailure> {
-    use async_nats::connection::State;
-    let before = conn_generation(client);
-    // Prefer observing a non-Connected state so we do not mistake the old
-    // generation for success when client_id has not changed yet.
-    let mut saw_not_connected = !matches!(client.connection_state(), State::Connected);
-    if let Err(e) = client.force_reconnect().await {
-        return Err(GenerationBarrierFailure {
+#[derive(Debug)]
+struct PushGenerationBarrierFailure {
+    before: u64,
+    saw_not_connected: bool,
+    reconnect_enqueued: bool,
+    reason: String,
+}
+
+impl std::fmt::Display for PushGenerationBarrierFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} (before={}, saw_not_connected={}, reconnect_enqueued={})",
+            self.reason, self.before, self.saw_not_connected, self.reconnect_enqueued
+        )
+    }
+}
+
+impl PushGenerationBarrierFailure {
+    fn can_quarantine(&self) -> bool {
+        self.reconnect_enqueued
+    }
+}
+
+fn observes_push_generation_change(
+    before: u64,
+    saw_not_connected: &mut bool,
+    connected: bool,
+    now: u64,
+) -> bool {
+    if !connected {
+        *saw_not_connected = true;
+        return false;
+    }
+    if before > 0 {
+        now != before
+    } else {
+        *saw_not_connected && now > 0
+    }
+}
+
+/// `request_reconnect` only flags the LocalSet worker and may race with an
+/// already-queued write on the old socket. Hard-fail unless the worker actually
+/// replaces its `jetstream_push::Publisher` socket and reaches a new connected
+/// generation.
+async fn force_reconnect_and_await_push_generation(
+    push: &PushClient,
+    timeout: Duration,
+) -> std::result::Result<(), PushGenerationBarrierFailure> {
+    let (before, before_connected) = push.connection_generation();
+    let mut saw_not_connected = !before_connected;
+    if push.is_closed() {
+        return Err(PushGenerationBarrierFailure {
             before,
             saw_not_connected,
             reconnect_enqueued: false,
-            reason: format!("force_reconnect failed: {e}"),
+            reason: "jetstream-push worker closed before reconnect".to_string(),
         });
     }
 
-    for _ in 0..200 {
-        let connected = matches!(client.connection_state(), State::Connected);
-        let now = if connected {
-            conn_generation(client)
-        } else {
-            None
-        };
-        if observes_generation_change(&before, &mut saw_not_connected, connected, now.as_ref()) {
-            info!("NATS reconnected with new generation (before={before:?}, after={now:?})");
+    let mut rx = push.subscribe_generation();
+    push.request_reconnect();
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let (now, connected) = *rx.borrow_and_update();
+        if observes_push_generation_change(before, &mut saw_not_connected, connected, now) {
+            info!("jetstream-push reconnected with new generation (before={before}, after={now})");
             return Ok(());
         }
-        sleep(Duration::from_millis(25)).await;
-    }
-
-    for _ in 0..200 {
-        let connected = matches!(client.connection_state(), State::Connected);
-        let now = if connected {
-            conn_generation(client)
-        } else {
-            None
-        };
-        if observes_generation_change(&before, &mut saw_not_connected, connected, now.as_ref()) {
-            info!("NATS reconnected with new generation (before={before:?}, after={now:?})");
-            return Ok(());
+        match tokio::time::timeout_at(deadline, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => {
+                return Err(PushGenerationBarrierFailure {
+                    before,
+                    saw_not_connected,
+                    reconnect_enqueued: false,
+                    reason: "jetstream-push worker exited while awaiting reconnect".to_string(),
+                });
+            }
+            Err(_) => {
+                let (now, connected) = push.connection_generation();
+                if observes_push_generation_change(before, &mut saw_not_connected, connected, now) {
+                    info!(
+                        "jetstream-push reconnected with new generation (before={before}, after={now})"
+                    );
+                    return Ok(());
+                }
+                return Err(PushGenerationBarrierFailure {
+                    before,
+                    saw_not_connected,
+                    reconnect_enqueued: !push.is_closed(),
+                    reason: format!(
+                        "no observed jetstream-push generation change after request_reconnect (connected={connected}, gen={now})"
+                    ),
+                });
+            }
         }
-        sleep(Duration::from_millis(50)).await;
     }
-
-    Err(GenerationBarrierFailure {
-        before,
-        saw_not_connected,
-        reconnect_enqueued: true,
-        reason: format!(
-            "no observed NATS connection generation change after force_reconnect (state={})",
-            client.connection_state()
-        ),
-    })
 }
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {
@@ -3550,6 +3584,140 @@ mod tests {
 
         assert!(!terminal.can_quarantine());
         assert!(timed_out.can_quarantine());
+    }
+
+    #[tokio::test]
+    async fn push_reconnect_barrier_awaits_new_publisher_generation_and_quarantine_tracks_push() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let conn_no = accepts_srv.fetch_add(1, Ordering::AcqRel) + 1;
+                std::thread::spawn(move || {
+                    let _ = stream.write_all(
+                        b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                    );
+                    let _ = stream.flush();
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line.trim().starts_with("PING") {
+                            let _ = stream.write_all(b"PONG\r\n");
+                            let _ = stream.flush();
+                        }
+                        line.clear();
+                    }
+                });
+                if conn_no >= 3 && stop_rx.try_recv().is_ok() {
+                    break;
+                }
+            }
+        });
+
+        let push = PushClient::connect(vec![jetstream_push::PublisherConfig::plain(addr)], None)
+            .await
+            .expect("connect");
+        assert_eq!(push.connection_generation(), (1, true));
+        assert_eq!(accepts.load(Ordering::Acquire), 1);
+
+        let mut quarantine = PublishQuarantine {
+            generation: 1,
+            saw_not_connected: false,
+            items: VecDeque::new(),
+        };
+        assert!(!quarantine.observes_new_generation(None));
+        assert!(quarantine.saw_not_connected);
+        assert!(!quarantine.observes_new_generation(Some(&push)));
+
+        force_reconnect_and_await_push_generation(&push, Duration::from_secs(3))
+            .await
+            .expect("push reconnect barrier");
+
+        assert!(accepts.load(Ordering::Acquire) >= 2);
+        assert_eq!(push.connection_generation(), (2, true));
+        assert!(quarantine.observes_new_generation(Some(&push)));
+        drop(stop_tx);
+    }
+
+    #[tokio::test]
+    async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (_stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                );
+                let _ = stream.flush();
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line.trim().starts_with("PING") {
+                        let _ = stream.write_all(b"PONG\r\n");
+                        let _ = stream.flush();
+                        break;
+                    }
+                    line.clear();
+                }
+                let _ = stop_rx.recv();
+            }
+        });
+
+        let mut cfg = jetstream_push::PublisherConfig::plain(addr);
+        cfg.max_in_flight = 64;
+        cfg.write_buf_capacity = 512;
+        cfg.ack_timeout = Duration::from_secs(10);
+
+        let push = PushClient::connect(vec![cfg], None)
+            .await
+            .expect("connect stalled server");
+
+        let large = bytes::Bytes::from(vec![b'x'; 256 * 1024]);
+        let mut handles = Vec::new();
+        for i in 0..32u32 {
+            let p = push.clone();
+            let payload = large.clone();
+            handles.push(tokio::spawn(async move {
+                let id = format!("msg-{i:04}");
+                p.publish(
+                    b"flows.raw.test",
+                    b"events",
+                    None,
+                    id.as_bytes(),
+                    &[],
+                    payload,
+                    Duration::from_millis(80 + u64::from(i) * 5),
+                )
+                .await
+            }));
+        }
+
+        let results = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(h.await.expect("join"));
+            }
+            out
+        })
+        .await
+        .expect("pending_cmd stalled past 3s instead of timing out promptly");
+
+        assert!(
+            results.iter().all(|r| matches!(r, Err(PushError::Timeout))),
+            "expected all stalled publishes to fail with Timeout, got {results:?}"
+        );
     }
 
     #[test]

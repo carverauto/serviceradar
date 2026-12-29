@@ -651,6 +651,7 @@ async fn run_worker(
         .into_boxed_slice();
     let mut active_indices: Vec<usize> = Vec::with_capacity(capacity);
     let mut pending_cmd: Option<QueuedPublish> = None;
+    let mut pending_cmd_needed: usize = 0;
     let mut publisher: Option<Publisher> = Some(initial);
     let sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(sleep);
@@ -854,11 +855,11 @@ async fn run_worker(
                         }
                     }
                     Err(PublishError::QueueFull) => {
-                        let needed = queue_full_needed.unwrap_or(0);
+                        pending_cmd_needed = queue_full_needed.unwrap_or(0);
                         pending_cmd = Some(cmd);
                         if active_indices.is_empty() {
                             pub_ref.release_idle();
-                            wait_capacity_bytes = Some(needed);
+                            wait_capacity_bytes = Some(pending_cmd_needed);
                             return Poll::Ready(());
                         }
                         break;
@@ -888,6 +889,7 @@ async fn run_worker(
 
             let now = tokio::time::Instant::now();
             let mut earliest = None::<tokio::time::Instant>;
+            let prev_active_len = active_indices.len();
             let mut j = 0;
             while j < active_indices.len() {
                 let slot_idx = active_indices[j];
@@ -911,6 +913,25 @@ async fn run_worker(
                     });
                     j += 1;
                 }
+            }
+
+            if let Some(cmd) = pending_cmd.as_ref() {
+                if shared.is_cancelled(cmd.slot_idx, cmd.generation) {
+                    pending_cmd = None;
+                } else if now >= cmd.deadline {
+                    let cmd = pending_cmd.take().unwrap();
+                    shared.complete_slot(cmd.slot_idx, cmd.generation, Err(PushError::Timeout));
+                } else {
+                    earliest = Some(match earliest {
+                        Some(prev) => prev.min(cmd.deadline),
+                        None => cmd.deadline,
+                    });
+                }
+            }
+            if pending_cmd.is_some() && active_indices.is_empty() {
+                pub_ref.release_idle();
+                wait_capacity_bytes = Some(pending_cmd_needed);
+                return Poll::Ready(());
             }
 
             let queue_empty = shared
@@ -944,7 +965,11 @@ async fn run_worker(
             sleep.as_mut().reset(wake_at);
             let _ = sleep.as_mut().poll(cx);
 
-            if shared.wake.take_pending() {
+            if shared.wake.take_pending()
+                || (active_indices.len() < prev_active_len
+                    && (pending_cmd.is_some() || !queue_empty)
+                    && active_indices.len() < pub_ref.capacity())
+            {
                 cx.waker().wake_by_ref();
             }
             Poll::Pending
@@ -952,7 +977,17 @@ async fn run_worker(
         .await;
 
         if let Some(needed) = wait_capacity_bytes {
-            if let Err(err) = pub_ref.wait_capacity(needed).await {
+            let wait_res = if let Some(dl) = pending_cmd.as_ref().map(|c| c.deadline) {
+                sleep.as_mut().reset(dl);
+                tokio::select! {
+                    biased;
+                    res = pub_ref.wait_capacity(needed) => res,
+                    () = &mut sleep => Err(PublishError::Timeout),
+                }
+            } else {
+                pub_ref.wait_capacity(needed).await
+            };
+            if let Err(err) = wait_res {
                 if matches!(err, PublishError::Disconnected | PublishError::Io(_)) {
                     needs_reconnect = true;
                 } else if let Some(cmd) = pending_cmd.take() {
@@ -1207,5 +1242,87 @@ fn split_host_port(input: &str) -> Result<(&str, u16)> {
             Ok((host, port))
         }
         _ => Ok((input, 4222)),
+    }
+}
+
+#[cfg(test)]
+mod pending_cmd_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{SocketAddr, TcpListener};
+
+    fn start_stalled_nats_server() -> (SocketAddr, std::sync::mpsc::Sender<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                );
+                let _ = stream.flush();
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("PING") {
+                        let _ = stream.write_all(b"PONG\r\n");
+                        let _ = stream.flush();
+                        break;
+                    }
+                    line.clear();
+                }
+                let _ = stop_rx.recv();
+            }
+        });
+        (addr, stop_tx)
+    }
+
+    #[tokio::test]
+    async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
+        let (addr, _stop) = start_stalled_nats_server();
+        let mut cfg = PublisherConfig::plain(addr);
+        cfg.max_in_flight = 64;
+        cfg.write_buf_capacity = 512;
+        cfg.ack_timeout = Duration::from_secs(10);
+
+        let push = PushClient::connect(vec![cfg], None)
+            .await
+            .expect("connect stalled server");
+
+        let large = Bytes::from(vec![b'x'; 256 * 1024]);
+        let mut handles = Vec::new();
+        for i in 0..32u32 {
+            let p = push.clone();
+            let payload = large.clone();
+            handles.push(tokio::spawn(async move {
+                let id = format!("msg-{i:04}");
+                p.publish(
+                    b"otel.logs",
+                    b"events",
+                    None,
+                    id.as_bytes(),
+                    &[],
+                    payload,
+                    Duration::from_millis(80 + u64::from(i) * 5),
+                )
+                .await
+            }));
+        }
+
+        let results = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(h.await.expect("join"));
+            }
+            out
+        })
+        .await
+        .expect("pending_cmd stalled past 3s instead of timing out promptly");
+
+        assert!(
+            results.iter().all(|r| matches!(r, Err(PushError::Timeout))),
+            "expected all stalled publishes to fail with Timeout, got {results:?}"
+        );
     }
 }
