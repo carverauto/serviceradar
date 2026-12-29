@@ -154,7 +154,11 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
   test "jobs of a vanished server are rescued while every slot of the queue is busy", ctx do
     start_supervised!({JobHealthMonitor, oban: ctx.config})
 
-    start_supervised!({ServerHeartbeat, oban: ctx.config, interval_ms: 20, lost_after_seconds: 1})
+    # A gap longer than three beats resets the healthy window. Allow for
+    # ordinary database round trips while keeping the one-second loss limit.
+    start_supervised!(
+      {ServerHeartbeat, oban: ctx.config, interval_ms: 250, lost_after_seconds: 1}
+    )
 
     start_supervised!({Oban, ctx.config})
 
