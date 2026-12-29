@@ -21,7 +21,10 @@ defmodule ServiceRadar.Observability.StatefulAlertRuleEventsTest do
   describe block below, which deliberately uses that map shape instead of a
   `%User{}` struct.
   """
-  use ServiceRadar.DataCase, async: true
+
+  # Creating the actor can lock a new logs chunk before the rule write
+  # takes the admission lock. Other tests acquire those locks in reverse.
+  use ServiceRadar.DataCase, async: false
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
@@ -90,6 +93,48 @@ defmodule ServiceRadar.Observability.StatefulAlertRuleEventsTest do
     |> Ash.read!(actor: @system)
   end
 
+  defp create_plugin!(plugin_id, name) do
+    Plugin
+    |> Ash.Changeset.for_create(:create, %{plugin_id: plugin_id, name: name}, actor: @system)
+    |> Ash.create!()
+  end
+
+  defp create_package!(plugin_id, name, version, declaration) do
+    manifest = %{
+      "id" => plugin_id,
+      "name" => name,
+      "version" => version,
+      "entrypoint" => "run_check",
+      "runtime" => "wasi-preview1",
+      "capabilities" => ["submit_result"],
+      "outputs" => "serviceradar.plugin_result.v1",
+      "resources" => %{"requested_memory_mb" => 32, "requested_cpu_ms" => 100},
+      "alert_rules" => [declaration]
+    }
+
+    PluginPackage
+    |> Ash.Changeset.for_create(
+      :create,
+      %{
+        plugin_id: plugin_id,
+        name: name,
+        version: version,
+        entrypoint: "run_check",
+        runtime: "wasi-preview1",
+        outputs: "serviceradar.plugin_result.v1",
+        manifest: manifest,
+        alert_rules: [declaration],
+        config_schema: %{},
+        display_contract: %{},
+        content_hash: "sha256:#{plugin_id}-#{version}",
+        signature: %{},
+        source_type: :upload
+      },
+      actor: @system
+    )
+    |> Ash.create!()
+  end
+
   test "approving an upgraded package version updates the existing rule instead of failing the unique constraint" do
     # Regression: find_existing previously queried by (plugin_package_id AND name).
     # A new package version has a new UUID, so the old rule was never found — the
@@ -104,44 +149,8 @@ defmodule ServiceRadar.Observability.StatefulAlertRuleEventsTest do
       "description" => "v1 definition"
     }
 
-    Plugin
-    |> Ash.Changeset.for_create(:create, %{plugin_id: plugin_id, name: "Upgrade Plugin"},
-      actor: @system
-    )
-    |> Ash.create!()
-
-    v1_package =
-      PluginPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          plugin_id: plugin_id,
-          name: "Upgrade Plugin",
-          version: "0.1.0",
-          entrypoint: "run_check",
-          runtime: "wasi-preview1",
-          outputs: "serviceradar.plugin_result.v1",
-          manifest: %{
-            "id" => plugin_id,
-            "name" => "Upgrade Plugin",
-            "version" => "0.1.0",
-            "entrypoint" => "run_check",
-            "runtime" => "wasi-preview1",
-            "capabilities" => ["submit_result"],
-            "outputs" => "serviceradar.plugin_result.v1",
-            "resources" => %{"requested_memory_mb" => 32, "requested_cpu_ms" => 100},
-            "alert_rules" => [declaration]
-          },
-          alert_rules: [declaration],
-          config_schema: %{},
-          display_contract: %{},
-          content_hash: "sha256:upgrade-v1-#{plugin_id}",
-          signature: %{},
-          source_type: :upload
-        },
-        actor: @system
-      )
-      |> Ash.create!()
+    create_plugin!(plugin_id, "Upgrade Plugin")
+    v1_package = create_package!(plugin_id, "Upgrade Plugin", "0.1.0", declaration)
 
     assert :ok = AlertRuleCatalog.sync_package(v1_package)
 
@@ -155,38 +164,7 @@ defmodule ServiceRadar.Observability.StatefulAlertRuleEventsTest do
     # Create v2 — a fresh package row with a new UUID, same plugin_id and rule name.
     v2_declaration = Map.put(declaration, "description", "v2 definition")
 
-    v2_package =
-      PluginPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          plugin_id: plugin_id,
-          name: "Upgrade Plugin",
-          version: "0.2.0",
-          entrypoint: "run_check",
-          runtime: "wasi-preview1",
-          outputs: "serviceradar.plugin_result.v1",
-          manifest: %{
-            "id" => plugin_id,
-            "name" => "Upgrade Plugin",
-            "version" => "0.2.0",
-            "entrypoint" => "run_check",
-            "runtime" => "wasi-preview1",
-            "capabilities" => ["submit_result"],
-            "outputs" => "serviceradar.plugin_result.v1",
-            "resources" => %{"requested_memory_mb" => 32, "requested_cpu_ms" => 100},
-            "alert_rules" => [v2_declaration]
-          },
-          alert_rules: [v2_declaration],
-          config_schema: %{},
-          display_contract: %{},
-          content_hash: "sha256:upgrade-v2-#{plugin_id}",
-          signature: %{},
-          source_type: :upload
-        },
-        actor: @system
-      )
-      |> Ash.create!()
+    v2_package = create_package!(plugin_id, "Upgrade Plugin", "0.2.0", v2_declaration)
 
     refute v1_package.id == v2_package.id
 
@@ -221,48 +199,8 @@ defmodule ServiceRadar.Observability.StatefulAlertRuleEventsTest do
       "description" => "Initial definition"
     }
 
-    manifest = %{
-      "id" => plugin_id,
-      "name" => "Audit Catalog",
-      "version" => "0.1.0",
-      "entrypoint" => "run_check",
-      "runtime" => "wasi-preview1",
-      "capabilities" => ["submit_result"],
-      "outputs" => "serviceradar.plugin_result.v1",
-      "resources" => %{"requested_memory_mb" => 32, "requested_cpu_ms" => 100},
-      "alert_rules" => [declaration]
-    }
-
-    Plugin
-    |> Ash.Changeset.for_create(
-      :create,
-      %{plugin_id: plugin_id, name: "Audit Catalog"},
-      actor: @system
-    )
-    |> Ash.create!()
-
-    package =
-      PluginPackage
-      |> Ash.Changeset.for_create(
-        :create,
-        %{
-          plugin_id: plugin_id,
-          name: "Audit Catalog",
-          version: "0.1.0",
-          entrypoint: "run_check",
-          runtime: "wasi-preview1",
-          outputs: "serviceradar.plugin_result.v1",
-          manifest: manifest,
-          alert_rules: [declaration],
-          config_schema: %{},
-          display_contract: %{},
-          content_hash: "sha256:#{plugin_id}",
-          signature: %{},
-          source_type: :upload
-        },
-        actor: @system
-      )
-      |> Ash.create!()
+    create_plugin!(plugin_id, "Audit Catalog")
+    package = create_package!(plugin_id, "Audit Catalog", "0.1.0", declaration)
 
     assert :ok = AlertRuleCatalog.sync_package(package)
 

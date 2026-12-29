@@ -1,5 +1,6 @@
 defmodule ServiceRadar.PrefixTags.TrieTest do
-  use ExUnit.Case, async: true
+  # Store publishes process-wide snapshots and swap events.
+  use ExUnit.Case, async: false
 
   alias ServiceRadar.PrefixTags.Store
   alias ServiceRadar.PrefixTags.Trie
@@ -118,7 +119,7 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
     setup do
       on_exit(fn -> Store.clear() end)
       Store.clear()
-      :ok
+      {:ok, task_supervisor: start_supervised!(Task.Supervisor)}
     end
 
     test "lookup hits active snapshot" do
@@ -134,17 +135,17 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
       assert [%{tags: ["site:lab"]}] = Store.lookup("::ffff:10.1.2.3")
     end
 
-    test "concurrent first-time source registrations keep all sources" do
-      parent = self()
+    test "concurrent first-time source registrations keep all sources", %{
+      task_supervisor: supervisor
+    } do
+      writers =
+        for src <- ["manual", "provider", "ti"] do
+          Task.Supervisor.async(supervisor, fn ->
+            Store.put_rows(src, [%{prefix: "10.0.0.0/8", tags: [src], source: src}])
+          end)
+        end
 
-      for src <- ["manual", "provider", "ti"] do
-        spawn(fn ->
-          Store.put_rows(src, [%{prefix: "10.0.0.0/8", tags: [src], source: src}])
-          send(parent, :done)
-        end)
-      end
-
-      for _ <- 1..3, do: assert_receive(:done, 2_000)
+      Task.await_many(writers, 10_000)
 
       sources = MapSet.new(Store.sources())
       assert MapSet.subset?(MapSet.new(["manual", "provider", "ti"]), sources)
@@ -177,22 +178,22 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
       refute Store.loaded?("provider")
     end
 
-    test "source registry survives the process that first registered a source" do
-      parent = self()
-
+    test "source registry survives the process that first registered a source", %{
+      task_supervisor: supervisor
+    } do
       # Ephemeral process registers a custom source then exits (old bug: its
       # caller-owned ETS table vanished on exit). With no supervised Registry,
       # aggregate lookup falls back to the persistent registration handle.
-      {pid, ref} =
-        spawn_monitor(fn ->
+      %Task{pid: pid, ref: ref} =
+        Task.Supervisor.async_nolink(supervisor, fn ->
           Store.put_rows("ephemeral", [
             %{prefix: "198.51.100.0/24", tags: ["ephemeral:zone"], source: "ephemeral"}
           ])
 
-          send(parent, :registered)
+          :registered
         end)
 
-      assert_receive :registered, 10_000
+      assert_receive {^ref, :registered}, 10_000
       assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 10_000
 
       assert "ephemeral" in Store.sources()
@@ -200,20 +201,15 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
       assert Store.lookup("198.51.100.10", "ephemeral") != []
     end
 
-    test "snapshot swap under concurrent lookups" do
+    test "snapshot swap under concurrent lookups", %{task_supervisor: supervisor} do
       Store.put_rows("manual", [%{prefix: "10.0.0.0/8", tags: ["v1"], source: "manual"}])
 
-      parent = self()
-
       readers =
-        for i <- 1..20 do
-          spawn(fn ->
-            results =
-              for _ <- 1..200 do
-                Store.lookup("10.1.2.3")
-              end
-
-            send(parent, {:done, i, results})
+        for _ <- 1..20 do
+          Task.Supervisor.async(supervisor, fn ->
+            for _ <- 1..200 do
+              Store.lookup("10.1.2.3")
+            end
           end)
         end
 
@@ -221,9 +217,7 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
       Process.sleep(5)
       Store.put_rows("manual", [%{prefix: "10.0.0.0/8", tags: ["v2"], source: "manual"}])
 
-      for _ <- readers do
-        assert_receive {:done, _i, results}, 5_000
-
+      for results <- Task.await_many(readers, 5_000) do
         for chain <- results do
           tags = Enum.flat_map(chain, & &1.tags)
           # Spec: concurrent swap never yields an empty chain for a covered IP.
@@ -235,29 +229,19 @@ defmodule ServiceRadar.PrefixTags.TrieTest do
     end
 
     test "unchanged rows retain the active trie without another swap" do
-      handler_id = "prefix-tags-unchanged-swap-#{System.unique_integer([:positive])}"
-      test_pid = self()
-
-      :telemetry.attach(
-        handler_id,
-        [:serviceradar, :prefix_tags, :swap],
-        fn _event, _measurements, metadata, _config ->
-          send(test_pid, {:prefix_tags_swap, metadata})
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(handler_id) end)
+      event = [:serviceradar, :prefix_tags, :swap]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+      on_exit(fn -> :telemetry.detach(ref) end)
 
       rows = [
         %{prefix: "203.0.113.0/24", tags: ["provider:fixture"], source: "provider"}
       ]
 
       version = Store.put_rows("provider", rows)
-      assert_receive {:prefix_tags_swap, %{source: "provider", version: ^version}}
+      assert_received {^event, ^ref, _, %{source: "provider", version: ^version}}
 
       assert Store.put_rows("provider", rows) == version
-      refute_receive {:prefix_tags_swap, %{source: "provider"}}, 100
+      refute_received {^event, ^ref, _, %{source: "provider"}}
       assert [%{tags: ["provider:fixture"]}] = Store.lookup("203.0.113.10", "provider")
     end
 

@@ -36,7 +36,7 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
     @impl Oban.Worker
     def perform(%Job{id: id, args: args}) do
       if args["trap_exits"], do: Process.flag(:trap_exit, true)
-      send(JobSupervisionDbTest, {:running, id})
+      send(JobSupervisionDbTest, {:running, id, self()})
       receive do: (:never -> :ok)
     end
   end
@@ -82,7 +82,7 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
     start_supervised!(supervisor(children))
 
     job = Oban.insert!(@oban, HangingWorker.new(%{}))
-    assert_receive {:running, id} when id == job.id, 10_000
+    assert_receive {:running, id, _pid} when id == job.id, 10_000
 
     # Taken by a producer this server does not know.
     foreign = executing!(ctx.node)
@@ -92,40 +92,62 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
     assert %Job{state: "available", attempt: 1, max_attempts: 4, errors: [error]} =
              Repo.reload!(job)
 
-    assert error["error"] =~ "stopped while this job ran"
+    assert error["error"] ==
+             "the server #{ctx.node} stopped while this job ran; returned without charging the attempt"
+
     assert %Job{state: "executing"} = Repo.reload!(foreign)
   end
 
-  for {name, args, reason} <- [
-        {"is stopped", %{}, "timed out after 300ms"},
-        {"and ignores its exit is killed", %{"trap_exits" => true}, "killed"}
+  for {name, args, expectation} <- [
+        {"is stopped", %{}, :timeout},
+        {"and ignores its exit is killed", %{"trap_exits" => true}, :killed}
       ] do
     test "a job that hangs #{name} at its limit, and the next one runs", ctx do
       start_supervised!({JobHealthMonitor, oban: ctx.config})
 
-      start_supervised!({TimeLimit, oban_name: @oban, limit: fn _job -> 300 end, stop_grace: 100})
+      # The watchdog covers the database acknowledgement too. A slow write
+      # by the next job must not trigger the hanging worker's 300ms limit.
+      worker = Oban.Worker.to_string(HangingWorker)
+
+      limit = fn
+        %Job{worker: ^worker} -> 300
+        job -> TimeLimit.limit(job)
+      end
+
+      start_supervised!({TimeLimit, oban_name: @oban, limit: limit, stop_grace: 100})
 
       start_supervised!({Oban, ctx.config})
 
       hung = Oban.insert!(@oban, HangingWorker.new(unquote(Macro.escape(args))))
-      assert_receive {:running, id} when id == hung.id, 10_000
+      assert_receive {:running, id, hung_pid} when id == hung.id, 10_000
 
       next = Oban.insert!(@oban, QuickWorker.new(%{}))
       assert_receive {:ran, id} when id == next.id, 10_000
 
+      # Oban records the failed attempt in a separate task. The next worker
+      # can send :ran before either job's state has been persisted.
+      assert eventually(fn -> Repo.reload!(next).state == "completed" end)
+      assert eventually(fn -> Repo.reload!(hung).state == "retryable" end)
+
+      {expected_oban_error, expected_interruption} =
+        expected_interruption_reasons(unquote(expectation), worker, hung_pid)
+
       assert %Job{state: "retryable", attempt: 1, max_attempts: 3, errors: [error]} =
                Repo.reload!(hung)
 
-      assert error["error"] =~ unquote(reason)
+      assert error["error"] == expected_oban_error
 
       # It counts towards the alert for jobs that are interrupted repeatedly.
-      send(JobHealthMonitor, :record)
-      :sys.get_state(JobHealthMonitor, 60_000)
+      assert eventually(fn ->
+               send(JobHealthMonitor, :record)
+               :sys.get_state(JobHealthMonitor, 60_000)
+               match?(%JobHealth{interruptions: 1}, Repo.get(JobHealth, worker))
+             end)
 
       assert %JobHealth{interruptions: 1, last_interruption: interruption} =
-               Repo.get!(JobHealth, Oban.Worker.to_string(HangingWorker))
+               Repo.get!(JobHealth, worker)
 
-      assert interruption =~ unquote(reason)
+      assert interruption == expected_interruption
     end
   end
 
@@ -137,7 +159,7 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
     start_supervised!({Oban, ctx.config})
 
     long = Oban.insert!(@oban, HangingWorker.new(%{}))
-    assert_receive {:running, id} when id == long.id, 10_000
+    assert_receive {:running, id, _pid} when id == long.id, 10_000
 
     gone = "host02-#{System.unique_integer([:positive])}"
 
@@ -152,6 +174,9 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
     orphan = executing!(gone)
 
     assert eventually(fn -> Repo.reload!(orphan).state == "available" end)
+
+    assert %Job{state: "available", errors: [error]} = Repo.reload!(orphan)
+    assert error["error"] == "the server running this job is gone; the attempt counts"
     # The job of this server runs on.
     assert %Job{state: "executing", errors: []} = Repo.reload!(long)
   end
@@ -226,6 +251,15 @@ defmodule ServiceRadar.Jobs.JobSupervisionDbTest do
       attempted_by: [node, Ecto.UUID.generate()]
     )
     |> Repo.insert!()
+  end
+
+  defp expected_interruption_reasons(:timeout, worker, _pid) do
+    reason = "#{worker} timed out after 300ms"
+    {"** (Oban.TimeoutError) #{reason}", reason}
+  end
+
+  defp expected_interruption_reasons(:killed, _worker, pid) do
+    {"** (EXIT from #{inspect(pid)}) killed", "its process was killed"}
   end
 
   defp eventually(check, attempts \\ 200) do
