@@ -21,6 +21,9 @@ end
 defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
   use ExUnit.Case, async: false
 
+  alias Serviceradar.Agent.Addon.V1.TelemetryBatch
+  alias Serviceradar.Agent.Addon.V1.TelemetryRecord
+  alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.EventWriter.DeviceCorrelationCache
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner
   alias ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.SlotLedger
@@ -383,6 +386,61 @@ defmodule ServiceRadar.TelemetryWriter.StateOwnersTest do
         assert {"Nats-Expected-Stream", expected_stream} in headers
         assert {"Nats-Msg-Id", "edge-dlq:TELEMETRY_EDGE_RECORD_V1_BULK:21721"} in headers
       end
+    end
+
+    test "DefaultAdapters.project/3 handles 2-tuple decoded TelemetryBatch" do
+      batch = %TelemetryBatch{
+        source: %Serviceradar.Agent.Addon.V1.TelemetrySource{
+          source_type: "netprobe",
+          source_instance: "10.0.2.8",
+          metadata: %{
+            "serviceradar.producer_type" => "addon",
+            "serviceradar.producer_id" => "netprobe"
+          }
+        },
+        records: [
+          %TelemetryRecord{
+            event_id: "disc-1",
+            payload_kind: :TELEMETRY_PAYLOAD_KIND_DISCOVERY_V1,
+            payload: <<1, 2, 3>>
+          },
+          %TelemetryRecord{
+            event_id: "ocsf-1",
+            payload_kind: :TELEMETRY_PAYLOAD_KIND_OCSF_EVENT,
+            payload: <<4, 5, 6>>
+          }
+        ]
+      }
+
+      record = %EdgeRecordV1{
+        event_id: Ecto.UUID.dump!(uuid(41)),
+        network_scope_id: Ecto.UUID.dump!(@scope),
+        payload_family: :EDGE_RECORD_PAYLOAD_FAMILY_RECORD_BATCH_V1,
+        compression: :EDGE_RECORD_COMPRESSION_NONE,
+        projected_row_count: 2,
+        payload: TelemetryBatch.encode(batch),
+        output_contract: %Serviceradar.Edge.V1.EdgeOutputContractRef{
+          contract_id: "serviceradar.telemetry.batch",
+          contract_version: 1
+        },
+        producer_context: %Serviceradar.Edge.V1.EdgeProducerContext{
+          origin_principal_id: "agent-1",
+          producer_assignment_id: Ecto.UUID.dump!(uuid(42)),
+          authority_epoch: 1
+        }
+      }
+
+      entry = %{
+        contract: "serviceradar.telemetry.batch",
+        agent_id: "agent-1",
+        headers: [],
+        decoded_payload: EdgeRecordV1.encode(record)
+      }
+
+      assert {:after_commit, callback} =
+               EdgeLedgerOwner.DefaultAdapters.project(entry, :inserted, FakeRepo)
+
+      assert is_function(callback, 0)
     end
   end
 

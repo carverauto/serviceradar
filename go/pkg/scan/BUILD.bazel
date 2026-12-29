@@ -192,6 +192,7 @@ go_test(
     srcs = [
         "icmp_scanner_priv_test.go",
         "icmp_scanner_unix_test.go",
+        "scanner_utils_test.go",
         "syn_scanner_bench_test.go",
         "syn_scanner_capture_test.go",
         "syn_scanner_test.go",

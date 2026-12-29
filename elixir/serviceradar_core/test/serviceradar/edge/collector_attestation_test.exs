@@ -104,6 +104,8 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
   end
 
   test "signs verified CSRs into short-lived CA-chained client certificates", ctx do
+    # PKIX checks both chains against the current time, as does the test CA.
+    now = DateTime.utc_now()
     {ec_csr, _} = generate_csr(ctx.dir, :ec_p256, "sign-ec")
     {:ok, csr_info} = CollectorAttestation.verify_csr(ec_csr)
 
@@ -115,7 +117,7 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
                  deployment_mode: :kubernetes,
                  instance_id: "pod-uid-example-001",
                  ttl_hours: 24,
-                 now: @now
+                 now: now
                },
                ctx.ca_cert_pem,
                ctx.ca_key_pem
@@ -142,7 +144,7 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
                  deployment_mode: :docker_compose,
                  instance_id: "container-example-002",
                  ttl_hours: 12,
-                 now: @now
+                 now: now
                },
                ctx.ca_cert_pem,
                ctx.ca_key_pem

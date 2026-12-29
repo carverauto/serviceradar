@@ -24,55 +24,41 @@ import (
 )
 
 func (s *NetworkSweeper) forEachTargetCIDR(cidr string, fn func(string) error) (int, error) {
-	s.mu.RLock()
-	exactPlan := s.resultObserver != nil
-	s.mu.RUnlock()
-	return forEachCIDRAddress(cidr, exactPlan, fn)
+	return forEachCIDRAddress(cidr, fn)
 }
 
-func forEachCIDRAddress(cidr string, includeEndpoints bool, fn func(string) error) (int, error) {
+func forEachCIDRAddress(cidr string, fn func(string) error) (int, error) {
 	baseIP, ipNet, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return 0, err
 	}
 
-	ones, _ := ipNet.Mask.Size()
 	currentIP := append(net.IP(nil), baseIP.Mask(ipNet.Mask)...)
 	count := 0
 
-	for ; ipNet.Contains(currentIP); incCIDRIP(currentIP) {
-		if !includeEndpoints && currentIP.To4() != nil && ones != 32 {
-			if currentIP.Equal(ipNet.IP) || isCIDRBroadcast(currentIP, ipNet) {
-				continue
-			}
-		}
-
+	for ipNet.Contains(currentIP) {
 		if err := fn(currentIP.String()); err != nil {
 			return count, err
 		}
 
 		count++
+		if !incCIDRIP(currentIP) {
+			break
+		}
 	}
 
 	return count, nil
 }
 
-func incCIDRIP(ip net.IP) {
+func incCIDRIP(ip net.IP) bool {
 	for i := len(ip) - 1; i >= 0; i-- {
 		ip[i]++
 		if ip[i] != 0 {
-			break
+			return true
 		}
 	}
-}
 
-func isCIDRBroadcast(ip net.IP, ipNet *net.IPNet) bool {
-	broadcast := make(net.IP, len(ip))
-	for i := range ip {
-		broadcast[i] = ipNet.IP[i] | ^ipNet.Mask[i]
-	}
-
-	return ip.Equal(broadcast)
+	return false
 }
 
 // createTargetsForIP creates targets for a specific IP using the given sweep modes

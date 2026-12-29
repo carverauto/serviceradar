@@ -586,10 +586,8 @@ func warnErrorsByField(t *testing.T, logs, field string) map[string][]string {
 	return found
 }
 
-// A first-last range reaches the sweeper as CIDR entries that expand to
-// exactly its addresses, both ends included. The sweeper skips the first and
-// last address of an IPv4 CIDR other than /32, so each IPv4 block of a range
-// also carries its two ends as /32 entries.
+// A first-last range reaches the sweeper as the fewest CIDR entries that expand
+// to exactly its addresses, both ends included.
 func TestNormalizeTargets_ConvertsRangesToSweepNetworks(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -601,11 +599,11 @@ func TestNormalizeTargets_ConvertsRangesToSweepNetworks(t *testing.T) {
 			name:   "non-aligned IPv4 range",
 			target: "198.51.100.10-198.51.100.50",
 			want: []string{
-				"198.51.100.10/32", "198.51.100.11/32",
-				"198.51.100.12/32", "198.51.100.12/30", "198.51.100.15/32",
-				"198.51.100.16/32", "198.51.100.16/28", "198.51.100.31/32",
-				"198.51.100.32/32", "198.51.100.32/28", "198.51.100.47/32",
-				"198.51.100.48/32", "198.51.100.49/32",
+				"198.51.100.10/31",
+				"198.51.100.12/30",
+				"198.51.100.16/28",
+				"198.51.100.32/28",
+				"198.51.100.48/31",
 				"198.51.100.50/32",
 			},
 			first: netip.MustParseAddr("198.51.100.10"),
@@ -614,7 +612,7 @@ func TestNormalizeTargets_ConvertsRangesToSweepNetworks(t *testing.T) {
 		{
 			name:   "IPv4 range spanning one whole block keeps both ends",
 			target: "192.0.2.0-192.0.2.255",
-			want:   []string{"192.0.2.0/32", "192.0.2.0/24", "192.0.2.255/32"},
+			want:   []string{"192.0.2.0/24"},
 			first:  netip.MustParseAddr("192.0.2.0"),
 			last:   netip.MustParseAddr("192.0.2.255"),
 		},
@@ -755,11 +753,11 @@ func TestConvertDeviceTargets_SplitsRanges(t *testing.T) {
 		networks = append(networks, target.Network)
 	}
 
-	if want := []string{"203.0.113.4/32", "203.0.113.5/32", "203.0.113.9/32"}; !slices.Equal(networks, want) {
+	if want := []string{"203.0.113.4/31", "203.0.113.9/32"}; !slices.Equal(networks, want) {
 		t.Fatalf("device target networks = %q, want %q", networks, want)
 	}
 
-	for _, target := range converted[:2] {
+	for _, target := range converted[:1] {
 		if !slices.Equal(target.SweepModes, []models.SweepMode{models.ModeICMP}) ||
 			target.QueryLabel != "in:devices" || target.Source != "netbox" ||
 			target.Metadata["device_uid"] != "sr:range-device" {
@@ -791,7 +789,7 @@ func TestParseGatewaySweepConfig_ConvertsRangeTargets(t *testing.T) {
 		t.Fatalf("expected 1 group, got %d", len(config.Groups))
 	}
 
-	want := []string{"192.0.2.1/32", "192.0.2.2/32", "192.0.2.3/32", "198.51.100.0/24"}
+	want := []string{"192.0.2.1/32", "192.0.2.2/31", "198.51.100.0/24"}
 	if got := config.Groups[0].Networks; !slices.Equal(got, want) {
 		t.Fatalf("group networks = %q, want %q", got, want)
 	}
@@ -826,7 +824,7 @@ func TestBuildSweepModelConfigFromGroup_NormalizesTargets(t *testing.T) {
 		deviceNetworks = append(deviceNetworks, target.Network)
 	}
 
-	if want := []string{"203.0.113.4/32", "203.0.113.5/32", "203.0.113.9/32"}; !slices.Equal(deviceNetworks, want) {
+	if want := []string{"203.0.113.4/31", "203.0.113.9/32"}; !slices.Equal(deviceNetworks, want) {
 		t.Fatalf("device target networks = %q, want %q", deviceNetworks, want)
 	}
 

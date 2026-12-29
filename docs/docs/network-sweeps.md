@@ -218,9 +218,8 @@ Static targets are always included in the sweep, regardless of criteria matches:
 
 Each entry is a CIDR, a single IP, or a `first-last` range, IPv4 or IPv6:
 
-- A range is inclusive. The agent sweeps every address from the first to the
-  last, both ends included. An IPv4 CIDR skips its network and broadcast
-  addresses.
+- A range or CIDR is inclusive. The agent sweeps every address in the prefix or
+  range, both ends included.
 - Spaces around the dash are allowed.
 - An IPv6 range may hold at most 100,000 addresses, the same limit as an IPv6
   CIDR.

@@ -453,7 +453,7 @@ func TestSweepGroupMtrEmitsScheduledTraceEdgeRecordsWithoutSweepLease(t *testing
 	}`)
 
 	loop.applySweepConfig(context.Background(), configJSON)
-	require.Len(t, loop.mtrState.sweepChecks, 4)
+	require.Len(t, loop.mtrState.sweepChecks, 6)
 
 	require.True(t, loop.pushMtrResults(context.Background()))
 
@@ -462,7 +462,7 @@ func TestSweepGroupMtrEmitsScheduledTraceEdgeRecordsWithoutSweepLease(t *testing
 	require.Len(t, metricBatches, 1)
 
 	traces := traceBatches[0].GetTraces()
-	require.Len(t, traces, 4)
+	require.Len(t, traces, 6)
 
 	targets := make([]string, 0, len(traces))
 	deviceByTarget := make(map[string]string, len(traces))
@@ -473,7 +473,7 @@ func TestSweepGroupMtrEmitsScheduledTraceEdgeRecordsWithoutSweepLease(t *testing
 		targets = append(targets, entry.GetTrace().GetTarget())
 		deviceByTarget[entry.GetTrace().GetTarget()] = entry.GetDeviceId()
 	}
-	require.Equal(t, []string{"192.0.2.10", "192.0.2.20", "198.51.100.1", "198.51.100.2"}, targets)
+	require.Equal(t, []string{"192.0.2.10", "192.0.2.20", "198.51.100.0", "198.51.100.1", "198.51.100.2", "198.51.100.3"}, targets)
 	require.Equal(t, "sr:0197f8a0-0000-7000-8000-000000000020", deviceByTarget["192.0.2.20"])
 	require.Empty(t, deviceByTarget["192.0.2.10"])
 
@@ -688,7 +688,7 @@ func TestSweepGroupMtrBoundsTargetsAndPerTickRuns(t *testing.T) {
 			currentMetricsGrant(t), currentScheduledMtrGrant(t),
 		}, time.Now())
 		loop.applySweepConfig(context.Background(), sweepMtrConfigJSON(groupID, `["198.51.100.0/24"]`, interval5m))
-		require.Len(t, loop.mtrState.sweepChecks, 254)
+		require.Len(t, loop.mtrState.sweepChecks, 256)
 
 		require.True(t, loop.pushMtrResults(context.Background()))
 		first := append([]string(nil), *ran...)

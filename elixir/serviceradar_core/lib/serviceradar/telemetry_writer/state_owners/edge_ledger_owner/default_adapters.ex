@@ -38,7 +38,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
          {:ok, decoded} <- decode_for_projector(projector, record) do
       decoded =
         if contract == "serviceradar.telemetry.batch" do
-          {batch, _body, producer} = decoded
+          {batch, producer} = decoded
 
           records =
             Enum.filter(
@@ -49,8 +49,7 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner.DefaultAdapte
                 ])
             )
 
-          batch = %{batch | records: records}
-          {batch, batch.__struct__.encode(batch), producer}
+          {%{batch | records: records}, producer}
         else
           decoded
         end
