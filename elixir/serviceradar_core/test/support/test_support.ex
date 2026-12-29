@@ -210,11 +210,10 @@ defmodule ServiceRadar.TestSupport do
     end
   end
 
-  # In :auto mode the test process's first query checks a connection out implicitly with
-  # the pool's default ownership timeout. That timer measures ownership, not idleness: it
-  # fires once that much time has passed since the checkout, however busy the connection
-  # is, and disconnects whatever query is in flight. A long unboxed test therefore loses
-  # its connection every two minutes. Checking out explicitly carries the tag-derived
+  # In :auto mode the first implicit checkout starts the pool's default ownership timer.
+  # The timer runs even while the connection is busy. On expiry the pool disconnects
+  # the connection, though an in-flight query can still return successfully.
+  # Checking out explicitly gives a long unboxed test the tag-derived
   # timeout. `sandbox: false` keeps the no-transaction semantics unboxed tests exist for,
   # and it must follow `mode/2`, which checks in every connection the pool has lent out.
   defp checkout_unboxed_connection!(context) do
