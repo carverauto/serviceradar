@@ -19,7 +19,7 @@ WASM release workflow.
 
 ## Contract under review
 
-- A dedicated guest receives three imports. The host owns the origin, trust
+- A dedicated guest receives three `env` imports. The host owns the origin, trust
   roots, agent, canonical device and credential rule. The guest cannot
   select an HTTP method, CGI operation, destination or request body.
 - The adapter requires an expiring v2 credential broker grant of type
@@ -31,11 +31,13 @@ WASM release workflow.
 - `dsm_package_list` first verifies advertised API paths and versions,
   then resolves a short-lived credential through the broker. The host
   performs Auth v6 login, Core.Package v2 list with the status field,
-  and Auth v6 logout. It rejects redirects, explicit DSM errors within
-  successful HTTP responses, partial or oversized lists and duplicate IDs.
+  and Auth v6 logout. It rejects redirects, DSM errors even on HTTP 200,
+  unconfirmed logout and response bodies larger than 2 MiB.
   There is no fallback operation, retry with elevated access or TLS bypass.
-- The guest receives at most 256 projected rows. It maps `running`,
-  `stop` and `start_failed` to independent lifecycle states. Unknown or
+- The host requires a single list of 1 to 256 packages with unique IDs
+  and a `total` matching the row count. A missing or null `total` fails
+  collection. The guest maps `stop` to `stopped` and preserves `running`
+  and `start_failed` as lifecycle states. Unknown or
   missing state remains unknown. Unsupported version strings are omitted.
 - `emit_inventory_batch` accepts one typed list for that read. The host
   checks every item against its projection before stamping the device,
@@ -55,6 +57,9 @@ Verify remote HTTPS with a restricted account and independent service
 checks before approving production use. Bind the credential rule to a
 reviewed provider descriptor and host assignment, admit typed observations
 durably through the existing agent spool and JetStream, and validate
-revocation, freshness and device identity in the consumer. Enable scheduled
+revocation, freshness and device identity in the consumer.
+
+Keep the preview disabled until grant approval and
+authorized API and CLI controls are in place. Enable scheduled
 and on-demand collection only with an explicit authorized selection.
 Keep SNMP health and endpoint checks independent of DSM discovery.
