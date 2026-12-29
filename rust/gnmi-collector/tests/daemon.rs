@@ -1046,7 +1046,7 @@ async fn lease_manager_renew_refreshes_self_owned_stale_revision_and_preserves_p
             "rep-r",
             "gnmi_block_leases",
             Duration::from_secs(10),
-            Duration::from_secs(2),
+            Duration::from_millis(50),
         );
         let (acq, lost) = mgr.reconcile(&broker.js, &mask).await;
         assert!(lost.is_empty());
@@ -1070,7 +1070,7 @@ async fn lease_manager_renew_refreshes_self_owned_stale_revision_and_preserves_p
         assert!(committed.revision > original.revision);
 
         // Held revision is stale, but entry is still owned by us with the same fencing token.
-        mgr.reset_renew_timer_for_test();
+        tokio::time::sleep(Duration::from_millis(80)).await;
         let renew_lost = mgr.renew_due(&mask).await;
         assert!(
             renew_lost.is_empty(),

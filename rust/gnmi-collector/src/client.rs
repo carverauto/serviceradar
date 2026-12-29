@@ -659,7 +659,7 @@ impl Subscription {
         let event = 'step: loop {
             let now = Instant::now();
             let lease_dl = lease_guard_deadline_at(lease_guard, now)?;
-            if guard.pending.iter().any(|p| p.ticket.is_none()) {
+            if has_pending_to_reenqueue(&guard) {
                 reenqueue_pending_fifo(
                     &mut guard,
                     &self.route,
@@ -1242,6 +1242,14 @@ async fn enqueue_frozen(
     }
 }
 
+fn has_pending_to_reenqueue(guard: &FailGuard<'_>) -> bool {
+    let cur_gen = guard.publisher.generation();
+    guard
+        .pending
+        .iter()
+        .any(|p| p.ticket.is_none_or(|t| t.generation != cur_gen))
+}
+
 fn cancel_stale_pending_entries(guard: &mut FailGuard<'_>, max_stale_gen: u64) {
     for item in guard.pending.iter_mut() {
         if let Some(t) = item.ticket
@@ -1281,59 +1289,102 @@ async fn reenqueue_pending_fifo(
     reconnect_gate: Option<&ReconnectGate>,
     duplicate_window: Duration,
 ) -> Result<()> {
-    let cur_gen = guard.publisher.generation();
-    for idx in 0..guard.pending.len() {
-        let needs_reenqueue = guard.pending[idx]
-            .ticket
-            .is_none_or(|t| t.generation != cur_gen);
-        if !needs_reenqueue {
+    let mut reconnect_attempts = 0u8;
+    loop {
+        let cur_gen = guard.publisher.generation();
+        // Cancel every stale-generation ticket BEFORE re-enqueuing any entry so we
+        // never hold stale slots or enqueue a newer batch ahead of an older one.
+        for item in guard.pending.iter_mut() {
+            if let Some(t) = item.ticket
+                && t.generation != cur_gen
+            {
+                guard.publisher.cancel(t);
+                item.ticket = None;
+            }
+        }
+        if !guard.publisher.is_connected() {
+            check_lease_authority(lease_guard, Instant::now())?;
+            if reconnect_gate.is_none()
+                || reconnect_attempts >= MAX_PUBLISH_ATTEMPTS
+                || guard.pending.iter().any(|p| {
+                    p.ticket.is_none()
+                        && (p.attempts >= MAX_PUBLISH_ATTEMPTS
+                            || p.first_enqueued_at.elapsed() >= duplicate_window)
+                })
+            {
+                return Err(anyhow::Error::new(PublishError::Disconnected));
+            }
+            reconnect_attempts = reconnect_attempts.saturating_add(1);
+            reconnect_once_for_gen(guard.publisher, reconnect_gate, cur_gen).await?;
             continue;
         }
-        check_lease_authority(lease_guard, Instant::now())?;
-        let (body, msg_id, msg_id_len, attempts, first_enqueued_at) = {
-            let item = &guard.pending[idx];
-            (
-                item.body.clone(),
-                item.msg_id,
-                item.msg_id_len,
-                item.attempts,
-                item.first_enqueued_at,
-            )
-        };
-        if attempts >= MAX_PUBLISH_ATTEMPTS || first_enqueued_at.elapsed() >= duplicate_window {
-            return Err(anyhow::Error::new(PublishError::Disconnected));
-        }
-        let ticket = match enqueue_frozen(
-            guard.publisher,
-            route.subject_bytes(),
-            stream.as_bytes(),
-            &msg_id[..usize::from(msg_id_len)],
-            &body,
-            lease_guard,
-        )
-        .await
-        {
-            Ok(t) => t,
-            Err(err) => {
-                if let Some(pub_err) = err.downcast_ref::<PublishError>()
-                    && matches!(pub_err, PublishError::Disconnected | PublishError::Io(_))
-                    && let Some(gate) = reconnect_gate
-                {
-                    let failed_gen = guard.publisher.generation();
-                    cancel_stale_pending_entries(guard, failed_gen);
-                    gate.reconnect_for_generation(guard.publisher, failed_gen)
-                        .await
-                        .map_err(anyhow::Error::new)?;
-                }
-                return Err(err);
+        let mut restarted = false;
+        for idx in 0..guard.pending.len() {
+            if guard.pending[idx].ticket.is_some() {
+                continue;
             }
-        };
-        let item = &mut guard.pending[idx];
-        item.ticket = Some(ticket);
-        item.enqueued_at = Instant::now();
-        item.attempts = item.attempts.saturating_add(1);
+            check_lease_authority(lease_guard, Instant::now())?;
+            let (body, msg_id, msg_id_len, attempts, first_enqueued_at) = {
+                let item = &guard.pending[idx];
+                (
+                    item.body.clone(),
+                    item.msg_id,
+                    item.msg_id_len,
+                    item.attempts,
+                    item.first_enqueued_at,
+                )
+            };
+            if attempts >= MAX_PUBLISH_ATTEMPTS || first_enqueued_at.elapsed() >= duplicate_window {
+                return Err(anyhow::Error::new(PublishError::Disconnected));
+            }
+            let ticket = match enqueue_frozen(
+                guard.publisher,
+                route.subject_bytes(),
+                stream.as_bytes(),
+                &msg_id[..usize::from(msg_id_len)],
+                &body,
+                lease_guard,
+            )
+            .await
+            {
+                Ok(t) => t,
+                Err(err) => {
+                    let is_disconnect = err.downcast_ref::<PublishError>().is_some_and(|e| {
+                        matches!(e, PublishError::Disconnected | PublishError::Io(_))
+                    });
+                    if is_disconnect {
+                        let cur_after = guard.publisher.generation();
+                        let (new_attempts, elapsed) = {
+                            let item = &mut guard.pending[idx];
+                            item.attempts = item.attempts.saturating_add(1);
+                            (item.attempts, item.first_enqueued_at.elapsed())
+                        };
+                        cancel_stale_pending_entries(guard, cur_after.max(cur_gen));
+                        if new_attempts >= MAX_PUBLISH_ATTEMPTS || elapsed >= duplicate_window {
+                            return Err(err);
+                        }
+                        if reconnect_gate.is_none()
+                            && cur_after != cur_gen
+                            && !guard.publisher.is_connected()
+                        {
+                            return Err(err);
+                        }
+                        reconnect_once_for_gen(guard.publisher, reconnect_gate, cur_gen).await?;
+                        restarted = true;
+                        break;
+                    }
+                    return Err(err);
+                }
+            };
+            let item = &mut guard.pending[idx];
+            item.ticket = Some(ticket);
+            item.enqueued_at = Instant::now();
+            item.attempts = item.attempts.saturating_add(1);
+        }
+        if !restarted {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 async fn retry_front_or_fail(
@@ -1424,7 +1475,7 @@ async fn wait_or_retry_oldest(
     loop {
         let now = Instant::now();
         let lease_dl = lease_guard_deadline_at(lease_guard, now)?;
-        if guard.pending.iter().any(|p| p.ticket.is_none()) {
+        if has_pending_to_reenqueue(guard) {
             reenqueue_pending_fifo(
                 guard,
                 route,
@@ -1509,7 +1560,7 @@ async fn enqueue_batch(
     duplicate_window: Duration,
 ) -> Result<()> {
     check_lease_authority(lease_guard, Instant::now())?;
-    if guard.pending.iter().any(|p| p.ticket.is_none()) {
+    if has_pending_to_reenqueue(guard) {
         reenqueue_pending_fifo(
             guard,
             route,
@@ -1554,17 +1605,16 @@ async fn enqueue_batch(
             let is_disconnect = err
                 .downcast_ref::<PublishError>()
                 .is_some_and(|e| matches!(e, PublishError::Disconnected | PublishError::Io(_)));
-            if is_disconnect && let Some(gate) = reconnect_gate {
+            if is_disconnect {
                 cancel_stale_pending_entries(guard, pre_gen);
-                if let Err(rec_err) = gate
-                    .reconnect_for_generation(guard.publisher, pre_gen)
-                    .await
+                if let Err(rec_err) =
+                    reconnect_once_for_gen(guard.publisher, reconnect_gate, pre_gen).await
                 {
                     guard.stats.dropped_points =
                         guard.stats.dropped_points.saturating_add(points as u64);
                     guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
                     recycle_buffer(guard.buf_pool, body, guard.buf_cap);
-                    return Err(anyhow::Error::new(rec_err));
+                    return Err(rec_err);
                 }
                 if !guard.pending.is_empty()
                     && let Err(re_err) = reenqueue_pending_fifo(

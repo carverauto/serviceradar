@@ -629,13 +629,6 @@ impl PoolLeaseManager {
         lost.append(&mut self.pending_lost);
     }
 
-    /// Forces the next `renew_due` call to run immediately (used by tests).
-    pub fn reset_renew_timer_for_test(&mut self) {
-        self.last_renew = Instant::now()
-            .checked_sub(self.config.renew_interval)
-            .unwrap_or_else(Instant::now);
-    }
-
     pub fn assigned_blocks(&self) -> &[u16] {
         &self.assigned_blocks
     }

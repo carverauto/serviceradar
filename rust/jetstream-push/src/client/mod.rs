@@ -386,7 +386,7 @@ impl Publisher {
     /// preallocated waiter slots are occupied, this returns [`PublishError::QueueFull`]
     /// immediately.
     pub async fn wait_capacity(&self, needed_write_bytes: usize) -> Result<(), PublishError> {
-        let (ack_timeout, waiter_id) = {
+        let (ack_timeout, waiter_id, start_gen) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_connected() {
                 return Err(PublishError::Disconnected);
@@ -398,7 +398,11 @@ impl Publisher {
                 return Ok(());
             }
             let waiter_id = inner.register_capacity_waiter(needed_write_bytes)?;
-            (inner.config.ack_timeout, waiter_id)
+            (
+                inner.config.ack_timeout,
+                waiter_id,
+                inner.slots.generation(),
+            )
         };
         let guard = CapacityWaiterGuard {
             publisher: self,
@@ -407,11 +411,13 @@ impl Publisher {
         let sleep = tokio::time::sleep(ack_timeout);
         tokio::pin!(sleep);
         std::future::poll_fn(|cx| {
-            let poll = guard.publisher.inner.borrow_mut().poll_capacity(
-                guard.waiter_id,
-                needed_write_bytes,
-                cx,
-            );
+            let poll = {
+                let mut inner = guard.publisher.inner.borrow_mut();
+                if inner.slots.generation() != start_gen {
+                    return Poll::Ready(Err(PublishError::Disconnected));
+                }
+                inner.poll_capacity(guard.waiter_id, needed_write_bytes, cx)
+            };
             if poll.is_ready() {
                 return poll;
             }
