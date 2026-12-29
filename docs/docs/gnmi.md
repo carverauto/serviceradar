@@ -110,12 +110,14 @@ site `local-leaf` NATS domain:
    ```
 
    Use `--target-nats hub` (omit `--edge-site`) for a central hub pool,
-   `--replicas <N>` for non-pair pools, `--bearer "<token>"` instead of
-   `--api-key`, or `srctl collector render` to generate `gnmi-collector.env`
-   and `gnmi-collector.json` without provisioning packages. This registers
+   `--replicas <N>` for non-pair pools, or `--bearer "<token>"` instead of
+   `--api-key`. The `create` command registers
    `ManagedComponent` records of type `gnmi-collector` (and `CollectorPackage`
    records of type `:gnmi`) bound to their host agents (`host_agent_id`) and
    scoped NATS permissions, and emits a `collectorpkg-v2:<token>` per replica.
+
+   To preview the pool without provisioning packages, use `srctl collector render`.
+   See the [CLI reference](./cli-reference.md) for file output options.
 
 2. **Enroll the collector host(s)** using the generated onboarding token:
 
