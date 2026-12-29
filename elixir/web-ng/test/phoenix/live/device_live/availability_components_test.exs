@@ -5,11 +5,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponentsTest do
 
   alias ServiceRadarWebNG.Devices.MergedAvailability
   alias ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents
+  alias ServiceRadarWebNGWeb.DeviceLive.AvailabilityData
 
   @moduletag :db_free
 
   test "online, offline and unknown buckets retain explicit status and coverage" do
     availability = %{
+      source: :agent_probe,
       uptime_pct: 50.0,
       total_checks: 2,
       online_checks: 1,
@@ -27,8 +29,51 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponentsTest do
     assert document |> LazyHTML.query("#device-availability-percent") |> LazyHTML.text() |> String.trim() ==
              "50.0%"
 
+    assert LazyHTML.text(document) =~ "probe history of the selected agent"
     assert LazyHTML.text(document) =~ "online among observed buckets"
     assert LazyHTML.text(document) =~ "2 observed of 3 buckets"
+  end
+
+  test "merged history renders partial buckets and the available share of known time" do
+    availability =
+      AvailabilityData.load_availability(__MODULE__, "device-timeline", :synthetic,
+        now: ~U[1999-06-16 00:15:00Z],
+        converged?: true,
+        merged_availability: %{state: :unavailable, changed_at: ~U[1999-06-16 00:10:00Z]}
+      )
+
+    document = render(availability)
+    timeline = LazyHTML.query(document, "#device-availability-timeline")
+    chart = LazyHTML.query(timeline, "svg#device-availability-bar.sr-chart-uptime")
+    source = LazyHTML.query(timeline, "#device-availability-source")
+
+    assert LazyHTML.attribute(source, "data-source") == ["merged"]
+    assert LazyHTML.text(source) =~ "merged availability"
+    assert LazyHTML.text(timeline) =~ "Last 24h"
+    assert LazyHTML.text(timeline) =~ "available share of known time"
+    assert LazyHTML.text(timeline) =~ "3 observed of 49 buckets"
+    assert timeline |> LazyHTML.query("#device-availability-percent") |> LazyHTML.text() |> String.trim() == "91.7%"
+
+    rects = LazyHTML.query(chart, "rect")
+    assert LazyHTML.attribute(rects, "data-bucket-start") == Enum.map(availability.segments, & &1.timestamp)
+    assert LazyHTML.attribute(rects, "width") == Enum.map(availability.segments, &to_string(&1.width))
+    assert LazyHTML.attribute(rects, "style") == []
+
+    offline = LazyHTML.query(chart, "rect[data-availability-status=offline]")
+    assert LazyHTML.attribute(offline, "data-bucket-start") == ["1999-06-16T00:00:00Z"]
+    assert LazyHTML.attribute(offline, "title") == ["Offline (5 min down)"]
+
+    for {tone, count} <- [{"success", "2"}, {"danger", "1"}, {"neutral", "46"}] do
+      assert timeline |> LazyHTML.query(".sr-chart-legend-swatch.sr-tone-#{tone} + span") |> LazyHTML.text() == count
+    end
+  end
+
+  test "empty probe history retains the source and empty message without a chart" do
+    document = render(%{source: :probe, segments: []})
+
+    assert LazyHTML.text(document) =~ "probe history (not the merged availability)"
+    assert LazyHTML.text(document) =~ "No availability data found."
+    assert Enum.empty?(LazyHTML.query(document, "svg"))
   end
 
   test "unknown-only coverage does not present a healthy percentage" do
@@ -115,6 +160,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponentsTest do
              "device-agent-availability-agent-pinned-checked-at" => ["pinned"],
              "device-agent-availability-agent-other-checked-at" => ["ineligible"]
            }
+  end
+
+  def query("in:device_availability_history " <> _, %{scope: :synthetic}) do
+    closed = %{
+      "from_state" => "available",
+      "from_since" => "1999-06-15T23:15:00Z",
+      "changed_at" => "1999-06-16T00:10:00Z"
+    }
+
+    {:ok, %{"results" => [closed]}}
   end
 
   defp evidence(kind, instance, state) do

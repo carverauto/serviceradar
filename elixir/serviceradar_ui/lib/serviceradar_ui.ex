@@ -10,6 +10,7 @@ defmodule ServiceRadarUI do
       and flash group.
     * `ServiceRadarUI.Charts` - sparkline, area, bar, donut and gauge charts
       rendered as SVG on the server, plus a hook-driven live sparkline.
+      `ServiceRadarUI.Charts.Uptime` renders availability bars.
     * `ServiceRadarUI.Maps` - an offline world map driven by the `SrWorldMap`
       hook.
 
@@ -32,6 +33,7 @@ defmodule ServiceRadarUI do
       import ServiceRadarUI.Components
       import ServiceRadarUI.Shell
       import ServiceRadarUI.Charts
+      import ServiceRadarUI.Charts.Uptime, only: [uptime_bar: 1]
       import ServiceRadarUI.Maps
     end
   end

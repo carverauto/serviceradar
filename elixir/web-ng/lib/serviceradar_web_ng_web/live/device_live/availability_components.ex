@@ -13,123 +13,69 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents do
       truncate_agent_id: 1
     ]
 
-  # ---------------------------------------------------------------------------
-  # Availability Section
-  # ---------------------------------------------------------------------------
+  alias ServiceRadarUI.Charts.Uptime
 
   attr(:availability, :map, required: true)
 
   def availability_section(assigns) do
-    uptime_pct = Map.get(assigns.availability, :uptime_pct)
-    total_checks = Map.get(assigns.availability, :total_checks, 0)
-    online_checks = Map.get(assigns.availability, :online_checks, 0)
-    offline_checks = Map.get(assigns.availability, :offline_checks, 0)
-    unknown_checks = Map.get(assigns.availability, :unknown_checks, 0)
-    segments = Map.get(assigns.availability, :segments, [])
-    source = Map.get(assigns.availability, :source)
-
-    assigns =
-      assigns
-      |> assign(:uptime_pct, uptime_pct)
-      |> assign(:total_checks, total_checks)
-      |> assign(:online_checks, online_checks)
-      |> assign(:offline_checks, offline_checks)
-      |> assign(:unknown_checks, unknown_checks)
-      |> assign(:segments, segments)
-      |> assign(:source, source)
+    assigns = assign(assigns, :segments, Map.get(assigns.availability, :segments, []))
 
     ~H"""
     <div id="device-availability-timeline" class="rounded-xl border border-sr-line bg-sr-surface">
-      <div class="px-4 py-3 border-b border-sr-line">
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <div class="text-sm font-semibold">Availability Timeline</div>
-            <div class="text-xs text-sr-muted">
-              Last 24h · 30m buckets (partial at edges) · gaps are unknown ·
-              <span id="device-availability-source" data-source={@source}>
-                {timeline_source_label(@source)}
-              </span>
-            </div>
+      <div class="px-4 py-3 border-b border-sr-line flex items-center justify-between gap-3">
+        <div>
+          <div class="text-sm font-semibold">Availability Timeline</div>
+          <div class="text-xs text-sr-muted">
+            Last 24h · 30m buckets (partial at edges) · gaps are unknown ·
+            <span id="device-availability-source" data-source={@availability[:source]}>
+              {timeline_source_label(@availability[:source])}
+            </span>
           </div>
-          <div class="text-right">
-            <div id="device-availability-percent" class="text-sm font-semibold tabular-nums">
-              {if is_number(@uptime_pct), do: "#{format_pct(@uptime_pct)}%", else: "—"}
-            </div>
-            <div class="text-xs text-sr-muted">{uptime_caption(@source)}</div>
+        </div>
+        <div class="text-right">
+          <div id="device-availability-percent" class="text-sm font-semibold tabular-nums">
+            {format_pct(@availability[:uptime_pct])}
+          </div>
+          <div class="text-xs text-sr-muted">{uptime_caption(@availability[:source])}</div>
+        </div>
+      </div>
+      <div :if={@segments != []} class="p-4 space-y-2">
+        <div class="flex items-center justify-between text-xs text-sr-muted">
+          <span>24h ago</span>
+          <span>now</span>
+        </div>
+        <div class="rounded-lg bg-sr-subtle/50 p-0.5">
+          <Uptime.uptime_bar
+            id="device-availability-bar"
+            class="rounded-md overflow-hidden"
+            label="Availability over the last 24 hours"
+            segments={@segments}
+          />
+        </div>
+        <div class="flex flex-wrap items-center gap-4 text-sm">
+          <div :for={{status, key} <- bucket_keys()} class="flex items-center gap-2">
+            <span class={["sr-chart-legend-swatch", Uptime.tone_class(status)]}></span>
+            <span class="tabular-nums font-semibold">{Map.get(@availability, key, 0)}</span>
+            <span class="text-sr-muted">{status} buckets</span>
+          </div>
+          <div class="ml-auto text-xs text-sr-muted tabular-nums">
+            {Map.get(@availability, :total_checks, 0)} observed of {length(@segments)} buckets
           </div>
         </div>
       </div>
-
-      <div class="p-4">
-        <div :if={@segments != []} class="space-y-2">
-          <div class="flex items-center justify-between text-xs text-sr-muted">
-            <span>24h ago</span>
-            <span>now</span>
-          </div>
-
-          <div class="h-6 rounded-lg bg-sr-subtle/50 p-0.5">
-            <div class="h-full flex gap-px rounded-md overflow-hidden bg-sr-control/60">
-              <%= for {seg, idx} <- Enum.with_index(@segments) do %>
-                <div
-                  class={[
-                    "h-full min-w-0 basis-0 transition-opacity",
-                    availability_color(seg.status),
-                    idx == 0 && "rounded-l-sm",
-                    idx == length(@segments) - 1 && "rounded-r-sm"
-                  ]}
-                  data-availability-status={seg.status}
-                  data-bucket-start={seg.timestamp}
-                  style={"flex-grow: #{seg.width}"}
-                  title={seg.title}
-                />
-              <% end %>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <div class="flex items-center gap-4">
-              <div class="flex items-center gap-2">
-                <span class={["w-3 h-3 rounded-sm", availability_color(:online)]}></span>
-                <span class="tabular-nums font-semibold">{@online_checks}</span>
-                <span class="text-sr-muted">online buckets</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class={["w-3 h-3 rounded-sm", availability_color(:offline)]}></span>
-                <span class="tabular-nums font-semibold">{@offline_checks}</span>
-                <span class="text-sr-muted">offline buckets</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class={["w-3 h-3 rounded-sm", availability_color(:unknown)]}></span>
-                <span class="tabular-nums font-semibold">{@unknown_checks}</span>
-                <span class="text-sr-muted">unknown buckets</span>
-              </div>
-            </div>
-            <div class="text-xs text-sr-muted tabular-nums">
-              {@total_checks} observed of {length(@segments)} buckets
-            </div>
-          </div>
-        </div>
-
-        <div :if={@segments == []} class="text-sm text-sr-muted">
-          No availability data found.
-        </div>
-      </div>
+      <div :if={@segments == []} class="p-4 text-sm text-sr-muted">No availability data found.</div>
     </div>
     """
   end
 
-  # The merged history is the badge's value; probe history is what probes saw and is
-  # labelled so it is never read as the device's availability.
+  defp bucket_keys, do: [online: :online_checks, offline: :offline_checks, unknown: :unknown_checks]
+
   defp timeline_source_label(:merged), do: "merged availability (the badge's value)"
   defp timeline_source_label(:agent_probe), do: "probe history of the selected agent"
   defp timeline_source_label(_source), do: "probe history (not the merged availability)"
 
   defp uptime_caption(:merged), do: "available share of known time"
   defp uptime_caption(_source), do: "online among observed buckets"
-
-  defp availability_color(:online), do: "bg-emerald-500"
-  defp availability_color(:offline), do: "bg-red-500"
-  defp availability_color(:unknown), do: "bg-sr-line-strong"
 
   attr(:rows, :list, required: true)
   attr(:device_row, :map, default: %{})
@@ -545,8 +491,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents do
   defp format_mode_status("no_response"), do: "no response"
   defp format_mode_status(status), do: to_string(status)
 
-  defp format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1)
-  defp format_pct(value) when is_integer(value), do: Integer.to_string(value)
+  defp format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1) <> "%"
+  defp format_pct(value) when is_integer(value), do: "#{value}%"
+  defp format_pct(_), do: "—"
 
   defp present?(value) when is_binary(value), do: String.trim(value) != ""
   defp present?(value), do: not is_nil(value)
