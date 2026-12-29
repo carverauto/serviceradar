@@ -206,6 +206,11 @@ check_config() {
       assert_eq "$(jq -c '.config.Cmd // []' <<<"$config")" '[]' "${subject} cmd"
       assert_eq "$(jq -r '.config.WorkingDir' <<<"$config")" "/var/lib/serviceradar" "${subject} workdir"
       ;;
+    serviceradar-gnmi-collector)
+      assert_eq "$(jq -c '.config.Entrypoint' <<<"$config")" '["/usr/local/bin/serviceradar-gnmi-collector"]' "${subject} entrypoint"
+      assert_eq "$(jq -c '.config.Cmd // []' <<<"$config")" '[]' "${subject} cmd"
+      assert_eq "$(jq -r '.config.WorkingDir' <<<"$config")" "/var/lib/serviceradar" "${subject} workdir"
+      ;;
     serviceradar-faker)
       assert_eq "$(jq -c '.config.Entrypoint // []' <<<"$config")" '[]' "${subject} entrypoint"
       assert_eq "$(jq -c '.config.Cmd' <<<"$config")" '["/usr/local/bin/serviceradar-faker","-config","/etc/serviceradar/faker.json"]' "${subject} cmd"

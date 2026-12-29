@@ -24,8 +24,11 @@ LEAF_HOST = "leaf.example.com"
 
 
 @cache
-def render(leaf_host="", media_worker=False, enrolled=False):
-    overrides = {"vantage.enabled": media_worker}
+def render(leaf_host="", media_worker=False, enrolled=False, gnmi_collector=False, namespace="example"):
+    overrides = {
+        "vantage.enabled": media_worker,
+        "gnmiCollector.enabled": gnmi_collector,
+    }
     if leaf_host:
         overrides["nats.leafnodes.tls.extraDnsNames"] = [leaf_host]
     if enrolled:
@@ -33,7 +36,7 @@ def render(leaf_host="", media_worker=False, enrolled=False):
     scripts = render_document(
         "templates/cert-scripts-configmap.yaml",
         overrides,
-        namespace="example",
+        namespace=namespace,
         kind="ConfigMap",
         name="serviceradar-cert-scripts",
     )
@@ -187,6 +190,21 @@ class RuntimeCertNamesTest(unittest.TestCase):
         reissued = run(self.certs, render(leaf_host=LEAF_HOST, media_worker=True), NAMES_ONLY="true")
         self.assertEqual(reissued, ["nats.pem"])
         self.assertEqual(changed(with_worker, digests(self.certs)), ["nats-key.pem", "nats.pem"])
+
+    def test_gnmi_collector_cert_follows_names_only_rules(self):
+        self.assertFalse((self.certs / "gnmi-collector.pem").exists())
+        self.assertEqual(run(self.certs, render(gnmi_collector=True), NAMES_ONLY="true"), [])
+        self.assertEqual(digests(self.certs), self.issued)
+
+        run(self.certs, render(gnmi_collector=True))
+        with_gnmi = digests(self.certs)
+        self.assertEqual(
+            changed(self.issued, with_gnmi),
+            ["gnmi-collector-key.pem", "gnmi-collector.pem"],
+        )
+        reissued = run(self.certs, render(leaf_host=LEAF_HOST, gnmi_collector=True), NAMES_ONLY="true")
+        self.assertEqual(reissued, ["nats.pem"])
+        self.assertEqual(changed(with_gnmi, digests(self.certs)), ["nats-key.pem", "nats.pem"])
 
 
 if __name__ == "__main__":

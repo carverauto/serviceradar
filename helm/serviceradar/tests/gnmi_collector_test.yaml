@@ -1,0 +1,193 @@
+suite: gnmi-collector deployment, digest pin, cert identity, and dialout contract
+templates:
+  - templates/gnmi-collector.yaml
+  - templates/core.yaml
+  - templates/cert-generator-job.yaml
+  - templates/cert-scripts-configmap.yaml
+release:
+  namespace: sr-gnmi-test
+tests:
+  - it: renders nothing when disabled by default
+    template: templates/gnmi-collector.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders a hardened multi-replica Deployment with downward replica ID and digest pin
+    template: templates/gnmi-collector.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gnmiCollector:
+        enabled: true
+        replicaCount: 2
+        poolId: demo
+        partition: fabric-a
+        workers: 4
+        nats:
+          credsSecretName: gnmi-creds
+      image:
+        registry: registry.example.test/serviceradar
+        digests:
+          gnmiCollector: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.test/serviceradar/serviceradar-gnmi-collector@sha256:0000000000000000000000000000000000000000000000000000000000000001
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_REPLICA_ID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_POOL_ID
+            value: demo
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_DESIRED_BUCKET
+            value: serviceradar-gnmi-desired
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_LEASE_BUCKET
+            value: gnmi_block_leases
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_METRICS_STREAM
+            value: metrics
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_PARTITION
+            value: fabric-a
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_WORKERS
+            value: "4"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_CREDS_FILE
+            value: /etc/serviceradar/creds/gnmi-collector.creds
+      - isNull:
+          path: spec.template.spec.containers[0].livenessProbe
+      - isNull:
+          path: spec.template.spec.containers[0].readinessProbe
+
+  - it: omits Service and keeps NetworkPolicy ingress empty when dialout is disabled
+    template: templates/gnmi-collector.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isEmpty:
+          path: spec.ingress
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+
+  - it: renders dialout Service, env vars, and TCP probes when dialout is enabled
+    template: templates/gnmi-collector.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+        dialout:
+          enabled: true
+          port: 9339
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GNMI_DIALOUT_LISTEN_ADDR
+            value: "0.0.0.0:9339"
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.tcpSocket.port
+          value: dialout
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.tcpSocket.port
+          value: dialout
+
+  - it: renders dialout Service when dialout is enabled
+    template: templates/gnmi-collector.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+        dialout:
+          enabled: true
+          port: 9339
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: spec.ports[0].name
+          value: dialout
+      - equal:
+          path: spec.ports[0].port
+          value: 9339
+
+  - it: adds gnmi-collector cert SAN, generator requirement, and core inventory projection when enabled
+    template: templates/cert-scripts-configmap.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+    asserts:
+      - matchRegex:
+          path: data["generate-certs.sh"]
+          pattern: 'generate_cert "gnmi-collector" "serviceradar-gnmi-collector" "[^"]*DNS:serviceradar-gnmi-collector,DNS:gnmi-collector,[^"]*DNS:serviceradar-gnmi-collector\.sr-gnmi-test\.svc\.cluster\.local[,"]'
+
+  - it: requires gnmi-collector certificate pair in cert-generator-job when enabled
+    template: templates/cert-generator-job.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: gnmi-collector.pem
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: gnmi-collector-key.pem
+
+  - it: projects gnmi-collector public cert into core nats-infrastructure-certs when enabled
+    template: templates/core.yaml
+    set:
+      gnmiCollector:
+        enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "nats-infrastructure-certs")].secret.items
+          content:
+            key: gnmi-collector.pem
+            path: gnmi-collector.pem
