@@ -81,6 +81,51 @@ gatewayApi:
 
 Network devices should send syslog to `<SYSLOG_GATEWAY_ADDRESS>:514/UDP`. Keep the actual address in private operations material. NetFlow and sFlow stay on the flow collector address; see [Kubernetes External Ingestion](./kubernetes-ingestion.md#address-model).
 
+## Forward Docker container logs
+
+Docker's [syslog logging driver](https://docs.docker.com/engine/logging/drivers/syslog/)
+can send a container's stdout and stderr to the existing log collector.
+Docker Engine opens the connection. Use an address it can reach, even when
+the application and the collector share a Compose network.
+
+Start the collector first. In the ServiceRadar Compose project, run
+`docker compose port log-collector 514` to check the published TCP port.
+This example assumes Docker Engine and the collector run on the same Linux
+host with the default port. For another host or port, adjust `syslog-address`.
+Use plain TCP only on a trusted network.
+
+Save this disposable service as `syslog-probe.yaml`.
+
+```yaml
+services:
+  probe:
+    image: busybox:1.37
+    command: ["sh", "-c", "echo sr-docker-probe-stdout && echo sr-docker-probe-stderr >&2"]
+    logging:
+      driver: syslog
+      options:
+        syslog-address: "tcp://127.0.0.1:514"
+        syslog-format: "rfc5424micro"
+        tag: "{{.Name}}"
+```
+
+Run `docker compose -f syslog-probe.yaml run --rm -T probe` and search in SRQL.
+The `-T` flag keeps stdout and stderr separate.
+
+```srql
+in:logs body:%sr-docker-probe-% time:last_1h
+```
+
+Look for both probe lines from this run. With the built-in mapping, the
+[container name](https://docs.docker.com/engine/logging/log_tags/) becomes
+`service_name`. The source IP belongs to the sender the collector sees,
+which can be the Docker host.
+
+Copy the `logging` block to each application service you want to monitor
+and recreate those containers to apply it. Leave the collector's own
+logging unchanged to avoid feeding its output back into itself. If the
+container fails to start, check TCP reachability from the Docker host.
+
 ## Configure Devices
 
 - Prefer TCP or TLS transports where supported (see [TCP Syslog](#tcp-syslog)). The log-collector's flowgger input supports `udp`, `tcp`, and `tls`; it does not support RELP. When restricted to UDP, enforce ACLs and use an out-of-band management network.
