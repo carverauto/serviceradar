@@ -118,22 +118,19 @@ async fn zero_heap_allocations_on_steady_state_sequential_and_pipelined_publishe
     assert_eq!(seq_after, seq_before, "sequential publish allocated");
 
     // 32 pipelined in-flight publishes coalesced through write_buf with zero allocations.
-    let mut tickets = [PublishTicket {
-        token: 0,
-        generation: 0,
-    }; 32];
+    let mut tickets: [Option<PublishTicket>; 32] = [None; 32];
     let pipe_before = allocations::count();
     for slot in &mut tickets {
         let id = id_gen.next_into(&mut id_buf);
-        *slot = publisher.enqueue(
+        *slot = Some(publisher.enqueue(
             b"metrics.v1.pipe",
             b"metrics",
             None,
             id.as_bytes(),
             small_payload.clone(),
-        )?;
+        )?);
     }
-    for &ticket in &tickets {
+    for ticket in tickets.into_iter().flatten() {
         let ack = publisher.wait_ack(ticket).await?;
         assert!(ack.sequence > 0);
     }
@@ -600,5 +597,43 @@ async fn publish_with_headers_round_trips_multi_headers_with_zero_allocs() -> Re
         before_big,
         "publish_with_headers vectored allocated"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_seq_ack_fails_publish_with_unexpected_ack() -> Result<()> {
+    let (addr, srv) =
+        spawn_mock_ack_server(1 << 20, 1, Some(r#"{"stream":"metrics","seq":0}"#)).await?;
+    let p = Publisher::connect(PublisherConfig::plain(addr)).await?;
+    let res = p
+        .publish(b"m.v1", b"metrics", None, b"z1", Bytes::from_static(b"x"))
+        .await;
+    assert!(matches!(res, Err(PublishError::UnexpectedAck)));
+    assert_eq!(p.in_flight(), 0);
+    srv.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_churn_enqueue_slice_backpressure_allocates_zero() -> Result<()> {
+    let (addr, _srv) = spawn_mock_ack_server(1 << 20, 1, None).await?;
+    let mut cfg = PublisherConfig::plain(addr);
+    cfg.max_in_flight = 2;
+    let p = Publisher::connect(cfg).await?;
+    let big = Bytes::from_static(&[0xa5u8; jetstream_push::INLINE_PAYLOAD_LIMIT + 1]);
+    let before = allocations::count();
+    loop {
+        match p.enqueue(b"m.v1", b"metrics", None, b"q1", big.clone()) {
+            Ok(t) => p.cancel(t),
+            Err(PublishError::QueueFull) => break,
+            Err(e) => return Err(e.into()),
+        }
+        if let Ok(t) = p.enqueue_slice(b"m.v1", b"metrics", None, b"q2", b"x") {
+            p.cancel(t);
+        }
+    }
+    let slice_err = p.enqueue_slice(b"m.v1", b"metrics", None, b"q3", b"x");
+    assert!(matches!(slice_err, Err(PublishError::QueueFull)));
+    assert_eq!((allocations::count(), p.in_flight()), (before, 0));
     Ok(())
 }

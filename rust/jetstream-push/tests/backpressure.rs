@@ -499,3 +499,135 @@ async fn handshake_rejects_starttls_injection_and_oversized_frames() -> Result<(
     srv.await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn foreign_publisher_tickets_cannot_match_cancel_or_release_owner() -> Result<()> {
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        let (mut sock_a, _) = listener.accept().await?;
+        mock_handshake(&mut sock_a, 1_048_576).await?;
+        let (mut sock_b, _) = listener.accept().await?;
+        mock_handshake(&mut sock_b, 1_048_576).await?;
+
+        let replies_b = read_hpub_replies(&mut sock_b, 2).await?;
+        let _ = release_rx.await;
+        send_ack(&mut sock_b, &replies_b[0], 99).await?;
+        send_ack(&mut sock_b, &replies_b[1], 100).await?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let pub_a = Publisher::connect(PublisherConfig::plain(addr)).await?;
+    let pub_b = Publisher::connect(PublisherConfig::plain(addr)).await?;
+
+    let ticket_a = pub_a.enqueue_slice(b"metrics.v1.a", b"metrics", None, b"fa-1", b"a")?;
+    let ticket_b = pub_b.enqueue_slice(b"metrics.v1.b", b"metrics", None, b"fb-1", b"b")?;
+    assert_eq!(ticket_a.token, ticket_b.token);
+    assert_eq!(ticket_a.generation, ticket_b.generation);
+    assert_ne!(ticket_a, ticket_b);
+
+    let (wb_hits, wb_waker) = count_waker();
+    let mut cx_b = Context::from_waker(&wb_waker);
+    assert!(pub_b.poll_ack(ticket_b, &mut cx_b).is_pending());
+    assert!(pub_b.poll_ack(ticket_b, &mut cx_b).is_pending());
+
+    let before_foreign = wb_hits.0.load(Ordering::Relaxed);
+    let (_foreign_hits, foreign_waker) = count_waker();
+    let mut cx_foreign = Context::from_waker(&foreign_waker);
+    assert!(matches!(
+        pub_b.poll_ack(ticket_a, &mut cx_foreign),
+        Poll::Ready(Err(PublishError::UnexpectedAck))
+    ));
+    assert!(matches!(
+        pub_b.wait_ack(ticket_a).await,
+        Err(PublishError::UnexpectedAck)
+    ));
+    pub_b.release_owner(ticket_a);
+    pub_b.cancel(ticket_a);
+    assert_eq!(pub_b.in_flight(), 1);
+    assert_eq!(wb_hits.0.load(Ordering::Relaxed), before_foreign);
+
+    let ticket_b2 = pub_b.enqueue_slice(b"metrics.v1.b", b"metrics", None, b"fb-2", b"b2")?;
+    assert_eq!(wb_hits.0.load(Ordering::Relaxed), before_foreign + 1);
+    assert!(pub_b.poll_ack(ticket_b, &mut cx_b).is_pending());
+
+    let _ = release_tx.send(());
+    let ack_b = timeout(Duration::from_secs(2), pub_b.clone().wait_ack(ticket_b)).await??;
+    assert_eq!(ack_b.sequence, 99);
+    let ack_b2 = timeout(Duration::from_secs(2), pub_b.clone().wait_ack(ticket_b2)).await??;
+    assert_eq!(ack_b2.sequence, 100);
+    assert_eq!(pub_b.in_flight(), 0);
+    pub_a.cancel(ticket_a);
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_drive_idle_rejects_second_driver_without_clobbering_first() -> Result<()> {
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let (close_tx, close_rx) = oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await?;
+        mock_handshake(&mut sock, 1_048_576).await?;
+        let _ = read_hpub_replies(&mut sock, 1).await?;
+        let _ = close_rx.await;
+        drop(sock);
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let publisher = Publisher::connect(PublisherConfig::plain(addr)).await?;
+    let ticket = publisher.enqueue_slice(b"metrics.v1.i", b"metrics", None, b"i-1", b"idle")?;
+    let (_wt_hits, wt_waker) = count_waker();
+    let mut cx_t = Context::from_waker(&wt_waker);
+    assert!(publisher.poll_ack(ticket, &mut cx_t).is_pending());
+    assert!(publisher.poll_ack(ticket, &mut cx_t).is_pending());
+
+    let p1 = publisher.clone();
+    let p2 = publisher.clone();
+    {
+        let transient = p1.drive_idle();
+        tokio::pin!(transient);
+        let (_wt2_hits, wt2_waker) = count_waker();
+        let mut cx_transient = Context::from_waker(&wt2_waker);
+        assert!(transient.as_mut().poll(&mut cx_transient).is_pending());
+    }
+
+    let idle1 = p1.drive_idle();
+    tokio::pin!(idle1);
+    let (w1_hits, w1_waker) = count_waker();
+    let mut cx1 = Context::from_waker(&w1_waker);
+    assert!(idle1.as_mut().poll(&mut cx1).is_pending());
+
+    {
+        let idle2 = p2.drive_idle();
+        tokio::pin!(idle2);
+        let (_w2_hits, w2_waker) = count_waker();
+        let mut cx2 = Context::from_waker(&w2_waker);
+        assert!(matches!(
+            idle2.as_mut().poll(&mut cx2),
+            Poll::Ready(Err(PublishError::IdleDriverActive))
+        ));
+    }
+
+    let before_w1 = w1_hits.0.load(Ordering::Relaxed);
+    let _ = close_tx.send(());
+    let res_ticket = timeout(Duration::from_secs(2), publisher.wait_ack(ticket)).await?;
+    assert!(matches!(res_ticket, Err(PublishError::Disconnected)));
+    assert!(w1_hits.0.load(Ordering::Relaxed) > before_w1);
+    assert!(matches!(
+        idle1.as_mut().poll(&mut cx1),
+        Poll::Ready(Err(PublishError::Disconnected))
+    ));
+    server.await??;
+    Ok(())
+}

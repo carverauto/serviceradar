@@ -12,7 +12,7 @@ use super::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum IoOwner {
-    Ticket(u64, u64),
+    Ticket(PublishTicket),
     Capacity(usize),
     Idle,
 }
@@ -28,20 +28,20 @@ impl PublisherInner {
     #[inline]
     pub(super) fn wake_ready_capacity_waiters(&mut self) {
         if !self.capacity_waiters.has_wakers()
-            || self.pending_writes.len() + 4 > self.pending_writes.capacity()
+            || !self.has_pending_write_headroom()
             || !self.slots.can_allocate()
         {
             return;
         }
-        let free = self.write_buf.len() - (self.write_end - self.write_start);
+        let free = self.free_write_bytes();
         self.capacity_waiters.wake_where(|needed| free >= needed);
     }
 
     #[inline]
     pub(super) fn wake_current_owner(&mut self) {
         match self.io_owner {
-            Some(IoOwner::Ticket(ot, og)) => {
-                self.slots.wake_slot(ot, og);
+            Some(IoOwner::Ticket(ticket)) => {
+                self.slots.wake_slot(ticket);
             }
             Some(IoOwner::Capacity(id)) => {
                 self.capacity_waiters.wake_slot(id);
@@ -78,8 +78,8 @@ impl PublisherInner {
         &mut self,
         ticket: PublishTicket,
     ) -> Option<Result<ConfirmedAck, PublishError>> {
-        let res = self.slots.take_done(ticket.token, ticket.generation)?;
-        if self.io_owner == Some(IoOwner::Ticket(ticket.token, ticket.generation)) {
+        let res = self.slots.take_done(ticket)?;
+        if self.io_owner == Some(IoOwner::Ticket(ticket)) {
             self.clear_owner();
         }
         self.wake_ready_capacity_waiters();
@@ -90,8 +90,11 @@ impl PublisherInner {
     }
 
     pub(super) fn release_owner(&mut self, ticket: PublishTicket) {
-        self.slots.clear_waker(ticket.token, ticket.generation);
-        if self.io_owner == Some(IoOwner::Ticket(ticket.token, ticket.generation)) {
+        if !self.slots.owns(ticket) {
+            return;
+        }
+        self.slots.clear_waker(ticket);
+        if self.io_owner == Some(IoOwner::Ticket(ticket)) {
             self.clear_owner();
         }
         if self.io_owner.is_none() {
@@ -100,10 +103,13 @@ impl PublisherInner {
     }
 
     pub(super) fn cancel(&mut self, ticket: PublishTicket) {
-        if self.io_owner == Some(IoOwner::Ticket(ticket.token, ticket.generation)) {
+        if !self.slots.owns(ticket) {
+            return;
+        }
+        if self.io_owner == Some(IoOwner::Ticket(ticket)) {
             self.clear_owner();
         }
-        if self.slots.cancel(ticket.token, ticket.generation) {
+        if self.slots.cancel(ticket) {
             self.wake_ready_capacity_waiters();
         }
         if self.io_owner.is_none() {
@@ -213,6 +219,7 @@ impl PublisherInner {
     }
 
     pub(super) fn release_idle(&mut self) {
+        self.idle_active = false;
         self.idle_waker = None;
         if self.io_owner == Some(IoOwner::Idle) {
             self.clear_owner();
@@ -230,11 +237,10 @@ impl PublisherInner {
         if let Some(res) = self.take_done_and_handoff(ticket) {
             return Poll::Ready(res);
         }
-        let key = (ticket.token, ticket.generation);
-        if self.slots.expected(key.0, key.1).is_none() {
+        if !self.slots.is_pending(ticket) {
             return Poll::Ready(Err(PublishError::UnexpectedAck));
         }
-        let me = IoOwner::Ticket(key.0, key.1);
+        let me = IoOwner::Ticket(ticket);
         if self.io_owner.is_none() {
             self.io_owner = Some(me);
             self.flush_pending = false;
@@ -249,7 +255,7 @@ impl PublisherInner {
                 && self.slots.in_flight() > 0
             {
                 self.coalesce_yielded = true;
-                if !self.slots.set_waker(key.0, key.1, cx.waker()) {
+                if !self.slots.set_waker(ticket, cx.waker()) {
                     self.clear_owner();
                     self.handoff_owner();
                     return Poll::Ready(Err(PublishError::UnexpectedAck));
@@ -263,7 +269,7 @@ impl PublisherInner {
             if let Some(res) = self.take_done_and_handoff(ticket) {
                 return Poll::Ready(res);
             }
-            if !self.slots.set_waker(key.0, key.1, cx.waker()) {
+            if !self.slots.set_waker(ticket, cx.waker()) {
                 self.clear_owner();
                 self.handoff_owner();
                 return Poll::Ready(Err(PublishError::UnexpectedAck));
@@ -274,7 +280,7 @@ impl PublisherInner {
             self.flush_pending = true;
             self.wake_current_owner();
         }
-        if !self.slots.set_waker(key.0, key.1, cx.waker()) {
+        if !self.slots.set_waker(ticket, cx.waker()) {
             return Poll::Ready(Err(PublishError::UnexpectedAck));
         }
         Poll::Pending

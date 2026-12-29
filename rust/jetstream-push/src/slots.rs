@@ -3,15 +3,30 @@
 
 //! Fixed-capacity, zero-allocation correlation slot table for in-flight publishes.
 
-use std::task::Waker;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    task::Waker,
+};
 
 use crate::client::{ConfirmedAck, PublishError, PublishTicket};
+
+static NEXT_TABLE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_table_id() -> u64 {
+    loop {
+        let id = NEXT_TABLE_ID.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
 
 /// Maximum inline byte length for `expected_stream` and `expected_domain`.
 pub const MAX_META_LEN: usize = 128;
 
 /// Tracks pending and completed JetStream publish acks without heap allocation.
 pub struct SlotTable {
+    id: u64,
     slots: Box<[Slot]>,
     max_in_flight: usize,
     mask: usize,
@@ -79,6 +94,7 @@ impl SlotTable {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Self {
+            id: next_table_id(),
             slots,
             max_in_flight,
             mask: cap - 1,
@@ -87,6 +103,11 @@ impl SlotTable {
             generation: 1,
             next_token: 1,
         }
+    }
+
+    #[inline]
+    pub fn owns(&self, ticket: PublishTicket) -> bool {
+        ticket.publisher_id == self.id
     }
 
     #[inline]
@@ -172,7 +193,14 @@ impl SlotTable {
         Ok(PublishTicket {
             token,
             generation: self.generation,
+            publisher_id: self.id,
         })
+    }
+
+    /// Returns whether `ticket` belongs to this table and is currently pending.
+    #[inline]
+    pub fn is_pending(&self, ticket: PublishTicket) -> bool {
+        self.owns(ticket) && self.expected(ticket.token, ticket.generation).is_some()
     }
 
     /// Returns the expected stream and optional domain for a pending slot.
@@ -208,9 +236,13 @@ impl SlotTable {
     }
 
     /// Registers or refreshes the waiter waker for a pending slot.
-    pub fn set_waker(&mut self, token: u64, generation: u64, waker: &Waker) -> bool {
-        let slot = &mut self.slots[(token as usize) & self.mask];
-        if !slot.matches(token, generation) || !matches!(slot.state, SlotState::Pending) {
+    pub fn set_waker(&mut self, ticket: PublishTicket, waker: &Waker) -> bool {
+        if !self.owns(ticket) {
+            return false;
+        }
+        let slot = &mut self.slots[(ticket.token as usize) & self.mask];
+        if !slot.matches(ticket.token, ticket.generation) || !matches!(slot.state, SlotState::Pending)
+        {
             return false;
         }
         match &slot.waker {
@@ -227,11 +259,14 @@ impl SlotTable {
     /// Takes the completed result from a slot and releases it back to `Empty`.
     pub fn take_done(
         &mut self,
-        token: u64,
-        generation: u64,
+        ticket: PublishTicket,
     ) -> Option<Result<ConfirmedAck, PublishError>> {
-        let slot = &mut self.slots[(token as usize) & self.mask];
-        if !slot.matches(token, generation) || !matches!(slot.state, SlotState::Done(_)) {
+        if !self.owns(ticket) {
+            return None;
+        }
+        let slot = &mut self.slots[(ticket.token as usize) & self.mask];
+        if !slot.matches(ticket.token, ticket.generation) || !matches!(slot.state, SlotState::Done(_))
+        {
             return None;
         }
         let SlotState::Done(result) = std::mem::replace(&mut slot.state, SlotState::Empty) else {
@@ -245,10 +280,14 @@ impl SlotTable {
         Some(result)
     }
 
-    /// Cancels and frees a slot matching the exact `(token, generation)`.
-    pub fn cancel(&mut self, token: u64, generation: u64) -> bool {
-        let slot = &mut self.slots[(token as usize) & self.mask];
-        if !slot.matches(token, generation) || matches!(slot.state, SlotState::Empty) {
+    /// Cancels and frees a slot matching the exact ticket.
+    pub fn cancel(&mut self, ticket: PublishTicket) -> bool {
+        if !self.owns(ticket) {
+            return false;
+        }
+        let slot = &mut self.slots[(ticket.token as usize) & self.mask];
+        if !slot.matches(ticket.token, ticket.generation) || matches!(slot.state, SlotState::Empty)
+        {
             return false;
         }
         let waker = slot.waker.take();
@@ -276,10 +315,14 @@ impl SlotTable {
         }
     }
 
-    /// Wakes the pending waiter registered on the exact `(token, generation)` slot.
-    pub fn wake_slot(&mut self, token: u64, generation: u64) -> bool {
-        let slot = &mut self.slots[(token as usize) & self.mask];
-        if !slot.matches(token, generation) || !matches!(slot.state, SlotState::Pending) {
+    /// Wakes the pending waiter registered on the exact ticket slot.
+    pub fn wake_slot(&mut self, ticket: PublishTicket) -> bool {
+        if !self.owns(ticket) {
+            return false;
+        }
+        let slot = &mut self.slots[(ticket.token as usize) & self.mask];
+        if !slot.matches(ticket.token, ticket.generation) || !matches!(slot.state, SlotState::Pending)
+        {
             return false;
         }
         if let Some(waker) = slot.waker.take() {
@@ -291,9 +334,13 @@ impl SlotTable {
     }
 
     /// Clears any registered waker for a pending slot while retaining the slot itself.
-    pub fn clear_waker(&mut self, token: u64, generation: u64) -> bool {
-        let slot = &mut self.slots[(token as usize) & self.mask];
-        if !slot.matches(token, generation) || !matches!(slot.state, SlotState::Pending) {
+    pub fn clear_waker(&mut self, ticket: PublishTicket) -> bool {
+        if !self.owns(ticket) {
+            return false;
+        }
+        let slot = &mut self.slots[(ticket.token as usize) & self.mask];
+        if !slot.matches(ticket.token, ticket.generation) || !matches!(slot.state, SlotState::Pending)
+        {
             return false;
         }
         if slot.waker.take().is_some() {
@@ -326,14 +373,20 @@ impl SlotTable {
 #[cfg(test)]
 mod tests {
     use super::SlotTable;
-    use crate::client::{ConfirmedAck, PublishError};
+    use crate::client::{ConfirmedAck, PublishError, PublishTicket};
 
     #[test]
     fn slot_table_rejects_collision_and_stale_generation() {
         let mut table = SlotTable::new(2);
+        let mut other = SlotTable::new(2);
         assert_eq!(table.capacity(), 2);
         let t1 = table.allocate(b"metrics", Some(b"hub")).unwrap();
         let t2 = table.allocate(b"metrics", None).unwrap();
+        let foreign = other.allocate(b"metrics", None).unwrap();
+        assert_ne!(t1, foreign);
+        assert!(!table.owns(foreign));
+        assert!(!table.is_pending(foreign));
+        assert!(!table.cancel(foreign));
         assert!(matches!(
             table.allocate(b"metrics", None),
             Err(PublishError::QueueFull)
@@ -352,14 +405,13 @@ mod tests {
         };
         assert!(!table.resolve(t1.token, t1.generation + 1, Ok(stale_ack)));
         assert!(table.resolve(t1.token, t1.generation, Ok(good_ack)));
-        assert_eq!(
-            table.take_done(t1.token, t1.generation).unwrap().unwrap(),
-            good_ack
-        );
+        assert!(table.take_done(foreign).is_none());
+        assert_eq!(table.take_done(t1).unwrap().unwrap(), good_ack);
         assert_eq!(table.in_flight(), 1);
-        assert!(table.cancel(t2.token, t2.generation));
-        assert!(!table.cancel(t2.token, t2.generation));
+        assert!(table.cancel(t2));
+        assert!(!table.cancel(t2));
         assert_eq!(table.in_flight(), 0);
+        assert!(other.cancel(foreign));
     }
 
     #[test]
@@ -370,11 +422,11 @@ mod tests {
         table.fail_all(|| PublishError::Disconnected);
         assert_eq!(table.in_flight(), 2);
         assert!(matches!(
-            table.take_done(t1.token, t1.generation),
+            table.take_done(t1),
             Some(Err(PublishError::Disconnected))
         ));
         assert!(matches!(
-            table.take_done(t2.token, t2.generation),
+            table.take_done(t2),
             Some(Err(PublishError::Disconnected))
         ));
         assert_eq!(table.in_flight(), 0);
@@ -399,6 +451,7 @@ mod tests {
         }
 
         let mut table = SlotTable::new(4);
+        let mut other = SlotTable::new(4);
         let c1 = Arc::new(Counter(AtomicUsize::new(0)));
         let c2 = Arc::new(Counter(AtomicUsize::new(0)));
         let w1 = Waker::from(c1.clone());
@@ -406,45 +459,53 @@ mod tests {
 
         let t1 = table.allocate(b"metrics", None).unwrap();
         let t2 = table.allocate(b"metrics", None).unwrap();
+        let foreign = other.allocate(b"metrics", None).unwrap();
         assert_eq!(table.waker_count, 0);
         assert!(!table.wake_any_pending());
         assert_eq!(c1.0.load(Ordering::Relaxed), 0);
 
-        assert!(table.set_waker(t1.token, t1.generation, &w1));
-        assert!(table.set_waker(t1.token, t1.generation, &w1));
+        assert!(!table.set_waker(foreign, &w2));
+        assert!(table.set_waker(t1, &w1));
+        assert!(table.set_waker(t1, &w1));
         assert_eq!(table.waker_count, 1);
-        assert!(table.set_waker(t2.token, t2.generation, &w2));
+        assert!(table.set_waker(t2, &w2));
         assert_eq!(table.waker_count, 2);
 
         // Replacing an existing waker keeps count unchanged.
-        assert!(table.set_waker(t1.token, t1.generation, &w2));
+        assert!(table.set_waker(t1, &w2));
         assert_eq!(table.waker_count, 2);
-        assert!(table.set_waker(t1.token, t1.generation, &w1));
+        assert!(table.set_waker(t1, &w1));
         assert_eq!(table.waker_count, 2);
 
         // Clearing t1's waker retains the slot while wake_any_pending skips to t2.
-        assert!(table.clear_waker(t1.token, t1.generation));
-        assert!(!table.clear_waker(t1.token, t1.generation));
+        assert!(!table.clear_waker(foreign));
+        assert!(table.clear_waker(t1));
+        assert!(!table.clear_waker(t1));
         assert_eq!(table.waker_count, 1);
-        assert!(table.expected(t1.token, t1.generation).is_some());
+        assert!(table.is_pending(t1));
         assert!(table.wake_any_pending());
         assert_eq!(c1.0.load(Ordering::Relaxed), 0);
         assert_eq!(c2.0.load(Ordering::Relaxed), 1);
 
         // Re-register t1 and verify wake_slot consumes it once.
-        assert!(table.set_waker(t1.token, t1.generation, &w1));
+        assert!(table.set_waker(t1, &w1));
         assert_eq!(table.waker_count, 2);
-        assert!(!table.wake_slot(t1.token, t1.generation + 1));
-        assert!(table.wake_slot(t1.token, t1.generation));
-        assert!(!table.wake_slot(t1.token, t1.generation));
+        assert!(!table.wake_slot(foreign));
+        assert!(!table.wake_slot(PublishTicket {
+            generation: t1.generation + 1,
+            ..t1
+        }));
+        assert!(table.wake_slot(t1));
+        assert!(!table.wake_slot(t1));
         assert_eq!(table.waker_count, 1);
         assert_eq!(c1.0.load(Ordering::Relaxed), 1);
 
-        assert!(table.cancel(t2.token, t2.generation));
+        assert!(table.cancel(t2));
         assert_eq!(c2.0.load(Ordering::Relaxed), 2);
-        assert!(table.cancel(t1.token, t1.generation));
+        assert!(table.cancel(t1));
         assert_eq!(c1.0.load(Ordering::Relaxed), 1);
         assert_eq!(table.waker_count, 0);
+        assert!(other.cancel(foreign));
     }
 
     #[test]
@@ -457,7 +518,7 @@ mod tests {
         assert!(!table.can_allocate());
 
         // Free slot t2, leaving t1 occupied right at next_token % mask.
-        assert!(table.cancel(t2.token, t2.generation));
+        assert!(table.cancel(t2));
         assert!(table.in_flight() < table.capacity());
         assert!(!table.can_allocate());
         assert!(matches!(
@@ -466,13 +527,13 @@ mod tests {
         ));
 
         // Freeing the head-of-line slot restores allocation capacity.
-        assert!(table.cancel(t1.token, t1.generation));
+        assert!(table.cancel(t1));
         assert!(table.can_allocate());
         let t5 = table.allocate(b"metrics", None).unwrap();
         assert!(t5.token > t4.token);
-        assert!(table.cancel(t3.token, t3.generation));
-        assert!(table.cancel(t4.token, t4.generation));
-        assert!(table.cancel(t5.token, t5.generation));
+        assert!(table.cancel(t3));
+        assert!(table.cancel(t4));
+        assert!(table.cancel(t5));
         assert_eq!(table.in_flight(), 0);
     }
 
@@ -486,12 +547,12 @@ mod tests {
         assert!(!table.can_allocate());
         let err = table.allocate(b"metrics", None).unwrap_err();
         assert!(matches!(err, PublishError::QueueFull));
-        assert!(table.cancel(t1.token, t1.generation));
+        assert!(table.cancel(t1));
         assert!(table.can_allocate());
         let t4 = table.allocate(b"metrics", None).unwrap();
-        assert!(table.cancel(t2.token, t2.generation));
-        assert!(table.cancel(t3.token, t3.generation));
-        assert!(table.cancel(t4.token, t4.generation));
+        assert!(table.cancel(t2));
+        assert!(table.cancel(t3));
+        assert!(table.cancel(t4));
         assert_eq!(table.in_flight(), 0);
     }
 }
