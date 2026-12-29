@@ -41,7 +41,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       "4" => "Disconnected",
       "5" => "Others"
     },
-    (@syno <> ".1.8.0") => %{"1" => "Normal", "2" => "Overheating"},
+    (@syno <> ".1.8.0") => @normal,
     (@disk <> ".5") => %{
       "1" => "Normal",
       "2" => "Initialized",
@@ -101,7 +101,8 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       "1" => "Abnormal",
       "2" => "Disconnected",
       "3" => "Empty"
-    }
+    },
+    (@syno <> ".109.1.1.2") => %{"1" => "Unknown", "2" => "Up", "3" => "Down"}
   }
 
   @units %{
@@ -111,21 +112,41 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
     (@disk <> ".6") => "°C",
     (@raid <> ".4") => "bytes",
     (@raid <> ".5") => "bytes",
+    (@syno <> ".4.2.11.0") => "°C",
+    (@syno <> ".4.2.12.1.0") => "%",
+    (@syno <> ".4.2.21.1.0") => "W",
+    (@syno <> ".4.3.6.1.0") => "s",
+    (@syno <> ".4.5.1.1.0") => "V",
     (@syno <> ".101.1.1.8") => "%",
     (@syno <> ".101.1.1.9") => "%",
     (@syno <> ".101.1.1.10") => "%",
     (@syno <> ".101.1.1.11") => "%",
     (@syno <> ".101.1.1.12") => "bytes",
     (@syno <> ".101.1.1.13") => "bytes",
+    (@syno <> ".101.1.1.19") => "µs",
+    (@syno <> ".101.1.1.20") => "µs",
     (@syno <> ".102.1.1.8") => "%",
     (@syno <> ".102.1.1.9") => "%",
     (@syno <> ".102.1.1.10") => "%",
     (@syno <> ".102.1.1.11") => "%",
     (@syno <> ".102.1.1.12") => "bytes",
     (@syno <> ".102.1.1.13") => "bytes",
+    (@syno <> ".102.1.1.15") => "µs",
+    (@syno <> ".102.1.1.16") => "µs",
+    (@syno <> ".103.1.1.10") => "%",
+    (@syno <> ".103.1.1.11") => "%",
+    (@syno <> ".104.1.1.8") => "IOPS",
+    (@syno <> ".104.1.1.9") => "IOPS",
+    (@syno <> ".104.1.1.19") => "MB",
     (@syno <> ".106.7.0") => "kB/s",
     (@syno <> ".106.8.0") => "µs",
+    (@syno <> ".109.1.1.3") => "Mbit/s",
+    (@syno <> ".111.1.1.3") => "%",
+    (@syno <> ".111.1.1.4") => "%",
+    (@syno <> ".111.2.1.3") => "commands/s",
     (@syno <> ".111.2.1.4") => "µs",
+    (@syno <> ".111.3.1.3") => "packets/s",
+    (@syno <> ".111.3.1.4") => "µs",
     (@storage <> ".4") => "bytes",
     (@storage <> ".5") => "allocation units",
     (@storage <> ".6") => "allocation units"

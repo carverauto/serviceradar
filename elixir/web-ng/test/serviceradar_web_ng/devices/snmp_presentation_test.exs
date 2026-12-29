@@ -89,6 +89,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
   test "Synology states depend on the object and preserve even unrecognized codes" do
     cases = [
       {"1.5.4.0", "", 1, ~w(Available Unavailable Connecting Disconnected Others)},
+      {"1.8.0", "", 1, ~w(Normal Failed)},
       {"2.1.1.5.7", "7", 6, ["Disconnected"]},
       {"3.1.1.3.7", "7", 13,
        [
@@ -106,7 +107,8 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
       {"105.1.1.4.7", "7", 1, ~w(Normal Poor Disconnected)},
       {"106.3.0", "", 1, ~w(Enabled Disabled)},
       {"106.5.0", "", 0, ~w(Normal Warning Critical Upgrading Processing)},
-      {"106.6.0", "", 0, ~w(Normal Abnormal Disconnected Empty)}
+      {"106.6.0", "", 0, ~w(Normal Abnormal Disconnected Empty)},
+      {"109.1.1.2.7", "7", 1, ~w(Unknown Up Down)}
     ]
 
     for {suffix, index, first, labels} <- cases,
@@ -114,6 +116,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
       value = Integer.to_string(code)
       fact = %{@used | oid: ".1.3.6.1.4.1.6574." <> suffix, oid_index: index, value: value}
       assert %{value: ^value, state: ^state, unit: nil} = reading(fact, [])
+      assert %{value: ^value, state: nil, unit: nil} = reading(%{fact | data_type: "string"}, [])
     end
   end
 
@@ -131,12 +134,42 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
     end
   end
 
-  test "heartbeat and SMB command measurements retain their native scale" do
-    cases = [{"106.7.0", "", "kB/s"}, {"106.8.0", "", "µs"}, {"111.2.1.4.3", "3", "µs"}]
+  test "Synology documented measurements retain their native scale and preserve undocumented ones" do
+    cases = [
+      {"4.2.11.0", "", "float", "°C"},
+      {"4.2.12.1.0", "", "float", "%"},
+      {"4.2.21.1.0", "", "float", "W"},
+      {"4.3.6.1.0", "", "gauge", "s"},
+      {"4.5.1.1.0", "", "float", "V"},
+      {"4.3.1.1.0", "", "float", nil},
+      {"101.1.1.17.3", "3", "counter", nil},
+      {"101.1.1.18.3", "3", "counter", nil},
+      {"101.1.1.19.3", "3", "gauge", "µs"},
+      {"101.1.1.20.3", "3", "gauge", "µs"},
+      {"102.1.1.15.3", "3", "gauge", "µs"},
+      {"102.1.1.16.3", "3", "gauge", "µs"},
+      {"103.1.1.10.3", "3", "gauge", "%"},
+      {"103.1.1.11.3", "3", "gauge", "%"},
+      {"104.1.1.8.3", "3", "gauge", "IOPS"},
+      {"104.1.1.9.3", "3", "gauge", "IOPS"},
+      {"104.1.1.10.3", "3", "gauge", nil},
+      {"104.1.1.19.3", "3", "gauge", "MB"},
+      {"106.7.0", "", "gauge", "kB/s"},
+      {"106.8.0", "", "gauge", "µs"},
+      {"107.1.1.3.3", "3", "gauge", nil},
+      {"109.1.1.3.3", "3", "gauge", "Mbit/s"},
+      {"111.1.1.3.3", "3", "gauge", "%"},
+      {"111.1.1.4.3", "3", "gauge", "%"},
+      {"111.2.1.3.3", "3", "gauge", "commands/s"},
+      {"111.2.1.4.3", "3", "gauge", "µs"},
+      {"111.3.1.3.3", "3", "gauge", "packets/s"},
+      {"111.3.1.4.3", "3", "gauge", "µs"}
+    ]
 
-    for {suffix, index, unit} <- cases do
-      fact = %{@used | oid: "1.3.6.1.4.1.6574." <> suffix, oid_index: index, value: "0"}
+    for {suffix, index, type, unit} <- cases do
+      fact = %{@used | oid: "1.3.6.1.4.1.6574." <> suffix, oid_index: index, data_type: type, value: "0"}
       assert %{unit: ^unit, value: "0", state: nil} = reading(fact, [])
+      assert %{unit: nil, value: "0", state: nil} = reading(%{fact | data_type: "string"}, [])
     end
   end
 
