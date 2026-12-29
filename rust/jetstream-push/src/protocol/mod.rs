@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure sans-I/O, zero-allocation NATS wire protocol encoders and parsers.
+//! Sans-I/O NATS wire protocol encoders and parsers.
 
 mod auth;
 mod frame;

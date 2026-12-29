@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Zero-allocation RFC 8259 JSON scanner primitives for borrowed NATS payloads.
+//! RFC 8259 JSON scanner primitives for borrowed NATS payloads.
 
 use std::borrow::Cow;
 

@@ -10,7 +10,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use super::{ProtocolError, json::write_json_escaped};
 use crate::client::AuthConfig;
 
-/// Encodes a NATS `CONNECT {...}\r\n` command into `buf`.
+/// Appends one NATS `CONNECT {...}\r\n` command to `buf`.
+/// On error the buffer is unchanged and can be reused for a retry.
 pub fn write_connect(
     buf: &mut BytesMut,
     auth: &AuthConfig,
