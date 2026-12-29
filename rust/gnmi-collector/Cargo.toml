@@ -1,0 +1,36 @@
+[package]
+name = "serviceradar-gnmi-collector"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+async-nats = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+prost = { workspace = true }
+prost-types = { workspace = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
+serviceradar-metric-proto = { path = "../metric-proto" }
+serviceradar-telemetry-proto = { path = "../telemetry-proto" }
+tokio = { workspace = true, features = ["rt", "macros", "net", "time"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["tls-aws-lc"] }
+tonic-prost = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[build-dependencies]
+tonic-prost-build = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+hegeltest = { workspace = true }
+rcgen = { workspace = true }
+tempfile = { workspace = true }
+
+[[bench]]
+name = "projection"
+harness = false

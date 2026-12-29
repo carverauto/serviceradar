@@ -80,17 +80,31 @@ The collector SHALL publish single-target binary batches on authorized `metrics.
 - **WHEN** a component attempts to publish outside its assignments or administer streams
 - **THEN** the broker denies the operation
 
-### Requirement: Transport selection by measurement
-The collector SHALL use automatic transport selection with portable readiness I/O fallback at runtime, without an operator-facing backend override, and SHALL evaluate a Linux io_uring adapter via explicit selection in the comparison harness under the same TLS, gRPC, mapping and PubAck workload before selecting a platform default.
+### Requirement: Portable TCP transport
+The collector SHALL use portable TCP with verified TLS, negotiated HTTP/2 ALPN, and bounded flow-control windows, without Linux io_uring or a backend-selection surface.
 
-#### Scenario: Restricted runtime
-- **WHEN** the collector starts on a runtime where io_uring setup is unavailable
-- **THEN** automatic selection falls back to portable readiness I/O and reports the active backend without requesting extra privileges
+#### Scenario: Verified TLS and ALPN h2
+- **WHEN** the collector dials an assigned target over portable TCP
+- **THEN** it verifies the server certificate against the configured server name and trust roots, requires negotiated HTTP/2 ALPN, and fails closed without connecting on verification failure
 
-#### Scenario: Harness backend reporting
-- **WHEN** the comparison harness runs a paired benchmark selecting portable readiness I/O and Linux io_uring
-- **THEN** each run reports the actual active backend and a run that falls back to portable readiness I/O is never counted as io_uring
+#### Scenario: Cancellation and reconnect
+- **WHEN** an active subscription step is cancelled or fails before completion
+- **THEN** the existing session is discarded so subsequent steps fail closed and a replacement subscription opens cleanly with a fresh snapshot and sync without leaking stale data from the cancelled session
 
-#### Scenario: Cancellation with pending I/O
-- **WHEN** a session closes while the kernel still holds an operation
-- **THEN** buffers remain unavailable for reuse until final completion and no late data reaches the replacement session
+### Requirement: Operator interface graph integration
+The platform SHALL expose persisted gNMI interface metrics to Device details > Interfaces charts, favorites, and interface drilldown through a shared authorized API and SRQL without computing rates in the collector or double-counting SNMP.
+
+#### Scenario: Unambiguous interface source and rate rendering
+- **WHEN** persisted `metric_type = "gnmi"` counter and MTU series match a device interface unambiguously by exact device-scoped name
+- **THEN** charts preserve slash-containing interface keys without inventing an `ifIndex`, label telemetry source and freshness, derive inbound and outbound bits per second from exact cumulative deltas over positive elapsed device time, show utilization only with trustworthy speed, and display MTU as a gauge
+
+#### Scenario: Rate discontinuity suppression
+- **WHEN** consecutive gNMI counter observations span a counter reset, gap, reconnect, or source switch
+- **THEN** query-time rate derivation suppresses the segment rather than fabricating rates across the discontinuity
+
+### Requirement: Reproducible synthetic capacity validation
+The platform SHALL validate gNMI collection, JetStream delivery, writer ingestion, and query capacity with reproducible synthetic workloads before publishing sizing guidance while preserving JetStream-first ingestion and the exclusive telemetry backend.
+
+#### Scenario: Staged synthetic sizing benchmark
+- **WHEN** sizing runs exercise synthetic devices across worker, collector, JetStream file storage with replication and real PubAck, telemetry writer, active warehouse or CNPG fallback, and concurrent SRQL graph queries
+- **THEN** published working capacity reflects the largest repeated run with zero loss and no growing lag within the latency budget alongside headroom, limits, recovery catch-up, and storage growth without private or live data

@@ -42,6 +42,7 @@ members = [
     "rust/ownership-index",
     "rust/powerdns",
     "rust/flow-collector",
+    "rust/gnmi-collector",
     "rust/srql",
     "integration_tests/srql",
     "integration_tests/srql_parity",

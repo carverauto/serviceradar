@@ -7037,6 +7037,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "serviceradar-gnmi-collector"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-nats",
+ "base64 0.23.1",
+ "bytes",
+ "criterion",
+ "hegeltest",
+ "http",
+ "prost",
+ "prost-types",
+ "rcgen",
+ "rustls",
+ "serviceradar-metric-proto",
+ "serviceradar-telemetry-proto",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "uuid",
+]
+
+[[package]]
 name = "serviceradar-integration-db"
 version = "0.1.0"
 dependencies = [

@@ -196,52 +196,112 @@ offsets or unique tags. Verify this limit on both backends. The profile
 does not create SNMP facts or sysmon interface state. Reuse normal writer
 retry, commit, candidate publication and dead-letter ordering.
 
-## 6. Measure Linux io_uring in the first vertical slice
+## 6. Portable TCP transport and io_uring qualification outcome
 
-Build two interchangeable socket adapters for the same Rust gRPC client.
-Use a portable readiness baseline (epoll on Linux) and a Linux io_uring
-adapter with a ring per worker, batched submissions and completions,
-worker-owned buffer pools and cancellation tracked through final completion.
-Use an owned-buffer transport below rustls and h2. Account for any copies
-needed by AsyncRead rather than assuming a readiness interface lends a
-buffer to the kernel beyond a poll. Exercise short reads, partial writes,
-cancellation races, buffer exhaustion and reconnect. Feature-probe under
-the deployment policy at startup, use automatic selection with portable
-fallback when io_uring is unavailable, and report the active adapter. Do
-not expose an operator-facing backend override or explicit io_uring startup
-failure mode; keep explicit adapter selection scoped to the comparison
-harness. No privileged container or kernel policy changes.
+The collector uses portable TCP only through `tonic::transport::Endpoint::connect`
+on Tokio's portable readiness I/O, with `TCP_NODELAY`, rustls using AWS-LC,
+verified TLS server name and trust roots, negotiated HTTP/2 ALPN, bounded
+HTTP/2 connection and stream flow-control windows, and explicit connect/setup
+and publish deadlines. There is no multi-backend transport abstraction,
+operator-facing backend override, or privileged container/kernel policy
+requirement.
 
-Longshore's longshore_tls separates handshake setup from caller-buffer record
-processing. longshore_stream drives plain and TLS operations through Io.
-Its add-http2 design proposes per-stream rings and returning flow credit as
-borrowed ranges are released. Apply that ownership rule at the gRPC message
-boundary. Check the actual HTTP/2 implementation and ALPN support again
-at implementation time. The merged design alone supplies no client crate.
-Evaluate Longshore's UringIo for the socket adapter without forking TLS
-or implementing HPACK. File direct I/O has no file here. AF_XDP would put
-TCP transport responsibilities below the existing TLS and HTTP/2 stack
-into scope without evidence of a packet bottleneck.
+A paired Linux ARM64 comparison prototype that evaluated a worker-owned
+`io_uring` socket adapter against portable TCP under identical synthetic
+TLS, gRPC, borrowed projection and real JetStream PubAck load failed both
+the CPU/point and tail-latency qualification gates (which required at least
+10% lower median CPU/point at matched throughput with no more than 5% p99
+regression). Consequently, `io_uring` was rejected and removed from the
+collector, and portable TCP is the sole transport across platforms.
 
-On Linux ARM64, compare identical synthetic TLS streams through real
-JetStream PubAcks with one and multiple cores, few busy and many quiet
-targets, bursts and a throttled broker. Repeat on x86-64 before selecting
-defaults there. Hold core budget, peer, certificates, load, batching and
-broker settings fixed. Select the portable and Linux io_uring adapters
-explicitly inside the comparison harness, report the actual active backend
-for every run, and fail or discard any run that falls back to portable
-readiness I/O rather than counting it as io_uring. Use at least five paired
-runs after warmup. Record the active backend, acknowledged points/core/s,
-CPU/point, syscalls, allocations and copied bytes/point, peak retained
-memory, p50/p99 receipt-to-PubAck, gaps, retries and stored row parity.
-Separate handshake, transport, mapping and broker costs. Require zero steady-state heap allocations in the warmed borrowed
-mapping loop with reserved output capacity. Measure the complete path
-separately. Proposed default threshold per platform is at least 10% lower
-median CPU/point at matched throughput with no more than 5% p99 regression,
-no extra loss or ownership errors, and the same memory cap. Otherwise keep
-the portable default. No throughput result is assumed.
+Longshore's buffer-ownership rule still applies at the gRPC message and
+`MetricBatch` boundary: borrow complete deframed protobuf slices, encode
+directly into reserved worker-local storage, and require zero steady-state
+heap allocations in the warmed borrowed mapping loop. Longshore's TLS and
+HTTP/2 interfaces can be revisited if a future release exposes negotiated
+ALPN and a suitable HTTP/2 client interface without forking TLS or
+reimplementing HPACK.
 
-## 7. Rollout and rollback
+Verify the borrowed protobuf projection and `MetricBatch` encoding path
+with Hegel property tests against an independent generated-prost oracle
+and Criterion benchmarks over synthetic inputs constructed outside timing
+loops, alongside zero-allocation checks and real JetStream integration
+tests covering verified TLS, sync, PubAck confirmation, cancellation and
+reconnect. Loom applies only when there is production shared
+synchronization to model. The portable single-worker path introduces no
+custom concurrency or shared mutable state, so no vacuous Loom model is
+added. TLA+ applies later at the cross-worker assignment/generation
+handoff if warranted.
+
+## 7. Operator data use and interface graphs
+
+A synthetic OpenConfig observation such as
+`/interfaces/interface[name=port/1]/state/counters/in-octets` with device
+timestamp `observed_at_unix_nano` and typed cumulative `uint64` counter maps
+through binary `MetricBatch` into the existing `timeseries_metrics` table
+with `metric_type = "gnmi"`, `metric_name = "gnmi.interface.in_octets"`,
+`device_id`, `interface = "port/1"`, and the exact decimal `raw_value` in
+metadata. No new metric schema or direct database write path is added.
+
+Later UI and query stages add `gnmi` as a telemetry source on existing
+`Device details > Interfaces` charts, favorites, and interface drilldown
+through the shared authorized HTTP/JSON API and SRQL rather than a
+LiveView-only query path. Because `InterfaceLive.MetricsQuery` currently
+selects `:snmp` or `:sysmon` by `if_index`, gNMI resolution matches the
+device-scoped `interface` tag to inventory interface identity only when the
+exact match is unambiguous and preserves slash-containing keys verbatim.
+Never invent an `ifIndex` for a gNMI series and never double-count SNMP and
+gNMI traffic for the same interface.
+
+Interface tables and charts label the active telemetry source and
+observation freshness. Inbound and outbound bits per second are derived at
+query time from exact cumulative counter deltas over positive elapsed device
+time, never inside the collector. Suppress rate computation across counter
+resets, gaps, reconnects, or source switches rather than fabricating zero or
+negative spikes. Render utilization only when trustworthy interface speed is
+present, and render MTU as a gauge. Acceptance for this stage includes
+user-visible query and graph parity checks comparing decoded JetStream
+`MetricBatch` payloads, persisted `timeseries_metrics` rows, SRQL responses,
+and rendered `Device details > Interfaces` charts.
+
+## 8. Reproducible synthetic capacity validation
+
+Before publishing production sizing guidance, measure capacity with
+published, reproducible synthetic workloads rather than private or live
+system data. Size offered load as
+`points/s = devices * interfaces * sampled leaves / period`, plus an explicit
+burst and `ON_CHANGE` allowance.
+
+Publish the synthetic generator version, seed, workload parameters, run
+commands, resource limits, broker and storage settings, warmup duration,
+and per-run results. Cover one and multiple workers, a few busy targets,
+many quiet targets, bursts, and a throttled broker.
+
+Scale measurements in isolated stages so each bottleneck is observable on
+its own:
+1. Measure devices per worker and per independent collector process.
+2. Measure independent collectors per JetStream deployment under real
+   `PubAck` confirmation, configured batch size, file storage, and
+   replication.
+3. Isolate the telemetry writer, StarRocks warehouse, CNPG fallback, and
+   concurrent SRQL graph load separately.
+
+Report sustained throughput, p99 end-to-end latency, drops, consumer lag and
+backlog, catch-up time across outage and recovery, storage growth,
+retention, compaction impact, and concurrent query latency. Define working
+capacity as the largest repeated run with zero loss and no growing lag
+within a stated latency budget, and publish headroom alongside observed
+limits. This specification records the validation plan only and does not
+claim a production sizing result.
+
+Apply dimension and interval budgets, batching, rollups, or retention tuning
+before architectural changes. Keep JetStream-first ingestion and the
+exclusive telemetry backend (StarRocks when enabled, CNPG otherwise). Any
+alternate broker or store requires separately approved evidence of a proven
+bottleneck plus equivalent replay, durability, observability, and
+authorization guarantees.
+
+## 9. Rollout and rollback
 
 Deploy the compatible writer and reconciled grants first. Enable one
 assignment, confirm fresh target-specific rows through SRQL and the active
