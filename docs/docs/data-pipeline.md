@@ -374,10 +374,14 @@ on the worker `LocalSet` using zero-allocation slot and slice APIs:
   `Content-Type`, `Sr-Otlp-Signal`, `Sr-Ingest-Identity`, and `Sr-Device-Id` in
   `rust/otel`, or `Content-Type: application/x-serviceradar-flow-batch-v1` in
   `rust/flow-collector`).
-- **Preserved durability and security invariants**: Enforces `PubAck`
-  confirmation, `Nats-Msg-Id` deduplication (`IngressIdGenerator`),
+- **Preserved durability and security invariants**: Requires a `PubAck` with a
+  positive sequence number and enforces `Nats-Msg-Id` deduplication (`IngressIdGenerator`),
   `Nats-Expected-Stream` verification, `Resumption::disabled()` TLS/mTLS with
   STARTTLS plaintext injection guards, and automatic stream recovery.
+- **Connection recovery**: The shared `PushClient` reconnects on transport
+  and protocol errors. It cancels outstanding publish tickets before reconnecting
+  so the new connection can reuse their slots. Each DNS lookup has its own
+  `connect_timeout` budget.
 - **Control-plane separation**: Non-publish paths (NATS KV watches, request-reply
   credential redemption, and JetStream pull consumers such as RUM policy
   watches or correlation subscribers) continue using `async_nats::Client`.
