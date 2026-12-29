@@ -320,7 +320,12 @@ The base chart defaults the core control plane, shared ingest workers, datasvc,
 and NATS to three replicas. The `demo` overlay
 (`helm/serviceradar/values-demo.yaml` in the ServiceRadar repository; it is not
 shipped in the published chart) repeats that validated topology and adds
-demo-specific external ingest settings. Its effective replica layout is:
+demo-specific external ingest settings. Core connects to the NATS service
+in the release namespace using TLS and its chart-managed credentials for
+JetStream provisioning. The Rust telemetry writer uses its own NATS identity
+for ingestion.
+
+The demo overlay sets the following replica counts.
 
 - `core.replicas=3`
 - `webNg.replicas=3`
