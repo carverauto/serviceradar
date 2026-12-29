@@ -414,3 +414,62 @@ fn sflow_special_format_interfaces_normalize_to_null_without_dead_lettering() {
     let (res, _) = run(transform_flows, "flows.raw.netflow", &netflow);
     assert_eq!(reason(&res), "flow_field_out_of_range");
 }
+
+#[test]
+fn skippable_text_and_malformed_attributed_envelopes_dead_letter() {
+    let valid_flow = netflow(&[(9, 100), (10, 1)]);
+
+    let mut missing_flow = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut missing_flow);
+    pb::str(4, "agent.example.com", &mut missing_flow);
+
+    let mut empty_flow = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut empty_flow);
+    pb::bytes(2, b"", &mut empty_flow);
+
+    let mut text_nested_flow = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut text_nested_flow);
+    pb::bytes(2, b"\t{\"id\":1}", &mut text_nested_flow);
+
+    let mut bad_attr_submsg = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut bad_attr_submsg);
+    pb::bytes(2, &valid_flow, &mut bad_attr_submsg);
+    pb::bytes(3, &[0x12, 0x02, 0xff, 0xfe], &mut bad_attr_submsg);
+
+    let mut wrong_event_type = Vec::new();
+    pb::str(1, "host_slice_flow", &mut wrong_event_type);
+    pb::bytes(2, &valid_flow, &mut wrong_event_type);
+
+    let mut wrong_flow_wire_type = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut wrong_flow_wire_type);
+    pb::uint(2, 1, &mut wrong_flow_wire_type);
+
+    let cases: &[&[u8]] = &[
+        b"\t{\"id\":1}",
+        b"\r{ab}",
+        b"  ",
+        b"{|",
+        b"Hi",
+        b" \"H\"",
+        b"\n\x08{\"id\":1}",
+        &missing_flow,
+        &empty_flow,
+        &text_nested_flow,
+        &bad_attr_submsg,
+        &wrong_event_type,
+        &wrong_flow_wire_type,
+    ];
+    for payload in cases {
+        let mut outputs = TransformOutputs::default();
+        let (res, mut sinks) =
+            run_with_outputs(transform_flows, "flows.raw.netflow", payload, &mut outputs);
+        assert_eq!(reason(&res), "invalid_flow_protobuf");
+        assert_eq!(
+            sink_for(&mut sinks, TableId::OcsfNetworkActivity)
+                .unwrap()
+                .row_count(),
+            0
+        );
+        assert!(outputs.is_empty());
+    }
+}

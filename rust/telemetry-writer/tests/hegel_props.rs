@@ -33,6 +33,7 @@ use serviceradar_telemetry_writer::arena::{
 };
 use serviceradar_telemetry_writer::coalescer::{BisectionPlan, MessageBatchTracker, MessageState};
 use serviceradar_telemetry_writer::tables::{DatasetId, TableId};
+use serviceradar_telemetry_writer::transforms::flows::FLOW_BATCH_CONTENT_TYPE;
 use serviceradar_telemetry_writer::transforms::{
     MessageView, TransformContext, TransformOutcome, TransformOutputs, deterministic_uuid_v7,
     dispatch_dataset, extract_leaf_source_header,
@@ -363,7 +364,7 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
     let payload = tc.draw(gs::binary().max_size(256));
     let (dataset, subject) = tc.draw(gs::sampled_from(DATASETS));
 
-    let (outcome, total_rows, outputs) = dispatch_wire(dataset, subject, &payload);
+    let (outcome, total_rows, outputs) = dispatch_wire(dataset, subject, &payload, None);
     match outcome {
         TransformOutcome::Stored => {
             assert!(total_rows > 0 || !outputs.is_empty());
@@ -391,24 +392,58 @@ fn raw_flow_text_cannot_publish_rows_or_interface_state(tc: TestCase) {
         "flows.raw.ipfix",
         "flows.raw.example",
     ]));
-    let bytes = tc.draw(gs::integers::<u32>());
-    let interface = tc.draw(gs::integers::<u16>().min_value(1));
-    let prefix = tc.draw(gs::sampled_from(&["", "  ", "\r\n", "\t"]));
-    let text = format!(
-        r#"{prefix}{{"timestamp":1750000000,"bytes":{bytes},"input_snmp":{interface},"sampler_address":"192.0.2.1"}}"#
-    );
-    let (outcome, rows, outputs) = dispatch_wire(DatasetId::Flows, subject, text.as_bytes());
-    assert_eq!(rows, 0);
-    assert!(outputs.is_empty());
-    assert!(
-        matches!(outcome, TransformOutcome::DeadLetter { reason, .. } if reason == "invalid_flow_protobuf")
-    );
+    let prefix = tc.draw(gs::sampled_from(&["", " ", "  ", "\r", "\r\n", "\t", "\n"]));
+    let text = match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => {
+            let bytes = tc.draw(gs::integers::<u32>());
+            let interface = tc.draw(gs::integers::<u16>().min_value(1));
+            format!(
+                r#"{prefix}{{"timestamp":1750000000,"bytes":{bytes},"input_snmp":{interface},"sampler_address":"192.0.2.1"}}"#
+            )
+        }
+        1 => {
+            let id = tc.draw(gs::integers::<u8>().max_value(9));
+            format!(r#"{prefix}{{"id":{id}}}"#)
+        }
+        2 => {
+            let raw = tc.draw(
+                gs::vecs(gs::integers::<u8>().min_value(0x20).max_value(0x7e))
+                    .min_size(1)
+                    .max_size(64),
+            );
+            format!("{prefix}{}", std::str::from_utf8(&raw).unwrap())
+        }
+        _ => format!("{prefix}{}", serde_json::to_string(&tc.draw(gs::text())).unwrap()),
+    };
+
+    let payload = text.as_bytes();
+    let assert_dead_letter = |bytes: &[u8], ct: Option<&str>, allow_batch_reason: bool| {
+        let (outcome, rows, outputs) = dispatch_wire(DatasetId::Flows, subject, bytes, ct);
+        assert_eq!(rows, 0);
+        assert!(outputs.is_empty());
+        assert!(matches!(
+            outcome,
+            TransformOutcome::DeadLetter { ref reason, .. }
+                if reason == "invalid_flow_protobuf"
+                    || (allow_batch_reason && reason == "invalid_flow_batch_protobuf")
+        ));
+    };
+    assert_dead_letter(payload, None, false);
+    assert_dead_letter(payload, Some(FLOW_BATCH_CONTENT_TYPE), true);
+    if payload.len() < 128 {
+        let mut framed = Vec::with_capacity(2 + payload.len());
+        framed.push(0x0a);
+        framed.push(payload.len() as u8);
+        framed.extend_from_slice(payload);
+        assert_dead_letter(&framed, Some(FLOW_BATCH_CONTENT_TYPE), false);
+    }
 }
 
 fn dispatch_wire(
     dataset: DatasetId,
     subject: &str,
     payload: &[u8],
+    content_type: Option<&str>,
 ) -> (TransformOutcome, usize, TransformOutputs) {
     let snapshots = SnapshotRegistry::new();
     let mut arena = ScratchArena::with_defaults();
@@ -428,7 +463,7 @@ fn dispatch_wire(
         ingest_agent_id: "agent-example-01",
         ingest_partition: "default",
         log_schema: Some("otlp-normalized-v1"),
-        content_type: None,
+        content_type,
         otlp_signal: None,
         leaf_source: None,
         late_admission_grant: None,

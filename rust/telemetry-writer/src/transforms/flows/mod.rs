@@ -22,6 +22,7 @@
 mod attribution;
 mod identity;
 mod proto_decode;
+mod proto_emit;
 mod proto_scan;
 
 pub use attribution::{transform_attribution_observations, transform_attribution_updates};

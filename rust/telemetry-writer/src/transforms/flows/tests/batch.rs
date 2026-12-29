@@ -238,6 +238,10 @@ fn flow_batch_decodes_frames_preserves_identity_and_handles_edge_cases() {
     for bad in [
         vec![0x08, 0x01],       // field 1 wrong wire type (varint)
         vec![0x0a, 0x10, 0x01], // truncated frame length
+        b"\t{\"id\":1}".to_vec(),
+        b"  ".to_vec(),
+        b"\x11{\"id\":1}".to_vec(),
+        b"{|".to_vec(),
     ] {
         let mut sinks = make_sinks();
         let mut out = TransformOutputs::default();
@@ -250,6 +254,43 @@ fn flow_batch_decodes_frames_preserves_identity_and_handles_edge_cases() {
         )
         .unwrap();
         assert_eq!(reason(&res), "invalid_flow_batch_protobuf");
+        assert_eq!(
+            sink_for(&mut sinks, TableId::OcsfNetworkActivity)
+                .unwrap()
+                .row_count(),
+            0
+        );
+        assert!(out.is_empty());
+    }
+
+    // Batch frames containing skippable text or attributed envelopes dead-letter as invalid_flow_protobuf.
+    let mut attributed = Vec::new();
+    pb::str(1, ATTRIBUTED_EVENT_TYPE, &mut attributed);
+    pb::bytes(2, &f0, &mut attributed);
+    for bad_frame in [b"\t{\"id\":1}".as_slice(), attributed.as_slice()] {
+        let bad_batch = encode_flow_batch(&[bad_frame]);
+        let mut sinks = make_sinks();
+        let mut out = TransformOutputs::default();
+        let res = transform_flows(
+            &flow_msg_view(
+                "flows.raw.netflow",
+                &bad_batch,
+                Some(FLOW_BATCH_CONTENT_TYPE),
+            ),
+            &ctx,
+            &mut ScratchArena::with_defaults(),
+            &mut sinks,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(reason(&res), "invalid_flow_protobuf");
+        assert_eq!(
+            sink_for(&mut sinks, TableId::OcsfNetworkActivity)
+                .unwrap()
+                .row_count(),
+            0
+        );
+        assert!(out.is_empty());
     }
 
     // StarRocks disabled counts frames inside the batch without storing rows.
