@@ -189,6 +189,11 @@ async fn omitted_detail_is_partial_and_denied_list_is_never_empty_success() {
     assert!(empty.degradation.is_none());
 }
 
+fn rfc3339_offset(seconds: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+}
+
 fn poll_containers(
     socket: &std::path::Path,
     count: usize,
@@ -206,10 +211,14 @@ fn poll_containers(
     }
     tokio::spawn(async move {
         let report = poll.collect(&identities).await;
-        (
-            serde_json::to_value(report.workloads).unwrap(),
-            report.diagnostic,
-        )
+        assert!(report.observed_at_unix_nano > 0);
+        let workloads = serde_json::to_value(report.workloads).unwrap();
+        for row in workloads.as_array().unwrap() {
+            let observed = row["observed_at_unix_nano"].as_u64().unwrap();
+            assert!(observed <= report.observed_at_unix_nano);
+            assert!(report.observed_at_unix_nano - observed <= 5 * 60 * 1_000_000_000);
+        }
+        (workloads, report.diagnostic)
     })
 }
 
@@ -241,13 +250,17 @@ async fn send_reply(mut stream: UnixStream, status: u16, body: serde_json::Value
     stream.write_all(reply.as_bytes()).await.unwrap();
 }
 
-async fn stats_then_inspect(listener: &UnixListener, request: (String, UnixStream)) -> UnixStream {
+async fn stats_then_inspect_at(
+    listener: &UnixListener,
+    request: (String, UnixStream),
+    read: &str,
+) -> UnixStream {
     let (id, stream) = request;
     send_reply(
         stream,
         200,
         json!({
-            "id":id, "read":"1970-01-01T00:00:02Z", "pids_stats":{"current":7}
+            "id":id, "read":read, "pids_stats":{"current":7}
         }),
     )
     .await;
@@ -264,10 +277,18 @@ async fn stats_then_inspect(listener: &UnixListener, request: (String, UnixStrea
     .expect("after stats, verify the same container")
 }
 
-async fn respond_stats(listener: &UnixListener, request: (String, UnixStream)) {
+async fn stats_then_inspect(listener: &UnixListener, request: (String, UnixStream)) -> UnixStream {
+    stats_then_inspect_at(listener, request, &rfc3339_offset(-5)).await
+}
+
+async fn respond_stats_at(listener: &UnixListener, request: (String, UnixStream), read: &str) {
     let mut row = example(&request.0, "running");
     row["State"]["StartedAt"] = json!("1970-01-01T00:00:01Z");
-    send_reply(stats_then_inspect(listener, request).await, 200, row).await;
+    send_reply(stats_then_inspect_at(listener, request, read).await, 200, row).await;
+}
+
+async fn respond_stats(listener: &UnixListener, request: (String, UnixStream)) {
+    respond_stats_at(listener, request, &rfc3339_offset(-5)).await;
 }
 
 #[tokio::test]
@@ -461,4 +482,29 @@ async fn reinspection_uses_the_original_slot_and_remaining_timeout() {
     assert_eq!(results.as_array().unwrap().len(), 1);
     assert_eq!(results[0]["container_id"], format!("{:064x}", 5));
     assert!(diagnostic.unwrap().contains("timeouts=4,"));
+}
+
+#[tokio::test]
+async fn out_of_window_readings_are_excluded_individually_and_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("stats.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = poll_containers(&socket, 3);
+    let mut requests = accept_stats(&listener, 3).await;
+    requests.sort_by(|a, b| a.0.cmp(&b.0));
+    let [future, stale, valid] = requests.try_into().unwrap();
+    respond_stats_at(&listener, future, &rfc3339_offset(60)).await;
+    respond_stats_at(&listener, stale, &rfc3339_offset(-360)).await;
+    respond_stats_at(&listener, valid, &rfc3339_offset(-5)).await;
+    let (results, diagnostic) = client.await.unwrap();
+    let rows = results.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["container_id"], format!("{:064x}", 3));
+    assert_eq!(
+        diagnostic.as_deref(),
+        Some(
+            "Docker metrics collected for 1 of 3 running containers \
+              (timeouts=0, request_or_decode_errors=0, invalid_or_empty=2, unverified_instance=0, skipped=0)"
+        )
+    );
 }

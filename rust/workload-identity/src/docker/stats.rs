@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     task::JoinSet,
@@ -19,6 +19,7 @@ const MAX_IN_FLIGHT: usize = 4;
 const MAX_STATS_BYTES: u64 = 1024 * 1024;
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_OBSERVATION_AGE_NANOS: u64 = 5 * 60 * 1_000_000_000;
 
 #[derive(Deserialize)]
 struct Cpu {
@@ -84,6 +85,22 @@ fn unix_nanos(timestamp: &str) -> Option<u64> {
         .timestamp_nanos_opt()
         .and_then(|n| u64::try_from(n).ok())
         .filter(|n| *n > 0)
+}
+
+fn now_unix_nano() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(0)
+}
+
+fn in_observation_window(observed: u64, completed: u64) -> bool {
+    completed
+        .checked_sub(MAX_OBSERVATION_AGE_NANOS)
+        .filter(|&oldest| oldest > 0)
+        .is_some_and(|oldest| observed >= oldest && observed <= completed)
 }
 
 impl ContainerStats {
@@ -157,6 +174,7 @@ pub struct Workload<'a> {
 }
 
 pub struct Report<'a> {
+    pub observed_at_unix_nano: u64,
     pub workloads: Vec<Workload<'a>>,
     pub diagnostic: Option<String>,
 }
@@ -260,8 +278,13 @@ impl Poll {
         timeouts += active.len();
         active.shutdown().await;
 
+        let observed_at_unix_nano = now_unix_nano();
         let mut workloads = Vec::with_capacity(results.len());
         for (index, (start, readings)) in results {
+            if !in_observation_window(readings.observed_at_unix_nano, observed_at_unix_nano) {
+                invalid += 1;
+                continue;
+            }
             let row = &identities[index];
             let id = &row.container_id;
             let labels = &row.identity.labels;
@@ -284,6 +307,7 @@ impl Poll {
             )
         });
         Report {
+            observed_at_unix_nano,
             workloads,
             diagnostic,
         }

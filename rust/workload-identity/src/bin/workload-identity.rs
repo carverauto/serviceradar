@@ -126,7 +126,7 @@ struct Snapshot {
 
 #[derive(Serialize)]
 struct ResourceSnapshot<'a> {
-    observed_at_unix_nano: u128,
+    observed_at_unix_nano: u64,
     workloads: Vec<stats::Workload<'a>>,
 }
 
@@ -224,7 +224,7 @@ async fn collect_once(config: &Config) -> Result<()> {
             eprintln!("{diagnostic}");
         }
         let data = serde_json::to_vec(&ResourceSnapshot {
-            observed_at_unix_nano: now_unix_nano(),
+            observed_at_unix_nano: report.observed_at_unix_nano,
             workloads: report.workloads,
         })?;
         anyhow::ensure!(

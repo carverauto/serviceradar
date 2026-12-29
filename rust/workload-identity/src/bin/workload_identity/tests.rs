@@ -129,6 +129,11 @@ mod docker_status_tests {
         serde_json::from_str(&raw).unwrap()
     }
 
+    fn rfc3339_offset(seconds: i64) -> String {
+        (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+    }
+
     #[tokio::test]
     async fn resource_poll_is_opt_in_separate_and_restarts_change_the_anchor() {
         let root = tempfile::tempdir().unwrap();
@@ -145,7 +150,8 @@ mod docker_status_tests {
         let no_start = "d".repeat(64);
         let paths = [running.clone(), denied.clone(), stopped, no_start];
         let (send, mut stats_requests) = tokio::sync::mpsc::unbounded_channel();
-        let mut cycle = 0;
+        let base_secs = (chrono::Utc::now() - chrono::Duration::seconds(60)).timestamp() as u64;
+        let mut cycle = 0u64;
         let server = serve(&root.path().join("run/docker.sock"), move |path| {
             if path == "/containers/json?all=true" {
                 cycle += 1;
@@ -173,8 +179,11 @@ mod docker_status_tests {
             }
             send.send(path.to_owned()).unwrap();
             if path == format!("/containers/{}/stats?stream=false&one-shot=true", paths[0]) {
+                let read = chrono::DateTime::from_timestamp((base_secs + cycle) as i64, 17)
+                    .unwrap()
+                    .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
                 return (200, json!({
-                    "read":format!("1970-01-01T00:01:0{cycle}.000000017Z"),
+                    "read":read,
                     "cpu_stats":{"cpu_usage":{"total_usage":8123, "usage_in_usermode":6999,"usage_in_kernelmode":1124}},
                     "blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","value":42}],"io_serviced_recursive":[{"op":"Write","value":5}]},
                     "memory_stats":{"usage":4032},"pids_stats":{"current":3},
@@ -185,7 +194,7 @@ mod docker_status_tests {
         });
         let file = spool.path().join("resource-metrics.json");
         let mut previous = Value::Null;
-        for cycle in [1, 2] {
+        for cycle in [1u64, 2] {
             collect_once(&cfg).await.unwrap();
             let inventory = read_snapshot(spool.path());
             assert_eq!(inventory["count"], 4);
@@ -202,14 +211,17 @@ mod docker_status_tests {
                     .map(|id| format!("/containers/{id}/stats?stream=false&one-shot=true"))
             );
             let metrics: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-            assert!(metrics["observed_at_unix_nano"].as_u64().unwrap() > 0);
+            let snapshot_at = metrics["observed_at_unix_nano"].as_u64().unwrap();
+            let workload_at = (base_secs + cycle) * 1_000_000_000 + 17;
+            assert!(snapshot_at >= workload_at);
+            assert!(snapshot_at - workload_at <= 5 * 60 * 1_000_000_000);
             assert_eq!(
                 metrics["workloads"],
                 json!([{
                     "container_id": running, "container_name":"example",
                     "compose_project":"stack", "compose_service":"worker",
                     "reset_anchor": format!("{running}:{cycle}000000009"),
-                    "observed_at_unix_nano": (60 + cycle as u64) * 1_000_000_000 + 17,
+                    "observed_at_unix_nano": workload_at,
                     "counters": {"cpu.usage_usec":8, "cpu.user_usec":6,"cpu.system_usec":1,"io.rbytes":42,"io.wios":5},
                     "gauges":{"memory.current":4032,"pids.current":3}
                 }])
@@ -255,7 +267,7 @@ mod docker_status_tests {
             (
                 200,
                 json!({
-                    "id":id, "read":"1970-01-01T00:00:02Z",
+                    "id":id, "read":rfc3339_offset(-5),
                     "cpu_stats":{"cpu_usage":{"total_usage":7000}}
                 })
                 .to_string(),
@@ -312,7 +324,7 @@ mod docker_status_tests {
             }
             (
                 200,
-                json!({"id":id,"read":"1970-01-01T00:00:02Z","pids_stats":{"current":1}})
+                json!({"id":id,"read":rfc3339_offset(-5),"pids_stats":{"current":1}})
                     .to_string(),
             )
         });
