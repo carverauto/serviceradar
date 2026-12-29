@@ -92,7 +92,7 @@ fn parse_pub_ack_matches_serde_json_oracle(tc: TestCase) {
         fields.push(format!(r#""{err_key}":{{{}}}"#, err_fields.join(",")));
     } else {
         let stream = draw_json_value_str(&tc);
-        let seq = tc.draw(gs::integers::<u64>());
+        let seq = tc.draw(gs::integers::<u64>().min_value(1));
         let stream_key = maybe_escape_key(&tc, "stream");
         let seq_key = maybe_escape_key(&tc, "seq");
         fields.push(format!(r#""{stream_key}":"{stream}""#));
@@ -193,12 +193,26 @@ fn parse_pub_ack_rejects_malformed_or_incomplete_json(tc: TestCase) {
     }
     if let Ok(PubAckResponse::Ack(ack)) = parsed {
         let v = oracle_ok.expect("accepted Ack must be valid JSON");
+        assert!(!ack.stream.is_empty());
+        assert!(ack.seq >= 1);
         assert_eq!(
             v.get("stream").and_then(Value::as_str),
             Some(ack.stream.as_ref())
         );
         assert_eq!(v.get("seq").and_then(Value::as_u64), Some(ack.seq));
     }
+}
+
+#[test]
+fn parse_pub_ack_rejects_zero_sequence_and_empty_stream() {
+    assert_eq!(
+        parse_pub_ack(br#"{"stream":"metrics","seq":0}"#),
+        Err(jetstream_push::protocol::ProtocolError::InvalidPubAck)
+    );
+    assert_eq!(
+        parse_pub_ack(br#"{"stream":"","seq":1}"#),
+        Err(jetstream_push::protocol::ProtocolError::InvalidPubAck)
+    );
 }
 
 #[hegel::test]
