@@ -3,23 +3,20 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   import Phoenix.LiveViewTest
+  import ServiceRadarWebNG.TestSupport.WebTestEnv, only: [put_env!: 2, put_env!: 3]
 
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.Source, as: CameraSource
   alias ServiceRadar.Camera.StreamProfile, as: CameraStreamProfile
-  alias ServiceRadar.Dashboards.DashboardInstance
-  alias ServiceRadar.Dashboards.DashboardPackage
-  alias ServiceRadar.Inventory.IntegrationIdentity
-  alias ServiceRadar.Inventory.VirtualizationDatastore
-  alias ServiceRadar.Inventory.VirtualizationGuest
-  alias ServiceRadar.Inventory.VirtualizationHost
-  alias ServiceRadar.Inventory.VirtualizationStorageSystem
+  alias ServiceRadarWebNG.Dashboards.LiveFixtures, as: Fixtures
   alias ServiceRadarWebNG.Repo
   alias ServiceRadarWebNG.TestSupport.CameraRelaySessionManagerStub
   alias ServiceRadarWebNGWeb.DashboardLive.Data
 
   @moduletag :web_ng_shared_fixture_db
+
+  @dashboard_load_timeout 10_000
 
   setup :register_and_log_in_user
 
@@ -46,6 +43,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
   end
 
   test "dashboard summary cards expose drill-down links", %{conn: conn} do
+    put_env!(:serviceradar_core, :alert_evaluation_mode, :active)
     {:ok, view, _html} = live(conn, ~p"/dashboard")
 
     assert has_element?(view, "a.sr-ops-kpi-card[href='/devices']", "Total Assets")
@@ -80,23 +78,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
         description: "Verifies relay control does not gate dashboard hydration"
       })
 
-    previous_loader =
-      Application.get_env(:serviceradar_web_ng, :camera_relay_candidate_loader)
-
-    previous_manager =
-      Application.get_env(:serviceradar_web_ng, :camera_relay_session_manager)
-
-    previous_open_result =
-      Application.get_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result)
-
-    on_exit(fn ->
-      restore_env(:camera_relay_candidate_loader, previous_loader)
-      restore_env(:camera_relay_session_manager, previous_manager)
-      restore_env(:camera_relay_session_manager_open_result, previous_open_result)
-    end)
-
-    Application.put_env(
-      :serviceradar_web_ng,
+    put_env!(
       :camera_relay_candidate_loader,
       fn _scope, _limit ->
         [
@@ -112,14 +94,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
       end
     )
 
-    Application.put_env(
-      :serviceradar_web_ng,
+    put_env!(
       :camera_relay_session_manager,
       CameraRelaySessionManagerStub
     )
 
-    Application.put_env(
-      :serviceradar_web_ng,
+    put_env!(
       :camera_relay_session_manager_open_result,
       fn ^camera_source_id, ^stream_profile_id, _opts ->
         send(test_pid, {:camera_preview_open_started, self()})
@@ -156,63 +136,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
 
   test "load_inventory counts active devices by canonical availability state, unknown included" do
     %{device_summary: baseline} = Data.load_inventory(nil)
-    unique = System.unique_integer([:positive])
-    observed_at = DateTime.truncate(DateTime.utc_now(), :second)
-
-    Repo.insert_all("ocsf_devices", [
-      %{
-        uid: "sr:dash-summary-avail-#{unique}",
-        type_id: 1,
-        hostname: "site01-avail-#{unique}",
-        is_active: true,
-        is_available: true,
-        availability_state: "available",
-        first_seen_time: observed_at,
-        last_seen_time: observed_at
-      },
-      %{
-        uid: "sr:dash-summary-unavail-#{unique}",
-        type_id: 1,
-        hostname: "site01-unavail-#{unique}",
-        is_active: true,
-        is_available: false,
-        availability_state: "unavailable",
-        first_seen_time: observed_at,
-        last_seen_time: observed_at
-      },
-      %{
-        uid: "sr:dash-summary-unknown-#{unique}",
-        type_id: 1,
-        hostname: "site01-unknown-#{unique}",
-        is_active: true,
-        is_available: nil,
-        availability_state: "unknown",
-        first_seen_time: observed_at,
-        last_seen_time: observed_at
-      },
-      %{
-        uid: "sr:dash-summary-retired-#{unique}",
-        type_id: 1,
-        hostname: "site01-retired-#{unique}",
-        is_active: true,
-        is_available: false,
-        availability_state: "unavailable",
-        source_retired_at: observed_at,
-        first_seen_time: observed_at,
-        last_seen_time: observed_at
-      },
-      %{
-        uid: "sr:dash-summary-deleted-#{unique}",
-        type_id: 1,
-        hostname: "site01-deleted-#{unique}",
-        is_active: true,
-        is_available: true,
-        availability_state: "available",
-        deleted_at: observed_at,
-        first_seen_time: observed_at,
-        last_seen_time: observed_at
-      }
-    ])
+    Fixtures.insert_availability_devices!()
 
     %{device_summary: summary} = Data.load_inventory(nil)
 
@@ -266,9 +190,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
         camera_relay_poll_interval_ms: 120_000
       ]
 
-      previous = Enum.map(overrides, fn {key, _value} -> {key, Application.get_env(:serviceradar_web_ng, key)} end)
-      Enum.each(overrides, fn {key, value} -> Application.put_env(:serviceradar_web_ng, key, value) end)
-      on_exit(fn -> Enum.each(previous, fn {key, value} -> restore_env(key, value) end) end)
+      Enum.each(overrides, fn {key, value} -> put_env!(key, value) end)
 
       %{conn: log_in_user(conn, admin_user_fixture()), source: source, source_id: source.id, relay_id: relay_id}
     end
@@ -367,9 +289,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
         camera_relay_poll_interval_ms: 120_000
       ]
 
-      previous = Enum.map(overrides, fn {key, _value} -> {key, Application.get_env(:serviceradar_web_ng, key)} end)
-      Enum.each(overrides, fn {key, value} -> Application.put_env(:serviceradar_web_ng, key, value) end)
-      on_exit(fn -> Enum.each(previous, fn {key, value} -> restore_env(key, value) end) end)
+      Enum.each(overrides, fn {key, value} -> put_env!(key, value) end)
 
       %{conn: log_in_user(conn, user), source_id: source.id, profile_id: profile_id, relay_id: session.id}
     end
@@ -381,7 +301,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
       test "#{path} keeps its mounted preview after viewers close WebRTC", ctx do
         %{conn: conn, relay_id: relay_id, source_id: source_id, profile_id: profile_id} = ctx
         {:ok, view, _html} = live(conn, unquote(path))
-        _html = render_async(view, 10_000)
+        _html = render_async(view, @dashboard_load_timeout)
         player_selector = "##{unquote(player_prefix)}-#{relay_id}"
 
         assert has_element?(view, player_selector)
@@ -439,10 +359,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
 
   test "dashboard selects the default dashboard package map view", %{conn: conn} do
     route_slug = "dashboard-default-map-#{System.unique_integer([:positive])}"
-    create_dashboard_instance!(route_slug)
+    Fixtures.default_map!(route_slug)
 
     {:ok, view, _html} = live(conn, ~p"/dashboard")
-    html = render_async(view, 5_000)
+    html = render_async(view, @dashboard_load_timeout)
 
     assert html =~ "Default Map Package"
     assert has_element?(view, "option[value='dashboard:#{route_slug}'][selected]")
@@ -452,7 +372,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
 
   test "dashboard package topbar builder opens as dashboard catalog search", %{conn: conn} do
     route_slug = "dashboard-builder-map-#{System.unique_integer([:positive])}"
-    create_dashboard_instance!(route_slug)
+    Fixtures.default_map!(route_slug)
 
     {:ok, view, _html} = live(conn, ~p"/dashboards/#{route_slug}")
     expected_query = "in:dashboards dashboard_ref:#{route_slug} limit:100"
@@ -470,131 +390,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
   end
 
   test "renders virtualization efficiency panel from SRQL inventory", %{conn: conn} do
-    unique = System.unique_integer([:positive])
-    observed_at = DateTime.truncate(DateTime.utc_now(), :second)
-    host_uid = "sr:dashboard-pve-#{unique}"
-    guest_uid = "sr:dashboard-vm-#{unique}"
-
-    Repo.insert_all("ocsf_devices", [
-      %{
-        uid: host_uid,
-        type_id: 1,
-        hostname: "dashboard-pve-#{unique}",
-        is_available: true,
-        first_seen_time: observed_at,
-        last_seen_time: observed_at
-      },
-      %{
-        uid: guest_uid,
-        type_id: 1,
-        hostname: "dashboard-vm-#{unique}",
-        is_available: true,
-        first_seen_time: observed_at,
-        last_seen_time: observed_at
-      }
-    ])
-
-    # New Proxmox rows must carry an authoritative v3 identity (insert guard).
-    integration_id = Ecto.UUID.generate()
-    controller_id = Ecto.UUID.generate()
-    cluster = "dashboard-cluster-#{unique}"
-
-    {:ok, host_identity} =
-      IntegrationIdentity.proxmox_v3_fields(
-        integration_id,
-        controller_id,
-        cluster,
-        "node",
-        "dashboard-pve-#{unique}"
-      )
-
-    {:ok, guest_identity} =
-      IntegrationIdentity.proxmox_v3_fields(integration_id, controller_id, cluster, "qemu", 100)
-
-    host_attrs =
-      Map.merge(host_identity, %{
-        provider: "proxmox",
-        device_uid: host_uid,
-        name: "dashboard-pve-#{unique}",
-        status: "online",
-        cpu_ratio: 0.91,
-        memory_used_bytes: 90,
-        memory_total_bytes: 100,
-        observed_at: observed_at
-      })
-
-    {:ok, host} =
-      VirtualizationHost
-      |> Ash.Changeset.for_create(:create, host_attrs)
-      |> Ash.create(actor: system_actor())
-
-    guest_attrs =
-      Map.merge(guest_identity, %{
-        provider: "proxmox",
-        host_id: host.id,
-        device_uid: guest_uid,
-        name: "dashboard-vm-#{unique}",
-        guest_type: "vm",
-        vmid: 100,
-        status: "running",
-        cpu_ratio: 0.42,
-        memory_used_bytes: 1,
-        memory_total_bytes: 4,
-        disk_used_bytes: 2,
-        disk_total_bytes: 10,
-        observed_at: observed_at
-      })
-
-    {:ok, _guest} =
-      VirtualizationGuest
-      |> Ash.Changeset.for_create(:create, guest_attrs)
-      |> Ash.create(actor: system_actor())
-
-    # Created before the fuller one, so taking the first row would name the
-    # wrong datastore.
-    {:ok, _roomy_datastore} =
-      VirtualizationDatastore
-      |> Ash.Changeset.for_create(:create, %{
-        provider: "proxmox",
-        provider_ref: "proxmox:datastore:dashboard-pve-#{unique}:archive-dir",
-        host_id: host.id,
-        name: "archive-dir",
-        storage_type: "dir",
-        used_bytes: 10,
-        total_bytes: 1000,
-        observed_at: observed_at
-      })
-      |> Ash.create(actor: system_actor())
-
-    {:ok, _datastore} =
-      VirtualizationDatastore
-      |> Ash.Changeset.for_create(:create, %{
-        provider: "proxmox",
-        provider_ref: "proxmox:datastore:dashboard-pve-#{unique}:local-zfs",
-        host_id: host.id,
-        name: "local-zfs",
-        storage_type: "zfspool",
-        used_bytes: 92,
-        total_bytes: 100,
-        observed_at: observed_at
-      })
-      |> Ash.create(actor: system_actor())
-
-    {:ok, _storage} =
-      VirtualizationStorageSystem
-      |> Ash.Changeset.for_create(:create, %{
-        provider: "proxmox",
-        provider_ref: "proxmox:ceph:dashboard-pve-#{unique}",
-        host_id: host.id,
-        name: "Ceph",
-        storage_system_type: "ceph",
-        health: "HEALTH_WARN",
-        observed_at: observed_at
-      })
-      |> Ash.create(actor: system_actor())
+    unique = Fixtures.insert_virtualization_inventory!()
 
     {:ok, view, _html} = live(conn, ~p"/dashboard")
-    html = render_async(view, 10_000)
+    html = render_async(view, @dashboard_load_timeout)
 
     assert has_element?(view, "[data-testid='virtualization-efficiency']")
     assert html =~ "Virtualization Efficiency"
@@ -622,6 +421,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
   end
 
   test "renders honest empty states for feeds that are not implemented yet", %{conn: conn} do
+    put_env!(:serviceradar_core, :alert_evaluation_mode, :active)
     # The shared-fixture lane can hold OCSF events committed by other tests.
     # Clear the default events window (last_24h, raw-table path) inside this
     # test's sandbox transaction; the rollback restores them afterwards.
@@ -631,7 +431,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
 
     # Wait for every dashboard slice, including the events window, to finish
     # loading so the empty state is asserted on hydrated data, not the mount.
-    _html = render_async(view, 10_000)
+    _html = render_async(view, @dashboard_load_timeout)
 
     assert has_element?(view, "[data-testid='traffic-map-empty']")
     assert has_element?(view, "[data-testid='security-events-empty']", "No event trend data")
@@ -641,89 +441,16 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
   end
 
   test "alerts feed keeps older retained alerts out of the default dashboard window", %{conn: conn} do
-    observed_at =
-      DateTime.utc_now()
-      |> DateTime.shift(day: -2)
-      |> DateTime.truncate(:second)
-
-    alert =
-      alert_fixture(%{
-        title: "Older retained alert",
-        severity: :critical,
-        description: "Still retained in the alert stream"
-      })
-
-    Repo.query!(
-      """
-      UPDATE platform.alerts
-      SET triggered_at = $2, created_at = $2
-      WHERE id = $1
-      """,
-      [Ecto.UUID.dump!(alert.id), observed_at]
-    )
+    put_env!(:serviceradar_core, :alert_evaluation_mode, :active)
+    alert = Fixtures.retained_alert!()
 
     {:ok, view, _html} = live(conn, ~p"/dashboard")
-    _html = render_async(view, 5_000)
+    # The initial render also shows an empty feed. Wait for the data before checking it.
+    _html = render_async(view, @dashboard_load_timeout)
 
     refute has_element?(view, "[data-testid='alerts-feed'] a[href='/alerts/#{alert.id}']")
     assert has_element?(view, "[data-testid='alerts-feed-empty']", "No alerts in the last 24 hours")
     assert has_element?(view, "a[data-testid='alerts-feed-empty'][href='/observability/alerts']")
-  end
-
-  defp create_dashboard_instance!(route_slug) do
-    actor = ServiceRadarWebNG.AshTestHelpers.system_actor()
-
-    package =
-      DashboardPackage
-      |> Ash.Changeset.for_create(:create, package_attrs())
-      |> Ash.create!(actor: actor)
-      |> Ash.Changeset.for_update(:enable, %{})
-      |> Ash.update!(actor: actor)
-
-    DashboardInstance
-    |> Ash.Changeset.for_create(:create, %{
-      dashboard_package_id: package.id,
-      name: "Default Map Package",
-      route_slug: route_slug,
-      placement: :map,
-      enabled: true,
-      is_default: true,
-      settings: %{},
-      metadata: %{}
-    })
-    |> Ash.create!(actor: actor)
-  end
-
-  defp package_attrs do
-    manifest = %{
-      "id" => "com.test.dashboard.default-map.#{System.unique_integer([:positive])}",
-      "name" => "Default Map Package",
-      "version" => "0.1.0",
-      "renderer" => %{
-        "kind" => "browser_module",
-        "interface_version" => "dashboard-browser-module-v1",
-        "artifact" => "renderer.js",
-        "sha256" => String.duplicate("a", 64),
-        "trust" => "trusted"
-      },
-      "data_frames" => [%{"id" => "sites", "query" => "in:wifi_sites", "encoding" => "json_rows"}],
-      "capabilities" => ["srql.execute"],
-      "settings_schema" => %{}
-    }
-
-    %{
-      dashboard_id: manifest["id"],
-      name: manifest["name"],
-      version: manifest["version"],
-      manifest: manifest,
-      renderer: manifest["renderer"],
-      data_frames: manifest["data_frames"],
-      capabilities: manifest["capabilities"],
-      settings_schema: manifest["settings_schema"],
-      wasm_object_key: "dashboards/test/renderer.js",
-      content_hash: String.duplicate("a", 64),
-      verification_status: "verified"
-    }
   end
 
   defp eventually_has_element?(view, selector, timeout_ms) do
@@ -744,7 +471,4 @@ defmodule ServiceRadarWebNGWeb.DashboardLiveTest do
         poll_has_element?(view, selector, deadline)
     end
   end
-
-  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
-  defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 end

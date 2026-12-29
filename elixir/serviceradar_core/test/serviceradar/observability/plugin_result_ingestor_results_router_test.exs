@@ -291,7 +291,7 @@ defmodule ServiceRadar.Observability.PluginResultIngestorResultsRouterTest do
         )
       end
 
-      # Allow time for the lookup to fail while the sandbox connection is held.
+      # The guarded sandbox can take over twice its 3 s queue target to shed a lookup.
       lane = start_retained_lane!(worker_timeout_ms: 10_000)
       parent = self()
       handler_id = "quarantine-timeout-#{System.unique_integer([:positive])}"

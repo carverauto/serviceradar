@@ -72,8 +72,15 @@ if allow_db_free_tests? and not db_required? do
 end
 
 if db_required? do
-  if !Code.ensure_loaded?(ServiceRadar.Test.CameraRelayFixtures) do
-    Code.require_file("../../serviceradar_core/test/support/camera_relay_fixtures.ex", __DIR__)
+  # Bazel includes Core's test support. Under Mix Core is a dependency, so
+  # load the same fixtures and sandbox cleanup helpers from source.
+  for {module, file} <- [
+        {ServiceRadar.Test.CameraRelayFixtures, "camera_relay_fixtures.ex"},
+        {ServiceRadar.Test.CameraAccessFixtures, "camera_access_fixtures.ex"},
+        {ServiceRadar.TestSupport.SandboxTasks, "sandbox_tasks.ex"}
+      ],
+      not Code.ensure_loaded?(module) do
+    Code.require_file("../../serviceradar_core/test/support/#{file}", __DIR__)
   end
 
   {:ok, _} = Application.ensure_all_started(:serviceradar_web_ng)
