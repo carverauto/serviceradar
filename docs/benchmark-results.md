@@ -17,10 +17,25 @@
 | Target | File | Contents |
 | --- | --- | --- |
 | `go_benchmark` | `test.outputs/benchmark.txt` | Original Go report for benchstat |
-| `go_benchmark` | `test.outputs/benchmark.json` | One row per measurement with name, iterations and metrics keyed by unit |
+| `go_benchmark` | `test.outputs/benchmark.json` | Array of results with `name`, `iterations`, and `metrics` keyed by unit |
 | `rust_benchmark` | `test.outputs/benchmark.txt` | Standalone program output |
 | `//elixir/serviceradar_core:bench_driver_test` | `test.outputs/benchmark.txt` | Profile of the generated metric corpus |
 | Direct Criterion and other ExUnit targets | `test.log` | Test output, including any printed measurements |
+
+Each Go result line contributes one object. The `metrics` map includes only
+finite numeric values. Use the text report for the complete output.
+
+With minimal remote downloads, a cached invocation can list only `test.log`.
+For the exact sample, use the original execution's invocation ID. To expose
+the reports on a cache hit, use the same revision and build settings as
+the original run. This example matches the CI lane's integration flag and
+enables top-level downloads. Check for `(cached)` in the result. A cache
+miss produces a new sample.
+
+```sh
+bazel test --config=remote -c opt --//build:enable_integration_tests \
+  --remote_download_toplevel //go/internal/fastsum:fastsum_bench
+```
 
 For a fresh sample, run the target with the test cache disabled.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a compiled Go test binary's benchmarks and fail if it ran none.
+"""Run Go benchmarks or a standalone benchmark and reject empty runs.
 
 Go benchmarks do not run under `go test` -- or `bazel test` -- without `-test.bench`. A
 `Benchmark*` function therefore compiles, passes review, appears in a file listing, and rots,
@@ -18,9 +18,7 @@ It does not compare against a threshold. A benchmark on a shared CI runner is no
 threshold set before that variance is measured produces failures that are not regressions; the
 predictable response is to mute the check, and a muted gate still looks like protection.
 
-Successful Bazel tests publish benchmark.txt as a test artifact, even when CI only prints
-failures. Go tests also publish benchmark.json with the iteration count and measurements
-keyed by their original units. Keep the raw report for benchstat and custom formats.
+See docs/benchmark-results.md for report formats and retrieval instructions.
 """
 
 import argparse
