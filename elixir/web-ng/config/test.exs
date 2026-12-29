@@ -172,8 +172,8 @@ config :serviceradar_core,
                value -> min(String.to_integer(value), 40)
              end,
            # Reduce flakiness under `mix test` with higher concurrency when using a remote CNPG DB.
-           queue_target: String.to_integer(System.get_env("TEST_CNPG_QUEUE_TARGET_MS", "1000")),
-           queue_interval: String.to_integer(System.get_env("TEST_CNPG_QUEUE_INTERVAL_MS", "1000")),
+           queue_target: String.to_integer(System.get_env("TEST_CNPG_QUEUE_TARGET_MS", "5000")),
+           queue_interval: String.to_integer(System.get_env("TEST_CNPG_QUEUE_INTERVAL_MS", "10000")),
            # Some migrations take minutes on CI/dev hardware, and at least one
            # (`MovePublicSchemaObjectsToPlatform`) stalls for ~264s against a remote
            # database while doing ~340ms of actual work -- see

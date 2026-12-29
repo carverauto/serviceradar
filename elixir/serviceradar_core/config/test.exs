@@ -220,13 +220,15 @@ search_path = System.get_env("CNPG_SEARCH_PATH", "platform, public")
 default_test_pool_size = max(min(System.schedulers_online() * 2, 16), 12)
 
 # Serial integration tests share one rollback-only sandbox connection with
-# their allowed child processes. DBConnection's 50 ms queue target can drop a
-# legitimate child during brief contention. A finite one-second target and
-# interval let the ownership proxy absorb that expected contention while still
+# their allowed child processes, and 11 Bazel integration shards cold-start
+# TLS pools against the shared fixture CNPG instance simultaneously (where
+# Oban.Migration.verify_migrated!/1 checks out a connection during app boot).
+# A 1s target/interval dropped Oban startup with :queue_timeout at ~2.8s under
+# concurrent CI shard startup; 5s/10s absorbs cold-TLS contention while still
 # shedding sustained overload. Environment overrides still win, and the Repo
 # pool sizes stay unchanged.
-default_test_queue_target = 1_000
-default_test_queue_interval = 1_000
+default_test_queue_target = 5_000
+default_test_queue_interval = 10_000
 
 repo_config =
   if db_url do
