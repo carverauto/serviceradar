@@ -51,22 +51,19 @@ func TestCollectIPsFromRange_LargeRangeCappedUnique(t *testing.T) {
 	}
 }
 
-func TestExpandCIDR_SmallRangeReturnsUsableHosts(t *testing.T) {
+func TestExpandCIDR_SmallRangeReturnsAllAddresses(t *testing.T) {
 	t.Parallel()
 
 	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
 
 	targets := engine.expandCIDR("192.168.0.0/30", make(map[string]bool))
-	if got, want := len(targets), 2; got != want {
-		t.Fatalf("unexpected target count: got %d want %d", got, want)
-	}
-
-	if targets[0] != "192.168.0.1" || targets[1] != "192.168.0.2" {
-		t.Fatalf("unexpected targets: %v", targets)
+	want := []string{"192.168.0.0", "192.168.0.1", "192.168.0.2", "192.168.0.3"}
+	if !slices.Equal(targets, want) {
+		t.Fatalf("unexpected targets: got %v want %v", targets, want)
 	}
 }
 
-func TestExpandSeeds_LiteralOutsideRetainedCIDRHostsIsHonored(t *testing.T) {
+func TestExpandSeeds_DeduplicatesCIDRAndLiteralSeeds(t *testing.T) {
 	t.Parallel()
 
 	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
@@ -76,11 +73,11 @@ func TestExpandSeeds_LiteralOutsideRetainedCIDRHostsIsHonored(t *testing.T) {
 		seeds []string
 		want  []string
 	}{
-		{"broadcast literal", []string{"192.0.2.0/30", "192.0.2.3"}, []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}},
-		{"network literal", []string{"192.0.2.0/30", "192.0.2.0"}, []string{"192.0.2.1", "192.0.2.2", "192.0.2.0"}},
-		{"host literal after", []string{"192.0.2.0/30", "192.0.2.2"}, []string{"192.0.2.1", "192.0.2.2"}},
-		{"host literals before", []string{"192.0.2.2", "192.0.2.1", "192.0.2.0/30"}, []string{"192.0.2.2", "192.0.2.1"}},
-		{"repeated network", []string{"192.0.2.0/30", "192.0.2.0/30"}, []string{"192.0.2.1", "192.0.2.2"}},
+		{"broadcast literal", []string{"192.0.2.0/30", "192.0.2.3"}, []string{"192.0.2.0", "192.0.2.1", "192.0.2.2", "192.0.2.3"}},
+		{"network literal", []string{"192.0.2.0/30", "192.0.2.0"}, []string{"192.0.2.0", "192.0.2.1", "192.0.2.2", "192.0.2.3"}},
+		{"host literal after", []string{"192.0.2.0/30", "192.0.2.2"}, []string{"192.0.2.0", "192.0.2.1", "192.0.2.2", "192.0.2.3"}},
+		{"host literals before", []string{"192.0.2.2", "192.0.2.1", "192.0.2.0/30"}, []string{"192.0.2.2", "192.0.2.1", "192.0.2.0", "192.0.2.3"}},
+		{"repeated network", []string{"192.0.2.0/30", "192.0.2.0/30"}, []string{"192.0.2.0", "192.0.2.1", "192.0.2.2", "192.0.2.3"}},
 		{"point to point", []string{"192.0.2.0/31", "192.0.2.1"}, []string{"192.0.2.0", "192.0.2.1"}},
 	} {
 		if got := engine.expandSeeds(tc.seeds); !slices.Equal(got, tc.want) {

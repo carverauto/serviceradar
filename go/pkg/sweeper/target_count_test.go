@@ -32,29 +32,29 @@ func TestEstimateTargetCount(t *testing.T) {
 		{
 			name: "global networks only - ICMP",
 			config: &models.Config{
-				Networks:   []string{"192.168.1.0/30"}, // 2 IPs (excludes network/broadcast)
+				Networks:   []string{"192.168.1.0/30"}, // 4 IPs
 				SweepModes: []models.SweepMode{models.ModeICMP},
 				Ports:      []int{80, 443},
 			},
-			expected: 2, // 2 IPs * 1 ICMP mode
+			expected: 4, // 4 IPs * 1 ICMP mode
 		},
 		{
 			name: "global networks only - TCP",
 			config: &models.Config{
-				Networks:   []string{"192.168.1.0/30"}, // 2 IPs
+				Networks:   []string{"192.168.1.0/30"}, // 4 IPs
 				SweepModes: []models.SweepMode{models.ModeTCP},
 				Ports:      []int{80, 443}, // 2 ports
 			},
-			expected: 4, // 2 IPs * 2 ports
+			expected: 8, // 4 IPs * 2 ports
 		},
 		{
 			name: "global networks - ICMP + TCP",
 			config: &models.Config{
-				Networks:   []string{"192.168.1.0/30"}, // 2 IPs
+				Networks:   []string{"192.168.1.0/30"}, // 4 IPs
 				SweepModes: []models.SweepMode{models.ModeICMP, models.ModeTCP},
 				Ports:      []int{80, 443}, // 2 ports
 			},
-			expected: 6, // 2 IPs (ICMP) + 2 IPs * 2 ports (TCP) = 2 + 4 = 6
+			expected: 12, // 4 IPs (ICMP) + 4 IPs * 2 ports (TCP) = 4 + 8 = 12
 		},
 		{
 			name: "device targets only - inherits global modes",
@@ -87,7 +87,7 @@ func TestEstimateTargetCount(t *testing.T) {
 		{
 			name: "mixed global and device targets",
 			config: &models.Config{
-				Networks:   []string{"192.168.1.0/30"}, // 2 IPs
+				Networks:   []string{"192.168.1.0/30"}, // 4 IPs
 				SweepModes: []models.SweepMode{models.ModeICMP},
 				Ports:      []int{80},
 				DeviceTargets: []models.DeviceTarget{
@@ -97,7 +97,7 @@ func TestEstimateTargetCount(t *testing.T) {
 					},
 				},
 			},
-			expected: 3, // Global: 2 IPs * ICMP = 2, Device: 1 IP * 1 port * TCP = 1, Total = 3
+			expected: 5, // Global: 4 IPs * ICMP = 4, Device: 1 IP * 1 port * TCP = 1, Total = 5
 		},
 		{
 			name: "multiple device targets with different modes",
@@ -110,7 +110,7 @@ func TestEstimateTargetCount(t *testing.T) {
 						SweepModes: []models.SweepMode{models.ModeICMP},
 					},
 					{
-						Network:    "10.0.0.2/30", // 2 IPs (excludes network/broadcast from /30)
+						Network:    "10.0.0.2/30", // 4 IPs
 						SweepModes: []models.SweepMode{models.ModeTCP},
 					},
 					{
@@ -119,7 +119,7 @@ func TestEstimateTargetCount(t *testing.T) {
 					},
 				},
 			},
-			expected: 11, // Device1: 1*ICMP=1, Device2: 2*3*TCP=6, Device3: 1*ICMP + 1*3*TCP = 1+3=4, Total = 1+6+4=11
+			expected: 17, // Device1: 1*ICMP=1, Device2: 4*3*TCP=12, Device3: 1*ICMP + 1*3*TCP = 1+3=4, Total = 1+12+4=17
 		},
 		{
 			name: "empty config",
@@ -138,15 +138,15 @@ func TestEstimateTargetCount(t *testing.T) {
 				SweepModes: []models.SweepMode{models.ModeTCP},
 				Ports:      []int{22, 80, 443},
 			},
-			expected: 16_777_214 * 3,
+			expected: 16_777_216 * 3,
 		},
 		{
-			name: "IPv4 /31 follows current expansion semantics",
+			name: "IPv4 /31 includes both point-to-point addresses",
 			config: &models.Config{
 				Networks:   []string{"192.168.1.0/31"},
 				SweepModes: []models.SweepMode{models.ModeICMP},
 			},
-			expected: 0,
+			expected: 2,
 		},
 	}
 
@@ -178,8 +178,8 @@ func TestEstimateTargetCountInvalidCIDR(t *testing.T) {
 	}
 
 	result := estimateTargetCount(config)
-	// Should count 254 IPs from global network + 1 IP from valid device target
-	expected := 254 + 1
+	// Should count 256 IPs from global network + 1 IP from valid device target
+	expected := 256 + 1
 	if result != expected {
 		t.Errorf("estimateTargetCount() with invalid CIDRs = %d, expected %d", result, expected)
 	}
@@ -205,7 +205,7 @@ func TestGenerateTargetsBatchedStreamsOversizedSweep(t *testing.T) {
 		t.Fatalf("generateTargetsBatched() returned error: %v", err)
 	}
 
-	expectedHosts := 8_190
+	expectedHosts := 8_192
 	expectedTargets := expectedHosts * len(config.Ports)
 	if expectedTargets <= defaultTargetBatch {
 		t.Fatalf("test fixture should exceed defaultTargetBatch: got %d <= %d", expectedTargets, defaultTargetBatch)

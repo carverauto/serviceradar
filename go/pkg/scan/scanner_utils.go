@@ -22,49 +22,36 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/models"
 )
 
-// ExpandCIDR expands a CIDR notation into a slice of IP addresses.
-// Skips network and broadcast addresses for non-/32 networks.
+// ExpandCIDR expands a CIDR notation into a slice of all IP addresses in the prefix.
 func ExpandCIDR(cidr string) ([]string, error) {
-	baseIP, ipnet, err := net.ParseCIDR(cidr) // Renamed outer "ip" to "baseIP"
+	baseIP, ipnet, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return nil, err
 	}
 
 	var ips []string
 
-	for currentIP := baseIP.Mask(ipnet.Mask); ipnet.Contains(currentIP); incIP(currentIP) { // Renamed loop "ip" to "currentIP"
-		// Skip network and broadcast addresses for IPv4 non-/32
-		ones, _ := ipnet.Mask.Size()
-		if currentIP.To4() != nil && ones != 32 {
-			if currentIP.Equal(ipnet.IP) || isBroadcast(currentIP, ipnet) {
-				continue
-			}
-		}
-
+	currentIP := append(net.IP(nil), baseIP.Mask(ipnet.Mask)...)
+	for ipnet.Contains(currentIP) {
 		ips = append(ips, currentIP.String())
+		if !incIP(currentIP) {
+			break
+		}
 	}
 
 	return ips, nil
 }
 
-// incIP increments an IP address in place.
-func incIP(ip net.IP) {
+// incIP increments an IP address in place and returns false on overflow wrap-around.
+func incIP(ip net.IP) bool {
 	for i := len(ip) - 1; i >= 0; i-- {
 		ip[i]++
 		if ip[i] != 0 {
-			break
+			return true
 		}
 	}
-}
 
-// isBroadcast checks if an IP is the broadcast address of a network.
-func isBroadcast(ip net.IP, ipnet *net.IPNet) bool {
-	broadcast := make(net.IP, len(ip))
-	for i := range ip {
-		broadcast[i] = ipnet.IP[i] | ^ipnet.Mask[i]
-	}
-
-	return ip.Equal(broadcast)
+	return false
 }
 
 // TargetFromIP creates a models.Target from an IP string and mode, with optional port.

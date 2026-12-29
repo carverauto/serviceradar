@@ -242,18 +242,18 @@ func TestRunSweep_EmptyConfigDoesNotClaimAScan(t *testing.T) {
 	}
 }
 
-// 192.0.2.0/31 expands to zero hosts: ExpandCIDR skips both the network and
-// broadcast addresses, and countCIDRHosts documents that an IPv4 /31 counts
-// as 0. The sweep is still configured, so it must keep the scan logs.
+// A configured TCP network with no ports generates zero probe targets, but the
+// sweep is still configured so it must keep the scan logs.
 func TestRunSweep_ConfiguredNetworkWithZeroHostsStillLogsAScan(t *testing.T) {
 	t.Parallel()
 
 	cfg := emptySweepConfig()
 	cfg.Networks = []string{"192.0.2.0/31"}
-	cfg.SweepModes = []models.SweepMode{models.ModeICMP}
+	cfg.SweepModes = []models.SweepMode{models.ModeTCP}
+	cfg.Ports = []int{}
 
 	events := runSweepCapturingInfo(t, cfg)
-	t.Logf("zero-host network info events: %+v", events)
+	t.Logf("zero-target network info events: %+v", events)
 
 	requireNoMessage(t, events, "Nothing to scan")
 	requireOneMessage(t, events, "Sweep completed successfully")
@@ -262,19 +262,20 @@ func TestRunSweep_ConfiguredNetworkWithZeroHostsStillLogsAScan(t *testing.T) {
 	if started.ICMPTargets == nil || *started.ICMPTargets != 0 ||
 		started.TCPTargets == nil || *started.TCPTargets != 0 ||
 		started.TCPConnectTargets == nil || *started.TCPConnectTargets != 0 {
-		t.Fatalf("zero-host network should log a sweep with no generated targets, got %+v", started)
+		t.Fatalf("zero-target network should log a sweep with no generated targets, got %+v", started)
 	}
 }
 
 // Gate on both config counts. A device target with no global networks is a
-// sweep even when that target expands to zero hosts.
+// sweep even when that target generates zero probe targets.
 func TestRunSweep_DeviceTargetWithoutNetworksStillLogsAScan(t *testing.T) {
 	t.Parallel()
 
 	cfg := emptySweepConfig()
+	cfg.Ports = []int{}
 	cfg.DeviceTargets = []models.DeviceTarget{{
 		Network:    "192.0.2.0/31",
-		SweepModes: []models.SweepMode{models.ModeICMP},
+		SweepModes: []models.SweepMode{models.ModeTCP},
 	}}
 
 	events := runSweepCapturingInfo(t, cfg)
