@@ -171,7 +171,7 @@ automatic, and the real defect is elsewhere.
       The test clears `DeviceCorrelationCache` explicitly pending task 9.2.
 
 - [x] 7.6 Resolve SNMP anomalies when metrics still carry a merged source UID (#4867).
-      See design D7 and the regressions in `device_correlation_test.exs` and
+      See design D7 and the regressions in `device_merge_correlation_test.exs` and
       `device_correlation_hourly_db_test.exs`.
 
 - [x] 7.7 Define [episode scope](specs/anomaly-detection/spec.md#requirement-episode-identity-granularity-is-explicit).
@@ -179,7 +179,7 @@ automatic, and the real defect is elsewhere.
       disambiguation queries in `AnomalyEpisodeRegistry`.
 
 - [x] 7.8 Verify live merge targets for agent, workload and SNMP correlation (#4867).
-      `device_correlation_test.exs` also checks source tombstoning and identifier
+      `device_merge_correlation_test.exs` also checks source tombstoning and identifier
       reassignment for IP and hostname lookups.
 
 ## 8. Repair stranded rows

@@ -1,5 +1,6 @@
 defmodule ServiceRadar.EventWriter.DeviceMergeCorrelationTest do
-  use ServiceRadar.DataCase, async: true
+  # The correlation cache is shared by every process on the node.
+  use ServiceRadar.DataCase, async: false
 
   import ServiceRadar.TestSupport.DeviceCorrelationFixtures
 
