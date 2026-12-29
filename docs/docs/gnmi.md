@@ -300,11 +300,11 @@ metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(devi
   the decoded device ID. It dead-letters batches on the wrong block
   (`gnmi_block_mismatch`) or on malformed or unversioned gNMI metric subjects
   (`invalid_gnmi_subject`).
-- The writer checks the subject's partition, collector, and device against
-  the payload, enforces profile semantics, rejects reserved or duplicate fields
-  and incorrect protobuf wire types for known fields, and stores rows in
-  `timeseries_metrics`
-  with `metric_type = "gnmi"`.
+- The writer decodes the subject's `partition`, `collector`, and `device` as
+  UTF-8 and checks them against the payload. It enforces profile semantics and
+  rejects reserved or duplicate fields, incorrect protobuf wire types for known
+  fields, and wildcard (`*`) point attribute values. It stores accepted rows in
+  `timeseries_metrics` with `metric_type = "gnmi"`.
 
 ### OCSF v1.7.0 Events
 
@@ -323,6 +323,11 @@ subjects and grants. Agent and plugin events use `events.ocsf.collector.v1`.
 
 Each event includes a UUIDv7 `id`, millisecond `time`, `metadata.version`
 (`1.7.0`), `device`, ordered `observables`, `log_name` and `log_provider`.
+Event IDs increase in encoding order within each worker. The probe
+responder has its own sequence. Use `time` for event chronology because the
+UUID timestamp can advance ahead of event time when timestamps arrive out
+of order or the per-millisecond counter rolls over.
+
 Core continues to report passive DPI detections and probe transport errors
 on its existing path.
 
