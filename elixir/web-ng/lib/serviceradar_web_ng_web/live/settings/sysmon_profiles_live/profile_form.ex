@@ -311,6 +311,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm do
               type="number"
               field={@form[:process_limit]}
               min="0"
+              max="2147483647"
               step="1"
               class={ui_field_class(class: "w-full")}
             />
@@ -330,6 +331,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm do
             <.input
               type="text"
               field={@form[:disk_paths]}
+              value={path_text(@form[:disk_paths].value)}
               class={ui_field_class(class: "w-full")}
               placeholder="/, /data, /var"
             />
@@ -354,6 +356,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm do
             <.input
               type="text"
               field={@form[:disk_exclude_paths]}
+              value={path_text(@form[:disk_exclude_paths].value)}
               class={ui_field_class(class: "w-full")}
               placeholder="/var/lib/docker, /var/lib/kubelet"
             />
@@ -386,4 +389,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm do
     </.ui_panel>
     """
   end
+
+  defp path_text(paths) when is_list(paths), do: Enum.join(paths, ", ")
+  defp path_text(text), do: text
 end

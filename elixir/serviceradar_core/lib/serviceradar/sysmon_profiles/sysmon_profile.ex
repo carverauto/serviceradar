@@ -221,7 +221,7 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
       allow_nil? false
       public? true
       default 25
-      constraints min: 0
+      constraints min: 0, max: 2_147_483_647
 
       description "Maximum process metrics retained per sample. Defaults to top 25; 0 means unlimited."
     end

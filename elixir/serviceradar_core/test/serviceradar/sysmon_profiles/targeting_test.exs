@@ -18,6 +18,11 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
           "in:devices time:last_24h",
           "hostname:node time:last_1h",
           "hostname:node mode:raw",
+          "hostname:node sort:hostname:asc,ip:desc mode:raw",
+          "hostname:node order:",
+          "hostname:node sort:hostname:sideways",
+          "sort:hostname:asc include_retired:true",
+          "in:devices order:ip:desc",
           "hostname:node limit:1",
           "hostname:node ignored_field:example",
           "!hostname:node",
@@ -67,6 +72,7 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
 
   test "selectors from Settings narrow the device matcher to the intended host" do
     selected = %Device{
+      hostname: "example",
       ip: "192.0.2.7",
       mac: "02:00:00:00:00:07",
       gateway_id: "gateway-a",
@@ -88,6 +94,8 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
     }
 
     for selector <- [
+          "in:devices hostname:example sort:hostname:asc",
+          "order:ip:desc,uid:asc hostname:example",
           "ip:%192.0.2.%",
           "mac:02:00:00:00:00:07",
           "gateway_id:gateway-a",
@@ -177,6 +185,25 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
       for changeset <- [create_attrs(%{thresholds: bad}), change(profile, %{thresholds: bad})] do
         refute changeset.valid?, inspect(bad)
         assert Enum.any?(changeset.errors, &match?(%{field: :thresholds}, &1)), inspect(bad)
+      end
+    end
+  end
+
+  test "the process limit must fit the signed 32-bit configuration field before persistence" do
+    profile = %SysmonProfile{name: "Test profile"}
+
+    for value <- [0, 2_147_483_647] do
+      assert create_attrs(%{process_limit: value}).valid?
+      assert change(profile, %{process_limit: value}).valid?
+    end
+
+    for bad <- [-1, 2_147_483_648] do
+      for changeset <- [
+            create_attrs(%{process_limit: bad}),
+            change(profile, %{process_limit: bad})
+          ] do
+        refute changeset.valid?
+        assert Enum.any?(changeset.errors, &match?(%{field: :process_limit}, &1))
       end
     end
   end

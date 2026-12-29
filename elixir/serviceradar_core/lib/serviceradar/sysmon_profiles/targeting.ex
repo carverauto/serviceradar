@@ -25,6 +25,8 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
   @item ~S/(?:[^\s"'`()\[\],]+|"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+')/
   @items "\\s*#{@item}(?:\\s*,\\s*#{@item})*\\s*"
   @value ~r/\A(?:#{@item}|\(#{@items}\)|\[#{@items}\])\z/u
+  @order_clause ~S/[a-z_][\w.-]*(?::(?:asc|desc))?/
+  @order_token ~r/\A(?:sort|order):(["']?)#{@order_clause}(?:,\s*#{@order_clause})*\1\z/i
 
   @spec preview(term(), term()) :: {:ok, non_neg_integer()} | {:error, String.t() | Ash.Error.t()}
   def preview(query, actor) do
@@ -99,10 +101,16 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
     end
   end
 
-  # Controls such as mode: and repeated in: tokens disappear from the AST.
-  # Every token after the entity must correspond to one enforceable filter.
+  # Sorting does not affect membership. Ignore it only alongside actual filters
+  # so that a sort alone cannot turn an implicit in:devices into a fleet target.
+  # Other controls such as mode: and repeated in: must still fail the count.
   defp complete_selector?(normalized, filters) do
-    case DeviceHostnameRdns.srql_tokens(normalized) do
+    tokens = DeviceHostnameRdns.srql_tokens(normalized)
+
+    terms =
+      if filters == [], do: tokens, else: Enum.reject(tokens, &Regex.match?(@order_token, &1))
+
+    case terms do
       ["in:devices" | tokens] when length(tokens) == length(filters) ->
         Enum.all?(tokens, fn token ->
           case String.split(token, ":", parts: 2) do
