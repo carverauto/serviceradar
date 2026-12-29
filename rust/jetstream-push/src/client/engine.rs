@@ -19,6 +19,7 @@ use crate::{
 };
 
 pub(super) const COALESCE_FLUSH_BYTES: usize = 16 * 1024;
+const PENDING_WRITE_HEADROOM: usize = 4;
 
 pub(super) enum PendingWrite {
     Inline(usize),
@@ -43,6 +44,7 @@ pub(super) struct PublisherInner {
     pub(super) pending_pongs: u32,
     pub(super) needs_flush: bool,
     pub(super) capacity_waiters: CapacityWaiterTable,
+    pub(super) idle_active: bool,
     pub(super) idle_waker: Option<std::task::Waker>,
     pub(super) io_owner: Option<IoOwner>,
     pub(super) flush_pending: bool,
@@ -67,7 +69,9 @@ impl PublisherInner {
         }
         read_buf[..hs.leftover.len()].copy_from_slice(&hs.leftover);
         let slot_cap = slots.capacity();
-        let pending_cap = slot_cap.saturating_mul(3).saturating_add(4);
+        let pending_cap = slot_cap
+            .saturating_mul(3)
+            .saturating_add(PENDING_WRITE_HEADROOM);
         Ok(Self {
             config,
             stream: Some(hs.stream),
@@ -85,6 +89,7 @@ impl PublisherInner {
             pending_pongs: 0,
             needs_flush: false,
             capacity_waiters: CapacityWaiterTable::new(slot_cap),
+            idle_active: false,
             idle_waker: None,
             io_owner: None,
             flush_pending: false,
@@ -241,7 +246,7 @@ impl PublisherInner {
             payload_len,
         )
         .map_err(|_| {
-            self.slots.cancel(ticket.token, ticket.generation);
+            self.slots.cancel(ticket);
             PublishError::Protocol("header encode failed")
         })?;
         Ok((ticket, meta))
@@ -273,7 +278,7 @@ impl PublisherInner {
             meta,
         )
         .map_err(|_| {
-            self.slots.cancel(ticket.token, ticket.generation);
+            self.slots.cancel(ticket);
             PublishError::Protocol("header encode failed")
         })?;
         let p_start = start + written;
@@ -292,13 +297,20 @@ impl PublisherInner {
         self.stream.is_some()
     }
 
+    #[inline]
+    pub(super) fn free_write_bytes(&self) -> usize {
+        self.write_buf.len() - (self.write_end - self.write_start)
+    }
+
+    #[inline]
+    pub(super) fn has_pending_write_headroom(&self) -> bool {
+        self.pending_writes.len() + PENDING_WRITE_HEADROOM <= self.pending_writes.capacity()
+    }
+
     pub(super) fn has_capacity(&self, needed_write_bytes: usize) -> bool {
-        if needed_write_bytes > self.write_buf.len() {
-            return false;
-        }
-        let free = self.write_buf.len() - (self.write_end - self.write_start);
-        free >= needed_write_bytes
-            && self.pending_writes.len() + 4 <= self.pending_writes.capacity()
+        needed_write_bytes <= self.write_buf.len()
+            && self.free_write_bytes() >= needed_write_bytes
+            && self.has_pending_write_headroom()
             && self.slots.can_allocate()
     }
 
@@ -327,15 +339,11 @@ impl PublisherInner {
             .saturating_add(payload.len())
             .saturating_add(2);
         if inline_total > self.write_buf.len() {
-            self.slots.cancel(ticket.token, ticket.generation);
+            self.slots.cancel(ticket);
             return Err(PublishError::PayloadTooLarge);
         }
-        let free = self.write_buf.len() - (self.write_end - self.write_start);
-        if free < inline_total
-            || (!self.pending_writes.is_empty()
-                && self.pending_writes.len() + 4 > self.pending_writes.capacity())
-        {
-            self.slots.cancel(ticket.token, ticket.generation);
+        if self.free_write_bytes() < inline_total || !self.has_pending_write_headroom() {
+            self.slots.cancel(ticket);
             return Err(PublishError::QueueFull);
         }
         self.write_inline_frame(
@@ -371,12 +379,9 @@ impl PublisherInner {
             .wire_header_len
             .saturating_add(payload.len())
             .saturating_add(2);
-        let free = self.write_buf.len() - (self.write_end - self.write_start);
-        if payload.len() <= INLINE_PAYLOAD_LIMIT
-            && free >= inline_total
-            && (self.pending_writes.is_empty()
-                || self.pending_writes.len() + 4 <= self.pending_writes.capacity())
-        {
+        let free = self.free_write_bytes();
+        let pending_ok = self.has_pending_write_headroom();
+        if payload.len() <= INLINE_PAYLOAD_LIMIT && free >= inline_total && pending_ok {
             self.write_inline_frame(
                 ticket,
                 subject,
@@ -390,11 +395,11 @@ impl PublisherInner {
         }
         let hdr_len = meta.wire_header_len;
         if hdr_len > self.write_buf.len() {
-            self.slots.cancel(ticket.token, ticket.generation);
+            self.slots.cancel(ticket);
             return Err(PublishError::PayloadTooLarge);
         }
-        if free < hdr_len || self.pending_writes.len() + 4 > self.pending_writes.capacity() {
-            self.slots.cancel(ticket.token, ticket.generation);
+        if free < hdr_len || !pending_ok {
+            self.slots.cancel(ticket);
             return Err(PublishError::QueueFull);
         }
         if self.pending_writes.is_empty() && self.write_start < self.write_end {
@@ -415,7 +420,7 @@ impl PublisherInner {
             &meta,
         )
         .map_err(|_| {
-            self.slots.cancel(ticket.token, ticket.generation);
+            self.slots.cancel(ticket);
             PublishError::Protocol("header encode failed")
         })?;
         self.write_end += written;
@@ -429,5 +434,74 @@ impl PublisherInner {
         self.pending_writes.push_back(PendingWrite::Crlf(0));
         self.notify_owner_of_write();
         Ok(ticket)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::{PublisherInner, Stream};
+    use crate::{
+        client::{INLINE_PAYLOAD_LIMIT, PublishError, PublisherConfig, handshake::HandshakeOutput},
+        slots::SlotTable,
+    };
+
+    #[tokio::test]
+    async fn pending_writes_capacity_never_grows_under_cancel_churn() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client_res, _server_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut cfg = PublisherConfig::plain(addr);
+        cfg.max_in_flight = 2;
+        let slots = SlotTable::new(cfg.max_in_flight);
+        let mut inbox_prefix = [0u8; 64];
+        let prefix = b"_INBOX.test.1.";
+        inbox_prefix[..prefix.len()].copy_from_slice(prefix);
+        let hs = HandshakeOutput {
+            stream: Stream::Plain(client_res.unwrap()),
+            inbox_prefix,
+            inbox_prefix_len: prefix.len(),
+            broker_max_payload: Some(1024 * 1024),
+            leftover: Vec::new(),
+        };
+        let mut inner = PublisherInner::new(cfg, slots, hs).unwrap();
+        let initial_cap = inner.pending_writes.capacity();
+        let large = Bytes::from_static(&[0xa5u8; INLINE_PAYLOAD_LIMIT + 1]);
+
+        // Alternate vectored enqueue -> cancel -> enqueue_slice until QueueFull.
+        loop {
+            match inner.enqueue_with_headers(b"m.v1", b"metrics", None, b"id1", &[], large.clone())
+            {
+                Ok(t) => {
+                    inner.slots.cancel(t);
+                }
+                Err(PublishError::QueueFull) => break,
+                Err(e) => panic!("unexpected enqueue error: {e}"),
+            }
+            if let Ok(t) =
+                inner.enqueue_slice_with_headers(b"m.v1", b"metrics", None, b"id2", &[], b"x")
+            {
+                inner.slots.cancel(t);
+            }
+        }
+        assert!(matches!(
+            inner.enqueue_slice_with_headers(b"m.v1", b"metrics", None, b"id3", &[], b"x"),
+            Err(PublishError::QueueFull)
+        ));
+        assert!(matches!(
+            inner.enqueue_with_headers(
+                b"m.v1",
+                b"metrics",
+                None,
+                b"id4",
+                &[],
+                Bytes::from_static(b"x")
+            ),
+            Err(PublishError::QueueFull)
+        ));
+        assert_eq!(inner.pending_writes.capacity(), initial_cap);
+        assert_eq!(inner.slots.in_flight(), 0);
     }
 }

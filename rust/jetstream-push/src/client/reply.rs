@@ -92,5 +92,14 @@ mod tests {
                 description,
             } if description == "bad\nstream \"x\""
         ));
+
+        assert!(matches!(
+            eval_pub_ack(br#"{"stream":"a&b","seq":0}"#, b"a&b", None),
+            Err(PublishError::UnexpectedAck)
+        ));
+        assert!(matches!(
+            eval_pub_ack(br#"{"stream":"","seq":1}"#, b"", None),
+            Err(PublishError::UnexpectedAck)
+        ));
     }
 }

@@ -89,11 +89,13 @@ pub struct ConfirmedAck {
     pub duplicate: bool,
 }
 
-/// Correlation handle returned by [`Publisher::enqueue`].
+/// Correlation handle for [`Publisher::enqueue`] and [`Publisher::enqueue_slice`].
+/// Only the issuing publisher and its clones can use this ticket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublishTicket {
     pub token: u64,
     pub generation: u64,
+    pub(crate) publisher_id: u64,
 }
 
 /// Errors returned by [`Publisher`] operations.
@@ -101,6 +103,8 @@ pub struct PublishTicket {
 pub enum PublishError {
     #[error("publish queue is full")]
     QueueFull,
+    #[error("idle driver is already active")]
+    IdleDriverActive,
     #[error("payload exceeds maximum allowed size")]
     PayloadTooLarge,
     #[error("invalid input: {0}")]
@@ -113,6 +117,8 @@ pub enum PublishError {
         err_code: u16,
         description: String,
     },
+    /// The ticket is unknown or the reply failed [`crate::protocol::parse_pub_ack`]
+    /// validation or did not match the expected stream or configured domain.
     #[error("unexpected or mismatched PubAck")]
     UnexpectedAck,
     #[error("timed out waiting for broker response")]
@@ -380,30 +386,42 @@ impl Publisher {
         self.inner.borrow_mut().release_owner(ticket);
     }
 
-    /// Drives socket reads and `PING`/`PONG` keepalives under the single `io_owner`
-    /// protocol while no publish or capacity waiter owns the socket. Callers that
-    /// stop polling `poll_idle` should call [`Self::release_idle`].
-    pub fn poll_idle(&self, cx: &mut std::task::Context<'_>) -> Poll<Result<(), PublishError>> {
+    // The worker owns its publisher exclusively. Clones use drive_idle for admission.
+    pub(crate) fn poll_idle(
+        &self,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), PublishError>> {
         self.inner.borrow_mut().poll_idle(cx)
     }
 
-    /// Releases idle `io_owner` ownership and clears the idle waker, handing off
-    /// to any active publish or capacity waiter.
-    pub fn release_idle(&self) {
+    pub(crate) fn release_idle(&self) {
         self.inner.borrow_mut().release_idle();
     }
 
     /// Cancel-safe, zero-allocation idle keepalive driver for worker `select!` loops.
     /// Drives socket reads and responds to broker `PING`s with `PONG`s until the
-    /// connection closes or the future is dropped.
+    /// connection closes or the future is dropped. At most one idle driver may be
+    /// active per connection (across clones); concurrent calls return
+    /// [`PublishError::IdleDriverActive`].
     pub async fn drive_idle(&self) -> Result<(), PublishError> {
+        {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.is_connected() {
+                return Err(PublishError::Disconnected);
+            }
+            if inner.idle_active {
+                return Err(PublishError::IdleDriverActive);
+            }
+            inner.idle_active = true;
+        }
         let guard = IdleOwnerGuard { publisher: self };
-        std::future::poll_fn(|cx| guard.publisher.inner.borrow_mut().poll_idle(cx)).await
+        std::future::poll_fn(|cx| guard.publisher.poll_idle(cx)).await
     }
 
-    /// Drives shared socket I/O until a publish slot and `needed_write_bytes`
-    /// of buffer space are available, the connection closes, or `ack_timeout`
-    /// expires. Success reserves no capacity, so retry the enqueue.
+    /// Drives shared socket I/O until the next publish slot, pending-write queue
+    /// space, and `needed_write_bytes` of buffer space are available, the
+    /// connection closes, or `ack_timeout` expires. Success reserves no capacity,
+    /// so retry the enqueue.
     /// A reconnect invalidates the wait and returns [`PublishError::Disconnected`],
     /// even if the new connection already has capacity.
     ///
@@ -464,6 +482,9 @@ impl Publisher {
     pub async fn wait_ack(&self, ticket: PublishTicket) -> Result<ConfirmedAck, PublishError> {
         let ack_timeout = {
             let mut inner = self.inner.borrow_mut();
+            if !inner.slots.owns(ticket) {
+                return Err(PublishError::UnexpectedAck);
+            }
             if let Some(res) = inner.take_done_and_handoff(ticket) {
                 return res;
             }

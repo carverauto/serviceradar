@@ -254,6 +254,9 @@ impl PushError {
     fn from_publish_error(err: PublishError, attempted: bool) -> Self {
         let kind = match err {
             PublishError::QueueFull => PushErrorKind::Timeout,
+            PublishError::IdleDriverActive => {
+                PushErrorKind::Protocol("idle driver is already active")
+            }
             PublishError::PayloadTooLarge => PushErrorKind::PayloadTooLarge,
             PublishError::InvalidInput(s) => PushErrorKind::InvalidInput(s),
             PublishError::NoResponders => PushErrorKind::NoResponders,

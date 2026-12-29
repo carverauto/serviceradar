@@ -24,8 +24,7 @@ const MAX_IOV_SLICES: usize = 16;
 impl PublisherInner {
     fn queue_pending_pongs(&mut self) {
         while self.pending_pongs > 0 {
-            let free = self.write_buf.len() - (self.write_end - self.write_start);
-            if free < 6 {
+            if self.free_write_bytes() < 6 {
                 break;
             }
             if self.write_buf.len() - self.write_end < 6 {
