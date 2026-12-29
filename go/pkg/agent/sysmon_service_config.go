@@ -42,12 +42,10 @@ func (s *SysmonService) loadConfig() (sysmon.Config, string) {
 
 func (s *SysmonService) localConfig() (sysmon.Config, string) {
 	// Check the platform path before the agent config directory.
-	if s.platformConfigPath != nil {
-		localPath := s.platformConfigPath()
-		if cfg, err := sysmon.LoadConfigFromFile(localPath); err == nil {
-			s.logger.Info().Str("path", localPath).Msg("Loaded sysmon config from local file")
-			return s.validateLocalCgroups(*cfg), "local:" + localPath
-		}
+	localPath := s.platformConfigPath()
+	if cfg, err := sysmon.LoadConfigFromFile(localPath); err == nil {
+		s.logger.Info().Str("path", localPath).Msg("Loaded sysmon config from local file")
+		return s.validateLocalCgroups(*cfg), "local:" + localPath
 	}
 
 	// Try config directory if specified
