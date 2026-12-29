@@ -1318,3 +1318,7 @@ fn once<T>(slot: &mut Option<T>, value: T) -> Parsed<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "projection_props.rs"]
+mod props;

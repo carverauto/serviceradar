@@ -58,6 +58,10 @@ rust_binary(
 rust_test(
     name = "gnmi_collector_test",
     crate = ":serviceradar_gnmi_collector",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
     deps = [":build_script"] + _LOCAL_DEPS + all_crate_deps(
         cargo_only = True,
         normal = True,
@@ -162,6 +166,59 @@ rust_test(
     deps = [
         ":serviceradar_gnmi_collector",
         "//rust/metric-proto:serviceradar_metric_proto",
+        "@crates//:bytes",
+        "@crates//:hegeltest",
+        "@crates//:prost",
+    ],
+)
+
+rust_test(
+    name = "compiled_projection_props_test",
+    srcs = ["tests/compiled_projection_props.rs"],
+    crate_root = "tests/compiled_projection_props.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "@crates//:hegeltest",
+        "@crates//:prost",
+    ],
+)
+
+rust_test(
+    name = "ocsf_props_test",
+    srcs = ["tests/ocsf_props.rs"],
+    crate_root = "tests/ocsf_props.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "@crates//:bytes",
+        "@crates//:hegeltest",
+        "@crates//:serde_json",
+        "@crates//:uuid",
+    ],
+)
+
+rust_test(
+    name = "writer_gnmi_props_test",
+    srcs = ["tests/writer_gnmi_props.rs"],
+    crate_root = "tests/writer_gnmi_props.rs",
+    env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_TEST_CASES": "256",
+    },
+    deps = [
+        ":serviceradar_gnmi_collector",
+        "//rust/metric-proto:serviceradar_metric_proto",
+        "//rust/snapshot-client:snapshot_client",
+        "//rust/telemetry-proto:serviceradar_telemetry_proto",
+        "//rust/telemetry-writer:serviceradar_telemetry_writer",
+        "@crates//:base64",
         "@crates//:bytes",
         "@crates//:hegeltest",
         "@crates//:prost",

@@ -245,6 +245,12 @@ impl<'a> JsonWriter<'a> {
     }
 
     #[inline]
+    fn kv_i64(&mut self, k: &str, v: i64) {
+        self.key(k);
+        write_i64_dec(self.out, v);
+    }
+
+    #[inline]
     fn kv_bool(&mut self, k: &str, v: bool) {
         self.key(k);
         self.out.put_slice(if v { b"true" } else { b"false" });
@@ -284,6 +290,16 @@ fn write_i32_dec(out: &mut BytesMut, v: i32) {
     if v < 0 {
         out.put_u8(b'-');
         write_u64_dec(out, v.unsigned_abs() as u64);
+    } else {
+        write_u64_dec(out, v as u64);
+    }
+}
+
+#[inline]
+fn write_i64_dec(out: &mut BytesMut, v: i64) {
+    if v < 0 {
+        out.put_u8(b'-');
+        write_u64_dec(out, v.unsigned_abs());
     } else {
         write_u64_dec(out, v as u64);
     }
@@ -403,7 +419,10 @@ fn write_envelope_head(
     w.kv_i32("class_uid", class_uid);
     w.kv_i32("category_uid", category_uid);
     w.kv_i32("activity_id", activity_id);
-    w.kv_i32("type_uid", class_uid * 100 + activity_id);
+    w.kv_i64(
+        "type_uid",
+        i64::from(class_uid) * 100 + i64::from(activity_id),
+    );
     w.kv_i32("severity_id", severity_id);
     w.kv_str("severity", severity_label(severity_id));
     w.kv_i32("status_id", status_id);

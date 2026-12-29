@@ -622,3 +622,7 @@ mod tests {
         assert_eq!(dec.current_slice(), Some(&[][..]));
     }
 }
+
+#[cfg(test)]
+#[path = "grpc_frame_props.rs"]
+mod props;
