@@ -1,21 +1,13 @@
 ## 1. First Rust vertical slice after approval
 
-The [collector harness](../../../rust/gnmi-collector/README.md) exercises
-the single-counter path over portable TCP with a synthetic TLS peer and a
-real JetStream broker. It uses `async-nats` directly pending shared
-publisher extraction, explicitly rejects delete notifications (including
-mixed update/delete notifications) until stateful delete handling lands in
-task 3.1, and validates the borrowed protobuf path with Hegel property
-tests, zero-allocation checks and Criterion benchmarks. A paired Linux
-ARM64 `io_uring` prototype failed the CPU and tail-latency qualification
-gates in design section 6, so `io_uring` and multi-backend transport
-selection were removed in favor of portable TCP only. The standalone
-collector process and shared publisher extraction remain open.
+The [collector harness](../../../rust/gnmi-collector/README.md) uses
+`async-nats` directly. Tasks 1.1 and 1.2 remain open for the standalone
+collector process and shared publisher extraction, respectively.
 
 - [ ] 1.1 Pin OpenConfig proto imports, generate Rust bindings and add Cargo and Bazel targets for the sans-I/O library, collector and synthetic TLS test peer.
 - [ ] 1.2 Drive one interface counter through Capabilities, STREAM, borrowed decoding, pooled MetricBatch encoding and the shared publisher to a real test JetStream. Decode independently and compare exact values.
 - [x] 1.3 Use portable TCP via `tonic::transport::Endpoint::connect` with verified TLS (AWS-LC), ALPN h2, bounded HTTP/2 windows, deadlines, cancellation/reconnect coverage, Hegel property tests and Criterion benchmarks for borrowed projection and encoding (revisiting Longshore HTTP/2 only if ALPN and client interfaces become available).
-- [x] 1.4 Evaluate a Linux ARM64 `io_uring` prototype against portable TCP under design section 6. Record the failed CPU and tail-latency qualification outcome, remove `io_uring` completely, and keep portable TCP as the sole transport across platforms.
+- [x] 1.4 Record the [ARM64 transport decision](design.md#6-portable-tcp-transport-and-io_uring-qualification-outcome) and remove the rejected prototype.
 
 ## 2. Control plane and ownership
 
@@ -28,7 +20,7 @@ collector process and shared publisher extraction remain open.
 
 - [ ] 3.1 Complete the profile and subscription state machine. Exercise sync, silence, heartbeat, reconnect, unsupported encoding, deletes, coalescing, atomic groups, timestamp limits and rejection of empty or trim-changing interface names.
 - [ ] 3.2 Differentially test borrowed wire parsing against generated bindings. Fuzz malformed and fragmented frames. Enforce cardinality and memory caps and check the warmed mapping allocation budget.
-- [ ] 3.3 Exercise count, size and idle flush, lost PubAck, duplicate window, broker outage, stalled targets, draining and visible gaps. Measure the full matrix again with production limits.
+- [ ] 3.3 At production limits, exercise count, size and idle flush, lost PubAck, duplicate window, broker outage, stalled targets, draining and visible gaps using the [capacity workloads](design.md#8-reproducible-synthetic-capacity-validation).
 - [ ] 3.4 Validate the physical route and profile (including nonempty, trim-invariant interface names) in the Rust writer before emitting any rows. Cover malformed, forged, trim-changing and replayed batches, rule outputs and confirmed dead-letter delivery.
 - [ ] 3.5 Query synthetic counter and gauge series through SRQL against each backend independently. Verify exact raw values, timestamp collisions, nonempty trim-invariant interface separation, no unintended state inputs, inactive store isolation and replay after commit.
 - [ ] 3.6 Expose gNMI interface series in the shared authorized API, SRQL queries, and Device details > Interfaces charts, favorites, and drilldown (extending `InterfaceLive.MetricsQuery` beyond `if_index` with unambiguous device-scoped name matching, slash preservation, source and freshness labels, query-time bps with reset/gap/reconnect/source-change suppression, trustworthy-speed utilization, MTU gauge, and query/graph parity checks).

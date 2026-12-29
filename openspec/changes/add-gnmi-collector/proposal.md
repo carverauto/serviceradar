@@ -20,8 +20,7 @@ value through JSON would waste CPU and memory before reaching JetStream.
   validate attribution and reuse its metrics transform and storage path.
 - Use platform assignment and credential services. Verify interoperability
   with Arista cEOS in Containerlab and measure sustained delivery with
-  synthetic devices over portable TCP sockets (a Linux io_uring prototype
-  failed the CPU and tail-latency qualification gates and was removed).
+  synthetic devices over portable TCP.
 
 ## Impact
 

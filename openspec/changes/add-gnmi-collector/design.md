@@ -272,6 +272,11 @@ system data. Size offered load as
 `points/s = devices * interfaces * sampled leaves / period`, plus an explicit
 burst and `ON_CHANGE` allowance.
 
+Publish the synthetic generator version, seed, workload parameters, run
+commands, resource limits, broker and storage settings, warmup duration,
+and per-run results. Cover one and multiple workers, a few busy targets,
+many quiet targets, bursts, and a throttled broker.
+
 Scale measurements in isolated stages so each bottleneck is observable on
 its own:
 1. Measure devices per worker and per independent collector process.
