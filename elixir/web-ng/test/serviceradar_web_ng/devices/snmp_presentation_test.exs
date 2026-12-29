@@ -46,26 +46,28 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
     assert %{capacity_bytes: "0"} = reading(%{@used | value: "0"}, [@allocation])
 
     for mismatch <- [
-      %{oid_index: "4.70"},
-      %{device_uid: "sr:other"},
-      %{snmp_profile_id: "other"},
-      %{collected_at: DateTime.add(@time, -32)},
-      %{value: "0"},
-      %{data_type: "string"}
-    ] do
+          %{oid_index: "4.70"},
+          %{device_uid: "sr:other"},
+          %{snmp_profile_id: "other"},
+          %{collected_at: DateTime.shift(@time, second: -32)},
+          %{value: "0"},
+          %{data_type: "string"}
+        ] do
       assert %{capacity_bytes: nil} = reading(@used, [Map.merge(@allocation, mismatch)])
     end
   end
 
   test "unknown profiles and malformed index evidence cannot imply freshness or a table" do
     assert %{base_oid: nil, group: "Other", table_oid: nil, capacity_bytes: nil} =
-      reading(%{@used | oid_index: "14.7"}, [@allocation])
+             reading(%{@used | oid_index: "14.7"}, [@allocation])
 
     assert %{freshness: :unknown, capacity_bytes: nil} = reading(@used, [@allocation], [])
-    assert %{freshness: :disabled, capacity_bytes: nil} =
-      reading(@used, [@allocation], [%{@profile | enabled: false}])
 
-    assert %{freshness: :stale, age_seconds: 121} = reading(%{@used | collected_at: DateTime.add(@time, -121)}, [])
+    assert %{freshness: :disabled, capacity_bytes: nil} =
+             reading(@used, [@allocation], [%{@profile | enabled: false}])
+
+    assert %{freshness: :stale, age_seconds: 121} =
+             reading(%{@used | collected_at: DateTime.shift(@time, second: -121)}, [])
   end
 
   test "explicitly textual sensors preserve numeric-looking strings without a state or unit" do

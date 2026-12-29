@@ -33,11 +33,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
 
     socket
     |> assign(:page, page)
-    |> assign_async(:readings, fn ->
-      with {:ok, result} <- SNMPReadings.fetch(scope, uid, %{"page" => page}) do
-        {:ok, %{readings: result}}
-      end
-    end, reset: true)
+    |> assign_async(
+      :readings,
+      fn ->
+        with {:ok, result} <- SNMPReadings.fetch(scope, uid, %{"page" => page}) do
+          {:ok, %{readings: result}}
+        end
+      end, reset: true)
   end
 
   @impl true
@@ -78,7 +80,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
         </:failed>
         <p :if={result.data == []} class="text-sm text-sr-muted" id="snmp-empty">
           {if @page == 1,
-            do: "No device readings yet. Check the profile, selected OIDs and credential. Port counters appear under Interfaces.",
+            do:
+              "No device readings yet. Check the profile, selected OIDs and credential. Port counters appear under Interfaces.",
             else: "No further readings. Return to the previous page."}
         </p>
         <div class="space-y-4">
@@ -93,10 +96,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
           A reading is stale after two polling intervals. The source profile identifies the
           last observation. An unknown interval means freshness cannot be determined.
         </div>
-        <nav :if={@page > 1 or result.pagination.has_more} class="flex justify-end gap-2 items-center text-sm" aria-label="SNMP pages">
-          <.ui_button type="button" variant="outline" phx-click="page" phx-value-direction="previous" phx-target={@myself} disabled={@page == 1}>Previous</.ui_button>
+        <nav
+          :if={@page > 1 or result.pagination.has_more}
+          class="flex justify-end gap-2 items-center text-sm"
+          aria-label="SNMP pages"
+        >
+          <.ui_button
+            type="button"
+            variant="outline"
+            phx-click="page"
+            phx-value-direction="previous"
+            phx-target={@myself}
+            disabled={@page == 1}
+          >Previous</.ui_button>
           Page {@page}
-          <.ui_button type="button" variant="outline" phx-click="page" phx-value-direction="next" phx-target={@myself} disabled={!result.pagination.has_more}>Next</.ui_button>
+          <.ui_button
+            type="button"
+            variant="outline"
+            phx-click="page"
+            phx-value-direction="next"
+            phx-target={@myself}
+            disabled={!result.pagination.has_more}
+          >Next</.ui_button>
         </nav>
       </.async_result>
     </section>
@@ -111,9 +132,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
 
     ~H"""
     <.ui_panel>
-      <:header><h3 class="font-semibold">{@title}</h3></:header>
+      <:header>
+        <h3 class="font-semibold">{@title}</h3>
+      </:header>
       <dl :if={@scalars != []} class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <div :for={row <- @scalars} class="rounded-sr-control border border-sr-line p-3 space-y-2 min-w-0">
+        <div
+          :for={row <- @scalars}
+          class="rounded-sr-control border border-sr-line p-3 space-y-2 min-w-0"
+        >
           <dt><.name row={row} /></dt>
           <dd class="text-lg font-semibold"><.value row={row} /></dd>
           <dd><.source row={row} timezone={@timezone} /></dd>
@@ -123,7 +149,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
         <table class={ui_table_class(size: "sm")}>
           <caption class="sr-only">Indexed {@title} readings</caption>
           <thead>
-            <tr><th>Component</th><th>Reading</th><th>Value</th><th>Last observed</th></tr>
+            <tr>
+              <th>Component</th><th>Reading</th><th>Value</th><th>Last observed</th>
+            </tr>
           </thead>
           <tbody>
             <tr :for={row <- @indexed} data-index={row.oid_index} data-oid={row.oid}>
@@ -152,7 +180,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
   defp value(assigns) do
     ~H"""
     <div class="break-all tabular-nums">
-      <span :if={@row.state}>{@row.state} </span>
+      <span :if={@row.state}>{@row.state}</span>
       <span :if={@row.state} class="text-sr-muted text-sm">({@row.value})</span>
       <span :if={!@row.state}>{@row.value || "Unavailable"}</span>
       <span :if={@row.unit && @row.value} class="text-sm text-sr-muted">{@row.unit}</span>
@@ -175,7 +203,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
         />
         <span :if={@row.age_seconds}>{age(@row.age_seconds)} ago at refresh</span>
       </div>
-      <div>{@row.profile_name || "Unknown profile"}<span :if={@row.poll_interval_seconds}> · {@row.poll_interval_seconds}s</span></div>
+      <div>
+        {@row.profile_name || "Unknown profile"}<span :if={@row.poll_interval_seconds}> · {@row.poll_interval_seconds}s</span>
+      </div>
     </div>
     """
   end

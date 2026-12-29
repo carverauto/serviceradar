@@ -18,8 +18,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPReadingsDbTest do
     {_, key} = AshTestHelpers.api_token_with_raw_fixture(user, scope: "read")
     %{uid: uid} = AshTestHelpers.device_fixture()
     client = put_req_header(conn, "x-api-key", key)
+
     assert %{"data" => [], "pagination" => %{"has_more" => false}} =
-      json_response(get(client, ~p"/api/devices/#{uid}/snmp"), 200)
+             json_response(get(client, ~p"/api/devices/#{uid}/snmp"), 200)
+
     assert json_response(get(client, ~p"/api/devices/#{Ecto.UUID.generate()}/snmp"), 404)
 
     {:ok, view, _} = live(log_in_user(conn, user), ~p"/devices/#{uid}?tab=snmp")
@@ -72,16 +74,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPReadingsDbTest do
     %{uid: uid} = AshTestHelpers.device_fixture()
     profile = profile(uid)
     now = DateTime.utc_now()
-    old = DateTime.add(now, -3600)
+    old = DateTime.shift(now, hour: -1)
 
     scalars = for i <- 1..49, do: point(uid, profile, now, "sensor", ".1.3.6.1.4.1.32473.#{i}.0", "", "#{i}")
 
-    DeviceSNMPFactWriter.write_rows(scalars ++ [
-      point(uid, profile, now, "drive", @disk <> ".12", "3", "003", "string"),
-      point(uid, profile, now, "health", @disk <> ".13", "3", "1"),
-      point(uid, profile, old, "drive", @disk <> ".12", "4", "Obsolete", "string"),
-      point(uid, profile, now, "health", @disk <> ".13", "4", "2")
-    ])
+    DeviceSNMPFactWriter.write_rows(
+      scalars ++
+        [
+          point(uid, profile, now, "drive", @disk <> ".12", "3", "003", "string"),
+          point(uid, profile, now, "health", @disk <> ".13", "3", "1"),
+          point(uid, profile, old, "drive", @disk <> ".12", "4", "Obsolete", "string"),
+          point(uid, profile, now, "health", @disk <> ".13", "4", "2")
+        ]
+    )
 
     {:ok, view, _} = live(log_in_user(conn, user), ~p"/devices/#{uid}?tab=snmp")
     render_async(view, 10_000)

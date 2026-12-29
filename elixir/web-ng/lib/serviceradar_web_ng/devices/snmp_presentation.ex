@@ -14,50 +14,69 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
     @disk => "12",
     @raid => "2",
     @storage => "3",
-    @syno <> ".5.1.1" => "3",
-    @syno <> ".6.1.1" => "2",
-    @syno <> ".101.1.1" => "2",
-    @syno <> ".102.1.1" => "2",
-    @syno <> ".103.1.1" => "2",
-    @syno <> ".104.1.1" => "3",
-    @syno <> ".105.1.1" => "2",
-    @syno <> ".107.1.1" => "2"
+    (@syno <> ".5.1.1") => "3",
+    (@syno <> ".6.1.1") => "2",
+    (@syno <> ".101.1.1") => "2",
+    (@syno <> ".102.1.1") => "2",
+    (@syno <> ".103.1.1") => "2",
+    (@syno <> ".104.1.1") => "3",
+    (@syno <> ".105.1.1") => "2",
+    (@syno <> ".107.1.1") => "2"
   }
 
   @normal %{"1" => "Normal", "2" => "Failed"}
   @states %{
-    @syno <> ".1.1.0" => @normal,
-    @syno <> ".1.3.0" => @normal,
-    @syno <> ".1.4.1.0" => @normal,
-    @syno <> ".1.4.2.0" => @normal,
-    @syno <> ".1.8.0" => %{"1" => "Normal", "2" => "Overheating"},
-    @disk <> ".5" => %{
-      "1" => "Normal", "2" => "Initialized", "3" => "Not initialized",
-      "4" => "System partition failed", "5" => "Crashed"
+    (@syno <> ".1.1.0") => @normal,
+    (@syno <> ".1.3.0") => @normal,
+    (@syno <> ".1.4.1.0") => @normal,
+    (@syno <> ".1.4.2.0") => @normal,
+    (@syno <> ".1.8.0") => %{"1" => "Normal", "2" => "Overheating"},
+    (@disk <> ".5") => %{
+      "1" => "Normal",
+      "2" => "Initialized",
+      "3" => "Not initialized",
+      "4" => "System partition failed",
+      "5" => "Crashed"
     },
-    @disk <> ".13" => %{"1" => "Normal", "2" => "Warning", "3" => "Critical", "4" => "Failing"},
-    @raid <> ".3" => %{
-      "1" => "Normal", "2" => "Repairing", "3" => "Migrating", "4" => "Expanding",
-      "5" => "Deleting", "6" => "Creating", "7" => "Syncing", "8" => "Checking parity",
-      "9" => "Assembling", "10" => "Canceling", "11" => "Degraded", "12" => "Crashed"
+    (@disk <> ".13") => %{"1" => "Normal", "2" => "Warning", "3" => "Critical", "4" => "Failing"},
+    (@raid <> ".3") => %{
+      "1" => "Normal",
+      "2" => "Repairing",
+      "3" => "Migrating",
+      "4" => "Expanding",
+      "5" => "Deleting",
+      "6" => "Creating",
+      "7" => "Syncing",
+      "8" => "Checking parity",
+      "9" => "Assembling",
+      "10" => "Canceling",
+      "11" => "Degraded",
+      "12" => "Crashed"
     },
-    @raid <> ".7" => %{
-      "1" => "Healthy", "2" => "Crashed", "3" => "Read only", "4" => "Degraded",
-      "5" => "Abnormal", "6" => "Locked", "7" => "Repairing", "8" => "Processing",
-      "9" => "Updating firmware", "10" => "Unknown"
+    (@raid <> ".7") => %{
+      "1" => "Healthy",
+      "2" => "Crashed",
+      "3" => "Read only",
+      "4" => "Degraded",
+      "5" => "Abnormal",
+      "6" => "Locked",
+      "7" => "Repairing",
+      "8" => "Processing",
+      "9" => "Updating firmware",
+      "10" => "Unknown"
     }
   }
 
   @units %{
-    @syno <> ".1.2.0" => "°C",
-    @syno <> ".1.7.1.0" => "%",
-    @syno <> ".1.7.2.0" => "%",
-    @disk <> ".6" => "°C",
-    @raid <> ".4" => "bytes",
-    @raid <> ".5" => "bytes",
-    @storage <> ".4" => "bytes",
-    @storage <> ".5" => "allocation units",
-    @storage <> ".6" => "allocation units"
+    (@syno <> ".1.2.0") => "°C",
+    (@syno <> ".1.7.1.0") => "%",
+    (@syno <> ".1.7.2.0") => "%",
+    (@disk <> ".6") => "°C",
+    (@raid <> ".4") => "bytes",
+    (@raid <> ".5") => "bytes",
+    (@storage <> ".4") => "bytes",
+    (@storage <> ".5") => "allocation units",
+    (@storage <> ".6") => "allocation units"
   }
 
   def readings(facts, profiles, companions, now) do
@@ -110,6 +129,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   # The writer stores the full instance, even for a composite walk. Strip the
   # suffix once and only at an arc boundary. Never guess an index for a GET.
   defp base_oid(%{oid_index: "", oid: oid}), do: normalize(oid)
+
   defp base_oid(%{oid_index: index, oid: oid}) do
     suffix = "." <> index
     if String.ends_with?(oid, suffix), do: String.replace_suffix(normalize(oid), suffix, "")
@@ -155,6 +175,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
 
   defp companion(fact, rows, oid, profile, now) do
     key = {fact.device_uid, fact.snmp_profile_id, oid, fact.oid_index}
+
     with %{collected_at: time} = row <- rows[key],
          :recent <- freshness(row, profile, now),
          :recent <- freshness(fact, profile, now),
@@ -166,6 +187,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   end
 
   defp freshness(_, %{enabled: false}, _), do: :disabled
+
   defp freshness(fact, %{poll_interval: seconds}, now) when is_integer(seconds) and seconds > 0 do
     case DateTime.diff(now, fact.collected_at, :second) do
       n when n < 0 -> :unknown
@@ -173,5 +195,6 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       _ -> :recent
     end
   end
+
   defp freshness(_, _, _), do: :unknown
 end
