@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsQueue
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime
 
   @moduletag :db_free
@@ -141,7 +142,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
   test "a burst of interface metric toggles schedules one save" do
     {socket, timers} =
       Enum.reduce(1..51, {metrics_socket(), []}, fn n, {socket, timers} ->
-        socket = InterfaceRuntime.toggle_metrics(socket, "if-#{n}", :unused)
+        socket = InterfaceMetricsQueue.toggle(socket, "if-#{n}")
         {socket, [socket.assigns.interface_metrics_flush_timer | timers]}
       end)
 
@@ -157,8 +158,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     Process.cancel_timer(current)
   end
 
+  test "discarding a burst restores the original enabled and disabled rows and cancels its save" do
+    initial = metrics_socket()
+    [first | rest] = initial.assigns.network_interfaces
+    enabled = MapSet.new(["if-1"])
+
+    queued =
+      initial
+      |> Phoenix.Component.assign(:network_interfaces, [%{first | "metrics_enabled" => true} | rest])
+      |> Phoenix.Component.assign(:metrics_enabled_interfaces, enabled)
+      |> InterfaceMetricsQueue.toggle("if-1")
+      |> InterfaceMetricsQueue.toggle("if-2")
+
+    assert queued.assigns.metrics_enabled_interfaces == MapSet.new(["if-2"])
+    timer = queued.assigns.interface_metrics_flush_timer
+    discarded = InterfaceMetricsQueue.discard(queued)
+    refute Process.read_timer(timer)
+    refute discarded.assigns.interface_metrics_flush_token
+    refute discarded.assigns.interface_metrics_busy
+    assert discarded.assigns.interface_metrics_pending == %{}
+    assert discarded.assigns.metrics_enabled_interfaces == enabled
+    assert [%{"metrics_enabled" => true}, %{"metrics_enabled" => false} | _] = discarded.assigns.network_interfaces
+  end
+
   test "a toggle on an interface that is no longer listed is rejected" do
-    socket = InterfaceRuntime.toggle_metrics(metrics_socket(), "if-99", :unused)
+    socket = InterfaceMetricsQueue.toggle(metrics_socket(), "if-99")
 
     assert socket.assigns.flash["error"] =~ "Reload the page"
     assert socket.assigns.interface_metrics_pending == %{}
@@ -192,14 +216,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     socket = Phoenix.Component.assign(metrics_socket(), :network_interfaces, rows)
     socket = Phoenix.Component.assign(socket, :favorited_interfaces, MapSet.new(["if-1"]))
 
-    for rejected <- [
-          InterfaceRuntime.toggle_metrics(socket, "if-1", :unused),
-          InterfaceRuntime.apply_bulk_edit(socket, %{"action" => "disable_metrics"}, :unused),
-          InterfaceRuntime.enable_favorited_metrics(socket, :unused)
-        ] do
-      assert rejected.assigns.flash["error"] =~ "Interface settings could not be loaded"
-      assert rejected.assigns.interface_metrics_pending == %{}
-    end
+    rejected = InterfaceMetricsQueue.toggle(socket, "if-1")
+    assert rejected.assigns.flash["error"] =~ "Interface settings could not be loaded"
+    assert rejected.assigns.interface_metrics_pending == %{}
 
     reloaded = InterfaceData.apply_interface_settings(rows, %{})
     refute button_disabled?(render_interfaces(false, reloaded), "interface-metrics-toggle-if-1")
@@ -211,7 +230,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     refute Enum.any?(LazyHTML.query(viewer_disabled, ~s([title="Metrics collection enabled"])))
 
     socket = Phoenix.Component.assign(socket, :network_interfaces, reloaded)
-    toggled = InterfaceRuntime.toggle_metrics(socket, "if-1", :unused)
+    toggled = InterfaceMetricsQueue.toggle(socket, "if-1")
     assert toggled.assigns.interface_metrics_pending == %{"if-1" => {true, :snmp}}
     Process.cancel_timer(toggled.assigns.interface_metrics_flush_timer)
   end
@@ -244,7 +263,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
       socket =
         Phoenix.Component.assign(metrics_socket(), network_interfaces: [row], metrics_enabled_interfaces: enabled)
 
-      toggled = InterfaceRuntime.toggle_metrics(socket, "if-1", :unused)
+      toggled = InterfaceMetricsQueue.toggle(socket, "if-1")
       assert {row, Map.has_key?(toggled.assigns.interface_metrics_pending, "if-1")} == {row, offered?}
 
       if offered?,
@@ -279,13 +298,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
       assert Enum.any?(LazyHTML.query_by_id(editor, id))
     end
 
+    refute Enum.any?(LazyHTML.query(viewer, "[phx-click=toggle_interface_favorite]"))
+    assert Enum.any?(LazyHTML.query(editor, "[phx-click=toggle_interface_favorite]"))
+    assert Enum.any?(LazyHTML.query(viewer, ~s([title="Favorited"])))
     assert Enum.any?(LazyHTML.query(viewer, ~s([title="Metrics collection enabled"])))
   end
 
-  test "a viewer cannot queue a metric change or enable collection for favorites" do
+  test "a viewer cannot queue a metric change, toggle favorites, or enable collection for favorites" do
     socket =
       Phoenix.Component.assign(metrics_socket(),
         current_scope: %Scope{permissions: MapSet.new(["devices.view"])},
+        device_uid: "device-01",
         favorited_interfaces: MapSet.new(["if-1"])
       )
 
@@ -299,6 +322,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
       assert is_nil(rejected.assigns.interface_metrics_flush_timer)
     end
 
+    rejected_favorite = InterfaceRuntime.toggle_favorite(socket, "if-1", :unused)
+    assert rejected_favorite.assigns.flash["error"] =~ "permission"
+    assert rejected_favorite.assigns.favorited_interfaces == MapSet.new(["if-1"])
+
     rejected = InterfaceRuntime.enable_favorited_metrics(socket, :unused)
     assert rejected.assigns.flash["error"] =~ "permission"
     refute rejected.assigns.flash["info"]
@@ -307,6 +334,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsInvalidationTest do
     unread_socket = Phoenix.Component.assign(socket, :network_interfaces, unread_rows)
 
     for rejected <- [
+          InterfaceRuntime.toggle_favorite(unread_socket, "if-1", :unused),
           InterfaceRuntime.toggle_metrics(unread_socket, "if-1", :unused),
           InterfaceRuntime.apply_bulk_edit(unread_socket, %{"action" => "enable_metrics"}, :unused),
           InterfaceRuntime.enable_favorited_metrics(unread_socket, :unused)

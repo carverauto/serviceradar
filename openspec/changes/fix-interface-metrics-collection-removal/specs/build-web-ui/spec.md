@@ -1,40 +1,20 @@
-## MODIFIED Requirements
-### Requirement: Interface Details Screen
+## ADDED Requirements
 
-The system SHALL provide a dedicated interface details page showing comprehensive interface information.
+### Requirement: Disable SNMP collection from interface details
 
-#### Scenario: Navigate to interface details
-- **GIVEN** a user viewing the interfaces table
-- **WHEN** they click on an interface row or the details icon
-- **THEN** they navigate to `/devices/:device_id/interfaces/:interface_id`
-- **AND** the interface details page loads
-
-#### Scenario: Display interface properties
-- **GIVEN** the interface details page
-- **THEN** it SHALL display:
-  - Interface name and description
-  - Interface ID
-  - OID information
-  - Interface type (human-readable)
-  - Speed and duplex settings
-  - MAC address
-  - IP addresses
-  - Operational and admin status with colorized indicators
-
-#### Scenario: Enable metrics collection from details
-- **GIVEN** the interface details page for an interface without metrics collection
-- **WHEN** the user toggles the "Enable Metrics Collection" switch
-- **THEN** metrics collection is enabled for this interface
-- **AND** the toggle reflects the enabled state
+On the [interface details screen](../../../../specs/build-web-ui/spec.md#requirement-interface-details-screen),
+deselecting the last SNMP metric SHALL disable collection for that interface.
 
 #### Scenario: Disable metrics collection from details
-- **GIVEN** the interface details page for an interface with metrics collection enabled
-- **WHEN** the user toggles the "Enable Metrics Collection" switch off or removes all selected metrics
+- **GIVEN** an editor viewing an SNMP interface with collection enabled
+- **WHEN** the editor deselects the last selected metric
 - **THEN** metrics collection is disabled for this interface
-- **AND** the toggle reflects the disabled state
+- **AND** the page shows collection as disabled
 - **AND** any related metrics charts and indicators update to the disabled state
 
 ---
+
+## MODIFIED Requirements
 
 ### Requirement: Favorited Interface Metrics Visualization
 

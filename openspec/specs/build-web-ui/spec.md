@@ -341,17 +341,19 @@ The interfaces table SHALL support row selection for bulk operations.
 
 ### Requirement: Interface Bulk Edit
 
-The interfaces table SHALL provide bulk edit functionality for selected interfaces.
+The interfaces table SHALL check current
+[interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+when opening Bulk Edit and again when applying changes.
 
 #### Scenario: Bulk enable metrics collection
-- **GIVEN** multiple interfaces are selected
-- **WHEN** the user clicks "Bulk Edit" and enables "Metrics Collection"
+- **GIVEN** an editor has selected multiple interfaces eligible for collection
+- **WHEN** the editor clicks "Bulk Edit" and enables "Metrics Collection"
 - **THEN** all selected interfaces have metrics collection enabled
 - **AND** the metrics indicator icon appears on those rows
 
 #### Scenario: Bulk favorite interfaces
-- **GIVEN** multiple interfaces are selected
-- **WHEN** the user clicks "Bulk Edit" and clicks "Add to Favorites"
+- **GIVEN** an editor has selected multiple interfaces
+- **WHEN** the editor clicks "Bulk Edit" and clicks "Add to Favorites"
 - **THEN** all selected interfaces are marked as favorites
 - **AND** the star icon fills in on those rows
 
@@ -364,16 +366,18 @@ The interfaces table SHALL provide bulk edit functionality for selected interfac
 
 ### Requirement: Interface Favorite Icon
 
-The interfaces table SHALL display a favorite/star icon column that users can click to toggle favorite status.
+The interfaces table SHALL show a star for favorites. Only users with
+[interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+SHALL see clickable stars to toggle favorite status.
 
 #### Scenario: Favorite an interface
-- **GIVEN** an interface row with an unfilled star icon
+- **GIVEN** an editor viewing a row with an unfilled star icon
 - **WHEN** the user clicks the star icon
 - **THEN** the star fills in to indicate favorited status
 - **AND** the favorite state is persisted to the backend
 
 #### Scenario: Unfavorite an interface
-- **GIVEN** an interface row with a filled star icon
+- **GIVEN** an editor viewing a row with a filled star icon
 - **WHEN** the user clicks the star icon
 - **THEN** the star becomes unfilled
 - **AND** the interface is removed from favorites
@@ -386,7 +390,7 @@ The system SHALL provide a dedicated interface details page showing comprehensiv
 
 #### Scenario: Navigate to interface details
 - **GIVEN** a user viewing the interfaces table
-- **WHEN** they click on an interface row or the details icon
+- **WHEN** they click the interface name
 - **THEN** they navigate to `/devices/:device_id/interfaces/:interface_id`
 - **AND** the interface details page loads
 
@@ -403,16 +407,18 @@ The system SHALL provide a dedicated interface details page showing comprehensiv
   - Operational and admin status with colorized indicators
 
 #### Scenario: Enable metrics collection from details
-- **GIVEN** the interface details page for an interface without metrics collection
-- **WHEN** the user toggles the "Enable Metrics Collection" switch
-- **THEN** metrics collection is enabled for this interface
-- **AND** the toggle reflects the enabled state
+- **GIVEN** an operator with [interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+- **AND** an SNMP interface with no metrics selected
+- **WHEN** the operator selects an available metric
+- **THEN** the page shows collection as enabled
 
 ---
 
 ### Requirement: Interface Metrics Collection Indicator
 
-The interfaces table SHALL display an icon indicating whether metrics collection is enabled for each interface, and the icon SHALL be clickable to navigate to interface details.
+The interfaces table SHALL show collection status and allow only users with
+[interface editing permission](../../../docs/docs/rbac-and-roles.md#srql-and-detail-page-access)
+to toggle collection on eligible interfaces.
 
 #### Scenario: Metrics enabled indicator
 - **GIVEN** an interface with metrics collection enabled
@@ -420,11 +426,16 @@ The interfaces table SHALL display an icon indicating whether metrics collection
 - **THEN** a metrics/chart icon is displayed in that row
 - **AND** the icon is visually distinct (filled or colored)
 
-#### Scenario: Click metrics indicator
-- **GIVEN** an interface row with the metrics indicator icon
-- **WHEN** the user clicks the metrics icon
-- **THEN** they navigate to the interface details page
-- **AND** the metrics/graphs section is visible
+#### Scenario: Toggle collection from the table
+- **GIVEN** an editor viewing a row with an active metrics toggle
+- **WHEN** the editor clicks the metrics icon
+- **THEN** the row reflects the pending selection and the table queues the change
+
+#### Scenario: View collection status without edit access
+- **GIVEN** a viewer without interface editing permission
+- **WHEN** the table shows an enabled metrics indicator
+- **THEN** the indicator is read-only
+- **AND** the interface name links to the details page
 
 #### Scenario: No metrics indicator
 - **GIVEN** an interface without metrics collection enabled

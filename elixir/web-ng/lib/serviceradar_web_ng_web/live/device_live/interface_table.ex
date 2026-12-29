@@ -78,27 +78,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
                 />
               </td>
               <td class="w-8 text-center">
-                <.ui_button
-                  :if={iface_uid}
-                  type="button"
-                  phx-click="toggle_interface_favorite"
-                  phx-value-uid={iface_uid}
-                  title={if is_favorited, do: "Remove from favorites", else: "Add to favorites"}
-                  size="xs"
-                  variant="ghost"
-                  class="p-0"
-                >
-                  <.icon
-                    name={if is_favorited, do: "hero-star-solid", else: "hero-star"}
-                    class={[
-                      "size-4",
-                      if(is_favorited,
-                        do: "text-warning",
-                        else: "text-sr-ink/30 hover:text-warning/70"
-                      )
-                    ]}
-                  />
-                </.ui_button>
+                <%= cond do %>
+                  <% @can_edit && iface_uid -> %>
+                    <.ui_button
+                      type="button"
+                      phx-click="toggle_interface_favorite"
+                      phx-value-uid={iface_uid}
+                      title={if is_favorited, do: "Remove from favorites", else: "Add to favorites"}
+                      size="xs"
+                      variant="ghost"
+                      class="p-0"
+                    >
+                      <.icon
+                        name={if is_favorited, do: "hero-star-solid", else: "hero-star"}
+                        class={[
+                          "size-4",
+                          if(is_favorited,
+                            do: "text-warning",
+                            else: "text-sr-ink/30 hover:text-warning/70"
+                          )
+                        ]}
+                      />
+                    </.ui_button>
+                  <% is_favorited -> %>
+                    <.icon
+                      name="hero-star-solid"
+                      class="size-4 text-warning"
+                      title="Favorited"
+                    />
+                  <% true -> %>
+                <% end %>
               </td>
               <td class="w-8 text-center">
                 <% metrics_enabled = Map.get(iface, "metrics_enabled", false) %>
