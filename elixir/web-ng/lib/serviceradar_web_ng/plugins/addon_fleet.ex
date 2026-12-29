@@ -806,9 +806,88 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
 
   # --- data loading ---------------------------------------------------------
 
+  @package_fields [
+    :id,
+    :addon_id,
+    :name,
+    :version,
+    :status,
+    :supervision,
+    :source_oci_digest,
+    :verification_status,
+    :imported_at,
+    :inserted_at
+  ]
+
+  @assignment_fields [
+    :id,
+    :agent_uid,
+    :addon_id,
+    :addon_package_id,
+    :rollout_package_id,
+    :rollout_started_at,
+    :enabled,
+    :source,
+    :update_policy,
+    :inserted_at,
+    :updated_at
+  ]
+
+  @status_fields [
+    :id,
+    :agent_uid,
+    :addon_id,
+    :state,
+    :active,
+    :version,
+    :degradation_reason,
+    :reported_at,
+    :last_health_at
+  ]
+
+  @rollout_fields [
+    :id,
+    :state,
+    :blocked_reason,
+    :previous_package_id,
+    :candidate_package_id,
+    :updated_at
+  ]
+
+  @rollout_target_fields [
+    :id,
+    :rollout_id,
+    :assignment_id,
+    :state,
+    :classification,
+    :reason_code,
+    :updated_at
+  ]
+
+  @rollout_package_fields [:id, :version]
+
+  @collector_scan_fields [
+    :id,
+    :agent_id,
+    :last_scan_at,
+    :ingested_at,
+    :inserted_at,
+    :metadata
+  ]
+
+  @agent_fields [
+    :uid,
+    :name,
+    :host,
+    :status,
+    :is_healthy,
+    :last_seen_time
+  ]
+
   defp list_packages(scope, limit) do
     AddonPackage
     |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@package_fields)
     |> maybe_limit(limit)
     |> read(scope)
     |> reject_retired_addon_ids()
@@ -817,6 +896,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
   defp list_assignments(scope, limit) do
     AddonAssignment
     |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@assignment_fields)
     |> maybe_limit(limit)
     |> read(scope)
   end
@@ -824,19 +904,29 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
   defp list_statuses(scope, limit) do
     AddonStatus
     |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@status_fields)
     |> Ash.Query.sort(reported_at: :desc)
     |> maybe_limit(limit)
     |> read(scope)
   end
 
   defp rollout_index(scope, limit) do
+    package_version_query =
+      AddonPackage
+      |> Ash.Query.for_read(:read)
+      |> Ash.Query.select(@rollout_package_fields)
+
     rollouts =
       AddonRollout
       |> Ash.Query.for_read(:read)
       |> Ash.Query.filter(artifact_kind == :native_addon)
       |> Ash.Query.sort(updated_at: :desc)
       |> maybe_limit(limit)
-      |> Ash.Query.load([:previous_package, :candidate_package])
+      |> Ash.Query.select(@rollout_fields)
+      |> Ash.Query.load(
+        previous_package: package_version_query,
+        candidate_package: package_version_query
+      )
       |> read(scope)
       |> Map.new(&{&1.id, &1})
 
@@ -846,6 +936,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
       |> Ash.Query.filter(artifact_kind == :native_addon)
       |> Ash.Query.sort(updated_at: :desc)
       |> maybe_limit(limit)
+      |> Ash.Query.select(@rollout_target_fields)
       |> read(scope)
 
     targets
@@ -891,6 +982,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
   defp list_collector_scans(scope, limit) do
     EndpointInventoryScan
     |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@collector_scan_fields)
     |> Ash.Query.filter(current == true)
     |> maybe_limit(limit)
     |> read(scope)
@@ -937,6 +1029,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonFleet do
 
     Agent
     |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@agent_fields)
     |> Ash.Query.sort(uid: :asc)
     |> read_paged_agents(scope, page_opts)
     |> Map.new(fn agent -> {agent.uid, agent} end)

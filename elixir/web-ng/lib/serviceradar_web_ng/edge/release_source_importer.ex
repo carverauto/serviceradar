@@ -53,6 +53,7 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporter do
        |> Enum.map(&summarize_release(&1, manifest_asset_name, signature_asset_name))
        |> Enum.reject(&is_nil(&1))
        |> Enum.filter(&agent_release_candidate?/1)
+       |> Enum.sort_by(&release_sort_key/1)
        |> Enum.take(normalize_limit(limit))}
     end
   end
@@ -407,6 +408,21 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporter do
   end
 
   defp agent_release_candidate?(_release), do: false
+
+  # GitHub returns drafts at the top of /releases regardless of date; place
+  # published releases ahead of drafts, newest first within each group.
+  defp release_sort_key(release) do
+    {if(release.draft?, do: 1, else: 0), -published_at_unix(release.published_at)}
+  end
+
+  defp published_at_unix(timestamp) when is_binary(timestamp) do
+    case DateTime.from_iso8601(timestamp) do
+      {:ok, datetime, _offset} -> DateTime.to_unix(datetime, :microsecond)
+      {:error, _reason} -> 0
+    end
+  end
+
+  defp published_at_unix(_timestamp), do: 0
 
   defp release_asset_present?(assets, asset_name) when is_list(assets) do
     Enum.any?(assets, &(normalize_string(Map.get(&1, "name")) == asset_name))

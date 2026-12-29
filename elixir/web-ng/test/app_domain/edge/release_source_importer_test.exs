@@ -275,7 +275,7 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporterTest do
     end
   end
 
-  test "keeps a draft behind add-on releases and still shows only five" do
+  test "sorts published releases ahead of drafts behind add-on releases and shows only five" do
     Application.put_env(:serviceradar_web_ng, :agent_release_import_http_client, ScanWindowClient)
 
     assert {:ok, releases} =
@@ -286,12 +286,76 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporterTest do
     # Default visible limit is 5, so the scan asks GitHub for 50, not 5.
     assert Process.get(:agent_release_scan_per_page) == "50"
 
-    assert Enum.map(releases, & &1.tag) == ["v9.0.0", "v8.0.4", "v8.0.3", "v8.0.2", "v8.0.1"]
+    assert Enum.map(releases, & &1.tag) == ["v8.0.4", "v8.0.3", "v8.0.2", "v8.0.1", "v8.0.0"]
 
-    assert hd(releases).draft?
-    assert hd(releases).import_ready?
+    refute Enum.any?(releases, & &1.draft?)
+    assert Enum.all?(releases, & &1.import_ready?)
     refute Enum.any?(releases, &String.starts_with?(&1.tag, "netprobe-"))
-    refute Enum.any?(releases, &(&1.tag == "v8.0.0"))
+  end
+
+  defmodule UnsortedDraftClient do
+    @moduledoc false
+
+    def get(_url, _opts) do
+      agent_assets = [
+        %{"name" => "serviceradar-agent-release-manifest.json"},
+        %{"name" => "serviceradar-agent-release-manifest.sig"}
+      ]
+
+      {:ok,
+       %Req.Response{
+         status: 200,
+         body: [
+           %{
+             "tag_name" => "v1.16.1",
+             "name" => "Draft 1.16.1",
+             "draft" => true,
+             "published_at" => "2026-12-20T12:00:00Z",
+             "assets" => agent_assets
+           },
+           %{
+             "tag_name" => "v1.16.3",
+             "name" => "Draft 1.16.3",
+             "draft" => true,
+             "published_at" => "2026-12-29T12:00:00Z",
+             "assets" => agent_assets
+           },
+           %{
+             "tag_name" => "v1.16.0",
+             "name" => "Published 1.16.0",
+             "draft" => false,
+             "published_at" => "2026-12-19T12:00:00Z",
+             "assets" => agent_assets
+           },
+           %{
+             "tag_name" => "v1.15.9",
+             "name" => "Published 1.15.9 (invalid date)",
+             "draft" => false,
+             "published_at" => "not-a-timestamp",
+             "assets" => agent_assets
+           },
+           %{
+             "tag_name" => "v1.16.2",
+             "name" => "Published 1.16.2",
+             "draft" => false,
+             "published_at" => "2026-12-28T12:00:00Z",
+             "assets" => agent_assets
+           }
+         ]
+       }}
+    end
+  end
+
+  test "sorts published releases newest-first ahead of drafts sorted newest-first" do
+    Application.put_env(:serviceradar_web_ng, :agent_release_import_http_client, UnsortedDraftClient)
+
+    assert {:ok, releases} =
+             ReleaseSourceImporter.list_recent_releases(%{
+               "repo_url" => "https://github.com/carverauto/serviceradar"
+             })
+
+    assert Enum.map(releases, & &1.tag) == ["v1.16.2", "v1.16.0", "v1.15.9", "v1.16.3", "v1.16.1"]
+    assert Enum.map(releases, & &1.draft?) == [false, false, false, true, true]
   end
 
   defmodule TimeoutFallbackHTTPClient do
