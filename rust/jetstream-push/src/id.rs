@@ -14,7 +14,7 @@ pub struct IngressIdGenerator {
 }
 
 impl IngressIdGenerator {
-    /// Seeds a generator with 8 random bytes once from the OS CSPRNG.
+    /// Draws the prefix once from the thread-local random number generator.
     pub fn new() -> Self {
         Self::from_seed(rand::random::<[u8; 8]>())
     }

@@ -409,7 +409,7 @@ OpenSSL move can require moving the `openssl-sys` pin with it.
 See the [tonic patch README](../third_party/rust_patches/tonic-0.14.6/README.serviceradar.md)
 for its source changes, security rationale, Cargo/Bazel selection, and removal instructions.
 See the [async-nats patch README](../third_party/rust_patches/async-nats-0.53.0/README.serviceradar.md)
-for its TLS provider option and removal criteria.
+for its TLS provider option, request cleanup, and removal criteria.
 See the [mib-rs patch README](../third_party/rust_patches/mib-rs-0.10.0/README.serviceradar.md)
 for its parser and resource fixes.
 

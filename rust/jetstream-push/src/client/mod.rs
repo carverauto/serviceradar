@@ -124,6 +124,10 @@ pub enum PublishError {
 }
 
 /// Single-threaded, pipelined, zero-allocation NATS JetStream publisher.
+///
+/// Clones share one connection on the worker thread. No background task
+/// services the socket. Poll [`Self::drive_idle`] while waiting for new work
+/// so the broker's keepalive pings receive replies between batches.
 #[derive(Clone)]
 pub struct Publisher {
     inner: Rc<RefCell<PublisherInner>>,
@@ -219,9 +223,11 @@ impl Publisher {
             .enqueue(subject, expected_stream, expected_domain, msg_id, payload)
     }
 
-    /// Zero-copy-ownership inline enqueue for payloads up to `INLINE_PAYLOAD_LIMIT` (8192 B).
-    /// Returns `Err(PublishError::PayloadTooLarge)` if `payload.len() > INLINE_PAYLOAD_LIMIT`
-    /// (callers should fall back to `enqueue(..., Bytes)` for vectored >8 KiB payloads).
+    /// Copies the payload into the write buffer so the caller can immediately
+    /// reuse the slice. Payloads above [`INLINE_PAYLOAD_LIMIT`] or frames larger
+    /// than the write buffer return [`PublishError::PayloadTooLarge`]. Use
+    /// [`Self::enqueue`] with owned `Bytes` for vectored writes within
+    /// [`Self::max_payload_for`].
     pub fn enqueue_slice(
         &self,
         subject: &[u8],
@@ -283,11 +289,15 @@ impl Publisher {
         std::future::poll_fn(|cx| guard.publisher.inner.borrow_mut().poll_idle(cx)).await
     }
 
-    /// Drives shared socket I/O under the single `io_owner` protocol until
-    /// `write_buf` has at least `needed_write_bytes` free and an in-flight slot
-    /// is available, or until `ack_timeout` / disconnect. Zero steady-state heap
-    /// allocations; enables bounded backpressure when `enqueue` / `enqueue_slice`
-    /// returns [`PublishError::QueueFull`].
+    /// Drives shared socket I/O until a publish slot and `needed_write_bytes`
+    /// of buffer space are available, the connection closes, or `ack_timeout`
+    /// expires. Success reserves no capacity, so retry the enqueue.
+    ///
+    /// For inline writes, add the payload length to [`Self::header_overhead_bound`].
+    /// Vectored writes keep the payload outside the buffer. Requests larger
+    /// than the buffer return [`PublishError::PayloadTooLarge`]. If all
+    /// preallocated waiter slots are occupied, this returns [`PublishError::QueueFull`]
+    /// immediately.
     pub async fn wait_capacity(&self, needed_write_bytes: usize) -> Result<(), PublishError> {
         let (ack_timeout, waiter_id) = {
             let mut inner = self.inner.borrow_mut();
