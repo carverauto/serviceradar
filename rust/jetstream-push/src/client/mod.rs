@@ -402,6 +402,8 @@ impl Publisher {
     /// Drives shared socket I/O until a publish slot and `needed_write_bytes`
     /// of buffer space are available, the connection closes, or `ack_timeout`
     /// expires. Success reserves no capacity, so retry the enqueue.
+    /// A reconnect invalidates the wait and returns [`PublishError::Disconnected`],
+    /// even if the new connection already has capacity.
     ///
     /// Use [`Self::header_overhead_bound_with_headers`] for extra headers or
     /// [`Self::header_overhead_bound`] otherwise. For inline writes, add the

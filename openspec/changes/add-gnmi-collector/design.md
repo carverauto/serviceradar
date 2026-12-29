@@ -227,10 +227,9 @@ queue, or central publisher.
   mTLS `grpctunnel` listener (`--dialout-listen-addr`). When a switch registers
   `tunnel_target_id`, the collector authenticates the switch client certificate,
   resolves `device_uid` from `serviceradar-gnmi-desired`, and verifies **this
-  replica holds `block_for_key(device_uid)`** in `gnmi_block_leases`. If a peer
-  replica owns the block lease, the listener rejects/closes the tunnel session
-  cleanly (`Unavailable`) so the switch connects to the lease owner; otherwise
-  it opens the reverse gNMI `Subscribe` RPC over the tunnel stream.
+  replica holds `block_for_key(device_uid)`** in `gnmi_block_leases`. See the
+  [gNMI guide](../../../docs/docs/gnmi.md#dial-out-gnmidialout-over-grpctunnel--mtls)
+  for registration responses and tunnel limits.
 
 ### 3.2 Two-Stage Zero-Touch Discovery
 1. **Stage 1 -- Passive DPI `gnmi.candidate` (`rust/netprobe` + Core)**:
