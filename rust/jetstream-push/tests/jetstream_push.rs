@@ -458,3 +458,147 @@ async fn drive_idle_answers_broker_pings_with_zero_allocations_and_detects_disco
     server.join().expect("mock server thread panicked")?;
     Ok(())
 }
+
+#[tokio::test]
+async fn publish_with_headers_round_trips_multi_headers_with_zero_allocs() -> Result<()> {
+    use futures::StreamExt;
+
+    let (broker, _js, st) = Broker::start_plain().await?;
+    let sub_client = async_nats::connect(broker.addr.to_string()).await?;
+    let mut sub = sub_client.subscribe("metrics.v1.hdr").await?;
+    sub_client.flush().await?;
+
+    let publisher = Publisher::connect(PublisherConfig::plain(broker.addr)).await?;
+    let mut id_gen =
+        IngressIdGenerator::from_seed([0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38]);
+    let mut id_buf = [0u8; 32];
+    let headers: [(&[u8], &[u8]); 5] = [
+        (b"Content-Type", b"application/x-protobuf"),
+        (b"Sr-Otlp-Signal", b"logs"),
+        (b"Sr-Ingest-Identity", b"tenant-synthetic"),
+        (b"Sr-Device-Id", b"sr:synthetic-01"),
+        (b"Sr-Device-Id", b"sr:synthetic-02"),
+    ];
+    let small_slice = [0x6au8; 512];
+    let large_payload = Bytes::from_static(&[0x7bu8; 16 * 1024]);
+
+    // Invalid header injection fails before taking a slot.
+    assert!(matches!(
+        publisher
+            .publish_slice_with_headers(
+                b"metrics.v1.hdr",
+                b"metrics",
+                None,
+                b"hdr-bad",
+                &[(b"X-Bad", b"v\r\nEvil: 1")],
+                &small_slice,
+            )
+            .await,
+        Err(PublishError::InvalidInput("extra_headers"))
+    ));
+    assert_eq!(publisher.in_flight(), 0);
+    assert!(
+        publisher.max_payload_for_with_headers(b"metrics".len(), b"m".len(), &headers)
+            < publisher.max_payload_for(b"metrics".len(), b"m".len())
+    );
+
+    // 1. Verify stored + wire multi-value header roundtrip, then drop `sub_client`
+    //    so its background async-nats reader task does not share the current_thread
+    //    allocator counter during the zero-alloc phase.
+    let id = id_gen.next_into(&mut id_buf);
+    let ack = publisher
+        .publish_slice_with_headers(
+            b"metrics.v1.hdr",
+            b"metrics",
+            None,
+            id.as_bytes(),
+            &headers,
+            &small_slice,
+        )
+        .await?;
+    let stored_small = st.get_raw_message(ack.sequence).await?;
+    assert_eq!(
+        stored_small.headers.get("Content-Type").unwrap().as_str(),
+        "application/x-protobuf"
+    );
+    assert_eq!(
+        stored_small.headers.get("Sr-Otlp-Signal").unwrap().as_str(),
+        "logs"
+    );
+    assert_eq!(
+        stored_small
+            .headers
+            .get("Sr-Ingest-Identity")
+            .unwrap()
+            .as_str(),
+        "tenant-synthetic"
+    );
+    let wire_msg = sub.next().await.unwrap();
+    let wire_headers = wire_msg.headers.unwrap();
+    let device_ids: Vec<&str> = wire_headers
+        .get_all("Sr-Device-Id")
+        .map(|v| v.as_str())
+        .collect();
+    assert_eq!(device_ids, vec!["sr:synthetic-01", "sr:synthetic-02"]);
+    sub.unsubscribe().await?;
+    drop(sub);
+    drop(sub_client);
+
+    // 2. Warm up and assert steady-state zero allocations for inline + vectored headers.
+    for _ in 0..8 {
+        let id = id_gen.next_into(&mut id_buf);
+        publisher
+            .publish_slice_with_headers(
+                b"metrics.v1.hdr",
+                b"metrics",
+                None,
+                id.as_bytes(),
+                &headers,
+                &small_slice,
+            )
+            .await?;
+    }
+
+    let before_slice = allocations::count();
+    for _ in 0..32 {
+        let id = id_gen.next_into(&mut id_buf);
+        let ack = publisher
+            .publish_slice_with_headers(
+                b"metrics.v1.hdr",
+                b"metrics",
+                None,
+                id.as_bytes(),
+                &headers,
+                &small_slice,
+            )
+            .await?;
+        assert!(ack.sequence > 0);
+    }
+    assert_eq!(
+        allocations::count(),
+        before_slice,
+        "publish_slice_with_headers allocated"
+    );
+
+    let before_big = allocations::count();
+    for _ in 0..8 {
+        let id = id_gen.next_into(&mut id_buf);
+        let ack = publisher
+            .publish_with_headers(
+                b"metrics.v1.hdr",
+                b"metrics",
+                None,
+                id.as_bytes(),
+                &headers,
+                large_payload.clone(),
+            )
+            .await?;
+        assert!(ack.sequence > 0);
+    }
+    assert_eq!(
+        allocations::count(),
+        before_big,
+        "publish_with_headers vectored allocated"
+    );
+    Ok(())
+}

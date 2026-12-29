@@ -10,6 +10,7 @@ pub mod id;
 pub mod protocol;
 pub mod slots;
 pub mod tls;
+pub mod worker;
 
 pub use client::{
     AuthConfig, ConfirmedAck, INLINE_PAYLOAD_LIMIT, PublishError, PublishTicket, Publisher,
@@ -17,3 +18,7 @@ pub use client::{
 };
 pub use id::IngressIdGenerator;
 pub use tls::TlsConfig;
+pub use worker::{
+    EndpointSpec, MAX_INLINE_HEADERS, PeerAuthorizer, PushClient, PushClientOptions, PushError,
+    PushErrorKind, SlotFuture,
+};

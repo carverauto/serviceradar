@@ -24,6 +24,23 @@ pub struct TlsConfig {
     pub client_key_pem: Option<Vec<u8>>,
     /// Perform the TLS handshake before waiting for the server `INFO` line.
     pub tls_first: bool,
+    /// Optional pre-built rustls client config (for example, carrying a custom
+    /// `ServerCertVerifier`). When set, this config is used directly on every
+    /// initial connect and reconnect handshake.
+    pub client_config: Option<Arc<ClientConfig>>,
+}
+
+impl TlsConfig {
+    /// Builds a TLS configuration backed by a pre-built rustls `ClientConfig`.
+    pub fn from_client_config(client_config: Arc<ClientConfig>, tls_first: bool) -> Self {
+        Self {
+            ca_pem: Vec::new(),
+            client_cert_pem: None,
+            client_key_pem: None,
+            tls_first,
+            client_config: Some(client_config),
+        }
+    }
 }
 
 impl std::fmt::Debug for TlsConfig {
@@ -48,11 +65,15 @@ impl std::fmt::Debug for TlsConfig {
                     .map(|key| RedactedLen(key.len())),
             )
             .field("tls_first", &self.tls_first)
+            .field("custom_client_config", &self.client_config.is_some())
             .finish()
     }
 }
 
 pub(crate) fn build_client_config(tls: &TlsConfig) -> Result<Arc<ClientConfig>, PublishError> {
+    if let Some(cfg) = &tls.client_config {
+        return Ok(Arc::clone(cfg));
+    }
     let mut roots = RootCertStore::empty();
     let ca_certs = parse_certs(&tls.ca_pem)?;
     if ca_certs.is_empty() {

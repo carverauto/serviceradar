@@ -172,6 +172,19 @@ impl Publisher {
         self.inner.borrow().max_payload_for(stream_len, msg_id_len)
     }
 
+    /// Returns the maximum usable payload byte length for a publish with
+    /// `stream_len`, `msg_id_len`, and `extra_headers`.
+    pub fn max_payload_for_with_headers(
+        &self,
+        stream_len: usize,
+        msg_id_len: usize,
+        extra_headers: &[(&[u8], &[u8])],
+    ) -> usize {
+        self.inner
+            .borrow()
+            .max_payload_for_with_headers(stream_len, msg_id_len, extra_headers)
+    }
+
     pub fn ack_timeout(&self) -> Duration {
         self.inner.borrow().config.ack_timeout
     }
@@ -184,9 +197,27 @@ impl Publisher {
         stream_len: usize,
         msg_id_len: usize,
     ) -> usize {
+        self.header_overhead_bound_with_headers(subject_len, stream_len, msg_id_len, &[])
+    }
+
+    /// Returns an upper bound on HPUB header and CRLF framing bytes including
+    /// `extra_headers`, for capacity checks passed to [`Self::wait_capacity`].
+    pub fn header_overhead_bound_with_headers(
+        &self,
+        subject_len: usize,
+        stream_len: usize,
+        msg_id_len: usize,
+        extra_headers: &[(&[u8], &[u8])],
+    ) -> usize {
+        let extra_len = extra_headers.iter().fold(0usize, |acc, &(k, v)| {
+            acc.saturating_add(4)
+                .saturating_add(k.len())
+                .saturating_add(v.len())
+        });
         subject_len
             .saturating_add(stream_len)
             .saturating_add(msg_id_len)
+            .saturating_add(extra_len)
             .saturating_add(self.inner.borrow().inbox_prefix_len)
             .saturating_add(128)
     }
@@ -218,9 +249,39 @@ impl Publisher {
         msg_id: &[u8],
         payload: Bytes,
     ) -> Result<PublishTicket, PublishError> {
-        self.inner
-            .borrow_mut()
-            .enqueue(subject, expected_stream, expected_domain, msg_id, payload)
+        self.enqueue_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            &[],
+            payload,
+        )
+    }
+
+    /// Validates and queues a JetStream `HPUB` with additional NATS headers
+    /// without allocating or awaiting.
+    ///
+    /// Header names must be nonempty, visible ASCII without a colon. The
+    /// publisher reserves `Nats-Msg-Id` and `Nats-Expected-Stream` regardless
+    /// of case. Values may not contain ASCII control characters.
+    pub fn enqueue_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: Bytes,
+    ) -> Result<PublishTicket, PublishError> {
+        self.inner.borrow_mut().enqueue_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
+            payload,
+        )
     }
 
     /// Copies the payload into the write buffer so the caller can immediately
@@ -236,11 +297,34 @@ impl Publisher {
         msg_id: &[u8],
         payload: &[u8],
     ) -> Result<PublishTicket, PublishError> {
-        self.inner.borrow_mut().enqueue_slice(
+        self.enqueue_slice_with_headers(
             subject,
             expected_stream,
             expected_domain,
             msg_id,
+            &[],
+            payload,
+        )
+    }
+
+    /// Copies the payload into the write buffer with additional NATS headers so
+    /// the caller can immediately reuse all slices. The header rules in
+    /// [`Self::enqueue_with_headers`] apply.
+    pub fn enqueue_slice_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: &[u8],
+    ) -> Result<PublishTicket, PublishError> {
+        self.inner.borrow_mut().enqueue_slice_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
             payload,
         )
     }
@@ -290,7 +374,9 @@ impl Publisher {
     /// of buffer space are available, the connection closes, or `ack_timeout`
     /// expires. Success reserves no capacity, so retry the enqueue.
     ///
-    /// For inline writes, add the payload length to [`Self::header_overhead_bound`].
+    /// Use [`Self::header_overhead_bound_with_headers`] for extra headers or
+    /// [`Self::header_overhead_bound`] otherwise. For inline writes, add the
+    /// payload length to that bound.
     /// Vectored writes keep the payload outside the buffer. Requests larger
     /// than the buffer return [`PublishError::PayloadTooLarge`]. If all
     /// preallocated waiter slots are occupied, this returns [`PublishError::QueueFull`]
@@ -378,6 +464,27 @@ impl Publisher {
         self.wait_ack(ticket).await
     }
 
+    /// Convenience helper combining [`Self::enqueue_with_headers`] and [`Self::wait_ack`].
+    pub async fn publish_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: Bytes,
+    ) -> Result<ConfirmedAck, PublishError> {
+        let ticket = self.enqueue_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
+            payload,
+        )?;
+        self.wait_ack(ticket).await
+    }
+
     /// Convenience helper combining [`Self::enqueue_slice`] and [`Self::wait_ack`].
     pub async fn publish_slice(
         &self,
@@ -389,6 +496,27 @@ impl Publisher {
     ) -> Result<ConfirmedAck, PublishError> {
         let ticket =
             self.enqueue_slice(subject, expected_stream, expected_domain, msg_id, payload)?;
+        self.wait_ack(ticket).await
+    }
+
+    /// Convenience helper combining [`Self::enqueue_slice_with_headers`] and [`Self::wait_ack`].
+    pub async fn publish_slice_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: &[u8],
+    ) -> Result<ConfirmedAck, PublishError> {
+        let ticket = self.enqueue_slice_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
+            payload,
+        )?;
         self.wait_ack(ticket).await
     }
 
@@ -463,6 +591,7 @@ mod tests {
                 client_cert_pem: Some(b"client-cert-bytes".to_vec()),
                 client_key_pem: Some(b"PRIVATE-KEY-SECRET-MATERIAL".to_vec()),
                 tls_first: false,
+                client_config: None,
             }
         );
         assert!(!tls_dbg.contains("PRIVATE-KEY-SECRET-MATERIAL"));

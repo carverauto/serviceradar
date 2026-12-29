@@ -1,5 +1,14 @@
 mod output_tests;
 
+#[path = "../nats/publish_tests.rs"]
+mod nats_publish_tests;
+
+#[path = "../nats/stream_tests.rs"]
+mod nats_stream_tests;
+
+#[path = "../nats/stream_permission_tests.rs"]
+mod nats_stream_permission_tests;
+
 use super::*;
 use opentelemetry::proto::common::v1::{AnyValue, KeyValue};
 use opentelemetry::proto::resource::v1::Resource;
@@ -43,9 +52,16 @@ async fn retried_trace_export_keeps_derived_bytes_and_message_id() {
     let second = crate::output::encode_derived_metric_batch(&batches[1]);
     assert_eq!(first, second);
     let id = |bytes: &[u8]| {
-        let mut headers = async_nats::HeaderMap::new();
-        crate::nats::ensure_msg_id_header(&mut headers, "derived_metrics", "otel.metrics.derived", bytes, 0);
-        headers.get("Nats-Msg-Id").unwrap().as_str().to_owned()
+        let mut buf = [0u8; crate::nats::msg_id::MSG_ID_BUF_LEN];
+        crate::nats::msg_id::format_chunk_msg_id(
+            "derived_metrics",
+            "otel.metrics.derived",
+            None,
+            bytes,
+            0,
+            &mut buf,
+        )
+        .to_vec()
     };
     assert_eq!(id(&first), id(&second));
 }

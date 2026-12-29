@@ -1,8 +1,23 @@
+use crate::nats::chunker::{MAX_PROTO_PUBLISH_BYTES, split_logs_request};
+use crate::nats::msg_id::{MSG_ID_BUF_LEN, format_chunk_msg_id};
+use crate::nats::publish::log_chunk_device_ids;
 use crate::opentelemetry::proto::collector::logs::v1::ExportLogsServiceRequest;
 use crate::opentelemetry::proto::common::v1::{AnyValue, KeyValue, any_value};
 use crate::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+use crate::output::DEVICE_ID_ATTRIBUTE;
+use prost::Message;
 
-use super::*;
+fn msg_id_str(
+    signal: &str,
+    subject: &str,
+    identity: Option<&str>,
+    payload: &[u8],
+    index: usize,
+) -> String {
+    let mut buf = [0u8; MSG_ID_BUF_LEN];
+    let bytes = format_chunk_msg_id(signal, subject, identity, payload, index, &mut buf);
+    std::str::from_utf8(bytes).expect("ascii msg id").to_owned()
+}
 
 fn make_log_request_with_device(device_id: &str) -> ExportLogsServiceRequest {
     ExportLogsServiceRequest {
@@ -25,40 +40,31 @@ fn make_log_request_with_device(device_id: &str) -> ExportLogsServiceRequest {
 }
 
 #[test]
-fn build_headers_stamps_ingest_identity() {
-    let headers = build_headers("logs", Some("tenant-a"), &[]);
-    assert_eq!(
-        headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
-        Some("tenant-a")
-    );
-    assert_eq!(headers.get("Sr-Otlp-Signal").unwrap().as_str(), "logs");
-    assert_eq!(headers.get("Content-Type").unwrap().as_str(), "application/x-protobuf");
-    assert!(headers.get(SR_DEVICE_ID_HEADER).is_none());
+fn same_chunk_gets_the_same_id_on_every_attempt() {
+    let first = msg_id_str("logs", "otel.logs", Some("tenant-a"), b"chunk-1", 0);
+    let retry = msg_id_str("logs", "otel.logs", Some("tenant-a"), b"chunk-1", 0);
+    assert_eq!(first, retry);
+    assert!(first.starts_with("otel-logs-"));
+    assert_eq!(first.len(), "otel-logs-".len() + 32);
 }
 
 #[test]
-fn build_headers_stamps_device_id() {
-    let ids = vec!["dev-abc".to_owned()];
-    let headers = build_headers("logs", None, &ids);
-    assert_eq!(
-        headers.get(SR_DEVICE_ID_HEADER).map(|v| v.as_str()),
-        Some("dev-abc")
+fn distinct_chunks_get_distinct_ids() {
+    let base = msg_id_str("logs", "otel.logs", None, b"chunk-1", 0);
+    assert_ne!(base, msg_id_str("logs", "otel.logs", None, b"chunk-2", 0));
+    assert_ne!(base, msg_id_str("logs", "otel.other", None, b"chunk-1", 0));
+    assert_ne!(
+        base,
+        msg_id_str("logs", "otel.logs", Some("t"), b"chunk-1", 0)
     );
-    assert!(headers.get(INGEST_IDENTITY_HEADER).is_none());
+    assert_ne!(base, msg_id_str("traces", "otel.logs", None, b"chunk-1", 0));
 }
 
 #[test]
-fn build_headers_stamps_both_when_present() {
-    let ids = vec!["dev-xyz".to_owned()];
-    let headers = build_headers("logs", Some("tenant-b"), &ids);
-    assert_eq!(
-        headers.get(INGEST_IDENTITY_HEADER).map(|v| v.as_str()),
-        Some("tenant-b")
-    );
-    assert_eq!(
-        headers.get(SR_DEVICE_ID_HEADER).map(|v| v.as_str()),
-        Some("dev-xyz")
-    );
+fn derived_and_raw_metrics_use_distinct_tokens() {
+    let derived = msg_id_str("derived_metrics", "otel.metrics", None, b"x", 0);
+    let raw = msg_id_str("raw_metrics", "otel.metrics", None, b"x", 0);
+    assert_ne!(derived, raw);
 }
 
 #[test]
@@ -72,13 +78,15 @@ fn resplit_chunks_of_a_retried_export_keep_their_msg_ids() {
         assert_eq!(chunks[0].encode_to_vec(), chunks[1].encode_to_vec());
         chunks
             .iter()
-            .enumerate().map(|(index, chunk)| {
-                let mut headers = build_headers("logs", Some("tenant-a"), &log_chunk_device_ids(chunk));
-                ensure_msg_id_header(&mut headers, "logs", "otel.logs", &chunk.encode_to_vec(), index);
-                headers
-                    .get(super::super::msg_id::NATS_MSG_ID_HEADER)
-                    .map(|v| v.as_str().to_owned())
-                    .expect("msg id")
+            .enumerate()
+            .map(|(index, chunk)| {
+                msg_id_str(
+                    "logs",
+                    "otel.logs",
+                    Some("tenant-a"),
+                    &chunk.encode_to_vec(),
+                    index,
+                )
             })
             .collect::<Vec<_>>()
     };
@@ -104,9 +112,7 @@ fn log_chunk_device_ids_deduplicates_across_records() {
                         attributes: vec![KeyValue {
                             key: DEVICE_ID_ATTRIBUTE.to_owned(),
                             value: Some(AnyValue {
-                                value: Some(any_value::Value::StringValue(
-                                    "dev-abc".to_owned(),
-                                )),
+                                value: Some(any_value::Value::StringValue("dev-abc".to_owned())),
                             }),
                         }],
                         ..Default::default()
@@ -115,9 +121,7 @@ fn log_chunk_device_ids_deduplicates_across_records() {
                         attributes: vec![KeyValue {
                             key: DEVICE_ID_ATTRIBUTE.to_owned(),
                             value: Some(AnyValue {
-                                value: Some(any_value::Value::StringValue(
-                                    "dev-abc".to_owned(),
-                                )),
+                                value: Some(any_value::Value::StringValue("dev-abc".to_owned())),
                             }),
                         }],
                         ..Default::default()

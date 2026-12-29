@@ -464,6 +464,7 @@ async fn handshake_rejects_starttls_injection_and_oversized_frames() -> Result<(
         client_cert_pem: None,
         client_key_pem: None,
         tls_first: false,
+        client_config: None,
     });
     let err = match Publisher::connect(cfg).await {
         Ok(_) => anyhow::bail!("expected STARTTLS plaintext injection error"),

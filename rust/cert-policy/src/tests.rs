@@ -658,3 +658,141 @@ async fn local_leaf_binding_rejects_another_endpoint_and_another_dns_name() {
         "NATS endpoint differs from enrolled local leaf binding"
     );
 }
+
+#[tokio::test]
+async fn peer_tls_authorizes_publishing_peer_independently_of_control_peer() {
+    use rustls::pki_types::ServerName;
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsConnector;
+
+    let ca = authority(CertificateParams::default());
+    let server_a = signed_by(&ca, &localhost());
+    let server_b = signed_by(&ca, &localhost());
+    let client_cert = signed_by(&ca, &CertificateParams::new(vec!["client".into()]).unwrap());
+    let fp_a = fingerprint(server_a.cert.der());
+    let fp_b = fingerprint(server_b.cert.der());
+
+    let dir = tempfile::tempdir().unwrap();
+    let ca_file = dir.path().join("ca.pem");
+    let cert_file = dir.path().join("client.pem");
+    let key_file = dir.path().join("client-key.pem");
+    std::fs::write(&ca_file, ca.pem()).unwrap();
+    std::fs::write(&cert_file, client_cert.cert.pem()).unwrap();
+    std::fs::write(&key_file, client_cert.signing_key.serialize_pem()).unwrap();
+
+    let (address_a, _, _closed_a) = nats_peer(
+        server_a.cert.der().to_vec(),
+        server_a.signing_key.serialize_der(),
+        rustls::crypto::ring::default_provider(),
+    )
+    .await;
+
+    let srv_b_tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from(server_b.cert.der().to_vec())],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            server_b.signing_key.serialize_der(),
+        )),
+    )
+    .unwrap();
+    let listener_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_b = listener_b.local_addr().unwrap();
+    let address_b = format!("nats://localhost:{}", addr_b.port());
+    let acceptor_b = TlsAcceptor::from(Arc::new(srv_b_tls));
+    let peer_b_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut tcp, _)) = listener_b.accept().await else {
+                break;
+            };
+            let acceptor = acceptor_b.clone();
+            tokio::spawn(async move {
+                let _ = tokio::io::AsyncWriteExt::write_all(
+                    &mut tcp,
+                    b"INFO {\"tls_required\":true,\"headers\":true,\"max_payload\":1048576}\r\n",
+                )
+                .await;
+                if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    respond_to_nats_pings(&mut tls).await;
+                }
+            });
+        }
+    });
+    let tcp_addr_b = format!("127.0.0.1:{}", addr_b.port());
+
+    let store = Arc::new(Store::default());
+    apply(&store, ChronoDuration::seconds(20), std::slice::from_ref(&fp_a));
+
+    // Control connection connects to peer A (allowed).
+    let (_control_client, guard) = super::connect_with_store(
+        ConnectOptions::new(),
+        &address_a,
+        store.clone(),
+        &ca_file,
+        &cert_file,
+        &key_file,
+    )
+    .await
+    .unwrap();
+    let guard = guard.expect("control guard");
+    guard.ensure_authorized().unwrap();
+
+    // Independent publishing TLS config rejects peer B while only peer A is allowed.
+    let (pub_tls, peer_guard) = guard
+        .peer_tls(&address_b, &ca_file, &cert_file, &key_file)
+        .unwrap();
+    assert!(peer_guard.ensure_authorized().is_err());
+
+    let connector = TlsConnector::from(pub_tls.clone());
+    let tcp_b = TcpStream::connect(&tcp_addr_b).await.unwrap();
+    // Skip INFO line from nats_peer before STARTTLS.
+    let mut reader = tokio::io::BufReader::new(tcp_b);
+    let mut info_line = String::new();
+    tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut info_line)
+        .await
+        .unwrap();
+    assert!(
+        connector
+            .connect(
+                ServerName::try_from("localhost").unwrap(),
+                reader.into_inner()
+            )
+            .await
+            .is_err(),
+        "publishing TLS handshake must reject peer B while only peer A is allowed"
+    );
+
+    // Allow both A and B; publishing socket handshake with peer B now succeeds.
+    apply(&store, ChronoDuration::seconds(20), &[fp_a.clone(), fp_b]);
+    let tcp_b = TcpStream::connect(&tcp_addr_b).await.unwrap();
+    let mut reader = tokio::io::BufReader::new(tcp_b);
+    info_line.clear();
+    tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut info_line)
+        .await
+        .unwrap();
+    let _tls_b = connector
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            reader.into_inner(),
+        )
+        .await
+        .expect("peer B authorized");
+    peer_guard.ensure_authorized().unwrap();
+
+    // Revoke peer B while keeping peer A authorized: control stays allowed, publishing is denied.
+    apply(&store, ChronoDuration::seconds(20), &[fp_a]);
+    guard.ensure_authorized().unwrap();
+    assert!(
+        peer_guard.ensure_authorized().is_err(),
+        "revoking publishing peer B must deny peer_guard even while control peer A stays authorized"
+    );
+
+    // Clearing the peer requires a fresh handshake before authorization can pass again.
+    peer_guard.clear_peer();
+    assert!(peer_guard.ensure_authorized().is_err());
+    peer_b_task.abort();
+}

@@ -1,8 +1,10 @@
 //! [`ensure_stream`] against a broker that does not let the collector change
 //! the stream.
 
-use super::*;
+use crate::nats::NATSConfig;
+use crate::nats::stream::*;
 use async_nats::ConnectOptions;
+use async_nats::jetstream;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStderr, Command, Stdio};
