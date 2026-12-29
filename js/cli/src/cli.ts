@@ -13,6 +13,7 @@ import {dispatchAgent, dispatchCollector, dispatchEdge, dispatchNats} from "./ed
 import {dispatchNotifications} from "./notifications/index.js"
 import {dispatchPack} from "./pack/index.js"
 import {dispatchPlugin} from "./plugin/index.js"
+import {dispatchSysmon} from "./sysmon.js"
 import {describeError, ensureExtraCaCertificates} from "./tls_ca.js"
 
 main().catch((error: any) => {
@@ -91,6 +92,8 @@ async function main(): Promise<void> {
     return dispatchPack(packSub, options, printHelp)
   }
 
+  if (first === "sysmon") return dispatchSysmon(rest)
+
   if (first === "dashboard") {
     const [dashSub = "help", ...dashRest] = rest
     const options = parseArgs(dashRest)
@@ -125,6 +128,7 @@ Groups:
   edge        Edge onboarding: packages, sites (NATS leaf), and edge-host install helpers.
   agent       List enrolled agents.
   collector   Create, list, revoke, and download collector packages.
+  sysmon      Manage Host Health profiles. See serviceradar-cli sysmon profile help.
   nats        Show the tenant's NATS account status.
 
 Bin names:

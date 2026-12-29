@@ -91,10 +91,41 @@ If a deleted profile was the only match for a device, that device becomes unassi
 
 Profiles apply to devices based on their SRQL target query. When multiple profiles match, higher priority values win.
 
-Example targeting queries:
-- `in:devices tags.role:database` - Match devices with role=database tag
-- `in:devices hostname:prod-*` - Match devices with hostname prefix "prod-"
-- `in:devices type:Server` - Match devices of type Server
+Use a device filter that Host Health can apply on each configuration refresh.
+
+- `in:devices uid:"sr:00000000-0000-4000-8000-000000000001"` selects one device.
+- `in:devices tags.role:database` matches a device tag.
+- `in:devices hostname:%example%` matches a hostname containing `example`.
+- `in:devices type:3` matches a numeric device type.
+
+An empty target leaves the profile unassigned. Use `in:devices` alone only
+when you intend to include every eligible device. The inclusion options
+`include_inactive` and `include_retired` require a device filter. For example,
+`in:devices agent_id:example-agent include_inactive:true` restricts the
+selection to that agent. Time ranges, limits and unsupported filters fail
+validation. Existing unsupported selectors are
+skipped during assignment. Correct them before re-enabling the profile.
+
+### API and CLI
+
+The [CLI walkthrough](./cli-reference.md#sysmon-profile) uses the same
+permissions and profile fields as Settings > Host Health. An administrator
+can allow the optional `sysmon.manage` grant in CLI authorization settings.
+A scoped token still requires an active user with profile management
+permission and the applicable resource policies.
+
+Use JSON at `/api/admin/sysmon-profiles`. The response is wrapped in `data`.
+Preview with `POST /preview` and a body containing only `target_query`.
+The returned `match_count` counts matching devices before priority or local
+overrides. Check the intended device for fresh readings after deployment.
+
+| Method | Relative path | Operation |
+| --- | --- | --- |
+| GET | collection | List profiles in priority order |
+| POST | collection | Create a profile with a name and the desired fields |
+| GET | `/:id` | Read a profile |
+| PATCH | `/:id` | Change only the supplied fields, including `enabled` |
+| DELETE | `/:id` | Remove the profile |
 
 ## Device Integration
 

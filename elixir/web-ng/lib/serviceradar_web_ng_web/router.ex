@@ -1132,6 +1132,13 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/network-credential-rules/:id/enable", NetworkCredentialRuleController, :enable)
     post("/network-credential-rules/:id/disable", NetworkCredentialRuleController, :disable)
 
+    get("/sysmon-profiles", SysmonProfileController, :index)
+    post("/sysmon-profiles", SysmonProfileController, :create)
+    post("/sysmon-profiles/preview", SysmonProfileController, :preview)
+    get("/sysmon-profiles/:id", SysmonProfileController, :show)
+    patch("/sysmon-profiles/:id", SysmonProfileController, :update)
+    delete("/sysmon-profiles/:id", SysmonProfileController, :delete)
+
     get("/gnmi-profiles", GnmiProfileController, :index)
     post("/gnmi-profiles", GnmiProfileController, :create)
     post("/gnmi-profiles/sync", GnmiProfileController, :sync)

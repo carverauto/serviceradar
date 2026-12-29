@@ -17,6 +17,28 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
     }
   end
 
+  test "the form counts only an exact device and refuses unsupported restrictions", %{conn: conn, scope: scope} do
+    %{uid: uid} = AshTestHelpers.device_fixture(uid: "sr:" <> Ash.UUID.generate())
+    AshTestHelpers.device_fixture(uid: "sr:" <> Ash.UUID.generate())
+    name = "Host #{Ash.UUID.generate()}"
+    {:ok, lv, _html} = live(conn, ~p"/settings/sysmon/new")
+
+    lv
+    |> form("#sysmon-profile-form", form: %{name: name, target_query: ~s(in:devices uid:"#{uid}")})
+    |> render_change()
+
+    assert has_element?(lv, "#sysmon-profile-form span.font-semibold", "1")
+
+    invalid = %{name: name, target_query: "in:devices time:last_24h"}
+
+    lv |> form("#sysmon-profile-form", form: invalid) |> render_change()
+    refute has_element?(lv, "#sysmon-profile-form span", "device(s) match this query")
+    lv |> form("#sysmon-profile-form", form: invalid) |> render_submit()
+    assert has_element?(lv, "#sysmon-profile-form")
+    assert {:ok, profiles} = ServiceRadarWebNG.HostHealth.list(scope)
+    refute Enum.any?(profiles, &(&1.name == name))
+  end
+
   test "syncs builder when SRQL query is pasted", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/settings/sysmon/new")
 
@@ -24,8 +46,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
     |> element("button[phx-click='builder_toggle']")
     |> render_click()
 
-    query =
-      ~s(in:devices uid:"sr:a24204a8-9989-43e9-b9da-df7eb2f9bb7e" limit:50)
+    query = ~s(in:devices uid:"sr:#{Ash.UUID.generate()}")
 
     lv
     |> form("#sysmon-profile-form", form: %{target_query: query})
@@ -42,6 +63,28 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
            )
 
     refute has_element?(lv, "button[phx-click='builder_apply']")
+  end
+
+  test "builder offers only supported operations and does not drop query restrictions", %{conn: conn} do
+    {:ok, lv, _} = live(conn, ~p"/settings/sysmon/new")
+    lv |> element("button[phx-click='builder_toggle']") |> render_click()
+    field = "select[name='builder[filters][0][field]']"
+    op = "select[name='builder[filters][0][op]']"
+
+    assert has_element?(lv, field <> " option[value='agent_id']")
+    refute has_element?(lv, field <> " option[value='discovery_sources']")
+    refute has_element?(lv, op <> " option[value='not_contains']")
+    assert has_element?(lv, op <> " option[value='contains']")
+
+    lv |> form("#sysmon-profile-form", form: %{target_query: "agent_id:sample"}) |> render_change()
+    assert has_element?(lv, field <> " option[value='agent_id'][selected]")
+    assert has_element?(lv, op <> " option[value='equals'][selected]")
+    refute has_element?(lv, op <> " option[value='contains']")
+
+    for query <- ["hostname:sample limit:1", "in:logs hostname:sample", "hostname:sample time:last_1h"] do
+      lv |> form("#sysmon-profile-form", form: %{target_query: query}) |> render_change()
+      assert has_element?(lv, "button[phx-click='builder_apply']"), query
+    end
   end
 
   test "marks builder as not applied for unsupported SRQL", %{conn: conn} do

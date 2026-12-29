@@ -7,25 +7,25 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   """
   use ServiceRadarWebNGWeb, :live_view
 
-  import ServiceRadarWebNGWeb.QueryBuilderComponents
+  import ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Builder
+  import ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Panels
+  import ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm
 
   alias AshPhoenix.Form
   alias ServiceRadar.AgentConfig.Compilers.SysmonCompiler
-  alias ServiceRadar.AgentConfig.ConfigServer
   alias ServiceRadar.SysmonProfiles.SysmonProfile
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.HostHealth
   alias ServiceRadarWebNGWeb.Settings.Shell
-  alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @impl true
   def mount(_params, _session, socket) do
     scope = socket.assigns.current_scope
 
-    if RBAC.can?(scope, "settings.sysmon_profiles.manage") do
+    if HostHealth.authorize(scope) == :ok do
       socket =
         socket
         |> assign(:page_title, "Host Health Profiles")
-        |> assign(:profiles, load_profiles(scope))
+        |> assign(:profiles, if(connected?(socket), do: load_profiles(scope), else: []))
         |> assign(:selected_profile, nil)
         |> assign(:show_form, nil)
         |> assign(:ash_form, nil)
@@ -81,6 +81,10 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   end
 
   defp apply_action(socket, :edit_profile, %{"id" => id}) do
+    if connected?(socket), do: edit_profile(socket, id), else: socket
+  end
+
+  defp edit_profile(socket, id) do
     case load_profile(socket.assigns.current_scope, id) do
       nil ->
         socket
@@ -147,7 +151,6 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     case Form.submit(ash_form, params: params) do
       {:ok, _profile} ->
         action = if socket.assigns.show_form == :new_profile, do: "created", else: "updated"
-        _ = ConfigServer.invalidate(:sysmon)
 
         {:noreply,
          socket
@@ -172,12 +175,9 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
 
       profile ->
         new_enabled = !profile.enabled
-        changeset = Ash.Changeset.for_update(profile, :update, %{enabled: new_enabled})
 
-        case Ash.update(changeset, scope: scope) do
+        case HostHealth.update(scope, id, %{enabled: new_enabled}) do
           {:ok, _updated} ->
-            _ = ConfigServer.invalidate(:sysmon)
-
             {:noreply,
              socket
              |> assign(:profiles, load_profiles(scope))
@@ -195,23 +195,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   def handle_event("delete_profile", %{"id" => id}, socket) do
     scope = socket.assigns.current_scope
 
-    case load_profile(scope, id) do
-      nil ->
+    case HostHealth.delete(scope, id) do
+      :ok ->
+        {:noreply,
+         socket
+         |> assign(:profiles, load_profiles(scope))
+         |> put_flash(:info, "Profile deleted. Connected agents will receive the updated config.")}
+
+      {:error, :not_found} ->
         {:noreply, put_flash(socket, :error, "Profile not found")}
 
-      profile ->
-        case Ash.destroy(profile, scope: scope) do
-          :ok ->
-            _ = ConfigServer.invalidate(:sysmon)
-
-            {:noreply,
-             socket
-             |> assign(:profiles, load_profiles(scope))
-             |> put_flash(:info, "Profile deleted. Connected agents will receive the updated config.")}
-
-          {:error, _} ->
-            {:noreply, put_flash(socket, :error, "Failed to delete profile")}
-        end
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Failed to delete profile")}
     end
   end
 
@@ -269,20 +264,13 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
 
   def handle_event("builder_add_filter", _params, socket) do
     builder = socket.assigns.builder
-    config = Catalog.entity("devices")
 
     filters =
       builder
       |> Map.get("filters", [])
       |> List.wrap()
 
-    next = %{
-      "field" => config.default_filter_field,
-      "op" => "contains",
-      "value" => ""
-    }
-
-    updated_builder = Map.put(builder, "filters", filters ++ [next])
+    updated_builder = Map.put(builder, "filters", filters ++ [empty_filter()])
 
     socket =
       socket
@@ -381,563 +369,12 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     """
   end
 
-  # Profiles Panel
-  attr :profiles, :list, required: true
-  attr :json_preview, :any, default: nil
-
-  defp profiles_panel(assigns) do
-    ~H"""
-    <.ui_panel>
-      <:header>
-        <div class="flex items-center justify-between w-full">
-          <div>
-            <div class="text-sm font-semibold">Host Health Profiles</div>
-            <p class="text-xs text-sr-muted">
-              {length(@profiles)} profile(s) configured
-            </p>
-          </div>
-          <.link navigate={~p"/settings/sysmon/new"}>
-            <.ui_button variant="primary" size="sm">
-              <.icon name="hero-plus" class="size-4" /> New Profile
-            </.ui_button>
-          </.link>
-        </div>
-      </:header>
-
-      <div class="sr-ui-table-shell">
-        <table class={ui_table_class(size: "sm")}>
-          <thead>
-            <tr class="text-xs uppercase tracking-wide text-sr-muted">
-              <th>Status</th>
-              <th>Name</th>
-              <th>Targeting</th>
-              <th>Interval</th>
-              <th>Collectors</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :if={@profiles == []}>
-              <td colspan="6" class="text-center text-sr-muted py-8">
-                No sysmon profiles configured. Create one to start monitoring systems.
-              </td>
-            </tr>
-            <%= for profile <- @profiles do %>
-              <tr class="hover:bg-sr-subtle/40">
-                <td>
-                  <button
-                    phx-click="toggle_profile"
-                    phx-value-id={profile.id}
-                    class="flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span class={"size-2 rounded-full #{if profile.enabled, do: "bg-success", else: "bg-sr-muted/30"}"}></span>
-                    <span class="text-xs">{if profile.enabled, do: "Enabled", else: "Disabled"}</span>
-                  </button>
-                </td>
-                <td>
-                  <div class="flex items-center gap-2">
-                    <.link
-                      navigate={~p"/settings/sysmon/#{profile.id}/edit"}
-                      class="font-medium hover:text-sr-brand"
-                    >
-                      {profile.name}
-                    </.link>
-                  </div>
-                  <p :if={profile.description} class="text-xs text-sr-muted truncate max-w-xs">
-                    {profile.description}
-                  </p>
-                </td>
-                <td class="text-xs max-w-xs">
-                  <%= if profile.target_query && profile.target_query != "" do %>
-                    <code
-                      class="font-mono text-[11px] bg-sr-subtle/50 px-1.5 py-0.5 rounded truncate block max-w-[200px]"
-                      title={profile.target_query}
-                    >
-                      {profile.target_query}
-                    </code>
-                  <% else %>
-                    <span class="text-sr-muted">No targeting (will not match devices)</span>
-                  <% end %>
-                </td>
-                <td class="font-mono text-xs">
-                  {profile.sample_interval}
-                </td>
-                <td>
-                  <div class="flex flex-wrap gap-1">
-                    <.ui_badge :if={profile.collect_cpu} variant="ghost" size="xs">CPU</.ui_badge>
-                    <.ui_badge :if={profile.collect_memory} variant="ghost" size="xs">
-                      Memory
-                    </.ui_badge>
-                    <.ui_badge :if={profile.collect_disk} variant="ghost" size="xs">Disk</.ui_badge>
-                    <.ui_badge :if={profile.collect_network} variant="ghost" size="xs">
-                      Network
-                    </.ui_badge>
-                    <.ui_badge :if={profile.collect_processes} variant="ghost" size="xs">
-                      Processes
-                    </.ui_badge>
-                    <.ui_badge :if={profile.collect_processes} variant="ghost" size="xs">
-                      {process_limit_label(profile.process_limit)}
-                    </.ui_badge>
-                  </div>
-                </td>
-                <td>
-                  <div class="flex items-center gap-1">
-                    <.ui_button
-                      variant="ghost"
-                      size="xs"
-                      phx-click="preview_json"
-                      phx-value-id={profile.id}
-                      title="Preview JSON config"
-                    >
-                      <.icon name="hero-code-bracket" class="size-3" />
-                    </.ui_button>
-                    <.link navigate={~p"/settings/sysmon/#{profile.id}/edit"}>
-                      <.ui_button variant="ghost" size="xs" title="Edit profile">
-                        <.icon name="hero-pencil" class="size-3" />
-                      </.ui_button>
-                    </.link>
-                    <.ui_button
-                      variant="ghost"
-                      size="xs"
-                      phx-click="delete_profile"
-                      phx-value-id={profile.id}
-                      data-confirm="Are you sure you want to delete this profile?"
-                      title="Delete profile"
-                    >
-                      <.icon name="hero-trash" class="size-3" />
-                    </.ui_button>
-                  </div>
-                </td>
-              </tr>
-            <% end %>
-          </tbody>
-        </table>
-      </div>
-    </.ui_panel>
-    """
-  end
-
-  # Profile Form
-  attr :form, :any, required: true
-  attr :show_form, :atom, required: true
-  attr :selected_profile, :any, default: nil
-  attr :json_preview, :any, default: nil
-  attr :target_device_count, :integer, default: nil
-  attr :builder_open, :boolean, default: false
-  attr :builder, :map, default: %{}
-  attr :builder_sync, :boolean, default: true
-
-  defp profile_form(assigns) do
-    config = Catalog.entity("devices")
-
-    assigns = assign(assigns, :config, config)
-
-    ~H"""
-    <.ui_panel>
-      <:header>
-        <div class="text-sm font-semibold">
-          {if @show_form == :new_profile,
-            do: "New Host Health Profile",
-            else: "Edit #{@selected_profile.name}"}
-        </div>
-      </:header>
-
-      <form id="sysmon-builder-form" phx-change="builder_change" phx-debounce="200"></form>
-
-      <.form
-        for={@form}
-        id="sysmon-profile-form"
-        phx-submit="save_profile"
-        phx-change="validate_profile"
-        phx-debounce="300"
-        class="space-y-6"
-      >
-        <!-- Basic Info Section -->
-        <div class="space-y-4">
-          <h3 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
-            Basic Information
-          </h3>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label class="flex items-center justify-between gap-2">
-                <span class="text-sm font-medium text-sr-ink">Profile Name</span>
-              </label>
-              <.input
-                type="text"
-                field={@form[:name]}
-                class={ui_field_class(class: "w-full")}
-                placeholder="e.g., Production Servers"
-                required
-              />
-            </div>
-            <div>
-              <label class="flex items-center justify-between gap-2">
-                <span class="text-sm font-medium text-sr-ink">Sample Interval</span>
-              </label>
-              <.input
-                type="text"
-                field={@form[:sample_interval]}
-                class={ui_field_class(class: "w-full")}
-                placeholder="e.g., 10s, 1m, 30s"
-              />
-              <label class="flex items-center justify-between gap-2">
-                <span class="text-xs text-sr-muted">
-                  How often to collect metrics (e.g., 10s, 1m, 500ms)
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <div>
-            <label class="flex items-center justify-between gap-2">
-              <span class="text-sm font-medium text-sr-ink">Description</span>
-            </label>
-            <.input
-              type="textarea"
-              field={@form[:description]}
-              class={ui_field_class(class: "w-full min-h-24 py-2.5")}
-              placeholder="Optional description of this profile's purpose"
-              rows="2"
-            />
-          </div>
-        </div>
-
-        <!-- Device Targeting Section -->
-        <div class="space-y-4">
-          <h3 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
-            Device Targeting
-          </h3>
-
-          <div class="space-y-4">
-            <!-- Query Input with Builder Toggle -->
-            <div>
-              <label class="flex items-center justify-between gap-2">
-                <span class="text-sm font-medium text-sr-ink">Target Query (SRQL)</span>
-              </label>
-              <div class="flex items-center gap-2">
-                <div class="flex-1">
-                  <.input
-                    type="text"
-                    field={@form[:target_query]}
-                    class={ui_field_class(mono: true, class: "w-full text-sm")}
-                    placeholder="e.g., tags.role:database hostname:%prod%"
-                  />
-                </div>
-                <.ui_icon_button
-                  active={@builder_open}
-                  aria-label="Toggle query builder"
-                  title="Query builder"
-                  phx-click="builder_toggle"
-                >
-                  <.icon name="hero-adjustments-horizontal" class="size-4" />
-                </.ui_icon_button>
-              </div>
-              <label class="flex items-center justify-between gap-2">
-                <span class="text-xs text-sr-muted">
-                  SRQL filters to match devices. Examples: <code class="bg-sr-subtle px-1 rounded">tags.environment:production</code>, <code class="bg-sr-subtle px-1 rounded">hostname:%prod%</code>,
-                  <code class="bg-sr-subtle px-1 rounded">type:Server</code>
-                </span>
-              </label>
-            </div>
-
-            <!-- Visual Query Builder -->
-            <div :if={@builder_open} class="border border-sr-line rounded-lg p-4 bg-sr-surface/50">
-              <div class="flex items-center justify-between mb-4">
-                <div class="text-sm font-semibold">Query Builder</div>
-                <div class="flex items-center gap-2">
-                  <.ui_badge :if={not @builder_sync} size="sm">Not applied</.ui_badge>
-                  <.ui_button
-                    :if={not @builder_sync}
-                    size="sm"
-                    variant="ghost"
-                    type="button"
-                    phx-click="builder_apply"
-                  >
-                    Apply to query
-                  </.ui_button>
-                </div>
-              </div>
-
-              <div class="flex flex-col gap-4">
-                <!-- Filters Section -->
-                <div class="flex flex-col gap-3">
-                  <div class="text-xs text-sr-muted font-medium">
-                    Match devices where:
-                  </div>
-
-                  <%= for {filter, idx} <- Enum.with_index(Map.get(@builder, "filters", [])) do %>
-                    <div class="flex items-center gap-3">
-                      <.query_builder_pill label="Filter">
-                        <%= if @config.filter_fields == [] do %>
-                          <.ui_inline_input
-                            type="text"
-                            name={"builder[filters][#{idx}][field]"}
-                            value={filter["field"] || ""}
-                            placeholder="field"
-                            form="sysmon-builder-form"
-                            class="w-40 placeholder:text-sr-muted"
-                          />
-                        <% else %>
-                          <.ui_inline_select
-                            name={"builder[filters][#{idx}][field]"}
-                            form="sysmon-builder-form"
-                          >
-                            <%= for field <- @config.filter_fields do %>
-                              <option value={field} selected={filter["field"] == field}>
-                                {field}
-                              </option>
-                            <% end %>
-                          </.ui_inline_select>
-                        <% end %>
-
-                        <.ui_inline_select
-                          name={"builder[filters][#{idx}][op]"}
-                          class="text-xs text-sr-muted"
-                          form="sysmon-builder-form"
-                        >
-                          <option
-                            value="contains"
-                            selected={(filter["op"] || "contains") == "contains"}
-                          >
-                            contains
-                          </option>
-                          <option value="not_contains" selected={filter["op"] == "not_contains"}>
-                            does not contain
-                          </option>
-                          <option value="equals" selected={filter["op"] == "equals"}>
-                            equals
-                          </option>
-                          <option value="not_equals" selected={filter["op"] == "not_equals"}>
-                            does not equal
-                          </option>
-                        </.ui_inline_select>
-
-                        <.ui_inline_input
-                          type="text"
-                          name={"builder[filters][#{idx}][value]"}
-                          value={filter["value"] || ""}
-                          placeholder="value"
-                          form="sysmon-builder-form"
-                          class="placeholder:text-sr-muted w-48"
-                        />
-                      </.query_builder_pill>
-
-                      <.ui_icon_button
-                        size="xs"
-                        aria-label="Remove filter"
-                        title="Remove filter"
-                        type="button"
-                        phx-click="builder_remove_filter"
-                        phx-value-idx={idx}
-                      >
-                        <.icon name="hero-x-mark" class="size-4" />
-                      </.ui_icon_button>
-                    </div>
-                  <% end %>
-
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-2 rounded-md border border-dashed border-sr-brand/40 px-3 py-2 text-sm text-sr-brand/80 hover:bg-sr-brand/5 w-fit"
-                    phx-click="builder_add_filter"
-                  >
-                    <.icon name="hero-plus" class="size-4" /> Add filter
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Device Count Preview -->
-            <div :if={@target_device_count != nil} class="flex items-center gap-2">
-              <.icon name="hero-device-phone-mobile" class="size-4 text-sr-muted" />
-              <span class="text-sm">
-                <span class="font-semibold">{@target_device_count}</span>
-                <span class="text-sr-muted">device(s) match this query</span>
-              </span>
-            </div>
-
-            <!-- Priority -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="flex items-center justify-between gap-2">
-                  <span class="text-sm font-medium text-sr-ink">Priority</span>
-                </label>
-                <.input
-                  type="number"
-                  field={@form[:priority]}
-                  class={ui_field_class(class: "w-full")}
-                  min="0"
-                  max="100"
-                />
-                <label class="flex items-center justify-between gap-2">
-                  <span class="text-xs text-sr-muted">
-                    Higher priority profiles are evaluated first (0-100)
-                  </span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Collectors Section -->
-        <div class="space-y-4">
-          <h3 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
-            Metric Collectors
-          </h3>
-
-          <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
-            <label class="flex items-center gap-2 cursor-pointer">
-              <.input
-                type="checkbox"
-                field={@form[:collect_cpu]}
-                class={ui_checkbox_class()}
-              />
-              <span class="text-sm font-medium text-sr-ink">CPU</span>
-            </label>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <.input
-                type="checkbox"
-                field={@form[:collect_memory]}
-                class={ui_checkbox_class()}
-              />
-              <span class="text-sm font-medium text-sr-ink">Memory</span>
-            </label>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <.input
-                type="checkbox"
-                field={@form[:collect_disk]}
-                class={ui_checkbox_class()}
-              />
-              <span class="text-sm font-medium text-sr-ink">Disk</span>
-            </label>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <.input
-                type="checkbox"
-                field={@form[:collect_network]}
-                class={ui_checkbox_class()}
-              />
-              <span class="text-sm font-medium text-sr-ink">Network</span>
-            </label>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <.input
-                type="checkbox"
-                field={@form[:collect_processes]}
-                class={ui_checkbox_class()}
-              />
-              <span class="text-sm font-medium text-sr-ink">Processes</span>
-            </label>
-          </div>
-          <p class="text-xs text-sr-muted">
-            Note: Process collection can be resource-intensive on systems with many processes.
-          </p>
-
-          <div class="max-w-xs">
-            <label class="flex items-center justify-between gap-2">
-              <span class="text-sm font-medium text-sr-ink">Process sample limit</span>
-              <span class="text-xs text-sr-muted">Default 25, 0 = unlimited</span>
-            </label>
-            <.input
-              type="number"
-              field={@form[:process_limit]}
-              min="0"
-              step="1"
-              class={ui_field_class(class: "w-full")}
-            />
-          </div>
-        </div>
-
-        <!-- Disk Paths Section -->
-        <div class="space-y-4">
-          <h3 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
-            Disk Paths
-          </h3>
-
-          <div>
-            <label class="flex items-center justify-between gap-2">
-              <span class="text-sm font-medium text-sr-ink">Mount Points to Monitor (optional)</span>
-            </label>
-            <.input
-              type="text"
-              field={@form[:disk_paths]}
-              class={ui_field_class(class: "w-full")}
-              placeholder="/, /data, /var"
-            />
-            <label class="flex items-center justify-between gap-2">
-              <span class="text-xs text-sr-muted">
-                Leave empty to collect all disks. Use a comma-separated list to restrict collection.
-              </span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Disk Excludes Section -->
-        <div class="space-y-4">
-          <h3 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
-            Disk Excludes
-          </h3>
-
-          <div>
-            <label class="flex items-center justify-between gap-2">
-              <span class="text-sm font-medium text-sr-ink">Mount Points to Exclude</span>
-            </label>
-            <.input
-              type="text"
-              field={@form[:disk_exclude_paths]}
-              class={ui_field_class(class: "w-full")}
-              placeholder="/var/lib/docker, /var/lib/kubelet"
-            />
-            <label class="flex items-center justify-between gap-2">
-              <span class="text-xs text-sr-muted">
-                Comma-separated list of mount points to ignore when collecting all disks.
-              </span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Actions -->
-        <div class="flex justify-end gap-2 pt-4 border-t border-sr-line">
-          <.link navigate={~p"/settings/sysmon"}>
-            <.ui_button variant="ghost">Cancel</.ui_button>
-          </.link>
-          <.ui_button type="submit" variant="primary">
-            {if @show_form == :new_profile, do: "Create Profile", else: "Save Changes"}
-          </.ui_button>
-        </div>
-      </.form>
-    </.ui_panel>
-
-    <!-- JSON Preview (for edit mode) -->
-    <.ui_panel :if={@json_preview && @show_form == :edit_profile}>
-      <:header>
-        <div class="text-sm font-semibold">Compiled Config Preview</div>
-      </:header>
-      <pre class="bg-sr-subtle/50 p-4 rounded-lg text-xs font-mono overflow-x-auto max-h-64">{@json_preview}</pre>
-    </.ui_panel>
-    """
-  end
-
-  # JSON Preview Modal
-  attr :json_preview, :string, required: true
-
-  defp json_preview_modal(assigns) do
-    ~H"""
-    <.ui_modal id="sysmon-json-preview-modal" on_cancel="close_preview">
-      <:title>Compiled Config Preview</:title>
-      <pre class="max-h-96 overflow-x-auto rounded-lg border border-sr-line bg-sr-subtle/60 p-4 font-mono text-xs text-sr-ink">{@json_preview}</pre>
-      <:actions>
-        <.ui_button phx-click="close_preview" size="sm" variant="neutral">Close</.ui_button>
-      </:actions>
-    </.ui_modal>
-    """
-  end
-
   # Helper Functions
 
   defp load_profiles(scope) do
-    case Ash.read(SysmonProfile, scope: scope) do
+    case HostHealth.list(scope) do
       {:ok, profiles} ->
-        # Sort by priority (highest first), then by name
-        Enum.sort_by(profiles, fn p -> {-p.priority, p.name} end)
+        profiles
 
       {:error, _} ->
         []
@@ -945,7 +382,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   end
 
   defp load_profile(scope, id) do
-    case Ash.get(SysmonProfile, id, scope: scope) do
+    case HostHealth.get(scope, id) do
       {:ok, profile} -> profile
       {:error, _} -> nil
     end
@@ -958,301 +395,12 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     _ -> "{\"error\": \"Failed to compile config\"}"
   end
 
-  defp process_limit_label(limit) when is_integer(limit) and limit > 0, do: "Top #{limit}"
-  defp process_limit_label(_limit), do: "All processes"
+  defp count_target_devices(_scope, query) when query in [nil, ""], do: nil
 
-  defp count_target_devices(_scope, nil), do: nil
-  defp count_target_devices(_scope, ""), do: nil
-
-  defp count_target_devices(scope, target_query) when is_binary(target_query) do
-    srql_module = srql_module()
-    query = String.trim(target_query)
-
-    full_query =
-      cond do
-        query == "" ->
-          ~s|in:devices stats:"count() as total"|
-
-        String.starts_with?(query, "in:") ->
-          ~s|#{query} stats:"count() as total"|
-
-        true ->
-          ~s|in:devices #{query} stats:"count() as total"|
-      end
-
-    case srql_module.query(full_query, %{scope: scope}) do
-      {:ok, %{"results" => [%{"total" => count} | _]}} when is_integer(count) ->
-        count
-
-      _ ->
-        nil
-    end
-  rescue
-    _ -> nil
-  end
-
-  defp srql_module do
-    Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-  end
-
-  # Builder Helper Functions
-
-  defp default_builder_state do
-    config = Catalog.entity("devices")
-
-    %{
-      "filters" => [
-        %{
-          "field" => config.default_filter_field,
-          "op" => "contains",
-          "value" => ""
-        }
-      ]
-    }
-  end
-
-  defp parse_target_query_to_builder(nil), do: {default_builder_state(), true}
-  defp parse_target_query_to_builder(""), do: {default_builder_state(), true}
-
-  defp parse_target_query_to_builder(query) when is_binary(query) do
-    # Try to parse the query into builder filters
-    # For profile targeting, we only support simple filter expressions like:
-    # hostname:%prod% tags.role:database
-    query = String.trim(query)
-
-    if query == "" do
-      {default_builder_state(), true}
-    else
-      case parse_filters_from_query(query) do
-        {:ok, filters} when filters != [] ->
-          {%{"filters" => filters}, true}
-
-        _ ->
-          # Query is too complex for the builder
-          {default_builder_state(), false}
-      end
-    end
-  end
-
-  defp parse_filters_from_query(query) do
-    # Split by whitespace, but handle escaped spaces
-    # Filter out known SRQL keywords that aren't filter expressions
-    known_prefixes = ["in:", "limit:", "sort:", "time:"]
-
-    tokens =
-      query
-      |> String.split(~r/(?<!\\)\s+/, trim: true)
-      |> Enum.reject(fn token ->
-        Enum.any?(known_prefixes, &String.starts_with?(token, &1))
-      end)
-
-    filters =
-      tokens
-      |> Enum.map(&parse_filter_token/1)
-      |> Enum.reject(&is_nil/1)
-
-    if length(filters) == length(tokens) do
-      {:ok, filters}
-    else
-      {:error, :unsupported_query}
-    end
-  end
-
-  defp parse_filter_token(token) do
-    # Parse tokens like: field:value, field:%value%, !field:value
-    {field, negated} =
-      if String.starts_with?(token, "!") do
-        {String.replace_prefix(token, "!", ""), true}
-      else
-        {token, false}
-      end
-
-    case String.split(field, ":", parts: 2) do
-      [field_name, value] ->
-        field_name = String.trim(field_name)
-        value = value |> String.trim() |> String.replace("\\ ", " ")
-
-        {op, final_value} = parse_filter_value(field_name, negated, value)
-
-        %{
-          "field" => field_name,
-          "op" => op,
-          "value" => final_value
-        }
-
-      _ ->
-        nil
-    end
-  end
-
-  defp parse_filter_value(field, negated, value) do
-    cond do
-      list_filter_field?(field) ->
-        normalized = value |> normalize_list_value() |> Enum.join(", ")
-        {maybe_negate_op("equals", negated), normalized}
-
-      String.contains?(value, "%") ->
-        {maybe_negate_op("contains", negated), unwrap_like(value)}
-
-      true ->
-        {maybe_negate_op("equals", negated), value}
-    end
-  end
-
-  defp maybe_negate_op("equals", true), do: "not_equals"
-  defp maybe_negate_op("contains", true), do: "not_contains"
-  defp maybe_negate_op(op, _), do: op
-
-  defp unwrap_like("%" <> rest) do
-    rest
-    |> String.trim_trailing("%")
-    |> String.replace("\\ ", " ")
-  end
-
-  defp unwrap_like(value), do: value
-
-  defp list_filter_field?(field) when is_binary(field) do
-    field in ["discovery_sources"]
-  end
-
-  defp list_filter_field?(_), do: false
-
-  defp normalize_list_value(value) when is_binary(value) do
-    value
-    |> String.trim()
-    |> String.trim_leading("(")
-    |> String.trim_trailing(")")
-    |> String.split(",", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-  end
-
-  defp update_builder(builder, params) do
-    builder
-    |> Map.merge(stringify_params(params))
-    |> normalize_builder_filters()
-  end
-
-  defp stringify_params(params) do
-    Map.new(params, fn
-      {k, v} when is_atom(k) -> {Atom.to_string(k), v}
-      {k, v} -> {to_string(k), v}
-    end)
-  end
-
-  defp normalize_builder_filters(builder) do
-    config = Catalog.entity("devices")
-
-    filters =
-      builder
-      |> Map.get("filters", %{})
-      |> normalize_filters_list(config)
-
-    Map.put(builder, "filters", filters)
-  end
-
-  defp normalize_filters_list(filters, config) when is_list(filters) do
-    Enum.map(filters, fn filter ->
-      field = normalize_filter_field(filter["field"], config)
-
-      %{
-        "field" => field,
-        "op" => normalize_filter_op(filter["op"], field),
-        "value" => filter["value"] || ""
-      }
-    end)
-  end
-
-  defp normalize_filters_list(filters_by_index, config) when is_map(filters_by_index) do
-    filters_by_index
-    |> Enum.sort_by(fn {k, _} ->
-      case Integer.parse(to_string(k)) do
-        {i, ""} -> i
-        _ -> 0
-      end
-    end)
-    |> Enum.map(fn {_k, v} -> v end)
-    |> normalize_filters_list(config)
-  end
-
-  defp normalize_filters_list(_, config) do
-    [%{"field" => config.default_filter_field, "op" => "contains", "value" => ""}]
-  end
-
-  defp normalize_filter_field(nil, config), do: config.default_filter_field
-  defp normalize_filter_field("", config), do: config.default_filter_field
-  defp normalize_filter_field(field, _config), do: field
-
-  defp normalize_filter_op(op, field) do
-    if list_filter_field?(field) do
-      case op do
-        "not_equals" -> "not_equals"
-        "not_contains" -> "not_equals"
-        "equals" -> "equals"
-        "contains" -> "equals"
-        _ -> "equals"
-      end
-    else
-      case op do
-        "contains" -> "contains"
-        "not_contains" -> "not_contains"
-        "equals" -> "equals"
-        "not_equals" -> "not_equals"
-        _ -> "contains"
-      end
-    end
-  end
-
-  defp build_target_query(builder) do
-    filters = Map.get(builder, "filters", [])
-
-    filters
-    |> Enum.map(&build_filter_token/1)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(" ")
-  end
-
-  defp build_filter_token(%{"field" => field, "op" => op, "value" => value}) do
-    field = String.trim(field || "")
-    value = String.trim(value || "")
-
-    cond do
-      field == "" or value == "" ->
-        nil
-
-      list_filter_field?(field) ->
-        build_list_filter_token(field, op, value)
-
-      true ->
-        build_scalar_filter_token(field, op, value)
-    end
-  end
-
-  defp build_filter_token(_), do: nil
-
-  defp build_list_filter_token(field, op, value) do
-    values =
-      value
-      |> normalize_list_value()
-      |> Enum.map(&String.replace(&1, " ", "\\ "))
-
-    token = Enum.join(values, ",")
-
-    case op do
-      "not_equals" -> "!#{field}:(#{token})"
-      "not_contains" -> "!#{field}:(#{token})"
-      _ -> "#{field}:(#{token})"
-    end
-  end
-
-  defp build_scalar_filter_token(field, op, value) do
-    escaped = String.replace(value, " ", "\\ ")
-
-    case op do
-      "equals" -> "#{field}:#{escaped}"
-      "not_equals" -> "!#{field}:#{escaped}"
-      "not_contains" -> "!#{field}:%#{escaped}%"
-      _ -> "#{field}:%#{escaped}%"
+  defp count_target_devices(scope, query) do
+    case HostHealth.preview(scope, query) do
+      {:ok, count} -> count
+      {:error, _} -> nil
     end
   end
 

@@ -96,6 +96,36 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert denied_other_scope.status == 403
     end
 
+    test "sysmon.manage is limited to profile operations and the preview" do
+      id = Ecto.UUID.generate()
+      path = "/api/admin/sysmon-profiles"
+
+      for {method, suffix} <- [
+            {"GET", ""},
+            {"POST", ""},
+            {"POST", "/preview"},
+            {"GET", "/#{id}"},
+            {"PATCH", "/#{id}"},
+            {"DELETE", "/#{id}"}
+          ] do
+        refute run(method, path <> suffix, "sysmon.manage").halted
+        assert run(method, path <> suffix, "gnmi.manage").halted
+      end
+
+      for {method, route} <- [
+            {"POST", "/api/query"},
+            {"GET", "/api/admin/gnmi-profiles"},
+            {"DELETE", path},
+            {"PATCH", path <> "/preview"},
+            {"GET", path <> "/bad"},
+            {"GET", path <> "/#{id}/extra"}
+          ] do
+        assert run(method, route, "sysmon.manage").halted
+      end
+
+      assert "sysmon.manage" in NarrowScopes.cli()
+    end
+
     test "a gnmi.probe token reaches only POST /api/v1/gnmi/capabilities/probe" do
       refute run("POST", "/api/v1/gnmi/capabilities/probe", "gnmi.probe").halted
 
