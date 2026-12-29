@@ -172,16 +172,18 @@ defmodule ServiceRadar.Camera.ArchiveUploadsPublicationIntegrationTest do
     end
   end
 
+  @tag defer_upload_lease: true
   test "publication inventory advances a bounded candidate page through hidden conflicts", ctx do
-    # Only reservation and freezing need the recorder claim. Start later upload leases
+    # Only reservation and freezing need the recorder claim. Start upload leases
     # just before use so they cannot expire while earlier blocks are being published.
     frozen_second = archive_context(ctx, %{})
     frozen_third = archive_context(ctx, %{})
-    _unpublished = ctx |> archive_context(%{}) |> acquire_upload()
+    frozen_unpublished = archive_context(ctx, %{})
 
-    first = publish_inventory_block(ctx)
+    first = ctx |> acquire_upload() |> publish_inventory_block()
     second = frozen_second |> acquire_upload() |> publish_inventory_block()
     third = frozen_third |> acquire_upload() |> publish_inventory_block()
+    _unpublished = acquire_upload(frozen_unpublished)
 
     # Invented equal publication times exercise the UUID tie-break independently
     # of the recorder's epoch/sequence and of wall-clock capture claims.

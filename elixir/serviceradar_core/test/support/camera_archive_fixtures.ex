@@ -55,7 +55,7 @@ defmodule ServiceRadar.Test.CameraArchiveFixtures do
       recovery: recovery
     })
     |> archive_context(tags)
-    |> acquire_upload()
+    |> maybe_acquire_upload(tags)
   end
 
   def archive_context(ctx, tags) do
@@ -191,6 +191,9 @@ defmodule ServiceRadar.Test.CameraArchiveFixtures do
 
     Map.put(ctx, :lease, lease)
   end
+
+  defp maybe_acquire_upload(ctx, %{defer_upload_lease: true}), do: ctx
+  defp maybe_acquire_upload(ctx, _tags), do: acquire_upload(ctx)
 
   def bind(ctx) do
     assert {:ok, _} =
