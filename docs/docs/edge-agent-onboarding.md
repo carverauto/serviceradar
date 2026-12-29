@@ -127,8 +127,9 @@ Notes:
   Omitting `--cert-dir` uses the platform default. If you explicitly pass
   `--cert-dir=""`, `srctl` checks `/etc/serviceradar/certs` before download
   and any different directory selected by the package afterward.
-  It checks the nearest existing parent of each missing directory. When
-  certificates need a backup, their parent directory must also be writable.
+  It checks the nearest existing parent of each missing directory. To create
+  a backup, `srctl` also needs write access to the parent of the certificate
+  directory (by default, `/etc/serviceradar` on Linux).
 - On Unix, when running as root with a custom `--config` directory, make
   sure the directory is root-owned and neither group-writable nor
   world-writable. The configuration and `host-trust` directories cannot
