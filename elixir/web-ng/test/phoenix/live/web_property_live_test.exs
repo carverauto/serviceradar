@@ -176,17 +176,6 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveTest do
 
   test "operator can create, rotate, and revoke RUM session-summary credentials from /websites/:id with audit entries",
        %{conn: conn} do
-    prev_async = Application.get_env(:serviceradar_core, :audit_writer_async?)
-    Application.put_env(:serviceradar_core, :audit_writer_async?, false)
-
-    on_exit(fn ->
-      if is_nil(prev_async) do
-        Application.delete_env(:serviceradar_core, :audit_writer_async?)
-      else
-        Application.put_env(:serviceradar_core, :audit_writer_async?, prev_async)
-      end
-    end)
-
     sys = SystemActor.system(:web_property_live_rum_client_test)
     unique = System.unique_integer([:positive])
 
