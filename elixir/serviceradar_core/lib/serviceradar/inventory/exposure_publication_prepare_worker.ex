@@ -44,7 +44,7 @@ defmodule ServiceRadar.Inventory.ExposurePublicationPrepareWorker do
     else
       stage = Map.get(job.args, "stage", "lifecycle")
       {rows, next_stage} = page(stage, job.args)
-      results = Enum.frequencies_by(rows, &prepare(stage, &1))
+      results = prepare(stage, rows)
       prepared = Map.get(results, :prepared, 0)
       deferred = Map.get(results, :deferred, 0)
 
@@ -191,7 +191,19 @@ defmodule ServiceRadar.Inventory.ExposurePublicationPrepareWorker do
 
   defp page("done", _args), do: {[], "done"}
 
-  defp prepare("lifecycle", [_ordinal, uid, true]) do
+  defp prepare(_stage, []), do: %{}
+
+  defp prepare("lifecycle", rows), do: Enum.frequencies_by(rows, &prepare_lifecycle/1)
+
+  defp prepare("assessments", rows) do
+    repair(for [_id, uid, package, cve, true] <- rows, do: {uid, package, cve})
+  end
+
+  defp prepare("watermarks", rows) do
+    repair(for [uid, package, cve, true] <- rows, do: {uid, package, cve})
+  end
+
+  defp prepare_lifecycle([_ordinal, uid, true]) do
     result =
       Repo.query!(
         "UPDATE platform.device_fleet_ordinals SET tombstoned = tombstoned WHERE uid = $1 AND tombstoned AND lifecycle_seq = 0",
@@ -201,20 +213,29 @@ defmodule ServiceRadar.Inventory.ExposurePublicationPrepareWorker do
     if result.num_rows > 0, do: :prepared, else: :unchanged
   end
 
-  defp prepare("assessments", [_id, uid, package, cve, true]), do: repair(uid, package, cve)
+  defp prepare_lifecycle(_row), do: :unchanged
 
-  defp prepare("watermarks", [uid, package, cve, true]), do: repair(uid, package, cve)
-  defp prepare(_stage, _row), do: :unchanged
+  defp repair([]), do: %{}
 
-  defp repair(uid, package, cve) do
-    [[payload]] =
-      Repo.query!("SELECT platform.exposure_prepare_snapshot_publication($1, $2, $3)", [
-        uid,
-        package,
-        cve
-      ]).rows
+  defp repair(keys) do
+    # Keep the page order and the per-key repair function, but make one
+    # round trip inside the cursor transaction and leave the JSONB in Postgres.
+    {uids, packages, cves} = :lists.unzip3(keys)
 
-    if is_nil(payload), do: :deferred, else: :prepared
+    result =
+      Repo.query!(
+        """
+        SELECT platform.exposure_prepare_snapshot_publication(uid, package_key, cve) IS NOT NULL
+        FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS k(uid, package_key, cve, ord)
+        ORDER BY ord
+        """,
+        [uids, packages, cves]
+      )
+
+    Enum.frequencies_by(result.rows, fn
+      [true] -> :prepared
+      [false] -> :deferred
+    end)
   end
 
   defp cursor("watermarks", [uid, package, cve, _missing]), do: [uid, package, cve]
