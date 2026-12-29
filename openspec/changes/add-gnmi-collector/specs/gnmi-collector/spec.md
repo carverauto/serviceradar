@@ -1,87 +1,108 @@
 ## ADDED Requirements
 
-### Requirement: Authorized read-only assignments
-The platform SHALL expose audited gNMI assignment management and redacted status through a shared service and authenticated RBAC-protected HTTP/JSON API. The Rust collector SHALL require a current exclusive assignment, verified device TLS and scoped credentials from the unified credential broker.
+### Requirement: NATS KV desired-state assignment and zero-secret credential grants
+The platform SHALL publish revisioned gNMI target assignments into the NATS JetStream KV bucket `serviceradar-gnmi-desired` without embedding ZooKeeper or direct collector-to-Core/CNPG database dependencies, and without placing raw device secrets in KV payloads.
+
+#### Scenario: Core projects desired target assignment and scoped grant
+- **WHEN** Core reconciles an enabled gNMI profile and target assignment through the shared RBAC-protected domain service
+- **THEN** Core writes a `serviceradar.gnmi.desired_target.v1` JSON entry at `pool.<pool_id>.target.<b64url(device_uid)>` (using `URL_SAFE_NO_PAD`) and pool defaults at `pool.<pool_id>.meta`
+- **AND** the entry carries only scoped `CredentialBrokerGrant` metadata (`grant_id`, `secret_ref`, `purpose`, `expires_at`, `redeem_subject`) with zero raw passwords or private keys in KV
+
+#### Scenario: In-RAM credential redemption and proactive renewal
+- **WHEN** a collector replica owning the target's block redeems `grant_id` over `serviceradar.control.gnmi.credentials.redeem` (or authenticated mTLS `POST /api/edge/gnmi/credentials/redeem`)
+- **THEN** Core verifies collector `component_id`, `grant_id`, `device_uid`, and `endpoint` before returning credentials into collector RAM only
+- **AND** Core proactively renews the grant and publishes a new KV revision when remaining TTL reaches `<= 50%` so the collector refreshes RAM credentials without dropping healthy gNMI streams
+- **AND** credential rotation, revocation, or expiry tears down the session, zeroizes in-memory secrets, and stops new publishes
 
 #### Scenario: Unauthorized or invalid configuration
-- **WHEN** the caller lacks permission, assignments overlap, a path is outside the profile or a sample interval is invalid
-- **THEN** the change fails without activating a new session
+- **WHEN** a caller lacks permission, a path is outside the profile, a sample interval is non-positive for `SAMPLE`, or a credential grant is missing or fails TLS verification
+- **THEN** the change or access fails closed with a redacted failure state and sends no subscription
 
-#### Scenario: Secret lifecycle
-- **WHEN** a matching credential rule grants access to an assigned device
-- **THEN** only the bound component can redeem the current grant for that target and endpoint
-- **AND** device credentials remain in memory only outside encrypted credential storage and never appear in configuration, status, logs or telemetry
-- **AND** rotation replaces the session and revocation or expiry stops collection and new publishes
+### Requirement: Edge NATS Leaf durability and pool enrollment
+The platform SHALL support identical collector operation behind a hub NATS cluster or an edge NATS Leaf site by mirroring `KV_serviceradar-gnmi-desired` to the leaf JetStream domain and enrolling collectors via `serviceradar-cli` / `srctl` and `edge-onboarding`.
 
-#### Scenario: Access fails
-- **WHEN** the grant is missing or ambiguous or TLS verification fails
-- **THEN** the collector reports a redacted reason and sends no subscription
+#### Scenario: Edge leaf offline desired-state continuity
+- **WHEN** `NatsLeafConfigGenerator` provisions an edge site `edge_<site_id>` with a JetStream mirror of `KV_serviceradar-gnmi-desired` sourced from `$JS.hub.API` and a local `KV_gnmi_block_leases` bucket in `$JS.edge_<site_id>.API`
+- **THEN** an edge collector connected to `local-leaf` continues reading desired assignments, holding local HA block leases, and buffering telemetry during a WAN disconnect from the hub
+- **AND** `raw_telemetry_subjects` (`metrics.>`, `events.>`) remain denied on core-NATS leaf links
 
-### Requirement: Deterministic Rust collection on independent cores
-The collector SHALL separate a sans-I/O state machine from adapters and run one worker thread per assigned core with exclusive ownership of each target's mutable state and data path.
+#### Scenario: Collector pool enrollment
+- **WHEN** an operator enrolls a single collector or ReplicaSet/HA pair using `serviceradar-cli` / `srctl` (`nats-collector-creds`, `edge package`, `enroll`) into a `pool_id` targeting `local-leaf` or `hub`
+- **THEN** Core registers the `gnmi-collector` `ManagedComponent` (with `host_agent_id`) and issues exact NATS permissions scoped to `KV_serviceradar-gnmi-desired` read/watch, `KV_gnmi_block_leases` read/write/CAS, `metrics.v1.b*.gnmi.>`, `events.ocsf.gnmi.>` / `events.v1.b*.ocsf.gnmi`, `serviceradar.control.gnmi.credentials.redeem`, and `serviceradar.control.gnmi.probe.<pool_id>`
 
-#### Scenario: Replay without a runtime
-- **WHEN** the simulator repeats the same configuration, clock, jitter, IDs, frames, transport errors and acknowledgement inputs
-- **THEN** it observes identical commands, deadlines and output bytes without network or clock access by the state machine
+### Requirement: NATS KV 128-block fenced leases and deterministic core ownership
+Collector ReplicaSets and HA pairs SHALL coordinate target ownership exclusively through NATS KV 128-block fenced leases (`gnmi_block_leases`) paired with deterministic single-threaded per-core sans-I/O workers inside each collector process.
 
-#### Scenario: Worker handoff
-- **WHEN** a target moves between workers
-- **THEN** the previous generation stops before the new one subscribes and stale completions cannot affect the new session
-- **AND** neither worker routes samples through a shared publisher or mutable cross-worker queue
+#### Scenario: Deterministic block hashing and CAS lease rebalance
+- **WHEN** multiple collector replicas in a pool publish `pool.<pool_id>.presence.<replica_id>` (`[expiry_unix_ms: u64 BE][block_mask: u128 BE]`) and compute `block_for_key(device_uid) -> 0..127`
+- **THEN** replicas deterministically balance blocks `pool.<pool_id>.block.000..127` via compare-and-set on KV revisions with strictly monotonic `fencing_token` values
+- **AND** on planned handoff the departing replica stops dial-in and dial-out sessions for released blocks, flushes or cancels pending `jetstream_push` tickets, sets `handoff_requested: true` via `release_handoff`, and zeroizes in-memory credentials before the peer acquires the block
 
-### Requirement: Streaming subscription lifecycle
-The collector SHALL use Capabilities and read-only STREAM Subscribe with PROTO, initial values, SAMPLE counters and SAMPLE or ON_CHANGE gauges.
+#### Scenario: Replay without a runtime and per-core isolation
+- **WHEN** the sans-I/O simulator replays configuration, clock, jitter, IDs, frames, transport errors, and acknowledgement inputs on a worker thread (`current_thread` runtime + `LocalSet`)
+- **THEN** it produces identical commands, deadlines, and output bytes with one owner per target and no shared mutable cross-worker sample queue or central publisher
 
-#### Scenario: Sync and reconnect
-- **WHEN** initial updates arrive before a true sync_response
-- **THEN** valid updates are processed while status remains unsynchronized
-- **AND** true sync marks the snapshot complete without emitting a point
-- **AND** a subsequent disconnect or sync timeout marks a gap and requests a fresh snapshot after bounded jittered backoff
+### Requirement: Dial-in and grpctunnel dial-out streaming lifecycle
+The collector SHALL support both dial-in gNMI `STREAM` subscriptions (`Capabilities` + `Subscribe`) and dial-out `gnmidialout` over OpenConfig `grpctunnel` with mTLS, enforcing `block_for_key(device_uid)` ownership and mixed `SAMPLE` / `ON_CHANGE` semantics.
 
-#### Scenario: Quiet gauge
-- **WHEN** an ON_CHANGE gauge is synchronized without a heartbeat and remains unchanged
-- **THEN** inactivity alone does not trigger a reconnect
+#### Scenario: Sync, mixed subscriptions, and reconnect
+- **WHEN** a target connects with `PROTO` encoding and mixed `SAMPLE` (counters/QoS/optics) and `ON_CHANGE` (link `oper-status`, hardware drop/WJH, BGP state) paths
+- **THEN** initial updates process while status remains unsynchronized until a true `sync_response` arrives, quiet synchronized `ON_CHANGE` streams without heartbeat do not spuriously reconnect, and EOF or sync timeout marks a gap and resubscribes after bounded jittered backoff
+- **AND** targets lacking `PROTO` or supplying `JSON`/`JSON_IETF` fail visibly without protocol downgrade
 
-#### Scenario: Unsupported subscription
-- **WHEN** the target lacks the model or PROTO, rejects the path or supplies JSON values
-- **THEN** status identifies the unsupported input without JSON parsing, protocol downgrade or a hot retry loop
+#### Scenario: Dial-out grpctunnel lease enforcement
+- **WHEN** a switch registers a `tunnel_target_id` over mTLS to `--dialout-listen-addr`
+- **THEN** the collector authenticates the client certificate, resolves `device_uid` from `serviceradar-gnmi-desired`, and verifies it holds the active `gnmi_block_leases` lease for `block_for_key(device_uid)`
+- **AND** if a peer replica holds the block lease, the collector rejects or closes the tunnel session cleanly (`Unavailable`) so the switch connects to the lease owner; otherwise it opens the reverse gNMI `Subscribe` RPC over the tunnel
 
-### Requirement: Bounded OpenConfig projection
-The collector SHALL borrow validated frame spans, resolve structured prefix and relative paths and encode only mapped scalar values directly into pooled serviceradar.metric.v1.MetricBatch protobuf buffers without per-leaf heap allocation in the warmed mapping loop.
+### Requirement: Two-stage zero-touch gNMI discovery
+The platform SHALL provide two-stage zero-touch discovery combining passive DPI `gnmi.candidate` detection in `rust/netprobe` with RBAC-protected targeted unary gNMI `Capabilities` probing.
 
-#### Scenario: Exact interface series
-- **WHEN** equivalent split and complete paths carry a nonempty, trim-invariant interface name containing a slash and an in-octets or out-octets value of 9007199254740993
-- **THEN** each path form produces the same interface attribute and corresponding namespaced metric with exact UINT64 raw value, normalized double, device timestamp in nanoseconds, byte unit and cumulative monotonic 64-bit sum semantics
-- **AND** a different nonempty, trim-invariant interface yields a distinct series and MTU yields a gauge
+#### Scenario: Stage 1 passive DPI candidate detection
+- **WHEN** `rust/netprobe` observes a TCP flow on port `6030`, `9339`, `57400`, or `50051` carrying a TLS ClientHello with `EXT_ALPN` (`0x0010`) where `alpn_first_value` is `"h2"` (excluding cleartext HTTP/2)
+- **THEN** `gnmi_tls_alpn_h2` emits a strictly privacy-minimal `DpiEvent` (`protocol: "gnmi.candidate"`, `confidence: 0.97 > 0.95`, no raw SNI strings)
+- **AND** Core `discovery/decoders/dpi.ex` records `:enrichment_only` device metadata (`dpi.gnmi.candidate`) without modifying DIRE identity resolution and publishes an OCSF v1.7.0 Network Activity event (`category_uid: 4`, `class_uid: 4001`, `activity_id: 99`, `type_uid: 400199`)
 
-#### Scenario: Invalid input and bounded cardinality
-- **WHEN** a frame is malformed or a path, key, timestamp, value or series count violates its limit, including an empty or trim-changing interface name
-- **THEN** the collector rejects the invalid input with a bounded reason and never trims, truncates or collapses keys, manufactures samples or exceeds its memory budget
-- **AND** an atomic notification containing an invalid or oversized member emits no partial group
+#### Scenario: Stage 2 targeted unary Capabilities probe
+- **WHEN** an operator triggers `POST /api/v1/gnmi/capabilities/probe` (or `--probe-capabilities` via `serviceradar.control.gnmi.probe.<pool_id>`)
+- **THEN** the collector executes a unary gNMI `Capabilities` RPC over verified TLS, emits an OCSF v1.7.0 Scan Activity event (`category_uid: 6`, `class_uid: 6007`, `activity_id: 1|2|6`), and returns `{supported, has_proto, openconfig_interfaces_supported, supported_models, gnmi_version, latency_ms, error_code, error_detail}`
 
-#### Scenario: Delete and coalescing
-- **WHEN** a device deletes a subtree or reports coalesced updates
-- **THEN** matching deleted state is invalidated and coalescing is counted without synthetic zeros, interpolated points or removal of historical rows
+### Requirement: Profile-driven OpenConfig, RoCEv2 QoS, and Optics DOM projection
+The collector SHALL resolve prefix and relative paths using compiled profile `metric_mappings` (including AI Fabric / GPU Cluster presets for Spectrum-X, Cumulus, NVOS, Arista, and SONiC) into pooled `serviceradar.metric.v1.MetricBatch` buffers without per-leaf heap allocation in the warmed mapping loop.
+
+#### Scenario: Interface, RoCEv2 QoS, and Optics DOM mapping
+- **WHEN** a target reports `/interfaces/interface[name=*]/state` (`in-octets`, `out-octets`, `mtu`, `in-errors`, `out-errors`, `in-discards`, `out-discards`, `fcs-errors`), `/qos/interfaces/interface[interface-id=*]/state` (`ecn_marked`, `pfc_rx`, `pfc_tx`, `cnp_rx`, `cnp_tx`, `queue_drops`, `buffer_watermark`), or `/components/component[name=*]/transceiver/state` (`tx_power`, `rx_power`, `temperature`, `voltage`, `pre_fec_ber`, `post_fec_uncorrectable`)
+- **THEN** borrowed frames project verbatim slash-containing keys (`"Ethernet1/1"`, `"port/1"`) into OTel-aligned `Sum` / `Gauge` metrics with exact `UINT64` raw metadata where applicable and UCUM units (`"By"`, `"1"`, `"dBm"`, `"Cel"`, `"V"`)
+
+#### Scenario: Invalid input, deletes, and configurable batch ceilings
+- **WHEN** a frame carries an empty or trim-changing key, out-of-range timestamp, or an invalid atomic group member, or a subtree is deleted
+- **THEN** invalid inputs are rejected without trimming, truncating, or collapsing keys, deletes invalidate cached state without writing zero, and batch flushing respects configurable count/byte/age limits up to broker ceilings
+
+### Requirement: OCSF v1.7.0 event publication and collector self-telemetry
+The collector SHALL publish structured OCSF v1.7.0 JSON events to `events.ocsf.gnmi.v1` (or sharded `events.v1.bNNN.ocsf.gnmi`) alongside binary `MetricBatch` collector internal self-telemetry.
+
+#### Scenario: Hardware drop WJH, ON_CHANGE transition, and lifecycle events
+- **WHEN** a target emits an `ON_CHANGE` link `oper-status` flap, BGP state transition, or hardware drop / What Just Happened (WJH) notification, or the collector experiences a session lifecycle transition, fault, or telemetry gap
+- **THEN** the collector emits an OCSF v1.7.0 JSON event (`1008` Event Log Activity for lifecycle/fault/gap; `4001` Network Activity or `1008` for WJH/link/BGP transitions) with UUIDv7 `id`, `time`, `metadata.version = "1.7.0"`, `device`, and `observables` on `events.ocsf.gnmi.v1` (never on `events.ocsf.collector.v1`)
+
+#### Scenario: Collector internal self-telemetry
+- **WHEN** the collector runs active gNMI sessions
+- **THEN** it periodically emits `gnmi.collector.active_sessions`, `gnmi.collector.publish_queue_depth`, `gnmi.collector.reconnects`, `gnmi.collector.dropped_points`, `gnmi.collector.gap_events`, and `gnmi.collector.puback_latency_ns` as binary `MetricBatch` points
 
 ### Requirement: Bounded binary JetStream delivery
-The collector SHALL publish single-target binary batches on authorized `metrics.v1.bNNN.gnmi.<partition>.<collector>.<device>` subjects and count success only on a matching JetStream PubAck. It SHALL never write telemetry to a database or forward a JSON copy.
+The collector SHALL publish single-target binary batches on authorized `metrics.v1.bNNN.gnmi.<partition>.<collector>.<device>` subjects via `rust/jetstream-push` and count success only on a matching JetStream `PubAck`.
 
-#### Scenario: Timeout and retry
-- **WHEN** a count, byte or age limit closes a batch and its PubAck is lost
-- **THEN** retries within the duplicate window reuse the subject, frozen bytes and Nats-Msg-Id while storage remains owned until all references retire
-- **AND** a worker change leaves the device block unchanged
-
-#### Scenario: Broker pressure
-- **WHEN** a target exhausts queue or in-flight credit
-- **THEN** read admission pauses within byte and count bounds while timers, acknowledgements and other eligible targets progress
-- **AND** reaching a retry or drain deadline exposes unconfirmed work and a gap without reporting delivery
+#### Scenario: Timeout, retry, and broker pressure
+- **WHEN** a count, byte, or age limit closes a batch or a target exhausts queue or in-flight credit
+- **THEN** retries within the duplicate window reuse the subject, frozen bytes, and `Nats-Msg-Id` while read admission pauses within bounds and other eligible targets continue progressing
+- **AND** reaching a retry or drain deadline records unconfirmed work and emits a gap event without writing directly to any database
 
 #### Scenario: Permission separation
-- **WHEN** a component attempts to publish outside its assignments or administer streams
+- **WHEN** a collector attempts to publish outside its assigned pool/subjects or administer streams
 - **THEN** the broker denies the operation
 
 ### Requirement: Portable TCP transport
-The collector SHALL use portable TCP with verified TLS, negotiated HTTP/2 ALPN, and bounded flow-control windows, without Linux io_uring or a backend-selection surface.
+The collector SHALL use portable TCP with verified TLS, negotiated HTTP/2 ALPN, and bounded flow-control windows, without Linux `io_uring` or a backend-selection surface.
 
 #### Scenario: Verified TLS and ALPN h2
 - **WHEN** the collector dials an assigned target over portable TCP
@@ -89,22 +110,22 @@ The collector SHALL use portable TCP with verified TLS, negotiated HTTP/2 ALPN, 
 
 #### Scenario: Cancellation and reconnect
 - **WHEN** an active subscription step is cancelled or fails before completion
-- **THEN** the existing session is discarded so subsequent steps fail closed and a replacement subscription opens cleanly with a fresh snapshot and sync without leaking stale data from the cancelled session
+- **THEN** the existing session is discarded so subsequent steps fail closed and a replacement subscription opens cleanly without leaking stale data
 
-### Requirement: Operator interface graph integration
-The platform SHALL expose persisted gNMI interface metrics to Device details > Interfaces charts, favorites, and interface drilldown through a shared authorized API and SRQL without computing rates in the collector or double-counting SNMP.
+### Requirement: API-first three-step profile and interface graph integration
+The platform SHALL expose gNMI profile, capability probe, and interface/QoS/optics query workflows through shared domain services, RBAC HTTP/JSON APIs, `NarrowScopes`, and SRQL before rendering the 3-step UI and `Device details > Interfaces` charts.
 
-#### Scenario: Unambiguous interface source and rate rendering
-- **WHEN** persisted `metric_type = "gnmi"` counter and MTU series match a device interface unambiguously by exact device-scoped name
-- **THEN** charts preserve slash-containing interface keys without inventing an `ifIndex`, label telemetry source and freshness, derive inbound and outbound bits per second from exact cumulative deltas over positive elapsed device time, show utilization only with trustworthy speed, and display MTU as a gauge
+#### Scenario: Three-step profile authoring and narrow scope enforcement
+- **WHEN** an operator creates a `"gnmi"` credential, authors a profile on `/settings/networks/gnmi` (backed by `/api/admin/gnmi-profiles*`, SRQL/tag selector, AI Fabric presets, metric checkboxes, connection mode, interval, and port), and inspects `Device details > Interfaces`
+- **THEN** RBAC and `NarrowScopes` (`gnmi.manage`, `devices.view`/`gnmi.probe`) authorize API requests, and `Device details > Interfaces` renders `:gnmi` and `"gNMI Candidate"` badges, live charts, and one-click `Test Capabilities`
 
-#### Scenario: Rate discontinuity suppression
-- **WHEN** consecutive gNMI counter observations span a counter reset, gap, reconnect, or source switch
-- **THEN** query-time rate derivation suppresses the segment rather than fabricating rates across the discontinuity
+#### Scenario: Unambiguous interface source and query-time rate suppression
+- **WHEN** SRQL queries `in:gnmi_metrics` or `in:timeseries_metrics metric_type:gnmi` for an interface with slash-containing name (`"Ethernet1/1"`, `"port/1"`)
+- **THEN** charts preserve exact device-scoped interface names without inventing an `ifIndex` or double-counting SNMP, derive bps from exact cumulative deltas over positive elapsed device time, and return `NULL` across counter resets (`value < previous_value`), gaps, reconnects, or source switches
 
 ### Requirement: Reproducible synthetic capacity validation
 The platform SHALL validate gNMI collection, JetStream delivery, writer ingestion, and query capacity with reproducible synthetic workloads before publishing sizing guidance while preserving JetStream-first ingestion and the exclusive telemetry backend.
 
 #### Scenario: Staged synthetic sizing benchmark
-- **WHEN** sizing runs exercise synthetic devices across worker, collector, JetStream file storage with replication and real PubAck, telemetry writer, active warehouse or CNPG fallback, and concurrent SRQL graph queries
+- **WHEN** sizing runs exercise synthetic devices across worker, collector, JetStream file storage with replication and real `PubAck`, telemetry writer, active StarRocks warehouse or CNPG fallback, and concurrent SRQL graph queries
 - **THEN** published working capacity reflects the largest repeated run with zero loss and no growing lag within the latency budget alongside headroom, limits, recovery catch-up, and storage growth without private or live data
