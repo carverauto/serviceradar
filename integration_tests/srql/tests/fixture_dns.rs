@@ -1,11 +1,8 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-#[path = "support/fixture_dns.rs"]
-mod fixture_dns;
-
-use fixture_dns::{resolve, resolve_with};
 use hegel::{generators as gs, TestCase};
+use serviceradar_integration_db::fixture_dns::{resolve, resolve_with};
 use std::error::Error as _;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -199,4 +196,42 @@ async fn multiple_answers_carry_all_addresses_for_failover_and_tls() {
     let seen = domains.lock().unwrap();
     assert!(!seen.is_empty());
     assert!(seen.iter().all(|domain| domain == NAME));
+}
+
+#[tokio::test]
+async fn lifecycle_dsn_keeps_the_selected_database_and_hostname_after_recovery() {
+    let mut config = serviceradar_integration_db::parse_pg_config(
+        "postgres://fixture_role@db.example.test:5433/postgres?sslmode=verify-full",
+        "synthetic admin DSN",
+    )
+    .unwrap();
+    config.dbname("sr_core_test_dnsprobe");
+    let mut calls = 0;
+    resolve_with(&mut config, Duration::ZERO, async |host, port| {
+        calls += 1;
+        assert_eq!((host, port), (NAME, 5433));
+        if calls == 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "temporary lookup failure",
+            ));
+        }
+        Ok(vec![IP])
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(calls, 2);
+    assert!(matches!(config.get_hosts(), [Host::Tcp(name)] if name == NAME));
+    assert_eq!(config.get_hostaddrs(), &[IP]);
+    assert_eq!(config.get_ports(), &[5433]);
+    assert_eq!(config.get_dbname(), Some("sr_core_test_dnsprobe"));
+    assert_eq!(config.get_user(), Some("fixture_role"));
+
+    // An already resolved configuration must never consult DNS again.
+    resolve_with(&mut config, Duration::ZERO, async |_, _| {
+        panic!("redundant lookup")
+    })
+    .await
+    .unwrap();
 }

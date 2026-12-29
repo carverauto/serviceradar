@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Resolve the SRQL test fixture before the administrative connections.
+//! Resolve PostgreSQL fixture hosts before opening administrative connections.
 //! Only DNS is repeatable here. No connection, lock or SQL is retried.
 
 use std::io;
@@ -10,7 +10,10 @@ use std::time::Duration;
 use tokio::net::lookup_host;
 use tokio_postgres::{config::Host, Config};
 
-pub(super) async fn resolve(config: &mut Config) -> io::Result<()> {
+/// Resolve a single-host TCP fixture once for all connection attempts, preserving
+/// the original hostname for TLS. Literal, explicit and multi-host settings
+/// retain the driver's normal behavior.
+pub async fn resolve(config: &mut Config) -> io::Result<()> {
     resolve_with(config, Duration::from_millis(250), async |name, port| {
         Ok(lookup_host((name, port))
             .await?
@@ -20,7 +23,9 @@ pub(super) async fn resolve(config: &mut Config) -> io::Result<()> {
     .await
 }
 
-pub(super) async fn resolve_with(
+/// Apply the fixture lookup policy with an injected resolver and initial delay.
+/// Stage all unique addresses before altering the configuration.
+pub async fn resolve_with(
     config: &mut Config,
     delay: Duration,
     mut lookup: impl AsyncFnMut(&str, u16) -> io::Result<Vec<IpAddr>>,
