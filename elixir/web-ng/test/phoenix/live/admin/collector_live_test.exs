@@ -5,7 +5,9 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
   import ServiceRadarWebNG.AshTestHelpers, only: [admin_user_fixture: 0]
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Edge.CollectorInstance
   alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ComponentCertificate
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadar.Edge.ManagedCertificateLifecycle
   alias ServiceRadar.Edge.ManagedCertificateOperation
@@ -231,8 +233,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     assert has_element?(sites, "#edge-site-#{site.id}")
 
     {:ok, collectors, _} = live(conn, ~p"/admin/collectors")
-    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(3)", "installed")
-    assert has_element?(collectors, "#collector-#{legacy.id} td:nth-child(3)", "failed")
+    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(6)", "installed")
+    assert has_element?(collectors, "#collector-#{legacy.id} td:nth-child(6)", "failed")
     refute has_element?(collectors, "#collector-#{package.id} button[phx-click='revoke_package']")
     collectors |> element("select[name='status']") |> render_change(%{"status" => "installed"})
     assert has_element?(collectors, "#collector-#{package.id}")
@@ -283,7 +285,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     assert_deployment_filter(deployments, "installed", scope)
 
     send(collectors.pid, :refresh_deployments)
-    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(3)", "installed")
+    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(6)", "installed")
 
     {:ok, renewal_details, _} = live(conn, ~p"/admin/edge-sites/#{site.id}")
     assert render(renewal_details) =~ "Certificate renewal: failed"
@@ -302,7 +304,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     send(collectors.pid, :refresh_deployments)
     refute has_element?(collectors, "#collector-#{package.id}")
     collectors |> element("select[name='status']") |> render_change(%{"status" => "revoked"})
-    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(3)", "revoked")
+    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(6)", "revoked")
 
     for {_record, component} <- revoked do
       component |> Ash.Changeset.for_update(:reenroll, %{}, opts) |> Ash.update!(opts)
@@ -310,6 +312,127 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
 
     # The old activated operation must not certify the new enrollment generation.
     assert_deployment_filter(deployments, "pending", scope)
+  end
+
+  test "shows unified cluster and edge collectors, filters by mode, revokes one instance, and displays certificate grants",
+       %{conn: conn} do
+    opts = [actor: SystemActor.system(:collector_live_unified_test)]
+    unique = System.unique_integer([:positive])
+    now = DateTime.utc_now()
+    expires = DateTime.shift(now, day: 1)
+
+    edge_pkg =
+      CollectorPackage
+      |> Ash.Changeset.for_create(:create, %{collector_type: :trapd, site: "edge-site-a"}, opts)
+      |> Ash.create!(opts)
+
+    k8s_pkg =
+      CollectorPackage
+      |> Ash.Changeset.for_create(
+        :create_attested,
+        %{
+          collector_type: :bmp,
+          site: "example-ns",
+          hostname: "bmp-0",
+          deployment_mode: :kubernetes,
+          attestation_mode: :kubernetes_sa,
+          workload_identity: "k8s:example-ns:serviceradar-bmp-collector:bmp-#{unique}",
+          metadata: %{"namespace" => "example-ns", "service_account" => "serviceradar-bmp-collector"}
+        },
+        opts
+      )
+      |> Ash.create!(opts)
+
+    component =
+      ManagedComponent
+      |> Ash.Changeset.for_create(
+        :enroll,
+        %{
+          component_id: "col-bmp-ui-#{unique}",
+          component_type: "bmp-collector",
+          partition_id: "example-ns",
+          collector_id: k8s_pkg.id,
+          attestation_mode: :kubernetes_sa
+        },
+        opts
+      )
+      |> Ash.create!(opts)
+
+    fp = :sha256 |> :crypto.hash("synthetic-ui-cert-#{unique}") |> Base.encode16(case: :lower)
+    issuer_fp = :sha256 |> :crypto.hash("synthetic-ui-ca-#{unique}") |> Base.encode16(case: :lower)
+
+    ComponentCertificate
+    |> Ash.Changeset.for_create(
+      :record_issuance,
+      %{
+        fingerprint: fp,
+        issuer_fingerprint: issuer_fp,
+        serial_number: "2001#{unique}",
+        component_id: component.component_id,
+        instance_id: "pod-uid-ui-#{unique}",
+        role: "client",
+        not_before: DateTime.shift(now, minute: -5),
+        not_after: expires,
+        subject: "CN=collector.bmp.ui",
+        expected_generation: component.generation
+      },
+      opts
+    )
+    |> Ash.create!(opts)
+
+    inst =
+      CollectorInstance
+      |> Ash.Changeset.for_create(
+        :enroll,
+        %{
+          collector_package_id: k8s_pkg.id,
+          component_id: component.component_id,
+          instance_id: "pod-uid-ui-#{unique}",
+          workload_name: "bmp-collector-0",
+          namespace: "example-ns",
+          node_name: "worker-01",
+          generation: component.generation,
+          current_certificate_fingerprint: fp,
+          certificate_expires_at: expires,
+          last_enrolled_at: now
+        },
+        opts
+      )
+      |> Ash.create!(opts)
+
+    {:ok, lv, _html} = live(conn, ~p"/admin/collectors")
+
+    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "Kubernetes")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "0/1 connected")
+    assert has_element?(lv, "#collector-#{edge_pkg.id}", "Edge Host")
+    assert has_element?(lv, "#active-grants-panel #grant-#{fp}", "Certificate")
+    refute render(lv) =~ "No active certificate grants or NATS credentials yet."
+
+    inst
+    |> Ash.Changeset.for_update(:mark_connected, %{last_seen_at: now}, opts)
+    |> Ash.update!(opts)
+
+    send(lv.pid, {:collector_instances_observed, %{connected: 1, stale: 0}})
+    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "1/1 connected")
+
+    lv |> element("select[name='deployment_mode']") |> render_change(%{"deployment_mode" => "kubernetes"})
+    assert has_element?(lv, "#collector-#{k8s_pkg.id}")
+    refute has_element?(lv, "#collector-#{edge_pkg.id}")
+
+    {:ok, details, _} = live(conn, ~p"/admin/collectors/#{k8s_pkg.id}")
+
+    assert has_element?(
+             details,
+             "#collector-instances-section #collector-instance-#{inst.instance_id}",
+             "bmp-collector-0"
+           )
+
+    details
+    |> element("#collector-instance-#{inst.instance_id} button[phx-click='revoke_instance']")
+    |> render_click()
+
+    assert has_element?(details, "#collector-instance-#{inst.instance_id}", "revoked")
+    refute has_element?(details, "#collector-instance-#{inst.instance_id} button[phx-click='revoke_instance']")
   end
 
   defp failed_package(site_id, opts) do

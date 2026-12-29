@@ -3,7 +3,10 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
   import ServiceRadarWebNG.AshTestHelpers, only: [system_actor: 0]
 
+  alias ServiceRadar.Edge.CollectorInstance
   alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ComponentCertificate
+  alias ServiceRadar.Edge.ManagedComponent
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.CollectorBundleHelpers
@@ -49,6 +52,107 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
     assert Enum.any?(rows, &(&1["id"] == package.id))
     assert Enum.all?(rows, &(&1["collector_type"] == "trapd" && &1["status"] == "ready"))
+  end
+
+  describe "unified collector fleet endpoints" do
+    test "lists by deployment_mode, inspects instances and grants, revokes one instance, revokes and reenrolls collector",
+         %{conn: conn} do
+      {k8s_pkg, component, inst_a, inst_b, fp_a} = create_attested_k8s_collector(:bmp)
+      {edge_pkg, _token} = create_ready_collector_package(:trapd)
+
+      {:ok, admin_token, _claims} =
+        Guardian.create_access_token(ServiceRadarWebNG.AshTestHelpers.admin_user_fixture())
+
+      auth_conn = put_req_header(conn, "authorization", "Bearer #{admin_token}")
+
+      k8s_rows =
+        auth_conn
+        |> get(~p"/api/admin/collectors", %{"deployment_mode" => "kubernetes"})
+        |> json_response(200)
+
+      assert Enum.any?(k8s_rows, fn row ->
+               row["id"] == k8s_pkg.id &&
+                 row["deployment_mode"] == "kubernetes" &&
+                 row["attestation_mode"] == "kubernetes_sa" &&
+                 row["component_id"] == component.component_id &&
+                 row["instance_count"] == 2 &&
+                 row["connected_instance_count"] == 2 &&
+                 row["certificate_status"] == "active"
+             end)
+
+      refute Enum.any?(k8s_rows, &(&1["id"] == edge_pkg.id))
+
+      detail =
+        auth_conn
+        |> get(~p"/api/admin/collectors/#{k8s_pkg.id}")
+        |> json_response(200)
+
+      assert detail["id"] == k8s_pkg.id
+      assert length(detail["instances"]) == 2
+
+      instances =
+        auth_conn
+        |> get(~p"/api/admin/collectors/#{k8s_pkg.id}/instances")
+        |> json_response(200)
+
+      assert instances |> Enum.map(& &1["instance_id"]) |> Enum.sort() ==
+               Enum.sort([inst_a.instance_id, inst_b.instance_id])
+
+      grants =
+        auth_conn
+        |> get(~p"/api/admin/collectors/grants")
+        |> json_response(200)
+
+      assert Enum.any?(grants, &(&1["grant_type"] == "certificate" && &1["fingerprint"] == fp_a))
+      assert Enum.any?(grants, &(&1["grant_type"] == "nats_jwt"))
+
+      revoked_inst =
+        auth_conn
+        |> post(~p"/api/admin/collectors/#{k8s_pkg.id}/instances/#{inst_a.instance_id}/revoke", %{
+          "reason" => "synthetic-compromise"
+        })
+        |> json_response(200)
+
+      assert revoked_inst["instance_id"] == inst_a.instance_id
+      assert revoked_inst["revoked_fingerprint"] == fp_a
+      assert revoked_inst["status"] == "revoked"
+
+      missing = post(auth_conn, ~p"/api/admin/collectors/#{k8s_pkg.id}/instances/does-not-exist/revoke", %{})
+
+      assert missing.status == 404
+
+      revoked_col =
+        auth_conn
+        |> post(~p"/api/admin/collectors/#{k8s_pkg.id}/revoke", %{"reason" => "synthetic-maintenance"})
+        |> json_response(200)
+
+      assert revoked_col["status"] == "revoked"
+      assert revoked_col["blocked"] == true
+
+      reenrolled =
+        auth_conn
+        |> post(~p"/api/admin/collectors/#{k8s_pkg.id}/reenroll", %{})
+        |> json_response(200)
+
+      assert reenrolled["collector_id"] == k8s_pkg.id
+      assert reenrolled["generation"] == component.generation + 1
+      assert reenrolled["status"] == "installed"
+    end
+
+    test "returns 403 for callers lacking settings.edge.manage", %{conn: conn} do
+      {k8s_pkg, _component, inst_a, _inst_b, _fp_a} = create_attested_k8s_collector(:gnmi)
+      viewer = ServiceRadarWebNG.AshTestHelpers.viewer_user_fixture()
+      {:ok, viewer_token, _claims} = Guardian.create_access_token(viewer)
+      auth_conn = put_req_header(conn, "authorization", "Bearer #{viewer_token}")
+
+      assert auth_conn |> get(~p"/api/admin/collectors/grants") |> Map.fetch!(:status) == 403
+      assert auth_conn |> get(~p"/api/admin/collectors/#{k8s_pkg.id}/instances") |> Map.fetch!(:status) == 403
+      assert auth_conn |> post(~p"/api/admin/collectors/#{k8s_pkg.id}/reenroll", %{}) |> Map.fetch!(:status) == 403
+
+      assert auth_conn
+             |> post(~p"/api/admin/collectors/#{k8s_pkg.id}/instances/#{inst_a.instance_id}/revoke", %{})
+             |> Map.fetch!(:status) == 403
+    end
   end
 
   describe "POST /api/admin/collectors" do
@@ -493,5 +597,120 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
   defp sample_user_public_key(unique) do
     "U" <> (unique |> Integer.to_string() |> String.pad_trailing(55, "A") |> String.slice(0, 55))
+  end
+
+  defp create_attested_k8s_collector(collector_type) do
+    unique = System.unique_integer([:positive])
+    opts = [actor: system_actor()]
+    now = DateTime.utc_now()
+    expires = DateTime.shift(now, day: 1)
+    identity = "k8s:example-ns:serviceradar-#{collector_type}:#{collector_type}-#{unique}"
+    component_id = "col-example-#{collector_type}-#{unique}"
+
+    package =
+      CollectorPackage
+      |> Ash.Changeset.for_create(
+        :create_attested,
+        %{
+          collector_type: collector_type,
+          site: "example-ns",
+          hostname: "#{collector_type}-0",
+          deployment_mode: :kubernetes,
+          attestation_mode: :kubernetes_sa,
+          workload_identity: identity,
+          metadata: %{"namespace" => "example-ns", "service_account" => "serviceradar-#{collector_type}"}
+        },
+        opts
+      )
+      |> Ash.create!(opts)
+
+    component =
+      ManagedComponent
+      |> Ash.Changeset.for_create(
+        :enroll,
+        %{
+          component_id: component_id,
+          component_type: "bmp-collector",
+          partition_id: "example-ns",
+          collector_id: package.id,
+          attestation_mode: :kubernetes_sa
+        },
+        opts
+      )
+      |> Ash.create!(opts)
+
+    fp_a = :sha256 |> :crypto.hash("synthetic-cert-a-#{unique}") |> Base.encode16(case: :lower)
+    fp_b = :sha256 |> :crypto.hash("synthetic-cert-b-#{unique}") |> Base.encode16(case: :lower)
+    issuer_fp = :sha256 |> :crypto.hash("synthetic-ca-#{unique}") |> Base.encode16(case: :lower)
+
+    for {fp, serial, suffix} <- [{fp_a, "1001", "a"}, {fp_b, "1002", "b"}] do
+      ComponentCertificate
+      |> Ash.Changeset.for_create(
+        :record_issuance,
+        %{
+          fingerprint: fp,
+          issuer_fingerprint: issuer_fp,
+          serial_number: "#{serial}#{unique}",
+          component_id: component.component_id,
+          instance_id: "pod-uid-#{unique}-#{suffix}",
+          role: "client",
+          not_before: DateTime.shift(now, minute: -5),
+          not_after: expires,
+          subject: "CN=collector.#{collector_type}.#{suffix}",
+          expected_generation: component.generation
+        },
+        opts
+      )
+      |> Ash.create!(opts)
+    end
+
+    inst_a =
+      create_connected_instance(
+        package,
+        component,
+        "pod-uid-#{unique}-a",
+        "#{collector_type}-0",
+        fp_a,
+        now,
+        expires,
+        opts
+      )
+
+    inst_b =
+      create_connected_instance(
+        package,
+        component,
+        "pod-uid-#{unique}-b",
+        "#{collector_type}-1",
+        fp_b,
+        now,
+        expires,
+        opts
+      )
+
+    {package, component, inst_a, inst_b, fp_a}
+  end
+
+  defp create_connected_instance(package, component, instance_id, workload_name, fp, now, expires, opts) do
+    CollectorInstance
+    |> Ash.Changeset.for_create(
+      :enroll,
+      %{
+        collector_package_id: package.id,
+        component_id: component.component_id,
+        instance_id: instance_id,
+        workload_name: workload_name,
+        namespace: "example-ns",
+        node_name: "node-01",
+        generation: component.generation,
+        current_certificate_fingerprint: fp,
+        certificate_expires_at: expires,
+        last_enrolled_at: now
+      },
+      opts
+    )
+    |> Ash.create!(opts)
+    |> Ash.Changeset.for_update(:mark_connected, %{last_seen_at: now}, opts)
+    |> Ash.update!(opts)
   end
 end

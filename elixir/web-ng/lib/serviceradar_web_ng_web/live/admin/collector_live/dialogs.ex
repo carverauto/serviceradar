@@ -7,6 +7,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration
 
   def create_modal(assigns) do
+    assigns = assign_new(assigns, :created_install_command_error, fn -> nil end)
+
     ~H"""
     <.ui_modal id="create_modal" on_cancel="close_create_modal">
       <%= if @created_package do %>
@@ -57,9 +59,9 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                     </p>
                     <code class="text-xs">
                       # Debian/Ubuntu<br />
-                      sudo apt install {Configuration.service_name(@created_package.collector_type)}<br /><br />
+                      sudo apt install {collector_service_name(@created_package.collector_type)}<br /><br />
                       # RHEL/CentOS<br />
-                      sudo dnf install {Configuration.service_name(@created_package.collector_type)}
+                      sudo dnf install {collector_service_name(@created_package.collector_type)}
                     </code>
                   <% end %>
                 </div>
@@ -128,7 +130,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
           Create a new NATS-connected collector for sending data to the platform.
         </p>
 
-        <form phx-submit="create_package" class="mt-4 space-y-4">
+        <form id="create-collector-form" phx-submit="create_package" class="mt-4 space-y-4">
           <div class="flex flex-col gap-1.5">
             <label class="flex items-center justify-between gap-2">
               <span class="text-sm font-medium text-sr-ink">Collector Type</span>
@@ -202,6 +204,17 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
   attr :timezone, :string, required: true
 
   def details_modal(assigns) do
+    instances = Map.get(assigns.package, :instances, []) || []
+
+    revoked? =
+      assigns.package.status == :revoked || assigns.package.deployment_status == "revoked" ||
+        assigns.package.blocked == true
+
+    assigns =
+      assigns
+      |> assign(:instances, instances)
+      |> assign(:revoked?, revoked?)
+
     ~H"""
     <.ui_modal id="details_modal" on_cancel="close_details_modal">
       <:title>Collector Details</:title>
@@ -219,6 +232,22 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
           <div>
             <div class="text-xs uppercase tracking-wide text-sr-muted">Type</div>
             <.collector_type_badge type={@package.collector_type} />
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Deployment Mode</div>
+            <.deployment_mode_badge mode={@package.deployment_mode} />
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Attestation Mode</div>
+            <span class="font-mono text-xs text-sr-ink">{@package.attestation_mode}</span>
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Certificate Status</div>
+            <span class="text-sm text-sr-ink">{@package.certificate_status}</span>
+          </div>
+          <div :if={@package.generation}>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Generation</div>
+            <span class="font-mono text-sm text-sr-ink">{@package.generation}</span>
           </div>
           <div>
             <div class="text-xs uppercase tracking-wide text-sr-muted">Site</div>
@@ -240,9 +269,89 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
           </div>
         </div>
 
+        <div :if={@package.workload_identity}>
+          <div class="text-xs uppercase tracking-wide text-sr-muted mb-1">Workload Identity</div>
+          <code class="text-xs font-mono bg-sr-subtle p-2 rounded block break-all">
+            {@package.workload_identity}
+          </code>
+        </div>
+
         <div>
-          <div class="text-xs uppercase tracking-wide text-sr-muted mb-1">Package ID</div>
-          <code class="text-sm font-mono bg-sr-subtle p-2 rounded block">{@package.id}</code>
+          <div class="text-xs uppercase tracking-wide text-sr-muted mb-1">Collector ID</div>
+          <code class="text-xs font-mono bg-sr-subtle p-2 rounded block break-all">{@package.id}</code>
+        </div>
+
+        <div id="collector-instances-section" class="space-y-2">
+          <div class="flex items-center justify-between">
+            <div class="text-xs uppercase tracking-wide text-sr-muted">
+              Instances ({length(@instances)})
+            </div>
+          </div>
+
+          <%= if @instances == [] do %>
+            <div class="rounded-lg border border-dashed border-sr-line p-3 text-xs text-sr-muted">
+              No enrolled runtime instances recorded.
+            </div>
+          <% else %>
+            <div class="overflow-x-auto rounded-lg border border-sr-line">
+              <table class={ui_table_class(size: "xs")}>
+                <thead>
+                  <tr class="text-[11px] uppercase tracking-wide text-sr-muted">
+                    <th>Workload</th>
+                    <th>Node</th>
+                    <th>Status</th>
+                    <th>Fingerprint</th>
+                    <th>Expires</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <%= for inst <- @instances do %>
+                    <tr id={"collector-instance-#{inst.instance_id}"}>
+                      <td class="font-mono text-xs text-sr-ink">{inst.workload_name}</td>
+                      <td class="text-xs text-sr-muted">{inst.node_name || "-"}</td>
+                      <td>
+                        <.instance_status_badge status={inst.status} />
+                      </td>
+                      <td class="font-mono text-xs text-sr-muted">
+                        <%= if inst.current_certificate_fingerprint do %>
+                          {String.slice(inst.current_certificate_fingerprint, 0, 12)}...
+                        <% else %>
+                          -
+                        <% end %>
+                      </td>
+                      <td class="text-xs">
+                        <%= if inst.certificate_expires_at do %>
+                          <.user_time
+                            id={"admin-collector-instance-#{inst.id}-expires-at"}
+                            value={inst.certificate_expires_at}
+                            timezone={@timezone}
+                            style={:compact}
+                          />
+                        <% else %>
+                          <span class="text-sr-muted">-</span>
+                        <% end %>
+                      </td>
+                      <td class="text-right">
+                        <.ui_button
+                          :if={inst.status != :revoked}
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          phx-click="revoke_instance"
+                          phx-value-collector_id={@package.id}
+                          phx-value-instance_id={inst.instance_id}
+                          data-confirm="Revoke this collector instance?"
+                        >
+                          Revoke
+                        </.ui_button>
+                      </td>
+                    </tr>
+                  <% end %>
+                </tbody>
+              </table>
+            </div>
+          <% end %>
         </div>
 
         <.managed_deployment_details record={@package} />
@@ -255,24 +364,71 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
         <% end %>
       </div>
 
-      <div class="flex justify-end gap-2 pt-1">
-        <%= if !managed?(@package) && @package.status in [:pending, :ready, :downloaded] do %>
-          <.ui_button
-            type="button"
-            phx-click="revoke_package"
-            phx-value-id={@package.id}
-            data-confirm="Are you sure you want to revoke this collector?"
-            size="sm"
-            variant="warning"
-          >
-            Revoke
-          </.ui_button>
-        <% end %>
+      <div class="flex justify-end gap-2 pt-3">
+        <.ui_button
+          :if={@revoked? && @package.component_id}
+          type="button"
+          phx-click="reenroll_collector"
+          phx-value-id={@package.id}
+          size="sm"
+          variant="primary"
+        >
+          Re-enroll
+        </.ui_button>
+        <.ui_button
+          :if={!@revoked?}
+          type="button"
+          phx-click="revoke_package"
+          phx-value-id={@package.id}
+          data-confirm="Are you sure you want to revoke this collector and all active instances?"
+          size="sm"
+          variant="warning"
+        >
+          Revoke
+        </.ui_button>
         <.ui_button type="button" phx-click="close_details_modal" size="sm" variant="neutral">
           Close
         </.ui_button>
       </div>
     </.ui_modal>
+    """
+  end
+
+  attr :mode, :atom, required: true
+
+  def deployment_mode_badge(assigns) do
+    {label, variant} =
+      case assigns.mode do
+        :kubernetes -> {"Kubernetes", "info"}
+        :docker_compose -> {"Docker Compose", "primary"}
+        :edge_host -> {"Edge Host", "ghost"}
+        :edge_leaf -> {"Edge Leaf", "accent"}
+        other -> {to_string(other), "ghost"}
+      end
+
+    assigns = assign(assigns, label: label, variant: variant)
+
+    ~H"""
+    <.ui_badge variant={@variant} size="xs">{@label}</.ui_badge>
+    """
+  end
+
+  attr :status, :atom, required: true
+
+  defp instance_status_badge(assigns) do
+    variant =
+      case assigns.status do
+        :connected -> "success"
+        :enrolling -> "warning"
+        :stale -> "warning"
+        :revoked -> "error"
+        _ -> "ghost"
+      end
+
+    assigns = assign(assigns, :variant, variant)
+
+    ~H"""
+    <.ui_badge variant={@variant} size="xs">{@status}</.ui_badge>
     """
   end
 
@@ -282,11 +438,17 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
 
     {label, variant} =
       case type do
+        :log_collector -> {"Log Collector", "primary"}
         :flowgger -> {"Syslog", "info"}
-        :trapd -> {"SNMP", "secondary"}
+        :otel -> {"OTel", "primary"}
+        :flow_collector -> {"Flow Collector", "accent"}
         :netflow -> {"NetFlow", "accent"}
         :sflow -> {"sFlow", "accent"}
-        :otel -> {"OTel", "primary"}
+        :trapd -> {"SNMP", "secondary"}
+        :bmp -> {"BMP", "info"}
+        :gnmi -> {"gNMI", "info"}
+        :k8s_inventory -> {"K8s Inventory", "ghost"}
+        :trivy_sidecar -> {"Trivy", "warning"}
         :falcosidekick -> {"Falco", "error"}
         _ -> {to_string(type), "ghost"}
       end
@@ -297,4 +459,16 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
     <.ui_badge variant={@variant} size={@size}>{@label}</.ui_badge>
     """
   end
+
+  defp collector_service_name(type) when type in [:flowgger, :otel, :netflow, :sflow, :trapd] do
+    Configuration.service_name(type)
+  end
+
+  defp collector_service_name(:log_collector), do: "serviceradar-log-collector"
+  defp collector_service_name(:flow_collector), do: "serviceradar-flow-collector"
+  defp collector_service_name(:bmp), do: "serviceradar-bmp-collector"
+  defp collector_service_name(:gnmi), do: "serviceradar-gnmi-collector"
+  defp collector_service_name(:k8s_inventory), do: "serviceradar-k8s-inventory"
+  defp collector_service_name(:trivy_sidecar), do: "serviceradar-trivy-sidecar"
+  defp collector_service_name(other), do: "serviceradar-#{other}"
 end
