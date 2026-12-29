@@ -32,7 +32,7 @@ use crate::{
 use duration::{normalize_optional_string, parse_bucket_seconds, parse_downsample_agg};
 use entity::parse_entity;
 use filters::{MAX_FILTER_LIST_VALUES, build_filter, promote_entity_wildcards};
-use order::parse_order;
+use order::{is_valid_timestamp_order, parse_order};
 use stats::{MAX_STATS_EXPR_LEN, merge_stats_exprs, parse_stats_expr};
 use tokens::{parse_value, split_token, tokenize, unquote};
 
@@ -44,8 +44,10 @@ pub fn parse(input: &str) -> Result<QueryAst> {
     let mut unsupported = false;
     let mut context = None;
     let mut unsupported_context = false;
+    let mut unsupported_history = false;
     let mut filters = Vec::new();
     let mut order = Vec::new();
+    let mut has_order = false;
     let mut limit = None;
     let mut time_filter = None;
     let mut stats = None;
@@ -71,6 +73,11 @@ pub fn parse(input: &str) -> Result<QueryAst> {
             _ => false,
         };
         unsupported |= ambiguous_or_ignored || matches!(key.as_str(), "sort" | "order");
+        // A quoted empty index explicitly requests a GET. Reject a missing
+        // value and ambiguous clauses before normalization erases the difference.
+        unsupported_history |= ambiguous_or_ignored
+            || (key == "oid_index" && raw_value.is_empty())
+            || matches!(key.as_str(), "include_deleted" | "window_scan");
         unsupported_context |=
             ambiguous_or_ignored || matches!(key.as_str(), "select" | "fields" | "project");
         match key.as_str() {
@@ -100,7 +107,10 @@ pub fn parse(input: &str) -> Result<QueryAst> {
                 limit = Some(parsed);
             }
             "sort" | "order" => {
-                order.extend(parse_order(value.as_scalar()?));
+                let raw_order = value.as_scalar()?;
+                unsupported_history |= has_order || !is_valid_timestamp_order(raw_order);
+                has_order = true;
+                order.extend(parse_order(raw_order));
             }
             "time" | "timeframe" => {
                 // `parse_value` treats bracketed ranges like `[start,end]` as a list, but the SRQL
@@ -238,6 +248,16 @@ pub fn parse(input: &str) -> Result<QueryAst> {
         ServiceError::InvalidRequest("queries must include an in:<entity> token".into())
     })?;
 
+    if unsupported_history
+        && entity == Entity::SnmpMetrics
+        && filters
+            .iter()
+            .any(|f| matches!(f.field.as_str(), "base_oid" | "oid_index"))
+    {
+        return Err(ServiceError::InvalidRequest(
+            "ambiguous or unsupported SNMP history clause".into(),
+        ));
+    }
     if provider && unsupported {
         return Err(ServiceError::InvalidRequest(
             "ambiguous or unsupported provider clause".into(),

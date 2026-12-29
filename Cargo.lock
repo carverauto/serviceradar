@@ -7773,6 +7773,7 @@ dependencies = [
  "base64 0.23.1",
  "bb8",
  "chrono",
+ "criterion",
  "dgraph-topology",
  "diesel",
  "diesel-async",

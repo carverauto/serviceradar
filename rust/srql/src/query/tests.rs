@@ -15,6 +15,7 @@ mod metric_caggs;
 mod mobile_contract;
 mod placeholders;
 mod scale_queries;
+mod snmp_history;
 mod telemetry_ids;
 mod translation;
 

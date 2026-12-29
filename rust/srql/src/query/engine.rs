@@ -73,6 +73,7 @@ impl QueryEngine {
             ));
         }
 
+        let snmp_history = super::snmp_history::compile(&plan, None)?;
         let mut conn = self.pool.get().await.map_err(|err| {
             error!(error = ?err, "failed to acquire database connection");
             ServiceError::Internal(anyhow::anyhow!("{err:?}"))
@@ -96,7 +97,9 @@ impl QueryEngine {
             })
             .unwrap_or(false);
 
-        let results = if matches!(plan.entity, Entity::OtelServices) {
+        let results = if let Some(history) = snmp_history {
+            history.execute(&mut conn).await?
+        } else if matches!(plan.entity, Entity::OtelServices) {
             // Ahead of the downsample branch: this entity's access check lives in
             // its own builder, so no other builder may ever run it.
             otel_services::execute(&mut conn, &plan, request.permitted_signals.as_deref()).await?
