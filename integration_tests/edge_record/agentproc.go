@@ -71,6 +71,7 @@ type AgentProcess struct {
 	ConfigPath string
 
 	cmd        *exec.Cmd
+	started    bool
 	binaryPath string
 	workDir    string
 	stdoutPath string
@@ -170,6 +171,7 @@ func (p *AgentProcess) Start() error {
 		return fmt.Errorf("verticalslice: start agent: %w", startErr)
 	}
 	p.cmd = cmd
+	p.started = true
 	return nil
 }
 
