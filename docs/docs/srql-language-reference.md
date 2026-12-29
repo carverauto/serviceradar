@@ -1533,8 +1533,9 @@ Sortable fields: `timestamp`, `cpu_usage`, `memory_usage`, `pid`, `name`.
 
 ### timeseries_metrics
 
-`in:timeseries_metrics` (and the `snmp_metrics` / `netperf` aliases that share this
-schema) cover generic time-series data, including SNMP counters.
+`in:timeseries_metrics`, `in:netperf` and ordinary `in:snmp_metrics` queries
+share the fields and sort options below. Adding either `base_oid` or
+`oid_index` to `in:snmp_metrics` selects [exact SNMP history](#exact-snmp-history).
 
 | Field | Description |
 |-------|-------------|
@@ -1553,11 +1554,14 @@ Sortable fields: `timestamp`, `gateway_id`, `metric_name`, `metric_type`,
 
 ### Exact SNMP history
 
-For a numeric WALK reading, pass the device ID (`device_id` or its `uid`
-alias), the column's base OID (`base_oid`) and the complete row index
-(`oid_index`). For a GET, use the full instance OID and an explicitly quoted
-empty index (`oid_index:""`). Keep the terminal `.0` of a scalar or the row
-suffix of an exact instance GET.
+Specify the device once with either `device_id` or its alias `uid`. Use
+numeric OIDs with or without a leading dot in `base_oid`.
+
+- For a WALK, set `base_oid` to the column OID and `oid_index` to the
+  complete numeric row suffix without a leading dot.
+- For a GET, set `base_oid` to the full instance OID, including the scalar
+  `.0` or a non-zero instance suffix, and pass `oid_index:""`. Older samples
+  with no stored index match a GET only when the full instance OID matches.
 
 ```text
 in:snmp_metrics device_id:"sr:sample" base_oid:1.3.6.1.4.1.32473.1.7 oid_index:"4.2" time:[2025-02-01T00:00:00Z,2025-02-02T00:00:00Z]
@@ -1570,19 +1574,22 @@ dot, and returns `base_oid` without that dot. It includes `device_id`,
 `oid_index`, `timestamp`, `metric_name`, `value`, `unit`, `data_type` and
 `snmp_profile_id`. Missing type and profile metadata appear as null.
 
-Use all three selectors with a single exact value each; supplying both
-`device_id` and `uid`, repeating any selector, omitting `oid_index`'s value,
-or adding extra filters is invalid. The query returns raw samples over a
-half-open time window (`[start, end)`), defaulting to the last hour when
-`time:` is omitted. It supports a single `sort:` (or `order:`) clause on
-`timestamp` (`sort:timestamp:asc`, `sort:timestamp:desc`, or `sort:timestamp`,
-defaulting to descending), `limit:` and offset-based cursor pagination with
-deterministic tie-breaking on `gateway_id` and `series_key`. Because cursors
-use row offsets and default or relative `time:` windows resolve against the
-current time on each request, page stability holds only over a fixed,
-unchanged dataset; pass an explicit absolute `time:[start,end]` window when
-paging across multiple requests. For interface queries, keep using `if_index`
-without these OID selectors.
+Each selector requires one exact value. Supplying both `device_id` and
+`uid`, repeating a selector, leaving `oid_index:` unquoted and empty, or
+adding extra filters is invalid. Exact history returns raw samples only.
+It rejects aggregations and downsampling. For interface queries, use
+`if_index` without the OID selectors.
+
+The time window includes the start and excludes the end (`[start, end)`).
+It defaults to the last hour. Samples appear newest first. You can specify
+one `sort:` or `order:` clause on `timestamp` (`sort:timestamp:asc`,
+`sort:timestamp:desc`, or `sort:timestamp`). Ties sort by `gateway_id` and
+then `series_key`, both ascending.
+
+Use `limit:` to set the page size and an absolute `time:[start,end]` window
+when paging. Cursors use row offsets, and relative or default windows move
+with each request. Pages stay stable only while the matching rows remain
+unchanged.
 
 ### gnmi_metrics
 
