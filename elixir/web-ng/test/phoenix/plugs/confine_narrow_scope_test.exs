@@ -171,8 +171,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
             {"POST", "/api/admin/edge-packages/#{id}/revoke"},
             {"GET", "/api/admin/collectors"},
             {"POST", "/api/admin/collectors"},
+            {"GET", "/api/admin/collectors/grants"},
             {"GET", "/api/admin/collectors/#{id}"},
+            {"GET", "/api/admin/collectors/#{id}/instances"},
             {"POST", "/api/admin/collectors/#{id}/revoke"},
+            {"POST", "/api/admin/collectors/#{id}/reenroll"},
+            {"POST", "/api/admin/collectors/#{id}/instances/#{id}/revoke"},
             {"GET", "/api/admin/nats/account"},
             {"GET", "/api/admin/nats/credentials"},
             {"GET", "/api/admin/managed-components/bootstrap"},
@@ -201,6 +205,22 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
           ] do
         conn = run(method, path, "edge.manage")
         assert conn.halted, "expected #{method} #{path} to be refused for edge.manage"
+        assert conn.status == 403
+      end
+    end
+
+    test "non-edge narrow scopes cannot reach unified collector fleet routes" do
+      id = Ecto.UUID.generate()
+
+      for scope <- ["mobile", "dashboard.publish", "plugins.manage"],
+          {method, path} <- [
+            {"GET", "/api/admin/collectors/grants"},
+            {"GET", "/api/admin/collectors/#{id}/instances"},
+            {"POST", "/api/admin/collectors/#{id}/reenroll"},
+            {"POST", "/api/admin/collectors/#{id}/instances/#{id}/revoke"}
+          ] do
+        conn = run(method, path, scope)
+        assert conn.halted, "expected #{method} #{path} to be refused for #{scope}"
         assert conn.status == 403
       end
     end
