@@ -38,38 +38,37 @@ import (
 
 // Offline fixture access shares the production facade, but never a live writer.
 // Start after Close, including on the first write before any agent has run.
-func (h *harness) withAgentStorage(t testing.TB, visit func(*agent.RecordSpool)) {
-	t.Helper()
+func (h *harness) withAgentStorage(tb testing.TB, visit func(*agent.RecordSpool)) {
+	tb.Helper()
 	initial := !h.agent.started
 	h.agent.Stop()
+
+	// Never send Hello if the first fixture aborts. Restore an existing
+	// sender even if an offline assertion aborts a later visit.
 	visited := false
 	defer func() {
-		if visited || initial {
+		if initial && !visited {
 			return
 		}
 		if err := h.agent.Start(); err != nil {
-			t.Errorf("restart agent after offline storage access: %v", err)
-		}
-	}()
-	func() {
-		storage, err := openFixtureStorage(h.agent.SpoolDir)
-		if err != nil {
-			t.Fatalf("open agent storage: %v", err)
-		}
-		defer func() {
-			if err := storage.Close(); err != nil {
-				t.Errorf("close agent storage: %v", err)
+			if initial {
+				tb.Fatalf("start agent: %v", err)
 			}
-		}()
-		visit(storage)
-	}()
-	visited = true
-	if err := h.agent.Start(); err != nil {
-		if initial {
-			t.Fatalf("start agent: %v", err)
+			tb.Errorf("restart agent after offline storage access: %v", err)
 		}
-		t.Errorf("restart agent after offline storage access: %v", err)
+	}()
+
+	storage, err := openFixtureStorage(h.agent.SpoolDir)
+	if err != nil {
+		tb.Fatalf("open agent storage: %v", err)
 	}
+	defer func() {
+		if err := storage.Close(); err != nil {
+			tb.Errorf("close agent storage: %v", err)
+		}
+	}()
+	visit(storage)
+	visited = true
 }
 
 func openFixtureStorage(dir string) (*agent.RecordSpool, error) {
@@ -402,6 +401,7 @@ func TestInitialAgentLaunchFailureIsFatal(t *testing.T) {
 	defer prepared.Stop()
 
 	abortTB, abortReturned := runWithAgentStorage(t, &harness{agent: prepared}, func(tb testing.TB, _ *agent.RecordSpool) {
+		tb.Helper()
 		tb.Fatalf("visit failed")
 	})
 	if abortReturned {
@@ -420,6 +420,7 @@ func TestInitialAgentLaunchFailureIsFatal(t *testing.T) {
 		t.Fatalf("initial start failed: cmd=%v started=%v", prepared.cmd, prepared.started)
 	}
 	restartAbortTB, restartAbortReturned := runWithAgentStorage(t, h, func(tb testing.TB, _ *agent.RecordSpool) {
+		tb.Helper()
 		tb.Fatalf("later visit failed")
 	})
 	if restartAbortReturned {
