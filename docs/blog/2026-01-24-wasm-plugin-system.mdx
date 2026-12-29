@@ -68,20 +68,21 @@ A plugin doesn't just return "Up" or "Down." It returns a
 * **Summary and labels:** Human-readable context and dimensions for the check result.
 * **Resource Usage:** The agent tracks how much memory and CPU time each plugin uses, reporting it back to the control plane for capacity planning.
 
-Metric time-series are no longer embedded in `serviceradar.plugin_result.v1`.
-Plugins emit them through `emit_telemetry` as an encoded
-`serviceradar.metric.v1.MetricBatch`, which the agent and gateway publish to the
-JetStream `metrics.*` subjects for EventWriter, anomaly detection, and dashboards.
+Plugins send metrics separately through `emit_telemetry` as a protobuf
+`serviceradar.metric.v1.MetricBatch`. The Rust telemetry writer consumes these
+batches from JetStream on `metrics.timeseries.>` subjects.
 
 ## What’s Next?
 
 The infrastructure is now in place. We are currently working on:
 * **GitHub Integration:** Automatically fetching and verifying plugin packages from GitHub releases.
-* **SDKs:** First-party SDKs for **TinyGo** and **Rust** to make writing your first checker as easy as `import "github.com/carverauto/serviceradar-sdk"`.
 * **Resource Budgeting:** Admission control that prevents an agent from running a plugin if it would exceed its allocated memory or CPU window.
 
 Our vision is a library of community-driven, community-verified plugins that make ServiceRadar the most extensible monitoring platform on the market.
 
-Check out the [Wasm Plugin Specs](https://docs.serviceradar.cloud/specs/wasm-plugin-system) in our documentation to get started.
+To write your first checker, use the [Go and TinyGo SDK](https://developer.serviceradar.cloud/docs/v2/go-sdk)
+or the [Rust SDK](https://developer.serviceradar.cloud/docs/v2/rust-sdk).
+Follow the [Wasm plugin guide](https://docs.serviceradar.cloud/docs/wasm-plugins)
+to review permissions and assign the plugin to an agent.
 
 — Michael Freeman, Open Source Software Engineer

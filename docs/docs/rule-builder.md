@@ -75,7 +75,7 @@ critical detections from the same rule on the same host stay within one active
 incident unless the cooldown gap is exceeded.
 
 For automated promotion-rule and stateful alert-rule provisioning, see the
-[JSON:API guide](./api-reference.md#alert-rules-and-telemetry-via-jsonapi).
+[JSON:API guide](./api-reference.md#alert-rules-and-telemetry-via-json).
 
 ### Templates
 
