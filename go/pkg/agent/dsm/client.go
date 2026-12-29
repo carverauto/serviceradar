@@ -143,7 +143,7 @@ type row struct {
 }
 
 type inventory struct {
-	Total    *int `json:"total"`
+	Total    int `json:"total"`
 	Packages []struct {
 		ID         string `json:"id"`
 		Version    string `json:"version"`
@@ -158,7 +158,7 @@ func (i inventory) project() ([]row, error) {
 	if count > maxPackages {
 		return nil, errTooLarge
 	}
-	if count == 0 || i.Total != nil && *i.Total != count {
+	if count == 0 || i.Total != count {
 		return nil, errUnavailable
 	}
 	seen := make(map[string]bool, count)

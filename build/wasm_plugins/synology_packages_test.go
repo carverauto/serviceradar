@@ -171,6 +171,29 @@ type dsmCase struct {
 	wantRequests                        int32
 	wantBrokerCalls                     int
 	wantStatus                          string
+	wantSummary                         string
+}
+
+func paddedValidList(size int) string {
+	const base = `{"success":true,"data":{"total":1,"packages":[{"id":"ExampleOne","version":"2.0.1","additional":{"status":"running"},"description":"private-field-sentinel"}]}}`
+	return base[:len(base)-1] + strings.Repeat(" ", size-len(base)) + "}"
+}
+
+func packageList(count int) string {
+	var b strings.Builder
+	b.WriteString(`{"success":true,"data":{"total":`)
+	b.WriteString(strconv.Itoa(count))
+	b.WriteString(`,"packages":[`)
+	for i := range count {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"id":"Example`)
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteString(`","version":"1.0","additional":{"status":"running"},"description":"private-field-sentinel"}`)
+	}
+	b.WriteString(`]}}`)
+	return b.String()
 }
 
 func (s dsmCase) serve(t *testing.T, calls *atomic.Int32) http.HandlerFunc {
@@ -211,28 +234,42 @@ func TestSignedSynologyCollection(t *testing.T) {
 	cache := wazero.NewCompilationCache()
 	defer func() { _ = cache.Close(ctx) }()
 	config = config.WithCompilationCache(cache)
-	const denied = `{"success":false,"error":{"code":105,"detail":"private-field-sentinel"}}`
-	const partial = `{"success":true,"data":{"total":2,"packages":[{"id":"ExampleOne"}]}}`
-	const duplicate = `{"success":true,"data":{"packages":[{"id":"ExampleOne"},{"id":"ExampleOne"}]}}`
-	const empty = `{"success":true,"data":{"packages":[]}}`
-	const unknown = "UNKNOWN"
+	const (
+		denied       = `{"success":false,"error":{"code":105,"detail":"private-field-sentinel"}}`
+		partial      = `{"success":true,"data":{"total":2,"packages":[{"id":"ExampleOne"}]}}`
+		missingTotal = `{"success":true,"data":{"packages":[{"id":"ExampleOne","version":"2.0.1","additional":{"status":"running"},"description":"private-field-sentinel"}]}}`
+		nullTotal    = `{"success":true,"data":{"total":null,"packages":[{"id":"ExampleOne","version":"2.0.1","additional":{"status":"running"},"description":"private-field-sentinel"}]}}`
+		duplicate    = `{"success":true,"data":{"total":2,"packages":[{"id":"ExampleOne"},{"id":"ExampleOne"}]}}`
+		empty        = `{"success":true,"data":{"total":0,"packages":[]}}`
+		unknown      = "UNKNOWN"
+
+		summaryAccepted    = "Visible DSM package observations accepted"
+		summaryDenied      = "DSM package access denied or grant expired"
+		summaryTooLarge    = "DSM package list exceeds the supported size"
+		summaryUnsupported = "DSM package API or version unavailable"
+		summaryUnavailable = "DSM package observations unavailable"
+		summaryRejected    = "DSM package observations were not accepted"
+	)
 	success := []string{infoResponse, loginResponse, listResponse, logoutResponse}
 	reading := func(s string) []string { return []string{infoResponse, loginResponse, s, logoutResponse} }
 	cases := []dsmCase{
-		{name: "visible subset", responses: success, wantRequests: 4, wantBrokerCalls: 1, wantStatus: "OK"},
-		{name: "untrusted TLS", untrusted: true, wantStatus: unknown},
-		{name: "unsupported version", responses: []string{strings.Replace(infoResponse, `"maxVersion":2`, `"maxVersion":1`, 1)}, wantRequests: 1, wantStatus: unknown},
-		{name: "expired broker lease", responses: []string{infoResponse}, expired: true, wantRequests: 1, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "login denied", responses: []string{infoResponse, denied}, wantRequests: 2, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "redirect", responses: reading("redirect"), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "logout not confirmed", responses: []string{infoResponse, loginResponse, listResponse, denied}, wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "admission refused", responses: success, rejectAdmission: true, wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "HTTP 200 permission denied", responses: reading(denied), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "partial", responses: reading(partial), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "empty", responses: reading(empty), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "duplicate", responses: reading(duplicate), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "malformed", responses: reading("{"), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
-		{name: "body limit", responses: reading(strings.Repeat("x", (2<<20)+1)), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown},
+		{name: "visible subset", responses: success, wantRequests: 4, wantBrokerCalls: 1, wantStatus: "OK", wantSummary: summaryAccepted},
+		{name: "untrusted TLS", untrusted: true, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "unsupported version", responses: []string{strings.Replace(infoResponse, `"maxVersion":2`, `"maxVersion":1`, 1)}, wantRequests: 1, wantStatus: unknown, wantSummary: summaryUnsupported},
+		{name: "expired broker lease", responses: []string{infoResponse}, expired: true, wantRequests: 1, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryDenied},
+		{name: "login denied", responses: []string{infoResponse, denied}, wantRequests: 2, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryDenied},
+		{name: "redirect", responses: reading("redirect"), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "logout not confirmed", responses: []string{infoResponse, loginResponse, listResponse, denied}, wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "admission refused", responses: success, rejectAdmission: true, wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryRejected},
+		{name: "HTTP 200 permission denied", responses: reading(denied), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryDenied},
+		{name: "partial", responses: reading(partial), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "missing total", responses: reading(missingTotal), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "null total", responses: reading(nullTotal), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "empty", responses: reading(empty), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "duplicate", responses: reading(duplicate), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "malformed", responses: reading("{"), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryUnavailable},
+		{name: "body limit", responses: reading(paddedValidList((2 << 20) + 1)), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryTooLarge},
+		{name: "package limit", responses: reading(packageList(257)), wantRequests: 4, wantBrokerCalls: 1, wantStatus: unknown, wantSummary: summaryTooLarge},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) { tc.execute(t, wasm, config) })
@@ -306,7 +343,7 @@ func (s dsmCase) checkResults(t *testing.T, mod api.Module, results [][]byte) {
 		t.Fatal(err)
 	}
 	summary, _ := result["summary"].(string)
-	if result["status"] != s.wantStatus || len(result) != 3 || summary == "" || result["schema_version"] != float64(1) {
+	if result["status"] != s.wantStatus || len(result) != 3 || summary != s.wantSummary || result["schema_version"] != float64(1) {
 		t.Fatalf("unexpected collection summary: %s", results[0])
 	}
 	memory, ok := mod.Memory().Read(0, mod.Memory().Size())
