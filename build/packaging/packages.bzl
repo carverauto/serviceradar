@@ -15,7 +15,7 @@ agent, NATS, CLI helper, and collectors.
 RELEASE_PACKAGES = [
     "agent",
     "nats",
-    "cli",  # installed with the native collector packages
+    "cli",
     "log-collector",
     "flow-collector",
     "bmp-collector",
