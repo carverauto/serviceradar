@@ -160,6 +160,8 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 	token := fs.String("token", "", "Enrollment token (edgepkg-v3 or collectorpkg-v2)")
 	bundle := fs.String("collector-bundle", "", "Extracted collector bundle directory (requires --config-file, excludes --token)")
 	coreURL := fs.String("core-url", "", "HTTPS Core API base URL override (otherwise uses the signed token URL)")
+	apiKey := fs.String("api-key", "", "API key for authenticating with core (when provisioning gNMI collector packages)")
+	bearer := fs.String("bearer", "", "Bearer token for authenticating with core (when provisioning gNMI collector packages)")
 	hostIP := fs.String("host-ip", "", "Override detected host IP (agent enrollment only)")
 	configPath := fs.String("config", defaults.ConfigPath, "Agent config path")
 	configDir := fs.String("config-dir", defaults.ConfigDir, "Collector config directory")
@@ -168,14 +170,25 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 	credsDir := fs.String("creds-dir", defaults.CredsDir, "Collector credentials directory")
 	force := fs.Bool("force", false, "Replace existing configuration, certificates and credentials")
 	caFile := fs.String("ca-file", "", "CA bundle path for verifying the core API TLS cert")
+	output := fs.String("output", outputFormatText, "Output format for gNMI collector enrollment: text, json, or env")
+	gnmiVals := addGNMIFlags(fs, "")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parsing enroll flags: %w", err)
 	}
 
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config-dir" {
+			cfg.EnrollConfigDirSet = true
+		}
+	})
+
 	cfg.EnrollToken = *token
 	cfg.EnrollCollectorBundle = *bundle
 	cfg.EnrollCoreURL = *coreURL
+	cfg.CoreAPIURL = strings.TrimSpace(*coreURL)
+	cfg.APIKey = strings.TrimSpace(*apiKey)
+	cfg.BearerToken = strings.TrimSpace(*bearer)
 	cfg.EnrollHostIP = *hostIP
 	cfg.EnrollConfigPath = *configPath
 	cfg.EnrollConfigDir = *configDir
@@ -184,6 +197,8 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 	cfg.EnrollCredsDir = *credsDir
 	cfg.EnrollForce = *force
 	cfg.EnrollCAFile = *caFile
+	cfg.GNMIOutputFormat = strings.ToLower(strings.TrimSpace(*output))
+	applyGNMIFlags(fs, gnmiVals, cfg)
 
 	return nil
 }
@@ -244,7 +259,7 @@ func parseEdgePackageCreateFlags(args []string, cfg *CmdConfig) error {
 	bearer := fs.String("bearer", "", "Bearer token for authenticating with core")
 	label := fs.String("label", "", "Display label for the package (required)")
 	componentID := fs.String("component-id", "", "Optional component identifier (defaults to generated slug)")
-	componentType := fs.String("component-type", "gateway", "Component type (gateway, agent, checker[:kind])")
+	componentType := fs.String("component-type", "gateway", "Component type (gateway, agent, checker[:kind], gnmi-collector)")
 	parentType := fs.String("parent-type", "", "Parent component type (gateway, agent, checker)")
 	parentID := fs.String("parent-id", "", "Parent component identifier")
 	gatewayID := fs.String("gateway-id", "", "Gateway identifier override")
@@ -258,10 +273,18 @@ func parseEdgePackageCreateFlags(args []string, cfg *CmdConfig) error {
 	output := fs.String("output", "text", "Output format: text or json")
 	joinTTL := fs.String("join-ttl", "", "Join token TTL (e.g., 30m, 4h)")
 	downloadTTL := fs.String("download-ttl", "", "Download token TTL (e.g., 15m, 24h)")
+	gnmiVals := addGNMIFlags(fs, "")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parsing edge package create flags: %w", err)
 	}
+
+	componentTypeExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "component-type" {
+			componentTypeExplicit = true
+		}
+	})
 
 	cfg.CoreAPIURL = *coreURL
 	cfg.APIKey = *apiKey
@@ -276,6 +299,7 @@ func parseEdgePackageCreateFlags(args []string, cfg *CmdConfig) error {
 	cfg.EdgePackageCheckerConfig = *checkerConfig
 	cfg.EdgePackageDataSvc = strings.TrimSpace(*datasvc)
 	cfg.EdgeOutputFormat = strings.ToLower(strings.TrimSpace(*output))
+	applyGNMIFlags(fs, gnmiVals, cfg)
 
 	if trimmed := strings.TrimSpace(*checkerKind); trimmed != "" {
 		cfg.EdgePackageCheckerKind = trimmed
@@ -293,17 +317,26 @@ func parseEdgePackageCreateFlags(args []string, cfg *CmdConfig) error {
 	}
 
 	componentTypeValue := strings.ToLower(strings.TrimSpace(*componentType))
+	if !componentTypeExplicit && isGNMICollectorType(cfg.CollectorType) {
+		componentTypeValue = componentTypeGNMICollector
+	}
 	if componentTypeValue == "" {
 		componentTypeValue = componentTypeGateway
 	}
 	checkerPrefix := componentTypeChecker + ":"
-	if strings.HasPrefix(componentTypeValue, checkerPrefix) {
+	switch {
+	case isGNMICollectorType(componentTypeValue):
+		componentTypeValue = componentTypeGNMICollector
+		if cfg.CollectorType == "" {
+			cfg.CollectorType = collectorTypeGNMI
+		}
+	case strings.HasPrefix(componentTypeValue, checkerPrefix):
 		kind := strings.TrimSpace(componentTypeValue[len(checkerPrefix):])
 		componentTypeValue = componentTypeChecker
 		if cfg.EdgePackageCheckerKind == "" {
 			cfg.EdgePackageCheckerKind = kind
 		}
-	} else if componentTypeValue != componentTypeGateway && componentTypeValue != componentTypeAgent && componentTypeValue != componentTypeChecker {
+	case componentTypeValue != componentTypeGateway && componentTypeValue != componentTypeAgent && componentTypeValue != componentTypeChecker:
 		if cfg.EdgePackageCheckerKind == "" {
 			cfg.EdgePackageCheckerKind = componentTypeValue
 		}

@@ -400,6 +400,7 @@ func ParseFlags() (*CmdConfig, error) {
 		"edge-package-revoke":   EdgePackageRevokeHandler{},
 		"edge-package-token":    EdgePackageTokenHandler{},
 		"edge":                  EdgeHandler{},
+		"collector":             CollectorHandler{},
 		"nats-bootstrap":        NatsBootstrapHandler{},
 		"nats-account-limits":   NatsAccountLimitsHandler{},
 		"nats-collector-creds":  NatsCollectorCredsHandler{},

@@ -16,7 +16,9 @@ defmodule ServiceRadarWebNGWeb.Api.NetworkCredentialRuleController do
   @scope_types %{
     "agent" => :agent,
     "gateway" => :gateway,
-    "partition" => :partition
+    "partition" => :partition,
+    "device" => :device,
+    "pool" => :pool
   }
   @tls_policies %{"verify" => :verify, "skip_verify" => :skip_verify}
   @ssh_policies %{

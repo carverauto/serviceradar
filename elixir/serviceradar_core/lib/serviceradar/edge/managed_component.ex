@@ -32,6 +32,7 @@ defmodule ServiceRadar.Edge.ManagedComponent do
              "log-collector",
              "flow-collector",
              "bmp-collector",
+             "gnmi-collector",
              "trapd",
              "addon"
            ]
@@ -77,6 +78,7 @@ defmodule ServiceRadar.Edge.ManagedComponent do
             "log-collector",
             "flow-collector",
             "bmp-collector",
+            "gnmi-collector",
             "trapd",
             "addon"
           ])

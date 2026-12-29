@@ -109,6 +109,7 @@ struct TimeseriesStatsPayload {
 
 const RPERF_METRIC_TYPE: &str = "rperf";
 const SNMP_METRIC_TYPE: &str = "snmp";
+const GNMI_METRIC_TYPE: &str = "gnmi";
 const INTERFACE_HOURLY_TABLE: &str = "timeseries_metrics_interface_hourly";
 const DISK_HOURLY_TABLE: &str = "timeseries_metrics_disk_hourly";
 
@@ -271,6 +272,7 @@ fn ensure_entity(plan: &QueryPlan) -> Result<MetricScope<'static>> {
     match plan.entity {
         Entity::TimeseriesMetrics => Ok(MetricScope::Any),
         Entity::SnmpMetrics => Ok(MetricScope::Forced(SNMP_METRIC_TYPE)),
+        Entity::GnmiMetrics => Ok(MetricScope::Forced(GNMI_METRIC_TYPE)),
         Entity::NetperfMetrics => Ok(MetricScope::Forced(RPERF_METRIC_TYPE)),
         _ => Err(ServiceError::InvalidRequest(
             "entity not supported by timeseries metrics query".into(),
@@ -810,6 +812,12 @@ fn apply_filter<'a>(
         "if_index" => {
             query = apply_if_index_filter(query, filter)?;
         }
+        "interface" => {
+            query = apply_tag_key_filter(query, filter, "interface")?;
+        }
+        "collector_id" => {
+            query = apply_tag_key_filter(query, filter, "producer_id")?;
+        }
         "value" => {
             query = apply_value_filter(query, filter)?;
         }
@@ -837,11 +845,19 @@ fn apply_tag_filter<'a>(
     query: TimeseriesQuery<'a>,
     filter: &Filter,
 ) -> Result<TimeseriesQuery<'a>> {
+    let key = tag_key(&filter.field)?;
+    apply_tag_key_filter(query, filter, &key)
+}
+
+fn apply_tag_key_filter<'a>(
+    query: TimeseriesQuery<'a>,
+    filter: &Filter,
+    key: &str,
+) -> Result<TimeseriesQuery<'a>> {
     use diesel::dsl::sql;
     use diesel::sql_types::Bool;
 
-    let key = tag_key(&filter.field)?;
-    let expr = tag_expr(&key);
+    let expr = tag_expr(key);
 
     let next = match filter.op {
         FilterOp::Eq => {
@@ -927,7 +943,9 @@ fn collect_text_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<(
 fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<()> {
     match filter.field.as_str() {
         "gateway_id" | "agent_id" | "metric_name" | "metric_type" | "device_id"
-        | "target_device_ip" | "partition" => collect_text_params(params, filter),
+        | "target_device_ip" | "partition" | "interface" | "collector_id" => {
+            collect_text_params(params, filter)
+        }
         "if_index" => match filter.op {
             FilterOp::In | FilterOp::NotIn => {
                 let values = parse_i32_list(filter.value.as_list()?)?;
@@ -2298,6 +2316,8 @@ fn build_stats_filter_clause(
         "device_id" => Ok(Some(build_text_clause("device_id", filter)?)),
         "target_device_ip" => Ok(Some(build_text_clause("target_device_ip", filter)?)),
         "partition" => Ok(Some(build_text_clause("partition", filter)?)),
+        "interface" => Ok(Some(build_text_clause(&tag_expr("interface"), filter)?)),
+        "collector_id" => Ok(Some(build_text_clause(&tag_expr("producer_id"), filter)?)),
         field if field.starts_with("tags.") => {
             let key = tag_key(field)?;
             Ok(Some(build_text_clause(&tag_expr(&key), filter)?))
@@ -2335,6 +2355,12 @@ fn tag_expr(key: &str) -> String {
 /// tag branch revalidates the key here rather than trusting that parsing
 /// already did.
 fn group_sql_expr(field: &str) -> Result<String> {
+    if field == "interface" {
+        return Ok(tag_expr("interface"));
+    }
+    if field == "collector_id" {
+        return Ok(tag_expr("producer_id"));
+    }
     if field.starts_with("tags.") {
         return Ok(tag_expr(&tag_key(field)?));
     }
@@ -2623,7 +2649,7 @@ fn parse_timeseries_group(raw: &str) -> Result<TimeseriesGroupSpec> {
         .to_lowercase();
     match field.as_str() {
         "gateway_id" | "agent_id" | "series_key" | "metric_name" | "metric_type" | "device_id"
-        | "unit" | "partition" | "target_device_ip" | "if_index" => {
+        | "unit" | "partition" | "target_device_ip" | "if_index" | "interface" | "collector_id" => {
             Ok(TimeseriesGroupSpec { field })
         }
         // `tags.<key>` groups on a single-level JSONB extraction. tag_key

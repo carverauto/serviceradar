@@ -80,6 +80,7 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
             Entity::TimeseriesMetrics
                 | Entity::TimeseriesMetricInterfaceHourly
                 | Entity::SnmpMetrics
+                | Entity::GnmiMetrics
                 | Entity::NetperfMetrics
                 | Entity::CpuMetrics
                 | Entity::MemoryMetrics
@@ -173,6 +174,7 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::TimeseriesMetrics
         | Entity::TimeseriesMetricInterfaceHourly
         | Entity::SnmpMetrics
+        | Entity::GnmiMetrics
         | Entity::NetperfMetrics => metrics::timeseries_metrics(),
         Entity::TimeseriesMetricDiskHourly => metrics::timeseries_metric_disk_hourly(),
         Entity::CpuMetrics => metrics::cpu_metrics(),

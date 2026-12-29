@@ -137,6 +137,7 @@ defmodule ServiceRadar.Application do
         # NATS JetStream connection supervisor (fault-tolerant with auto-reconnect)
         nats_connection_child(),
         managed_certificate_nats_child(),
+        gnmi_credential_redeem_responder_child(),
         ServiceRadar.EventWriter.AnomalyEpisodeGuardTables.child(),
         ServiceRadar.TelemetryWriter.Supervisor.child(),
 
@@ -586,6 +587,13 @@ defmodule ServiceRadar.Application do
     if repo_enabled?() and nats_enabled?() and
          Application.get_env(:serviceradar_core, :status_handler_enabled, false) do
       ServiceRadar.NATS.ManagedCertificateSupervisor
+    end
+  end
+
+  defp gnmi_credential_redeem_responder_child do
+    if repo_enabled?() and nats_enabled?() and
+         Application.get_env(:serviceradar_core, :status_handler_enabled, false) do
+      ServiceRadar.Gnmi.CredentialRedeemResponder
     end
   end
 

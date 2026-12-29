@@ -35,6 +35,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
       template_seeder_child(),
       zen_rule_seeder_child(),
       zen_rule_sync_child(),
+      gnmi_desired_state_sync_child(),
       rule_seeder_child(),
       declarative_check_pack_seeder_child(),
       notification_provider_seeder_child(),
@@ -179,6 +180,10 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
 
   defp zen_rule_sync_child do
     ServiceRadar.Observability.ZenRuleSync
+  end
+
+  defp gnmi_desired_state_sync_child do
+    ServiceRadar.Gnmi.DesiredStateSync
   end
 
   defp rule_seeder_child do

@@ -189,10 +189,16 @@ fn dataset_for(entity: &Entity) -> Option<Dataset> {
             scope: Some(SNMP_METRIC_SCOPE),
             hourly: Some(METRIC_HOURLY),
         }),
+        Entity::GnmiMetrics => Some(Dataset {
+            raw_table: "timeseries_metrics",
+            time_column: "timestamp",
+            scope: Some(GNMI_METRIC_SCOPE),
+            hourly: Some(METRIC_HOURLY),
+        }),
         Entity::NetperfMetrics => Some(Dataset {
             raw_table: "timeseries_metrics",
             time_column: "timestamp",
-            scope: Some(RPERF_METRIC_SCOPE),
+            scope: Some(RPERF_METRIC_TYPE_SCOPE),
             hourly: Some(METRIC_HOURLY),
         }),
         Entity::Logs => Some(Dataset {
@@ -234,7 +240,8 @@ fn dataset_for(entity: &Entity) -> Option<Dataset> {
 const ATTRIBUTED_FLOW_SCOPE: &str = "event_type = 'attributed_flow'";
 
 const SNMP_METRIC_SCOPE: &str = "metric_type = 'snmp'";
-const RPERF_METRIC_SCOPE: &str = "metric_type = 'rperf'";
+const GNMI_METRIC_SCOPE: &str = "metric_type = 'gnmi'";
+const RPERF_METRIC_TYPE_SCOPE: &str = "metric_type = 'rperf'";
 
 // Mirrors the CNPG ocsf_events discriminators in query/events/query.rs.
 const SECURITY_FINDINGS_SCOPE: &str = "category_uid = 2";
@@ -2449,11 +2456,56 @@ fn counter_rate_sql(
     };
     let bucket = downsample.bucket_seconds.max(1);
     let elapsed = "NULLIF(milliseconds_diff(ts, prev_ts) / 1000.0, 0)";
-    let rate_case = super::counter_rate::warehouse("v", "prev_v", elapsed);
+    let (extra_cols, rate_case) = match plan.entity {
+        Entity::GnmiMetrics => (
+            format!(
+                ", metric_name, unit, series_key, metadata, \
+LAG(series_key) OVER (PARTITION BY {COUNTER} ORDER BY {time}) AS prev_series_key, \
+LAG(metadata) OVER (PARTITION BY {COUNTER} ORDER BY {time}) AS prev_metadata"
+            ),
+            super::counter_rate::gnmi_warehouse(
+                "v",
+                "prev_v",
+                elapsed,
+                "series_key",
+                "prev_series_key",
+                "metadata",
+                "prev_metadata",
+                "unit",
+                "metric_name",
+            ),
+        ),
+        Entity::TimeseriesMetrics => {
+            let gnmi_case = super::counter_rate::gnmi_warehouse(
+                "v",
+                "prev_v",
+                elapsed,
+                "series_key",
+                "prev_series_key",
+                "metadata",
+                "prev_metadata",
+                "unit",
+                "metric_name",
+            );
+            let snmp_case = super::counter_rate::warehouse("v", "prev_v", elapsed);
+            (
+                format!(
+                    ", metric_type, metric_name, unit, series_key, metadata, counter_width, \
+LAG(series_key) OVER (PARTITION BY {COUNTER} ORDER BY {time}) AS prev_series_key, \
+LAG(metadata) OVER (PARTITION BY {COUNTER} ORDER BY {time}) AS prev_metadata"
+                ),
+                format!("CASE WHEN metric_type = 'gnmi' THEN {gnmi_case} ELSE {snmp_case} END"),
+            )
+        }
+        _ => (
+            ", counter_width".to_string(),
+            super::counter_rate::warehouse("v", "prev_v", elapsed),
+        ),
+    };
 
     let with = format!(
         "WITH ordered AS (\
-SELECT {time} AS ts, {series} AS series, {value} AS v, counter_width, \
+SELECT {time} AS ts, {series} AS series, {value} AS v{extra_cols}, \
 LAG({value}) OVER (PARTITION BY {COUNTER} ORDER BY {time}) AS prev_v, \
 LAG({time}) OVER (PARTITION BY {COUNTER} ORDER BY {time}) AS prev_ts \
 FROM {from}{where_sql}), \
@@ -2851,6 +2903,8 @@ fn duration_bucket_sql(start_time: &str, end_time: &str) -> String {
 fn metric_tag_key(field: &str) -> Result<Option<&str>> {
     let key = match field {
         "core_id" => "core_id",
+        "interface" => "interface",
+        "collector_id" => "producer_id",
         other => match other.strip_prefix("tags.") {
             Some(key) => key,
             None => return Ok(None),
@@ -7540,6 +7594,70 @@ AND milliseconds_diff({home}, start_time) > 0)"
             compiled.sql.contains("= 'x'' OR ''1''=''1'"),
             "{}",
             compiled.sql
+        );
+    }
+
+    #[test]
+    fn gnmi_rate_derives_bps_and_suppresses_resets_gaps_reconnects_and_series_switches() {
+        let chart = translate(
+            &plan(
+                "in:gnmi_metrics device_id:\"sr:gnmi-router-01\" interface:\"Ethernet1/1\" time:last_30d bucket:6h agg:rate series:interface",
+            ),
+            "serviceradar",
+            None,
+        )
+        .expect("gnmi starrocks rate");
+        let sql = &chart.sql;
+
+        assert!(sql.contains("metric_type = 'gnmi'"), "{sql}");
+        assert!(
+            sql.contains(r#"get_json_string(tags, '$."interface"') = 'Ethernet1/1'"#),
+            "{sql}"
+        );
+        assert!(!sql.contains("_hourly"), "rate must not use rollup: {sql}");
+        assert!(!sql.contains("if_index"), "must not invent if_index: {sql}");
+        assert!(
+            sql.contains("NOT (series_key <=> prev_series_key) THEN NULL"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("OR prev_v < 0 OR v < prev_v THEN NULL"),
+            "{sql}"
+        );
+        assert!(sql.contains("> 300.0 THEN NULL"), "{sql}");
+        assert!(
+            sql.contains("get_json_string(metadata, '$.reconnect')")
+                && sql.contains("get_json_string(metadata, '$.gap')")
+                && sql.contains("get_json_string(metadata, '$.discontinuity')")
+                && sql.contains("get_json_string(metadata, '$.reset_anchor')")
+                && sql.contains("get_json_string(metadata, '$.start_time_unix_nano')"),
+            "{sql}"
+        );
+        assert!(sql.contains("THEN 8.0 ELSE 1.0 END"), "{sql}");
+        assert!(
+            !sql.contains("4294967296") && !sql.contains("18446744073709551616"),
+            "gNMI rate must not apply 32/64-bit wrap salvage: {sql}"
+        );
+
+        let ts_chart = translate_raw(
+            &plan(
+                "in:timeseries_metrics metric_type:gnmi interface:\"port/1\" time:last_1h bucket:5m agg:rate series:interface",
+            ),
+            "serviceradar",
+            None,
+        )
+        .expect("timeseries_metrics metric_type:gnmi starrocks rate");
+        assert!(
+            ts_chart.sql.contains("CASE WHEN metric_type = 'gnmi' THEN"),
+            "{}",
+            ts_chart.sql
+        );
+        assert!(
+            ts_chart
+                .sql
+                .contains(r#"get_json_string(tags, '$."interface"') = 'port/1'"#),
+            "{}",
+            ts_chart.sql
         );
     }
 

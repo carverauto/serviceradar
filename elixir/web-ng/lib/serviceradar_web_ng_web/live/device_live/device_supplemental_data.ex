@@ -216,7 +216,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       has_logs: has_logs,
       has_snmp_traps: has_snmp_traps,
       has_mtr: has_mtr,
-      snmp_polling_source: Map.get(batch_results, :snmp_polling, SNMPPollingSource.empty())
+      snmp_polling_source: Map.get(batch_results, :snmp_polling, SNMPPollingSource.empty()),
+      gnmi_context:
+        Map.get(batch_results, :gnmi_context, %{
+          candidate: nil,
+          assignment: nil,
+          assignments: [],
+          capabilities: nil
+        })
     }
 
     if include_metrics? do
@@ -291,6 +298,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       end),
       DeviceTaskData.spec(slow_device_task_ms, :snmp_polling, fn ->
         SNMPPollingSource.load(scope, uid)
+      end),
+      DeviceTaskData.spec(slow_device_task_ms, :gnmi_context, fn ->
+        InterfaceData.load_gnmi_context(current_scope, uid, device_row)
       end)
     ]
 

@@ -42,11 +42,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
           DeviceTabRuntimeHelpers
         )
 
-      assert_receive {:availability_query, task, query}
-      assert query =~ "metric_name:icmp_available"
-      refute query =~ "agent_id:"
+      scans = collect_availability_queries(2)
+      queries = Enum.map(scans, fn {_task, query} -> query end)
+      assert Enum.any?(queries, &(&1 =~ "metric_name:icmp_available"))
+      assert Enum.any?(queries, &(&1 =~ "metric_name:sweep.host.available"))
+      refute Enum.any?(queries, &(&1 =~ "agent_id:"))
       request_ref = pending.assigns.availability_request_ref
-      send(task, :finish)
+      Enum.each(scans, fn {task, _query} -> send(task, :finish) end)
 
       completed =
         DeviceTabRuntime.finish_availability_refresh(

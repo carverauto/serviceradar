@@ -22,6 +22,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   """
 
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
+  alias ServiceRadar.Gnmi.DesiredStateBucket
 
   @doc """
   Generates the NATS leaf configuration for an edge site.
@@ -143,6 +144,133 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
         ]
     }
     """
+  end
+
+  @doc """
+  JetStream mirror configuration for `KV_serviceradar-gnmi-desired` on an edge
+  leaf's `edge_<site_id>` JetStream domain, sourced from `$JS.hub.API`.
+  """
+  @spec gnmi_desired_mirror_config(keyword()) :: map()
+  def gnmi_desired_mirror_config(opts \\ []) do
+    desired_stream = DesiredStateBucket.stream_name()
+    hub_api = "$JS.#{ManagedComponentNatsPermissions.hub_jetstream_domain()}.API"
+    max_bytes = Keyword.get(opts, :max_bytes, DesiredStateBucket.default_max_bytes())
+    replicas = Keyword.get(opts, :replicas, 1)
+
+    %{
+      name: desired_stream,
+      description: "Edge leaf mirror of gNMI desired target assignments from hub",
+      mirror: %{
+        name: desired_stream,
+        external: %{api: hub_api}
+      },
+      storage: :file,
+      retention: :limits,
+      discard: :new,
+      max_msgs_per_subject: 1,
+      allow_direct: true,
+      allow_rollup_hdrs: true,
+      deny_delete: true,
+      max_age: 0,
+      max_bytes: max_bytes,
+      num_replicas: replicas,
+      duplicate_window: 120_000_000_000
+    }
+  end
+
+  @doc """
+  JetStream KV stream configuration for `KV_gnmi_block_leases` on an edge
+  leaf's local `edge_<site_id>` JetStream domain so HA 128-block leases operate
+  locally without WAN round-trips.
+  """
+  @spec gnmi_block_leases_stream_config(keyword()) :: map()
+  def gnmi_block_leases_stream_config(opts \\ []) do
+    lease_bucket = ManagedComponentNatsPermissions.gnmi_lease_bucket()
+    lease_stream = "KV_" <> lease_bucket
+    max_bytes = Keyword.get(opts, :max_bytes, 1_048_576)
+    replicas = Keyword.get(opts, :replicas, 1)
+
+    %{
+      name: lease_stream,
+      subjects: ["$KV.#{lease_bucket}.>"],
+      description: "Local 128-block fenced leases for gNMI collector HA pools",
+      storage: :file,
+      retention: :limits,
+      discard: :new,
+      max_msgs_per_subject: 1,
+      allow_direct: true,
+      allow_rollup_hdrs: true,
+      deny_delete: false,
+      max_age: 0,
+      max_bytes: max_bytes,
+      num_replicas: replicas,
+      duplicate_window: 120_000_000_000
+    }
+  end
+
+  @doc """
+  Provisions both `KV_serviceradar-gnmi-desired` (mirrored from `$JS.hub.API`)
+  and `KV_gnmi_block_leases` (local) on the edge leaf's `edge_<site_id>`
+  JetStream domain via JetStream API requests.
+  """
+  @spec provision_gnmi_leaf_streams(
+          (String.t(), binary() -> {:ok, map()} | {:error, term()}),
+          map() | String.t(),
+          keyword()
+        ) :: :ok | {:error, term()}
+  def provision_gnmi_leaf_streams(request, edge_site_or_id, opts \\ [])
+      when is_function(request, 2) do
+    domain =
+      case edge_site_or_id do
+        %{id: id} when is_binary(id) and id != "" ->
+          ManagedComponentNatsPermissions.jetstream_domain(id)
+
+        %{edge_site_id: id} when is_binary(id) and id != "" ->
+          ManagedComponentNatsPermissions.jetstream_domain(id)
+
+        id when is_binary(id) and id != "" ->
+          ManagedComponentNatsPermissions.jetstream_domain(id)
+
+        _ ->
+          raise ArgumentError, "edge_site_or_id must contain a non-empty site id"
+      end
+
+    api = "$JS.#{domain}.API"
+    desired_cfg = gnmi_desired_mirror_config(opts)
+    leases_cfg = gnmi_block_leases_stream_config(opts)
+
+    with :ok <- ensure_leaf_stream(request, api, desired_cfg) do
+      ensure_leaf_stream(request, api, leases_cfg)
+    end
+  end
+
+  defp ensure_leaf_stream(request, api, config) do
+    stream_name = config.name
+
+    case request.("#{api}.STREAM.INFO.#{stream_name}", "") do
+      {:ok, %{"config" => _}} ->
+        :ok
+
+      {:error, %{"code" => 404}} ->
+        create_leaf_stream(request, api, stream_name, config)
+
+      {:error, %{"err_code" => 10_059}} ->
+        create_leaf_stream(request, api, stream_name, config)
+
+      {:error, _} = err ->
+        err
+
+      _ ->
+        create_leaf_stream(request, api, stream_name, config)
+    end
+  end
+
+  defp create_leaf_stream(request, api, stream_name, config) do
+    case request.("#{api}.STREAM.CREATE.#{stream_name}", Jason.encode!(config)) do
+      {:ok, %{"error" => err}} -> {:error, err}
+      {:ok, _} -> :ok
+      {:error, _} = err -> err
+    end
   end
 
   defp render_upstream_hybrid_kex(false), do: ""

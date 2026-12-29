@@ -16,6 +16,7 @@ Usage:
   srctl generate-tls [options]
   srctl generate-jwt-keys [options]
   srctl enroll [options]
+  srctl collector <enroll|render|create> [options]
   srctl auth login [options]
   srctl auth status [options]
   srctl auth logout [options]
@@ -27,7 +28,8 @@ Commands:
   update-gateway    Manage service checks in gateway.json
   generate-tls     Generate mTLS certificates for ServiceRadar services
   generate-jwt-keys Generate RS256 keypair and update core.json
-  enroll           Enroll an agent or collector by token, or install an extracted collector bundle
+  enroll           Enroll an agent or collector by token, extracted collector bundle, or gNMI pool options
+  collector        Enroll, render, or create gNMI collector pool bundles (hub or local-leaf, HA pair)
   auth login       Authenticate via device-code flow (RFC 8628) and store the JWT
   auth status      Show stored logins without revealing tokens
   auth logout      Remove a stored login
@@ -106,6 +108,32 @@ Options for enroll:
   -creds-dir string       Collector credentials directory (default /etc/serviceradar/creds)
   -force                  Replace existing configuration, certificates and credentials
   -ca-file string         CA bundle path for verifying the core API TLS cert
+  --collector-type string Collector type (e.g., gnmi, gnmi-collector)
+  --pool-id string        Collector pool identifier
+  --replica-id string     Collector replica identifier (or prefix when --replicas > 1)
+  --target-nats string    Target NATS topology: hub or local-leaf (default "hub")
+  --edge-site string      Edge site ID or slug (required when --target-nats local-leaf)
+  --nats-url string       Explicit NATS server URL override
+  --ha-pair               Emit an active-active 2-replica HA pair (--replicas 2)
+  --replicas int          Number of collector replicas in the pool (default 1)
+  --desired-bucket string NATS KV desired-state bucket (default "serviceradar-gnmi-desired")
+  --lease-bucket string   NATS KV 128-block lease bucket (default "gnmi_block_leases")
+  --partition string      ServiceRadar partition identifier (default "default")
+  --output string         Output format for gNMI enrollment: text, json, or env
+
+Options for collector <enroll|render|create>:
+  --collector-type string Collector type (default "gnmi")
+  --pool-id string        Collector pool identifier
+  --replica-id string     Collector replica identifier (or prefix when --replicas > 1)
+  --target-nats string    Target NATS topology: hub or local-leaf (default "hub")
+  --edge-site string      Edge site ID or slug (required when --target-nats local-leaf)
+  --nats-url string       Explicit NATS server URL override
+  --ha-pair               Emit an active-active 2-replica HA pair (--replicas 2)
+  --replicas int          Number of collector replicas in the pool (default 1)
+  --desired-bucket string NATS KV desired-state bucket (default "serviceradar-gnmi-desired")
+  --lease-bucket string   NATS KV 128-block lease bucket (default "gnmi_block_leases")
+  --config-dir string     Directory to write gnmi-collector.env / gnmi-collector.json bundles
+  --output string         Output format: text, json, or env
 
 Options for edge-package-download:
   -core-url string        Core API base URL (default http://localhost:8090)

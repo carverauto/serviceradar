@@ -8,6 +8,7 @@ defmodule ServiceRadar.Edge.ManagedComponentCertificateIssuer do
     "log-collector" => :log_collector,
     "flow-collector" => :flow_collector,
     "bmp-collector" => :bmp_collector,
+    "gnmi-collector" => :gnmi_collector,
     "trapd" => :trapd
   }
 

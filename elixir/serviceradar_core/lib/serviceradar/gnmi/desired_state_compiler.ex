@@ -1,0 +1,658 @@
+defmodule ServiceRadar.Gnmi.DesiredStateCompiler do
+  @moduledoc """
+  Compiles enabled `GnmiProfile` resources into target device desired-state
+  documents (`serviceradar.gnmi.desired_target.v1`), issues/reuses scoped
+  expiring `CredentialBrokerGrant` tokens (with proactive renewal at <= 50%
+  remaining TTL), and publishes them to the `serviceradar-gnmi-desired` NATS
+  KV bucket.
+
+  Raw device passwords and static secrets are NEVER placed in NATS KV entries
+  or `GnmiTargetAssignment` rows. Collectors redeem `credential_grant.grant_id`
+  into RAM via `serviceradar.control.gnmi.credentials.redeem`.
+  """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.CredentialBrokerGrant
+  alias ServiceRadar.Credentials.NetworkCredentialRule
+  alias ServiceRadar.Gnmi.DesiredStateBucket
+  alias ServiceRadar.Gnmi.GnmiProfile
+  alias ServiceRadar.Gnmi.GnmiTargetAssignment
+  alias ServiceRadar.Gnmi.Presets
+  alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Repo
+  alias ServiceRadar.SRQLAst
+  alias ServiceRadar.SRQLDeviceMatcher
+
+  require Ash.Query
+  require Logger
+
+  @schema_v1 "serviceradar.gnmi.desired_target.v1"
+  @pool_meta_schema_v1 "serviceradar.gnmi.pool_meta.v1"
+  @redeem_subject "serviceradar.control.gnmi.credentials.redeem"
+  @default_grant_ttl_seconds 3600
+  @device_page_size 500
+
+  @type compile_summary :: %{
+          published: non_neg_integer(),
+          retired: non_neg_integer(),
+          failed: non_neg_integer(),
+          pools: [String.t()]
+        }
+
+  @doc """
+  Compiles and publishes desired-state documents for all enabled `GnmiProfile`s,
+  persists `GnmiTargetAssignment` rows, and retires removed/disabled targets.
+  """
+  @spec reconcile(keyword()) :: {:ok, compile_summary()} | {:error, term()}
+  def reconcile(opts \\ []) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:gnmi_desired_state_compiler))
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    kv_ensure = Keyword.get(opts, :kv_ensure, &DesiredStateBucket.ensure/0)
+    kv_put = Keyword.get(opts, :kv_put, &DesiredStateBucket.put/2)
+    kv_delete = Keyword.get(opts, :kv_delete, &DesiredStateBucket.delete_key/1)
+    kv_keys = Keyword.get(opts, :kv_keys, &DesiredStateBucket.keys/0)
+
+    with :ok <- kv_ensure.(),
+         {:ok, profiles} <- load_enabled_profiles(actor, opts),
+         {:ok, compiled} <- compile_profiles(profiles, actor, now, opts) do
+      publish_and_sync(compiled, actor, now, kv_put, kv_delete, kv_keys, opts)
+    end
+  end
+
+  @doc """
+  Pure/injectable compilation of enabled profiles against devices, returning
+  compiled target payloads (`%{key, payload, profile, device, grant, secret_id}`)
+  plus failures (`%{profile, device, reason}`).
+
+  Guarantees zero raw passwords or secret payloads in any compiled KV document.
+  """
+  @spec compile_profiles([map()], term(), DateTime.t(), keyword()) ::
+          {:ok, %{targets: [map()], failures: [map()]}} | {:error, term()}
+  def compile_profiles(profiles, actor, now \\ DateTime.utc_now(), opts \\ [])
+      when is_list(profiles) do
+    resolve_targets = Keyword.get(opts, :resolve_targets, &default_resolve_targets/3)
+    resolve_credential = Keyword.get(opts, :resolve_credential, &default_resolve_credential/4)
+    issue_grant = Keyword.get(opts, :issue_grant, &default_issue_grant/4)
+    ttl_seconds = Keyword.get(opts, :grant_ttl_seconds, @default_grant_ttl_seconds)
+
+    enabled_profiles = Enum.filter(profiles, &(Map.get(&1, :enabled, true) == true))
+
+    {targets_by_pool_device, failures} =
+      Enum.reduce(enabled_profiles, {%{}, []}, fn profile, {seen, errs} ->
+        case resolve_targets.(profile, actor, opts) do
+          {:ok, devices} ->
+            Enum.reduce(devices, {seen, errs}, fn device, {acc_seen, acc_errs} ->
+              pool_id = profile.pool_id
+              device_uid = device_field(device, :uid)
+              key_pair = {pool_id, device_uid}
+
+              if Map.has_key?(acc_seen, key_pair) do
+                {acc_seen, acc_errs}
+              else
+                case build_target_entry(
+                       profile,
+                       device,
+                       actor,
+                       now,
+                       ttl_seconds,
+                       resolve_credential,
+                       issue_grant,
+                       opts
+                     ) do
+                  {:ok, entry} ->
+                    {Map.put(acc_seen, key_pair, entry), acc_errs}
+
+                  {:error, reason} ->
+                    {acc_seen, [%{profile: profile, device: device, reason: reason} | acc_errs]}
+                end
+              end
+            end)
+
+          {:error, reason} ->
+            Logger.warning(
+              "DesiredStateCompiler: target resolution failed for profile #{profile.id}",
+              reason: inspect(reason)
+            )
+
+            {seen, [%{profile: profile, device: nil, reason: reason} | errs]}
+        end
+      end)
+
+    targets =
+      targets_by_pool_device
+      |> Map.values()
+      |> Enum.sort_by(&{&1.pool_id, &1.device_uid})
+
+    {:ok, %{targets: targets, failures: Enum.reverse(failures)}}
+  end
+
+  @doc "Builds a `serviceradar.gnmi.desired_target.v1` JSON map without any raw secret material."
+  @spec build_desired_payload(map(), map(), map(), keyword()) :: map()
+  def build_desired_payload(profile, device, grant, opts \\ []) do
+    host = target_host(device)
+    port = Map.fetch!(profile, :port)
+    device_uid = device_field(device, :uid)
+    pool_id = Map.fetch!(profile, :pool_id)
+
+    partition_id =
+      device_field(device, :partition_id) || Map.get(profile, :partition_id) || "default"
+
+    connection_mode = normalize_mode(Map.get(profile, :connection_mode, :dial_in))
+    revision = Keyword.get(opts, :revision) || Map.get(profile, :revision, 1)
+
+    %{
+      "schema" => @schema_v1,
+      "revision" => revision,
+      "pool_id" => pool_id,
+      "partition_id" => partition_id,
+      "device_uid" => device_uid,
+      "connection_mode" => connection_mode,
+      "endpoint" => format_endpoint(host, port),
+      "server_name" => server_name(profile, device, host),
+      "tunnel_target_id" => if(connection_mode == "dial_out_grpctunnel", do: device_uid),
+      "tls" => %{
+        "mode" => to_string(Map.get(profile, :tls_mode, :verified_tls)),
+        "ca_pem_ref" => Map.get(profile, :ca_pem_ref, "platform-trust-roots"),
+        "require_alpn_h2" => Map.get(profile, :require_alpn_h2, true)
+      },
+      "profile" => %{
+        "profile_id" => to_string(Map.fetch!(profile, :id)),
+        "name" => Map.fetch!(profile, :name),
+        "preset" => to_string(Map.get(profile, :preset, :standard_interface)),
+        "subscriptions" => effective_subscriptions(profile),
+        "metric_mappings" => effective_metric_mappings(profile),
+        "max_in_flight" => Map.get(profile, :max_in_flight, 4)
+      },
+      "block_id" => DesiredStateBucket.block_for_key(device_uid),
+      "enabled" => Keyword.get(opts, :enabled, true),
+      "credential_grant" => %{
+        "grant_id" => to_string(grant_field(grant, :id)),
+        "secret_ref" => grant_field(grant, :secret_ref),
+        "purpose" => grant_field(grant, :purpose) || "gnmi_subscribe",
+        "expires_at" => iso8601(grant_field(grant, :expires_at)),
+        "redeem_subject" => @redeem_subject
+      }
+    }
+  end
+
+  defp build_target_entry(
+         profile,
+         device,
+         actor,
+         now,
+         ttl_seconds,
+         resolve_credential,
+         issue_grant,
+         opts
+       ) do
+    host = target_host(device)
+    device_uid = device_field(device, :uid)
+
+    cond do
+      is_nil(device_uid) or device_uid == "" ->
+        {:error, :missing_device_uid}
+
+      is_nil(host) or host == "" ->
+        {:error, :missing_target_host}
+
+      true ->
+        endpoint = format_endpoint(host, profile.port)
+
+        with {:ok, %{secret_id: secret_id, rule_id: rule_id}} <-
+               resolve_credential.(profile, device, actor, opts),
+             {:ok, grant} <-
+               issue_grant.(
+                 %{
+                   secret_id: secret_id,
+                   credential_rule_id: rule_id,
+                   grant_type: "gnmi_subscribe",
+                   consumer_kind: :gnmi,
+                   consumer_id: profile.pool_id,
+                   purpose: "gnmi_subscribe",
+                   target_kind: "device",
+                   target_id: device_uid,
+                   agent_id: profile.pool_id,
+                   resolution_location: :control_plane,
+                   allowed_hosts: [host],
+                   allowed_ports: [profile.port],
+                   ttl_seconds: ttl_seconds,
+                   metadata: %{
+                     "pool_id" => profile.pool_id,
+                     "profile_id" => to_string(profile.id),
+                     "endpoint" => endpoint
+                   }
+                 },
+                 actor,
+                 now,
+                 opts
+               ) do
+          payload = build_desired_payload(profile, device, grant)
+          key = DesiredStateBucket.target_key(profile.pool_id, device_uid)
+
+          {:ok,
+           %{
+             key: key,
+             pool_id: profile.pool_id,
+             device_uid: device_uid,
+             partition_id: payload["partition_id"],
+             endpoint: endpoint,
+             server_name: payload["server_name"],
+             tunnel_target_id: payload["tunnel_target_id"],
+             connection_mode: profile.connection_mode,
+             block_id: payload["block_id"],
+             revision: payload["revision"],
+             profile_id: profile.id,
+             secret_id: secret_id,
+             grant: grant,
+             payload: payload
+           }}
+        end
+    end
+  end
+
+  defp publish_and_sync(compiled, actor, now, kv_put, kv_delete, kv_keys, opts) do
+    upsert_assignment = Keyword.get(opts, :upsert_assignment, &default_upsert_assignment/3)
+    retire_assignment = Keyword.get(opts, :retire_assignment, &default_retire_assignment/3)
+
+    {published_count, publish_failures, pool_counts} =
+      Enum.reduce(compiled.targets, {0, 0, %{}}, fn entry, {pub_acc, fail_acc, pools_acc} ->
+        json = Jason.encode!(entry.payload)
+
+        case kv_put.(entry.key, json) do
+          :ok ->
+            _ = upsert_assignment.(entry, now, actor)
+            {pub_acc + 1, fail_acc, Map.update(pools_acc, entry.pool_id, 1, &(&1 + 1))}
+
+          {:error, reason} ->
+            Logger.warning("DesiredStateCompiler: KV put failed for #{entry.key}",
+              reason: inspect(reason)
+            )
+
+            {pub_acc, fail_acc + 1, pools_acc}
+        end
+      end)
+
+    Enum.each(compiled.failures, fn
+      %{profile: profile, device: %{} = device, reason: reason} ->
+        record_failure_assignment(profile, device, reason, now, actor, opts)
+
+      _ ->
+        :ok
+    end)
+
+    Enum.each(pool_counts, fn {pool_id, count} ->
+      meta =
+        Jason.encode!(%{
+          "schema" => @pool_meta_schema_v1,
+          "pool_id" => pool_id,
+          "active_targets" => count,
+          "updated_at" => DateTime.to_iso8601(now)
+        })
+
+      _ = kv_put.(DesiredStateBucket.pool_meta_key(pool_id), meta)
+    end)
+
+    retired_count =
+      retire_stale_targets(
+        compiled.targets,
+        actor,
+        now,
+        kv_keys,
+        kv_delete,
+        retire_assignment,
+        opts
+      )
+
+    {:ok,
+     %{
+       published: published_count,
+       retired: retired_count,
+       failed: length(compiled.failures) + publish_failures,
+       pools: pool_counts |> Map.keys() |> Enum.sort()
+     }}
+  end
+
+  defp retire_stale_targets(
+         active_targets,
+         actor,
+         now,
+         kv_keys,
+         kv_delete,
+         retire_assignment,
+         opts
+       ) do
+    active_keys = MapSet.new(active_targets, & &1.key)
+    active_pairs = MapSet.new(active_targets, &{&1.pool_id, &1.device_uid})
+
+    kv_retired =
+      case kv_keys.() do
+        {:ok, keys} ->
+          keys
+          |> Enum.filter(&target_kv_key?/1)
+          |> Enum.reject(&MapSet.member?(active_keys, &1))
+          |> Enum.count(fn stale_key -> kv_delete.(stale_key) == :ok end)
+
+        _ ->
+          0
+      end
+
+    list_assignments = Keyword.get(opts, :list_assignments, &default_list_active_assignments/1)
+
+    db_retired =
+      case list_assignments.(actor) do
+        {:ok, assignments} ->
+          assignments
+          |> Enum.reject(&MapSet.member?(active_pairs, {&1.pool_id, &1.device_uid}))
+          |> Enum.count(fn assignment -> retire_assignment.(assignment, now, actor) == :ok end)
+
+        _ ->
+          0
+      end
+
+    max(kv_retired, db_retired)
+  end
+
+  defp load_enabled_profiles(actor, opts) do
+    case Keyword.get(opts, :profiles) do
+      profiles when is_list(profiles) ->
+        {:ok, profiles}
+
+      nil ->
+        GnmiProfile
+        |> Ash.Query.for_read(:enabled_profiles, %{}, actor: actor)
+        |> Ash.read(actor: actor)
+    end
+  end
+
+  defp default_resolve_targets(profile, actor, _opts) do
+    query_str = String.trim(profile.target_query || "in:devices")
+
+    with {:ok, ast} <- SRQLAst.parse(query_str) do
+      filters = SRQLDeviceMatcher.extract_filters(ast)
+      load_matching_devices(filters, actor)
+    end
+  end
+
+  defp load_matching_devices(filters, actor) do
+    if Process.whereis(Repo) do
+      candidate_uids =
+        Repo.all(
+          from(d in Device,
+            where: is_nil(d.deleted_at) and d.is_available != false,
+            select: d.uid,
+            limit: ^@device_page_size
+          )
+        )
+
+      case candidate_uids do
+        [] ->
+          {:ok, []}
+
+        uids ->
+          with {:ok, matched_set} <-
+                 SRQLDeviceMatcher.matching_uids(filters, uids, actor,
+                   log_prefix: "GnmiDesiredStateCompiler"
+                 ) do
+            matched_list = MapSet.to_list(matched_set)
+
+            devices =
+              Repo.all(
+                from(d in Device,
+                  where: d.uid in ^matched_list and is_nil(d.deleted_at),
+                  select: %{
+                    uid: d.uid,
+                    ip: d.ip,
+                    hostname: d.hostname,
+                    name: d.name,
+                    partition_id: fragment("COALESCE(?->>'partition', 'default')", d.metadata)
+                  }
+                )
+              )
+
+            {:ok, devices}
+          end
+      end
+    else
+      {:error, :repo_unavailable}
+    end
+  end
+
+  defp default_resolve_credential(profile, device, actor, _opts) do
+    cond do
+      is_binary(profile.credential_secret_id) ->
+        {:ok, %{secret_id: profile.credential_secret_id, rule_id: profile.credential_rule_id}}
+
+      is_binary(profile.credential_rule_id) ->
+        case NetworkCredentialRule.get_by_id(profile.credential_rule_id, actor: actor) do
+          {:ok, %{enabled: true, secret_id: secret_id, id: rule_id}} ->
+            {:ok, %{secret_id: secret_id, rule_id: rule_id}}
+
+          _ ->
+            {:error, :credential_rule_unavailable}
+        end
+
+      true ->
+        resolve_rule_for_device(profile, device, actor)
+    end
+  end
+
+  defp resolve_rule_for_device(profile, device, actor) do
+    device_uid = device_field(device, :uid)
+    partition_id = device_field(device, :partition_id) || profile.partition_id || "default"
+
+    scopes = [
+      {:device, device_uid},
+      {:pool, profile.pool_id},
+      {:partition, partition_id}
+    ]
+
+    rules =
+      scopes
+      |> Enum.flat_map(fn {scope_type, scope_value} ->
+        case NetworkCredentialRule.list_enabled_for_scope("gnmi", scope_type, scope_value,
+               actor: actor
+             ) do
+          {:ok, list} -> list
+          _ -> []
+        end
+      end)
+      |> Enum.sort_by(&{&1.priority, &1.inserted_at})
+
+    matched =
+      Enum.find(rules, fn rule ->
+        rule_matches_device?(rule, device_uid, actor)
+      end)
+
+    case matched do
+      %{secret_id: secret_id, id: rule_id} ->
+        {:ok, %{secret_id: secret_id, rule_id: rule_id}}
+
+      nil ->
+        {:error, :missing_gnmi_credential}
+    end
+  end
+
+  defp rule_matches_device?(rule, device_uid, actor) do
+    query = String.trim(rule.target_query || "in:devices")
+
+    if query == "in:devices" do
+      true
+    else
+      with {:ok, ast} <- SRQLAst.parse(query),
+           filters = SRQLDeviceMatcher.extract_filters(ast),
+           {:ok, matched} <- SRQLDeviceMatcher.matching_uids(filters, [device_uid], actor, []) do
+        MapSet.member?(matched, device_uid)
+      else
+        _ -> false
+      end
+    end
+  end
+
+  defp default_issue_grant(grant_attrs, actor, now, opts) do
+    ttl = Keyword.get(opts, :grant_ttl_seconds, @default_grant_ttl_seconds)
+    # Proactive renewal: renew when <= 50% TTL remains
+    min_remaining = max(div(ttl, 2), 1)
+
+    CredentialBrokerGrant.reuse_or_issue(grant_attrs,
+      actor: actor,
+      now: now,
+      min_remaining_seconds: min_remaining
+    )
+  end
+
+  defp default_upsert_assignment(entry, now, actor) do
+    attrs = %{
+      profile_id: entry.profile_id,
+      device_uid: entry.device_uid,
+      pool_id: entry.pool_id,
+      partition_id: entry.partition_id,
+      endpoint: entry.endpoint,
+      server_name: entry.server_name,
+      tunnel_target_id: entry.tunnel_target_id,
+      connection_mode: entry.connection_mode,
+      block_id: entry.block_id,
+      revision: entry.revision,
+      enabled: true,
+      credential_secret_id: entry.secret_id,
+      credential_grant_id: grant_field(entry.grant, :id),
+      grant_expires_at: grant_field(entry.grant, :expires_at),
+      sync_status: :pending,
+      last_update_at: now,
+      redacted_error: nil
+    }
+
+    GnmiTargetAssignment.upsert_compiled(attrs, actor: actor)
+  end
+
+  defp record_failure_assignment(profile, device, reason, now, actor, opts) do
+    if Keyword.get(opts, :persist_failures?, true) and Process.whereis(Repo) do
+      device_uid = device_field(device, :uid)
+      host = target_host(device) || "unknown"
+      endpoint = format_endpoint(host, profile.port)
+
+      if is_binary(device_uid) and device_uid != "" do
+        _ =
+          GnmiTargetAssignment.upsert_compiled(
+            %{
+              profile_id: profile.id,
+              device_uid: device_uid,
+              pool_id: profile.pool_id,
+              partition_id:
+                device_field(device, :partition_id) || profile.partition_id || "default",
+              endpoint: endpoint,
+              server_name: server_name(profile, device, host),
+              connection_mode: profile.connection_mode,
+              block_id: DesiredStateBucket.block_for_key(device_uid),
+              revision: profile.revision,
+              enabled: true,
+              sync_status: :failed,
+              last_update_at: now,
+              redacted_error: format_redacted_error(reason)
+            },
+            actor: actor
+          )
+      end
+    end
+  end
+
+  defp default_list_active_assignments(actor) do
+    GnmiTargetAssignment
+    |> Ash.Query.for_read(:read, %{}, actor: actor)
+    |> Ash.Query.filter(enabled == true)
+    |> Ash.read(actor: actor)
+  end
+
+  defp default_retire_assignment(assignment, now, actor) do
+    assignment
+    |> Ash.Changeset.for_update(
+      :record_sync_status,
+      %{sync_status: :disabled, last_update_at: now},
+      actor: actor
+    )
+    |> Ash.update(actor: actor)
+    |> case do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  defp effective_subscriptions(profile) do
+    subs = Map.get(profile, :subscriptions) || []
+
+    if subs == [] do
+      Presets.for_preset(
+        Map.get(profile, :preset, :standard_interface),
+        sample_interval_seconds: Map.get(profile, :sample_interval_seconds, 10),
+        heartbeat_interval_seconds: Map.get(profile, :heartbeat_interval_seconds, 60)
+      ).subscriptions
+    else
+      subs
+    end
+  end
+
+  defp effective_metric_mappings(profile) do
+    mappings = Map.get(profile, :metric_mappings) || []
+
+    if mappings == [] do
+      Presets.for_preset(Map.get(profile, :preset, :standard_interface)).metric_mappings
+    else
+      mappings
+    end
+  end
+
+  defp target_kv_key?(key) when is_binary(key) do
+    String.starts_with?(key, "pool.") and String.contains?(key, ".target.")
+  end
+
+  defp target_host(device) do
+    ip = device_field(device, :ip)
+    hostname = device_field(device, :hostname)
+
+    cond do
+      is_binary(ip) and String.trim(ip) != "" -> String.trim(ip)
+      is_binary(hostname) and String.trim(hostname) != "" -> String.trim(hostname)
+      true -> nil
+    end
+  end
+
+  defp format_endpoint(host, port) do
+    if String.contains?(host, ":") and not String.starts_with?(host, "[") do
+      "[#{host}]:#{port}"
+    else
+      "#{host}:#{port}"
+    end
+  end
+
+  defp server_name(profile, device, host) do
+    override = Map.get(profile, :server_name_override)
+    hostname = device_field(device, :hostname)
+
+    cond do
+      is_binary(override) and String.trim(override) != "" -> String.trim(override)
+      is_binary(hostname) and String.trim(hostname) != "" -> String.trim(hostname)
+      true -> host
+    end
+  end
+
+  defp normalize_mode(mode) when is_atom(mode), do: Atom.to_string(mode)
+  defp normalize_mode(mode) when is_binary(mode), do: mode
+  defp normalize_mode(_), do: "dial_in"
+
+  defp device_field(device, key) when is_map(device) do
+    Map.get(device, key) || Map.get(device, Atom.to_string(key))
+  end
+
+  defp grant_field(grant, key) when is_map(grant) do
+    Map.get(grant, key) || Map.get(grant, Atom.to_string(key))
+  end
+
+  defp iso8601(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+  defp iso8601(val) when is_binary(val), do: val
+  defp iso8601(_), do: nil
+
+  defp format_redacted_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_redacted_error({reason, _}) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_redacted_error(_), do: "desired_state_compile_failed"
+end

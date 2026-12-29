@@ -44,7 +44,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsSection do
 
       <%!-- Message state (no data available) --%>
       <div
-        :if={@metrics.has_favorited && @metrics.panels == [] && !@metrics.error}
+        :if={
+          @metrics.has_favorited && @metrics.panels == [] &&
+            Map.get(@metrics, :gnmi_extra_panels, []) == [] && !@metrics.error
+        }
         class="p-6 text-center"
       >
         <.icon name="hero-chart-bar" class="size-10 text-sr-ink/20 mx-auto" />
@@ -59,14 +62,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsSection do
           counters saved for each SNMP interface, or its discovered defaults if none are saved.
         </p>
         <p
-          :if={Map.get(@metrics, :action) not in [:enable_favorited_metrics, :sysmon, :discover]}
+          :if={
+            Map.get(@metrics, :action) not in [:enable_favorited_metrics, :sysmon, :gnmi, :discover]
+          }
           class="text-xs text-sr-muted mt-1"
         >
           Samples appear after the assigned SNMP agent polls this device.
         </p>
         <p
           :if={
-            Map.get(@metrics, :action) != :sysmon and is_map(@snmp_polling_source) and
+            Map.get(@metrics, :action) not in [:sysmon, :gnmi] and is_map(@snmp_polling_source) and
               @snmp_polling_source.source != :none
           }
           class="text-xs text-sr-muted mt-1"
@@ -91,13 +96,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsSection do
         </.ui_button>
       </div>
 
+      <%!-- gNMI MTU & Trustworthy Link Utilization Gauges --%>
+      <div
+        :if={Map.get(@metrics, :gnmi_gauges, []) != []}
+        id="gnmi-interface-gauges"
+        class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 px-4 pt-4"
+      >
+        <div
+          :for={gauge <- Map.get(@metrics, :gnmi_gauges, [])}
+          class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3 flex items-center justify-between gap-3"
+        >
+          <div>
+            <div class="text-xs font-mono text-sr-ink">{gauge.interface}</div>
+            <div class="text-[11px] text-sr-muted mt-0.5">
+              <span :if={is_integer(gauge.mtu)}>MTU {gauge.mtu} B</span>
+              <span :if={is_integer(gauge.mtu) and is_float(gauge.utilization_pct)}> · </span>
+              <span :if={is_float(gauge.utilization_pct)}>
+                Utilization {gauge.utilization_pct}%
+              </span>
+            </div>
+          </div>
+          <.ui_badge variant="info" size="xs">gNMI</.ui_badge>
+        </div>
+      </div>
+
       <%!-- One full-width row per chart so traffic / in-pkt / out-pkt stay stacked. --%>
       <div
-        :if={@metrics.panels != []}
+        :if={@metrics.panels != [] or Map.get(@metrics, :gnmi_extra_panels, []) != []}
         id="favorited-interface-metrics-stack"
         class={favorited_metrics_stack_class()}
       >
-        <%= for {panel, idx} <- Enum.with_index(@metrics.panels) do %>
+        <%= for {panel, idx} <- Enum.with_index(@metrics.panels ++ Map.get(@metrics, :gnmi_extra_panels, [])) do %>
           <div
             id={"favorited-interface-metrics-row-#{panel.id}-#{idx}"}
             class="w-full min-w-0"

@@ -86,7 +86,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   def create(conn, params) do
     collector_type = params["collector_type"]
 
-    if collector_type in ["flowgger", "trapd", "netflow", "sflow", "otel", "falcosidekick", "bmp"] do
+    if collector_type in ["flowgger", "trapd", "netflow", "sflow", "otel", "falcosidekick", "bmp", "gnmi"] do
       with :ok <- require_authenticated(conn),
            :ok <- require_collectors_enabled(conn),
            :ok <- require_permission(conn, "settings.edge.manage") do
@@ -114,7 +114,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
       return_error(
         conn,
         :bad_request,
-        "collector_type must be one of: flowgger, trapd, netflow, sflow, otel, falcosidekick, bmp"
+        "collector_type must be one of: flowgger, trapd, netflow, sflow, otel, falcosidekick, bmp, gnmi"
       )
     end
   end
@@ -366,6 +366,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   defp parse_collector_type("sflow"), do: :sflow
   defp parse_collector_type("otel"), do: :otel
   defp parse_collector_type("falcosidekick"), do: :falcosidekick
+  defp parse_collector_type("gnmi"), do: :gnmi
   defp parse_collector_type(_), do: nil
 
   defp package_to_json(package) do

@@ -2689,3 +2689,226 @@ fn bucketed_camera_queries_never_reach_the_generic_downsample_builder() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn translate_gnmi_metrics_and_aliases_force_gnmi_scope_on_both_backends() {
+    let config = test_config();
+    for entity in ["gnmi_metrics", "gnmi_metric", "gnmi"] {
+        let pg = translate_request(
+            &config,
+            request_for(&format!(
+                "in:{entity} device_id:\"sr:gnmi-router-01\" time:last_1h sort:timestamp:desc limit:25"
+            )),
+        )
+        .unwrap_or_else(|err| panic!("postgres {entity}: {err}"));
+        assert!(
+            pg.sql.contains(r#""timeseries_metrics"."metric_type" = $"#),
+            "{}",
+            pg.sql
+        );
+        assert!(
+            pg.params
+                .iter()
+                .any(|p| matches!(p, BindParam::Text(v) if v == "gnmi")),
+            "{:?}",
+            pg.params
+        );
+        assert_eq!(max_dollar_placeholder(&pg.sql), pg.params.len());
+        assert!(pg.viz.is_some());
+
+        for mode in ["starrocks", "starrocks_raw"] {
+            let sr = translate_request(
+                &config,
+                QueryRequest {
+                    mode: Some(mode.to_string()),
+                    ..request_for(&format!(
+                        "in:{entity} device_id:\"sr:gnmi-router-01\" time:last_1h sort:timestamp:desc limit:25"
+                    ))
+                },
+            )
+            .unwrap_or_else(|err| panic!("{mode} {entity}: {err}"));
+            assert!(sr.sql.contains("metric_type = 'gnmi'"), "{}", sr.sql);
+            assert!(
+                sr.sql.contains("device_id = 'sr:gnmi-router-01'"),
+                "{}",
+                sr.sql
+            );
+        }
+    }
+
+    assert!(crate::redaction::is_telemetry_entity(&Entity::GnmiMetrics));
+
+    let ts_gnmi = translate_request(
+        &config,
+        request_for(
+            "in:timeseries_metrics metric_type:gnmi device_id:\"sr:gnmi-router-01\" time:last_1h limit:10",
+        ),
+    )
+    .expect("timeseries_metrics metric_type:gnmi");
+    assert!(
+        ts_gnmi
+            .params
+            .iter()
+            .any(|p| matches!(p, BindParam::Text(v) if v == "gnmi")),
+        "{:?}",
+        ts_gnmi.params
+    );
+    assert_eq!(max_dollar_placeholder(&ts_gnmi.sql), ts_gnmi.params.len());
+}
+
+#[test]
+fn translate_gnmi_preserves_slash_containing_interface_keys_verbatim() {
+    let config = test_config();
+    for iface in ["Ethernet1/1", "port/1"] {
+        let pg_rows = translate_request(
+            &config,
+            request_for(&format!(
+                "in:gnmi_metrics device_id:\"sr:gnmi-router-01\" interface:\"{iface}\" collector_id:\"collector-gnmi-01\" time:last_1h limit:10"
+            )),
+        )
+        .expect("pg row query");
+        assert!(
+            pg_rows.sql.contains("tags->>'interface' ="),
+            "{}",
+            pg_rows.sql
+        );
+        assert!(
+            pg_rows.sql.contains("tags->>'producer_id' ="),
+            "{}",
+            pg_rows.sql
+        );
+        assert!(
+            pg_rows
+                .params
+                .iter()
+                .any(|p| matches!(p, BindParam::Text(v) if v == iface)),
+            "{:?}",
+            pg_rows.params
+        );
+        let (_, pg_where) = pg_rows.sql.split_once(" WHERE ").unwrap();
+        assert!(
+            !pg_where.to_lowercase().contains("if_index"),
+            "must not filter or invent if_index: {pg_where}"
+        );
+        assert_eq!(max_dollar_placeholder(&pg_rows.sql), pg_rows.params.len());
+
+        let pg_stats = translate_request(
+            &config,
+            request_for(&format!(
+                "in:gnmi_metrics tags.interface:\"{iface}\" time:last_1h stats:\"avg(value) as avg_val by interface\""
+            )),
+        )
+        .expect("pg stats query");
+        assert!(
+            pg_stats.sql.contains("tags->>'interface' AS group_value_0"),
+            "{}",
+            pg_stats.sql
+        );
+        assert!(!pg_stats.sql.contains("timeseries_metrics_hourly"));
+        assert_eq!(max_dollar_placeholder(&pg_stats.sql), pg_stats.params.len());
+
+        let sr_ds = translate_request(
+            &config,
+            QueryRequest {
+                mode: Some("starrocks".to_string()),
+                ..request_for(&format!(
+                    "in:gnmi_metrics device_id:\"sr:gnmi-router-01\" interface:\"{iface}\" time:last_1h bucket:5m agg:rate series:interface"
+                ))
+            },
+        )
+        .expect("starrocks downsample");
+        assert!(
+            sr_ds.sql.contains(&format!(
+                r#"get_json_string(tags, '$."interface"') = '{iface}'"#
+            )),
+            "{}",
+            sr_ds.sql
+        );
+        assert!(
+            sr_ds.sql.contains(
+                r#"COALESCE(CAST(get_json_string(tags, '$."interface"') AS STRING), '') AS series"#
+            ),
+            "{}",
+            sr_ds.sql
+        );
+        assert!(!sr_ds.sql.contains("_hourly"));
+    }
+}
+
+#[test]
+fn translate_gnmi_rate_derives_bps_and_suppresses_discontinuities_on_postgres() {
+    let config = test_config();
+    let gnmi_rate = translate_request(
+        &config,
+        request_for(
+            "in:gnmi_metrics device_id:\"sr:gnmi-router-01\" interface:\"Ethernet1/1\" time:last_30d bucket:6h agg:rate series:interface",
+        ),
+    )
+    .expect("gnmi rate");
+    let sql = &gnmi_rate.sql;
+
+    assert!(
+        sql.contains("FROM timeseries_metrics\n"),
+        "rate must stay on raw table: {sql}"
+    );
+    assert!(
+        !sql.contains("_hourly"),
+        "rate must not read hourly CAGG: {sql}"
+    );
+    assert!(
+        sql.contains("LAG(series_key) OVER (PARTITION BY gateway_id, COALESCE(agent_id, ''), metric_type, metric_name, series_key ORDER BY timestamp) AS prev_series_key"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("LAG(metadata) OVER (PARTITION BY gateway_id, COALESCE(agent_id, ''), metric_type, metric_name, series_key ORDER BY timestamp) AS prev_metadata"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("series_key IS DISTINCT FROM prev_series_key THEN NULL"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("OR prev_value < 0 OR value < prev_value THEN NULL"),
+        "{sql}"
+    );
+    assert!(sql.contains("> 300.0 THEN NULL"), "{sql}");
+    assert!(
+        sql.contains("metadata->>'reconnect'")
+            && sql.contains("metadata->>'gap'")
+            && sql.contains("metadata->>'discontinuity'")
+            && sql.contains("metadata->>'reset_anchor'")
+            && sql.contains("metadata->>'start_time_unix_nano'"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("THEN 8.0 ELSE 1.0 END"),
+        "expected bps derivation: {sql}"
+    );
+    assert!(
+        !sql.contains("4294967296") && !sql.contains("18446744073709551616"),
+        "gNMI rate must never apply 32/64-bit wrap salvage: {sql}"
+    );
+    assert_eq!(
+        max_dollar_placeholder(&gnmi_rate.sql),
+        gnmi_rate.params.len()
+    );
+
+    let ts_rate = translate_request(
+        &config,
+        request_for(
+            "in:timeseries_metrics metric_type:gnmi interface:\"port/1\" time:last_1h bucket:5m agg:rate series:interface",
+        ),
+    )
+    .expect("timeseries_metrics metric_type:gnmi rate");
+    assert!(
+        ts_rate.sql.contains("WHEN metric_type = 'gnmi' THEN"),
+        "{}",
+        ts_rate.sql
+    );
+    assert!(
+        ts_rate.sql.contains("THEN 8.0 ELSE 1.0 END"),
+        "{}",
+        ts_rate.sql
+    );
+    assert_eq!(max_dollar_placeholder(&ts_rate.sql), ts_rate.params.len());
+}

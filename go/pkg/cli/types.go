@@ -73,11 +73,27 @@ type CmdConfig struct {
 	EnrollHostIP               string
 	EnrollConfigPath           string
 	EnrollConfigDir            string
+	EnrollConfigDirSet         bool
 	EnrollConfigFile           string
 	EnrollCertDir              string
 	EnrollCredsDir             string
 	EnrollForce                bool
 	EnrollCAFile               string
+	// Collector / gNMI pool enrollment configuration
+	CollectorCommand     string
+	CollectorType        string
+	GNMIPoolID           string
+	GNMIReplicaID        string
+	GNMITargetNATS       string
+	GNMIEdgeSite         string
+	GNMINATSURL          string
+	GNMIHAPair           bool
+	GNMIReplicas         int
+	GNMIReplicasExplicit bool
+	GNMIDesiredBucket    string
+	GNMILeaseBucket      string
+	GNMIPartition        string
+	GNMIOutputFormat     string
 	// NATS bootstrap configuration
 	NATSBootstrapToken   string
 	NATSOutputDir        string

@@ -10,6 +10,10 @@ import (
 
 // RunEnroll handles the enroll subcommand.
 func RunEnroll(cfg *CmdConfig) error {
+	if isGNMICollectorType(cfg.CollectorType) {
+		return runGNMIEnroll(cfg)
+	}
+
 	token := strings.TrimSpace(cfg.EnrollToken)
 
 	logf := func(format string, args ...interface{}) {

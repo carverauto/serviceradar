@@ -1040,6 +1040,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/diagnostics/mtr", MtrController, :create)
     post("/diagnostics/mtr/bulk", MtrController, :bulk)
     post("/snmp/walk", SnmpWalkController, :create)
+    post("/gnmi/capabilities/probe", GnmiCapabilitiesController, :probe)
     post("/alerts/bulk/acknowledge", AlertBulkController, :acknowledge)
     post("/alerts/bulk/snooze", AlertBulkController, :snooze)
     post("/alerts/bulk/unsnooze", AlertBulkController, :unsnooze)
@@ -1129,6 +1130,17 @@ defmodule ServiceRadarWebNGWeb.Router do
     delete("/network-credential-rules/:id", NetworkCredentialRuleController, :delete)
     post("/network-credential-rules/:id/enable", NetworkCredentialRuleController, :enable)
     post("/network-credential-rules/:id/disable", NetworkCredentialRuleController, :disable)
+
+    get("/gnmi-profiles", GnmiProfileController, :index)
+    post("/gnmi-profiles", GnmiProfileController, :create)
+    post("/gnmi-profiles/sync", GnmiProfileController, :sync)
+    post("/gnmi-profiles/preview", GnmiProfileController, :preview)
+    get("/gnmi-profiles/:id", GnmiProfileController, :show)
+    patch("/gnmi-profiles/:id", GnmiProfileController, :update)
+    delete("/gnmi-profiles/:id", GnmiProfileController, :delete)
+
+    get("/gnmi-assignments", GnmiAssignmentController, :index)
+    get("/gnmi-assignments/:id", GnmiAssignmentController, :show)
 
     get("/ansible-controllers", AnsibleControllerController, :index)
     post("/ansible-controllers", AnsibleControllerController, :create)
@@ -1414,6 +1426,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   scope "/api", ServiceRadarWebNGWeb.Api do
     pipe_through(:api)
 
+    post("/edge/gnmi/credentials/redeem", GnmiEdgeCredentialController, :redeem)
     post("/edge-packages/:id/bundle", EdgeController, :bundle)
     post("/collectors/:id/bundle", CollectorController, :bundle)
     put("/plugin-packages/:id/blob", PluginPackageController, :upload_blob)
@@ -1870,6 +1883,9 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/networks/credentials", Settings.NetworkCredentialRulesLive, :index)
       live("/settings/networks/credentials/new", Settings.NetworkCredentialRulesLive, :new)
       live("/settings/networks/credentials/:id/edit", Settings.NetworkCredentialRulesLive, :edit)
+      live("/settings/networks/gnmi", Settings.GnmiProfilesLive.Index, :index)
+      live("/settings/networks/gnmi/new", Settings.GnmiProfilesLive.Index, :new_profile)
+      live("/settings/networks/gnmi/:id/edit", Settings.GnmiProfilesLive.Index, :edit_profile)
       live("/settings/networks/host-keys", Settings.RemoteAccessHostKeysLive, :index)
       live("/settings/networks/desktop-targets", Settings.RemoteAccessDesktopTargetsLive, :index)
       live("/settings/networks/desktop-targets/new", Settings.RemoteAccessDesktopTargetsLive, :new)

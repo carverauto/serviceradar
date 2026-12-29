@@ -174,7 +174,8 @@ pub fn translate_request(
             | Entity::TimeseriesMetrics
             | Entity::TimeseriesMetricInterfaceHourly
             | Entity::TimeseriesMetricDiskHourly
-            | Entity::SnmpMetrics => timeseries_metrics::to_sql_and_params(&plan)?,
+            | Entity::SnmpMetrics
+            | Entity::GnmiMetrics => timeseries_metrics::to_sql_and_params(&plan)?,
             Entity::CpuMetrics
             | Entity::MemoryMetrics
             | Entity::DiskMetrics

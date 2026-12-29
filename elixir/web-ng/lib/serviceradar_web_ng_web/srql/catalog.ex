@@ -2716,6 +2716,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "metric_name",
         "metric_type",
         "uid",
+        "interface",
+        "collector_id",
         "target_device_ip",
         "partition",
         "if_index"
@@ -2728,12 +2730,51 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "metric_name",
         "metric_type",
         "uid",
+        "interface",
+        "collector_id",
         "gateway_id",
         "agent_id",
         "core_id",
         "partition",
         "target_device_ip",
         "if_index"
+      ]
+    },
+    %{
+      id: "gnmi_metrics",
+      label: "gNMI Metrics",
+      route: "/dashboard",
+      default_time: "last_24h",
+      default_sort_field: "timestamp",
+      default_sort_dir: "desc",
+      default_filter_field: "metric_name",
+      filter_fields: [
+        "device_id",
+        "uid",
+        "interface",
+        "metric_name",
+        "metric_type",
+        "partition",
+        "collector_id",
+        "gateway_id",
+        "agent_id",
+        "target_device_ip"
+      ],
+      downsample: true,
+      default_bucket: "5m",
+      default_agg: "rate",
+      default_series_field: "metric_name",
+      series_fields: [
+        "metric_name",
+        "metric_type",
+        "interface",
+        "device_id",
+        "uid",
+        "collector_id",
+        "gateway_id",
+        "agent_id",
+        "partition",
+        "target_device_ip"
       ]
     },
     %{
@@ -2951,6 +2992,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "disk" => "disk_metrics",
     "processes" => "process_metrics",
     "netperf" => "netperf_metrics",
+    "gnmi_metric" => "gnmi_metrics",
+    "gnmi" => "gnmi_metrics",
     # Sweep diagnostics (issue 4167). Every alias here is one the SRQL parser
     # already accepts (`rust/srql/src/parser/entity.rs`) and `EntityAccess`
     # already gates. Without the mapping, `entity/1` falls through to the

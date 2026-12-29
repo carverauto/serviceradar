@@ -236,6 +236,7 @@ defmodule ServiceRadar.Credentials.CredentialBrokerGrant do
                     :mapper,
                     :discovery,
                     :snmp,
+                    :gnmi,
                     :remote_access,
                     :northbound_action,
                     :service_monitoring,
