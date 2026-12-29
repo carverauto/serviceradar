@@ -95,7 +95,7 @@ impl PublisherInner {
                         if is_tls {
                             self.needs_flush = true;
                         }
-                        self.wake_capacity_waker();
+                        self.wake_ready_capacity_waiters();
                     }
                     Poll::Ready(Err(e)) => {
                         self.disconnect_io(e);
@@ -143,7 +143,7 @@ impl PublisherInner {
                         if self.write_start > prev_write_start
                             || self.pending_writes.len() < prev_pending_len
                         {
-                            self.wake_capacity_waker();
+                            self.wake_ready_capacity_waiters();
                         }
                     }
                     Poll::Ready(Err(e)) => {

@@ -3,23 +3,22 @@
 
 //! Zero-allocation write coalescing, vectored flushing, and frame dispatch.
 
-use std::{
-    collections::VecDeque,
-    task::{Context, Poll},
-};
+use std::collections::VecDeque;
 
 use bytes::Bytes;
 
 use super::{
-    ConfirmedAck, INLINE_PAYLOAD_LIMIT, PublishError, PublishTicket, PublisherConfig,
+    INLINE_PAYLOAD_LIMIT, PublishError, PublishTicket, PublisherConfig,
+    driver::IoOwner,
     handshake::{HandshakeOutput, Stream},
+    waiters::CapacityWaiterTable,
 };
 use crate::{
     protocol::{self, HpubHeaderMeta, write_hpub_header_with_meta},
     slots::SlotTable,
 };
 
-const COALESCE_FLUSH_BYTES: usize = 16 * 1024;
+pub(super) const COALESCE_FLUSH_BYTES: usize = 16 * 1024;
 
 pub(super) enum PendingWrite {
     Inline(usize),
@@ -33,7 +32,7 @@ pub(super) struct PublisherInner {
     pub(super) slots: SlotTable,
     pub(super) inbox_prefix: [u8; 64],
     pub(super) inbox_prefix_len: usize,
-    pub(super) effective_max_payload: usize,
+    pub(super) broker_max_payload: Option<usize>,
     pub(super) write_buf: Box<[u8]>,
     pub(super) write_start: usize,
     pub(super) write_end: usize,
@@ -43,10 +42,11 @@ pub(super) struct PublisherInner {
     pub(super) read_end: usize,
     pub(super) pending_pongs: u32,
     pub(super) needs_flush: bool,
-    capacity_waker: Option<std::task::Waker>,
-    io_owner: Option<(u64, u64)>,
-    flush_pending: bool,
-    coalesce_yielded: bool,
+    pub(super) capacity_waiters: CapacityWaiterTable,
+    pub(super) idle_waker: Option<std::task::Waker>,
+    pub(super) io_owner: Option<IoOwner>,
+    pub(super) flush_pending: bool,
+    pub(super) coalesce_yielded: bool,
 }
 
 impl PublisherInner {
@@ -64,14 +64,15 @@ impl PublisherInner {
             ));
         }
         read_buf[..hs.leftover.len()].copy_from_slice(&hs.leftover);
-        let pending_cap = slots.capacity().saturating_mul(3).saturating_add(4);
+        let slot_cap = slots.capacity();
+        let pending_cap = slot_cap.saturating_mul(3).saturating_add(4);
         Ok(Self {
             config,
             stream: Some(hs.stream),
             slots,
             inbox_prefix: hs.inbox_prefix,
             inbox_prefix_len: hs.inbox_prefix_len,
-            effective_max_payload: hs.effective_max_payload,
+            broker_max_payload: hs.broker_max_payload,
             write_buf: vec![0u8; write_cap].into_boxed_slice(),
             write_start: 0,
             write_end: 0,
@@ -81,11 +82,19 @@ impl PublisherInner {
             read_end: hs.leftover.len(),
             pending_pongs: 0,
             needs_flush: false,
-            capacity_waker: None,
+            capacity_waiters: CapacityWaiterTable::new(slot_cap),
+            idle_waker: None,
             io_owner: None,
             flush_pending: false,
             coalesce_yielded: false,
         })
+    }
+
+    pub(super) fn max_payload(&self) -> usize {
+        self.broker_max_payload
+            .map_or(self.config.max_payload_bytes, |srv| {
+                self.config.max_payload_bytes.min(srv)
+            })
     }
 
     pub(super) fn install_handshake(&mut self, hs: HandshakeOutput) -> Result<(), PublishError> {
@@ -99,7 +108,7 @@ impl PublisherInner {
         self.read_end = hs.leftover.len();
         self.inbox_prefix = hs.inbox_prefix;
         self.inbox_prefix_len = hs.inbox_prefix_len;
-        self.effective_max_payload = hs.effective_max_payload;
+        self.broker_max_payload = hs.broker_max_payload;
         self.needs_flush = false;
         self.stream = Some(hs.stream);
         Ok(())
@@ -114,10 +123,11 @@ impl PublisherInner {
         self.read_end = 0;
         self.pending_pongs = 0;
         self.needs_flush = false;
-        self.io_owner = None;
-        self.flush_pending = false;
-        self.coalesce_yielded = false;
-        self.wake_capacity_waker();
+        self.clear_owner();
+        self.capacity_waiters.wake_all();
+        if let Some(waker) = self.idle_waker.take() {
+            waker.wake();
+        }
         self.slots.fail_all(make_err);
     }
 
@@ -147,7 +157,7 @@ impl PublisherInner {
     }
 
     #[inline]
-    fn has_unsent_writes(&self) -> bool {
+    pub(super) fn has_unsent_writes(&self) -> bool {
         self.write_start < self.write_end
             || !self.pending_writes.is_empty()
             || self.pending_pongs > 0
@@ -155,141 +165,8 @@ impl PublisherInner {
     }
 
     #[inline]
-    pub(super) fn wake_capacity_waker(&mut self) {
-        if let Some(waker) = self.capacity_waker.take() {
-            waker.wake();
-        }
-    }
-
-    #[inline]
-    pub(super) fn set_capacity_waker(&mut self, waker: &std::task::Waker) {
-        match &self.capacity_waker {
-            Some(existing) if existing.will_wake(waker) => {}
-            _ => self.capacity_waker = Some(waker.clone()),
-        }
-    }
-
-    #[inline]
-    fn unsent_inline_bytes(&self) -> usize {
+    pub(super) fn unsent_inline_bytes(&self) -> usize {
         self.write_end - self.write_start
-    }
-
-    #[inline]
-    fn notify_owner_of_write(&mut self) {
-        if let Some((ot, og)) = self.io_owner
-            && !self.flush_pending
-        {
-            self.flush_pending = true;
-            self.slots.wake_slot(ot, og);
-        }
-    }
-
-    #[inline]
-    fn finish_owner_and_wake(&mut self, ticket: PublishTicket) {
-        if self.io_owner == Some((ticket.token, ticket.generation)) {
-            self.io_owner = None;
-            self.flush_pending = false;
-            self.coalesce_yielded = false;
-            if self.slots.in_flight() > 0 {
-                self.slots.wake_any_pending();
-            }
-        }
-    }
-
-    #[inline]
-    pub(super) fn take_done_and_handoff(
-        &mut self,
-        ticket: PublishTicket,
-    ) -> Option<Result<ConfirmedAck, PublishError>> {
-        let res = self.slots.take_done(ticket.token, ticket.generation)?;
-        self.finish_owner_and_wake(ticket);
-        self.wake_capacity_waker();
-        Some(res)
-    }
-
-    pub(super) fn release_owner(&mut self, ticket: PublishTicket) {
-        if self.io_owner == Some((ticket.token, ticket.generation)) {
-            self.io_owner = None;
-            self.flush_pending = false;
-            self.coalesce_yielded = false;
-            if self.slots.in_flight() > 0
-                && !self
-                    .slots
-                    .wake_any_pending_except((ticket.token, ticket.generation))
-            {
-                self.slots.wake_any_pending();
-            }
-        }
-    }
-
-    pub(super) fn cancel(&mut self, ticket: PublishTicket) {
-        let was_owner = self.io_owner == Some((ticket.token, ticket.generation));
-        if was_owner {
-            self.io_owner = None;
-            self.flush_pending = false;
-            self.coalesce_yielded = false;
-        }
-        let freed = self.slots.cancel(ticket.token, ticket.generation);
-        if freed {
-            self.wake_capacity_waker();
-        }
-        if self.io_owner.is_none() && self.slots.in_flight() > 0 {
-            self.slots.wake_any_pending();
-        }
-    }
-
-    pub(super) fn poll_ack(
-        &mut self,
-        ticket: PublishTicket,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<ConfirmedAck, PublishError>> {
-        if let Some(res) = self.take_done_and_handoff(ticket) {
-            return Poll::Ready(res);
-        }
-        let key = (ticket.token, ticket.generation);
-        if self.io_owner.is_none() {
-            self.io_owner = Some(key);
-            self.flush_pending = false;
-            self.coalesce_yielded = false;
-        }
-        if self.io_owner == Some(key) {
-            if !self.flush_pending
-                && self.has_unsent_writes()
-                && self.unsent_inline_bytes() < COALESCE_FLUSH_BYTES
-                && self.pending_writes.is_empty()
-                && !self.coalesce_yielded
-                && self.slots.in_flight() > 0
-            {
-                self.coalesce_yielded = true;
-                if !self.slots.set_waker(key.0, key.1, cx.waker()) {
-                    self.finish_owner_and_wake(ticket);
-                    return Poll::Ready(Err(PublishError::UnexpectedAck));
-                }
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            self.coalesce_yielded = false;
-            self.flush_pending = false;
-            self.poll_io(cx);
-            if let Some(res) = self.take_done_and_handoff(ticket) {
-                return Poll::Ready(res);
-            }
-            if !self.slots.set_waker(key.0, key.1, cx.waker()) {
-                self.finish_owner_and_wake(ticket);
-                return Poll::Ready(Err(PublishError::UnexpectedAck));
-            }
-            return Poll::Pending;
-        }
-        if self.has_unsent_writes() && !self.flush_pending {
-            self.flush_pending = true;
-            if let Some((ot, og)) = self.io_owner {
-                self.slots.wake_slot(ot, og);
-            }
-        }
-        if !self.slots.set_waker(key.0, key.1, cx.waker()) {
-            return Poll::Ready(Err(PublishError::UnexpectedAck));
-        }
-        Poll::Pending
     }
 
     fn prepare_enqueue(
@@ -303,7 +180,7 @@ impl PublisherInner {
         if self.stream.is_none() {
             return Err(PublishError::Disconnected);
         }
-        if payload_len > self.effective_max_payload {
+        if payload_len > self.config.max_payload_bytes {
             return Err(PublishError::PayloadTooLarge);
         }
         protocol::validate_token_bytes(subject)
@@ -311,6 +188,14 @@ impl PublisherInner {
         protocol::validate_token_bytes(msg_id).map_err(|_| PublishError::InvalidInput("msg_id"))?;
         protocol::validate_token_bytes(expected_stream)
             .map_err(|_| PublishError::InvalidInput("expected_stream"))?;
+        let total_len = protocol::hpub_total_len(msg_id.len(), expected_stream.len(), payload_len)
+            .ok_or(PublishError::PayloadTooLarge)?;
+        if self
+            .broker_max_payload
+            .is_some_and(|broker_limit| total_len > broker_limit)
+        {
+            return Err(PublishError::PayloadTooLarge);
+        }
         let ticket = self.slots.allocate(expected_stream, expected_domain)?;
         let meta = HpubHeaderMeta::new(
             subject.len(),
@@ -377,17 +262,6 @@ impl PublisherInner {
         free >= needed_write_bytes
             && self.pending_writes.len() + 4 <= self.pending_writes.capacity()
             && self.slots.can_allocate()
-    }
-
-    pub(super) fn wake_owner_or_pending(&mut self) {
-        if let Some((ot, og)) = self.io_owner
-            && self.slots.wake_slot(ot, og)
-        {
-            return;
-        }
-        if self.slots.in_flight() > 0 {
-            self.slots.wake_any_pending();
-        }
     }
 
     pub(super) fn enqueue_slice(

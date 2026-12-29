@@ -286,6 +286,25 @@ pub(crate) struct HpubHeaderMeta {
     pub(crate) wire_header_len: usize,
 }
 
+#[inline]
+pub(crate) fn hpub_meta_len(msg_id_len: usize, expected_stream_len: usize) -> Option<usize> {
+    HDR_PREFIX
+        .len()
+        .checked_add(msg_id_len)?
+        .checked_add(HDR_STREAM.len())?
+        .checked_add(expected_stream_len)?
+        .checked_add(HDR_END.len())
+}
+
+#[inline]
+pub(crate) fn hpub_total_len(
+    msg_id_len: usize,
+    expected_stream_len: usize,
+    payload_len: usize,
+) -> Option<usize> {
+    hpub_meta_len(msg_id_len, expected_stream_len)?.checked_add(payload_len)
+}
+
 impl HpubHeaderMeta {
     #[inline]
     pub(crate) fn new(
@@ -300,12 +319,7 @@ impl HpubHeaderMeta {
         let mut hdr_buf = [0u8; 20];
         let mut tot_buf = [0u8; 20];
         let tok_len = format_u64_hex_trimmed(token, &mut tok_buf).len();
-        let meta_len = HDR_PREFIX
-            .len()
-            .checked_add(msg_id_len)
-            .and_then(|n| n.checked_add(HDR_STREAM.len()))
-            .and_then(|n| n.checked_add(expected_stream_len))
-            .and_then(|n| n.checked_add(HDR_END.len()))
+        let meta_len = hpub_meta_len(msg_id_len, expected_stream_len)
             .ok_or(ProtocolError::BufferTooSmall)?;
         let total_len = meta_len
             .checked_add(payload_len)

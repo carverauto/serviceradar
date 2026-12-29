@@ -7,7 +7,7 @@ const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 /// Generates 32-byte lowercase hexadecimal IDs composed of a one-time 64-bit
 /// random prefix and a monotonic 64-bit counter.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct IngressIdGenerator {
     prefix: [u8; 16],
     counter: u64,

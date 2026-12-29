@@ -21,13 +21,6 @@ pub fn write_connect(
     );
     match auth {
         AuthConfig::None => {}
-        AuthConfig::UserPass { user, pass } => {
-            write_kv(buf, b"user", user);
-            write_kv(buf, b"pass", pass);
-        }
-        AuthConfig::Token(token) => {
-            write_kv(buf, b"auth_token", token);
-        }
         AuthConfig::Creds { jwt, seed } => {
             let nonce = nonce.ok_or(ProtocolError::MissingNonce)?;
             let sig_b64 = sign_nonce(seed, nonce)?;
@@ -122,49 +115,30 @@ fn crc16_xmodem(data: &[u8]) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{crc16_xmodem, write_connect};
+    use super::write_connect;
     use crate::{client::AuthConfig, protocol::ProtocolError};
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use bytes::BytesMut;
-    use ed25519_dalek::{Signature, SigningKey, Verifier};
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
-    fn encode_base32(bytes: &[u8]) -> String {
-        const ALPH: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        let mut out = String::new();
-        let mut buf = 0u16;
-        let mut bits = 0u8;
-        for &b in bytes {
-            buf = (buf << 8) | u16::from(b);
-            bits += 8;
-            while bits >= 5 {
-                bits -= 5;
-                out.push(ALPH[((buf >> bits) & 0x1f) as usize] as char);
-            }
-        }
-        if bits > 0 {
-            out.push(ALPH[((buf << (5 - bits)) & 0x1f) as usize] as char);
-        }
-        out
-    }
-
-    fn synthetic_user_seed(key_bytes: [u8; 32]) -> String {
-        let mut raw = [0u8; 36];
-        raw[0] = 0x95;
-        raw[1] = 0x00;
-        raw[2..34].copy_from_slice(&key_bytes);
-        let crc = crc16_xmodem(&raw[..34]).to_le_bytes();
-        raw[34..36].copy_from_slice(&crc);
-        encode_base32(&raw)
-    }
+    // Synthetic NKey user seed wrapping the RFC 8032 §7.1 Test Vector 1 private key
+    // with an independently computed CRC16-XMODEM checksum (0x100b).
+    const RFC8032_TEST1_USER_SEED: &str =
+        "SUAJ2YNRTXX72WTAXKCEV5ES5QWMIRCJYVUXWMTJDFYDXLADDSXH6YALCA";
+    const RFC8032_TEST1_BAD_CRC_SEED: &str =
+        "SUAJ2YNRTXX72WTAXKCEV5ES5QWMIRCJYVUXWMTJDFYDXLADDSXH6YAKCA";
+    const RFC8032_TEST1_PUBLIC_KEY: [u8; 32] = [
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
+        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
+        0x51, 0x1a,
+    ];
 
     #[test]
     fn creds_connect_signs_nonce_and_rejects_bad_seed_or_missing_nonce() {
-        let key_bytes = [7u8; 32];
-        let seed = synthetic_user_seed(key_bytes);
         let nonce = "synthetic-nonce-123";
         let auth = AuthConfig::Creds {
             jwt: "synthetic.jwt.token".into(),
-            seed: seed.clone(),
+            seed: RFC8032_TEST1_USER_SEED.into(),
         };
         let mut buf = BytesMut::new();
         assert_eq!(
@@ -177,20 +151,16 @@ mod tests {
         let sig_end = line[sig_start..].find('"').unwrap() + sig_start;
         let sig_bytes = URL_SAFE_NO_PAD.decode(&line[sig_start..sig_end]).unwrap();
         let sig = Signature::from_slice(&sig_bytes).unwrap();
-        let verifying_key = SigningKey::from_bytes(&key_bytes).verifying_key();
+        let verifying_key = VerifyingKey::from_bytes(&RFC8032_TEST1_PUBLIC_KEY).unwrap();
         verifying_key.verify(nonce.as_bytes(), &sig).unwrap();
 
-        let mut bad_raw = [0u8; 36];
-        bad_raw[0] = 0x95;
-        bad_raw[2..34].copy_from_slice(&key_bytes);
-        let bad_seed = encode_base32(&bad_raw);
         let mut bad_buf = BytesMut::new();
         assert_eq!(
             write_connect(
                 &mut bad_buf,
                 &AuthConfig::Creds {
                     jwt: "j".into(),
-                    seed: bad_seed,
+                    seed: RFC8032_TEST1_BAD_CRC_SEED.into(),
                 },
                 Some(nonce)
             ),
