@@ -167,6 +167,9 @@ pub(crate) fn match_pub_ack<'a>(
     let (Some((stream, stream_esc)), Some(seq)) = (raw.stream, raw.seq) else {
         return Err(ProtocolError::InvalidPubAck);
     };
+    if seq == 0 {
+        return Err(ProtocolError::InvalidPubAck);
+    }
     if !json_string_eq_bytes(stream, stream_esc, expected_stream) {
         return Ok(PubAckMatch::Mismatch);
     }
@@ -192,6 +195,9 @@ pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> 
     let (Some((stream, stream_esc)), Some(seq)) = (raw.stream, raw.seq) else {
         return Err(ProtocolError::InvalidPubAck);
     };
+    if seq == 0 {
+        return Err(ProtocolError::InvalidPubAck);
+    }
     Ok(PubAckResponse::Ack(PubAck {
         stream: decode_validated(stream, stream_esc),
         seq,
@@ -562,4 +568,19 @@ pub(crate) fn format_usize_dec(mut value: usize, out: &mut [u8; 20]) -> &[u8] {
         value /= 10;
     }
     &out[pos..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProtocolError, match_pub_ack, parse_pub_ack};
+
+    #[test]
+    fn pub_ack_rejects_zero_sequence() {
+        let raw = br#"{"stream":"metrics","seq":0}"#;
+        assert_eq!(parse_pub_ack(raw), Err(ProtocolError::InvalidPubAck));
+        assert_eq!(
+            match_pub_ack(raw, b"metrics", None),
+            Err(ProtocolError::InvalidPubAck)
+        );
+    }
 }

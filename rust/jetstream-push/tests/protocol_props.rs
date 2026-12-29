@@ -92,7 +92,7 @@ fn parse_pub_ack_matches_serde_json_oracle(tc: TestCase) {
         fields.push(format!(r#""{err_key}":{{{}}}"#, err_fields.join(",")));
     } else {
         let stream = draw_json_value_str(&tc);
-        let seq = tc.draw(gs::integers::<u64>());
+        let seq = tc.draw(gs::integers::<u64>().min_value(1));
         let stream_key = maybe_escape_key(&tc, "stream");
         let seq_key = maybe_escape_key(&tc, "seq");
         fields.push(format!(r#""{stream_key}":"{stream}""#));
