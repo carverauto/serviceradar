@@ -1,0 +1,18 @@
+id: synology-packages
+name: Synology package discovery
+version: 0.1.0
+description: Observe DSM packages visible to a restricted account. Package state cannot establish application reachability.
+entrypoint: run_check
+runtime: wasi-preview1
+outputs: serviceradar.plugin_result.v1
+capabilities:
+  - dsm_package_list
+  - emit_inventory_batch
+  - submit_result
+permissions:
+  allowed_domains: []
+  allowed_ports: []
+resources:
+  requested_memory_mb: 32
+  requested_cpu_ms: 15000
+  max_open_connections: 0

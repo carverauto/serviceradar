@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "dsm",
+    srcs = [
+        "client.go",
+        "host.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/pkg/agent/dsm",
+    visibility = [
+        "//build/wasm_plugins:__pkg__",
+        "//go/pkg/agent:__pkg__",
+    ],
+    deps = [
+        "//go/pkg/addon",
+        "@com_github_tetratelabs_wazero//:wazero",
+        "@com_github_tetratelabs_wazero//api",
+    ],
+)

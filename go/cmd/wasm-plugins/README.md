@@ -1,7 +1,10 @@
 # WASM Plugins
 
-ServiceRadar plugins are compiled to WebAssembly using TinyGo and published to a
-ServiceRadar instance via `serviceradar-cli`.
+Use TinyGo to compile deployable plugins to WebAssembly and `serviceradar-cli`
+to publish them to a ServiceRadar instance.
+
+For the [Synology DSM package discovery preview](synology/README.md), use
+its isolated Bazel verification instructions. Do not publish the preview.
 
 ## Prerequisites
 
