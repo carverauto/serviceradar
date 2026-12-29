@@ -193,7 +193,7 @@ defmodule ServiceRadar.EventWriter.ConsumerReconciler do
 
   # The ownership reconcile timer (design D6 of update-jetstream-storage-budget):
   # a periodic tick, separate from the per-stream retries, that re-reads every
-  # multi-owner stream EventWriter consumes and applies the claim rule. It only
+  # multi-owner stream the Rust writer consumes and applies the claim rule. It only
   # issues STREAM.INFO / STREAM.UPDATE and never touches a consumer. Skipped
   # while disconnected: the tracker keeps its first-seen times, so the grace
   # period is measured across the outage.

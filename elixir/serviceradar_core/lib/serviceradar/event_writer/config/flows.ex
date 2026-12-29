@@ -22,8 +22,8 @@ defmodule ServiceRadar.EventWriter.Config.Flows do
   @attribution_observations_subject "flows.attribution.observations"
 
   @doc """
-  Returns true for every EventWriter consumer bound to the dedicated `flows`
-  stream: raw flows and flow process attribution observations.
+  Identifies the Rust telemetry writer's consumers on the dedicated `flows`
+  stream, including raw flows and process attribution observations.
 
   Both follow the same ownership rules (no fallback onto `events`, no shape
   reconciliation of a collector-owned stream). For raw flows alone, see
