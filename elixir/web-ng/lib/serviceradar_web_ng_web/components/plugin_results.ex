@@ -212,64 +212,212 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
     """
   end
 
-  @containers ~w(p h1 h2 h3 h4 h5 h6 blockquote ul em strong del code table thead tbody tr th td)
-  @autolink_escape_regex ~r/<(?!(?:https?:\/\/|mailto:|[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+>))/i
+  @containers ~w(p h1 h2 h3 h4 h5 h6 blockquote ul em strong del table thead tbody tr th td)
+  @fenced_backtick_block ~r/\A[ ]{0,3}(`{3,})[^`\r\n]*\r?\n[\s\S]*?(?:^[ ]{0,3}\1`*[ \t]*(?:\r?\n|\z)|\z)/m
+  @fenced_tilde_block ~r/\A[ ]{0,3}(~{3,})[^\r\n]*\r?\n[\s\S]*?(?:^[ ]{0,3}\1~*[ \t]*(?:\r?\n|\z)|\z)/m
+  @code_span ~r/\A(`++)(?:(?!\r?\n[ \t]*+\r?\n)[\s\S])+?(?<!`)\1(?!`)/
+  @backtick_run ~r/\A`++/
+  @html_comment ~r/\A<!--[\s\S]*?(?:-->|\z)/
+  @html_decl ~r/\A(?:<!\[CDATA\[[\s\S]*?(?:\]\]>|\z)|<\?[\s\S]*?(?:\?>|\z)|<![A-Za-z][^>]*+>)/
+  @html_raw_element ~r/\A<(script|style|textarea)\b(?:"[^"]*+"|'[^']*+'|[^>"']++)*>[\s\S]*?<\/\1[ \t\r\n]*+>/i
+  @html_close_tag ~r/\A<\/[A-Za-z][A-Za-z0-9-]*+[ \t\r\n]*+>/
+  @html_open_tag ~r"""
+  \A<[A-Za-z][A-Za-z0-9-]*+
+  (?:(?:\s++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
+    (?:\s*+=\s*+(?:"(?:(?!\r?\n[ \t]*\r?\n)[^"])*+"|'(?:(?!\r?\n[ \t]*\r?\n)[^'])*+'|[^\s"'=<>`]++))?
+  )*+\s*+\/?+>
+  """x
+  @html_token_patterns [@html_comment, @html_decl, @html_raw_element, @html_close_tag, @html_open_tag]
+  @uri_autolink ~r/\A<((?:https?:\/\/|mailto:|tel:)[^\x00-\x20<>]++)>/i
+  @email_autolink ~r"""
+  \A<(
+    [a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]++
+    @[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?
+    (?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)++
+  )>
+  """x
+  @plain_chunk ~r/\A[^\n<`\\]++/
 
   defp markdown_to_html(content) do
-    # Keep raw HTML literal. Parsing a verbatim block loses the original
-    # attribute quoting. Protect ampersands first so code preserves entities.
-    source = content |> String.replace("&", "&amp;") |> String.replace(@autolink_escape_regex, "&lt;")
+    {source, tokens} = protect_markdown(content)
 
     case EarmarkParser.as_ast(source, breaks: true, gfm_tables: true) do
-      {:ok, nodes, _} -> {:safe, Enum.map(nodes, &render_node/1)}
+      {:ok, nodes, _} -> {:safe, Enum.map(nodes, &render_node(&1, tokens, :prose))}
       {:error, _, _} -> Phoenix.HTML.html_escape(content)
     end
   end
 
-  defp literal(text), do: text |> String.replace("&lt;", "<") |> String.replace("&amp;", "&")
-
-  defp render_node(text) when is_binary(text), do: Safe.to_iodata(literal(text))
-
-  defp render_node({"pre", _, [{"code", _, lines, _}], _}) do
-    ["<pre><code>", Enum.map(lines, &render_node/1), "\n</code></pre>"]
+  defp protect_markdown(content) do
+    prefix = unique_token_prefix(content, 0)
+    {chunks, tokens} = scan_markdown(content, true, prefix, [], %{})
+    {chunks |> Enum.reverse() |> IO.iodata_to_binary(), %{regex: ~r/#{prefix}\d+X/, entries: tokens}}
   end
 
-  defp render_node({"ol", attrs, children, _}) do
-    ["<ol", ordered_list_attributes(attrs), ">", Enum.map(children, &render_node/1), "</ol>"]
+  defp unique_token_prefix(content, n) do
+    prefix = "SRMD#{n}T"
+    if String.contains?(content, prefix), do: unique_token_prefix(content, n + 1), else: prefix
   end
 
-  defp render_node({"li", _, children, _}) do
-    ["<li>", render_list_item(children), "</li>"]
+  defp scan_markdown("", _line_start?, _prefix, acc, tokens), do: {acc, tokens}
+
+  defp scan_markdown(rest, true, prefix, acc, tokens) do
+    case match_fenced_code(rest) do
+      nil -> scan_markdown_inline(rest, prefix, acc, tokens)
+      block -> scan_markdown(drop_prefix(rest, block), true, prefix, [block | acc], tokens)
+    end
   end
 
-  defp render_node({tag, _, children, _}) when tag in @containers do
-    ["<", tag, ">", Enum.map(children, &render_node/1), "</", tag, ">"]
+  defp scan_markdown(rest, false, prefix, acc, tokens), do: scan_markdown_inline(rest, prefix, acc, tokens)
+
+  defp scan_markdown_inline(<<"\\\\", tail::binary>>, p, acc, t), do: scan_markdown(tail, false, p, ["\\\\" | acc], t)
+  defp scan_markdown_inline(<<"\\`", tail::binary>>, p, acc, t), do: scan_markdown(tail, false, p, ["\\`" | acc], t)
+  defp scan_markdown_inline(<<"\\", tail::binary>>, p, acc, t), do: scan_markdown(tail, false, p, ["\\" | acc], t)
+  defp scan_markdown_inline(<<"\n", tail::binary>>, p, acc, t), do: scan_markdown(tail, true, p, ["\n" | acc], t)
+
+  defp scan_markdown_inline(<<"`", _::binary>> = rest, prefix, acc, tokens) do
+    chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
+    scan_markdown(drop_prefix(rest, chunk), String.ends_with?(chunk, "\n"), prefix, [chunk | acc], tokens)
   end
 
-  defp render_node({tag, _, _, _}) when tag in ["hr", "br"], do: ["<", tag, ">"]
-
-  defp render_node({"a", attrs, children, _}) do
-    ["<a", link_attributes(attrs, "href", "#"), ">", Enum.map(children, &render_node/1), "</a>"]
+  defp scan_markdown_inline(<<"<", _::binary>> = rest, prefix, acc, tokens) do
+    {raw, entry} = match_angle_token(rest)
+    key = "#{prefix}#{map_size(tokens)}X"
+    tokens = Map.put(tokens, key, entry)
+    scan_markdown(drop_prefix(rest, raw), String.ends_with?(raw, "\n"), prefix, [key | acc], tokens)
   end
 
-  defp render_node({"img", attrs, _, _}), do: ["<img", link_attributes(attrs, "src", ""), ">"]
-  defp render_node({_, _, children, _}), do: Enum.map(children, &render_node/1)
-
-  defp render_list_item([<<"[", mark, "] ", rest::binary>> | tail]) when mark in [?x, ?X, ?\s] do
-    [task_checkbox(mark), Enum.map([rest | tail], &render_node/1)]
+  defp scan_markdown_inline(rest, prefix, acc, tokens) do
+    chunk = run_match(@plain_chunk, rest)
+    scan_markdown(drop_prefix(rest, chunk), false, prefix, [chunk | acc], tokens)
   end
 
-  defp render_list_item([{"p", _, [<<"[", mark, "] ", rest::binary>> | p_tail], _} | tail]) when mark in [?x, ?X, ?\s] do
+  defp match_fenced_code(<<first, _::binary>> = rest) when first in [?\s, ?`, ?~] do
+    run_match(@fenced_backtick_block, rest) || run_match(@fenced_tilde_block, rest)
+  end
+
+  defp match_fenced_code(_), do: nil
+
+  defp match_angle_token(rest) do
+    case Enum.find_value(@html_token_patterns, &run_match(&1, rest)) do
+      raw when is_binary(raw) -> {raw, {:literal, raw}}
+      nil -> match_autolink_token(rest)
+    end
+  end
+
+  defp match_autolink_token(rest) do
+    case Regex.run(@uri_autolink, rest) do
+      [raw, url] ->
+        {raw, {:autolink, raw, url, url}}
+
+      nil ->
+        case Regex.run(@email_autolink, rest) do
+          [raw, email] -> {raw, {:autolink, raw, "mailto:" <> email, email}}
+          nil -> {"<", {:literal, "<"}}
+        end
+    end
+  end
+
+  defp drop_prefix(binary, prefix) do
+    size = byte_size(prefix)
+    binary_part(binary, size, byte_size(binary) - size)
+  end
+
+  defp run_match(regex, binary) do
+    case Regex.run(regex, binary) do
+      [match | _] -> match
+      nil -> nil
+    end
+  end
+
+  defp render_node(text, tokens, mode) when is_binary(text), do: render_text(text, tokens, mode)
+
+  defp render_node({"pre", _, [{"code", _, lines, _}], _}, tokens, _mode) do
+    ["<pre><code>", Enum.map(lines, &render_node(&1, tokens, :literal)), "\n</code></pre>"]
+  end
+
+  defp render_node({"code", _, children, _}, tokens, _mode) do
+    ["<code>", Enum.map(children, &render_node(&1, tokens, :literal)), "</code>"]
+  end
+
+  defp render_node({"ol", attrs, children, _}, tokens, mode) do
+    ["<ol", ordered_list_attributes(attrs), ">", Enum.map(children, &render_node(&1, tokens, mode)), "</ol>"]
+  end
+
+  defp render_node({"li", _, children, _}, tokens, mode) do
+    ["<li>", render_list_item(children, tokens, mode), "</li>"]
+  end
+
+  defp render_node({tag, _, children, _}, tokens, mode) when tag in @containers do
+    ["<", tag, ">", Enum.map(children, &render_node(&1, tokens, mode)), "</", tag, ">"]
+  end
+
+  defp render_node({tag, _, _, _}, _tokens, _mode) when tag in ["hr", "br"], do: ["<", tag, ">"]
+
+  defp render_node({"a", attrs, children, _}, tokens, mode) do
+    body = Enum.map(children, &render_node(&1, tokens, :in_link))
+    if mode == :in_link, do: body, else: ["<a", link_attributes(attrs, "href", "#", tokens), ">", body, "</a>"]
+  end
+
+  defp render_node({"img", attrs, _, _}, tokens, _mode), do: ["<img", link_attributes(attrs, "src", "", tokens), ">"]
+  defp render_node({_, _, children, _}, tokens, mode), do: Enum.map(children, &render_node(&1, tokens, mode))
+
+  defp render_text(text, %{entries: entries}, _mode) when map_size(entries) == 0, do: Safe.to_iodata(text)
+
+  defp render_text(text, tokens, mode) do
+    tokens.regex
+    |> Regex.split(text, include_captures: true)
+    |> Enum.map(fn part ->
+      case Map.fetch(tokens.entries, part) do
+        {:ok, {:literal, raw}} ->
+          Safe.to_iodata(raw)
+
+        {:ok, {:autolink, _raw, href, label}} when mode == :prose ->
+          ["<a", link_attributes([{"href", href}], "href", "#", tokens), ">", Safe.to_iodata(label), "</a>"]
+
+        {:ok, {:autolink, raw, _href, _label}} ->
+          Safe.to_iodata(raw)
+
+        :error ->
+          Safe.to_iodata(part)
+      end
+    end)
+  end
+
+  defp restore_tokens(text, %{entries: entries}) when map_size(entries) == 0, do: text
+
+  defp restore_tokens(text, tokens) do
+    Regex.replace(tokens.regex, text, fn key ->
+      case Map.fetch(tokens.entries, key) do
+        {:ok, {:literal, raw}} -> raw
+        {:ok, {:autolink, raw, _href, _label}} -> raw
+        :error -> key
+      end
+    end)
+  end
+
+  defp restore_url_tokens(text, tokens) do
+    case Map.fetch(tokens.entries, String.trim(text)) do
+      {:ok, {:autolink, _raw, href, _label}} -> href
+      _ -> restore_tokens(text, tokens)
+    end
+  end
+
+  defp render_list_item([<<"[", mark, "] ", rest::binary>> | tail], tokens, mode) when mark in [?x, ?X, ?\s] do
+    [task_checkbox(mark), Enum.map([rest | tail], &render_node(&1, tokens, mode))]
+  end
+
+  defp render_list_item([{"p", _, [<<"[", mark, "] ", rest::binary>> | p_tail], _} | tail], tokens, mode)
+       when mark in [?x, ?X, ?\s] do
     [
       "<p>",
       task_checkbox(mark),
-      Enum.map([rest | p_tail], &render_node/1),
+      Enum.map([rest | p_tail], &render_node(&1, tokens, mode)),
       "</p>",
-      Enum.map(tail, &render_node/1)
+      Enum.map(tail, &render_node(&1, tokens, mode))
     ]
   end
 
-  defp render_list_item(children), do: Enum.map(children, &render_node/1)
+  defp render_list_item(children, tokens, mode), do: Enum.map(children, &render_node(&1, tokens, mode))
 
   defp task_checkbox(?\s), do: ~s(<input type="checkbox" disabled> )
   defp task_checkbox(_), do: ~s(<input type="checkbox" disabled checked> )
@@ -283,14 +431,14 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
     |> Safe.to_iodata()
   end
 
-  defp link_attributes(attrs, key, fallback) do
+  defp link_attributes(attrs, key, fallback, tokens) do
     attrs = Map.new(attrs)
-    url = literal(Map.get(attrs, key, ""))
+    url = restore_url_tokens(Map.get(attrs, key, ""), tokens)
     url = if String.trim(url) != "" and safe_markdown_url?(url), do: url, else: fallback
 
     attrs
     |> Map.take(if key == "href", do: ["title"], else: ["title", "alt"])
-    |> Map.new(fn {name, text} -> {name, literal(text)} end)
+    |> Map.new(fn {name, text} -> {name, restore_tokens(text, tokens)} end)
     |> Map.put(key, url)
     |> Phoenix.HTML.attributes_escape()
     |> Safe.to_iodata()

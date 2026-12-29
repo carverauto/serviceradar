@@ -94,36 +94,108 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     assert LazyHTML.text(LazyHTML.query(document, "table tbody td:last-child")) == "Ready"
   end
 
-  test "renders email autolinks while escaping email-like raw HTML" do
+  test "renders email and tel autolinks across both callers while escaping raw HTML and disallowed schemes" do
     content = """
-    Contact <support@example.org> or <ops+alerts@sub.example.org> or <mailto:alerts@example.org>.
+    Contact <support@example.org>, <o'brien@example.org>, <ops+alerts@sub.example.org>,
+    <mailto:alerts@example.org>, or <tel:+15550100>.
 
-    Literal code `<support@example.org>`.
+    Literal code `<o'brien@example.org>` and `<tel:+15550100>`.
+
+    ```
+    <o'brien@example.org>
+    <tel:+15550100>
+    ```
+
+        <tel:+15550100>
+
+    Disallowed <javascript:alert(1)> and <ftp://example.org/file>.
 
     <a href="mailto:support@example.org" onclick="alert(1)">mail</a>
 
     <img/src=x@y.z>
     """
 
-    document =
-      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+    for html <- [
+          render_component(&PluginResults.markdown/1, %{content: content}),
+          render_component(&PluginResults.plugin_results/1, %{
+            display: [%{"widget" => "markdown", "content" => content}]
+          })
+        ] do
+      document = LazyHTML.from_fragment(html)
 
-    assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
-             "mailto:support@example.org",
-             "mailto:ops+alerts@sub.example.org",
-             "mailto:alerts@example.org"
-           ]
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
+               "mailto:support@example.org",
+               "mailto:o'brien@example.org",
+               "mailto:ops+alerts@sub.example.org",
+               "mailto:alerts@example.org",
+               "tel:+15550100"
+             ]
 
-    assert document |> LazyHTML.query("a") |> Enum.map(&LazyHTML.text/1) == [
-             "support@example.org",
-             "ops+alerts@sub.example.org",
-             "alerts@example.org"
-           ]
+      assert document |> LazyHTML.query("a") |> Enum.map(&LazyHTML.text/1) == [
+               "support@example.org",
+               "o'brien@example.org",
+               "ops+alerts@sub.example.org",
+               "mailto:alerts@example.org",
+               "tel:+15550100"
+             ]
 
-    assert document |> LazyHTML.query("code") |> LazyHTML.text() == "<support@example.org>"
-    assert Enum.empty?(LazyHTML.query(document, "img, [onclick]"))
-    assert LazyHTML.text(document) =~ ~s{<a href="mailto:support@example.org" onclick="alert(1)">mail</a>}
-    assert LazyHTML.text(document) =~ "<img/src=x@y.z>"
+      assert document |> LazyHTML.query("p > code") |> Enum.map(&LazyHTML.text/1) == [
+               "<o'brien@example.org>",
+               "<tel:+15550100>"
+             ]
+
+      assert document |> LazyHTML.query("pre > code") |> Enum.map(&LazyHTML.text/1) == [
+               "<o'brien@example.org>\n<tel:+15550100>\n",
+               "<tel:+15550100>\n"
+             ]
+
+      assert Enum.empty?(LazyHTML.query(document, "img, [onclick]"))
+      text = LazyHTML.text(document)
+      assert text =~ "<javascript:alert(1)>"
+      assert text =~ "<ftp://example.org/file>"
+      assert text =~ ~s{<a href="mailto:support@example.org" onclick="alert(1)">mail</a>}
+      assert text =~ "<img/src=x@y.z>"
+    end
+  end
+
+  test "escapes raw HTML without activating Markdown syntax inside tags, comments, or raw elements" do
+    content = """
+    <div title="![status](/status.svg)">
+
+    <div title="[click](https://example.org/hidden)">
+
+    <span data-note="*em* **strong** ~~del~~ `code`">plain</span>
+
+    <div title=![unquoted](/unquoted.svg)>
+
+    <!-- ![comment](/comment.svg) [hidden](https://example.org/comment) **bold** -->
+
+    <script>const img = "![script](/script.svg)";</script>
+
+    Inline <div title="![inline](/inline.svg)"> with **real** [docs](https://example.org/docs).
+    """
+
+    for html <- [
+          render_component(&PluginResults.markdown/1, %{content: content}),
+          render_component(&PluginResults.plugin_results/1, %{
+            display: [%{"widget" => "markdown", "content" => content}]
+          })
+        ] do
+      document = LazyHTML.from_fragment(html)
+
+      assert Enum.empty?(LazyHTML.query(document, "img, script, em, del, code"))
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/docs"]
+      assert document |> LazyHTML.query("strong") |> Enum.map(&LazyHTML.text/1) == ["real"]
+
+      text = LazyHTML.text(document)
+      assert text =~ ~s{<div title="![status](/status.svg)">}
+      assert text =~ ~s{<div title="[click](https://example.org/hidden)">}
+      assert text =~ ~s{<span data-note="*em* **strong** ~~del~~ `code`">plain</span>}
+      assert text =~ "<div title=![unquoted](/unquoted.svg)>"
+      assert text =~ "<!-- ![comment](/comment.svg) [hidden](https://example.org/comment) **bold** -->"
+      assert text =~ ~s{<script>const img = "![script](/script.svg)";</script>}
+      assert text =~ ~s{<div title="![inline](/inline.svg)">}
+    end
   end
 
   test "renders checkboxes for both tight and loose task lists" do
