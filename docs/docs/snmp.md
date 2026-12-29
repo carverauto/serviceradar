@@ -203,9 +203,11 @@ Add optional groups only when the device supports them.
 
 The [Synology MIB guide](https://global.download.synology.com/download/Document/Software/DeveloperGuide/Firmware/DSM/All/enu/Synology_DiskStation_MIB_Guide.pdf)
 lists the numeric status codes and units. Support varies by DSM release, model
-and enabled services. Missing readings are unknown. Table walks stop after
-10 seconds or 128 rows per column, with limits of 512 rows for NFS and iSCSI
-and 1024 for SMART. Check for truncation before assuming a row is absent.
+and enabled services. Missing readings are unknown. Each column walk has a
+10-second budget. The agent checks the deadline when it receives a row, so an
+in-flight request and its retries can extend the walk. The limit is 128 rows
+per column, 512 for NFS and iSCSI, and 1024 for SMART. Check for truncation
+before assuming a row is absent.
 
 The remaining vendor templates are a catalog for the OID Template browser, which
 copies their OIDs into an explicit target or a custom template.
