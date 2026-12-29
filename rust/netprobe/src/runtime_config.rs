@@ -593,10 +593,10 @@ fn effective_external_flow_match_window_ms(configured: u32) -> u32 {
 #[allow(dead_code)]
 fn dpi_protocol_enabled(config: &DpiConfig, protocol: &str) -> bool {
     config.enabled
-        && config
-            .protocols
-            .iter()
-            .any(|candidate| normalize_dpi_protocol(candidate) == protocol)
+        && config.protocols.iter().any(|candidate| {
+            let normalized = normalize_dpi_protocol(candidate);
+            normalized == protocol || (protocol == "gnmi.candidate" && normalized == "tls")
+        })
 }
 
 fn normalize_dpi_protocol(protocol: &str) -> String {
@@ -924,6 +924,109 @@ mod tests {
 
         assert_eq!(allowed.unwrap().profile_id, "profile-1");
         assert!(denied.is_none());
+    }
+
+    #[test]
+    fn dpi_gate_admits_gnmi_candidate_via_tls_or_gnmi_protocols() {
+        for allowed_profile in ["tls", "gnmi.candidate"] {
+            let default_config = RuntimeConfig::new(&Config::default());
+            default_config
+                .apply(VisibilityAgentConfig {
+                    enabled: true,
+                    dpi: Some(DpiConfig {
+                        enabled: true,
+                        protocols: vec![allowed_profile.to_string()],
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+            let default_gate = DpiEventGate::new(default_config);
+            assert!(
+                default_gate
+                    .filter(dpi_event("192.0.2.10", "gnmi.candidate"))
+                    .is_some(),
+                "default profile {allowed_profile} should admit gnmi.candidate"
+            );
+            assert_eq!(
+                default_gate
+                    .filter(dpi_event("192.0.2.10", "tls"))
+                    .is_some(),
+                allowed_profile == "tls"
+            );
+
+            let binding_config = RuntimeConfig::new(&Config::default());
+            binding_config
+                .apply(VisibilityAgentConfig {
+                    enabled: true,
+                    device_bindings: vec![DeviceBinding {
+                        ip: "192.0.2.10".to_string(),
+                        profile_id: "profile-gnmi".to_string(),
+                        dpi: Some(DpiConfig {
+                            enabled: true,
+                            protocols: vec![allowed_profile.to_string()],
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap();
+            let binding_gate = DpiEventGate::new(binding_config);
+            let admitted = binding_gate
+                .filter(dpi_event("192.0.2.10", "gnmi.candidate"))
+                .expect("device binding should admit gnmi.candidate");
+            assert_eq!(admitted.profile_id, "profile-gnmi");
+            assert_eq!(
+                binding_gate
+                    .filter(dpi_event("192.0.2.10", "tls"))
+                    .is_some(),
+                allowed_profile == "tls"
+            );
+        }
+
+        for rejected_alias in ["gnmi", "gnmi-candidate", "gnmi_candidate"] {
+            let default_config = RuntimeConfig::new(&Config::default());
+            default_config
+                .apply(VisibilityAgentConfig {
+                    enabled: true,
+                    dpi: Some(DpiConfig {
+                        enabled: true,
+                        protocols: vec![rejected_alias.to_string()],
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+            let default_gate = DpiEventGate::new(default_config);
+            assert!(
+                default_gate
+                    .filter(dpi_event("192.0.2.10", "gnmi.candidate"))
+                    .is_none(),
+                "default profile {rejected_alias} must not admit gnmi.candidate"
+            );
+
+            let binding_config = RuntimeConfig::new(&Config::default());
+            binding_config
+                .apply(VisibilityAgentConfig {
+                    enabled: true,
+                    device_bindings: vec![DeviceBinding {
+                        ip: "192.0.2.10".to_string(),
+                        profile_id: "profile-alias".to_string(),
+                        dpi: Some(DpiConfig {
+                            enabled: true,
+                            protocols: vec![rejected_alias.to_string()],
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap();
+            let binding_gate = DpiEventGate::new(binding_config);
+            assert!(
+                binding_gate
+                    .filter(dpi_event("192.0.2.10", "gnmi.candidate"))
+                    .is_none(),
+                "device binding profile {rejected_alias} must not admit gnmi.candidate"
+            );
+        }
     }
 
     #[test]
