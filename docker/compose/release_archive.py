@@ -9,7 +9,8 @@ from pathlib import Path
 
 import yaml
 
-DIRECTORIES = ("logs", "docker/compose/creds", "docker/compose/rules/device-enrichment")
+WRITABLE_DIRECTORIES = ("logs", "docker/compose/rules/device-enrichment")
+DIRECTORIES = (*WRITABLE_DIRECTORIES, "docker/compose/creds")
 SETTINGS = """# Copy to .env on first install only.
 SERVICERADAR_HOST=localhost
 SERVICERADAR_HTTP_PORT=18080
@@ -68,6 +69,10 @@ def build(root, output):
                 if path in DIRECTORIES:
                     member.type = tarfile.DIRTYPE
                     member.mode = 0o755
+                    # Unlike named volumes, bind mounts keep the host directory owner.
+                    if path in WRITABLE_DIRECTORIES:
+                        member.uid = member.gid = 10001
+                        member.mode = 0o750
                     archive.addfile(member)
                 else:
                     member.size = len(files[path])

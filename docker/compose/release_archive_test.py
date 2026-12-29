@@ -86,6 +86,17 @@ class ReleaseArchiveTest(unittest.TestCase):
                 prefix = "serviceradar/" + directory
                 self.assertTrue(members[prefix].isdir())
                 self.assertFalse(any(path.startswith(prefix + "/") for path in members))
+            # A root extraction restores numeric owners. The published web-ng,
+            # core, datasvc and log-collector images run as UID 10001.
+            for directory in ("logs", "docker/compose/rules/device-enrichment"):
+                with self.subTest(directory=directory):
+                    member = members["serviceradar/" + directory]
+                    self.assertEqual((member.uid, member.gid), (10001, 10001))
+                    self.assertEqual(member.mode & 0o777, 0o750)
+            seed = members["serviceradar/docker/compose/creds"]
+            self.assertEqual(seed.uid, 0)
+            self.assertFalse(seed.mode & 0o022)
+
             services = project["services"]
             for name in ("agent", "agent-gateway", "core-elx", "web-ng", "log-collector"):
                 self.assertNotIn("profiles", services[name])
