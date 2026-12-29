@@ -846,6 +846,107 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
              WebRTCSignalingManager.close_session(relay_session_id, other_viewer, server: server_name)
   end
 
+  test "strips external STUN and single-hop TURN URLs from peer ice_servers when single-hop TURN is configured" do
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: PipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    stun = %{urls: ["stun:stun.example.net:3478"]}
+
+    mixed = %{
+      urls: [
+        "turn:turn.example.net:3478?transport=udp",
+        "turn:external-relay.example.net:3478?transport=udp"
+      ]
+    }
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id,
+               server: server_name,
+               ice_servers: [stun, mixed],
+               single_hop_turn_host: "turn.example.net"
+             )
+
+    assert_receive {:webrtc_sink_ice_servers, ^viewer_session_id,
+                    [%{urls: ["turn:external-relay.example.net:3478?transport=udp"]}]}
+  end
+
+  test "drops browser .local mDNS ICE candidates while forwarding routable candidates" do
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: SinkPeerPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+
+    assert_receive {:sink_peer, _sink_pid}
+
+    mdns_before = %{
+      "candidate" => "candidate:1 1 udp 2122260223 11111111-2222-3333-4444-555555555555.local 54321 typ host",
+      "sdpMid" => "0"
+    }
+
+    routable_before = %{
+      "candidate" => "candidate:2 1 udp 1686052607 198.51.100.10 54322 typ srflx raddr 0.0.0.0 rport 0",
+      "sdpMid" => "0"
+    }
+
+    mdns_after = %{
+      "candidate" => "candidate:3 1 udp 2122260223 66666666-7777-8888-9999-aaaaaaaaaaaa.local 54323 typ host",
+      "sdpMid" => "0"
+    }
+
+    routable_after = %{
+      "candidate" => "candidate:4 1 udp 41885439 203.0.113.20 54324 typ relay raddr 198.51.100.10 rport 54322",
+      "sdpMid" => "0"
+    }
+
+    assert {:ok, _} =
+             WebRTCSignalingManager.add_ice_candidate(relay_session_id, viewer_session_id, mdns_before,
+               server: server_name
+             )
+
+    assert {:ok, _} =
+             WebRTCSignalingManager.add_ice_candidate(relay_session_id, viewer_session_id, routable_before,
+               server: server_name
+             )
+
+    assert {:ok, _} =
+             WebRTCSignalingManager.submit_answer(relay_session_id, viewer_session_id, "v=0\r\nstub-answer",
+               server: server_name
+             )
+
+    assert {:ok, _} =
+             WebRTCSignalingManager.add_ice_candidate(relay_session_id, viewer_session_id, mdns_after,
+               server: server_name
+             )
+
+    assert {:ok, _} =
+             WebRTCSignalingManager.add_ice_candidate(relay_session_id, viewer_session_id, routable_after,
+               server: server_name
+             )
+
+    assert_receive {:sink_received, %{"type" => "sdp_answer"}}
+    assert_receive {:sink_received, %{"type" => "ice_candidate", "data" => ^routable_before}}
+    assert_receive {:sink_received, %{"type" => "ice_candidate", "data" => ^routable_after}}
+    refute_receive {:sink_received, %{"type" => "ice_candidate", "data" => ^mdns_before}}, 100
+    refute_receive {:sink_received, %{"type" => "ice_candidate", "data" => ^mdns_after}}, 100
+  end
+
   def forward_stage(_event, %{elapsed_ms: elapsed_ms}, metadata, test_pid) do
     send(test_pid, {:stage, metadata.stage, elapsed_ms, metadata.viewer_session_id})
   end
