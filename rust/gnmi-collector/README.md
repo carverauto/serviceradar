@@ -22,7 +22,7 @@ releases read credit. On failure or cancellation the session is discarded.
   rejects multi-member groups and delete notifications (including mixed
   update/delete notifications) as a whole until stateful delete tracking is
   implemented. Only the in-octets path is requested and published by the
-  active subscription; the projectors also cover out-octets and MTU. The
+  active subscription. The projectors also cover out-octets and MTU. The
   shared publisher extraction, retries, production batching, assignment
   lifecycle and writer attribution checks remain open.
 - Transport is portable TCP only. A paired Linux ARM64 prototype comparing
@@ -58,7 +58,7 @@ cargo test --locked -p serviceradar-gnmi-collector
 cargo bench --locked -p serviceradar-gnmi-collector
 ```
 
-Loom applies when there is production shared synchronization to model; the
+Loom applies when there is production shared synchronization to model. The
 portable single-worker path has no custom concurrency or shared mutable
 synchronization, so no vacuous Loom model is included. TLA+ applies at the
 later cross-worker assignment handoff if warranted.

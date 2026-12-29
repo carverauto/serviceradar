@@ -9,8 +9,9 @@ mod oracle;
 use bytes::BytesMut;
 use hegel::{TestCase, generators as gs};
 use oracle::{
-    build_elems, draw_leaf, draw_timestamp, draw_u64_boundary, draw_valid_interface,
-    encode_unknown_field, frame_for, oracle_parse, single_update, to_oracle, wrap_notification,
+    build_elems, draw_distinct_slash_interfaces, draw_invalid_interface, draw_leaf,
+    draw_timestamp, draw_u64_boundary, draw_valid_interface, encode_unknown_field, frame_for,
+    oracle_parse, single_update, to_oracle, wrap_notification,
 };
 use prost::Message;
 use serviceradar_gnmi_collector::{
@@ -19,7 +20,8 @@ use serviceradar_gnmi_collector::{
         self, Error as GnmiError, Notification, Path as GnmiPath, SubscribeResponse, TypedValue,
         Update, subscribe_response::Response as Body, typed_value::Value,
     },
-    projection::{Leaf, MAX_INTERFACE_BYTES, Response, parse},
+    gnmi_ext,
+    projection::{Leaf, Response, parse},
 };
 use serviceradar_metric_proto::{MetricBatch, MetricKind, MetricTemporality, MetricValueType};
 
@@ -158,9 +160,35 @@ fn borrowed_projection_and_metric_batch_match_independent_oracle(tc: TestCase) {
     assert_eq!(attr.value, interface);
 }
 
+#[hegel::test]
+fn distinct_slash_interfaces_never_collapse(tc: TestCase) {
+    let (iface_a, iface_b) = draw_distinct_slash_interfaces(&tc);
+    let (leaf, leaf_name, _) = draw_leaf(&tc);
+    let value = draw_u64_boundary(&tc, leaf);
+    let ts = draw_timestamp(&tc);
+    let route = Route::new("rack.a", "collector-1", "device/7").unwrap();
+    let mut out = BytesMut::with_capacity(Route::MAX_BATCH_BYTES);
+
+    let decode_attr = |iface: &str, out: &mut BytesMut| {
+        let frame = single_update(ts, build_elems(iface, leaf_name), value);
+        let Response::Sample(sample) = parse(&frame).expect("valid slash interface") else {
+            panic!("expected sample")
+        };
+        route.encode(sample, "msg-slash", ts as u64, ts as u64, out).unwrap();
+        let batch = MetricBatch::decode(&out[..]).unwrap();
+        batch.metrics[0].points[0].attributes[0].value.clone()
+    };
+
+    let attr_a = decode_attr(&iface_a, &mut out);
+    let attr_b = decode_attr(&iface_b, &mut out);
+    assert_eq!(attr_a, iface_a);
+    assert_eq!(attr_b, iface_b);
+    assert_ne!(attr_a, attr_b);
+}
+
 #[allow(deprecated)]
 #[hegel::test]
-fn rejects_invalid_ambiguous_and_delete_frames(tc: TestCase) {
+fn rejects_invalid_ambiguous_delete_and_extension_frames(tc: TestCase) {
     let (leaf, leaf_name, depth) = draw_leaf(&tc);
     let interface = draw_valid_interface(&tc);
     let split = tc.draw(gs::integers::<usize>().min_value(0).max_value(depth));
@@ -188,7 +216,7 @@ fn rejects_invalid_ambiguous_and_delete_frames(tc: TestCase) {
         ..Default::default()
     };
 
-    let frame = match tc.draw(gs::integers::<u8>().max_value(13)) {
+    let frame = match tc.draw(gs::integers::<u8>().max_value(14)) {
         0 => {
             let mut n = valid_notif;
             n.update.clear();
@@ -199,8 +227,7 @@ fn rejects_invalid_ambiguous_and_delete_frames(tc: TestCase) {
             frame_for(n)
         }
         1 => {
-            let delete_first = tc.draw(gs::booleans());
-            if delete_first {
+            if tc.draw(gs::booleans()) {
                 let mut raw = Notification {
                     timestamp: valid_ts,
                     prefix: valid_notif.prefix,
@@ -256,14 +283,7 @@ fn rejects_invalid_ambiguous_and_delete_frames(tc: TestCase) {
             single_update(valid_ts, build_elems(&interface, "mtu"), over)
         }
         6 => {
-            let bad_iface = match tc.draw(gs::integers::<u8>().max_value(5)) {
-                0 => String::new(),
-                1 => "*".into(),
-                2 => format!(" {interface}"),
-                3 => format!("{interface}\t"),
-                4 => format!("{interface}\u{0007}"),
-                _ => "z".repeat(MAX_INTERFACE_BYTES + 1),
-            };
+            let bad_iface = draw_invalid_interface(&tc);
             single_update(valid_ts, build_elems(&bad_iface, leaf_name), valid_value)
         }
         7 => {
@@ -352,6 +372,28 @@ fn rejects_invalid_ambiguous_and_delete_frames(tc: TestCase) {
             .unwrap();
             wrap_notification(&raw)
         }
+        13 => {
+            let mut bytes = if tc.draw(gs::booleans()) {
+                SubscribeResponse {
+                    response: Some(Body::SyncResponse(true)),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+            } else {
+                frame_for(valid_notif)
+            };
+            match tc.draw(gs::integers::<u8>().max_value(2)) {
+                0 => bytes.extend_from_slice(&[0x2a, 0x01, 0xff]),
+                1 => bytes.extend_from_slice(&[0x28, 0x01]),
+                _ => SubscribeResponse {
+                    extension: vec![gnmi_ext::Extension::default()],
+                    ..Default::default()
+                }
+                .encode(&mut bytes)
+                .unwrap(),
+            }
+            bytes
+        }
         _ => {
             let mut bytes = frame_for(valid_notif);
             let cut = tc.draw(gs::integers::<usize>().min_value(0).max_value(bytes.len() - 1));
@@ -370,13 +412,13 @@ fn rejects_invalid_ambiguous_and_delete_frames(tc: TestCase) {
 fn arbitrary_wire_bytes_never_panic_and_accepted_frames_agree_with_prost(tc: TestCase) {
     let bytes = tc.draw(gs::binary().max_size(256));
     if let Ok(parsed) = parse(&bytes) {
-        match oracle_parse(&bytes) {
-            Ok(expected) => assert_eq!(to_oracle(parsed), expected),
-            Err("decode") => {
-                // Only possible if random bytes put malformed wire data in
-                // ignored SubscribeResponse.extension (tag 5).
-            }
-            Err(other) => panic!("parser accepted frame rejected by oracle: {other}"),
+        let expected = oracle_parse(&bytes)
+            .expect("every accepted frame must decode identically under the prost oracle");
+        assert_eq!(to_oracle(parsed), expected);
+        if let Response::Sample(sample) = parsed {
+            assert!(!sample.interface.is_empty());
+            assert_eq!(sample.interface.trim(), sample.interface);
+            assert_ne!(sample.interface, "*");
         }
     }
 }

@@ -15,8 +15,11 @@ use serviceradar_gnmi_collector::{
         Notification, Path as GnmiPath, PathElem, SubscribeResponse, TypedValue, Update,
         subscribe_response::Response as Body, typed_value::Value,
     },
-    projection::{Leaf, MAX_FRAME_BYTES, MAX_INTERFACE_BYTES, Response},
+    projection::{Leaf, Response},
 };
+
+const SPEC_MAX_FRAME_BYTES: usize = 64 * 1024;
+const SPEC_MAX_INTERFACE_BYTES: usize = 128;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum OracleResponse {
@@ -29,20 +32,15 @@ pub enum OracleResponse {
     },
 }
 
-pub fn oracle_valid_interface(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_INTERFACE_BYTES
-        && name != "*"
-        && name.trim() == name
-        && !name.chars().any(char::is_control)
-}
-
 #[allow(deprecated)]
 pub fn oracle_parse(frame: &[u8]) -> Result<OracleResponse, &'static str> {
-    if frame.len() > MAX_FRAME_BYTES {
+    if frame.len() > SPEC_MAX_FRAME_BYTES {
         return Err("oversized");
     }
     let decoded = SubscribeResponse::decode(frame).map_err(|_| "decode")?;
+    if !decoded.extension.is_empty() {
+        return Err("extension");
+    }
     let notif = match decoded.response {
         Some(Body::SyncResponse(true)) => return Ok(OracleResponse::Sync),
         Some(Body::Update(notif)) => notif,
@@ -135,11 +133,7 @@ fn oracle_iface_key(keys: &HashMap<String, String>) -> Result<String, &'static s
     if keys.len() != 1 {
         return Err("key count");
     }
-    let value = keys.get("name").ok_or("missing name")?;
-    if !oracle_valid_interface(value) {
-        return Err("invalid interface");
-    }
-    Ok(value.clone())
+    Ok(keys.get("name").ok_or("missing name")?.clone())
 }
 
 pub fn to_oracle(response: Response<'_>) -> OracleResponse {
@@ -155,32 +149,77 @@ pub fn to_oracle(response: Response<'_>) -> OracleResponse {
 }
 
 pub fn draw_valid_interface(tc: &TestCase) -> String {
-    const EDGE: &[char] = &['a', 'Z', '0', '9', '/', '-', '_', '.', ':', '+'];
-    const MID: &[char] = &[
-        'a', 'Z', '0', '9', '/', '-', '_', '.', ':', '+', ' ', 'é', '界',
-    ];
-    let len = match tc.draw(gs::integers::<u8>().max_value(5)) {
-        0 => 1,
-        1 => MAX_INTERFACE_BYTES,
-        _ => tc.draw(gs::integers::<usize>().min_value(1).max_value(32)),
-    };
-    let mut out = String::with_capacity(len);
-    while out.len() < len {
-        let remaining = len - out.len();
-        let pool = if out.is_empty() || remaining == 1 {
-            EDGE
-        } else {
-            MID
-        };
-        let ch = pool[usize::from(tc.draw(gs::integers::<u8>())) % pool.len()];
-        if ch.len_utf8() > remaining || (ch == ' ' && ch.len_utf8() == remaining) {
-            out.push('x');
-            continue;
+    match tc.draw(gs::integers::<u8>().max_value(5)) {
+        0 => {
+            let slot = tc.draw(gs::integers::<u8>().max_value(32));
+            let port = tc.draw(gs::integers::<u8>().max_value(64));
+            let sub = tc.draw(gs::integers::<u8>().max_value(16));
+            format!("Ethernet{slot}/{port}.{sub}")
         }
-        out.push(ch);
+        1 => {
+            let a = tc.draw(gs::integers::<u8>().max_value(15));
+            let b = tc.draw(gs::integers::<u8>().max_value(15));
+            let c = tc.draw(gs::integers::<u8>().max_value(63));
+            format!("et-{a}/{b}/{c}")
+        }
+        2 => {
+            let port = tc.draw(gs::integers::<u16>().max_value(4095));
+            format!("Port {port}/0")
+        }
+        3 => {
+            let ch = [b'a', b'Z', b'0', b'9', b'/', b'-', b'_'][usize::from(
+                tc.draw(gs::integers::<u8>().max_value(6)),
+            )];
+            String::from(ch as char)
+        }
+        4 => {
+            let mut key = String::with_capacity(SPEC_MAX_INTERFACE_BYTES);
+            key.push_str("port/1/");
+            while key.len() < SPEC_MAX_INTERFACE_BYTES {
+                key.push('a');
+            }
+            key
+        }
+        _ => {
+            let suffix = tc.draw(gs::integers::<u16>());
+            format!("uplink/é-界/{suffix}")
+        }
     }
-    assert!(oracle_valid_interface(&out));
-    out
+}
+
+pub fn draw_distinct_slash_interfaces(tc: &TestCase) -> (String, String) {
+    let slot = tc.draw(gs::integers::<u8>().max_value(31));
+    let port = tc.draw(gs::integers::<u8>().max_value(63));
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => (
+            format!("Ethernet{slot}/{port}"),
+            format!("Ethernet{slot}/{port}/0"),
+        ),
+        1 => (
+            format!("et-0/{slot}/{port}"),
+            format!("et-0/{slot}/{}", u16::from(port) + 1),
+        ),
+        _ => (
+            format!("port/{slot}/{port}"),
+            format!("port/{slot}{port}"),
+        ),
+    }
+}
+
+pub fn draw_invalid_interface(tc: &TestCase) -> String {
+    let valid = draw_valid_interface(tc);
+    match tc.draw(gs::integers::<u8>().max_value(9)) {
+        0 => String::new(),
+        1 => "*".into(),
+        2 => format!(" {valid}"),
+        3 => format!("{valid} "),
+        4 => format!("\u{2003}{valid}"),
+        5 => format!("{valid}\u{00a0}"),
+        6 => "   ".into(),
+        7 => format!("{valid}\t"),
+        8 => format!("{valid}\u{0000}"),
+        _ => "z".repeat(SPEC_MAX_INTERFACE_BYTES + 1),
+    }
 }
 
 pub fn draw_u64_boundary(tc: &TestCase, leaf: Leaf) -> u64 {

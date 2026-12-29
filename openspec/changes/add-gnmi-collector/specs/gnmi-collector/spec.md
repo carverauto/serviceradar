@@ -90,3 +90,21 @@ The collector SHALL use portable TCP with verified TLS, negotiated HTTP/2 ALPN, 
 #### Scenario: Cancellation and reconnect
 - **WHEN** an active subscription step is cancelled or fails before completion
 - **THEN** the existing session is discarded so subsequent steps fail closed and a replacement subscription opens cleanly with a fresh snapshot and sync without leaking stale data from the cancelled session
+
+### Requirement: Operator interface graph integration
+The platform SHALL expose persisted gNMI interface metrics to Device details > Interfaces charts, favorites, and interface drilldown through a shared authorized API and SRQL without computing rates in the collector or double-counting SNMP.
+
+#### Scenario: Unambiguous interface source and rate rendering
+- **WHEN** persisted `metric_type = "gnmi"` counter and MTU series match a device interface unambiguously by exact device-scoped name
+- **THEN** charts preserve slash-containing interface keys without inventing an `ifIndex`, label telemetry source and freshness, derive inbound and outbound bits per second from exact cumulative deltas over positive elapsed device time, show utilization only with trustworthy speed, and display MTU as a gauge
+
+#### Scenario: Rate discontinuity suppression
+- **WHEN** consecutive gNMI counter observations span a counter reset, gap, reconnect, or source switch
+- **THEN** query-time rate derivation suppresses the segment rather than fabricating rates across the discontinuity
+
+### Requirement: Reproducible synthetic capacity validation
+The platform SHALL validate gNMI collection, JetStream delivery, writer ingestion, and query capacity with reproducible synthetic workloads before publishing sizing guidance while preserving JetStream-first ingestion and the exclusive telemetry backend.
+
+#### Scenario: Staged synthetic sizing benchmark
+- **WHEN** sizing runs exercise synthetic devices across worker, collector, JetStream file storage with replication and real PubAck, telemetry writer, active warehouse or CNPG fallback, and concurrent SRQL graph queries
+- **THEN** published working capacity reflects the largest repeated run with zero loss and no growing lag within the latency budget alongside headroom, limits, recovery catch-up, and storage growth without private or live data

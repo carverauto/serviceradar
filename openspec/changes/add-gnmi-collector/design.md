@@ -228,12 +228,75 @@ and Criterion benchmarks over synthetic inputs constructed outside timing
 loops, alongside zero-allocation checks and real JetStream integration
 tests covering verified TLS, sync, PubAck confirmation, cancellation and
 reconnect. Loom applies only when there is production shared
-synchronization to model; the portable single-worker path introduces no
+synchronization to model. The portable single-worker path introduces no
 custom concurrency or shared mutable state, so no vacuous Loom model is
 added. TLA+ applies later at the cross-worker assignment/generation
 handoff if warranted.
 
-## 7. Rollout and rollback
+## 7. Operator data use and interface graphs
+
+A synthetic OpenConfig observation such as
+`/interfaces/interface[name=port/1]/state/counters/in-octets` with device
+timestamp `observed_at_unix_nano` and typed cumulative `uint64` counter maps
+through binary `MetricBatch` into the existing `timeseries_metrics` table
+with `metric_type = "gnmi"`, `metric_name = "gnmi.interface.in_octets"`,
+`device_id`, `interface = "port/1"`, and the exact decimal `raw_value` in
+metadata. No new metric schema or direct database write path is added.
+
+Later UI and query stages add `gnmi` as a telemetry source on existing
+`Device details > Interfaces` charts, favorites, and interface drilldown
+through the shared authorized HTTP/JSON API and SRQL rather than a
+LiveView-only query path. Because `InterfaceLive.MetricsQuery` currently
+selects `:snmp` or `:sysmon` by `if_index`, gNMI resolution matches the
+device-scoped `interface` tag to inventory interface identity only when the
+exact match is unambiguous and preserves slash-containing keys verbatim.
+Never invent an `ifIndex` for a gNMI series and never double-count SNMP and
+gNMI traffic for the same interface.
+
+Interface tables and charts label the active telemetry source and
+observation freshness. Inbound and outbound bits per second are derived at
+query time from exact cumulative counter deltas over positive elapsed device
+time, never inside the collector. Suppress rate computation across counter
+resets, gaps, reconnects, or source switches rather than fabricating zero or
+negative spikes. Render utilization only when trustworthy interface speed is
+present, and render MTU as a gauge. Acceptance for this stage includes
+user-visible query and graph parity checks comparing decoded JetStream
+`MetricBatch` payloads, persisted `timeseries_metrics` rows, SRQL responses,
+and rendered `Device details > Interfaces` charts.
+
+## 8. Reproducible synthetic capacity validation
+
+Before publishing production sizing guidance, measure capacity with
+published, reproducible synthetic workloads rather than private or live
+system data. Size offered load as
+`points/s = devices * interfaces * sampled leaves / period`, plus an explicit
+burst and `ON_CHANGE` allowance.
+
+Scale measurements in isolated stages so each bottleneck is observable on
+its own:
+1. Measure devices per worker and per independent collector process.
+2. Measure independent collectors per JetStream deployment under real
+   `PubAck` confirmation, configured batch size, file storage, and
+   replication.
+3. Isolate the telemetry writer, StarRocks warehouse, CNPG fallback, and
+   concurrent SRQL graph load separately.
+
+Report sustained throughput, p99 end-to-end latency, drops, consumer lag and
+backlog, catch-up time across outage and recovery, storage growth,
+retention, compaction impact, and concurrent query latency. Define working
+capacity as the largest repeated run with zero loss and no growing lag
+within a stated latency budget, and publish headroom alongside observed
+limits. This specification records the validation plan only and does not
+claim a production sizing result.
+
+Apply dimension and interval budgets, batching, rollups, or retention tuning
+before architectural changes. Keep JetStream-first ingestion and the
+exclusive telemetry backend (StarRocks when enabled, CNPG otherwise). Any
+alternate broker or store requires separately approved evidence of a proven
+bottleneck plus equivalent replay, durability, observability, and
+authorization guarantees.
+
+## 9. Rollout and rollback
 
 Deploy the compatible writer and reconciled grants first. Enable one
 assignment, confirm fresh target-specific rows through SRQL and the active

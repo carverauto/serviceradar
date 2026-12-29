@@ -55,6 +55,7 @@ pub fn parse(frame: &[u8]) -> Parsed<Response<'_>> {
             3 if field.uint()? == 1 => once(&mut response, Response::Sync)?,
             3 => return Err("invalid sync response"),
             4 => return Err("gNMI error response"),
+            5 => return Err("unsupported gNMI extension"),
             _ => {}
         }
     }
@@ -423,6 +424,36 @@ mod tests {
         assert_eq!(
             parse(&frame(Body::Update(mixed))),
             Err("unsupported delete notification")
+        );
+
+        let sync_malformed_ext = [0x18, 0x01, 0x2a, 0x01, 0xff];
+        assert_eq!(
+            parse(&sync_malformed_ext),
+            Err("unsupported gNMI extension")
+        );
+
+        let mut sample_malformed_ext = frame(Body::Update(observation(
+            "test/3",
+            "in-octets",
+            2,
+            Value::UintVal(7),
+        )));
+        sample_malformed_ext.extend_from_slice(&[0x2a, 0x01, 0xff]);
+        assert_eq!(
+            parse(&sample_malformed_ext),
+            Err("unsupported gNMI extension")
+        );
+
+        let mut sample_wrong_wire_ext = frame(Body::Update(observation(
+            "test/3",
+            "in-octets",
+            2,
+            Value::UintVal(7),
+        )));
+        sample_wrong_wire_ext.extend_from_slice(&[0x28, 0x01]);
+        assert_eq!(
+            parse(&sample_wrong_wire_ext),
+            Err("unsupported gNMI extension")
         );
     }
 
