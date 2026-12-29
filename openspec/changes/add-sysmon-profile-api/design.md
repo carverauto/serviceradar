@@ -57,11 +57,12 @@ without printing credentials.
 
 ## One-host acceptance check
 
-Use a synthetic environment with two devices, one for a host and one for
-a bundled agent. Preview `in:devices uid:"sr:00000000-0000-4000-8000-000000000001"`.
-Verify exact matched device UID parity between preview and Sysmon compiler
-resolution: exactly one match, matching only the host device UID while
-excluding the bundled agent UID. Save that selector with CPU, memory, disk and
+Use two synthetic devices with distinct UIDs for a native NAS host and its
+bundled agent. Preview `in:devices uid:"sr:00000000-0000-4000-8000-000000000001"`
+using the host UID and expect a count of one. In the shared service test,
+compare the matched UIDs before preview reduces them to a count. Both preview
+and the Sysmon compiler must match only the host UID.
+Save that selector with CPU, memory, disk and
 network enabled, process collection disabled and a 30-second interval. Confirm
 the bundled agent device remains unassigned. Check telemetry by agent and
 observation time after configuration delivery, independently of its heartbeat.
