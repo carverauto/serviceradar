@@ -54,7 +54,8 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRule do
       {:id, "remote_access_desktop_targets_credential_rule_id_fkey", "credential_rule_in_use"},
       {:id, "declarative_check_credential_bindings_credential_rule_id_fkey",
        "credential_rule_in_use"},
-      {:id, "installed_solution_pack_bindings_credential_rule_fkey", "credential_rule_in_use"}
+      {:id, "installed_solution_pack_bindings_credential_rule_fkey", "credential_rule_in_use"},
+      {:id, "gnmi_profiles_credential_rule_id_fkey", "credential_rule_in_use"}
     ]
 
     references do
@@ -232,7 +233,7 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRule do
     attribute :scope_type, :atom do
       allow_nil? false
       public? true
-      constraints one_of: [:agent, :gateway, :partition]
+      constraints one_of: [:agent, :gateway, :partition, :device, :pool]
     end
 
     attribute :scope_value, :string do

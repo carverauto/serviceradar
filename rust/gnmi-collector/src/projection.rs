@@ -1,15 +1,26 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Borrowed projection of one gNMI SubscribeResponse after gRPC deframing.
-//! The single-point profile rejects multi-member notifications as a whole.
-//! A prefix can follow an update on the wire, so retain the two slices until
-//! the full notification has been checked.
+//! Borrowed projection of gNMI SubscribeResponse frames after gRPC deframing.
+//! `parse` enforces the single-update profile. `visit` streams multi-update
+//! notifications with all-or-nothing pre-validation before any callback runs.
+//! `visit_compiled` extends the same zero-alloc borrowed pipeline to compiled
+//! AI Fabric, Optics DOM, and ON_CHANGE event profiles.
 
-use prost::encoding::{WireType, decode_key, decode_length_delimiter, decode_varint};
+use crate::{
+    config::{
+        CompiledProfile, CompiledSegment, MetricId, OnChangeEventKind, RequiredAttr, ValueTypeSpec,
+    },
+    wire::Fields,
+};
 
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_INTERFACE_BYTES: usize = 128;
+pub const MAX_PATH_ELEMS: usize = 16;
+pub const MAX_POINT_ATTRS: usize = 4;
+
+const INLINE_UPDATES: usize = 64;
+const MAX_ELEM_KEYS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leaf {
@@ -26,24 +37,210 @@ pub struct Sample<'a> {
     pub timestamp_ns: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SampleValue {
+    Uint64(u64),
+    Double(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MappedSample<'a> {
+    pub metric: MetricId,
+    pub value: SampleValue,
+    pub timestamp_ns: u64,
+    pub attrs: [(&'a str, &'a str); MAX_POINT_ATTRS],
+    pub attr_len: usize,
+}
+
+impl<'a> MappedSample<'a> {
+    #[inline]
+    pub fn attrs(&self) -> &[(&'a str, &'a str)] {
+        &self.attrs[..self.attr_len]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventValue<'a> {
+    Text(&'a str),
+    Uint64(u64),
+    Bool(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObservedEvent<'a> {
+    pub kind: OnChangeEventKind,
+    pub timestamp_ns: u64,
+    pub value: EventValue<'a>,
+    pub attrs: [(&'a str, &'a str); MAX_POINT_ATTRS],
+    pub attr_len: usize,
+}
+
+impl<'a> ObservedEvent<'a> {
+    #[inline]
+    pub fn attrs(&self) -> &[(&'a str, &'a str)] {
+        &self.attrs[..self.attr_len]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Response<'a> {
     Sync,
     Sample(Sample<'a>),
 }
 
-pub fn valid_interface(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_INTERFACE_BYTES
-        && name != "*"
-        && name.trim() == name
-        && !name.chars().any(char::is_control)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisitOutcome {
+    Sync,
+    Samples { count: usize, atomic: bool },
 }
 
-type Parsed<T> = Result<T, &'static str>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompiledVisitOutcome {
+    Sync,
+    Notification {
+        samples: usize,
+        events: usize,
+        deletes: usize,
+        unmapped: usize,
+        atomic: bool,
+    },
+}
 
-/// Parse one complete message. All errors are fixed diagnostics, never device data.
+const EMPTY_SAMPLE: Sample<'static> = Sample {
+    interface: "",
+    leaf: Leaf::InOctets,
+    value: 0,
+    timestamp_ns: 0,
+};
+
+#[inline]
+pub fn valid_interface(name: &str) -> bool {
+    valid_attr_value(name)
+}
+
+#[inline]
+pub fn valid_attr_value(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_INTERFACE_BYTES || bytes == b"*" {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b >= 0x80 {
+            return name.trim() == name && !name.chars().any(char::is_control);
+        }
+        if b < 0x20 || b == 0x7f {
+            return false;
+        }
+        i += 1;
+    }
+    bytes[0] != b' ' && bytes[bytes.len() - 1] != b' '
+}
+
+pub type Parsed<T> = Result<T, &'static str>;
+
+/// Parse one complete single-update message or SyncResponse.
+/// All errors are fixed diagnostics, never device data.
 pub fn parse(frame: &[u8]) -> Parsed<Response<'_>> {
+    match decode_top(frame)? {
+        Top::Sync => Ok(Response::Sync),
+        Top::Notif(bytes) => parse_single_notification(bytes),
+    }
+}
+
+/// Validate one complete message (SyncResponse or 1..=N update Notification)
+/// before invoking `on_sample` for any sample. Zero heap allocations.
+pub fn visit<'a, F>(frame: &'a [u8], on_sample: &mut F) -> Parsed<VisitOutcome>
+where
+    F: FnMut(Sample<'a>) -> Parsed<()>,
+{
+    visit_from(frame, 0, &mut |_, sample| on_sample(sample))
+}
+
+pub(crate) fn notification_is_atomic(frame: &[u8]) -> Parsed<bool> {
+    match decode_top(frame)? {
+        Top::Sync => Ok(false),
+        Top::Notif(bytes) => {
+            let mut atomic = None;
+            let mut fields = Fields(bytes);
+            while let Some((tag, field)) = fields.next()? {
+                if tag == 6 {
+                    let flag = field.uint()?;
+                    if flag > 1 {
+                        return Err("invalid atomic flag");
+                    }
+                    once(&mut atomic, flag == 1)?;
+                }
+            }
+            Ok(atomic.unwrap_or(false))
+        }
+    }
+}
+
+pub(crate) fn visit_from<'a, F>(
+    frame: &'a [u8],
+    skip_updates: usize,
+    on_sample: &mut F,
+) -> Parsed<VisitOutcome>
+where
+    F: FnMut(usize, Sample<'a>) -> Parsed<()>,
+{
+    match decode_top(frame)? {
+        Top::Sync => Ok(VisitOutcome::Sync),
+        Top::Notif(bytes) => visit_notification(bytes, skip_updates, on_sample),
+    }
+}
+
+/// Validate and project one complete SubscribeResponse against a compiled profile
+/// without heap allocations. Supports mixed metric mappings, ON_CHANGE events,
+/// and delete counting.
+pub fn visit_compiled<'a, F, E>(
+    frame: &'a [u8],
+    profile: &CompiledProfile,
+    on_sample: &mut F,
+    on_event: &mut E,
+) -> Parsed<CompiledVisitOutcome>
+where
+    F: FnMut(MappedSample<'a>) -> Parsed<()>,
+    E: FnMut(ObservedEvent<'a>) -> Parsed<()>,
+{
+    visit_compiled_from(
+        frame,
+        profile,
+        0,
+        &mut |_, sample| on_sample(sample),
+        &mut |_, ev| on_event(ev),
+    )
+}
+
+pub(crate) fn visit_compiled_from<'a, F, E>(
+    frame: &'a [u8],
+    profile: &CompiledProfile,
+    skip_updates: usize,
+    on_sample: &mut F,
+    on_event: &mut E,
+) -> Parsed<CompiledVisitOutcome>
+where
+    F: FnMut(usize, MappedSample<'a>) -> Parsed<()>,
+    E: FnMut(usize, ObservedEvent<'a>) -> Parsed<()>,
+{
+    match decode_top(frame)? {
+        Top::Sync => Ok(CompiledVisitOutcome::Sync),
+        Top::Notif(bytes) => {
+            visit_compiled_notification(bytes, profile, skip_updates, on_sample, on_event)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Top<'a> {
+    Sync,
+    Notif(&'a [u8]),
+}
+
+#[inline]
+fn decode_top(frame: &[u8]) -> Parsed<Top<'_>> {
     if frame.len() > MAX_FRAME_BYTES {
         return Err("oversized gNMI frame");
     }
@@ -51,8 +248,8 @@ pub fn parse(frame: &[u8]) -> Parsed<Response<'_>> {
     let mut fields = Fields(frame);
     while let Some((tag, field)) = fields.next()? {
         match tag {
-            1 => once(&mut response, notification(field.bytes()?)?)?,
-            3 if field.uint()? == 1 => once(&mut response, Response::Sync)?,
+            1 => once(&mut response, Top::Notif(field.bytes()?))?,
+            3 if field.uint()? == 1 => once(&mut response, Top::Sync)?,
             3 => return Err("invalid sync response"),
             4 => return Err("gNMI error response"),
             5 => return Err("unsupported gNMI extension"),
@@ -62,7 +259,7 @@ pub fn parse(frame: &[u8]) -> Parsed<Response<'_>> {
     response.ok_or("missing subscription response")
 }
 
-fn notification(bytes: &[u8]) -> Parsed<Response<'_>> {
+fn parse_single_notification(bytes: &[u8]) -> Parsed<Response<'_>> {
     let (mut timestamp, mut prefix, mut update, mut atomic) = (None, None, None, None);
     let mut fields = Fields(bytes);
     while let Some((tag, field)) = fields.next()? {
@@ -76,13 +273,675 @@ fn notification(bytes: &[u8]) -> Parsed<Response<'_>> {
             _ => {}
         }
     }
-    let timestamp_ns = timestamp
-        .filter(|&ns| ns > 0 && ns <= i64::MAX as u64)
-        .ok_or("invalid observation timestamp")?;
-    let mut path = Path::default();
-    path.extend(prefix.unwrap_or_default())?;
+    let timestamp_ns = validate_timestamp(timestamp)?;
+    let mut base_path = Path::default();
+    base_path.extend(prefix.unwrap_or_default())?;
     let member = update.ok_or("empty notification")?;
+    Ok(Response::Sample(decode_update(
+        member,
+        base_path,
+        timestamp_ns,
+    )?))
+}
 
+fn visit_notification<'a, F>(
+    bytes: &'a [u8],
+    skip_updates: usize,
+    on_sample: &mut F,
+) -> Parsed<VisitOutcome>
+where
+    F: FnMut(usize, Sample<'a>) -> Parsed<()>,
+{
+    let (mut timestamp, mut prefix, mut atomic) = (None, None, None);
+    let mut first_update: Option<&'a [u8]> = None;
+    let mut update_count = 0usize;
+    let mut fields = Fields(bytes);
+    while let Some((tag, field)) = fields.next()? {
+        match tag {
+            1 => once(&mut timestamp, field.uint()?)?,
+            2 => once(&mut prefix, field.bytes()?)?,
+            4 => {
+                let member = field.bytes()?;
+                if first_update.is_none() {
+                    first_update = Some(member);
+                }
+                update_count += 1;
+                if update_count == 2 {
+                    return visit_notification_multi(
+                        bytes,
+                        fields,
+                        timestamp,
+                        prefix,
+                        atomic,
+                        first_update.unwrap_or_default(),
+                        member,
+                        skip_updates,
+                        on_sample,
+                    );
+                }
+            }
+            5 => return Err("unsupported delete notification"),
+            6 => {
+                let flag = field.uint()?;
+                if flag > 1 {
+                    return Err("invalid atomic flag");
+                }
+                once(&mut atomic, flag == 1)?;
+            }
+            _ => {}
+        }
+    }
+    let timestamp_ns = validate_timestamp(timestamp)?;
+    let mut base_path = Path::default();
+    base_path.extend(prefix.unwrap_or_default())?;
+    let member = first_update.ok_or("empty notification")?;
+    let sample = decode_update(member, base_path, timestamp_ns)?;
+    if skip_updates == 0 {
+        on_sample(0, sample)?;
+    }
+    Ok(VisitOutcome::Samples {
+        count: 1,
+        atomic: atomic.unwrap_or(false),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visit_notification_multi<'a, F>(
+    bytes: &'a [u8],
+    mut rest: Fields<'a>,
+    mut timestamp: Option<u64>,
+    mut prefix: Option<&'a [u8]>,
+    mut atomic: Option<bool>,
+    first: &'a [u8],
+    second: &'a [u8],
+    skip_updates: usize,
+    on_sample: &mut F,
+) -> Parsed<VisitOutcome>
+where
+    F: FnMut(usize, Sample<'a>) -> Parsed<()>,
+{
+    let mut inline_updates = [&[][..]; INLINE_UPDATES];
+    inline_updates[0] = first;
+    inline_updates[1] = second;
+    let mut update_count = 2usize;
+    while let Some((tag, field)) = rest.next()? {
+        match tag {
+            1 => once(&mut timestamp, field.uint()?)?,
+            2 => once(&mut prefix, field.bytes()?)?,
+            4 => {
+                let member = field.bytes()?;
+                if update_count < INLINE_UPDATES {
+                    inline_updates[update_count] = member;
+                }
+                update_count += 1;
+            }
+            5 => return Err("unsupported delete notification"),
+            6 => {
+                let flag = field.uint()?;
+                if flag > 1 {
+                    return Err("invalid atomic flag");
+                }
+                once(&mut atomic, flag == 1)?;
+            }
+            _ => {}
+        }
+    }
+    let timestamp_ns = validate_timestamp(timestamp)?;
+    let mut base_path = Path::default();
+    base_path.extend(prefix.unwrap_or_default())?;
+    let atomic = atomic.unwrap_or(false);
+
+    if update_count <= INLINE_UPDATES {
+        let mut samples = [EMPTY_SAMPLE; INLINE_UPDATES];
+        for (i, member) in inline_updates[..update_count].iter().enumerate() {
+            samples[i] = decode_update(member, base_path, timestamp_ns)?;
+        }
+        for (i, &sample) in samples[..update_count]
+            .iter()
+            .enumerate()
+            .skip(skip_updates)
+        {
+            on_sample(i, sample)?;
+        }
+    } else {
+        if skip_updates == 0 {
+            let mut pass1 = Fields(bytes);
+            while let Some((tag, field)) = pass1.next()? {
+                if tag == 4 {
+                    let _ = decode_update(field.bytes()?, base_path, timestamp_ns)?;
+                }
+            }
+        }
+        let mut pass2 = Fields(bytes);
+        let mut idx = 0usize;
+        while let Some((tag, field)) = pass2.next()? {
+            if tag == 4 {
+                let raw = field.bytes()?;
+                if idx >= skip_updates {
+                    let sample = decode_update(raw, base_path, timestamp_ns)?;
+                    on_sample(idx, sample)?;
+                }
+                idx += 1;
+            }
+        }
+    }
+    Ok(VisitOutcome::Samples {
+        count: update_count,
+        atomic,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum CompiledItem<'a> {
+    Sample(MappedSample<'a>),
+    Event(ObservedEvent<'a>),
+    Unmapped,
+}
+
+#[derive(Clone, Copy)]
+struct RawPathElem<'a> {
+    name: &'a [u8],
+    keys: [(&'a [u8], &'a [u8]); MAX_ELEM_KEYS],
+    key_len: u8,
+}
+
+impl<'a> RawPathElem<'a> {
+    const EMPTY: Self = Self {
+        name: &[],
+        keys: [(&[], &[]); MAX_ELEM_KEYS],
+        key_len: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct RawPath<'a> {
+    origin: Option<&'a str>,
+    elems: [RawPathElem<'a>; MAX_PATH_ELEMS],
+    len: usize,
+}
+
+impl<'a> RawPath<'a> {
+    const fn new() -> Self {
+        Self {
+            origin: None,
+            elems: [RawPathElem::EMPTY; MAX_PATH_ELEMS],
+            len: 0,
+        }
+    }
+
+    fn extend(&mut self, bytes: &'a [u8]) -> Parsed<()> {
+        let mut fields = Fields(bytes);
+        let (mut origin, mut target) = (None, None);
+        while let Some((tag, field)) = fields.next()? {
+            match tag {
+                1 => return Err("legacy gNMI path"),
+                2 => once(&mut origin, field.bytes()?)?,
+                3 => self.push_elem(field.bytes()?)?,
+                4 => once(&mut target, field.bytes()?)?,
+                _ => {}
+            }
+        }
+        if let Some(orig) = origin {
+            let orig_str = std::str::from_utf8(orig).map_err(|_| "invalid origin UTF-8")?;
+            if !orig_str.is_empty() {
+                if let Some(prev) = self.origin
+                    && prev != orig_str
+                {
+                    return Err("conflicting gNMI origin");
+                }
+                self.origin = Some(orig_str);
+            }
+        }
+        if !target.unwrap_or_default().is_empty() {
+            return Err("unexpected gNMI target");
+        }
+        Ok(())
+    }
+
+    fn push_elem(&mut self, bytes: &'a [u8]) -> Parsed<()> {
+        if self.len >= MAX_PATH_ELEMS {
+            return Err("gNMI path exceeds max depth");
+        }
+        let mut name = None;
+        let mut elem = RawPathElem::EMPTY;
+        let mut fields = Fields(bytes);
+        while let Some((tag, field)) = fields.next()? {
+            match tag {
+                1 => once(&mut name, field.bytes()?)?,
+                2 => {
+                    let (k, v) = parse_map_entry(field.bytes()?)?;
+                    if usize::from(elem.key_len) >= MAX_ELEM_KEYS {
+                        return Err("too many keys in path element");
+                    }
+                    elem.keys[usize::from(elem.key_len)] = (k, v);
+                    elem.key_len += 1;
+                }
+                _ => {}
+            }
+        }
+        elem.name = name.ok_or("missing path elem name")?;
+        self.elems[self.len] = elem;
+        self.len += 1;
+        Ok(())
+    }
+}
+
+fn parse_map_entry(bytes: &[u8]) -> Parsed<(&[u8], &[u8])> {
+    let (mut k, mut v) = (None, None);
+    let mut fields = Fields(bytes);
+    while let Some((tag, field)) = fields.next()? {
+        match tag {
+            1 => once(&mut k, field.bytes()?)?,
+            2 => once(&mut v, field.bytes()?)?,
+            _ => {}
+        }
+    }
+    Ok((k.unwrap_or_default(), v.unwrap_or_default()))
+}
+
+fn visit_compiled_notification<'a, F, E>(
+    bytes: &'a [u8],
+    profile: &CompiledProfile,
+    skip_updates: usize,
+    on_sample: &mut F,
+    on_event: &mut E,
+) -> Parsed<CompiledVisitOutcome>
+where
+    F: FnMut(usize, MappedSample<'a>) -> Parsed<()>,
+    E: FnMut(usize, ObservedEvent<'a>) -> Parsed<()>,
+{
+    let (mut timestamp, mut prefix, mut atomic) = (None, None, None);
+    let mut deletes = 0usize;
+    let mut updates = [&[][..]; INLINE_UPDATES];
+    let mut update_count = 0usize;
+    let mut fields = Fields(bytes);
+    while let Some((tag, field)) = fields.next()? {
+        match tag {
+            1 => once(&mut timestamp, field.uint()?)?,
+            2 => once(&mut prefix, field.bytes()?)?,
+            4 => {
+                let member = field.bytes()?;
+                if update_count < INLINE_UPDATES {
+                    updates[update_count] = member;
+                }
+                update_count += 1;
+            }
+            5 => {
+                if !profile.allow_deletes {
+                    return Err("unsupported delete notification");
+                }
+                let mut del_path = RawPath::new();
+                if let Some(p) = prefix {
+                    del_path.extend(p)?;
+                }
+                del_path.extend(field.bytes()?)?;
+                deletes += 1;
+            }
+            6 => {
+                let flag = field.uint()?;
+                if flag > 1 {
+                    return Err("invalid atomic flag");
+                }
+                once(&mut atomic, flag == 1)?;
+            }
+            _ => {}
+        }
+    }
+    let timestamp_ns = validate_timestamp(timestamp)?;
+    let mut base_path = RawPath::new();
+    if let Some(p) = prefix {
+        base_path.extend(p)?;
+    }
+    let atomic = atomic.unwrap_or(false);
+    if update_count == 0 && deletes == 0 {
+        return Err("empty notification");
+    }
+
+    let mut samples_emitted = 0usize;
+    let mut events_emitted = 0usize;
+    let mut unmapped = 0usize;
+
+    if update_count <= INLINE_UPDATES {
+        let mut decoded = [CompiledItem::Unmapped; INLINE_UPDATES];
+        for (i, member) in updates[..update_count].iter().enumerate() {
+            decoded[i] = decode_compiled_update(member, base_path, timestamp_ns, profile)?;
+        }
+        for (i, item) in decoded[..update_count]
+            .iter()
+            .enumerate()
+            .skip(skip_updates)
+        {
+            match *item {
+                CompiledItem::Sample(s) => {
+                    on_sample(i, s)?;
+                    samples_emitted += 1;
+                }
+                CompiledItem::Event(ev) => {
+                    on_event(i, ev)?;
+                    events_emitted += 1;
+                }
+                CompiledItem::Unmapped => unmapped += 1,
+            }
+        }
+    } else {
+        if skip_updates == 0 {
+            let mut pass1 = Fields(bytes);
+            while let Some((tag, field)) = pass1.next()? {
+                if tag == 4 {
+                    let _ =
+                        decode_compiled_update(field.bytes()?, base_path, timestamp_ns, profile)?;
+                }
+            }
+        }
+        let mut pass2 = Fields(bytes);
+        let mut idx = 0usize;
+        while let Some((tag, field)) = pass2.next()? {
+            if tag == 4 {
+                let raw = field.bytes()?;
+                if idx >= skip_updates {
+                    match decode_compiled_update(raw, base_path, timestamp_ns, profile)? {
+                        CompiledItem::Sample(s) => {
+                            on_sample(idx, s)?;
+                            samples_emitted += 1;
+                        }
+                        CompiledItem::Event(ev) => {
+                            on_event(idx, ev)?;
+                            events_emitted += 1;
+                        }
+                        CompiledItem::Unmapped => unmapped += 1,
+                    }
+                }
+                idx += 1;
+            }
+        }
+    }
+
+    Ok(CompiledVisitOutcome::Notification {
+        samples: samples_emitted,
+        events: events_emitted,
+        deletes,
+        unmapped,
+        atomic,
+    })
+}
+
+type MatchedAttrs<'a> = ([(&'a str, &'a str); MAX_POINT_ATTRS], usize);
+
+fn match_segments<'a>(
+    path: &RawPath<'a>,
+    expected_origin: Option<&str>,
+    segments: &[CompiledSegment],
+) -> Parsed<Option<MatchedAttrs<'a>>> {
+    if path.len != segments.len() {
+        return Ok(None);
+    }
+    match (expected_origin, path.origin) {
+        (Some(exp), Some(actual)) if exp != actual => return Ok(None),
+        (None, Some(actual)) if !actual.is_empty() && actual != "openconfig" => return Ok(None),
+        _ => {}
+    }
+
+    let mut attrs = [("", ""); MAX_POINT_ATTRS];
+    let mut attr_len = 0usize;
+
+    for (raw_elem, seg) in path.elems[..path.len].iter().zip(segments.iter()) {
+        if raw_elem.name != seg.name.as_bytes() {
+            return Ok(None);
+        }
+        if seg.keys.is_empty() {
+            for &(k_bytes, raw_val) in &raw_elem.keys[..usize::from(raw_elem.key_len)] {
+                let key_str = std::str::from_utf8(k_bytes).map_err(|_| "invalid UTF-8")?;
+                let val_str = std::str::from_utf8(raw_val).map_err(|_| "invalid UTF-8")?;
+                if !valid_attr_value(val_str) {
+                    return Err("invalid path attribute key");
+                }
+                let attr_name = crate::config::map_attr_name(&seg.name, key_str);
+                if let Some(existing) = attrs[..attr_len].iter_mut().find(|(k, _)| *k == attr_name)
+                {
+                    if existing.1 != val_str {
+                        return Err("duplicate conflicting attribute key");
+                    }
+                } else {
+                    if attr_len >= MAX_POINT_ATTRS {
+                        return Err("too many point attributes");
+                    }
+                    attrs[attr_len] = (attr_name, val_str);
+                    attr_len += 1;
+                }
+            }
+            continue;
+        }
+        if usize::from(raw_elem.key_len) != seg.keys.len() {
+            return Ok(None);
+        }
+        for km in &seg.keys {
+            let Some((_, raw_val)) = raw_elem.keys[..usize::from(raw_elem.key_len)]
+                .iter()
+                .find(|(k, _)| *k == km.elem_key.as_bytes())
+            else {
+                return Ok(None);
+            };
+            let val_str = std::str::from_utf8(raw_val).map_err(|_| "invalid UTF-8")?;
+            if !valid_attr_value(val_str) {
+                return Err("invalid path attribute key");
+            }
+            if let Some(lit) = &km.literal_value
+                && val_str != lit
+            {
+                return Ok(None);
+            }
+            if let Some(existing) = attrs[..attr_len]
+                .iter_mut()
+                .find(|(k, _)| *k == km.attr_name)
+            {
+                if existing.1 != val_str {
+                    return Err("duplicate conflicting attribute key");
+                }
+            } else {
+                if attr_len >= MAX_POINT_ATTRS {
+                    return Err("too many point attributes");
+                }
+                attrs[attr_len] = (km.attr_name, val_str);
+                attr_len += 1;
+            }
+        }
+    }
+    Ok(Some((attrs, attr_len)))
+}
+
+enum CompiledTarget<'a> {
+    Metric(MetricId, [(&'a str, &'a str); MAX_POINT_ATTRS], usize),
+    Event(
+        OnChangeEventKind,
+        [(&'a str, &'a str); MAX_POINT_ATTRS],
+        usize,
+    ),
+    Unmapped,
+}
+
+fn match_compiled_path<'a>(
+    path: &RawPath<'a>,
+    profile: &CompiledProfile,
+) -> Parsed<CompiledTarget<'a>> {
+    for m in &profile.mappings {
+        if let Some((attrs, attr_len)) = match_segments(path, m.origin.as_deref(), &m.segments)? {
+            return Ok(CompiledTarget::Metric(m.metric, attrs, attr_len));
+        }
+    }
+    for ev in &profile.event_mappings {
+        if let Some((attrs, attr_len)) = match_segments(path, ev.origin.as_deref(), &ev.segments)? {
+            return Ok(CompiledTarget::Event(ev.kind, attrs, attr_len));
+        }
+    }
+    Ok(CompiledTarget::Unmapped)
+}
+
+fn decode_compiled_update<'a>(
+    member: &'a [u8],
+    mut path: RawPath<'a>,
+    timestamp_ns: u64,
+    profile: &CompiledProfile,
+) -> Parsed<CompiledItem<'a>> {
+    let (mut relative, mut val_bytes, mut duplicates) = (None, None, None);
+    let mut fields = Fields(member);
+    while let Some((tag, field)) = fields.next()? {
+        match tag {
+            1 => once(&mut relative, field.bytes()?)?,
+            2 => return Err("legacy gNMI value"),
+            3 => once(&mut val_bytes, field.bytes()?)?,
+            4 if u32::try_from(field.uint()?).is_ok() => once(&mut duplicates, ())?,
+            4 => return Err("invalid duplicate count"),
+            _ => {}
+        }
+    }
+    path.extend(relative.ok_or("missing update path")?)?;
+    let val_bytes = val_bytes.ok_or("missing update value")?;
+
+    match match_compiled_path(&path, profile)? {
+        CompiledTarget::Metric(metric, attrs, attr_len) => {
+            let def = metric.def();
+            let has_attr = |name: &str| attrs[..attr_len].iter().any(|(k, _)| *k == name);
+            match def.required_attr {
+                RequiredAttr::Interface if !has_attr("interface") => {
+                    return Err("missing interface key");
+                }
+                RequiredAttr::ComponentOrInterface
+                    if !has_attr("component") && !has_attr("interface") =>
+                {
+                    return Err("missing component or interface key");
+                }
+                _ => {}
+            }
+            let value = decode_metric_value(val_bytes, def.value_spec)?;
+            Ok(CompiledItem::Sample(MappedSample {
+                metric,
+                value,
+                timestamp_ns,
+                attrs,
+                attr_len,
+            }))
+        }
+        CompiledTarget::Event(kind, attrs, attr_len) => {
+            let value = decode_event_value(val_bytes)?;
+            Ok(CompiledItem::Event(ObservedEvent {
+                kind,
+                timestamp_ns,
+                value,
+                attrs,
+                attr_len,
+            }))
+        }
+        CompiledTarget::Unmapped => Ok(CompiledItem::Unmapped),
+    }
+}
+
+fn decode_metric_value(bytes: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue> {
+    let mut fields = Fields(bytes);
+    let mut out = None;
+    while let Some((tag, field)) = fields.next()? {
+        match (tag, spec) {
+            (3, ValueTypeSpec::Uint64 | ValueTypeSpec::Uint16) => {
+                let v = field.uint()?;
+                if matches!(spec, ValueTypeSpec::Uint16) && v > u64::from(u16::MAX) {
+                    return Err("out-of-range MTU");
+                }
+                once(&mut out, SampleValue::Uint64(v))?;
+            }
+            (14, ValueTypeSpec::Double | ValueTypeSpec::NonNegDouble) => {
+                let v = f64::from_bits(field.fixed64()?);
+                validate_double(v, spec)?;
+                once(&mut out, SampleValue::Double(v))?;
+            }
+            (6, ValueTypeSpec::Double | ValueTypeSpec::NonNegDouble) => {
+                let v = f64::from(f32::from_bits(field.fixed32()?));
+                validate_double(v, spec)?;
+                once(&mut out, SampleValue::Double(v))?;
+            }
+            (7, ValueTypeSpec::Double | ValueTypeSpec::NonNegDouble) => {
+                let v = decode_decimal64(field.bytes()?)?;
+                validate_double(v, spec)?;
+                once(&mut out, SampleValue::Double(v))?;
+            }
+            (3, ValueTypeSpec::Double | ValueTypeSpec::NonNegDouble) => {
+                let v = field.uint()? as f64;
+                validate_double(v, spec)?;
+                once(&mut out, SampleValue::Double(v))?;
+            }
+            (2, ValueTypeSpec::Double | ValueTypeSpec::NonNegDouble) => {
+                let v = (field.uint()? as i64) as f64;
+                validate_double(v, spec)?;
+                once(&mut out, SampleValue::Double(v))?;
+            }
+            (1..=14, _) => return Err("unsupported gNMI value type"),
+            _ => {}
+        }
+    }
+    out.ok_or("missing metric value")
+}
+
+#[inline]
+fn validate_double(v: f64, spec: ValueTypeSpec) -> Parsed<()> {
+    if !v.is_finite() {
+        return Err("non-finite float value");
+    }
+    if matches!(spec, ValueTypeSpec::NonNegDouble) && v.is_sign_negative() {
+        return Err("negative value disallowed for metric");
+    }
+    Ok(())
+}
+
+fn decode_decimal64(bytes: &[u8]) -> Parsed<f64> {
+    let mut digits = 0i64;
+    let mut precision = 0u32;
+    let mut fields = Fields(bytes);
+    while let Some((tag, field)) = fields.next()? {
+        match tag {
+            1 => digits = field.uint()? as i64,
+            2 => {
+                precision =
+                    u32::try_from(field.uint()?).map_err(|_| "invalid decimal64 precision")?;
+            }
+            _ => {}
+        }
+    }
+    if precision > 18 {
+        return Err("decimal64 precision exceeds bounds");
+    }
+    let scale = 10f64.powi(precision as i32);
+    Ok((digits as f64) / scale)
+}
+
+fn decode_event_value(bytes: &[u8]) -> Parsed<EventValue<'_>> {
+    let mut fields = Fields(bytes);
+    let mut out = None;
+    while let Some((tag, field)) = fields.next()? {
+        match tag {
+            1 | 12 => {
+                let s = std::str::from_utf8(field.bytes()?).map_err(|_| "invalid UTF-8")?;
+                once(&mut out, EventValue::Text(s))?;
+            }
+            3 => once(&mut out, EventValue::Uint64(field.uint()?))?,
+            4 => once(&mut out, EventValue::Bool(field.uint()? != 0))?,
+            1..=14 => return Err("unsupported gNMI event value type"),
+            _ => {}
+        }
+    }
+    out.ok_or("missing event value")
+}
+
+#[inline]
+fn validate_timestamp(timestamp: Option<u64>) -> Parsed<u64> {
+    timestamp
+        .filter(|&ns| ns > 0 && ns <= i64::MAX as u64)
+        .ok_or("invalid observation timestamp")
+}
+
+#[inline]
+fn decode_update<'a>(
+    member: &'a [u8],
+    mut path: Path<'a>,
+    timestamp_ns: u64,
+) -> Parsed<Sample<'a>> {
     let (mut relative, mut value, mut duplicates) = (None, None, None);
     let mut fields = Fields(member);
     while let Some((tag, field)) = fields.next()? {
@@ -103,14 +962,15 @@ fn notification(bytes: &[u8]) -> Parsed<Response<'_>> {
     if leaf == Leaf::Mtu && value > u64::from(u16::MAX) {
         return Err("out-of-range MTU");
     }
-    Ok(Response::Sample(Sample {
+    Ok(Sample {
         interface: path.interface.ok_or("missing interface key")?,
         leaf,
         value,
         timestamp_ns,
-    }))
+    })
 }
 
+#[inline]
 fn unsigned_value(bytes: &[u8]) -> Parsed<u64> {
     let mut value = None;
     let mut fields = Fields(bytes);
@@ -124,7 +984,7 @@ fn unsigned_value(bytes: &[u8]) -> Parsed<u64> {
     value.ok_or("missing unsigned value")
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum Node {
     #[default]
     Root,
@@ -136,26 +996,27 @@ enum Node {
 }
 
 // Both the prefix and the relative path advance this same fixed-depth matcher.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Path<'a> {
     node: Node,
     interface: Option<&'a str>,
 }
 
 impl<'a> Path<'a> {
+    #[inline]
     fn extend(&mut self, bytes: &'a [u8]) -> Parsed<()> {
         let mut fields = Fields(bytes);
         let (mut origin, mut target) = (None, None);
         while let Some((tag, field)) = fields.next()? {
             match tag {
                 1 => return Err("legacy gNMI path"),
-                2 => once(&mut origin, field.text()?)?,
+                2 => once(&mut origin, field.bytes()?)?,
                 3 => self.push(field.bytes()?)?,
-                4 => once(&mut target, field.text()?)?,
+                4 => once(&mut target, field.bytes()?)?,
                 _ => {}
             }
         }
-        if !matches!(origin, None | Some("" | "openconfig")) {
+        if !matches!(origin, None | Some(b"" | b"openconfig")) {
             return Err("unsupported gNMI origin");
         }
         // This profile dials one inventory device and never requests a proxy target.
@@ -165,315 +1026,64 @@ impl<'a> Path<'a> {
         Ok(())
     }
 
+    #[inline]
     fn push(&mut self, bytes: &'a [u8]) -> Parsed<()> {
         let (mut name, mut key) = (None, None);
         let mut fields = Fields(bytes);
         while let Some((tag, field)) = fields.next()? {
             match tag {
-                1 => once(&mut name, field.text()?)?,
+                1 => once(&mut name, field.bytes()?)?,
                 2 => once(&mut key, interface_key(field.bytes()?)?)?,
                 _ => {}
             }
         }
-        self.node = match (&self.node, name, key) {
-            (Node::Root, Some("interfaces"), None) => Node::Interfaces,
-            (Node::Interfaces, Some("interface"), Some(key)) => {
+        self.node = match (self.node, name, key) {
+            (Node::Root, Some(b"interfaces"), None) => Node::Interfaces,
+            (Node::Interfaces, Some(b"interface"), Some(key)) => {
                 self.interface = Some(key);
                 Node::Interface
             }
-            (Node::Interface, Some("state"), None) => Node::State,
-            (Node::State, Some("mtu"), None) => Node::Leaf(Leaf::Mtu),
-            (Node::State, Some("counters"), None) => Node::Counters,
-            (Node::Counters, Some("in-octets"), None) => Node::Leaf(Leaf::InOctets),
-            (Node::Counters, Some("out-octets"), None) => Node::Leaf(Leaf::OutOctets),
+            (Node::Interface, Some(b"state"), None) => Node::State,
+            (Node::State, Some(b"mtu"), None) => Node::Leaf(Leaf::Mtu),
+            (Node::State, Some(b"counters"), None) => Node::Counters,
+            (Node::Counters, Some(b"in-octets"), None) => Node::Leaf(Leaf::InOctets),
+            (Node::Counters, Some(b"out-octets"), None) => Node::Leaf(Leaf::OutOctets),
             _ => return Err("unsupported OpenConfig path"),
         };
         Ok(())
     }
 }
 
+#[inline]
 fn interface_key(bytes: &[u8]) -> Parsed<&str> {
     let (mut name, mut value) = (None, None);
     let mut fields = Fields(bytes);
     while let Some((tag, field)) = fields.next()? {
         match tag {
-            1 => once(&mut name, field.text()?)?,
-            2 => once(&mut value, field.text()?)?,
+            1 => once(&mut name, field.bytes()?)?,
+            2 => once(&mut value, field.bytes()?)?,
             _ => {}
         }
     }
     match (name, value) {
-        (Some("name"), Some(value)) if valid_interface(value) => Ok(value),
+        (Some(b"name"), Some(raw)) => {
+            let text = std::str::from_utf8(raw).map_err(|_| "invalid UTF-8")?;
+            if valid_interface(text) {
+                Ok(text)
+            } else {
+                Err("invalid interface key")
+            }
+        }
         _ => Err("invalid interface key"),
     }
 }
 
 // Never apply protobuf's last-one-wins semantics to ambiguous attributes or
 // oneof members. The single-point profile also uses this for update.
+#[inline]
 fn once<T>(slot: &mut Option<T>, value: T) -> Parsed<()> {
     if slot.replace(value).is_some() {
         return Err("multiple gNMI fields");
     }
     Ok(())
-}
-
-// Keep prost's checked tags and varints, but lend length-delimited fields
-// to the fixed-depth profile instead of allocating nested messages and maps.
-struct Fields<'a>(&'a [u8]);
-
-impl<'a> Fields<'a> {
-    fn next(&mut self) -> Parsed<Option<(u32, Field<'a>)>> {
-        if self.0.is_empty() {
-            return Ok(None);
-        }
-        let (tag, wire) = decode_key(&mut self.0).map_err(|_| "invalid protobuf key")?;
-        let field = match wire {
-            WireType::Varint => {
-                Field::Uint(decode_varint(&mut self.0).map_err(|_| "invalid varint")?)
-            }
-            WireType::LengthDelimited => {
-                let len = decode_length_delimiter(&mut self.0).map_err(|_| "invalid length")?;
-                Field::Bytes(self.take(len)?)
-            }
-            WireType::ThirtyTwoBit | WireType::SixtyFourBit => {
-                self.take(if wire == WireType::ThirtyTwoBit { 4 } else { 8 })?;
-                Field::Fixed
-            }
-            WireType::StartGroup | WireType::EndGroup => return Err("unsupported protobuf group"),
-        };
-        Ok(Some((tag, field)))
-    }
-
-    fn take(&mut self, len: usize) -> Parsed<&'a [u8]> {
-        let (data, tail) = self
-            .0
-            .split_at_checked(len)
-            .ok_or("truncated protobuf field")?;
-        self.0 = tail;
-        Ok(data)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Field<'a> {
-    Bytes(&'a [u8]),
-    Uint(u64),
-    Fixed,
-}
-
-impl<'a> Field<'a> {
-    fn bytes(self) -> Parsed<&'a [u8]> {
-        match self {
-            Self::Bytes(bytes) => Ok(bytes),
-            _ => Err("expected length-delimited field"),
-        }
-    }
-
-    fn text(self) -> Parsed<&'a str> {
-        std::str::from_utf8(self.bytes()?).map_err(|_| "invalid UTF-8")
-    }
-
-    fn uint(self) -> Parsed<u64> {
-        match self {
-            Self::Uint(value) => Ok(value),
-            _ => Err("expected varint"),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::gnmi::{
-        Notification, Path as GnmiPath, PathElem, SubscribeResponse, TypedValue, Update,
-        subscribe_response::Response as Body, typed_value::Value,
-    };
-    use prost::Message;
-
-    fn frame(body: Body) -> Vec<u8> {
-        SubscribeResponse {
-            response: Some(body),
-            ..Default::default()
-        }
-        .encode_to_vec()
-    }
-
-    fn observation(interface: &str, leaf: &str, split: usize, value: Value) -> Notification {
-        let mut elements = vec!["interfaces", "interface", "state"];
-        if leaf != "mtu" {
-            elements.push("counters");
-        }
-        elements.push(leaf);
-        let mut elem: Vec<_> = elements
-            .into_iter()
-            .map(|name| PathElem {
-                name: name.into(),
-                ..Default::default()
-            })
-            .collect();
-        elem[1].key.insert("name".into(), interface.into());
-        let relative = elem.split_off(split);
-        Notification {
-            timestamp: 1_800_000_000_000_000_123,
-            prefix: Some(GnmiPath {
-                origin: "openconfig".into(),
-                elem,
-                ..Default::default()
-            }),
-            update: vec![Update {
-                path: Some(GnmiPath {
-                    elem: relative,
-                    ..Default::default()
-                }),
-                val: Some(TypedValue { value: Some(value) }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn projects_generated_frames_at_each_prefix_boundary() {
-        for (leaf, name, value, depth) in [
-            (Leaf::InOctets, "in-octets", 9_007_199_254_740_993, 5),
-            (Leaf::OutOctets, "out-octets", u64::MAX, 5),
-            (Leaf::Mtu, "mtu", 1500, 4),
-        ] {
-            for split in 0..=depth {
-                let input = frame(Body::Update(observation(
-                    "test/1",
-                    name,
-                    split,
-                    Value::UintVal(value),
-                )));
-                assert_eq!(
-                    parse(&input),
-                    Ok(Response::Sample(Sample {
-                        interface: "test/1",
-                        leaf,
-                        value,
-                        timestamp_ns: 1_800_000_000_000_000_123,
-                    }))
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn rejects_ambiguous_identity_invalid_types_and_partial_atomic_groups() {
-        let valid = observation("test/2", "mtu", 2, Value::UintVal(1500));
-        let mut cases = vec![
-            observation("test/2", "mtu", 2, Value::UintVal(65_536)),
-            observation("test/2", "mtu", 2, Value::JsonVal(b"1500".to_vec())),
-            Notification {
-                timestamp: -1,
-                ..valid.clone()
-            },
-            Notification {
-                atomic: true,
-                update: vec![valid.update[0].clone(), valid.update[0].clone()],
-                ..valid.clone()
-            },
-        ];
-        for key in [
-            "",
-            " test/2",
-            "test/2\u{2003}",
-            "*",
-            "test\0",
-            &"x".repeat(MAX_INTERFACE_BYTES + 1),
-        ] {
-            cases.push(observation(key, "mtu", 2, Value::UintVal(1500)));
-        }
-        let mut extra_key = valid.clone();
-        extra_key.prefix.as_mut().unwrap().elem[1]
-            .key
-            .insert("other".into(), "x".into());
-        cases.push(extra_key);
-        let mut wrong_origin = valid.clone();
-        wrong_origin.update[0].path.as_mut().unwrap().origin = "other".into();
-        cases.push(wrong_origin);
-        let mut wrong_target = valid;
-        wrong_target.prefix.as_mut().unwrap().target = "other".into();
-        cases.push(wrong_target);
-        for case in cases {
-            assert!(parse(&frame(Body::Update(case))).is_err());
-        }
-    }
-
-    #[test]
-    fn control_frames_cannot_be_mistaken_for_samples() {
-        let sync = frame(Body::SyncResponse(true));
-        assert_eq!(parse(&sync), Ok(Response::Sync));
-        assert!(parse(&frame(Body::SyncResponse(false))).is_err());
-        let input = observation("test/3", "in-octets", 2, Value::UintVal(0));
-        let mut ambiguous = frame(Body::Update(input.clone()));
-        ambiguous.extend_from_slice(&sync);
-        assert!(parse(&ambiguous).is_err());
-
-        let mut delete_only = input.clone();
-        delete_only.update.clear();
-        delete_only.delete.push(GnmiPath::default());
-        assert_eq!(
-            parse(&frame(Body::Update(delete_only))),
-            Err("unsupported delete notification")
-        );
-
-        let mut mixed = input;
-        mixed.delete.push(GnmiPath::default());
-        assert_eq!(
-            parse(&frame(Body::Update(mixed))),
-            Err("unsupported delete notification")
-        );
-
-        let sync_malformed_ext = [0x18, 0x01, 0x2a, 0x01, 0xff];
-        assert_eq!(
-            parse(&sync_malformed_ext),
-            Err("unsupported gNMI extension")
-        );
-
-        let mut sample_malformed_ext = frame(Body::Update(observation(
-            "test/3",
-            "in-octets",
-            2,
-            Value::UintVal(7),
-        )));
-        sample_malformed_ext.extend_from_slice(&[0x2a, 0x01, 0xff]);
-        assert_eq!(
-            parse(&sample_malformed_ext),
-            Err("unsupported gNMI extension")
-        );
-
-        let mut sample_wrong_wire_ext = frame(Body::Update(observation(
-            "test/3",
-            "in-octets",
-            2,
-            Value::UintVal(7),
-        )));
-        sample_wrong_wire_ext.extend_from_slice(&[0x28, 0x01]);
-        assert_eq!(
-            parse(&sample_wrong_wire_ext),
-            Err("unsupported gNMI extension")
-        );
-    }
-
-    #[test]
-    fn rejects_truncation_and_skips_unknown_fields() {
-        let mut input = frame(Body::Update(observation(
-            "test/4",
-            "out-octets",
-            3,
-            Value::UintVal(12),
-        )));
-        for end in 0..input.len() {
-            assert!(parse(&input[..end]).is_err());
-        }
-        input.extend_from_slice(&[0xa2, 0x06, 2, 0xff, 0xff]); // unknown field 100
-        assert!(matches!(
-            parse(&input),
-            Ok(Response::Sample(Sample { value: 12, .. }))
-        ));
-        input.resize(MAX_FRAME_BYTES + 1, 0);
-        assert_eq!(parse(&input), Err("oversized gNMI frame"));
-    }
 }

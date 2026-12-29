@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
 
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.InterfaceLive.SnmpMetricNames
@@ -14,23 +15,62 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
   require Logger
 
   def load_interface(srql_module, device_uid, interface_uid, scope) do
-    query =
-      "in:interfaces device_id:\"#{escape_value(device_uid)}\" " <>
-        "interface_uid:\"#{escape_value(interface_uid)}\" latest:true limit:1"
+    if String.starts_with?(to_string(interface_uid), "gnmi:") do
+      iface_name = String.trim_leading(to_string(interface_uid), "gnmi:")
 
-    case srql_module.query(query, %{scope: scope}) do
-      {:ok, %{"results" => [result | _]}} when is_map(result) ->
-        {result, nil}
+      case InterfaceData.load_gnmi_interface_summaries(srql_module, device_uid, scope) do
+        summaries when is_map(summaries) ->
+          case Map.get(summaries, iface_name) do
+            %{last_observed_at: observed_at, metrics: metrics} ->
+              {%{
+                 "device_id" => device_uid,
+                 "interface_uid" => interface_uid,
+                 "if_name" => iface_name,
+                 "if_descr" => iface_name,
+                 "gnmi_available" => true,
+                 "gnmi_last_observed_at" => observed_at,
+                 "gnmi_metrics_available" => Enum.reverse(metrics)
+               }, nil}
 
-      {:ok, %{"results" => []}} ->
-        {nil, nil}
+            nil ->
+              {nil, nil}
+          end
 
-      {:ok, _} ->
-        {nil, nil}
+        _ ->
+          {nil, nil}
+      end
+    else
+      query =
+        "in:interfaces device_id:\"#{escape_value(device_uid)}\" " <>
+          "interface_uid:\"#{escape_value(interface_uid)}\" latest:true limit:1"
 
-      {:error, reason} ->
-        {nil, "Failed to load interface: #{inspect(reason)}"}
+      case srql_module.query(query, %{scope: scope}) do
+        {:ok, %{"results" => [result | _]}} when is_map(result) ->
+          merged =
+            [result]
+            |> InterfaceData.merge_gnmi_interfaces(srql_module, device_uid, scope)
+            |> find_loaded_interface(result, interface_uid)
+
+          {merged, nil}
+
+        {:ok, %{"results" => []}} ->
+          {nil, nil}
+
+        {:ok, _} ->
+          {nil, nil}
+
+        {:error, reason} ->
+          {nil, "Failed to load interface: #{inspect(reason)}"}
+      end
     end
+  end
+
+  defp find_loaded_interface(interfaces, fallback, interface_uid) do
+    Enum.find(interfaces, fn iface ->
+      Map.get(iface, "interface_uid") == interface_uid or
+        (is_binary(Map.get(fallback, "if_name")) and
+           Map.get(iface, "if_name") == Map.get(fallback, "if_name"))
+    end) || List.first(interfaces) || fallback
   end
 
   # include_retired:true: a device marked source_retired still has its detail pages.
@@ -70,6 +110,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
           message: nil
         }
 
+      source == :gnmi ->
+        fetch_gnmi_interface_metrics(srql_module, device_uid, interface, settings, scope)
+
       is_nil(Map.get(interface, "if_index")) ->
         %{
           panels: [
@@ -87,6 +130,123 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
         fetch_interface_metrics(srql_module, device_uid, interface, settings, scope)
     end
   end
+
+  defp fetch_gnmi_interface_metrics(srql_module, device_uid, interface, settings, scope) do
+    interface_name =
+      Map.get(interface, "if_name") ||
+        Map.get(interface, "if_descr") ||
+        Map.get(interface, "name") ||
+        ""
+
+    if String.trim(to_string(interface_name)) == "" do
+      %{
+        panels: [],
+        error: nil,
+        message: "This gNMI interface does not have an interface name for sample lookup."
+      }
+    else
+      if_speed_bps = InterfaceMetrics.link_speed_bps(interface)
+      if_speed_bytes_per_sec = if is_number(if_speed_bps), do: if_speed_bps / 8
+      metric_groups = chart_groups(settings, :gnmi)
+      reference_lines = metric_threshold_reference_lines(settings, if_speed_bytes_per_sec)
+
+      counter_names = metric_query_names(settings, :gnmi)
+
+      counter_query =
+        MetricsQuery.build_gnmi_counter_query(device_uid, interface_name, counter_names)
+
+      qos_query = MetricsQuery.build_gnmi_qos_query(device_uid, interface_name)
+      optics_query = MetricsQuery.build_gnmi_optics_query(device_uid, interface_name)
+
+      mtu_query =
+        MetricsQuery.build_gnmi_gauge_query(device_uid, interface_name, ["gnmi.interface.mtu"])
+
+      counter_panels =
+        run_gnmi_panel_query(
+          srql_module,
+          counter_query,
+          scope,
+          if_speed_bytes_per_sec,
+          metric_groups,
+          reference_lines,
+          "gnmi-counters"
+        )
+
+      qos_panels =
+        run_gnmi_panel_query(
+          srql_module,
+          qos_query,
+          scope,
+          nil,
+          [],
+          [],
+          "gnmi-qos",
+          "RoCEv2 / Lossless QoS"
+        )
+
+      optics_panels =
+        run_gnmi_panel_query(
+          srql_module,
+          optics_query,
+          scope,
+          nil,
+          [],
+          [],
+          "gnmi-optics",
+          "Optics / Transceiver DOM"
+        )
+
+      mtu_panels =
+        run_gnmi_panel_query(
+          srql_module,
+          mtu_query,
+          scope,
+          nil,
+          [],
+          [],
+          "gnmi-mtu",
+          "Interface MTU"
+        )
+
+      panels = counter_panels ++ qos_panels ++ optics_panels ++ mtu_panels
+
+      if panels == [] do
+        %{
+          panels: [],
+          error: nil,
+          message: "No gNMI samples matched interface #{interface_name} in the last 24 hours."
+        }
+      else
+        %{panels: panels, error: nil, message: nil}
+      end
+    end
+  end
+
+  defp run_gnmi_panel_query(srql_module, query, scope, speed, groups, refs, id_prefix, title \\ nil)
+
+  defp run_gnmi_panel_query(_srql_module, nil, _scope, _speed, _groups, _refs, _id_prefix, _title), do: []
+
+  defp run_gnmi_panel_query(srql_module, query, scope, speed, groups, refs, id_prefix, title) do
+    case srql_module.query(query, %{scope: scope}) do
+      {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
+        panels = build_metrics_panels(response, speed, groups, refs)
+
+        Enum.with_index(panels, fn panel, idx ->
+          panel
+          |> Map.put(:id, "#{id_prefix}-#{panel.id}-#{idx}")
+          |> maybe_override_panel_title(title, idx)
+        end)
+
+      _ ->
+        []
+    end
+  rescue
+    FunctionClauseError -> []
+  end
+
+  defp maybe_override_panel_title(panel, nil, _idx), do: panel
+  defp maybe_override_panel_title(panel, title, 0), do: %{panel | title: title}
+  defp maybe_override_panel_title(panel, title, idx), do: %{panel | title: "#{title} (#{idx + 1})"}
 
   defp fetch_interface_metrics(srql_module, device_uid, interface, settings, scope) do
     if_index = Map.get(interface, "if_index")
@@ -307,6 +467,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
   defp metric_query_names(settings, :snmp) do
     grouped_metrics = settings |> chart_groups(:snmp) |> Enum.flat_map(&(&1["metrics"] || []))
     MetricsQuery.selection(settings, :snmp) ++ MetricsQuery.selected_metrics(grouped_metrics, :snmp)
+  end
+
+  defp metric_query_names(settings, :gnmi) do
+    grouped_metrics = settings |> chart_groups(:gnmi) |> Enum.flat_map(&(&1["metrics"] || []))
+    MetricsQuery.selection(settings, :gnmi) ++ MetricsQuery.selected_metrics(grouped_metrics, :gnmi)
   end
 
   def escape_value(value) when is_binary(value) do

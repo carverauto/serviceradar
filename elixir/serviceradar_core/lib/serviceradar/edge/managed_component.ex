@@ -31,10 +31,10 @@ defmodule ServiceRadar.Edge.ManagedComponent do
     "log-collector",
     "flow-collector",
     "bmp-collector",
-    "trapd",
     "gnmi-collector",
     "k8s-inventory",
     "trivy-sidecar",
+    "trapd",
     "addon"
   ]
   @types @infrastructure_types ++ @host_agent_required_types

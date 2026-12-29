@@ -14,7 +14,14 @@ import unittest
 from unittest import mock
 
 from build.ci import select_integration_actions
-from build.ci.select_integration_actions import ACTIONS, CORE_TARGETS, WEB_NG_TARGETS, decide, source_label
+from build.ci.select_integration_actions import (
+    ACTIONS,
+    CORE_TARGETS,
+    GO_RACE_TARGETS,
+    WEB_NG_TARGETS,
+    decide,
+    source_label,
+)
 
 
 def completed(returncode: int, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
@@ -25,10 +32,12 @@ def completed(returncode: int, stdout: str = "", stderr: str = "") -> subprocess
 ACTION_TESTS = {
     CORE_TARGETS: {"//core:integration_test"},
     WEB_NG_TARGETS: {"//web:db_test"},
+    GO_RACE_TARGETS: {"//go:scanner_test"},
 }
 DEPS = {
     "//core:integration_test": {"//core:lib", "//shared:lib"},
     "//web:db_test": {"//web:lib", "//shared:lib"},
+    "//go:scanner_test": {"//go:lib"},
     "//core:lib": {"//core:device.ex"},
     "//web:lib": {"//web:live.ex"},
     "//shared:lib": {"//shared:schema.ex"},
@@ -131,13 +140,13 @@ class SelectIntegrationActionsTest(unittest.TestCase):
         ):
             with self.subTest(paths=paths):
                 query = GraphQuery()
-                self.assertEqual({"core": False, "web_ng": False}, self.runs(paths, query))
+                self.assertEqual({"core": False, "web_ng": False, "go_race": False}, self.runs(paths, query))
                 self.assertEqual([], query.calls)
 
     def test_mixed_bazelignored_and_bazel_changes_query_only_non_ignored_paths(self):
         query = GraphQuery()
         self.assertEqual(
-            {"core": False, "web_ng": True},
+            {"core": False, "web_ng": True, "go_race": False},
             self.runs(["mobile/flutter/lib/app.dart", "web/live.ex"], query),
         )
         self.assertEqual(["--keep_going", "set(//web:live.ex)"], query.calls[0])
@@ -146,22 +155,26 @@ class SelectIntegrationActionsTest(unittest.TestCase):
         for path in (".bazelignore", "third_party/vendor/tools_opam/file.ml"):
             with self.subTest(path=path):
                 query = GraphQuery()
-                self.assertEqual({"core": True, "web_ng": True}, self.runs([path], query))
+                self.assertEqual({"core": True, "web_ng": True, "go_race": True}, self.runs([path], query))
                 self.assertEqual([], query.calls)
 
     def test_each_action_runs_only_for_its_own_dependencies(self):
         for paths, expected in (
-            (["core/device.ex"], {"core": True, "web_ng": False}),
-            (["web/live.ex"], {"core": False, "web_ng": True}),
-            (["shared/schema.ex"], {"core": True, "web_ng": True}),
-            (["go/scanner.go", "helm/serviceradar/values.yaml"], {"core": False, "web_ng": False}),
+            (["core/device.ex"], {"core": True, "web_ng": False, "go_race": False}),
+            (["web/live.ex"], {"core": False, "web_ng": True, "go_race": False}),
+            (["shared/schema.ex"], {"core": True, "web_ng": True, "go_race": False}),
+            (["go/scanner.go"], {"core": False, "web_ng": False, "go_race": True}),
+            (["helm/serviceradar/values.yaml"], {"core": False, "web_ng": False, "go_race": False}),
         ):
             with self.subTest(paths=paths):
                 self.assertEqual(expected, self.runs(paths))
 
     def test_docs_only_change_skips_every_action_without_querying(self):
         query = GraphQuery()
-        self.assertEqual({"core": False, "web_ng": False}, self.runs(["docs/agent-runbooks.md"], query))
+        self.assertEqual(
+            {"core": False, "web_ng": False, "go_race": False},
+            self.runs(["docs/agent-runbooks.md"], query),
+        )
         self.assertEqual([], query.calls)
 
     def test_build_definitions_fixture_inputs_and_deletions_run_without_querying(self):
@@ -179,14 +192,14 @@ class SelectIntegrationActionsTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 query = GraphQuery()
-                self.assertEqual({"core": True, "web_ng": True}, self.runs([path], query))
+                self.assertEqual({"core": True, "web_ng": True, "go_race": True}, self.runs([path], query))
                 self.assertEqual([], query.calls)
 
     def test_query_failures_run_the_action(self):
         for failure in ("existence", "loading", "affected"):
             with self.subTest(failure=failure):
                 self.assertEqual(
-                    {"core": True, "web_ng": True},
+                    {"core": True, "web_ng": True, "go_race": True},
                     self.runs(["go/scanner.go"], GraphQuery(fail=failure)),
                 )
 

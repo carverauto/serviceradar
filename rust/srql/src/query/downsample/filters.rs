@@ -11,9 +11,10 @@ pub(super) fn filter_clause(
     filter: &Filter,
 ) -> Result<(String, Vec<SqlBindValue>)> {
     match entity {
-        Entity::TimeseriesMetrics | Entity::SnmpMetrics | Entity::NetperfMetrics => {
-            timeseries_filter_clause(filter)
-        }
+        Entity::TimeseriesMetrics
+        | Entity::SnmpMetrics
+        | Entity::GnmiMetrics
+        | Entity::NetperfMetrics => timeseries_filter_clause(filter),
         _ => Err(ServiceError::InvalidRequest(
             "downsample is only supported for metric entities".into(),
         )),
@@ -163,6 +164,8 @@ fn timeseries_filter_clause(filter: &Filter) -> Result<(String, Vec<SqlBindValue
     match filter.field.as_str() {
         "gateway_id" | "agent_id" | "metric_name" | "metric_type" | "device_id"
         | "target_device_ip" | "partition" => text_clause(filter.field.as_str(), filter),
+        "interface" => text_clause("tags->>'interface'", filter),
+        "collector_id" => text_clause("tags->>'producer_id'", filter),
         "if_index" => int_clause("if_index", filter, false),
         "value" => float_clause("value", filter, true),
         // Completes the tag story. Filters already accept `tags.<key>` on the raw

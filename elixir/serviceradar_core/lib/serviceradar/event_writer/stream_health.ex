@@ -6,8 +6,7 @@ defmodule ServiceRadar.EventWriter.StreamHealth do
   failed stream on its own while every other stream stays up, so a stream NATS
   refuses to place does not surface as a connection failure. This module makes
   that visible: telemetry on every failed attempt, and one health event per
-  deployment on the transition to degraded and back to healthy. Worker bind
-  failures are telemetry only (`ServiceRadar.EventWriter.Producer`).
+  deployment on the transition to degraded and back to healthy.
 
   The health event is written in a separate task so the reconciler never waits
   on the database.

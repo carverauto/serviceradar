@@ -93,21 +93,12 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                   </code>
                 </div>
               </div>
-
-              <div class={ui_alert_class(variant: "warning", class: "text-xs")}>
-                <.icon name="hero-exclamation-triangle" class="size-4" />
-                <span>
-                  Paste the token when prompted. It expires in 24 hours and can be used once.
-                  You can only copy it while this dialog is open.
-                  <.ui_button type="button" phx-click="copy_token" size="xs" variant="ghost">
-                    <.icon name="hero-clipboard-document" class="size-3" /> Copy token
-                  </.ui_button>
-                </span>
-              </div>
             <% @created_install_command_error -> %>
               <div class={ui_alert_class(variant: "error", class: "text-xs")}>
                 <.icon name="hero-exclamation-triangle" class="size-4" />
-                <span>{@created_install_command_error}</span>
+                <span>
+                  <strong>Installation command unavailable.</strong> {@created_install_command_error}
+                </span>
               </div>
             <% true -> %>
               <div class={ui_alert_class(variant: "info", class: "text-xs")}>
@@ -117,6 +108,17 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                 </span>
               </div>
           <% end %>
+
+          <div :if={@token_available} class={ui_alert_class(variant: "warning", class: "text-xs")}>
+            <.icon name="hero-exclamation-triangle" class="size-4" />
+            <span>
+              Copy the single-use token before closing this dialog. It expires in 24 hours.
+              <span :if={@created_install_command}>Paste it when prompted.</span>
+              <.ui_button type="button" phx-click="copy_token" size="xs" variant="ghost">
+                <.icon name="hero-clipboard-document" class="size-3" /> Copy token
+              </.ui_button>
+            </span>
+          </div>
         </div>
 
         <div class="sr-ui-modal-action">

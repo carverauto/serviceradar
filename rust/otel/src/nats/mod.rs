@@ -11,11 +11,9 @@
 
 pub mod chunker;
 mod connection;
-mod msg_id;
-#[cfg(test)]
-pub(crate) use msg_id::ensure_msg_id_header;
-mod publish;
-mod stream;
+pub(crate) mod msg_id;
+pub(crate) mod publish;
+pub(crate) mod stream;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -165,15 +163,10 @@ impl NATSConfig {
 /// JetStream-backed [`crate::output::TelemetryOutput`] (the
 /// central-deployment backend).
 ///
-/// Publishes hold no global lock: the `jetstream::Context` is `Clone` and
-/// internally synchronized, so concurrent export requests publish
-/// independently. Mutable state is confined to two narrow synchronization
-/// points, neither held across a publish/ack await:
-///
-/// - `state` (`RwLock`): locked only long enough to clone out or swap the
-///   current JetStream context.
-/// - `recovery` (`Mutex`): serializes reconnect + ensure_stream so a publish
-///   error storm triggers one reconnection instead of N.
+/// The JetStream context manages the stream. Concurrent exports submit chunks
+/// to a dedicated `jetstream-push` worker. Each holds a semaphore permit while
+/// awaiting acknowledgement, leaving the state and recovery locks free so
+/// other exports can submit chunks or recover the connection.
 pub struct NATSOutput {
     config: NATSConfig,
     state: RwLock<ConnectionState>,
@@ -192,11 +185,14 @@ impl NATSOutput {
 
         let (_client, jetstream, cert_policy) = Self::connect(&config).await?;
         stream::ensure_stream(&jetstream, &config).await?;
+        let cert_policy = cert_policy.map(Arc::new);
+        let push = Self::connect_push(&config, cert_policy.as_deref()).await?;
 
         info!("NATS output initialized successfully");
         Ok(Self::from_parts(
             config,
             Some(jetstream),
+            Some(push),
             cert_policy,
             false,
         ))
@@ -204,20 +200,22 @@ impl NATSOutput {
 
     pub fn disabled() -> Self {
         info!("NATS output disabled (no-op)");
-        Self::from_parts(NATSConfig::default(), None, None, true)
+        Self::from_parts(NATSConfig::default(), None, None, None, true)
     }
 
     fn from_parts(
         config: NATSConfig,
         jetstream: Option<jetstream::Context>,
-        cert_policy: Option<serviceradar_cert_policy::nats::Guard>,
+        push: Option<jetstream_push::PushClient>,
+        cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
         disabled: bool,
     ) -> Self {
         let permits = config.max_inflight_publishes.max(1);
         Self {
             state: RwLock::new(ConnectionState {
                 jetstream,
-                cert_policy: cert_policy.map(Arc::new),
+                push,
+                cert_policy,
                 generation: 0,
             }),
             recovery: Mutex::new(()),

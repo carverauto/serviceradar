@@ -119,6 +119,8 @@ func dispatchCommand(cfg *cli.CmdConfig) error {
 		return cli.RunGenerateJWTKeysCmd(cfg)
 	case "enroll":
 		return cli.RunEnroll(cfg)
+	case "collector":
+		return cli.RunCollectorCommand(cfg)
 	case "edge-package-download":
 		return cli.RunEdgePackageDownload(cfg)
 	case "edge-package-revoke":

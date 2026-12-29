@@ -18,6 +18,15 @@ pub struct Config {
     /// NATS URL (live `signals.state.>` deltas in; `signals.analytics.predictions` out).
     #[serde(default = "default_nats_url")]
     pub nats_url: String,
+    /// JetStream stream name expected for `signals.analytics.predictions.>`.
+    #[serde(default = "default_nats_stream")]
+    pub nats_stream: String,
+    /// Optional JetStream domain for emitted prediction acks.
+    #[serde(default)]
+    pub nats_domain: Option<String>,
+    /// Optional NATS `.creds` file path.
+    #[serde(default)]
+    pub nats_creds_file: Option<String>,
     /// Optional NATS mTLS root CA path.
     #[serde(default)]
     pub nats_ca_file: Option<String>,
@@ -27,6 +36,15 @@ pub struct Config {
     /// Optional NATS mTLS client key path.
     #[serde(default)]
     pub nats_key_file: Option<String>,
+    /// Optional managed certificate policy file path for NATS connections.
+    #[serde(default)]
+    pub nats_cert_policy_file: Option<String>,
+    /// Optional managed local-leaf binding file path for NATS connections.
+    #[serde(default)]
+    pub nats_cert_policy_local_leaf_file: Option<String>,
+    /// JetStream publish acknowledgement timeout in milliseconds.
+    #[serde(default = "default_publish_timeout_ms")]
+    pub publish_timeout_ms: u64,
     /// Reasoning-tick cadence in milliseconds.
     #[serde(default = "default_tick_interval_ms")]
     pub tick_interval_ms: u64,
@@ -52,6 +70,14 @@ fn default_cnpg_port() -> u16 {
 
 fn default_nats_url() -> String {
     "nats://localhost:4222".to_string()
+}
+
+fn default_nats_stream() -> String {
+    "analytics_predictions".to_string()
+}
+
+fn default_publish_timeout_ms() -> u64 {
+    5_000
 }
 
 fn default_tick_interval_ms() -> u64 {

@@ -25,16 +25,16 @@
 
 mod config;
 mod core_worker;
+mod exposure;
 mod health;
 mod nats;
 mod pool;
-mod exposure;
 mod replica;
 pub mod routing;
 pub mod store;
 
-pub use core_worker::PendingPublishQueue;
 pub use config::{CnpgConfig, WriterConfig, default_enabled_datasets};
+pub use core_worker::PendingPublishQueue;
 pub use health::{
     AggregateCounters, CutoverGate, HealthProbeState, ReplicaHealthReport, SnapshotEpochs,
     WarehouseMetricsPayload, WorkerHealthSnapshot, WorkerMetrics, aggregate,

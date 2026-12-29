@@ -24,6 +24,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:northbound_actions_loading, :boolean, default: false)
   attr(:can_launch_northbound, :boolean, default: false)
   attr(:can_edit, :boolean, default: false)
+  attr(:can_probe_gnmi, :boolean, default: false)
+  attr(:gnmi_context, :map, default: nil)
+  attr(:gnmi_probe_loading, :boolean, default: false)
+  attr(:gnmi_probe_result, :map, default: nil)
+  attr(:gnmi_probe_error, :string, default: nil)
   attr(:snmp_polling_source, :map, default: nil)
   attr(:interface_metrics_busy, :boolean, default: false)
 
@@ -72,6 +77,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
         <.ui_spinner size="sm" /> Loading favorited interface metrics&hellip;
       </div>
     </div>
+
+    <%!-- gNMI Candidate / Assignment & Capabilities Probe Card --%>
+    <.gnmi_telemetry_card
+      :if={!@loading}
+      device_uid={@device_uid}
+      gnmi_context={@gnmi_context}
+      can_probe_gnmi={@can_probe_gnmi}
+      gnmi_probe_loading={@gnmi_probe_loading}
+      gnmi_probe_result={@gnmi_probe_result}
+      gnmi_probe_error={@gnmi_probe_error}
+      timezone={@timezone}
+    />
 
     <%!-- Interface Metrics Visualization for Favorited Interfaces --%>
     <InterfaceMetricsSection.interface_metrics_section
@@ -412,6 +429,195 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
     </.ui_modal>
     """
   end
+
+  attr(:device_uid, :string, required: true)
+  attr(:gnmi_context, :map, default: nil)
+  attr(:can_probe_gnmi, :boolean, default: false)
+  attr(:gnmi_probe_loading, :boolean, default: false)
+  attr(:gnmi_probe_result, :map, default: nil)
+  attr(:gnmi_probe_error, :string, default: nil)
+  attr(:timezone, :string, required: true)
+
+  def gnmi_telemetry_card(assigns) do
+    candidate = get_in(assigns.gnmi_context || %{}, [:candidate])
+    assignment = get_in(assigns.gnmi_context || %{}, [:assignment])
+    capabilities = assigns.gnmi_probe_result || (assigns.gnmi_context && assigns.gnmi_context[:capabilities])
+    has_caps = is_map(capabilities) and map_size(capabilities) > 0
+
+    assigns =
+      assigns
+      |> assign(:candidate, candidate)
+      |> assign(:assignment, assignment)
+      |> assign(:capabilities, capabilities)
+      |> assign(:has_caps, has_caps)
+
+    ~H"""
+    <div
+      :if={@candidate || @assignment || @can_probe_gnmi || @has_caps || @gnmi_probe_error}
+      id="device-gnmi-panel"
+      class="mb-4 rounded-xl border border-sr-line bg-sr-surface p-4 space-y-3"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <.icon name="hero-cpu-chip" class="size-4 text-sr-brand" />
+          <span class="text-sm font-semibold">gNMI Streaming Telemetry</span>
+          <.ui_badge
+            :if={@candidate}
+            id="gnmi-candidate-badge"
+            variant="info"
+            size="xs"
+            title="Detected via passive DPI TLS ALPN h2"
+          >
+            gNMI Candidate <span :if={@candidate["port"]}> · :{@candidate["port"]}</span>
+          </.ui_badge>
+          <.ui_badge
+            :if={@assignment}
+            id="gnmi-assignment-status-badge"
+            variant={gnmi_sync_variant(@assignment.sync_status)}
+            size="xs"
+          >
+            {@assignment.sync_status}
+          </.ui_badge>
+          <span :if={@assignment} class="text-xs font-mono text-sr-muted">
+            {@assignment.pool_id} · {@assignment.endpoint}
+          </span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <.link
+            :if={@candidate && is_nil(@assignment)}
+            navigate={
+              ~p"/settings/networks/gnmi/new?device_uid=#{@device_uid}&port=#{@candidate["port"] || 6030}"
+            }
+          >
+            <.ui_button id="gnmi-onboard-candidate-button" type="button" size="xs" variant="outline">
+              Configure gNMI Profile
+            </.ui_button>
+          </.link>
+          <.ui_button
+            :if={@can_probe_gnmi}
+            id="test-gnmi-capabilities-button"
+            type="button"
+            size="xs"
+            variant="primary"
+            phx-click="test_gnmi_capabilities"
+            disabled={@gnmi_probe_loading}
+          >
+            <.icon
+              name="hero-magnifying-glass-circle"
+              class={["size-3.5", @gnmi_probe_loading && "animate-spin"]}
+            />
+            {if @gnmi_probe_loading, do: "Probing...", else: "Test Capabilities"}
+          </.ui_button>
+        </div>
+      </div>
+
+      <div :if={@assignment} class="flex flex-wrap items-center gap-4 text-xs text-sr-muted">
+        <span :if={@assignment.last_puback_at}>
+          Last PubAck:
+          <.user_time
+            id={"device-gnmi-puback-#{@device_uid}"}
+            value={@assignment.last_puback_at}
+            timezone={@timezone}
+            style={:compact}
+          />
+        </span>
+        <span :if={@assignment.gap_count > 0} class="text-warning">
+          Gaps: {@assignment.gap_count}
+        </span>
+        <span :if={@assignment.redacted_error} class="text-error">
+          {@assignment.redacted_error}
+        </span>
+      </div>
+
+      <div
+        :if={@gnmi_probe_error}
+        id="gnmi-capabilities-error"
+        class="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error"
+      >
+        {@gnmi_probe_error}
+      </div>
+
+      <div
+        :if={@has_caps}
+        id="gnmi-capabilities-result"
+        class="rounded-lg border border-sr-line/70 bg-sr-subtle/30 p-3 space-y-2 text-xs"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <.ui_badge
+            variant={if(cap_val(@capabilities, :supported) == true, do: "success", else: "error")}
+            size="xs"
+          >
+            {if cap_val(@capabilities, :supported) == true,
+              do: "gNMI Supported",
+              else: "gNMI Unavailable"}
+          </.ui_badge>
+          <.ui_badge
+            :if={cap_val(@capabilities, :has_proto) == true}
+            variant="info"
+            size="xs"
+          >
+            PROTO
+          </.ui_badge>
+          <.ui_badge
+            :if={cap_val(@capabilities, :openconfig_interfaces_supported) == true}
+            variant="success"
+            size="xs"
+          >
+            openconfig-interfaces
+          </.ui_badge>
+          <span :if={cap_val(@capabilities, :gnmi_version)} class="font-mono text-sr-muted">
+            v{cap_val(@capabilities, :gnmi_version)}
+          </span>
+          <span :if={cap_val(@capabilities, :latency_ms)} class="font-mono text-sr-muted">
+            {cap_val(@capabilities, :latency_ms)} ms
+          </span>
+        </div>
+
+        <div
+          :if={cap_val(@capabilities, :error_detail)}
+          class="text-error font-mono"
+        >
+          {cap_val(@capabilities, :error_code)}: {cap_val(@capabilities, :error_detail)}
+        </div>
+
+        <% models = List.wrap(cap_val(@capabilities, :supported_models)) %>
+        <div :if={models != []} class="flex flex-wrap gap-1.5">
+          <span
+            :for={model <- Enum.take(models, 12)}
+            class={[
+              "inline-flex items-center rounded border border-sr-line",
+              "bg-sr-surface px-1.5 py-0.5 font-mono text-[11px] text-sr-ink"
+            ]}
+          >
+            {model_label(model)}
+          </span>
+          <span :if={length(models) > 12} class="text-sr-muted">
+            +{length(models) - 12} more model(s)
+          </span>
+        </div>
+      </div>
+    </div>
+    """
+  end
+
+  defp gnmi_sync_variant(:synced), do: "success"
+  defp gnmi_sync_variant(:failed), do: "error"
+  defp gnmi_sync_variant(:pending), do: "warning"
+  defp gnmi_sync_variant(_), do: "ghost"
+
+  defp cap_val(map, key) when is_map(map) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp cap_val(_, _), do: nil
+
+  defp model_label(%{} = model) do
+    name = model["name"] || model[:name] || "model"
+    version = model["version"] || model[:version]
+    if is_binary(version) and version != "", do: "#{name}@#{version}", else: name
+  end
+
+  defp model_label(model), do: to_string(model)
 
   defp inferred_metrics_interfaces?(interfaces) when is_list(interfaces) do
     Enum.any?(interfaces, fn iface ->

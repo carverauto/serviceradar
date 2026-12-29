@@ -29,6 +29,10 @@ limit, no age limit and discard-new behavior. The collector needs publish
 permission on its partition and subscribe permission on its acknowledgement
 inbox. It never creates or resizes the `events` stream.
 
+Trapd sets `Nats-Expected-Stream` from `nats_stream`, which defaults to
+`SNMP_TRAPS`. If you use a different queue, set this to the stream that owns
+the trap subjects. JetStream rejects a mismatched stream name.
+
 Each message has an OTLP `ExportLogsServiceRequest` body compressed with zstd,
 the header `Sr-Log-Schema` set to `otlp-normalized-v1` and a stable `Nats-Msg-Id`.
 Subjects follow `traps.snmp.v1.<partition>.b<block>`, with blocks 000 through
@@ -44,12 +48,17 @@ undecoded bytes without the original packet.
 
 ## Delivery and counters
 
-Keep `state_dir` writable on persistent storage. When the broker refuses a
-batch, the bounded local spool retains the same bytes and message ID for
-retry. Before upgrading a persistent `state_dir` from a pre-OTLP (JSON)
-release, allow the spool to drain first; any incompatible legacy batches found
-at startup are moved to `<state_dir>/spool/quarantine/` with a warning rather
-than replayed or deleted, keeping OTLP delivery unblocked. Monitor spool usage,
-refusals, malformed input, kernel drops and successful deliveries. The
-collector publishes protobuf `MetricBatch` messages on `metrics.trapd.<instance>`
-every 30 seconds by default.
+Keep `state_dir` writable on persistent storage. The per-attempt timeout
+(`publish_timeout_ms`) defaults to 5000 ms with a minimum of 100 ms. If
+delivery still fails after retries or the inform deadline expires, trapd
+queues the same bytes and message ID for replay in the bounded local spool.
+
+Before upgrading a persistent `state_dir` from a pre-OTLP (JSON)
+release, allow the spool to drain first. During startup and replay, trapd moves
+corrupt or incompatible legacy batches to `<state_dir>/spool/quarantine/` and
+logs a warning rather than replaying or deleting them. Inspect quarantined
+files separately. Valid batches continue to drain.
+
+Monitor spool usage, refusals, malformed input, kernel drops and successful
+deliveries. The collector publishes protobuf `MetricBatch` messages on
+`metrics.trapd.<instance>` every 30 seconds by default.

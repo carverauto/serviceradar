@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
   @moduledoc false
 
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
+  alias ServiceRadar.Gnmi.CollectorBundle
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.LogCollectorLauncher
   alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.NatsConnection
 
@@ -16,6 +17,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
       :trapd -> "trapd.json"
       type when type in [:netflow, :sflow] -> "flow-collector.json"
       :falcosidekick -> "falcosidekick.yaml"
+      :gnmi -> "gnmi-collector.env"
       _ -> "config.toml"
     end
   end
@@ -94,6 +96,35 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
           )
 
         %{"bmp-collector.json" => Jason.encode!(optional(config, :nats_domain, domain), pretty: true)}
+
+      "gnmi-collector" ->
+        {:ok, base_config} =
+          CollectorBundle.build_config(
+            component_id: component.component_id,
+            partition_id: component.partition_id,
+            edge_site_id: Map.get(component, :edge_site_id),
+            nats_url: nats_url,
+            pool_id: get_in(package.config_overrides || %{}, ["pool_id"]) || "pool-core-01",
+            ha_replicas: get_in(package.config_overrides || %{}, ["ha_replicas"]) || 1,
+            dialout_listen_addr: get_in(package.config_overrides || %{}, ["dialout_listen_addr"])
+          )
+
+        config =
+          base_config
+          |> Map.merge(%{
+            "nats_tls_required" => true,
+            "nats_tls_ca_cert_path" => tls.ca_file,
+            "nats_tls_client_cert_path" => tls.cert_file,
+            "nats_tls_client_key_path" => tls.key_file,
+            "nats_cert_policy_file" => policy
+          })
+          |> optional("nats_cert_policy_local_leaf_file", local_file)
+          |> optional("nats_domain", domain)
+
+        %{
+          "gnmi-collector.env" => render_gnmi_env(config),
+          "gnmi-collector.json" => Jason.encode!(config, pretty: true)
+        }
     end
   end
 
@@ -177,8 +208,88 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.Configuration do
       :trapd -> generate_trapd_config(package, opts)
       type when type in [:netflow, :sflow] -> generate_flow_config(package, opts)
       :falcosidekick -> generate_falcosidekick_config(package, opts)
+      :gnmi -> generate_gnmi_config(package, opts)
       _ -> generate_flowgger_config(package, opts)
     end
+  end
+
+  defp generate_gnmi_config(package, opts) do
+    overrides = package.config_overrides || %{}
+
+    edge_site_id =
+      cond do
+        is_binary(Map.get(package, :edge_site_id)) and Map.get(package, :edge_site_id) != "" ->
+          package.edge_site_id
+
+        match?(%{id: id} when is_binary(id) and id != "", Map.get(package, :edge_site)) ->
+          package.edge_site.id
+
+        true ->
+          nil
+      end
+
+    nats_url = NatsConnection.get_nats_url(package, opts)
+    partition = Keyword.get(opts, :partition, package.site || "default")
+
+    {:ok, base_config} =
+      CollectorBundle.build_config(
+        pool_id: overrides["pool_id"] || "pool-core-01",
+        partition_id: partition,
+        edge_site_id: edge_site_id,
+        nats_url: nats_url,
+        ha_replicas: overrides["ha_replicas"] || 1,
+        dialout_listen_addr: overrides["dialout_listen_addr"]
+      )
+
+    config =
+      base_config
+      |> Map.merge(%{
+        "nats_tls_ca_cert_path" => "/etc/serviceradar/certs/ca-chain.pem",
+        "nats_tls_client_cert_path" => "/etc/serviceradar/certs/collector.pem",
+        "nats_tls_client_key_path" => "/etc/serviceradar/certs/collector-key.pem",
+        "nats_creds_file" => "/etc/serviceradar/creds/nats.creds"
+      })
+      |> optional("nats_domain", opts[:jetstream_domain])
+
+    render_gnmi_env(config)
+  end
+
+  defp render_gnmi_env(config) do
+    lines = [
+      "# ServiceRadar gNMI Collector Configuration",
+      "SERVICERADAR_GNMI_COMPONENT_ID=#{config["component_id"]}",
+      "SERVICERADAR_GNMI_POOL_ID=#{config["pool_id"]}",
+      "SERVICERADAR_GNMI_PARTITION_ID=#{config["partition_id"]}",
+      "SERVICERADAR_GNMI_DEPLOYMENT_MODE=#{config["deployment_mode"]}",
+      "SERVICERADAR_GNMI_HA_REPLICAS=#{config["ha_replicas"]}",
+      "SERVICERADAR_NATS_URL=#{config["nats_url"]}",
+      config["nats_domain"] && "SERVICERADAR_NATS_DOMAIN=#{config["nats_domain"]}",
+      config["jetstream_domain"] && "SERVICERADAR_JETSTREAM_DOMAIN=#{config["jetstream_domain"]}",
+      "SERVICERADAR_GNMI_DESIRED_BUCKET=#{config["desired_bucket"]}",
+      "SERVICERADAR_GNMI_LEASE_BUCKET=#{config["lease_bucket"]}",
+      "SERVICERADAR_GNMI_REDEEM_SUBJECT=#{config["redeem_subject"]}",
+      "SERVICERADAR_GNMI_PROBE_SUBJECT=#{config["probe_subject"]}",
+      "SERVICERADAR_GNMI_METRICS_SUBJECT_PREFIX=#{config["metrics_subject_prefix"]}",
+      "SERVICERADAR_GNMI_EVENTS_SUBJECT=#{config["events_subject"]}",
+      config["dialout_listen_addr"] &&
+        "SERVICERADAR_GNMI_DIALOUT_LISTEN_ADDR=#{config["dialout_listen_addr"]}",
+      config["nats_tls_ca_cert_path"] &&
+        "SERVICERADAR_NATS_CA_FILE=#{config["nats_tls_ca_cert_path"]}",
+      config["nats_tls_client_cert_path"] &&
+        "SERVICERADAR_NATS_CERT_FILE=#{config["nats_tls_client_cert_path"]}",
+      config["nats_tls_client_key_path"] &&
+        "SERVICERADAR_NATS_KEY_FILE=#{config["nats_tls_client_key_path"]}",
+      config["nats_creds_file"] && "SERVICERADAR_NATS_CREDS_FILE=#{config["nats_creds_file"]}",
+      config["nats_cert_policy_file"] &&
+        "SERVICERADAR_NATS_CERT_POLICY_FILE=#{config["nats_cert_policy_file"]}",
+      config["nats_cert_policy_local_leaf_file"] &&
+        "SERVICERADAR_NATS_CERT_POLICY_LOCAL_LEAF_FILE=#{config["nats_cert_policy_local_leaf_file"]}"
+    ]
+
+    lines
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+    |> Kernel.<>("\n")
   end
 
   defp generate_flowgger_config(package, opts) do

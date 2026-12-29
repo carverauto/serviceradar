@@ -64,72 +64,188 @@ pub(super) struct DecodedAttribution<'a> {
     pub(super) container_id: &'a str,
 }
 
+#[inline]
+fn read_ip_bytes<'a>(r: &mut wire::WireReader<'a>) -> Result<&'a [u8], wire::WireError> {
+    let bytes = r.read_len_delimited()?;
+    match bytes.len() {
+        0 | 4 | 16 => Ok(bytes),
+        _ => Err(wire::WireError::new("invalid flow IP byte length")),
+    }
+}
+
+#[inline]
+fn validate_packed_varints(bytes: &[u8]) -> Result<bool, wire::WireError> {
+    let mut pr = wire::WireReader::new(bytes);
+    let mut any = false;
+    while !pr.is_eof() {
+        let _ = pr.read_varint()?;
+        any = true;
+    }
+    Ok(any)
+}
+
 #[inline(always)]
 pub(super) fn scan_flow_message<'a>(bytes: &'a [u8]) -> Result<DecodedFlow<'a>, wire::WireError> {
     let mut f = DecodedFlow {
         as_path_bytes: bytes,
         ..DecodedFlow::default()
     };
+    let mut saw_flow_field = false;
     let mut r = wire::WireReader::new(bytes);
     while let Some((tag, wt)) = r.next_tag()? {
         if wt == wire::WIRE_VARINT {
             let value = r.read_varint()?;
             match tag {
-                1 => f.flow_type = value,
-                3 => f.sampling_rate = value,
+                1 => {
+                    f.flow_type = value;
+                    saw_flow_field = true;
+                }
+                3 => {
+                    f.sampling_rate = value;
+                    saw_flow_field = true;
+                }
                 9 => f.bytes = value,
                 10 => f.packets = value,
                 14 => f.src_as = value as u32,
                 15 => f.dst_as = value as u32,
-                18 => f.in_if = value as u32,
-                19 => f.out_if = value as u32,
+                18 => {
+                    f.in_if = value as u32;
+                    saw_flow_field = true;
+                }
+                19 => {
+                    f.out_if = value as u32;
+                    saw_flow_field = true;
+                }
                 20 => {
                     f.proto =
-                        u32::try_from(value).map_err(|_| wire::WireError::new("invalid proto"))?
+                        u32::try_from(value).map_err(|_| wire::WireError::new("invalid proto"))?;
+                    saw_flow_field = true;
                 }
                 21 => {
                     f.src_port = u32::try_from(value)
-                        .map_err(|_| wire::WireError::new("invalid src_port"))?
+                        .map_err(|_| wire::WireError::new("invalid src_port"))?;
+                    saw_flow_field = true;
                 }
                 22 => {
                     f.dst_port = u32::try_from(value)
-                        .map_err(|_| wire::WireError::new("invalid dst_port"))?
+                        .map_err(|_| wire::WireError::new("invalid dst_port"))?;
+                    saw_flow_field = true;
                 }
-                26 => f.tcp_flags = value as u32,
-                27 => f.src_mac = value,
-                28 => f.dst_mac = value,
-                110 => f.time_received_ns = value,
-                111 => f.time_flow_start_ns = value,
-                112 => f.time_flow_end_ns = value,
-                113 => f.bytes_in = value,
-                114 => f.bytes_out = value,
-                115 => f.packets_in = value,
-                116 => f.packets_out = value,
-                102 => f.has_as_path = true,
+                26 => {
+                    f.tcp_flags = value as u32;
+                    saw_flow_field = true;
+                }
+                27 => {
+                    f.src_mac = value;
+                    saw_flow_field = true;
+                }
+                28 => {
+                    f.dst_mac = value;
+                    saw_flow_field = true;
+                }
+                110 => {
+                    f.time_received_ns = value;
+                    saw_flow_field = true;
+                }
+                111 => {
+                    f.time_flow_start_ns = value;
+                    saw_flow_field = true;
+                }
+                112 => {
+                    f.time_flow_end_ns = value;
+                    saw_flow_field = true;
+                }
+                113 => {
+                    f.bytes_in = value;
+                    saw_flow_field = true;
+                }
+                114 => {
+                    f.bytes_out = value;
+                    saw_flow_field = true;
+                }
+                115 => {
+                    f.packets_in = value;
+                    saw_flow_field = true;
+                }
+                116 => {
+                    f.packets_out = value;
+                    saw_flow_field = true;
+                }
+                102 => {
+                    f.has_as_path = true;
+                    saw_flow_field = true;
+                }
+                6 | 7 | 11 | 12 | 82 | 100 | 105 | 107 => {
+                    return Err(wire::WireError::new(
+                        "unexpected wire type for FlowMessage field",
+                    ));
+                }
                 _ => {}
             }
             continue;
         }
         match (tag, wt) {
-            (6, wire::WIRE_LEN_DELIM) => f.src_addr = r.read_len_delimited()?,
-            (7, wire::WIRE_LEN_DELIM) => f.dst_addr = r.read_len_delimited()?,
-            (11, wire::WIRE_LEN_DELIM) => f.sampler_addr = r.read_len_delimited()?,
-            (100, wire::WIRE_LEN_DELIM) => f.bgp_next_hop = r.read_len_delimited()?,
-            (102, wire::WIRE_LEN_DELIM) => {
-                if !r.read_len_delimited()?.is_empty() {
-                    f.has_as_path = true;
+            (6, wire::WIRE_LEN_DELIM) => {
+                f.src_addr = read_ip_bytes(&mut r)?;
+                if !f.src_addr.is_empty() {
+                    saw_flow_field = true;
                 }
             }
-            (107, wire::WIRE_LEN_DELIM) => f.protocol_name = r.read_str()?,
+            (7, wire::WIRE_LEN_DELIM) => {
+                f.dst_addr = read_ip_bytes(&mut r)?;
+                if !f.dst_addr.is_empty() {
+                    saw_flow_field = true;
+                }
+            }
+            (11, wire::WIRE_LEN_DELIM) => {
+                f.sampler_addr = read_ip_bytes(&mut r)?;
+                if !f.sampler_addr.is_empty() {
+                    saw_flow_field = true;
+                }
+            }
+            (100, wire::WIRE_LEN_DELIM) => {
+                f.bgp_next_hop = read_ip_bytes(&mut r)?;
+                if !f.bgp_next_hop.is_empty() {
+                    saw_flow_field = true;
+                }
+            }
+            (102, wire::WIRE_LEN_DELIM) => {
+                let packed = r.read_len_delimited()?;
+                if validate_packed_varints(packed)? {
+                    f.has_as_path = true;
+                    saw_flow_field = true;
+                }
+            }
+            (107, wire::WIRE_LEN_DELIM) => {
+                f.protocol_name = r.read_str()?;
+                saw_flow_field = true;
+            }
+            (12 | 80 | 81 | 82 | 101 | 103 | 104 | 105, wire::WIRE_LEN_DELIM) => {
+                let _ = r.read_len_delimited()?;
+            }
+            (
+                1 | 3 | 4 | 6 | 7 | 9..=38 | 70 | 71 | 80..=82 | 100..=107 | 110..=116,
+                _,
+            ) => {
+                return Err(wire::WireError::new(
+                    "unexpected wire type for FlowMessage field",
+                ));
+            }
+            (_, wire::WIRE_START_GROUP | wire::WIRE_END_GROUP) => {
+                return Err(wire::WireError::new("groups are not valid in proto3"));
+            }
             _ => r.skip(wt)?,
         }
+    }
+    if !saw_flow_field {
+        return Err(wire::WireError::new("no recognized FlowMessage fields"));
     }
     Ok(f)
 }
 
-pub(super) fn try_scan_attributed<'a>(
+pub(super) fn scan_attributed_flow<'a>(
     bytes: &'a [u8],
-) -> Result<Option<(DecodedFlow<'a>, DecodedAttribution<'a>)>, wire::WireError> {
+) -> Result<(DecodedFlow<'a>, DecodedAttribution<'a>), wire::WireError> {
     let mut r = wire::WireReader::new(bytes);
     let mut event_type = "";
     let mut flow_bytes: Option<&'a [u8]> = None;
@@ -144,14 +260,22 @@ pub(super) fn try_scan_attributed<'a>(
             (3, wire::WIRE_LEN_DELIM) => attr_bytes = Some(r.read_len_delimited()?),
             (4, wire::WIRE_LEN_DELIM) => agent_id = r.read_str()?,
             (5, wire::WIRE_LEN_DELIM) => partition = r.read_str()?,
+            (1..=5, _) => {
+                return Err(wire::WireError::new(
+                    "unexpected wire type for AttributedFlowMessage field",
+                ));
+            }
+            (_, wire::WIRE_START_GROUP | wire::WIRE_END_GROUP) => {
+                return Err(wire::WireError::new("groups are not valid in proto3"));
+            }
             _ => r.skip(wt)?,
         }
     }
     if event_type != ATTRIBUTED_EVENT_TYPE {
-        return Ok(None);
+        return Err(wire::WireError::new("unexpected attributed flow event_type"));
     }
     let Some(fb) = flow_bytes else {
-        return Ok(None);
+        return Err(wire::WireError::new("missing flow in attributed envelope"));
     };
     let flow = scan_flow_message(fb)?;
     let mut attr = DecodedAttribution {
@@ -164,20 +288,34 @@ pub(super) fn try_scan_attributed<'a>(
         let mut ar = wire::WireReader::new(ab);
         while let Some((atag, awt)) = ar.next_tag()? {
             match (atag, awt) {
-                (1, wire::WIRE_VARINT) => attr.pid = ar.read_varint()? as u32,
+                (1, wire::WIRE_VARINT) => {
+                    attr.pid = u32::try_from(ar.read_varint()?)
+                        .map_err(|_| wire::WireError::new("invalid attribution pid"))?
+                }
                 (2, wire::WIRE_LEN_DELIM) => attr.comm = truncate_utf8_bytes(ar.read_str()?, 16),
                 (3, wire::WIRE_LEN_DELIM) => {
                     attr.cmdline = truncate_utf8_bytes(ar.read_str()?, 256)
                 }
-                (4, wire::WIRE_VARINT) => attr.uid = ar.read_varint()? as u32,
+                (4, wire::WIRE_VARINT) => {
+                    attr.uid = u32::try_from(ar.read_varint()?)
+                        .map_err(|_| wire::WireError::new("invalid attribution uid"))?
+                }
                 (5, wire::WIRE_LEN_DELIM) => {
                     attr.container_id = truncate_utf8_bytes(ar.read_str()?, 64)
+                }
+                (1..=5, _) => {
+                    return Err(wire::WireError::new(
+                        "unexpected wire type for FlowAttribution field",
+                    ));
+                }
+                (_, wire::WIRE_START_GROUP | wire::WIRE_END_GROUP) => {
+                    return Err(wire::WireError::new("groups are not valid in proto3"));
                 }
                 _ => ar.skip(awt)?,
             }
         }
     }
-    Ok(Some((flow, attr)))
+    Ok((flow, attr))
 }
 
 pub(super) fn write_packed_u32_field_json(bytes: &[u8], field_num: u32, dst: &mut String) {

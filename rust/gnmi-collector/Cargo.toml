@@ -5,22 +5,44 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+[[bin]]
+name = "serviceradar-gnmi-collector"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = { workspace = true }
 async-nats = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+clap = { workspace = true, features = ["derive", "env"] }
+futures = { workspace = true }
+hex = { workspace = true }
 http = { workspace = true }
+http-body-util = { workspace = true }
+hyper-util = { workspace = true }
+jetstream-push = { path = "../jetstream-push" }
 prost = { workspace = true }
 prost-types = { workspace = true }
 rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
+rustls-pemfile = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 serviceradar-metric-proto = { path = "../metric-proto" }
 serviceradar-telemetry-proto = { path = "../telemetry-proto" }
-tokio = { workspace = true, features = ["rt", "macros", "net", "time"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "net", "time", "sync", "signal", "io-util"] }
+tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["tls-aws-lc"] }
 tonic-prost = { workspace = true }
+tower = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 uuid = { workspace = true, features = ["v4"] }
+x509-cert = { workspace = true }
+zeroize = { workspace = true, features = ["alloc", "derive"] }
 
 [build-dependencies]
 tonic-prost-build = { workspace = true }
@@ -29,6 +51,8 @@ tonic-prost-build = { workspace = true }
 criterion = { workspace = true }
 hegeltest = { workspace = true }
 rcgen = { workspace = true }
+serviceradar-telemetry-writer = { path = "../telemetry-writer" }
+snapshot-client = { path = "../snapshot-client" }
 tempfile = { workspace = true }
 
 [[bench]]

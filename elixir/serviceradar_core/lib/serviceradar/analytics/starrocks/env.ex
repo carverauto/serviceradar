@@ -38,9 +38,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Env do
   # a round-trip saving; 0 disables reuse and probes every query.
   @default_rollup_cache_ttl_seconds 60
 
-  # Defaults for `analytics.starrocks.streamLoad` (see `helm/serviceradar/values.yaml`,
-  # `EventWriter.Pipeline`, and `LoadAdmission`); starting points for the #4516
-  # benchmark, not measured optima.
+  # Core defaults for `analytics.starrocks.streamLoad` in helm/serviceradar/values.yaml.
   @default_stream_load [
     max_rows: 50_000,
     max_bytes: 33_554_432,

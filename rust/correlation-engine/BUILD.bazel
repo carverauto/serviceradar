@@ -18,6 +18,8 @@ rust_library(
         normal = True,
     ) + [
         "//rust/addon-sdk:addon_sdk",
+        "//rust/cert-policy:cert_policy",
+        "//rust/jetstream-push:jetstream_push",
         "//rust/metric-proto:serviceradar_metric_proto",
         "//rust/srql:srql_lib",
     ],
@@ -31,6 +33,8 @@ rust_binary(
     deps = [
         ":correlation_engine_lib",
         "//rust/addon-sdk:addon_sdk",
+        "//rust/cert-policy:cert_policy",
+        "//rust/jetstream-push:jetstream_push",
         "//rust/metric-proto:serviceradar_metric_proto",
         "//rust/srql:srql_lib",
     ] + all_crate_deps(
@@ -52,9 +56,40 @@ rust_test(
         normal_dev = True,
     ) + [
         "//rust/addon-sdk:addon_sdk",
+        "//rust/cert-policy:cert_policy",
+        "//rust/jetstream-push:jetstream_push",
         "//rust/metric-proto:serviceradar_metric_proto",
         "//rust/srql:srql_lib",
     ],
+)
+
+rust_test(
+    name = "correlation_engine_zero_alloc_publish_test",
+    size = "small",
+    srcs = [
+        "src/emitter.rs",
+        "src/nats.rs",
+        "tests/support/allocations.rs",
+        "tests/zero_alloc_publish.rs",
+    ],
+    crate_root = "tests/zero_alloc_publish.rs",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    deps = [
+        ":correlation_engine_lib",
+        "//rust/cert-policy:cert_policy",
+        "//rust/jetstream-push:jetstream_push",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
 )
 
 rust_binary(

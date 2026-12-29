@@ -58,7 +58,10 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
             // A device-filtered chart request is safe to route as long as every filter and
             // the optional series grouping only reference those CAGG group keys, the agg has a
             // pre-materialized column, and the bucket is hourly-or-coarser (the CAGG resolution).
-            Entity::TimeseriesMetrics | Entity::SnmpMetrics | Entity::NetperfMetrics => {
+            Entity::TimeseriesMetrics
+            | Entity::SnmpMetrics
+            | Entity::GnmiMetrics
+            | Entity::NetperfMetrics => {
                 downsample.bucket_seconds >= 3600
                     && downsample.bucket_seconds % 3600 == 0
                     && matches!(
@@ -74,6 +77,7 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
     let (raw_table, raw_ts_col, forced_metric_type) = match plan.entity {
         Entity::TimeseriesMetrics => ("timeseries_metrics", "timestamp", None),
         Entity::SnmpMetrics => ("timeseries_metrics", "timestamp", Some("snmp")),
+        Entity::GnmiMetrics => ("timeseries_metrics", "timestamp", Some("gnmi")),
         Entity::NetperfMetrics => ("timeseries_metrics", "timestamp", Some("rperf")),
         _ => {
             return Err(ServiceError::InvalidRequest(
@@ -107,7 +111,10 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
     let timeseries_cagg = use_hourly_cagg
         && matches!(
             plan.entity,
-            Entity::TimeseriesMetrics | Entity::SnmpMetrics | Entity::NetperfMetrics
+            Entity::TimeseriesMetrics
+                | Entity::SnmpMetrics
+                | Entity::GnmiMetrics
+                | Entity::NetperfMetrics
         );
     let value_col = if timeseries_cagg {
         match downsample.agg {
@@ -138,7 +145,10 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
     let hour_grained = !use_hourly_cagg
         && matches!(
             plan.entity,
-            Entity::TimeseriesMetrics | Entity::SnmpMetrics | Entity::NetperfMetrics
+            Entity::TimeseriesMetrics
+                | Entity::SnmpMetrics
+                | Entity::GnmiMetrics
+                | Entity::NetperfMetrics
         )
         && bucket_secs >= 3600
         && bucket_secs % 3600 == 0
@@ -188,21 +198,55 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
 
         // Only the timeseries-family raw tables carry the `counter_width` column. Other
         // metric tables (cpu/memory/disk/process) keep the legacy drop-on-decrease behavior.
-        let has_counter_width = matches!(
-            plan.entity,
-            Entity::TimeseriesMetrics | Entity::SnmpMetrics | Entity::NetperfMetrics
-        );
-
-        let (counter_width_select, rate_case) = if has_counter_width {
-            (
+        let (counter_width_select, rate_case) = match plan.entity {
+            Entity::GnmiMetrics => (
+                format!(
+                    ",\n    metric_name,\n    unit,\n    series_key,\n    metadata,\n    LAG(series_key) OVER (PARTITION BY {rate_partition_expr} ORDER BY {ts_col}) AS prev_series_key,\n    LAG(metadata) OVER (PARTITION BY {rate_partition_expr} ORDER BY {ts_col}) AS prev_metadata"
+                ),
+                super::super::counter_rate::gnmi_postgres(
+                    &value_col,
+                    "prev_value",
+                    &time_delta,
+                    "series_key",
+                    "prev_series_key",
+                    "metadata",
+                    "prev_metadata",
+                    "unit",
+                    "metric_name",
+                ),
+            ),
+            Entity::TimeseriesMetrics => {
+                let gnmi_case = super::super::counter_rate::gnmi_postgres(
+                    &value_col,
+                    "prev_value",
+                    &time_delta,
+                    "series_key",
+                    "prev_series_key",
+                    "metadata",
+                    "prev_metadata",
+                    "unit",
+                    "metric_name",
+                );
+                let snmp_case =
+                    super::super::counter_rate::postgres(&value_col, "prev_value", &time_delta);
+                (
+                    format!(
+                        ",\n    metric_type,\n    metric_name,\n    unit,\n    series_key,\n    metadata,\n    counter_width,\n    {} AS max_rate_per_second,\n    LAG(series_key) OVER (PARTITION BY {rate_partition_expr} ORDER BY {ts_col}) AS prev_series_key,\n    LAG(metadata) OVER (PARTITION BY {rate_partition_expr} ORDER BY {ts_col}) AS prev_metadata",
+                        super::super::counter_rate::postgres_ceiling("metadata")
+                    ),
+                    format!(
+                        "CASE\n      WHEN metric_type = 'gnmi' THEN {gnmi_case}\n      ELSE {snmp_case}\n    END"
+                    ),
+                )
+            }
+            Entity::SnmpMetrics | Entity::NetperfMetrics => (
                 format!(
                     ",\n    counter_width,\n    {} AS max_rate_per_second",
                     super::super::counter_rate::postgres_ceiling("metadata")
                 ),
                 super::super::counter_rate::postgres(&value_col, "prev_value", &time_delta),
-            )
-        } else {
-            (
+            ),
+            _ => (
                 String::new(),
                 format!(
                     r#"CASE
@@ -210,7 +254,7 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
       ELSE ({value_col} - prev_value) / {time_delta}
     END"#
                 ),
-            )
+            ),
         };
 
         let sql = format!(
@@ -292,7 +336,10 @@ fn timeseries_cagg_weighted_avg(avg_col: &str) -> String {
 fn rate_partition_expr(plan: &QueryPlan, display_series_expr: &str) -> String {
     if matches!(
         plan.entity,
-        Entity::TimeseriesMetrics | Entity::SnmpMetrics | Entity::NetperfMetrics
+        Entity::TimeseriesMetrics
+            | Entity::SnmpMetrics
+            | Entity::GnmiMetrics
+            | Entity::NetperfMetrics
     ) {
         "gateway_id, COALESCE(agent_id, ''), metric_type, metric_name, series_key".to_string()
     } else {
@@ -362,6 +409,8 @@ pub(super) fn build_bind_values(plan: &QueryPlan) -> Result<Vec<SqlBindValue>> {
 
     if matches!(plan.entity, Entity::SnmpMetrics) {
         binds.push(SqlBindValue::Text("snmp".to_string()));
+    } else if matches!(plan.entity, Entity::GnmiMetrics) {
+        binds.push(SqlBindValue::Text("gnmi".to_string()));
     } else if matches!(plan.entity, Entity::NetperfMetrics) {
         binds.push(SqlBindValue::Text("rperf".to_string()));
     }

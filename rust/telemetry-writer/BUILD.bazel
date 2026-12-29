@@ -66,6 +66,9 @@ rust_test(
         "@nats_server_linux_amd64//:nats_server",
     ],
     env = {
+        "HEGEL_DEFAULT_PROFILE": "ci",
+        "HEGEL_DERANDOMIZE": "false",
+        "HEGEL_TEST_CASES": "1000",
         "LOG_COLLECTOR_BIN": "$(rlocationpath //rust/log-collector:log-collector)",
         "TRAPD_BIN": "$(rlocationpath //rust/trapd:trapd)",
         "NATS_SERVER_BIN": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",

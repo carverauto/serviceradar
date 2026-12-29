@@ -191,7 +191,7 @@ dependencies = [
 [[package]]
 name = "arancini-lib"
 version = "0.8.0"
-source = "git+https://github.com/carverauto/arancini.git?rev=f5140db164c7ca3e60a93f46162d11ec0653da62#f5140db164c7ca3e60a93f46162d11ec0653da62"
+source = "git+https://github.com/carverauto/arancini.git?rev=eaa119c0e9541ee31f4ace1b0696c962cfebab01#eaa119c0e9541ee31f4ace1b0696c962cfebab01"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
@@ -1396,16 +1396,21 @@ dependencies = [
  "anyhow",
  "async-nats",
  "async-trait",
+ "bytes",
  "chrono",
  "criterion",
  "deep_causality",
  "envy",
  "futures",
  "hegeltest",
+ "jetstream-push",
  "serde",
  "serde_json",
+ "serviceradar-cert-policy",
  "serviceradar-metric-proto",
+ "sha2 0.11.0",
  "srql",
+ "tempfile",
  "thiserror 2.0.27",
  "tokio",
  "tracing",
@@ -3447,6 +3452,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "jetstream-push"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-nats",
+ "base64 0.23.1",
+ "bytes",
+ "ed25519-dalek 3.0.0",
+ "futures",
+ "hegeltest",
+ "rand 0.10.5",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "jiff"
 version = "0.2.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4646,6 +4673,7 @@ dependencies = [
  "addon-sdk",
  "anyhow",
  "async-nats",
+ "bytes",
  "chrono",
  "clap",
  "env_logger",
@@ -4655,6 +4683,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jetstream-push",
  "lazy_static",
  "log",
  "prometheus",
@@ -6855,6 +6884,7 @@ dependencies = [
  "criterion",
  "env_logger",
  "hegeltest",
+ "jetstream-push",
  "log",
  "loom",
  "prost",
@@ -6981,6 +7011,7 @@ dependencies = [
  "clap",
  "env_logger",
  "flowparser-sflow",
+ "jetstream-push",
  "log",
  "netflow_parser",
  "prost",
@@ -7044,22 +7075,42 @@ dependencies = [
  "async-nats",
  "base64 0.23.1",
  "bytes",
+ "chrono",
+ "clap",
  "criterion",
+ "futures",
  "hegeltest",
+ "hex",
  "http",
+ "http-body-util",
+ "hyper-util",
+ "jetstream-push",
  "prost",
  "prost-types",
  "rcgen",
  "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
  "serviceradar-metric-proto",
  "serviceradar-telemetry-proto",
+ "serviceradar-telemetry-writer",
+ "sha2 0.11.0",
+ "snapshot-client",
  "tempfile",
+ "thiserror 2.0.27",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
+ "x509-cert 0.3.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -7311,12 +7362,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-nats",
+ "bytes",
  "clap",
  "config-bootstrap",
  "criterion",
  "env_logger",
  "futures",
  "hegeltest",
+ "jetstream-push",
  "libc",
  "log",
  "loom",
@@ -7342,6 +7395,7 @@ name = "serviceradar-workload-identity"
 version = "0.1.6"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "criterion",
  "hegeltest",

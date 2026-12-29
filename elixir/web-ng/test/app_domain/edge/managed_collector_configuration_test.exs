@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
   use ExUnit.Case, async: true
 
-  import ServiceRadarWebNG.CollectorBundleHelpers, only: [install_bundle: 2, installed_path: 2, parse_toml!: 1]
+  import ServiceRadarWebNG.CollectorBundleHelpers, only: [assert_installed_tls: 2, install_bundle: 2, parse_toml!: 1]
 
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
@@ -250,15 +250,9 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
       assert config["stream_name"] == "flows"
       assert config["partition"] == "example-partition"
       assert config["security"]["mode"] == "mtls"
-      assert config["security"]["tls"]["cert_file"] == "/etc/serviceradar/certs/collector.pem"
-      assert config["security"]["tls"]["key_file"] == "/etc/serviceradar/certs/collector-key.pem"
-      assert config["security"]["tls"]["ca_file"] == "/etc/serviceradar/certs/ca-chain.pem"
+      assert_installed_tls(config["security"]["tls"], installed)
       assert config["nats_creds_file"] == Path.join(installed, "creds/nats-collector.creds")
       assert File.read!(Path.join(installed, "creds/nats-collector.creds")) == "example-creds"
-
-      for path <- Map.values(config["security"]["tls"]) do
-        assert File.regular?(installed_path(installed, path))
-      end
 
       assert config["listeners"] == [
                %{"protocol" => to_string(type), "listen_addr" => addr, "subject" => "flows.raw.#{type}"}
@@ -298,5 +292,39 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
                subscribe_allow: ["_INBOX.>"]
              }
     end
+  end
+
+  test "gnmi collector filename, bundle env, and managed configuration emit NATS KV and mTLS settings" do
+    component = %{
+      component_id: "gnmi-collector-pool-edge-01",
+      component_type: "gnmi-collector",
+      partition_id: "example-partition"
+    }
+
+    package = %CollectorPackage{
+      id: "3a000000-0000-4000-8000-000000000099",
+      collector_type: :gnmi,
+      site: "example-partition",
+      config_overrides: %{"pool_id" => "pool-edge-01"}
+    }
+
+    assert CollectorBundleGenerator.Configuration.filename(package) == "gnmi-collector.env"
+
+    rendered = CollectorBundleGenerator.Configuration.render(package, nats_url: "tls://nats.example.com:4222")
+    assert rendered =~ "SERVICERADAR_GNMI_POOL_ID=pool-edge-01"
+    assert rendered =~ "SERVICERADAR_GNMI_DESIRED_BUCKET=serviceradar-gnmi-desired"
+
+    files = CollectorBundleGenerator.managed_configuration(package, component, %{version: 1})
+    assert Map.has_key?(files, "gnmi-collector.env")
+    assert Map.has_key?(files, "gnmi-collector.json")
+
+    config = Jason.decode!(files["gnmi-collector.json"])
+    assert config["component_type"] == "gnmi-collector"
+    assert config["pool_id"] == "pool-edge-01"
+    assert config["desired_bucket"] == "serviceradar-gnmi-desired"
+    assert config["nats_tls_required"] == true
+    assert config["nats_tls_client_cert_path"] =~ "component.pem"
+    refute Map.has_key?(config, "nats_creds_file")
+    refute files["gnmi-collector.env"] =~ "nats_creds_file"
   end
 end

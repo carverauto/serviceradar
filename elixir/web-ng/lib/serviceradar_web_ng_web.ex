@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb do
       ServiceRadarWebNG.Devices.BulkDeviceImportWorker,
       ServiceRadarWebNG.Devices.DeletedStillSeen,
       ServiceRadarWebNG.Edge,
+      ServiceRadarWebNG.Gnmi,
       ServiceRadarWebNG.Homepage,
       ServiceRadarWebNG.Mcp,
       ServiceRadarWebNG.OAuth,

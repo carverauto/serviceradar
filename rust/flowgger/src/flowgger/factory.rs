@@ -155,16 +155,6 @@ pub(super) fn get_capnp_encoder(_config: &Config) -> ! {
 }
 
 #[cfg(feature = "gelf")]
-pub(super) fn get_gelf_encoder(config: &Config) -> Box<dyn Encoder + Send> {
-    Box::new(GelfEncoder::new(config)) as Box<dyn Encoder + Send>
-}
-
-#[cfg(not(feature = "gelf"))]
-pub(super) fn get_gelf_encoder(_config: &Config) -> ! {
-    panic!("Support for Gelf hasn't been compiled in")
-}
-
-#[cfg(feature = "gelf")]
 pub(super) fn get_gelf_decoder(config: &Config) -> Box<dyn Decoder + Send> {
     Box::new(GelfDecoder::new(config)) as Box<dyn Decoder + Send>
 }
@@ -181,7 +171,7 @@ pub(super) fn get_ltvs_encoder(config: &Config) -> Box<dyn Encoder + Send> {
 
 #[cfg(not(feature = "ltsv"))]
 pub(super) fn get_ltvs_encoder(_config: &Config) -> ! {
-    panic!("Support for Gelf hasn't been compiled in")
+    panic!("Support for LTSV hasn't been compiled in")
 }
 
 #[cfg(feature = "ltsv")]
@@ -191,7 +181,7 @@ pub(super) fn get_ltvs_decoder(config: &Config) -> Box<dyn Decoder + Send> {
 
 #[cfg(not(feature = "ltsv"))]
 pub(super) fn get_ltvs_decoder(_config: &Config) -> ! {
-    panic!("Support for Gelf hasn't been compiled in")
+    panic!("Support for LTSV hasn't been compiled in")
 }
 
 #[cfg(feature = "rfc5424")]

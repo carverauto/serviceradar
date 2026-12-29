@@ -17,47 +17,80 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        socket.write_all(b"INFO {\"server_id\":\"synthetic\",\"version\":\"2.10.0\",\"proto\":1,\"host\":\"127.0.0.1\",\"port\":4222,\"max_payload\":1048576}\r\n").await.unwrap();
-        let mut reader = BufReader::new(socket);
-        let mut sid = String::new();
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).await.unwrap() == 0 {
-                break;
-            }
-            let fields: Vec<_> = line.split_whitespace().collect();
-            match fields.first().copied() {
-                Some("PING") => reader.get_mut().write_all(b"PONG\r\n").await.unwrap(),
-                Some("SUB") => sid = fields.last().unwrap().to_string(),
-                Some("PUB") => {
-                    let length: usize = fields.last().unwrap().parse().unwrap();
-                    let mut payload = vec![0; length + 2];
-                    reader.read_exact(&mut payload).await.unwrap();
-                    let ack = r#"{"stream":"SYNTHETIC_BMP_TEST","seq":1}"#;
-                    let response =
-                        format!("MSG {} {} {}\r\n{}\r\n", fields[2], sid, ack.len(), ack);
-                    reader
-                        .get_mut()
-                        .write_all(response.as_bytes())
-                        .await
-                        .unwrap();
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(socket);
+                if reader
+                    .get_mut()
+                    .write_all(b"INFO {\"server_id\":\"synthetic\",\"version\":\"2.10.0\",\"proto\":1,\"host\":\"127.0.0.1\",\"port\":4222,\"headers\":true,\"max_payload\":1048576}\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
-                _ => {}
-            }
+                let mut sid = String::new();
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let fields: Vec<_> = line.split_whitespace().collect();
+                    match fields.first().copied() {
+                        Some("PING") => {
+                            if reader.get_mut().write_all(b"PONG\r\n").await.is_err() {
+                                break;
+                            }
+                        }
+                        Some("SUB") => sid = fields.last().unwrap().to_string(),
+                        Some("HPUB") | Some("PUB") => {
+                            let length: usize = fields.last().unwrap().parse().unwrap();
+                            let mut payload = vec![0; length + 2];
+                            if reader.read_exact(&mut payload).await.is_err() {
+                                break;
+                            }
+                            let ack = r#"{"stream":"ARANCINI_CAUSAL","seq":1}"#;
+                            let response =
+                                format!("MSG {} {} {}\r\n{}\r\n", fields[2], sid, ack.len(), ack);
+                            if reader
+                                .get_mut()
+                                .write_all(response.as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
         }
     });
     let client = async_nats::connect(format!("nats://{address}"))
         .await
         .unwrap();
+    let push_cfg = jetstream_push::PublisherConfig::plain(address);
+    let push = PushClient::connect(
+        PushClientOptions::from_publisher_configs("bmp-test-push", vec![push_cfg]).unwrap(),
+    )
+    .await
+    .unwrap();
     let mut config = collector_config(GIB, 1);
     config.publish_messages_per_second = 1;
     let config = Arc::new(config);
     let publisher = Publisher {
-        cert_policy: None,
         config: config.clone(),
         js: jetstream::new(client),
-        budget: Arc::new(Mutex::new(PublishBudget::default())),
+        dispatch: PublishDispatcher::new(
+            None,
+            push.clone(),
+            config.stream_name.as_str(),
+            config.nats_domain.as_deref().map(Arc::from),
+            Duration::from_millis(config.publish_timeout_ms),
+            config.publish_messages_per_second,
+            config.publish_bytes_per_second,
+        ),
     };
     let route = Update {
         peer_type: 0,
@@ -79,7 +112,7 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         path_id: None,
     };
     publisher.send_route_update(route.clone()).await.unwrap();
-    publisher.budget.lock().unwrap().since = Instant::now();
+    publisher.dispatch.budget.lock().unwrap().since = Instant::now();
     assert!(
         tokio::time::timeout(
             Duration::from_millis(20),
@@ -89,7 +122,7 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         .is_err(),
         "clone bypassed the message budget"
     );
-    publisher.budget.lock().unwrap().since -= Duration::from_secs(1);
+    publisher.dispatch.budget.lock().unwrap().since -= Duration::from_secs(1);
     publisher
         .clone()
         .send_route_update(route.clone())
@@ -99,16 +132,23 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
     byte_config.publish_messages_per_second = 10;
     byte_config.publish_bytes_per_second = encoding::encode(&route).unwrap().len() as u64;
     let bytes_publisher = Publisher {
-        cert_policy: None,
-        config: Arc::new(byte_config),
+        config: Arc::new(byte_config.clone()),
         js: publisher.js.clone(),
-        budget: Arc::new(Mutex::new(PublishBudget::default())),
+        dispatch: PublishDispatcher::new(
+            None,
+            publisher.dispatch.push.clone(),
+            byte_config.stream_name.as_str(),
+            byte_config.nats_domain.as_deref().map(Arc::from),
+            Duration::from_millis(byte_config.publish_timeout_ms),
+            byte_config.publish_messages_per_second,
+            byte_config.publish_bytes_per_second,
+        ),
     };
     bytes_publisher
         .send_route_update(route.clone())
         .await
         .unwrap();
-    bytes_publisher.budget.lock().unwrap().since = Instant::now();
+    bytes_publisher.dispatch.budget.lock().unwrap().since = Instant::now();
     assert!(
         tokio::time::timeout(
             Duration::from_millis(20),
@@ -118,7 +158,7 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         .is_err(),
         "clone bypassed the byte budget"
     );
-    bytes_publisher.budget.lock().unwrap().since -= Duration::from_secs(1);
+    bytes_publisher.dispatch.budget.lock().unwrap().since -= Duration::from_secs(1);
     bytes_publisher
         .clone()
         .send_route_update(route)
@@ -201,4 +241,81 @@ mod concurrent {
             );
         });
     }
+}
+
+#[tokio::test]
+async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (_stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(
+                b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+            );
+            let _ = stream.flush();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim().starts_with("PING") {
+                    let _ = stream.write_all(b"PONG\r\n");
+                    let _ = stream.flush();
+                    break;
+                }
+                line.clear();
+            }
+            let _ = stop_rx.recv();
+        }
+    });
+
+    let mut cfg = jetstream_push::PublisherConfig::plain(addr);
+    cfg.max_in_flight = 64;
+    cfg.write_buf_capacity = 512;
+    cfg.ack_timeout = Duration::from_secs(10);
+
+    let push = PushClient::connect(
+        PushClientOptions::from_publisher_configs("bmp-test-stalled", vec![cfg]).unwrap(),
+    )
+    .await
+    .expect("connect stalled server");
+
+    let large = bytes::Bytes::from(vec![b'x'; 256 * 1024]);
+    let mut handles = Vec::new();
+    for i in 0..32u32 {
+        let p = push.clone();
+        let payload = large.clone();
+        handles.push(tokio::spawn(async move {
+            let id = format!("msg-{i:04}");
+            p.publish(
+                b"bmp.raw.test",
+                b"BMP_EVENTS",
+                None,
+                id.as_bytes(),
+                &[],
+                payload,
+                Duration::from_millis(80 + u64::from(i) * 5),
+            )
+            .await
+        }));
+    }
+
+    let results = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            out.push(h.await.expect("join"));
+        }
+        out
+    })
+    .await
+    .expect("pending_cmd stalled past 3s instead of timing out promptly");
+
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r, Err(err) if err.kind == jetstream_push::PushErrorKind::Timeout)),
+        "expected all stalled publishes to fail with Timeout, got {results:?}"
+    );
 }

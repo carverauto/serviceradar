@@ -9,6 +9,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
 };
+pub mod stats;
 pub mod status;
 pub struct DockerRuntimeClient {
     endpoint: DockerEndpoint,
@@ -240,11 +241,10 @@ async fn docker_read<T: for<'de> Deserialize<'de>>(
         .write_all(request.as_bytes())
         .await
         .context("write Docker API request")?;
-    stream
-        .shutdown()
-        .await
-        .context("finish Docker API request")?;
 
+    // GET ends at the blank line. A write half-close here can cause Docker
+    // to cancel a pending stats read and return an empty 200 response.
+    // Connection: close lets the daemon signal the end of its response.
     let mut response = Vec::new();
     stream
         .take(limit.saturating_add(1))

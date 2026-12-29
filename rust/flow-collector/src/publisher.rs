@@ -1,14 +1,17 @@
-use crate::config::{Config, SecurityMode};
+use crate::config::{Config, SecurityConfig, SecurityMode};
 use crate::metrics::HostSliceMetricsRegistry;
 use anyhow::{Context, Result};
 use async_nats::jetstream::{
     self,
-    context::PublishErrorKind,
-    message::PublishMessage,
     stream::{DiscardPolicy, RetentionPolicy, StorageType},
 };
 use async_nats::{Client, ConnectOptions};
+use jetstream_push::{
+    PeerAuthorizer, PushClient, PushClientOptions, PushError, PushErrorKind,
+    worker::parse_endpoint_specs,
+};
 use log::{error, info, warn};
+use serviceradar_cert_policy::nats::PeerGuard;
 use serviceradar_cert_policy::nats_stream;
 use std::cmp::min;
 use std::collections::VecDeque;
@@ -17,11 +20,46 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
-use tokio::task::JoinSet;
 use tokio::time::sleep;
+
+#[path = "publisher_batch.rs"]
+mod batch;
+pub use batch::FLOW_BATCH_CONTENT_TYPE;
+use batch::{
+    GroupEvent, NEVER_ATTEMPTED_QUEUE_TTL_SECS, PUBLISH_CONCURRENCY, PendingPublish,
+    PublishScratch, horizon_reason, past_retry_horizon, submit_and_drain_group,
+};
+
+struct CertPolicyPeer(PeerGuard);
+
+impl PeerAuthorizer for CertPolicyPeer {
+    fn ensure_authorized(&self) -> std::result::Result<(), String> {
+        self.0.ensure_authorized().map_err(|e| e.to_string())
+    }
+
+    fn on_disconnect(&self) {
+        self.0.clear_peer();
+    }
+
+    fn refresh_policy(&self) {
+        self.0.refresh_policy();
+    }
+}
+
+fn resolved_nats_tls_paths(
+    security: Option<&SecurityConfig>,
+) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+    let Some(sec) = security.filter(|sec| matches!(sec.mode, SecurityMode::Mtls)) else {
+        return (None, None, None);
+    };
+    (
+        sec.ca_file_path(),
+        sec.cert_file_path(),
+        sec.key_file_path(),
+    )
+}
 
 /// Preferred JetStream de-duplication window for the dedicated flows stream.
 /// Capped by max_age and the common NATS server limit (jetstream.limits.duplicate_window,
@@ -31,19 +69,10 @@ pub(crate) const PREFERRED_DUPLICATE_WINDOW_SECS: u64 = 120;
 /// verified stream duplicate_window. Prevents multi-hour HOL blocking when an
 /// existing stream preserves a large window.
 const MAX_OPERATIONAL_RETRY_AGE_SECS: u64 = 90;
-/// TTL for messages that never reached send_publish (disconnect / channel hold).
-/// Separate from the duplicate-window horizon — no duplicate risk until first send.
-const NEVER_ATTEMPTED_QUEUE_TTL_SECS: u64 = 900;
-/// Max concurrent JetStream publish+ACK futures (bounds worst-case pass time).
-const PUBLISH_CONCURRENCY: usize = 32;
 /// Subject retained on a detached stream when NATS refuses an empty subject list.
 /// This is stream plumbing, never durable flow ownership.
 const DETACHED_SENTINEL_SUBJECT: &str = "_empty.detached";
 
-/// Protobuf content type for batched `FlowMessage` frames on `flows.raw.*`.
-/// Wire layout: standard protobuf `message FlowBatch { repeated bytes flows = 1; }`
-/// (repeated tag `0x0a`, LEB128 varint length, encoded `FlowMessage` bytes).
-pub const FLOW_BATCH_CONTENT_TYPE: &str = "application/x-serviceradar-flow-batch-v1";
 /// Maximum encoded `FlowBatch` payload size (512 KiB) so batches stay well
 /// under NATS default `max_payload` (1 MiB) and consumer `pull_max_bytes`.
 const MAX_FLOW_BATCH_BYTES: usize = 512 * 1024;
@@ -61,15 +90,16 @@ fn is_batchable_flow_subject(subject: &str) -> bool {
 }
 
 #[inline]
-fn encode_varint_u64(mut value: u64, dst: &mut Vec<u8>) {
+fn encode_varint_u64(mut value: u64, dst: &mut bytes::BytesMut) {
+    use bytes::BufMut;
     loop {
         let byte = (value as u8) & 0x7f;
         value >>= 7;
         if value == 0 {
-            dst.push(byte);
+            dst.put_u8(byte);
             break;
         }
-        dst.push(byte | 0x80);
+        dst.put_u8(byte | 0x80);
     }
 }
 
@@ -84,14 +114,15 @@ fn varint_len_u64(mut value: u64) -> usize {
 }
 
 #[inline]
-fn append_flow_frame(dst: &mut Vec<u8>, payload: &[u8]) {
-    dst.push(0x0a);
+fn append_flow_frame(dst: &mut bytes::BytesMut, payload: &[u8]) {
+    use bytes::BufMut;
+    dst.put_u8(0x0a);
     encode_varint_u64(payload.len() as u64, dst);
     dst.extend_from_slice(payload);
 }
 
 struct PendingBatch {
-    buf: Vec<u8>,
+    buf: bytes::BytesMut,
     flow_count: usize,
     earliest_ingress_at: Instant,
     deadline: Instant,
@@ -100,7 +131,7 @@ struct PendingBatch {
 impl PendingBatch {
     fn new(now: Instant) -> Self {
         Self {
-            buf: Vec::with_capacity(4096),
+            buf: bytes::BytesMut::with_capacity(4096),
             flow_count: 0,
             earliest_ingress_at: now,
             deadline: now + FLOW_BATCH_FLUSH_INTERVAL,
@@ -122,7 +153,7 @@ impl PendingBatch {
         let msg_id = next_batch_msg_id(&subject, &self.buf);
         PendingPublish {
             subject,
-            payload: bytes::Bytes::from(self.buf),
+            payload: self.buf.freeze(),
             msg_id,
             flow_count: self.flow_count,
             content_type: Some(FLOW_BATCH_CONTENT_TYPE),
@@ -218,6 +249,8 @@ fn clamp_duplicate_window(desired: Duration, max_age: Duration) -> Duration {
 
 pub struct Publisher {
     cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
+    push: Option<PushClient>,
+    scratch: PublishScratch,
     config: Arc<Config>,
     rx: mpsc::Receiver<OutboundFlow>,
     host_slice_metrics: Arc<HostSliceMetricsRegistry>,
@@ -255,7 +288,39 @@ impl Publisher {
             host_slice_metrics,
             pending_rehome: Vec::new(),
             cert_policy: None,
+            push: None,
+            scratch: PublishScratch::new(),
         }
+    }
+
+    fn is_transport_connected(&self, client: &Client) -> bool {
+        let control_ok = self
+            .cert_policy
+            .as_ref()
+            .is_none_or(|guard| guard.ensure_authorized().is_ok())
+            && matches!(
+                client.connection_state(),
+                async_nats::connection::State::Connected
+            );
+        let push_ok = self.push.as_ref().is_some_and(PushClient::is_connected);
+        control_ok && push_ok
+    }
+
+    async fn wait_until_connected(&self, client: &Client) {
+        if self.is_transport_connected(client) {
+            return;
+        }
+        for _ in 0..100 {
+            if self.is_transport_connected(client) {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        warn!(
+            "NATS transports still not ready after wait (control={}, push_connected={})",
+            client.connection_state(),
+            self.push.as_ref().is_some_and(PushClient::is_connected)
+        );
     }
 
     pub async fn run(mut self) -> Result<()> {
@@ -264,8 +329,9 @@ impl Publisher {
         // verified_dup_window comes from stream ensure INFO — never invent a fallback
         // that could exceed the real window (unsafe for retry age).
         // admin_js: control-plane (INFO/CREATE/UPDATE) with default API timeout.
-        // publish_js: data path only; ACK timeout = publish_timeout_ms.
-        let (client, admin_js, publish_js, verified_dup_window) = self.connect_with_retry().await?;
+        // data path uses `self.push` (`jetstream-push` on a dedicated `LocalSet` I/O thread).
+        let (client, admin_js, _publish_js, verified_dup_window) =
+            self.connect_with_retry().await?;
         let mut max_retry_age = max_retry_age_from_window(verified_dup_window);
         mark_publisher_ready(&self.config)?;
         let mut publisher_ready = true;
@@ -303,15 +369,15 @@ impl Publisher {
                 batcher.flush_all(&mut sealed);
                 append_retry_bounded(&mut retry_q, sealed, max_retry_queue);
 
-                if held.observes_new_generation(&client) {
-                    self.recover_owned_stream(
-                        &client,
-                        &admin_js,
-                        &mut max_retry_age,
-                        "ambiguous publish generation changed",
-                    )
-                    .await?;
-                    publisher_ready = true;
+                if held.observes_new_generation(self.push.as_ref()) {
+                    publisher_ready = self
+                        .recover_owned_stream(
+                            &client,
+                            &admin_js,
+                            &mut max_retry_age,
+                            "ambiguous publish generation changed",
+                        )
+                        .await?;
                     let released = quarantine.take().expect("quarantine present");
                     append_retry_bounded(&mut retry_q, released.items, max_retry_queue);
                     next_retry_at = Instant::now();
@@ -359,17 +425,10 @@ impl Publisher {
                 continue;
             }
 
-            // Clear readiness while disconnected so kube endpoints stop sending
-            // UDP to a collector that cannot publish; re-ensure after reconnect.
-            let policy_ready = self
-                .cert_policy
-                .as_ref()
-                .is_none_or(|guard| guard.ensure_authorized().is_ok());
-            let connected = policy_ready
-                && matches!(
-                    client.connection_state(),
-                    async_nats::connection::State::Connected
-                );
+            // Clear readiness while either control or push transport is disconnected
+            // or unauthorized so kube endpoints stop sending UDP to a collector that
+            // cannot publish; re-ensure after reconnect.
+            let connected = self.is_transport_connected(&client);
             if !connected {
                 let mut sealed = Vec::new();
                 batcher.flush_all(&mut sealed);
@@ -380,9 +439,9 @@ impl Publisher {
                     publisher_ready = false;
                 }
             } else if !publisher_ready {
-                self.recover_owned_stream(&client, &admin_js, &mut max_retry_age, "reconnect")
+                publisher_ready = self
+                    .recover_owned_stream(&client, &admin_js, &mut max_retry_age, "reconnect")
                     .await?;
-                publisher_ready = true;
             }
 
             expire_old_retries(&mut retry_q, max_retry_age);
@@ -416,7 +475,6 @@ impl Publisher {
                                     self.handle_publish_pass(
                                         &client,
                                         &admin_js,
-                                        &publish_js,
                                         &mut batch,
                                         &mut retry_q,
                                         max_retry_queue,
@@ -433,7 +491,6 @@ impl Publisher {
                                         .drain_retries_until_empty(
                                             &client,
                                             &admin_js,
-                                            &publish_js,
                                             &mut retry_q,
                                             &mut max_retry_age,
                                             &mut publisher_ready,
@@ -449,7 +506,6 @@ impl Publisher {
                                     .drain_retries_until_empty(
                                         &client,
                                         &admin_js,
-                                        &publish_js,
                                         &mut retry_q,
                                         &mut max_retry_age,
                                         &mut publisher_ready,
@@ -474,7 +530,6 @@ impl Publisher {
                 self.handle_publish_pass(
                     &client,
                     &admin_js,
-                    &publish_js,
                     &mut batch,
                     &mut retry_q,
                     max_retry_queue,
@@ -493,7 +548,6 @@ impl Publisher {
                 self.handle_publish_pass(
                     &client,
                     &admin_js,
-                    &publish_js,
                     &mut Vec::new(), // empty fresh; drain retry_q directly
                     &mut retry_q,
                     max_retry_queue,
@@ -513,7 +567,6 @@ impl Publisher {
                     .drain_retries_until_empty(
                         &client,
                         &admin_js,
-                        &publish_js,
                         &mut retry_q,
                         &mut max_retry_age,
                         &mut publisher_ready,
@@ -548,10 +601,9 @@ impl Publisher {
     /// and retry schedule from pass stats.
     #[allow(clippy::too_many_arguments)]
     async fn handle_publish_pass(
-        &self,
+        &mut self,
         client: &Client,
         admin_js: &jetstream::Context,
-        publish_js: &jetstream::Context,
         batch: &mut Vec<PendingPublish>,
         retry_q: &mut VecDeque<PendingPublish>,
         max_retry_queue: usize,
@@ -565,26 +617,19 @@ impl Publisher {
     ) -> Result<()> {
         // Merge fresh batch into a local pending for one pass, or process retry_q.
         let result = if !batch.is_empty() {
-            self.publish_and_requeue(
-                client,
-                publish_js,
-                batch,
-                retry_q,
-                max_retry_queue,
-                *max_retry_age,
-            )
-            .await?
+            self.publish_and_requeue(client, batch, retry_q, max_retry_queue, *max_retry_age)
+                .await?
         } else {
-            wait_until_connected(client).await;
-            self.publish_pending(client, publish_js, retry_q, *max_retry_age)
+            self.wait_until_connected(client).await;
+            self.publish_pending(client, retry_q, *max_retry_age)
                 .await?
         };
 
         match result {
             PublishPassResult::StreamMissing => {
-                self.recover_owned_stream(client, admin_js, max_retry_age, "stream missing")
+                *publisher_ready = self
+                    .recover_owned_stream(client, admin_js, max_retry_age, "stream missing")
                     .await?;
-                *publisher_ready = true;
                 if drive_retry_schedule {
                     *next_retry_at = Instant::now() + *retry_backoff;
                 }
@@ -615,14 +660,14 @@ impl Publisher {
                 succeeded,
                 retryable,
             } => {
-                self.recover_owned_stream(
-                    client,
-                    admin_js,
-                    max_retry_age,
-                    "forced reconnect after ambiguous publish",
-                )
-                .await?;
-                *publisher_ready = true;
+                *publisher_ready = self
+                    .recover_owned_stream(
+                        client,
+                        admin_js,
+                        max_retry_age,
+                        "forced reconnect after ambiguous publish",
+                    )
+                    .await?;
                 if drive_retry_schedule {
                     update_retry_schedule(
                         retry_q,
@@ -678,9 +723,8 @@ impl Publisher {
     }
 
     async fn publish_and_requeue(
-        &self,
+        &mut self,
         client: &Client,
-        publish_js: &jetstream::Context,
         batch: &mut Vec<PendingPublish>,
         retry_q: &mut VecDeque<PendingPublish>,
         max_retry_queue: usize,
@@ -693,9 +737,9 @@ impl Publisher {
             });
         }
         let mut pending: VecDeque<PendingPublish> = std::mem::take(batch).into();
-        wait_until_connected(client).await;
+        self.wait_until_connected(client).await;
         let result = self
-            .publish_pending(client, publish_js, &mut pending, max_retry_age)
+            .publish_pending(client, &mut pending, max_retry_age)
             .await?;
         append_retry_bounded(retry_q, pending, max_retry_queue);
         Ok(result)
@@ -703,10 +747,9 @@ impl Publisher {
 
     #[allow(clippy::too_many_arguments)]
     async fn drain_retries_until_empty(
-        &self,
+        &mut self,
         client: &Client,
         admin_js: &jetstream::Context,
-        publish_js: &jetstream::Context,
         retry_q: &mut VecDeque<PendingPublish>,
         max_retry_age: &mut Duration,
         publisher_ready: &mut bool,
@@ -722,15 +765,15 @@ impl Publisher {
                     *quarantine = None;
                     continue;
                 }
-                if held.observes_new_generation(client) {
-                    self.recover_owned_stream(
-                        client,
-                        admin_js,
-                        max_retry_age,
-                        "shutdown quarantine generation changed",
-                    )
-                    .await?;
-                    *publisher_ready = true;
+                if held.observes_new_generation(self.push.as_ref()) {
+                    *publisher_ready = self
+                        .recover_owned_stream(
+                            client,
+                            admin_js,
+                            max_retry_age,
+                            "shutdown quarantine generation changed",
+                        )
+                        .await?;
                     let released = quarantine.take().expect("quarantine present");
                     retry_q.extend(released.items);
                     backoff = Duration::from_millis(100);
@@ -760,15 +803,15 @@ impl Publisher {
                 break;
             }
             attempts += 1;
-            wait_until_connected(client).await;
+            self.wait_until_connected(client).await;
             match self
-                .publish_pending(client, publish_js, retry_q, *max_retry_age)
+                .publish_pending(client, retry_q, *max_retry_age)
                 .await?
             {
                 PublishPassResult::StreamMissing => {
-                    self.recover_owned_stream(client, admin_js, max_retry_age, "shutdown drain")
+                    *publisher_ready = self
+                        .recover_owned_stream(client, admin_js, max_retry_age, "shutdown drain")
                         .await?;
-                    *publisher_ready = true;
                     // Progress may resume after re-ensure — do not sleep yet.
                     continue;
                 }
@@ -788,14 +831,14 @@ impl Publisher {
                     succeeded,
                     retryable,
                 } => {
-                    self.recover_owned_stream(
-                        client,
-                        admin_js,
-                        max_retry_age,
-                        "shutdown forced reconnect",
-                    )
-                    .await?;
-                    *publisher_ready = true;
+                    *publisher_ready = self
+                        .recover_owned_stream(
+                            client,
+                            admin_js,
+                            max_retry_age,
+                            "shutdown forced reconnect",
+                        )
+                        .await?;
                     if retry_q.is_empty() {
                         break;
                     }
@@ -838,17 +881,21 @@ impl Publisher {
         Ok(())
     }
 
-    /// Clear readiness, re-verify owned stream ownership, then re-assert ready.
+    /// Clear readiness, re-verify owned stream ownership, then re-assert ready
+    /// only if both control and push transports remain connected and authorized.
     async fn recover_owned_stream(
         &self,
         client: &Client,
         admin_js: &jetstream::Context,
         max_retry_age: &mut Duration,
         reason: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         error!("Owned JetStream stream unavailable ({reason}); clearing ready and re-ensuring");
         clear_publisher_ready(&self.config, &format!("owned stream unavailable: {reason}"))?;
-        wait_until_connected(client).await;
+        self.wait_until_connected(client).await;
+        if !self.is_transport_connected(client) {
+            return Ok(false);
+        }
         let window = match self.ensure_owned_stream(admin_js).await {
             Ok(window) => window,
             Err(err) => {
@@ -857,12 +904,16 @@ impl Publisher {
             }
         };
         *max_retry_age = max_retry_age_from_window(window);
+        if !self.is_transport_connected(client) {
+            clear_publisher_ready(&self.config, "push transport disconnected during recovery")?;
+            return Ok(false);
+        }
         mark_publisher_ready(&self.config)?;
         info!(
             "Stream re-ensure complete (dup_window={:?}, max_retry_age={:?})",
             window, *max_retry_age
         );
-        Ok(())
+        Ok(true)
     }
 
     async fn ensure_owned_stream(&self, admin_js: &jetstream::Context) -> Result<Duration> {
@@ -918,31 +969,21 @@ impl Publisher {
     }
 
     async fn publish_pending(
-        &self,
+        &mut self,
         client: &Client,
-        publish_js: &jetstream::Context,
         pending: &mut VecDeque<PendingPublish>,
         max_retry_age: Duration,
     ) -> Result<PublishPassResult> {
-        if self
-            .cert_policy
-            .as_ref()
-            .is_some_and(|guard| guard.ensure_authorized().is_err())
-        {
-            return Ok(PublishPassResult::Disconnected);
-        }
-        // Never enqueue publishes while disconnected — async-nats buffers
-        // Command::Request across reconnect and cannot cancel timed-out futures.
-        if !matches!(
-            client.connection_state(),
-            async_nats::connection::State::Connected
-        ) {
+        if !self.is_transport_connected(client) {
             warn!(
-                "NATS not connected; deferring {} publish(es)",
+                "NATS transports not ready; deferring {} publish(es)",
                 pending.len()
             );
             return Ok(PublishPassResult::Disconnected);
         }
+        let Some(push) = self.push.clone() else {
+            return Ok(PublishPassResult::Disconnected);
+        };
         let limit = pending.len().min(self.config.batch_size.max(1));
         if limit == 0 {
             return Ok(PublishPassResult::Completed {
@@ -958,162 +999,122 @@ impl Publisher {
             }
         }
 
-        let semaphore = std::sync::Arc::new(Semaphore::new(PUBLISH_CONCURRENCY));
-        let mut set = JoinSet::new();
-
-        for item in batch {
-            let js = publish_js.clone();
-            let client = client.clone();
-            let sem = semaphore.clone();
-            let metrics = self.host_slice_metrics.clone();
-            let cert_policy = self.cert_policy.clone();
-            set.spawn(async move {
-                if past_retry_horizon(&item, max_retry_age) {
-                    error!(
-                        "Dropping publish for subject {} id={} at send ({})",
-                        item.subject,
-                        item.msg_id,
-                        horizon_reason(&item, max_retry_age)
-                    );
-                    return TaskOutcome::Done;
-                }
-                let _permit = match sem.acquire_owned().await {
-                    Ok(p) => p,
-                    Err(_) => return TaskOutcome::Retry(item),
-                };
-                if past_retry_horizon(&item, max_retry_age) {
-                    error!(
-                        "Dropping publish for subject {} id={} after permit wait ({})",
-                        item.subject,
-                        item.msg_id,
-                        horizon_reason(&item, max_retry_age)
-                    );
-                    return TaskOutcome::Done;
-                }
-                let bytes = item.payload.len();
-                let mut publish = PublishMessage::build()
-                    .payload(item.payload.clone())
-                    .message_id(item.msg_id.clone());
-                if let Some(ct) = item.content_type {
-                    publish = publish.header("Content-Type", ct);
-                }
-
-                if cert_policy.as_ref().is_some_and(|guard| guard.ensure_authorized().is_err()) {
-                    return TaskOutcome::Retry(item);
-                }
-                // Refuse to buffer publishes while disconnected.
-                if !matches!(
-                    client.connection_state(),
-                    async_nats::connection::State::Connected
-                ) {
-                    warn!(
-                        "NATS disconnected before publish of subject {} id={}; will retry",
-                        item.subject, item.msg_id
-                    );
-                    return TaskOutcome::Retry(item);
-                }
-
-                match js.send_publish(item.subject.as_ref().to_owned(), publish).await {
-                    Ok(ack_fut) => {
-                        // Command::Request is in the async-nats client channel —
-                        // not yet a confirmed store. Classify ACK carefully.
-                        let item = item.mark_attempted();
-                        match ack_fut.await {
-                            Ok(_seq) => {
-                                metrics.record_publish_count(&item.subject, item.flow_count, bytes);
-                                TaskOutcome::Done
-                            }
-                            Err(e) => {
-                                let disposition = classify_publish_error(&e);
-                                match disposition {
-                                    PublishDisposition::StreamMissing => {
-                                        error!(
-                                            "NATS stream missing for subject {} id={}: {} — preserving and re-ensuring",
-                                            item.subject, item.msg_id, e
-                                        );
-                                        // Preserve first_attempt if prior uncertainty.
-                                        TaskOutcome::StreamMissing(item.clear_attempt_if_certain())
-                                    }
-                                    PublishDisposition::Permanent => {
-                                        error!(
-                                            "Permanent NATS publish failure for subject {} id={}: {} — dropping",
-                                            item.subject, item.msg_id, e
-                                        );
-                                        TaskOutcome::Done
-                                    }
-                                    PublishDisposition::Negative | PublishDisposition::Transient => {
-                                        // Explicit negative ACK or backpressure —
-                                        // this reply was not a store. If a prior
-                                        // attempt was ambiguous, keep that horizon.
-                                        warn!(
-                                            "NATS publish {} for subject {} id={}: {} — will retry",
-                                            disposition_label(disposition),
-                                            item.subject,
-                                            item.msg_id,
-                                            e
-                                        );
-                                        TaskOutcome::Retry(item.clear_attempt_if_certain())
-                                    }
-                                    PublishDisposition::Ambiguous => {
-                                        // TimedOut/BrokenPipe or malformed ACK after
-                                        // possible store. Requeue only after observed
-                                        // connection-generation change.
-                                        warn!(
-                                            "NATS publish ACK ambiguous for subject {} id={}: {} — will force-reconnect then retry",
-                                            item.subject, item.msg_id, e
-                                        );
-                                        TaskOutcome::Ambiguous(item.mark_ambiguous())
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        // send_publish failed before/without a durable enqueue —
-                        // safe to requeue when not permanent.
-                        match classify_publish_error(&e) {
-                            PublishDisposition::StreamMissing => {
-                                error!(
-                                    "NATS stream missing on send for subject {} id={}: {} — preserving",
-                                    item.subject, item.msg_id, e
-                                );
-                                TaskOutcome::StreamMissing(item)
-                            }
-                            PublishDisposition::Permanent => {
-                                error!(
-                                    "Permanent NATS send failure for subject {} id={}: {} — dropping",
-                                    item.subject, item.msg_id, e
-                                );
-                                TaskOutcome::Done
-                            }
-                            _ => {
-                                error!(
-                                    "Failed to publish to NATS subject {} id={}: {} — will retry",
-                                    item.subject, item.msg_id, e
-                                );
-                                TaskOutcome::Retry(item)
-                            }
-                        }
-                    }
-                }
-            });
-        }
-
+        let config = Arc::clone(&self.config);
+        let ack_timeout = Duration::from_millis(config.publish_timeout_ms.max(1_000));
+        let expected_stream = config.stream_name.as_bytes();
+        let expected_domain = config.nats_domain.as_deref().map(str::as_bytes);
+        let cert_policy = self.cert_policy.clone();
+        let host_slice_metrics = Arc::clone(&self.host_slice_metrics);
         let mut failed = VecDeque::new();
         let mut ambiguous = VecDeque::new();
         let mut stream_missing = false;
         let mut succeeded = 0usize;
-        while let Some(joined) = set.join_next().await {
-            match joined {
-                Ok(TaskOutcome::Done) => succeeded += 1,
-                Ok(TaskOutcome::Retry(item)) => failed.push_back(item),
-                Ok(TaskOutcome::Ambiguous(item)) => ambiguous.push_back(item),
-                Ok(TaskOutcome::StreamMissing(item)) => {
-                    stream_missing = true;
-                    failed.push_back(item);
-                }
-                Err(e) => error!("publish task join error: {}", e),
-            }
+        let mut batch_iter = batch.into_iter().peekable();
+
+        while batch_iter.peek().is_some() {
+            submit_and_drain_group(
+                &push,
+                expected_stream,
+                expected_domain,
+                ack_timeout,
+                max_retry_age,
+                &mut self.scratch,
+                || {
+                    cert_policy
+                        .as_ref()
+                        .is_none_or(|guard| guard.ensure_authorized().is_ok())
+                        && matches!(
+                            client.connection_state(),
+                            async_nats::connection::State::Connected
+                        )
+                        && push.is_connected()
+                },
+                || batch_iter.next(),
+                |event| match event {
+                    GroupEvent::Expired(item) => {
+                        error!(
+                            "Dropping publish for subject {} id={} at send ({})",
+                            item.subject,
+                            item.msg_id,
+                            horizon_reason(&item, max_retry_age)
+                        );
+                    }
+                    GroupEvent::NotReady(item) => {
+                        warn!(
+                            "NATS disconnected before publish of subject {} id={}; will retry",
+                            item.subject, item.msg_id
+                        );
+                        failed.push_back(item);
+                    }
+                    GroupEvent::SubmitErr(item, e) => match classify_push_error(&e) {
+                        PublishDisposition::StreamMissing => {
+                            error!(
+                                "NATS stream missing on send for subject {} id={}: {} — preserving",
+                                item.subject, item.msg_id, e
+                            );
+                            stream_missing = true;
+                            failed.push_back(item);
+                        }
+                        PublishDisposition::Permanent => {
+                            error!(
+                                "Permanent NATS send failure for subject {} id={}: {} — dropping",
+                                item.subject, item.msg_id, e
+                            );
+                        }
+                        _ => {
+                            error!(
+                                "Failed to publish to NATS subject {} id={}: {} — will retry",
+                                item.subject, item.msg_id, e
+                            );
+                            failed.push_back(item);
+                        }
+                    },
+                    GroupEvent::Ack(item, bytes) => {
+                        host_slice_metrics.record_publish_count(&item.subject, item.flow_count, bytes);
+                        succeeded += 1;
+                    }
+                    GroupEvent::AckErr(mut item, e) => {
+                        if e.was_attempted() {
+                            item = item.mark_attempted();
+                        }
+                        let disposition = classify_push_error(&e);
+                        match disposition {
+                            PublishDisposition::StreamMissing => {
+                                error!(
+                                    "NATS stream missing for subject {} id={}: {} — preserving and re-ensuring",
+                                    item.subject, item.msg_id, e
+                                );
+                                stream_missing = true;
+                                failed.push_back(item.clear_attempt_if_certain());
+                            }
+                            PublishDisposition::Permanent => {
+                                error!(
+                                    "Permanent NATS publish failure for subject {} id={}: {} — dropping",
+                                    item.subject, item.msg_id, e
+                                );
+                            }
+                            PublishDisposition::Negative | PublishDisposition::Transient => {
+                                warn!(
+                                    "NATS publish {} for subject {} id={}: {} — will retry",
+                                    disposition_label(disposition),
+                                    item.subject,
+                                    item.msg_id,
+                                    e
+                                );
+                                failed.push_back(item.clear_attempt_if_certain());
+                            }
+                            PublishDisposition::Ambiguous => {
+                                warn!(
+                                    "NATS publish ACK ambiguous for subject {} id={}: {} — will force-reconnect then retry",
+                                    item.subject, item.msg_id, e
+                                );
+                                ambiguous.push_back(item.mark_ambiguous());
+                            }
+                        }
+                    }
+                },
+            )
+            .await;
         }
 
         // Wait for a new connection generation before requeueing ambiguous
@@ -1122,14 +1123,14 @@ impl Publisher {
         let mut reconnected = false;
         if !ambiguous.is_empty() {
             warn!(
-                "Force-reconnecting NATS after {} ambiguous in-flight publish(es); waiting for generation change",
+                "Force-reconnecting jetstream-push after {} ambiguous in-flight publish(es); waiting for generation change",
                 ambiguous.len()
             );
             // Fail readiness closed before requesting a reconnect. It may remain
             // on the old socket for a while, so never reassert until a distinct
-            // generation is observed and stream ownership is re-verified.
+            // push generation is observed and stream ownership is re-verified.
             clear_publisher_ready(&self.config, "ambiguous in-flight publish")?;
-            match force_reconnect_and_await_generation(client).await {
+            match force_reconnect_and_await_push_generation(&push, Duration::from_secs(15)).await {
                 Ok(()) => {
                     reconnected = true;
                     while let Some(item) = ambiguous.pop_front() {
@@ -1182,6 +1183,8 @@ impl Publisher {
                 succeeded,
                 retryable,
             })
+        } else if succeeded == 0 && !self.is_transport_connected(client) {
+            Ok(PublishPassResult::Disconnected)
         } else {
             Ok(PublishPassResult::Completed {
                 succeeded,
@@ -1228,9 +1231,7 @@ impl Publisher {
         let policy_file = security
             .and_then(|sec| sec.cert_policy_file.as_deref())
             .map(std::path::Path::new);
-        let ca = security.and_then(|sec| sec.ca_file_path());
-        let cert = security.and_then(|sec| sec.cert_file_path());
-        let key = security.and_then(|sec| sec.key_file_path());
+        let (ca, cert, key) = resolved_nats_tls_paths(security);
         let (client, guard) = serviceradar_cert_policy::nats::connect(
             options,
             &self.config.nats_url,
@@ -1245,16 +1246,47 @@ impl Publisher {
         .await
         .map_err(anyhow::Error::from_boxed)?;
         self.cert_policy = guard.map(Arc::new);
+        let (managed_tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) =
+            if let Some(guard) = self.cert_policy.as_deref() {
+                let ca_path = ca
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("managed NATS TLS requires a CA file"))?;
+                let cert_path = cert.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("managed NATS TLS requires a client certificate")
+                })?;
+                let key_path = key
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("managed NATS TLS requires a private key"))?;
+                let (tls, peer_guard) = guard
+                    .peer_tls(&self.config.nats_url, ca_path, cert_path, key_path)
+                    .map_err(anyhow::Error::from_boxed)?;
+                (Some(tls), Some(Arc::new(CertPolicyPeer(peer_guard))))
+            } else {
+                (None, None)
+            };
+        let ack_timeout = Duration::from_millis(self.config.publish_timeout_ms.max(1_000));
+        let endpoints = parse_endpoint_specs(
+            &self.config.nats_url,
+            self.config.nats_creds_file.as_deref().map(Path::new),
+            false,
+            false,
+            ca.as_deref(),
+            cert.as_deref(),
+            key.as_deref(),
+            managed_tls,
+        )?;
+        let push_opts = PushClientOptions::new("flow-js-push", endpoints, ack_timeout)
+            .with_authorizer(authorizer);
+        let push_client = PushClient::connect(push_opts).await?;
+        self.push = Some(push_client);
         // Control-plane context keeps the library default API timeout so a low
         // publish_timeout_ms cannot spuriously fail stream INFO/CREATE/UPDATE.
         let admin_js = match &self.config.nats_domain {
             Some(domain) => jetstream::with_domain(client.clone(), domain),
             None => jetstream::new(client.clone()),
         };
-        // Data-path context retains the selected domain, with a shorter ACK timeout.
-        let mut publish_js = admin_js.clone();
-        let ack_timeout = Duration::from_millis(self.config.publish_timeout_ms.max(1_000));
-        publish_js.set_timeout(ack_timeout);
+        // Data-path uses `self.push` (`jetstream-push` on a dedicated `LocalSet` I/O thread).
+        let publish_js = admin_js.clone();
 
         let required_subjects = self.config.stream_subjects_resolved();
         let desired_max_age = Duration::from_secs(self.config.stream_max_age_secs);
@@ -1705,22 +1737,6 @@ async fn ensure_legacy_events_subjects_only(
     Ok(info.config.duplicate_window)
 }
 
-#[derive(Debug, Clone)]
-struct PendingPublish {
-    subject: Arc<str>,
-    payload: bytes::Bytes,
-    msg_id: String,
-    flow_count: usize,
-    content_type: Option<&'static str>,
-    /// UDP accept / first channel enqueue (never-attempted TTL basis).
-    ingress_at: Instant,
-    /// When send_publish first returned Ok (attempted on client channel).
-    first_attempt_at: Option<Instant>,
-    /// Sticky: once an ACK was ambiguous, never switch to never-attempted TTL
-    /// (a later definitive negative must not clear the uncertainty horizon).
-    ever_ambiguous: bool,
-}
-
 impl PendingPublish {
     fn from_outbound((subject, payload, ingress_at): OutboundFlow) -> Self {
         Self {
@@ -1739,70 +1755,31 @@ impl PendingPublish {
     fn new(subject: String, payload: Vec<u8>) -> Self {
         Self::from_outbound((Arc::from(subject), payload, Instant::now()))
     }
-
-    fn mark_attempted(mut self) -> Self {
-        if self.first_attempt_at.is_none() {
-            self.first_attempt_at = Some(Instant::now());
-        }
-        self
-    }
-
-    fn mark_ambiguous(mut self) -> Self {
-        self.ever_ambiguous = true;
-        if self.first_attempt_at.is_none() {
-            self.first_attempt_at = Some(Instant::now());
-        }
-        self
-    }
-
-    /// Clear attempt only when never ambiguous — after uncertain enqueues we
-    /// must keep the duplicate-window horizon for the rest of the item's life.
-    fn clear_attempt_if_certain(mut self) -> Self {
-        if !self.ever_ambiguous {
-            self.first_attempt_at = None;
-        }
-        self
-    }
 }
 
 /// Ambiguous requests held away from the ordinary retry queue until the
-/// async-nats client has demonstrably moved off the connection that accepted
+/// publishing connection has demonstrably moved off the generation that accepted
 /// the original command. This prevents a failed reconnect barrier from
 /// immediately sending a duplicate on the same generation.
 #[derive(Debug)]
 struct PublishQuarantine {
-    generation: Option<ConnGeneration>,
+    generation: u64,
     saw_not_connected: bool,
     items: VecDeque<PendingPublish>,
 }
 
 impl PublishQuarantine {
-    fn observes_new_generation(&mut self, client: &Client) -> bool {
-        let connected = matches!(
-            client.connection_state(),
-            async_nats::connection::State::Connected
-        );
-        let now = if connected {
-            conn_generation(client)
-        } else {
-            None
-        };
-        observes_generation_change(
-            &self.generation,
+    fn observes_new_generation(&mut self, push: Option<&PushClient>) -> bool {
+        let (now, connected) = push
+            .map(PushClient::connection_generation)
+            .unwrap_or((0, false));
+        observes_push_generation_change(
+            self.generation,
             &mut self.saw_not_connected,
             connected,
-            now.as_ref(),
+            now,
         )
     }
-}
-
-/// Per-task publish outcome (joined after concurrent pass).
-enum TaskOutcome {
-    Done,
-    Retry(PendingPublish),
-    /// Ambiguous ACK — must force_reconnect before requeue.
-    Ambiguous(PendingPublish),
-    StreamMissing(PendingPublish),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1810,48 +1787,45 @@ enum PublishDisposition {
     Transient,
     /// Explicit JetStream Response::Err (not wrong-last) — not stored; retry.
     Negative,
-    /// TimedOut/BrokenPipe — may still be buffered client-side.
+    /// TimedOut/BrokenPipe/Unauthorized after enqueue — may have been stored.
     Ambiguous,
     Permanent,
     /// Stream gone — not stored; re-ensure rather than drop while Ready.
     StreamMissing,
 }
 
-fn classify_publish_error(
-    err: &async_nats::jetstream::context::PublishError,
-) -> PublishDisposition {
-    use std::error::Error as StdError;
-    match err.kind() {
-        PublishErrorKind::TimedOut | PublishErrorKind::BrokenPipe => {
-            // May or may not have been stored; client buffer may still hold it.
-            PublishDisposition::Ambiguous
-        }
-        PublishErrorKind::MaxAckPending => PublishDisposition::Transient,
-        PublishErrorKind::StreamNotFound => PublishDisposition::StreamMissing,
-        PublishErrorKind::MaxPayloadExceeded
-        | PublishErrorKind::WrongLastMessageId
-        | PublishErrorKind::WrongLastSequence => PublishDisposition::Permanent,
-        // Other is used for both explicit JetStream Response::Err (negative,
-        // not stored) and ACK payload deserialization failures (may follow a
-        // successful store). Inspect the source chain.
-        PublishErrorKind::Other => {
-            let mut src = err.source();
-            while let Some(s) = src {
-                if s.downcast_ref::<async_nats::jetstream::Error>().is_some() {
-                    return PublishDisposition::Negative;
-                }
-                // Display fallback for wrapped JetStream API errors.
-                let msg = s.to_string();
-                if msg.contains("err_code")
-                    || msg.contains("insufficient resources")
-                    || msg.contains("stream store")
-                {
-                    return PublishDisposition::Negative;
-                }
-                src = s.source();
+fn classify_push_error(err: &PushError) -> PublishDisposition {
+    match &err.kind {
+        PushErrorKind::NoResponders => PublishDisposition::StreamMissing,
+        PushErrorKind::BrokerError {
+            code,
+            err_code,
+            description,
+        } => {
+            if *err_code == 10059 {
+                PublishDisposition::StreamMissing
+            } else if matches!(*err_code, 10070 | 10071)
+                || (*code == 400 && description.contains("max_payload"))
+            {
+                PublishDisposition::Permanent
+            } else {
+                PublishDisposition::Negative
             }
-            // Serde/malformed payload after a possible successful store.
-            PublishDisposition::Ambiguous
+        }
+        PushErrorKind::PayloadTooLarge | PushErrorKind::InvalidInput(_) => {
+            PublishDisposition::Permanent
+        }
+        PushErrorKind::Unauthorized(_)
+        | PushErrorKind::Timeout
+        | PushErrorKind::Disconnected
+        | PushErrorKind::Io(_)
+        | PushErrorKind::UnexpectedAck
+        | PushErrorKind::Protocol(_) => {
+            if err.was_attempted() {
+                PublishDisposition::Ambiguous
+            } else {
+                PublishDisposition::Transient
+            }
         }
     }
 }
@@ -1863,35 +1837,6 @@ fn disposition_label(d: PublishDisposition) -> &'static str {
         PublishDisposition::Ambiguous => "ambiguous",
         PublishDisposition::Permanent => "permanent",
         PublishDisposition::StreamMissing => "stream_missing",
-    }
-}
-
-fn past_retry_horizon(item: &PendingPublish, max_attempt_age: Duration) -> bool {
-    match item.first_attempt_at {
-        Some(at) => {
-            // Zero window ⇒ no server dedup ⇒ do not re-publish after attempt.
-            if max_attempt_age.is_zero() {
-                true
-            } else {
-                at.elapsed() > max_attempt_age
-            }
-        }
-        None => item.ingress_at.elapsed() > Duration::from_secs(NEVER_ATTEMPTED_QUEUE_TTL_SECS),
-    }
-}
-
-fn horizon_reason(item: &PendingPublish, max_attempt_age: Duration) -> String {
-    match item.first_attempt_at {
-        Some(at) => format!(
-            "first_attempt_age {:?} > max_retry_age {:?}",
-            at.elapsed(),
-            max_attempt_age
-        ),
-        None => format!(
-            "ingress_age {:?} > never_attempted_ttl {:?}",
-            item.ingress_at.elapsed(),
-            Duration::from_secs(NEVER_ATTEMPTED_QUEUE_TTL_SECS)
-        ),
     }
 }
 
@@ -2206,142 +2151,105 @@ fn max_retry_age_from_window(window: Duration) -> Duration {
     under_window.min(cap).min(window)
 }
 
-async fn wait_until_connected(client: &Client) {
-    use async_nats::connection::State;
-    if matches!(client.connection_state(), State::Connected) {
-        return;
-    }
-    // Poll briefly; expire_old_retries still applies once Connected returns.
-    for _ in 0..100 {
-        if matches!(client.connection_state(), State::Connected) {
-            return;
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
-    warn!(
-        "NATS still not Connected after wait (state={})",
-        client.connection_state()
-    );
-}
-
-/// Connection generation: client_id is server-local, so pair with server_id.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ConnGeneration {
-    server_id: String,
-    client_id: u64,
-}
-
 #[derive(Debug)]
-struct GenerationBarrierFailure {
-    before: Option<ConnGeneration>,
+struct PushGenerationBarrierFailure {
+    before: u64,
     saw_not_connected: bool,
-    /// False only when async-nats rejected the Reconnect command because its
-    /// internal command receiver is already closed. That client can never
-    /// produce a new generation, so waiting in quarantine would wedge forever.
     reconnect_enqueued: bool,
     reason: String,
 }
 
-impl std::fmt::Display for GenerationBarrierFailure {
+impl std::fmt::Display for PushGenerationBarrierFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} (before={:?}, saw_not_connected={}, reconnect_enqueued={})",
+            "{} (before={}, saw_not_connected={}, reconnect_enqueued={})",
             self.reason, self.before, self.saw_not_connected, self.reconnect_enqueued
         )
     }
 }
 
-impl GenerationBarrierFailure {
+impl PushGenerationBarrierFailure {
     fn can_quarantine(&self) -> bool {
         self.reconnect_enqueued
     }
 }
 
-fn conn_generation(client: &Client) -> Option<ConnGeneration> {
-    client.try_server_info().map(|i| ConnGeneration {
-        server_id: i.server_id.clone(),
-        client_id: i.client_id,
-    })
-}
-
-fn observes_generation_change(
-    before: &Option<ConnGeneration>,
+fn observes_push_generation_change(
+    before: u64,
     saw_not_connected: &mut bool,
     connected: bool,
-    now: Option<&ConnGeneration>,
+    now: u64,
 ) -> bool {
     if !connected {
         *saw_not_connected = true;
         return false;
     }
-
-    match (before.as_ref(), now) {
-        (Some(old), Some(current)) => current != old,
-        // Without a baseline, only a complete non-Connected -> Connected
-        // transition proves that this is not the generation that accepted the
-        // ambiguous command.
-        (None, Some(_)) => *saw_not_connected,
-        _ => false,
+    if before > 0 {
+        now != before
+    } else {
+        *saw_not_connected && now > 0
     }
 }
 
-/// force_reconnect only enqueues Reconnect and may still flush the old socket.
-/// Hard-fail unless a different (server_id, client_id) is observed while Connected.
-async fn force_reconnect_and_await_generation(
-    client: &Client,
-) -> std::result::Result<(), GenerationBarrierFailure> {
-    use async_nats::connection::State;
-    let before = conn_generation(client);
-    // Prefer observing a non-Connected state so we do not mistake the old
-    // generation for success when client_id has not changed yet.
-    let mut saw_not_connected = !matches!(client.connection_state(), State::Connected);
-    if let Err(e) = client.force_reconnect().await {
-        return Err(GenerationBarrierFailure {
+/// `request_reconnect` only flags the LocalSet worker and may race with an
+/// already-queued write on the old socket. Hard-fail unless the worker actually
+/// replaces its `jetstream_push::Publisher` socket and reaches a new connected
+/// generation.
+async fn force_reconnect_and_await_push_generation(
+    push: &PushClient,
+    timeout: Duration,
+) -> std::result::Result<(), PushGenerationBarrierFailure> {
+    let (before, before_connected) = push.connection_generation();
+    let mut saw_not_connected = !before_connected;
+    if push.is_closed() {
+        return Err(PushGenerationBarrierFailure {
             before,
             saw_not_connected,
             reconnect_enqueued: false,
-            reason: format!("force_reconnect failed: {e}"),
+            reason: "jetstream-push worker closed before reconnect".to_string(),
         });
     }
 
-    for _ in 0..200 {
-        let connected = matches!(client.connection_state(), State::Connected);
-        let now = if connected {
-            conn_generation(client)
-        } else {
-            None
-        };
-        if observes_generation_change(&before, &mut saw_not_connected, connected, now.as_ref()) {
-            info!("NATS reconnected with new generation (before={before:?}, after={now:?})");
+    let mut rx = push.subscribe_generation();
+    push.request_reconnect();
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let (now, connected) = *rx.borrow_and_update();
+        if observes_push_generation_change(before, &mut saw_not_connected, connected, now) {
+            info!("jetstream-push reconnected with new generation (before={before}, after={now})");
             return Ok(());
         }
-        sleep(Duration::from_millis(25)).await;
-    }
-
-    for _ in 0..200 {
-        let connected = matches!(client.connection_state(), State::Connected);
-        let now = if connected {
-            conn_generation(client)
-        } else {
-            None
-        };
-        if observes_generation_change(&before, &mut saw_not_connected, connected, now.as_ref()) {
-            info!("NATS reconnected with new generation (before={before:?}, after={now:?})");
-            return Ok(());
+        match tokio::time::timeout_at(deadline, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => {
+                return Err(PushGenerationBarrierFailure {
+                    before,
+                    saw_not_connected,
+                    reconnect_enqueued: false,
+                    reason: "jetstream-push worker exited while awaiting reconnect".to_string(),
+                });
+            }
+            Err(_) => {
+                let (now, connected) = push.connection_generation();
+                if observes_push_generation_change(before, &mut saw_not_connected, connected, now) {
+                    info!(
+                        "jetstream-push reconnected with new generation (before={before}, after={now})"
+                    );
+                    return Ok(());
+                }
+                return Err(PushGenerationBarrierFailure {
+                    before,
+                    saw_not_connected,
+                    reconnect_enqueued: !push.is_closed(),
+                    reason: format!(
+                        "no observed jetstream-push generation change after request_reconnect (connected={connected}, gen={now})"
+                    ),
+                });
+            }
         }
-        sleep(Duration::from_millis(50)).await;
     }
-
-    Err(GenerationBarrierFailure {
-        before,
-        saw_not_connected,
-        reconnect_enqueued: true,
-        reason: format!(
-            "no observed NATS connection generation change after force_reconnect (state={})",
-            client.connection_state()
-        ),
-    })
 }
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {
@@ -3326,46 +3234,75 @@ mod tests {
     }
 
     #[test]
-    fn classify_publish_error_kinds() {
-        use async_nats::jetstream::context::PublishError;
-        let timed = PublishError::new(PublishErrorKind::TimedOut);
+    fn classify_push_error_distinguishes_pre_and_post_enqueue_outcomes() {
         assert_eq!(
-            classify_publish_error(&timed),
+            classify_push_error(&PushError::post_enqueue(PushErrorKind::Timeout)),
             PublishDisposition::Ambiguous
         );
-        let pipe = PublishError::new(PublishErrorKind::BrokenPipe);
-        assert_eq!(classify_publish_error(&pipe), PublishDisposition::Ambiguous);
-        let missing = PublishError::new(PublishErrorKind::StreamNotFound);
         assert_eq!(
-            classify_publish_error(&missing),
-            PublishDisposition::StreamMissing
-        );
-        let payload = PublishError::new(PublishErrorKind::MaxPayloadExceeded);
-        assert_eq!(
-            classify_publish_error(&payload),
-            PublishDisposition::Permanent
-        );
-        let pending = PublishError::new(PublishErrorKind::MaxAckPending);
-        assert_eq!(
-            classify_publish_error(&pending),
+            classify_push_error(&PushError::pre_enqueue(PushErrorKind::Timeout)),
             PublishDisposition::Transient
         );
-        // Other without jetstream source ⇒ ambiguous (possible malformed positive ACK).
-        let other = PublishError::new(PublishErrorKind::Other);
         assert_eq!(
-            classify_publish_error(&other),
+            classify_push_error(&PushError::post_enqueue(PushErrorKind::Disconnected)),
             PublishDisposition::Ambiguous
         );
-        // Other with jetstream Error source ⇒ negative.
-        let js_err: async_nats::jetstream::Error = serde_json::from_str(
-            r#"{"code":503,"err_code":10023,"description":"insufficient resources"}"#,
-        )
-        .expect("jetstream error fixture");
-        let negative = PublishError::with_source(PublishErrorKind::Other, js_err);
         assert_eq!(
-            classify_publish_error(&negative),
+            classify_push_error(&PushError::pre_enqueue(PushErrorKind::Disconnected)),
+            PublishDisposition::Transient
+        );
+        assert_eq!(
+            classify_push_error(&PushError::post_enqueue(PushErrorKind::Unauthorized(
+                "revoked".into()
+            ))),
+            PublishDisposition::Ambiguous
+        );
+        assert_eq!(
+            classify_push_error(&PushError::pre_enqueue(PushErrorKind::Unauthorized(
+                "revoked".into()
+            ))),
+            PublishDisposition::Transient
+        );
+        assert_eq!(
+            classify_push_error(&PushError::post_enqueue(PushErrorKind::NoResponders)),
+            PublishDisposition::StreamMissing
+        );
+        assert_eq!(
+            classify_push_error(&PushError::post_enqueue(PushErrorKind::BrokerError {
+                code: 404,
+                err_code: 10059,
+                description: "stream not found".into(),
+            })),
+            PublishDisposition::StreamMissing
+        );
+        assert_eq!(
+            classify_push_error(&PushError::pre_enqueue(PushErrorKind::PayloadTooLarge)),
+            PublishDisposition::Permanent
+        );
+        assert_eq!(
+            classify_push_error(&PushError::post_enqueue(PushErrorKind::BrokerError {
+                code: 503,
+                err_code: 10023,
+                description: "insufficient resources".into(),
+            })),
             PublishDisposition::Negative
         );
+    }
+
+    #[test]
+    fn security_mode_none_ignores_retained_tls_paths() {
+        let sec = SecurityConfig {
+            mode: SecurityMode::None,
+            cert_dir: Some("/etc/serviceradar/certs".into()),
+            cert_policy_file: None,
+            cert_policy_local_leaf_file: None,
+            tls: Some(crate::config::TlsConfig {
+                ca_file: Some("root.pem".into()),
+                cert_file: Some("flow.pem".into()),
+                key_file: Some("flow-key.pem".into()),
+            }),
+        };
+        assert_eq!(resolved_nats_tls_paths(Some(&sec)), (None, None, None));
     }
 
     #[test]
@@ -3441,74 +3378,64 @@ mod tests {
 
     #[test]
     fn generation_barrier_never_releases_on_same_connected_generation() {
-        let old = ConnGeneration {
-            server_id: "server-a".to_string(),
-            client_id: 41,
-        };
-        let same = old.clone();
-        let next = ConnGeneration {
-            server_id: "server-a".to_string(),
-            client_id: 42,
-        };
-        let before = Some(old);
         let mut saw_not_connected = false;
-        assert!(!observes_generation_change(
-            &before,
+        assert!(!observes_push_generation_change(
+            1,
             &mut saw_not_connected,
             true,
-            Some(&same)
+            1
         ));
-        assert!(!observes_generation_change(
-            &before,
+        assert!(!observes_push_generation_change(
+            1,
             &mut saw_not_connected,
             false,
-            None
+            1
         ));
         assert!(saw_not_connected);
-        assert!(!observes_generation_change(
-            &before,
+        assert!(!observes_push_generation_change(
+            1,
             &mut saw_not_connected,
             true,
-            Some(&same)
+            1
         ));
-        assert!(observes_generation_change(
-            &before,
+        assert!(observes_push_generation_change(
+            1,
             &mut saw_not_connected,
             true,
-            Some(&next)
+            2
         ));
 
         let mut no_baseline_transition = false;
-        assert!(!observes_generation_change(
-            &None,
+        assert!(!observes_push_generation_change(
+            0,
             &mut no_baseline_transition,
             true,
-            Some(&next)
+            1
         ));
-        assert!(!observes_generation_change(
-            &None,
+        assert!(!observes_push_generation_change(
+            0,
             &mut no_baseline_transition,
             false,
-            None
+            0
         ));
-        assert!(observes_generation_change(
-            &None,
+        assert!(observes_push_generation_change(
+            0,
             &mut no_baseline_transition,
             true,
-            Some(&next)
+            1
         ));
     }
 
     #[test]
     fn reconnect_command_failure_is_fatal_not_quarantinable() {
-        let terminal = GenerationBarrierFailure {
-            before: None,
+        let terminal = PushGenerationBarrierFailure {
+            before: 1,
             saw_not_connected: false,
             reconnect_enqueued: false,
-            reason: "client command channel closed".to_string(),
+            reason: "jetstream-push worker closed before reconnect".to_string(),
         };
-        let timed_out = GenerationBarrierFailure {
-            before: None,
+        let timed_out = PushGenerationBarrierFailure {
+            before: 1,
             saw_not_connected: true,
             reconnect_enqueued: true,
             reason: "generation transition timed out".to_string(),
@@ -3516,6 +3443,150 @@ mod tests {
 
         assert!(!terminal.can_quarantine());
         assert!(timed_out.can_quarantine());
+    }
+
+    #[tokio::test]
+    async fn push_reconnect_barrier_awaits_new_publisher_generation_and_quarantine_tracks_push() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let conn_no = accepts_srv.fetch_add(1, Ordering::AcqRel) + 1;
+                std::thread::spawn(move || {
+                    let _ = stream.write_all(
+                        b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                    );
+                    let _ = stream.flush();
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line.trim().starts_with("PING") {
+                            let _ = stream.write_all(b"PONG\r\n");
+                            let _ = stream.flush();
+                        }
+                        line.clear();
+                    }
+                });
+                if conn_no >= 3 && stop_rx.try_recv().is_ok() {
+                    break;
+                }
+            }
+        });
+
+        let push = PushClient::connect(
+            PushClientOptions::from_publisher_configs(
+                "flow-test-barrier",
+                vec![jetstream_push::PublisherConfig::plain(addr)],
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("connect");
+        assert_eq!(push.connection_generation(), (1, true));
+        assert_eq!(accepts.load(Ordering::Acquire), 1);
+
+        let mut quarantine = PublishQuarantine {
+            generation: 1,
+            saw_not_connected: false,
+            items: VecDeque::new(),
+        };
+        assert!(!quarantine.observes_new_generation(None));
+        assert!(quarantine.saw_not_connected);
+        assert!(!quarantine.observes_new_generation(Some(&push)));
+
+        force_reconnect_and_await_push_generation(&push, Duration::from_secs(3))
+            .await
+            .expect("push reconnect barrier");
+
+        assert!(accepts.load(Ordering::Acquire) >= 2);
+        assert_eq!(push.connection_generation(), (2, true));
+        assert!(quarantine.observes_new_generation(Some(&push)));
+        drop(stop_tx);
+    }
+
+    #[tokio::test]
+    async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (_stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(
+                    b"INFO {\"server_id\":\"MOCK\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                );
+                let _ = stream.flush();
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line.trim().starts_with("PING") {
+                        let _ = stream.write_all(b"PONG\r\n");
+                        let _ = stream.flush();
+                        break;
+                    }
+                    line.clear();
+                }
+                let _ = stop_rx.recv();
+            }
+        });
+
+        let mut cfg = jetstream_push::PublisherConfig::plain(addr);
+        cfg.max_in_flight = 64;
+        cfg.write_buf_capacity = 512;
+        cfg.ack_timeout = Duration::from_secs(10);
+
+        let push = PushClient::connect(
+            PushClientOptions::from_publisher_configs("flow-test-stalled", vec![cfg]).unwrap(),
+        )
+        .await
+        .expect("connect stalled server");
+
+        let large = bytes::Bytes::from(vec![b'x'; 256 * 1024]);
+        let mut handles = Vec::new();
+        for i in 0..32u32 {
+            let p = push.clone();
+            let payload = large.clone();
+            handles.push(tokio::spawn(async move {
+                let id = format!("msg-{i:04}");
+                p.publish(
+                    b"flows.raw.test",
+                    b"events",
+                    None,
+                    id.as_bytes(),
+                    &[],
+                    payload,
+                    Duration::from_millis(80 + u64::from(i) * 5),
+                )
+                .await
+            }));
+        }
+
+        let results = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(h.await.expect("join"));
+            }
+            out
+        })
+        .await
+        .expect("pending_cmd stalled past 3s instead of timing out promptly");
+
+        assert!(
+            results
+                .iter()
+                .all(|r| matches!(r, Err(err) if err.kind == PushErrorKind::Timeout)),
+            "expected all stalled publishes to fail with Timeout, got {results:?}"
+        );
     }
 
     #[test]

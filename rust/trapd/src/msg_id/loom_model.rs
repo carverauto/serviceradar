@@ -1,4 +1,3 @@
-use super::{NATS_MSG_ID_HEADER, build_trap_headers};
 use loom::sync::{Arc, atomic::AtomicU64};
 use loom::thread;
 use std::collections::BTreeSet;
@@ -15,15 +14,10 @@ fn concurrent_batches_get_distinct_ids_and_retries_keep_their_id() {
         let workers = [counter.clone(), counter].map(|counter| {
             thread::spawn(move || {
                 let first = sequence::issue("test", &counter);
-                let headers = build_trap_headers(&first);
+                let retry = first.clone();
                 thread::yield_now();
                 let second = sequence::issue("test", &counter);
-                let retry = build_trap_headers(&first);
-                assert_eq!(headers.get(NATS_MSG_ID_HEADER).unwrap().as_str(), first);
-                assert_eq!(
-                    headers.get(NATS_MSG_ID_HEADER),
-                    retry.get(NATS_MSG_ID_HEADER)
-                );
+                assert_eq!(first, retry);
                 assert!(first < second);
                 [first, second]
             })

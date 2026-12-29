@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use hegel::TestCase;
 use hegel::generators as gs;
+use prost::Message as _;
 use serviceradar_netprobe::classifier::{
     AnchorKey, CaptureFlags, ClassifierEngine, DISAGREEMENT_CONFIDENCE_CAP, EvidenceFamily,
     HostSignals, MAX_EVIDENCE_SOURCES, MAX_OBSERVED_PROTOCOLS, ModelState, RulePack,
@@ -342,10 +343,24 @@ fn top_level_dpi_dispatch_never_panics_and_respects_ot_opt_in(tc: TestCase) {
     let pkt = eth_ipv4(is_tcp, vlan, sp, dp, &payload);
 
     let pipeline = DpiPipeline::phase2();
-    assert_eq!(
-        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &pkt),
-        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &pkt)
-    );
+    let events = pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &pkt);
+    assert!(events.len() <= 1);
+    for event in &events {
+        assert_eq!(event.source_ip, "192.0.2.10");
+        assert_eq!(event.destination_ip, "198.51.100.20");
+        assert_eq!(event.source_port, u32::from(sp));
+        assert_eq!(event.destination_port, u32::from(dp));
+        assert_eq!(event.transport_protocol, if is_tcp { "tcp" } else { "udp" });
+        assert_eq!(event.interface_name, "eth0");
+        assert_eq!(event.observed_at_unix_nano, 1_000);
+        assert_ne!(event.protocol, "gnmi.candidate");
+        if payload.first() != Some(&0x16) {
+            assert_ne!(event.protocol, "tls");
+        }
+        if !is_tcp {
+            assert_eq!(event.protocol, "quic");
+        }
+    }
     assert_eq!(
         DpiPipeline::observe_ot_classification_packet(
             &pkt,
@@ -568,4 +583,150 @@ fn classifier_fusion_invariants_and_order_independence(tc: TestCase) {
         (rep.confidence, rep.disagreement),
         (a.confidence, a.disagreement)
     );
+}
+
+fn synthetic_tls_client_hello(sni: Option<&[u8]>, alpns: &[&[u8]]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&0x0303u16.to_be_bytes());
+    body.extend_from_slice(&[0x42u8; 32]);
+    body.push(0);
+    body.extend_from_slice(&2u16.to_be_bytes());
+    body.extend_from_slice(&0x1301u16.to_be_bytes());
+    body.push(1);
+    body.push(0);
+
+    let mut extensions = Vec::new();
+    if let Some(host) = sni {
+        let mut ext = Vec::new();
+        ext.extend_from_slice(&((host.len() + 3) as u16).to_be_bytes());
+        ext.push(0);
+        ext.extend_from_slice(&(host.len() as u16).to_be_bytes());
+        ext.extend_from_slice(host);
+        extensions.extend_from_slice(&0x0000u16.to_be_bytes());
+        extensions.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+        extensions.extend_from_slice(&ext);
+    }
+    if !alpns.is_empty() {
+        let mut list = Vec::new();
+        for proto in alpns {
+            list.push(proto.len() as u8);
+            list.extend_from_slice(proto);
+        }
+        let mut ext = Vec::with_capacity(2 + list.len());
+        ext.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        ext.extend_from_slice(&list);
+        extensions.extend_from_slice(&0x0010u16.to_be_bytes());
+        extensions.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+        extensions.extend_from_slice(&ext);
+    }
+    body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+    body.extend_from_slice(&extensions);
+
+    let len = body.len() as u32;
+    let mut handshake = vec![
+        0x01,
+        ((len >> 16) & 0xff) as u8,
+        ((len >> 8) & 0xff) as u8,
+        (len & 0xff) as u8,
+    ];
+    handshake.extend_from_slice(&body);
+
+    let mut record = vec![0x16, 0x03, 0x03];
+    record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+    record.extend_from_slice(&handshake);
+    record
+}
+
+#[hegel::test]
+fn gnmi_candidate_dpi_invariants_and_sni_privacy(tc: TestCase) {
+    let pipeline = DpiPipeline::phase2();
+    let is_tcp = tc.draw(gs::booleans());
+    let vlan = tc.draw(gs::booleans());
+    let reverse = tc.draw(gs::booleans());
+    let port = tc.draw(gs::sampled_from(
+        &[6030u16, 9339, 57400, 50051, 443, 8443, 8080][..],
+    ));
+    let has_h2 = tc.draw(gs::booleans());
+    let prepend_http1 = tc.draw(gs::booleans());
+    let with_sni = tc.draw(gs::booleans());
+    let non_hello_is_tls_record = tc.draw(gs::booleans());
+    let raw_lead = tc.draw(gs::integers::<u8>().max_value(254));
+    let tail = tc.draw(gs::binary().max_size(512));
+
+    let (src_port, dst_port) = if reverse {
+        (port, 443)
+    } else {
+        (49152, port)
+    };
+
+    let mut non_hello_payload = Vec::with_capacity(6 + tail.len());
+    if non_hello_is_tls_record {
+        let hs_type = if raw_lead >= 0x01 {
+            raw_lead + 1
+        } else {
+            raw_lead
+        };
+        let record_len = (4 + tail.len()).min(u16::MAX as usize) as u16;
+        non_hello_payload.extend_from_slice(&[0x16, 0x03, 0x03]);
+        non_hello_payload.extend_from_slice(&record_len.to_be_bytes());
+        non_hello_payload.push(hs_type);
+    } else {
+        let record_type = if raw_lead >= 0x16 {
+            raw_lead + 1
+        } else {
+            raw_lead
+        };
+        non_hello_payload.push(record_type);
+    }
+    non_hello_payload.extend_from_slice(&tail);
+
+    let non_hello_pkt = eth_ipv4(true, vlan, 49152, port, &non_hello_payload);
+    let non_hello_events =
+        pipeline.analyze_packet("eth0", 1_000, LinkType::Ethernet, &non_hello_pkt);
+    assert!(non_hello_events.len() <= 1);
+    assert!(
+        non_hello_events
+            .iter()
+            .all(|e| e.protocol != "gnmi.candidate")
+    );
+    if !non_hello_is_tls_record {
+        assert!(non_hello_events.iter().all(|e| e.protocol != "tls"));
+    }
+
+    let mut alpns: Vec<&[u8]> = Vec::new();
+    if prepend_http1 {
+        alpns.push(b"http/1.1");
+    }
+    if has_h2 {
+        alpns.push(b"h2");
+    } else if !prepend_http1 {
+        alpns.push(b"grpc-exp");
+    }
+    let sni = with_sni.then_some(b"spine-secret.example.com".as_slice());
+    let hello = synthetic_tls_client_hello(sni, &alpns);
+    let pkt = eth_ipv4(is_tcp, vlan, src_port, dst_port, &hello);
+    let events = pipeline.analyze_packet("eth0", 4_321, LinkType::Ethernet, &pkt);
+
+    let is_gnmi_dst = matches!(dst_port, 6030 | 9339 | 57400 | 50051);
+    if is_tcp && is_gnmi_dst && has_h2 {
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].protocol, "gnmi.candidate");
+        assert_eq!(events[0].dissector_id, "gnmi_tls_alpn_h2");
+        assert!((events[0].confidence - 0.97).abs() < 1e-6);
+    } else if is_tcp {
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].protocol, "tls");
+        assert_eq!(events[0].dissector_id, "tls_sni");
+    } else {
+        assert!(events.iter().all(|e| e.protocol != "gnmi.candidate"));
+    }
+
+    for event in &events {
+        let encoded = event.encode_to_vec();
+        assert!(
+            !encoded
+                .windows(b"spine-secret".len())
+                .any(|w| w == b"spine-secret")
+        );
+    }
 }

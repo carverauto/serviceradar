@@ -56,9 +56,7 @@ impl CnpgStore {
                 .await
                 .map_err(|err| StoreFailure::Transient(format!("{err:#}")))?;
             let connected = match &self.tls {
-                Some(tls) => {
-                    CnpgCopyClient::connect_tls(&dsn, tls.clone()).await
-                }
+                Some(tls) => CnpgCopyClient::connect_tls(&dsn, tls.clone()).await,
                 None => CnpgCopyClient::connect_no_tls(&dsn).await,
             };
             self.client = Some(connected.map_err(|err| StoreFailure::Transient(err.to_string()))?);
@@ -82,7 +80,10 @@ impl TableStore for CnpgStore {
         };
         let client = self.connect().await?;
         match client.copy_batch(&spec, body).await {
-            Ok(outcome) => Ok(super::StoreResult { rows: outcome.rows_inserted, inserted_keys: outcome.inserted_keys }),
+            Ok(outcome) => Ok(super::StoreResult {
+                rows: outcome.rows_inserted,
+                inserted_keys: outcome.inserted_keys,
+            }),
             Err(err) => {
                 let failure = classify(&err);
                 if matches!(failure, StoreFailure::Transient(_)) {
@@ -107,9 +108,7 @@ impl TableStore for CnpgStore {
 fn classify(err: &CopyError) -> StoreFailure {
     match err.class() {
         PgErrorClass::Transient => StoreFailure::Transient(err.to_string()),
-        PgErrorClass::DataError => {
-            StoreFailure::Data(err.to_string())
-        }
+        PgErrorClass::DataError => StoreFailure::Data(err.to_string()),
     }
 }
 
@@ -241,7 +240,9 @@ mod tests {
         let url = format!("http://{}", fe.local_addr().unwrap());
         let config = super::super::StreamLoadConfig::new(&url, "telemetry", "writer", "");
         let mut store = super::super::StarRocksStore::new(config).unwrap();
-        store.trace_gate = Some(tokio::sync::Mutex::new(Box::new(CnpgStore::new(cfg()).unwrap())));
+        store.trace_gate = Some(tokio::sync::Mutex::new(Box::new(
+            CnpgStore::new(cfg()).unwrap(),
+        )));
         let _load = store.trace_gate.as_ref().unwrap().lock().await;
         assert!(store.probe_shared().await);
         drop(fe);

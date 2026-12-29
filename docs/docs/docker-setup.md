@@ -62,8 +62,8 @@ for Helm, Compose, and Codex / Claude Code / Grok client setup.
 Compose starts the Rust `telemetry-writer` service and enables
 `TELEMETRY_WRITER_ENABLED=true` on `core-elx` by default to persist telemetry
 from JetStream. Set `TELEMETRY_WRITER_ENABLED=false` in `.env` to disable the
-matching `core-elx` supervisor, and `EVENT_WRITER_ENABLED=false` to disable
-shared EventWriter coordination and alert evaluator flags on `core-elx`.
+Core supervisor and shared JetStream coordination together. The Rust service
+still starts with Compose and requires Core coordination to process telemetry.
 
 ## Common Commands
 

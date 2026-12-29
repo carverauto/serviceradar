@@ -338,4 +338,75 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQueryTest do
     assert query =~ "limit:3600"
     refute query =~ "metric_name:"
   end
+
+  test "gNMI counter and gauge queries preserve slash-containing interface names and omit if_index" do
+    counter_query =
+      MetricsQuery.build_gnmi_counter_query(
+        "sr:synth-leaf-01",
+        "Ethernet1/1",
+        ["gnmi.interface.in_octets", "gnmi.interface.mtu"],
+        time_range: "last_1h"
+      )
+
+    assert counter_query =~ ~s(in:gnmi_metrics device_id:"sr:synth-leaf-01" interface:"Ethernet1/1")
+    assert counter_query =~ ~s(metric_name:["gnmi.interface.in_octets"])
+    assert counter_query =~ "bucket:15s agg:rate series:metric_name"
+    refute counter_query =~ "if_index:"
+    refute counter_query =~ "gnmi.interface.mtu"
+
+    gauge_query =
+      MetricsQuery.build_gnmi_gauge_query(
+        "sr:synth-leaf-01",
+        "Ethernet1/1",
+        ["gnmi.interface.mtu", "gnmi.interface.in_octets"]
+      )
+
+    assert gauge_query =~ ~s(in:gnmi_metrics device_id:"sr:synth-leaf-01" interface:"Ethernet1/1")
+    assert gauge_query =~ ~s(metric_name:["gnmi.interface.mtu"])
+    assert gauge_query =~ "agg:avg"
+  end
+
+  test "compute_counter_rates suppresses negative counter resets and insert_gap_discontinuities marks missed polls" do
+    t0 = ~U[2026-01-01 00:00:00Z]
+    t1 = ~U[2026-01-01 00:00:30Z]
+    t2 = ~U[2026-01-01 00:01:00Z]
+    t3 = ~U[2026-01-01 00:01:30Z]
+    t4 = ~U[2026-01-01 00:05:30Z]
+
+    rates =
+      MetricsQuery.compute_counter_rates([
+        {t0, 1_000.0},
+        {t1, 4_000.0},
+        # Counter reset (new value < prior value)
+        {t2, 500.0},
+        {t3, 3_500.0},
+        # Staleness gap > default max_gap_seconds (120s)
+        {t4, 9_500.0}
+      ])
+
+    assert [{^t1, 100.0}, {^t2, nil}, {^t3, 100.0}, {^t4, nil}] = rates
+
+    gapped = MetricsQuery.insert_gap_discontinuities(rates, 30)
+    assert Enum.any?(gapped, fn {_ts, val} -> is_nil(val) end)
+    # Gap between t3 (00:01:30) and t4 (00:05:30) is 240s > 30s -> inserts discontinuity point before t4
+    gap_markers = Enum.filter(gapped, fn {ts, val} -> is_nil(val) and ts > t3 and ts < t4 end)
+    assert length(gap_markers) == 1
+  end
+
+  test "link_utilization_pct rejects zero/missing speeds and computes percentage for trustworthy speed" do
+    assert is_nil(MetricsQuery.link_utilization_pct(1_000_000.0, %{"speed_bps" => 0}))
+    assert is_nil(MetricsQuery.link_utilization_pct(1_000_000.0, %{}))
+    # 10 Gbps = 1.25e9 bytes/sec; 6.25e8 bytes/sec = 50.0%
+    assert MetricsQuery.link_utilization_pct(625_000_000.0, %{"speed_bps" => 10_000_000_000}) == 50.0
+  end
+
+  test "extract_latest_mtu returns latest numeric MTU sample" do
+    samples = [
+      {~U[2026-01-01 00:01:00Z], 1500},
+      {~U[2026-01-01 00:02:00Z], 9216}
+    ]
+
+    assert MetricsQuery.extract_latest_mtu(samples) == 9216
+    assert is_nil(MetricsQuery.extract_latest_mtu([]))
+  end
 end

@@ -1,0 +1,28 @@
+[package]
+name = "jetstream-push"
+version = "0.1.0"
+description = "Zero-allocation, sans-I/O + single-threaded Tokio NATS JetStream publisher"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+ed25519-dalek = { workspace = true }
+rand = { workspace = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "ring", "std", "tls12"] }
+rustls-pemfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync"] }
+tokio-rustls = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+async-nats = { workspace = true }
+futures = { workspace = true }
+hegeltest = { workspace = true }
+rcgen = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "net", "time", "io-util"] }

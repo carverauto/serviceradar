@@ -1,28 +1,51 @@
 use crate::config::Config;
 use crate::encoding;
 use crate::model::{PeerEventPayload, RouterEventPayload};
-use async_nats::{Subject, jetstream};
+use async_nats::jetstream;
 use bytes::Bytes;
 use log::{debug, warn};
 use prost::Message;
 use std::fmt::Write as _;
 use stream::ensure_stream;
 
-mod admission;
+mod dispatch;
 mod stream;
 #[cfg(test)]
 mod tests;
-use anyhow::{Context, Result};
+
+use anyhow::{Context, Result, anyhow};
 use arancini_lib::update::Update;
 use async_nats::ConnectOptions;
+#[cfg(test)]
+use dispatch::PublishBudget;
+use dispatch::{PublishDispatcher, stream_missing};
+use jetstream_push::{PeerAuthorizer, PushClient, PushClientOptions, worker::parse_endpoint_specs};
+use serviceradar_cert_policy::nats::PeerGuard;
 use std::future::Future;
 use std::net::IpAddr;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::Once;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use tokio::time::timeout;
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
+
+struct CertPolicyPeer(PeerGuard);
+
+impl PeerAuthorizer for CertPolicyPeer {
+    fn ensure_authorized(&self) -> std::result::Result<(), String> {
+        self.0.ensure_authorized().map_err(|e| e.to_string())
+    }
+
+    fn on_disconnect(&self) {
+        self.0.clear_peer();
+    }
+
+    fn refresh_policy(&self) {
+        self.0.refresh_policy();
+    }
+}
 
 pub trait BmpEventSender: Send + Sync + 'static {
     fn send_route_update<'a>(
@@ -45,10 +68,9 @@ pub trait BmpEventSender: Send + Sync + 'static {
 
 #[derive(Clone)]
 pub struct Publisher {
-    cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
     config: Arc<Config>,
     js: jetstream::Context,
-    budget: Arc<Mutex<PublishBudget>>,
+    dispatch: PublishDispatcher,
 }
 
 impl Publisher {
@@ -106,18 +128,61 @@ impl Publisher {
 
         ensure_stream(&config, &js).await?;
 
+        let cert_policy = cert_policy.map(Arc::new);
+        let (managed_tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) =
+            if let Some(guard) = cert_policy.as_deref() {
+                let ca = config
+                    .nats_tls_ca_cert_path
+                    .as_deref()
+                    .map(Path::new)
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a CA file"))?;
+                let (cert, key) = pair
+                    .as_ref()
+                    .map(|p| (Path::new(&p.0), Path::new(&p.1)))
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a client cert and key"))?;
+                let (tls, peer_guard) = guard
+                    .peer_tls(&config.nats_url, ca, cert, key)
+                    .map_err(anyhow::Error::from_boxed)?;
+                (Some(tls), Some(Arc::new(CertPolicyPeer(peer_guard))))
+            } else {
+                (None, None)
+            };
+
+        let publish_timeout = Duration::from_millis(config.publish_timeout_ms);
+        let endpoints = parse_endpoint_specs(
+            &config.nats_url,
+            config.nats_creds_file.as_deref().map(Path::new),
+            config.nats_tls_required,
+            config.nats_tls_first,
+            config.nats_tls_ca_cert_path.as_deref().map(Path::new),
+            pair.as_ref().map(|p| Path::new(&p.0)),
+            pair.as_ref().map(|p| Path::new(&p.1)),
+            managed_tls,
+        )?;
+        let push_opts = PushClientOptions::new("bmp-js-push", endpoints, publish_timeout)
+            .with_authorizer(authorizer);
+        let push = PushClient::connect(push_opts).await?;
+
+        let dispatch = PublishDispatcher::new(
+            cert_policy,
+            push,
+            config.stream_name.as_str(),
+            config.nats_domain.as_deref().map(Arc::from),
+            publish_timeout,
+            config.publish_messages_per_second,
+            config.publish_bytes_per_second,
+        );
+
         Ok(Self {
-            cert_policy: cert_policy.map(Arc::new),
             config,
             js,
-            budget: Arc::new(Mutex::new(PublishBudget::default())),
+            dispatch,
         })
     }
 
     async fn publish_update(&self, update: &Update) -> Result<()> {
         let subject = subject_for_update(&self.config.subject_prefix, update);
         let payload = encoding::encode(update)?;
-        let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
             "published arancini update router={} peer={} prefix={}/{} path_id={:?} to {}",
@@ -142,7 +207,6 @@ impl Publisher {
             event.peer_asn,
         );
         let payload = Bytes::from(event.encode_to_vec());
-        let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
             "published BMP peer event router={} peer={} asn={} state={} to {}",
@@ -158,7 +222,6 @@ impl Publisher {
     ) -> Result<()> {
         let subject = subject_for_router_event(&self.config.routers_subject_prefix, router_addr);
         let payload = Bytes::from(event.encode_to_vec());
-        let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
             "published BMP router event router={} state={} event={} to {}",
@@ -167,8 +230,13 @@ impl Publisher {
         Ok(())
     }
 
-    async fn publish_bytes(&self, subject: &Subject, payload: Bytes) -> Result<()> {
-        match self.publish_bytes_once(subject, &payload).await {
+    async fn publish_bytes(&self, subject: &str, payload: Bytes) -> Result<()> {
+        let mut msg_id = [0u8; 32];
+        self.dispatch.next_msg_id(&mut msg_id);
+        match self
+            .publish_bytes_once(subject, &msg_id, payload.clone())
+            .await
+        {
             Ok(()) => Ok(()),
             Err(err) if stream_missing(&err) => {
                 warn!(
@@ -176,92 +244,49 @@ impl Publisher {
                     self.config.stream_name
                 );
                 ensure_stream(&self.config, &self.js).await?;
-                self.publish_bytes_once(subject, &payload).await
+                self.publish_bytes_once(subject, &msg_id, payload).await
             }
             Err(err) => Err(err),
         }
     }
 
-    async fn publish_bytes_once(&self, subject: &Subject, payload: &Bytes) -> Result<()> {
-        loop {
-            let wait = admission::reserve(
-                &self.budget,
-                payload.len() as u64,
-                &self.config,
-                Instant::now,
-            )?;
-            if wait.is_zero() {
-                break;
-            }
-            crate::metrics::THROTTLED_PUBLISHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            tokio::time::sleep(wait).await;
-        }
-        if let Some(guard) = &self.cert_policy {
-            guard
-                .ensure_authorized()
-                .map_err(anyhow::Error::from_boxed)?;
-        }
-        timeout(
-            Duration::from_millis(self.config.publish_timeout_ms),
-            async {
-                let ack = self
-                    .js
-                    .publish(subject.clone(), payload.clone())
-                    .await
-                    .with_context(|| format!("failed publishing message to {subject}"))?;
-                ack.await?;
-                Ok::<(), anyhow::Error>(())
-            },
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "publish timeout for subject {subject} after {}ms",
-                self.config.publish_timeout_ms
+    async fn publish_bytes_once(
+        &self,
+        subject: &str,
+        msg_id: &[u8; 32],
+        payload: Bytes,
+    ) -> Result<()> {
+        self.dispatch
+            .publish_bytes_once(
+                subject,
+                msg_id,
+                payload,
+                || {
+                    crate::metrics::REJECTED_PUBLISHES
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                },
+                || {
+                    crate::metrics::THROTTLED_PUBLISHES
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                },
             )
-        })??;
-
-        Ok(())
+            .await
     }
 }
 
-struct PublishBudget {
-    since: Instant,
-    messages: u64,
-    bytes: u64,
-}
-impl Default for PublishBudget {
-    fn default() -> Self {
-        Self {
-            since: Instant::now(),
-            messages: 0,
-            bytes: 0,
-        }
-    }
-}
+#[cfg(test)]
 impl PublishBudget {
     fn admit(&mut self, bytes: u64, cfg: &Config, now: Instant) -> Result<Duration> {
-        if bytes > cfg.publish_bytes_per_second {
-            crate::metrics::REJECTED_PUBLISHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            anyhow::bail!("BMP update exceeds the serialized byte budget");
-        }
-        let mut elapsed = now.duration_since(self.since);
-        if elapsed >= Duration::from_secs(1) {
-            *self = Self {
-                since: now,
-                messages: 0,
-                bytes: 0,
-            };
-            elapsed = Duration::ZERO;
-        }
-        if self.messages >= cfg.publish_messages_per_second
-            || bytes > cfg.publish_bytes_per_second - self.bytes
-        {
-            return Ok(Duration::from_secs(1) - elapsed);
-        }
-        self.messages += 1;
-        self.bytes += bytes;
-        Ok(Duration::ZERO)
+        self.admit_limits(
+            bytes,
+            cfg.publish_messages_per_second,
+            cfg.publish_bytes_per_second,
+            now,
+            || {
+                crate::metrics::REJECTED_PUBLISHES
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        )
     }
 }
 
@@ -317,14 +342,6 @@ impl BmpEventSender for Publisher {
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move { self.publish_router_event(router_addr, &event).await })
     }
-}
-
-fn stream_missing(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause
-            .to_string()
-            .contains("no stream found for given subject")
-    })
 }
 
 fn subject_for_update(base_subject: &str, update: &Update) -> String {

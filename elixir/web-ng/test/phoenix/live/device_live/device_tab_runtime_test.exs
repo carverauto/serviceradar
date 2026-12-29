@@ -33,7 +33,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
       refute_receive {:availability_query, _task, _query}
     end
 
-    test "opening Details starts one pending query and publishes its completed availability" do
+    test "opening Details combines both probe queries into one availability result" do
       pending =
         DeviceTabRuntime.maybe_reload_availability_for_active_tab(
           availability_socket(),
@@ -42,21 +42,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
           DeviceTabRuntimeHelpers
         )
 
-      assert_receive {:availability_query, task, query}
-      assert query =~ "metric_name:icmp_available"
-      refute query =~ "agent_id:"
       request_ref = pending.assigns.availability_request_ref
-      send(task, :finish)
+      key = {:device_availability, @device_uid, request_ref}
+      queries = finish_probe_queries()
+      refute Enum.any?(queries, &(&1 =~ "agent_id:"))
+      assert_receive {:phoenix, :async_result, {:start, {_async_ref, nil, ^key, {:ok, availability}}}}
 
-      completed =
-        DeviceTabRuntime.finish_availability_refresh(
-          pending,
-          @device_uid,
-          request_ref,
-          {:ok, %{uptime_pct: 80.0}}
-        )
-
-      assert completed.assigns.availability == %{uptime_pct: 80.0}
+      completed = DeviceTabRuntime.finish_availability_refresh(pending, @device_uid, request_ref, {:ok, availability})
+      assert availability.source == :probe
+      assert completed.assigns.availability == availability
       assert is_nil(completed.assigns.availability_request_ref)
     end
 
@@ -78,11 +72,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
           )
 
         request_ref = pending.assigns.availability_request_ref
-        scans = collect_availability_queries(2)
-        queries = Enum.map(scans, fn {_task, query} -> query end)
-        assert Enum.any?(queries, &(&1 =~ "metric_name:icmp_available"))
-        assert Enum.any?(queries, &(&1 =~ "metric_name:sweep.host.available"))
-        Enum.each(scans, fn {task, _query} -> send(task, :finish) end)
+        finish_probe_queries()
 
         assert_receive {:phoenix, :async_result,
                         {:start,
@@ -246,11 +236,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
           DeviceTabRuntimeHelpers
         )
 
-      assert_receive {:availability_query, task, _query}
-      monitor = monitor_query!(task)
+      scans = collect_availability_queries(2)
+      monitors = Enum.map(scans, fn {task, _query} -> {task, monitor_query!(task)} end)
       ref = pending.assigns.availability_request_ref
       invalidated = DeviceTabRuntime.availability_source_updated(pending, "agent-north")
-      assert_receive {:DOWN, ^monitor, :process, ^task, {:shutdown, :cancel}}
+
+      for {task, monitor} <- monitors do
+        assert_receive {:DOWN, ^monitor, :process, ^task, {:shutdown, :cancel}}
+      end
+
       assert is_nil(invalidated.assigns.availability)
       assert is_nil(invalidated.assigns.availability_request_ref)
       assert invalidated.assigns.device_row["availability_source_agent_id"] == "agent-north"
@@ -309,11 +303,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
           DeviceTabRuntimeHelpers
         )
 
-      assert_receive {:availability_query, task, query}
-      assert query =~ "agg:max"
-      refute query =~ "agent_id:"
+      for query <- finish_probe_queries() do
+        assert query =~ "agg:max"
+        refute query =~ "agent_id:"
+      end
+
       assert pending.assigns.availability_request_source == {@device_uid, nil}
-      send(task, :finish)
     end
   end
 
@@ -482,5 +477,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
                network_interfaces: []
              })
     end
+  end
+
+  # The queries run concurrently, so either probe can reach the stub first.
+  defp finish_probe_queries do
+    queries =
+      for {task, query} <- collect_availability_queries(2) do
+        send(task, :finish)
+        query
+      end
+
+    assert Enum.any?(queries, &(&1 =~ "metric_name:icmp_available"))
+    assert Enum.any?(queries, &(&1 =~ "metric_name:sweep.host.available"))
+    queries
   end
 end

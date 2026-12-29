@@ -94,6 +94,7 @@ pub fn is_telemetry_entity(entity: &Entity) -> bool {
             | Entity::TimeseriesMetricInterfaceHourly
             | Entity::TimeseriesMetricDiskHourly
             | Entity::SnmpMetrics
+            | Entity::GnmiMetrics
             | Entity::NetperfMetrics
             | Entity::CpuMetrics
             | Entity::MemoryMetrics

@@ -440,6 +440,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               northbound_actions_loading={@northbound_interface_actions_loading}
               can_launch_northbound={can_launch_northbound_actions?(@current_scope)}
               can_edit={@can_manage}
+              can_probe_gnmi={can_probe_gnmi?(@current_scope)}
+              gnmi_context={@gnmi_context}
+              gnmi_probe_loading={@gnmi_probe_loading}
+              gnmi_probe_result={@gnmi_probe_result}
+              gnmi_probe_error={@gnmi_probe_error}
               snmp_polling_source={@snmp_polling_source}
               interface_metrics_busy={@interface_metrics_busy}
             />
@@ -796,6 +801,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   defp can_run_ansible?(scope), do: RBAC.can?(scope, "ansible.runs.launch")
   defp can_view_active_fingerprint?(scope), do: RBAC.can?(scope, "networks.sweeps.banner_grab")
   defp can_launch_northbound_actions?(scope), do: RBAC.can?(scope, "northbound.actions.launch")
+
+  defp can_probe_gnmi?(scope) do
+    RBAC.can?(scope, "settings.networks.manage") or
+      RBAC.can?(scope, "scans.execute") or
+      RBAC.can?(scope, "devices.update")
+  end
 
   defp device_has_agent?(%{} = row) do
     case Map.get(row, "agent_id") || Map.get(row, :agent_id) do

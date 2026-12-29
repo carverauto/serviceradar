@@ -130,6 +130,7 @@ defmodule ServiceRadar.Credentials.CredentialSecretResolutionAudit do
                     :mapper,
                     :discovery,
                     :snmp,
+                    :gnmi,
                     :remote_access,
                     :device_task,
                     :ansible,

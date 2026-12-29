@@ -1,27 +1,45 @@
-//! NATS connection management: connect options, access to the current
-//! JetStream context, and generation-counted recovery behind a narrow lock.
+//! NATS control and publishing connections with generation-counted recovery.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use std::sync::Arc;
 
-type ConnectionLease = (
-    jetstream::Context,
-    u64,
-    Option<Arc<serviceradar_cert_policy::nats::Guard>>,
-);
 use async_nats::{Client, ConnectOptions, jetstream};
+use jetstream_push::{PeerAuthorizer, PushClient, PushClientOptions, worker::parse_endpoint_specs};
 use log::{debug, error, info, warn};
+use serviceradar_cert_policy::nats::PeerGuard;
 
 use super::stream::ensure_stream;
 use super::{NATSConfig, NATSOutput};
 
+type ConnectionLease = (
+    PushClient,
+    u64,
+    Option<Arc<serviceradar_cert_policy::nats::Guard>>,
+);
+
+struct CertPolicyPeer(PeerGuard);
+
+impl PeerAuthorizer for CertPolicyPeer {
+    fn ensure_authorized(&self) -> std::result::Result<(), String> {
+        self.0.ensure_authorized().map_err(|e| e.to_string())
+    }
+
+    fn on_disconnect(&self) {
+        self.0.clear_peer();
+    }
+
+    fn refresh_policy(&self) {
+        self.0.refresh_policy();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ConnectionState {
     pub(super) jetstream: Option<jetstream::Context>,
+    pub(super) push: Option<PushClient>,
     pub(super) cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
-    /// Bumped after every recovery attempt (success or failure) so
-    /// concurrent publishers can tell whether another task already
-    /// reconnected while they waited.
+    /// Changes when recovery replaces or clears the connections so waiting
+    /// publishers can detect a newer worker.
     pub(super) generation: u64,
 }
 
@@ -74,10 +92,50 @@ impl NATSOutput {
         Ok((client, jetstream, cert_policy))
     }
 
-    /// Returns the current JetStream context (cloned; `jetstream::Context`
-    /// is internally synchronized), reconnecting first if absent. No lock is
-    /// held when this returns.
-    pub(super) async fn current_jetstream(&self) -> Result<ConnectionLease> {
+    pub(crate) async fn connect_push(
+        config: &NATSConfig,
+        cert_policy: Option<&serviceradar_cert_policy::nats::Guard>,
+    ) -> Result<PushClient> {
+        let (managed_tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) =
+            if let Some(guard) = cert_policy {
+                let ca = config
+                    .tls_ca
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a CA file"))?;
+                let cert = config
+                    .tls_cert
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a client certificate"))?;
+                let key = config
+                    .tls_key
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a private key"))?;
+                let (tls, peer_guard) = guard
+                    .peer_tls(&config.url, ca, cert, key)
+                    .map_err(anyhow::Error::from_boxed)?;
+                (Some(tls), Some(Arc::new(CertPolicyPeer(peer_guard))))
+            } else {
+                (None, None)
+            };
+
+        let endpoints = parse_endpoint_specs(
+            &config.url,
+            config.creds_file.as_deref(),
+            false,
+            false,
+            config.tls_ca.as_deref(),
+            config.tls_cert.as_deref(),
+            config.tls_key.as_deref(),
+            managed_tls,
+        )?;
+        let opts = PushClientOptions::new("otel-js-push", endpoints, config.timeout)
+            .with_authorizer(authorizer);
+        Ok(PushClient::connect(opts).await?)
+    }
+
+    /// Returns the current `LocalSet` `jetstream-push` client, reconnecting
+    /// first if absent. No lock is held when this returns.
+    pub(super) async fn current_push(&self) -> Result<ConnectionLease> {
         let observed_generation = {
             let state = self.state.read().await;
             if let Some(guard) = &state.cert_policy {
@@ -85,23 +143,24 @@ impl NATSOutput {
                     .ensure_authorized()
                     .map_err(anyhow::Error::from_boxed)?;
             }
-            if let Some(js) = &state.jetstream {
-                return Ok((js.clone(), state.generation, state.cert_policy.clone()));
+            if let Some(push) = &state.push {
+                push.ensure_authorized()
+                    .map_err(|reason| anyhow!("NATS cert policy unauthorized: {reason}"))?;
+                return Ok((push.clone(), state.generation, state.cert_policy.clone()));
             }
             state.generation
         };
 
         warn!(
-            "JetStream context missing before publish; attempting reconnect for stream '{}'",
+            "jetstream-push publisher missing before publish; attempting reconnect for stream '{}'",
             self.config.stream
         );
         self.recover(observed_generation).await
     }
 
     /// Reconnects and re-ensures the stream behind the narrow `recovery`
-    /// lock. Publishers that lost the recovery race reuse the fresh context
-    /// instead of reconnecting again; if the racing recovery failed, this
-    /// attempt proceeds with its own reconnect.
+    /// lock. Waiting publishers reuse the new worker if recovery succeeded
+    /// or try their own reconnect if it failed.
     async fn recover(&self, observed_generation: u64) -> Result<ConnectionLease> {
         let _guard = self.recovery.lock().await;
 
@@ -112,9 +171,9 @@ impl NATSOutput {
             // bumped, context still absent), fall through and try again
             // ourselves.
             if state.generation != observed_generation
-                && let Some(js) = &state.jetstream
+                && let Some(push) = &state.push
             {
-                return Ok((js.clone(), state.generation, state.cert_policy.clone()));
+                return Ok((push.clone(), state.generation, state.cert_policy.clone()));
             }
         }
 
@@ -125,18 +184,20 @@ impl NATSOutput {
         match Self::connect(&self.config).await {
             Ok((_client, jetstream, cert_policy)) => {
                 ensure_stream(&jetstream, &self.config).await?;
+                let cert_policy = cert_policy.map(Arc::new);
+                let push = Self::connect_push(&self.config, cert_policy.as_deref()).await?;
                 let mut state = self.state.write().await;
-                state.jetstream = Some(jetstream.clone());
-                state.cert_policy = cert_policy.map(Arc::new);
+                state.jetstream = Some(jetstream);
+                state.push = Some(push.clone());
+                state.cert_policy = cert_policy.clone();
                 state.generation += 1;
                 let generation = state.generation;
-                let cert_policy = state.cert_policy.clone();
                 drop(state);
                 info!(
                     "Successfully recovered JetStream stream '{}'",
                     self.config.stream
                 );
-                Ok((jetstream, generation, cert_policy))
+                Ok((push, generation, cert_policy))
             }
             Err(e) => {
                 error!(
@@ -145,6 +206,7 @@ impl NATSOutput {
                 );
                 let mut state = self.state.write().await;
                 state.jetstream = None;
+                state.push = None;
                 state.cert_policy = None;
                 state.generation += 1;
                 Err(e)
@@ -166,11 +228,5 @@ impl NATSOutput {
                 self.config.stream
             );
         }
-    }
-
-    pub(super) fn publish_error_indicates_missing_stream(err: &dyn std::fmt::Display) -> bool {
-        err.to_string()
-            .to_ascii_lowercase()
-            .contains("no stream found")
     }
 }

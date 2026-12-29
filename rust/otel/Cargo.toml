@@ -13,6 +13,7 @@ serviceradar-cert-policy = { path = "../cert-policy" }
 addon-sdk = { path = "../addon-sdk" }
 anyhow = { workspace = true }
 async-nats = { workspace = true }
+bytes = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, features = ["derive"] }
 env_logger = { workspace = true }
@@ -21,6 +22,7 @@ futures = { workspace = true }
 hex = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["full"] }
+jetstream-push = { path = "../jetstream-push" }
 hyper-util = { workspace = true, features = ["full"] }
 lazy_static = { workspace = true }
 log = { workspace = true }

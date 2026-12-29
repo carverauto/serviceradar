@@ -41,6 +41,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
                 label="Classification"
                 value={classification_provenance_label(@device_row)}
               />
+              <div
+                :if={gnmi_candidate?(@device_row)}
+                class="flex items-center gap-2 pt-0.5"
+                data-testid="device-gnmi-candidate-badge"
+              >
+                <span class="shrink-0 text-sr-muted">Telemetry:</span>
+                <.ui_badge variant="info" size="xs">
+                  gNMI Candidate
+                  <span :if={gnmi_candidate_port(@device_row)}>
+                    · :{gnmi_candidate_port(@device_row)}
+                  </span>
+                </.ui_badge>
+              </div>
               <% tag_list = DeviceFormData.format_tag_list(Map.get(@device_row, "tags")) %>
               <div :if={tag_list != []} class="flex items-start gap-2">
                 <span class="shrink-0 text-sr-muted">Tags:</span>
@@ -433,6 +446,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
     case DeviceStateData.agent_labels(row) do
       [label | _rest] -> label
       _ -> "Agent"
+    end
+  end
+
+  defp gnmi_candidate?(row) do
+    case row_metadata(row)["gnmi_candidate"] do
+      %{"detected" => true} -> true
+      %{detected: true} -> true
+      _ -> false
+    end
+  end
+
+  defp gnmi_candidate_port(row) do
+    case row_metadata(row)["gnmi_candidate"] do
+      %{"port" => port} when is_integer(port) and port > 0 -> port
+      %{port: port} when is_integer(port) and port > 0 -> port
+      _ -> nil
     end
   end
 end

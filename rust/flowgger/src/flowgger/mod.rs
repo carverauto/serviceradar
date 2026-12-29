@@ -33,7 +33,7 @@ mod splitter;
 mod tls_utils;
 mod utils;
 
-#[cfg(all(test, feature = "syslog", feature = "gelf"))]
+#[cfg(all(test, feature = "syslog"))]
 mod listener_tests;
 #[cfg(test)]
 mod test_fuzzer;
@@ -77,8 +77,6 @@ use self::decoder::{Decoder, InvalidDecoder};
 #[cfg(feature = "capnp-recompile")]
 use self::encoder::CapnpEncoder;
 use self::encoder::Encoder;
-#[cfg(feature = "gelf")]
-use self::encoder::GelfEncoder;
 #[cfg(feature = "ltsv")]
 use self::encoder::LTSVEncoder;
 #[cfg(feature = "passthrough")]
@@ -246,7 +244,6 @@ fn start_with_grpc(config: Config, grpc_enabled: bool, normalization: Option<Nor
         None => match (output_format, output_type) {
             ("capnp", _) | (_, "kafka") | (_, "nats") => "noop",
             (_, "debug") | ("ltsv", _) => "line",
-            ("gelf", _) => "nul",
             _ => DEFAULT_OUTPUT_FRAMING,
         },
     };
@@ -356,7 +353,6 @@ fn output_format(config: &Config) -> &str {
 fn configured_encoder(config: &Config) -> Box<dyn Encoder + Send> {
     match output_format(config) {
         "capnp" => get_capnp_encoder(config),
-        "gelf" | "json" => get_gelf_encoder(config),
         "ltsv" => get_ltvs_encoder(config),
         "rfc3164" => get_encoder_rfc3164(config),
         "rfc5424" => get_encoder_rfc5424(config),

@@ -174,6 +174,10 @@ def integration_test_env(lane):
         "SERVICERADAR_ONLY_INTEGRATION": "1",
         "SERVICERADAR_INTEGRATION_MAX_CASES": str(max_cases),
         "SERVICERADAR_TEST_DATABASE_POOL_SIZE": str(INTEGRATION_REPO_POOL_SIZE),
+        # Oban checks migrations on the first sandbox checkout. During a
+        # parallel cold start, TLS setup can outlast the default queue window.
+        # DBConnection still sheds sustained waits above twice this target.
+        "SERVICERADAR_TEST_DATABASE_QUEUE_TARGET_MS": "3000",
         "SERVICERADAR_TEST_DB_SHARD": lane,
         "SERVICERADAR_TEST_LANE": lane,
         "SERVICERADAR_TEST_TOPOLOGY": "async_serial",

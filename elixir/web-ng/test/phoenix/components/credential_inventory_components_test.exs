@@ -482,6 +482,35 @@ defmodule ServiceRadarWebNGWeb.Components.CredentialInventoryComponentsTest do
     assert link |> LazyHTML.text() |> normalize_text() =~ "Camera archive (writer)"
   end
 
+  test "gNMI profile and target assignment consumers link to /settings/networks/gnmi" do
+    document =
+      render_inventory(
+        usage_by_id: %{
+          "credential-1" =>
+            usage([
+              consumer(:gnmi_profile, "profile-gnmi-1", "AI Fabric RoCE"),
+              consumer(:gnmi_target_assignment, "assign-gnmi-1", "sr:synth-leaf-01")
+            ])
+        }
+      )
+
+    profile_link =
+      LazyHTML.query(
+        document,
+        ~s(#credential-usage-credential-1 a[href="/settings/networks/gnmi/profile-gnmi-1/edit"])
+      )
+
+    assert profile_link |> LazyHTML.text() |> normalize_text() =~ "AI Fabric RoCE"
+
+    assignment_link =
+      LazyHTML.query(
+        document,
+        ~s(#credential-usage-credential-1 a[href="/settings/networks/gnmi"])
+      )
+
+    assert assignment_link |> LazyHTML.text() |> normalize_text() =~ "sr:synth-leaf-01"
+  end
+
   test "control-plane managed credentials render Managed by ServiceRadar Cloud and Read-only with zero operator action buttons" do
     document =
       render_inventory(

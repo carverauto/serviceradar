@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
+  alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
 
   @settings_unread_editable "Interface settings could not be loaded. Reload the page to change metrics."
   @settings_unread_readonly "Interface settings could not be loaded. Reload the page to try again."
@@ -178,6 +179,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
                     {interface_label(iface)}
                   </div>
                   <.ui_badge
+                    :if={MetricsQuery.gnmi?(iface)}
+                    data-testid="interface-source-gnmi"
+                    size="xs"
+                    variant="info"
+                    title={gnmi_freshness_title(iface)}
+                  >
+                    gNMI
+                  </.ui_badge>
+                  <.ui_badge
                     :if={Map.get(iface, "internet_egress") == true}
                     size="xs"
                     variant="info"
@@ -201,10 +211,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
                 <.interface_status_badges iface={iface} />
               </td>
               <td class="text-xs text-sr-muted">
+                <% observed_at = iface["gnmi_last_observed_at"] || iface["timestamp"] %>
                 <.user_time
-                  :if={iface_uid && iface["timestamp"]}
+                  :if={iface_uid && observed_at}
                   id={"device-interface-observed-#{iface_uid}"}
-                  value={iface["timestamp"]}
+                  value={observed_at}
                   timezone={@timezone}
                   style={:compact}
                 />
@@ -222,10 +233,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
   defp metric_toggle_title(%{"settings_unread" => true}, _enabled), do: @settings_unread_editable
 
   defp metric_toggle_title(iface, enabled) do
-    if InterfaceMetrics.sysmon?(iface) do
-      if enabled, do: "Hide Sysmon charts for this interface", else: "Show Sysmon charts for this interface"
-    else
-      if enabled, do: "Disable SNMP collection for this interface", else: "Enable SNMP collection for this interface"
+    cond do
+      MetricsQuery.gnmi?(iface) ->
+        if enabled, do: "Hide gNMI charts for this interface", else: "Show gNMI charts for this interface"
+
+      InterfaceMetrics.sysmon?(iface) ->
+        if enabled, do: "Hide Sysmon charts for this interface", else: "Show Sysmon charts for this interface"
+
+      true ->
+        if enabled, do: "Disable SNMP collection for this interface", else: "Enable SNMP collection for this interface"
+    end
+  end
+
+  defp gnmi_freshness_title(iface) do
+    case Map.get(iface, "gnmi_last_observed_at") do
+      ts when is_binary(ts) and ts != "" -> "Streaming gNMI telemetry · last observed #{ts}"
+      _ -> "Streaming gNMI telemetry"
     end
   end
 
@@ -303,12 +326,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
   defp format_egress_speed(mbps), do: "#{mbps}M"
 
   defp format_interface_id(iface) do
-    # Try if_index first (SNMP interface index), then interface_uid
+    # Try if_index first (SNMP interface index); never invent an if_index for gNMI.
     case Map.get(iface, "if_index") do
-      nil -> truncate_interface_id(Map.get(iface, "interface_uid"))
-      idx when is_integer(idx) -> Integer.to_string(idx)
-      idx when is_binary(idx) -> idx
-      _ -> "—"
+      nil ->
+        case Map.get(iface, "interface_uid") do
+          "gnmi:" <> _ -> "gNMI"
+          uid -> truncate_interface_id(uid)
+        end
+
+      idx when is_integer(idx) ->
+        Integer.to_string(idx)
+
+      idx when is_binary(idx) ->
+        idx
+
+      _ ->
+        "—"
     end
   end
 

@@ -64,6 +64,23 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{\A/api/v1/snmp/walk\z}},
       {"GET", ~r{\A/api/v1/snmp/walk/#{@uuid_segment}\z}}
     ],
+    "gnmi.probe" => [
+      {"POST", ~r{\A/api/v1/gnmi/capabilities/probe\z}}
+    ],
+    "gnmi.manage" => [
+      {"GET", ~r{\A/api/admin/gnmi-profiles\z}},
+      {"POST", ~r{\A/api/admin/gnmi-profiles\z}},
+      {"POST", ~r{\A/api/admin/gnmi-profiles/sync\z}},
+      {"POST", ~r{\A/api/admin/gnmi-profiles/preview\z}},
+      {"GET", ~r{\A/api/admin/gnmi-profiles/#{@uuid_segment}\z}},
+      {"PATCH", ~r{\A/api/admin/gnmi-profiles/#{@uuid_segment}\z}},
+      {"DELETE", ~r{\A/api/admin/gnmi-profiles/#{@uuid_segment}\z}},
+      {"GET", ~r{\A/api/admin/gnmi-assignments\z}},
+      {"GET", ~r{\A/api/admin/gnmi-assignments/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/v1/gnmi/capabilities/probe\z}},
+      {"GET", ~r{\A/api/admin/network-credential-rules\z}},
+      {"GET", ~r{\A/api/admin/network-credential-secrets\z}}
+    ],
     # The bundle upload itself (`PUT /api/plugin-packages/:id/blob`) is absent on
     # purpose: it runs on the `:api` pipeline and is gated by the short-TTL
     # storage token minted by `upload-url`, never by a user bearer token, so it

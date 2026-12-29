@@ -123,6 +123,16 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRulePreview do
         value_string(row, [:partition_id, "partition_id", :partition, "partition", :site, "site"]) ==
           scope
 
+      {:device, scope} ->
+        device_uid(row) == scope
+
+      {:pool, scope} ->
+        case value_string(row, [:pool_id, "pool_id"]) do
+          nil -> true
+          "" -> true
+          row_pool -> row_pool == scope
+        end
+
       _ ->
         false
     end
@@ -206,13 +216,15 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRulePreview do
       "agent" -> :agent
       "gateway" -> :gateway
       "partition" -> :partition
+      "device" -> :device
+      "pool" -> :pool
       _ -> nil
     end
   end
 
   defp required_scope_type(rule) do
     case rule_scope_type(rule) do
-      value when value in [:agent, :gateway, :partition] -> {:ok, value}
+      value when value in [:agent, :gateway, :partition, :device, :pool] -> {:ok, value}
       _ -> {:error, {:missing_required_field, "scope_type"}}
     end
   end

@@ -27,6 +27,8 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
   alias ServiceRadar.Credentials.NetworkCredentialSecretBinding
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
+  alias ServiceRadar.Gnmi.GnmiProfile
+  alias ServiceRadar.Gnmi.GnmiTargetAssignment
   alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Integrations.OutboundMailSettings
@@ -191,7 +193,9 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       {:ansible_playbook_repositories, &load_ansible_playbook_repositories/1},
       {:declarative_check_credential_bindings, &load_declarative_check_credential_bindings/1},
       {:installed_solution_pack_credential_bindings,
-       &load_installed_solution_pack_credential_bindings/1}
+       &load_installed_solution_pack_credential_bindings/1},
+      {:gnmi_profiles, &load_gnmi_profiles/1},
+      {:gnmi_target_assignments, &load_gnmi_target_assignments/1}
     ]
 
     run_loaders(loaders, ids)
@@ -257,6 +261,28 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       [:id, :credential_secret_id, :name]
     )
     |> map_direct(:snmp_target, :credential_secret_id, :name)
+  end
+
+  defp load_gnmi_profiles(ids) do
+    GnmiProfile
+    |> read_selected(
+      Ash.Query.filter(GnmiProfile, credential_secret_id in ^ids),
+      [:id, :credential_secret_id, :name]
+    )
+    |> map_direct(:gnmi_profile, :credential_secret_id, :name)
+  end
+
+  defp load_gnmi_target_assignments(ids) do
+    GnmiTargetAssignment
+    |> read_selected(
+      Ash.Query.filter(GnmiTargetAssignment, credential_secret_id in ^ids),
+      [:id, :credential_secret_id, :device_uid, :pool_id]
+    )
+    |> map_direct(
+      :gnmi_target_assignment,
+      :credential_secret_id,
+      fn row -> "#{row.device_uid} (#{row.pool_id})" end
+    )
   end
 
   defp load_device_snmp_credentials(ids) do

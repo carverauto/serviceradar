@@ -9,13 +9,17 @@ addon-sdk = { path = "../addon-sdk" }
 anyhow = { workspace = true }
 async-nats = { workspace = true }
 async-trait = { workspace = true }
+bytes = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 deep_causality = { workspace = true }
 envy = { workspace = true }
 futures = { workspace = true }
+jetstream-push = { path = "../jetstream-push" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+serviceradar-cert-policy = { path = "../cert-policy" }
 serviceradar-metric-proto = { path = "../metric-proto" }
+sha2 = { workspace = true }
 srql = { path = "../srql" }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
@@ -26,6 +30,7 @@ ultragraph = { workspace = true }
 [dev-dependencies]
 criterion = { workspace = true }
 hegeltest = { workspace = true }
+tempfile = { workspace = true }
 
 [[bench]]
 name = "prediction"

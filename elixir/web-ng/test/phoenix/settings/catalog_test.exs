@@ -700,6 +700,18 @@ defmodule ServiceRadarWebNGWeb.Settings.CatalogTest do
       unpermitted_palette = Catalog.palette_index(unpermitted_scope)
       refute Enum.any?(unpermitted_palette, &(&1.id in [:sweep_profiles, :sweep_profiles_groups]))
     end
+
+    test "gNMI Profiles entry is registered under Network Services with settings.networks.manage" do
+      permitted_scope = %Scope{permissions: MapSet.new(["settings.networks.manage"])}
+      gnmi_profiles = Catalog.view(:gnmi_profiles)
+
+      assert gnmi_profiles.route == "/settings/networks/gnmi"
+      assert gnmi_profiles.permission == "settings.networks.manage"
+      assert Enum.any?(Catalog.palette_index(permitted_scope), &(&1.id == :gnmi_profiles))
+
+      unpermitted_scope = %Scope{permissions: MapSet.new(["devices.view"])}
+      refute Enum.any?(Catalog.palette_index(unpermitted_scope), &(&1.id == :gnmi_profiles))
+    end
   end
 
   # --- helpers ---------------------------------------------------------------

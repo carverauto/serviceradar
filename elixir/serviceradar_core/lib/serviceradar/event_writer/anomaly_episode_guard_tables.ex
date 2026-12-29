@@ -21,8 +21,7 @@ defmodule ServiceRadar.EventWriter.AnomalyEpisodeGuardTables do
   @default_prune_interval_ms to_timeout(minute: 1)
 
   def child do
-    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() or
-         ServiceRadar.EventWriter.Config.enabled?() do
+    if ServiceRadar.TelemetryWriter.Supervisor.enabled?() do
       __MODULE__
     end
   end

@@ -73,7 +73,10 @@ impl Schedule {
         self.pending += 1;
         self.bytes += item.payload_len();
         match item.kind {
-            PubKind::Deferred | PubKind::DeferredState { waiting_store: true } => {
+            PubKind::Deferred
+            | PubKind::DeferredState {
+                waiting_store: true,
+            } => {
                 self.stores.insert(item.msg_idx);
             }
             PubKind::Republish => *self.republishes.entry(item.msg_idx).or_default() += 1,
@@ -96,10 +99,12 @@ impl Schedule {
         let id = item.msg_idx;
         match item.kind {
             PubKind::Deferred if !self.stores.contains(&id) => item.kind = PubKind::Candidate,
-            PubKind::DeferredState { .. } if !self.stores.contains(&id)
-                && !self.republishes.contains_key(&id) =>
+            PubKind::DeferredState { .. }
+                if !self.stores.contains(&id) && !self.republishes.contains_key(&id) =>
             {
-                item.kind = PubKind::DeferredState { waiting_store: false };
+                item.kind = PubKind::DeferredState {
+                    waiting_store: false,
+                };
             }
             PubKind::DeferredState { .. } | PubKind::Deferred => {
                 match self.waiting.entry(id) {
@@ -161,7 +166,8 @@ impl Schedule {
     fn advance(&mut self, key: &Arc<String>) {
         let mut queue = self.followers.remove(key).unwrap();
         if let Some(next) = queue.pop_front() {
-            self.followers.insert(next.order_key.clone().unwrap(), queue);
+            self.followers
+                .insert(next.order_key.clone().unwrap(), queue);
             self.schedule_head(next);
         } else if queue.capacity() > 0 {
             self.spare.push(queue);
@@ -174,7 +180,9 @@ impl Schedule {
         for queue in self.followers.values_mut() {
             let before = queue.len();
             queue.retain(|item| {
-                if item.msg_idx != id { return true; }
+                if item.msg_idx != id {
+                    return true;
+                }
                 self.bytes -= item.payload_len();
                 false
             });
@@ -182,7 +190,8 @@ impl Schedule {
         }
         if let Some((first, rest)) = self.waiting.remove(&id) {
             self.pending -= 1 + rest.len();
-            self.bytes -= first.payload_len() + rest.iter().map(PendingPublish::payload_len).sum::<usize>();
+            self.bytes -=
+                first.payload_len() + rest.iter().map(PendingPublish::payload_len).sum::<usize>();
             heads.extend(first.order_key);
             heads.extend(rest.into_iter().filter_map(|item| item.order_key));
         }
@@ -216,10 +225,16 @@ impl Schedule {
     }
 
     pub(super) fn pop_due(&mut self, now: Instant) -> Option<PendingPublish> {
-        if self.retries.peek().is_some_and(|entry| entry.0.next_attempt_at <= now) {
+        if self
+            .retries
+            .peek()
+            .is_some_and(|entry| entry.0.next_attempt_at <= now)
+        {
             return self.retries.pop().map(|entry| entry.0);
         }
-        self.ready.front().filter(|item| item.next_attempt_at <= now)?;
+        self.ready
+            .front()
+            .filter(|item| item.next_attempt_at <= now)?;
         self.ready.pop_front()
     }
 }

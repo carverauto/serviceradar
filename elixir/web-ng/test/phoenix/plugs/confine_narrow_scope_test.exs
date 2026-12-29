@@ -96,6 +96,54 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert denied_other_scope.status == 403
     end
 
+    test "a gnmi.probe token reaches only POST /api/v1/gnmi/capabilities/probe" do
+      refute run("POST", "/api/v1/gnmi/capabilities/probe", "gnmi.probe").halted
+
+      for {method, path} <- [
+            {"GET", "/api/admin/gnmi-profiles"},
+            {"POST", "/api/admin/gnmi-profiles"},
+            {"GET", "/api/admin/gnmi-assignments"},
+            {"POST", "/api/v1/snmp/walk"},
+            {"GET", "/api/v1/gnmi/capabilities/probe"}
+          ] do
+        conn = run(method, path, "gnmi.probe")
+        assert conn.halted, "expected #{method} #{path} to be refused for gnmi.probe"
+        assert conn.status == 403
+      end
+    end
+
+    test "a gnmi.manage token reaches gNMI profile, assignment, probe, and credential routes" do
+      id = Ecto.UUID.generate()
+
+      for {method, path} <- [
+            {"GET", "/api/admin/gnmi-profiles"},
+            {"POST", "/api/admin/gnmi-profiles"},
+            {"GET", "/api/admin/gnmi-profiles/#{id}"},
+            {"PATCH", "/api/admin/gnmi-profiles/#{id}"},
+            {"DELETE", "/api/admin/gnmi-profiles/#{id}"},
+            {"POST", "/api/admin/gnmi-profiles/sync"},
+            {"POST", "/api/admin/gnmi-profiles/preview"},
+            {"GET", "/api/admin/gnmi-assignments"},
+            {"GET", "/api/admin/gnmi-assignments/#{id}"},
+            {"POST", "/api/v1/gnmi/capabilities/probe"},
+            {"GET", "/api/admin/network-credential-rules"},
+            {"GET", "/api/admin/network-credential-secrets"}
+          ] do
+        conn = run(method, path, "gnmi.manage")
+        refute conn.halted, "expected #{method} #{path} to pass for gnmi.manage"
+      end
+
+      for {method, path} <- [
+            {"GET", "/api/admin/devices"},
+            {"POST", "/api/admin/plugin-packages"},
+            {"DELETE", "/api/admin/gnmi-assignments/#{id}"}
+          ] do
+        conn = run(method, path, "gnmi.manage")
+        assert conn.halted, "expected #{method} #{path} to be refused for gnmi.manage"
+        assert conn.status == 403
+      end
+    end
+
     test "a mobile token can read device classification but cannot override it" do
       uid = "dev-synthetic-01"
 

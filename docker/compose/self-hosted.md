@@ -35,8 +35,8 @@ Use a dedicated Docker host or VM if service names or published ports collide.
 The database migration helper mounts the local Docker socket and has host-level
 Docker access. Only run a trusted release. Allow outbound access to GHCR,
 Docker Hub and Alpine package mirrors. Check image access before stopping a
-working installation. The optional turn and telemetry-writer profiles need
-separate image access checks.
+working installation. Include `telemetry-writer` in the default image access
+check. If you enable the `turn` profile, also verify access to the relay image.
 
 ## First installation
 
@@ -86,6 +86,20 @@ services stay up. For a private first login with the sample HTTP port, run
 <http://localhost:18080>. Use the generated root@localhost password shown by
 config-updater. Verify agent connectivity in the UI and record a test inventory
 item. Restart the host and confirm login, the item and agent connectivity.
+
+On first startup, config-updater creates the agent enrollment signing key.
+Include the `onboarding-signing` volume (named `serviceradar_onboarding-signing`
+by default) in protected backups. Restoring a different key invalidates
+outstanding enrollment tokens. Keep the private key on the server.
+
+By default, web-ng reads the key from the read-only volume through
+`SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY_FILE`. If you previously set
+`SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY` in the web-ng container, it
+takes precedence. Unset it completely to use the file. An empty value
+disables signing.
+
+Signing a package does not publish the internal gateway. Remote
+agents also need trusted HTTPS for enrollment and a reachable mTLS gateway.
 
 ## Upgrade and recovery
 

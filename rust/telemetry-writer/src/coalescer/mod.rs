@@ -30,8 +30,8 @@ use jetstream_pull::{AckHandle, DlqPubAckProof};
 pub use bisection::{BisectionPlan, BisectionRange, SeenSet};
 pub use buffer::{
     BatchSummary, DEFAULT_COALESCER_BYTES, DEFAULT_COALESCER_CONTRIBUTIONS,
-    MAX_AVAILABILITY_SUMMARY_UIDS, MAX_EVENT_SUMMARY_ROWS, MessageContribution,
-    TableBuffer, TableCoalescer, handoff_sinks_to_coalescers,
+    MAX_AVAILABILITY_SUMMARY_UIDS, MAX_EVENT_SUMMARY_ROWS, MessageContribution, TableBuffer,
+    TableCoalescer, handoff_sinks_to_coalescers,
 };
 
 /// Default bounded capacity for per-worker [`SeenSet`] deduplication.

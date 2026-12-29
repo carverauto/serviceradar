@@ -53,6 +53,12 @@
       },
       "x-serviceradar-ui-advanced": true
     },
+    "collect_docker_metrics": {
+      "type": "boolean",
+      "title": "Collect Docker resource metrics",
+      "description": "In docker-status mode, sample CPU, memory, block I/O and PID usage for up to 128 running containers per refresh. Requires Docker Engine API 1.41 or later for one-shot reads. Leave off when sysmon already collects the same containers.",
+      "default": false
+    },
     "context_name": {
       "type": "string",
       "title": "Context name",

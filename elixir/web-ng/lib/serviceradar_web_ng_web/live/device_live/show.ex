@@ -382,6 +382,50 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
+  def handle_async({:gnmi_capabilities_probe, device_uid, request_ref}, {:ok, {:ok, result}}, socket) do
+    if device_uid == socket.assigns.device_uid and
+         request_ref == socket.assigns.gnmi_probe_request_ref do
+      {:noreply,
+       socket
+       |> assign(:gnmi_probe_loading, false)
+       |> assign(:gnmi_probe_request_ref, nil)
+       |> assign(:gnmi_probe_error, nil)
+       |> assign(:gnmi_probe_result, result)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async({:gnmi_capabilities_probe, device_uid, request_ref}, {:ok, {:error, reason}}, socket) do
+    if device_uid == socket.assigns.device_uid and
+         request_ref == socket.assigns.gnmi_probe_request_ref do
+      {:noreply,
+       socket
+       |> assign(:gnmi_probe_loading, false)
+       |> assign(:gnmi_probe_request_ref, nil)
+       |> assign(:gnmi_probe_result, nil)
+       |> assign(:gnmi_probe_error, format_gnmi_probe_error(reason))}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async({:gnmi_capabilities_probe, device_uid, request_ref}, {:exit, reason}, socket) do
+    Logger.warning("gNMI capability probe crashed for #{device_uid}: #{inspect(reason)}")
+
+    if device_uid == socket.assigns.device_uid and
+         request_ref == socket.assigns.gnmi_probe_request_ref do
+      {:noreply,
+       socket
+       |> assign(:gnmi_probe_loading, false)
+       |> assign(:gnmi_probe_request_ref, nil)
+       |> assign(:gnmi_probe_result, nil)
+       |> assign(:gnmi_probe_error, "Capability probe timed out or exited unexpectedly.")}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_async({:device_flows, device_uid, request_ref}, {:ok, {flows, pagination, error}}, socket) do
     if device_uid == socket.assigns.device_uid and request_ref == socket.assigns.flows_request_ref do
       availability =
@@ -1898,7 +1942,132 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     {:noreply, FlowRuntime.clear_zoom(socket, srql_module(), @flows_limit)}
   end
 
+  def handle_event("test_gnmi_capabilities", params, socket) do
+    scope = socket.assigns.current_scope
+
+    if can_probe_gnmi?(scope) do
+      device_uid = socket.assigns.device_uid
+      device_row = socket.assigns.device_row || %{}
+      gnmi_context = socket.assigns.gnmi_context || %{}
+
+      assignment = gnmi_context[:assignment]
+      candidate = gnmi_context[:candidate]
+
+      port =
+        parse_optional_port(params["port"]) ||
+          candidate_port(candidate) ||
+          6030
+
+      endpoint =
+        non_blank_str(params["endpoint"]) ||
+          (assignment && non_blank_str(Map.get(assignment, :endpoint))) ||
+          format_probe_endpoint(
+            non_blank_str(params["target"]) || get_device_ip([device_row]),
+            port
+          )
+
+      pool_id =
+        non_blank_str(params["pool_id"]) ||
+          (assignment && non_blank_str(Map.get(assignment, :pool_id)))
+
+      server_name =
+        non_blank_str(params["server_name"]) ||
+          (assignment && non_blank_str(Map.get(assignment, :server_name)))
+
+      credential_grant_id =
+        non_blank_str(params["credential_grant_id"]) ||
+          (assignment && Map.get(assignment, :credential_grant_id) &&
+             to_string(Map.get(assignment, :credential_grant_id)))
+
+      probe_params =
+        %{
+          "device_uid" => device_uid,
+          "endpoint" => endpoint,
+          "pool_id" => pool_id,
+          "server_name" => server_name,
+          "credential_grant_id" => credential_grant_id
+        }
+        |> Enum.reject(fn {_k, v} -> is_nil(v) or v == "" end)
+        |> Map.new()
+
+      request_ref = make_ref()
+
+      {:noreply,
+       socket
+       |> assign(:gnmi_probe_loading, true)
+       |> assign(:gnmi_probe_error, nil)
+       |> assign(:gnmi_probe_request_ref, request_ref)
+       |> start_async({:gnmi_capabilities_probe, device_uid, request_ref}, fn ->
+         gnmi_service().probe_capabilities(scope, probe_params)
+       end)}
+    else
+      {:noreply,
+       assign(
+         socket,
+         :gnmi_probe_error,
+         "Permission denied: requires settings.networks.manage, scans.execute, or devices.update"
+       )}
+    end
+  end
+
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp can_probe_gnmi?(scope) do
+    RBAC.can?(scope, "settings.networks.manage") or
+      RBAC.can?(scope, "scans.execute") or
+      RBAC.can?(scope, "devices.update")
+  end
+
+  defp parse_optional_port(nil), do: nil
+  defp parse_optional_port(""), do: nil
+  defp parse_optional_port(value) when is_integer(value) and value > 0, do: value
+
+  defp parse_optional_port(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {port, ""} when port > 0 and port <= 65_535 -> port
+      _ -> nil
+    end
+  end
+
+  defp parse_optional_port(_), do: nil
+
+  defp candidate_port(%{} = candidate) do
+    parse_optional_port(candidate["port"] || candidate[:port])
+  end
+
+  defp candidate_port(_), do: nil
+
+  defp format_probe_endpoint(nil, _port), do: nil
+
+  defp format_probe_endpoint(host, port) when is_binary(host) do
+    if String.contains?(host, ":") and not String.starts_with?(host, "[") do
+      "[#{host}]:#{port}"
+    else
+      "#{host}:#{port}"
+    end
+  end
+
+  defp non_blank_str(val) when is_binary(val) do
+    case String.trim(val) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_blank_str(_), do: nil
+
+  defp gnmi_service do
+    Application.get_env(:serviceradar_web_ng, :gnmi_service, ServiceRadarWebNG.Gnmi)
+  end
+
+  defp format_gnmi_probe_error(:forbidden), do: "Permission denied for gNMI capability probe."
+
+  defp format_gnmi_probe_error(:raw_credentials_not_allowed),
+    do: "Raw credentials are not accepted; bind a saved credential."
+
+  defp format_gnmi_probe_error(reason) when is_binary(reason), do: reason
+  defp format_gnmi_probe_error(reason) when is_atom(reason), do: "Probe failed: #{reason}"
+  defp format_gnmi_probe_error(reason), do: "Probe failed: #{inspect(reason)}"
 
   defp anomaly_capacity_detail_rows(%{anomaly_rows: rows}, "anomaly"), do: rows
   defp anomaly_capacity_detail_rows(%{anomaly_rows: rows}, "capacity_notice"), do: rows

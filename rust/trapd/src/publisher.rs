@@ -9,13 +9,14 @@
 //! - Workers receive [`BatchOutcome::Stored`] ONLY after durable JetStream ack
 //!   or a synced persistent volume, ensuring inform responses follow durability.
 
+mod transport;
+pub use transport::{BatchTransport, JetStreamTransport};
+
 use crate::metrics::Metrics;
-use crate::msg_id::build_trap_headers;
 use crate::spool::{DiskSpool, SpooledBatch};
 use anyhow::Result;
 use futures::stream::{FuturesUnordered, StreamExt};
 use prost::bytes::Bytes;
-use serviceradar_cert_policy::nats::Guard as CertPolicyGuard;
 use snmp_trap::{BatchId, Block};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
@@ -47,56 +48,6 @@ pub enum BatchOutcome {
     Stored(BatchId),
     /// Neither acknowledged nor spooled; informs in this batch must stay unanswered.
     Lost(BatchId),
-}
-
-/// Transport abstraction so unit tests can drive retries, ordering, and outages.
-pub trait BatchTransport: Send + Sync + 'static {
-    fn publish(
-        &self,
-        subject: String,
-        msg_id: String,
-        payload: Bytes,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
-}
-
-/// Production JetStream transport respecting optional mTLS certificate policy.
-pub struct JetStreamTransport {
-    js: async_nats::jetstream::Context,
-    cert_policy: Option<Arc<CertPolicyGuard>>,
-}
-
-impl JetStreamTransport {
-    pub fn new(
-        js: async_nats::jetstream::Context,
-        cert_policy: Option<Arc<CertPolicyGuard>>,
-    ) -> Self {
-        Self { js, cert_policy }
-    }
-}
-
-impl BatchTransport for JetStreamTransport {
-    fn publish(
-        &self,
-        subject: String,
-        msg_id: String,
-        payload: Bytes,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
-        let js = self.js.clone();
-        let policy = self.cert_policy.clone();
-        Box::pin(async move {
-            anyhow::ensure!(
-                policy
-                    .as_ref()
-                    .is_none_or(|guard| guard.ensure_authorized().is_ok()),
-                "NATS peer certificate policy unavailable; trap delivery blocked"
-            );
-            let headers = build_trap_headers(&msg_id);
-            js.publish_with_headers(subject, headers, payload)
-                .await?
-                .await?;
-            Ok(())
-        })
-    }
 }
 
 #[derive(Clone, Copy)]

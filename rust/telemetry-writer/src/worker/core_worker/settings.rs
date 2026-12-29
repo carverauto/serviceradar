@@ -118,11 +118,13 @@ impl CoreWorker {
                 .max(1),
             None => default_worker_bytes.max(1),
         };
-        self.max_in_flight_messages = snap.as_ref()
+        self.max_in_flight_messages = snap
+            .as_ref()
             .and_then(|entry| entry.value.pull_batch_size)
             .unwrap_or(default_msgs)
             .clamp(1, self.worker_max_in_flight_messages);
-        self.max_in_flight_bytes = snap.as_ref()
+        self.max_in_flight_bytes = snap
+            .as_ref()
             .and_then(|entry| entry.value.pull_max_bytes)
             .unwrap_or(default_bytes)
             .clamp(1, self.worker_max_in_flight_bytes);
@@ -244,8 +246,13 @@ fn discarded_sources_do_not_constrain_the_next_events_batch() {
     cfg.initial_settings.dataset_flush = vec![tight];
     let pool = WorkerPool::new(cfg.clone());
     let mut worker = CoreWorker::new(
-        0, cfg, pool.snapshots(), pool.epochs(), pool.cutover_gate(),
-        pool.health_state(), pool.shutdown_signal(),
+        0,
+        cfg,
+        pool.snapshots(),
+        pool.epochs(),
+        pool.cutover_gate(),
+        pool.health_state(),
+        pool.shutdown_signal(),
     );
     let idx = TableId::Events.index();
     worker.include_source(idx, DatasetId::PowerDns);

@@ -60,10 +60,16 @@ impl CoreWorker {
         let otlp_signal = header(message.headers.as_ref(), "Sr-Otlp-Signal");
         let route = {
             let settings = matches!(binding, DatasetId::Logs | DatasetId::Events)
-                .then(|| self.snapshots.settings.load()).flatten();
+                .then(|| self.snapshots.settings.load())
+                .flatten();
             delivery_dataset(
-                binding, raw, subject, content_type, otlp_signal,
-                pulled.retry_attempt(), settings.as_ref().map(|s| &s.value),
+                binding,
+                raw,
+                subject,
+                content_type,
+                otlp_signal,
+                pulled.retry_attempt(),
+                settings.as_ref().map(|s| &s.value),
             )
         };
         let routed = route.as_ref().copied().unwrap_or(binding);
@@ -127,22 +133,41 @@ impl CoreWorker {
             };
             if headers.is_some() {
                 for state in &mut self.outputs.state_inputs {
-                    if let Some(serviceradar_telemetry_proto::state_input::Payload::EdgeRecordLedgerInput(input)) = &mut state.payload {
-                        input.headers = headers.into_iter().flat_map(|h| h.iter())
-                            .flat_map(|(key, values)| values.iter().map(move |value| {
-                                serviceradar_telemetry_proto::HeaderEntry {
-                                    key: AsRef::<str>::as_ref(key).to_owned(),
-                                    value: value.as_str().to_owned(),
-                                }
-                            })).collect();
+                    if let Some(
+                        serviceradar_telemetry_proto::state_input::Payload::EdgeRecordLedgerInput(
+                            input,
+                        ),
+                    ) = &mut state.payload
+                    {
+                        input.headers = headers
+                            .into_iter()
+                            .flat_map(|h| h.iter())
+                            .flat_map(|(key, values)| {
+                                values.iter().map(move |value| {
+                                    serviceradar_telemetry_proto::HeaderEntry {
+                                        key: AsRef::<str>::as_ref(key).to_owned(),
+                                        value: value.as_str().to_owned(),
+                                    }
+                                })
+                            })
+                            .collect();
                     }
                 }
             }
             let unstored = match &result {
-                Ok(TransformOutcome::AckUnstored) if !matches!(dataset,
-                    DatasetId::Flows | DatasetId::FlowAttributionObservations | DatasetId::FlowAttributionUpdates
-                ) => self.outputs.unstored_records.max(1),
-                Ok(TransformOutcome::Stored | TransformOutcome::AckUnstored) => self.outputs.unstored_records,
+                Ok(TransformOutcome::AckUnstored)
+                    if !matches!(
+                        dataset,
+                        DatasetId::Flows
+                            | DatasetId::FlowAttributionObservations
+                            | DatasetId::FlowAttributionUpdates
+                    ) =>
+                {
+                    self.outputs.unstored_records.max(1)
+                }
+                Ok(TransformOutcome::Stored | TransformOutcome::AckUnstored) => {
+                    self.outputs.unstored_records
+                }
                 _ => 0,
             };
             if unstored > 0 {
@@ -154,16 +179,22 @@ impl CoreWorker {
                 }
             }
             let disposition = classify(result, self.sinks.iter().any(|s| !s.rejected().is_empty()));
-            if matches!(disposition, Disposition::Store) && super::seasonal::needed(&self.outputs)
+            if matches!(disposition, Disposition::Store)
+                && super::seasonal::needed(&self.outputs)
                 && {
                     let limit = Duration::from_millis(500);
-                    let deadline = Instant::now() + self.leases.remaining().unwrap_or(limit).min(limit);
-                    let lookup = super::seasonal::resolve(
-                        &mut self.outputs, &io.client, deadline,
-                    );
+                    let deadline =
+                        Instant::now() + self.leases.remaining().unwrap_or(limit).min(limit);
+                    let lookup = super::seasonal::resolve(&mut self.outputs, &io.client, deadline);
                     super::acks::broker_wait(
-                        &mut self.bindings, &mut self.shutdown_rx, false, deadline, lookup,
-                    ).await != Some(Ok(()))
+                        &mut self.bindings,
+                        &mut self.shutdown_rx,
+                        false,
+                        deadline,
+                        lookup,
+                    )
+                    .await
+                        != Some(Ok(()))
                 }
             {
                 tracing::warn!("seasonal lookup unavailable, retrying delivery");
@@ -185,7 +216,11 @@ impl CoreWorker {
                 self.outputs.clear();
                 let state = &mut self.bindings[bi];
                 if state.binding.block_leased {
-                    state.session.as_mut().expect("active pull").requeue_ordered(pulled);
+                    state
+                        .session
+                        .as_mut()
+                        .expect("active pull")
+                        .requeue_ordered(pulled);
                 } else {
                     self.retry_later(io, bi, pulled.handle).await;
                 }
@@ -195,13 +230,25 @@ impl CoreWorker {
                 self.outputs.clear();
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(pulled.handle);
-                self.held.insert(key, HeldSource { message: pulled.message, dataset });
+                self.held.insert(
+                    key,
+                    HeldSource {
+                        message: pulled.message,
+                        dataset,
+                    },
+                );
                 self.dead_letter(msg_idx, target, &reason, &detail);
             }
             Disposition::Store => {
                 let key = (bi, handle.consumer_sequence);
                 let msg_idx = self.tracker.register(pulled.handle);
-                self.held.insert(key, HeldSource { message: pulled.message, dataset });
+                self.held.insert(
+                    key,
+                    HeldSource {
+                        message: pulled.message,
+                        dataset,
+                    },
+                );
                 let now = Instant::now();
                 for idx in 0..self.sinks.len() {
                     if self.sinks[idx].row_count() > 0 {
@@ -245,7 +292,9 @@ impl CoreWorker {
             let config = consumer.config();
             (!config.immediate_retry).then(|| config.retry_delay(handle.retry_attempt()))
         });
-        let deadline = self.lease_deadline(Some(Instant::now() + Duration::from_secs(1))).unwrap();
+        let deadline = self
+            .lease_deadline(Some(Instant::now() + Duration::from_secs(1)))
+            .unwrap();
         let send = async {
             match delay {
                 Some(delay) => batcher.send_backoff_nak(handle, delay).await,
@@ -253,8 +302,13 @@ impl CoreWorker {
             }
         };
         let result = super::acks::broker_wait(
-            &mut self.bindings, &mut self.shutdown_rx, false, deadline, send,
-        ).await;
+            &mut self.bindings,
+            &mut self.shutdown_rx,
+            false,
+            deadline,
+            send,
+        )
+        .await;
         if result.is_none() && self.shutting_down() {
             self.handback.push(settle);
             return;

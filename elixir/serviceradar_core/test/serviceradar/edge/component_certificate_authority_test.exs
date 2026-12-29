@@ -350,14 +350,14 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     assert Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "events.ocsf.gnmi.v1"))
     assert Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "events.v1.b001.ocsf.gnmi"))
     assert "serviceradar.control.gnmi.credentials.redeem" in gnmi_hub.publish
-    assert "serviceradar.control.gnmi.probe.core-a" in gnmi_hub.publish
     assert "serviceradar.control.gnmi.probe.core-a" in gnmi_hub.subscribe
     assert "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_hub.publish
     assert "$KV.gnmi_block_leases.>" in gnmi_hub.publish
+    assert "$KV.serviceradar-gnmi-desired.>" in gnmi_hub.publish_deny
     refute Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "logs.normalized.syslog"))
     refute Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "flows.raw.netflow"))
 
-    assert "$JS.hub.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_leaf.publish
+    assert "$JS.edge_00000000000040008000000000000123.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_leaf.publish
 
     assert "$JS.edge_00000000000040008000000000000123.API.STREAM.CREATE.KV_gnmi_block_leases" in gnmi_leaf.publish
 

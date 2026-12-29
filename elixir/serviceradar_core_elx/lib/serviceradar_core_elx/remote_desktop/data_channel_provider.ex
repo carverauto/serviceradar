@@ -130,19 +130,22 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
     host = String.downcase(host)
 
     Enum.flat_map(ice_servers, fn server ->
-      case Enum.reject(List.wrap(server.urls), &(turn_host(&1) == host)) do
+      case Enum.reject(List.wrap(server.urls), &drop_single_hop_url?(&1, host)) do
         [] -> []
         urls -> [%{server | urls: urls}]
       end
     end)
   end
 
-  defp turn_host(url) do
+  defp drop_single_hop_url?(url, host) when is_binary(url) do
     case url |> String.downcase() |> String.split([":", "?"]) do
-      [scheme, host | _rest] when scheme in ["turn", "turns"] -> host
-      _other -> nil
+      [scheme | _rest] when scheme in ["stun", "stuns"] -> true
+      [scheme, url_host | _rest] when scheme in ["turn", "turns"] -> url_host == host
+      _other -> false
     end
   end
+
+  defp drop_single_hop_url?(_url, _host), do: false
 
   @impl true
   def handle_continue(:start_peer_connection, state) do
