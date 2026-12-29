@@ -1,5 +1,12 @@
 ## 1. First Rust vertical slice after approval
 
+The [collector harness](../../../rust/gnmi-collector/README.md) exercises
+the single-counter path with a synthetic TLS peer and a real JetStream
+broker. It uses async-nats directly pending shared publisher extraction.
+The first paired ARM64 run covers one worker and one target. The full
+qualification matrix, deployment policy fallback tests and standalone
+collector process remain open. Portable TCP remains the default.
+
 - [ ] 1.1 Pin OpenConfig proto imports, generate Rust bindings and add Cargo and Bazel targets for the sans-I/O library, collector and synthetic TLS test peer.
 - [ ] 1.2 Drive one interface counter through Capabilities, STREAM, borrowed decoding, pooled MetricBatch encoding and the shared publisher to a real test JetStream. Decode independently and compare exact values.
 - [ ] 1.3 Prototype portable and per-worker Linux io_uring adapters with automatic runtime selection, portable policy fallback and harness-only explicit adapter selection. Check Longshore socket and HTTP/2 readiness, verify ALPN h2, split frames, short writes, cancellation and pool recovery without Monoio.
