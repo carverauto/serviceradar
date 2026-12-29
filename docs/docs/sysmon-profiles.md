@@ -189,8 +189,8 @@ selectors, an unavailable hierarchy or unreadable files. Missing optional
 controller files are skipped silently. Host metrics continue when a workload
 cannot be read.
 
-The agent reads workload selectors locally on startup and refreshes
-them about every five minutes.
+The agent reads workload selectors at startup and checks for changes
+[on each refresh](#config-changes-not-propagating), even if sysmon starts disabled.
 
 ### Docker hosts and NAS devices
 
@@ -209,7 +209,8 @@ the current run.
 ### Find a busy workload
 
 Open the device's **Details** tab. **Workloads** appears only when the query
-returns usable rows. The table uses up to 4,096 recent points from the
+returns usable rows. A workload task count alone is enough, even if the agent
+reports no host metrics. The table uses up to 4,096 recent points from the
 last 15 minutes and shows up to 50 workloads,
 ordered by CPU cores used. One fully occupied core reads as 1.00. Memory and
 task count are the latest readings. Disk throughput and CPU require two samples
@@ -253,10 +254,10 @@ in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metr
    - Enable network metrics on hypervisors when you need host and guest-port
      counters for [topology link traffic](./network-topology.md#link-traffic)
 
-5. **Use local override sparingly** - Local config files:
-   - Are harder to audit and manage at scale
-   - Should be reserved for air-gapped networks or compliance requirements
-   - Take precedence over any centralized configuration
+5. **Prefer profiles for host settings** - Local settings are harder to audit
+   at scale. Reserve local host settings for air-gapped networks or compliance
+   requirements. See [Configuration Resolution](#configuration-resolution) for how
+   local workload selectors interact with gateway profiles.
 
 ## Troubleshooting
 
@@ -264,7 +265,7 @@ in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metr
 
 1. Check the device's effective profile in the detail page
 2. Verify the profile SRQL query matches the device
-3. Check if a local config file exists (shows "Local Override" badge)
+3. Check the [Local Override badge](#local-override-badge) to identify the source of the host settings
 4. Verify the agent has the `sysmon` capability
 
 ### Metrics Not Appearing
