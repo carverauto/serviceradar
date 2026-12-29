@@ -365,7 +365,7 @@ pub(super) fn emit_bgp_observation(
     let meta = &mut row.metadata_json;
     meta.clear();
     meta.push_str("{\"as_path\":");
-    write_packed_u32_field_json(flow.as_path_bytes, 102, meta);
+    write_packed_u32_field_json(flow.as_path_source, 102, meta);
     meta.push_str(",\"flow_source\":");
     wire::push_json_str(meta, flow_source);
     meta.push_str(",\"bytes\":");
@@ -373,7 +373,7 @@ pub(super) fn emit_bgp_observation(
     meta.push_str(",\"packets\":");
     let _ = write!(meta, "{}", flow.packets);
     meta.push_str(",\"bgp_communities\":");
-    write_packed_u32_field_json(flow.as_path_bytes, 101, meta);
+    write_packed_u32_field_json(flow.as_path_source, 101, meta);
     meta.push('}');
     outputs.state_inputs.push(input);
 }

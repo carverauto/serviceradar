@@ -15,6 +15,7 @@
 //! Protobuf flow transform (`flows.raw.*`).
 
 use crate::arena::{ScratchArena, TableRowSink};
+use crate::tables::TableId;
 use crate::transforms::logs::wire;
 use crate::transforms::{
     MessageView, TransformContext, TransformError, TransformOutcome, TransformOutputs,
@@ -28,8 +29,8 @@ use super::{
     out_of_range, well_known_service,
 };
 
-/// Counts non-empty `FlowMessage` frames in a `FlowBatch` envelope without
-/// decoding individual flows. Falls back to `1` for non-empty malformed payloads.
+/// Estimates the number of non-empty frames without decoding individual flows.
+/// A malformed envelope can yield a partial count even if the entire batch is rejected.
 pub(super) fn count_batch_frames(payload: &[u8]) -> u64 {
     if payload.is_empty() {
         return 0;
@@ -51,6 +52,31 @@ pub(super) fn count_batch_frames(payload: &[u8]) -> u64 {
 }
 
 pub(super) fn transform_flow_batch_protobuf(
+    msg: &MessageView<'_>,
+    ctx: &TransformContext<'_>,
+    arena: &mut ScratchArena,
+    sinks: &mut [TableRowSink],
+    outputs: &mut TransformOutputs,
+) -> Result<TransformOutcome, TransformError> {
+    let sink_cp = wire::find_sink(sinks, TableId::OcsfNetworkActivity).map(|s| s.checkpoint());
+    let state_len = outputs.state_inputs.len();
+    let seen_len = outputs.pending_seen_keys.len();
+    let result = transform_flow_batch_frames(msg, ctx, arena, sinks, outputs);
+    if !matches!(
+        result,
+        Ok(TransformOutcome::Stored | TransformOutcome::AckUnstored)
+    ) {
+        if let Some(cp) = sink_cp
+            && let Some(sink) = wire::find_sink(sinks, TableId::OcsfNetworkActivity)
+        {
+            sink.restore(cp);
+        }
+        outputs.truncate_state_and_seen(state_len, seen_len);
+    }
+    result
+}
+
+fn transform_flow_batch_frames(
     msg: &MessageView<'_>,
     ctx: &TransformContext<'_>,
     arena: &mut ScratchArena,

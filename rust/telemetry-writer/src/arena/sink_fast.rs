@@ -20,7 +20,32 @@ use super::row_error::{FieldFault, RowError};
 use super::sink::{RowSlice, SinkFormat, TableRowSink};
 use super::{CSV_COLUMN_SEP, CSV_NULL_LITERAL, CSV_ROW_DELIM};
 
+#[derive(Clone, Copy)]
+pub(crate) struct SinkCheckpoint {
+    buf_len: usize,
+    slices_len: usize,
+    row_count: usize,
+}
+
 impl TableRowSink {
+    #[inline]
+    pub(crate) fn checkpoint(&self) -> SinkCheckpoint {
+        SinkCheckpoint {
+            buf_len: self.buf.len(),
+            slices_len: self.slices.len(),
+            row_count: self.row_count,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn restore(&mut self, cp: SinkCheckpoint) {
+        self.buf.truncate(cp.buf_len);
+        self.slices.truncate(cp.slices_len);
+        self.row_count = cp.row_count;
+        self.in_row = false;
+        self.row_error = None;
+    }
+
     #[inline(always)]
     pub(super) fn csv_fast_slot(&mut self) -> bool {
         if self.format == SinkFormat::StarRocksCsv

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod numeric;
+
 use super::*;
 
 fn encode_flow_batch(frames: &[&[u8]]) -> Vec<u8> {

@@ -26,6 +26,12 @@ impl StagedKeys {
         self.keys.clear();
         self.index.clear();
     }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        for key in self.keys.drain(len..) {
+            self.index.remove(&key);
+        }
+    }
 }
 
 impl std::ops::Deref for StagedKeys {
