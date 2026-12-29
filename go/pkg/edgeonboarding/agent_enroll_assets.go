@@ -21,9 +21,8 @@ func backupFile(path string) (string, error) {
 	return backup, nil
 }
 
-// The directory also holds collector identities. Link only the files that
-// installAgentBundle replaces by atomic rename, leaving the active CA chain
-// in place until its replacement is ready.
+// The certificate directory can be a separate mount shared with collectors.
+// Snapshot only the agent files, leaving every active file in place.
 func backupAgentCertificates(certDir string) (string, error) {
 	backup := backupName(certDir)
 	if backup == "" {
@@ -32,11 +31,15 @@ func backupAgentCertificates(certDir string) (string, error) {
 	created := false
 	for _, name := range []string{"component.pem", "component-key.pem", "ca-chain.pem"} {
 		src := filepath.Join(certDir, name)
-		if _, err := os.Lstat(src); err != nil {
-			if os.IsNotExist(err) {
-				continue
+		data, err := os.ReadFile(src)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			if created {
+				_ = os.RemoveAll(backup)
 			}
-			return "", fmt.Errorf("check agent certificate %s: %w", src, err)
+			return "", fmt.Errorf("read agent certificate %s: %w", name, err)
 		}
 		if !created {
 			if err := os.Mkdir(backup, 0o700); err != nil {
@@ -44,7 +47,8 @@ func backupAgentCertificates(certDir string) (string, error) {
 			}
 			created = true
 		}
-		if err := os.Link(src, filepath.Join(backup, name)); err != nil {
+		if err := writeFileAtomic(filepath.Join(backup, name), data, 0o600); err != nil {
+			_ = os.RemoveAll(backup)
 			return "", fmt.Errorf("back up agent certificate %s: %w", name, err)
 		}
 	}

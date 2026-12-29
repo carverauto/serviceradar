@@ -132,12 +132,12 @@ func prepareCollectorInstall(primary string, opts CollectorEnrollOptions) (*coll
 	if err := dest.prepareConfigPaths(); err != nil {
 		return nil, err
 	}
-	// Refuse local conflicts before sending a single-use token to Core.
-	if err := dest.checkDestinations(); err != nil {
-		return nil, err
-	}
 	dest.hostCerts, err = collectorHostCertState(dest.certsDir)
 	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errCollectorDestinationInvalid, err)
+	}
+	// Refuse local conflicts before sending a single-use token to Core.
+	if err := dest.checkDestinations(opts.Token != ""); err != nil {
 		return nil, err
 	}
 	dest.owner, err = collectorOwner(dest.certsDir, credsDir, dest.configDir)
@@ -198,10 +198,6 @@ func (dest *collectorInstall) rewriteConfig(data []byte) []byte {
 	})
 }
 
-func (dest *collectorInstall) checkDestinations() error {
-	return checkCollectorDestinations(dest.configDir, dest.certsDir, dest.credsPath, dest.configs, dest.skipOverwrite)
-}
-
 func (dest *collectorInstall) bundlePaths() []string {
 	certs := collectorCertNames()
 	paths := make([]string, 0, 1+len(certs)+len(dest.configs))
@@ -224,11 +220,15 @@ func (dest *collectorInstall) validate(files bundleFiles) (bool, error) {
 		if len(data) == 0 {
 			return false, fmt.Errorf("%w: missing or empty %s", ErrCollectorBundleIncomplete, name)
 		}
-		if err := validateCollectorConfig(name, data); err != nil {
+		// Check the settings the collector will actually read, after any
+		// directory overrides, before publishing credentials or keys.
+		data = dest.rewriteConfig(data)
+		if err := validateCollectorConfig(dest.configs[0], name, data, dest.credsPath); err != nil {
 			return false, err
 		}
+		files["config/"+name] = data
 	}
-	if err := dest.checkDestinations(); err != nil {
+	if err := dest.checkDestinations(false); err != nil {
 		return false, err
 	}
 	return validateCollectorCertificates(files, dest.certsDir, dest.skipOverwrite)
@@ -254,7 +254,7 @@ func (dest *collectorInstall) install(files bundleFiles) error {
 		return err
 	}
 	for _, name := range dest.configs {
-		data := dest.rewriteConfig(files["config/"+name])
+		data := files["config/"+name]
 		if err := dest.owner.writeFile(filepath.Join(dest.configDir, name), data, 0o644); err != nil {
 			return fmt.Errorf("write collector config: %w", err)
 		}

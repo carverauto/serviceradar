@@ -1,17 +1,16 @@
 package edgeonboarding
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 const (
@@ -23,13 +22,11 @@ const (
 	hostCertsComplete          = "complete"
 	preflightHostCertsRequired = "host_certs_required"
 	preflightCertsExist        = "certs_exist"
-	collectorCredsFileKey      = "creds_file"
 )
 
 var (
 	errCollectorServiceUser        = errors.New("install the collector package to create the serviceradar service user before enrollment")
 	errCollectorDestinationInvalid = errors.New("invalid collector destination")
-	tomlInlineCredsKey             = regexp.MustCompile(`(?:\{|,)[ \t]*(?:[A-Za-z0-9_.-]+\.)?["']?(?:nats_creds_file|creds_file)["']?[ \t]*=`)
 )
 
 func collectorCertNames() []string {
@@ -53,37 +50,55 @@ func expectedCollectorConfigs(primary, override string) ([]string, error) {
 	return names, nil
 }
 
-func checkCollectorDestinations(configDir, certsDir, credsPath string, names []string, skipOverwrite bool) error {
-	for _, dir := range []string{configDir, certsDir, filepath.Dir(credsPath)} {
-		if err := checkCollectorDir(dir); err != nil {
+func (dest *collectorInstall) checkDestinations(probe bool) error {
+	// With --force the server may send replacement certificates. Without
+	// it, a complete host-provisioned set will only be read.
+	for _, dir := range []struct {
+		path     string
+		writable bool
+	}{
+		{dest.configDir, probe},
+		{filepath.Dir(dest.credsPath), probe},
+		{dest.certsDir, probe && (!dest.skipOverwrite || dest.hostCerts != hostCertsComplete)},
+	} {
+		if err := checkCollectorDir(dir.path, dir.writable); err != nil {
 			return err
 		}
 	}
-	for _, name := range names {
-		if !filepath.IsLocal(name) || filepath.Base(name) != name {
-			return ErrCollectorBundleIncomplete
-		}
-		if err := checkCollectorTarget(filepath.Join(configDir, name), ErrCollectorConfigExists, skipOverwrite); err != nil {
+	for _, name := range dest.configs {
+		if err := checkCollectorTarget(filepath.Join(dest.configDir, name), ErrCollectorConfigExists, dest.skipOverwrite); err != nil {
 			return err
 		}
 	}
-	if err := checkCollectorTarget(credsPath, ErrCollectorCredsExist, skipOverwrite); err != nil {
+	if err := checkCollectorTarget(dest.credsPath, ErrCollectorCredsExist, dest.skipOverwrite); err != nil {
 		return err
 	}
 	for _, name := range collectorCertNames() {
-		if err := checkCollectorTarget(filepath.Join(certsDir, name), nil, false); err != nil {
+		if err := checkCollectorTarget(filepath.Join(dest.certsDir, name), nil, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkCollectorDir(dir string) error {
+func checkCollectorDir(dir string, probe bool) error {
 	for cur := filepath.Clean(dir); ; cur = filepath.Dir(cur) {
 		info, err := os.Stat(cur)
 		if err == nil {
 			if !info.IsDir() {
 				return fmt.Errorf("%w: %s is not a directory", errCollectorDestinationInvalid, cur)
+			}
+			if !probe {
+				return nil
+			}
+			// Probe the nearest existing directory with the same operation
+			// as writeFile. Mode bits alone miss read-only mounts.
+			file, err := os.CreateTemp(cur, ".srctl-check-*")
+			if err == nil {
+				err = errors.Join(file.Close(), os.Remove(file.Name()))
+			}
+			if err != nil {
+				return fmt.Errorf("%w: write directory %s: %w", errCollectorDestinationInvalid, dir, err)
 			}
 			return nil
 		}
@@ -116,118 +131,41 @@ func checkCollectorTarget(target string, conflict error, skipOverwrite bool) err
 	}
 }
 
-func validateCollectorConfig(name string, data []byte) error {
-	if filepath.Ext(name) == ".json" {
-		return validateJSONCollectorCreds(name, data)
+// Inspect only the NATS identity selected by each native input. Other
+// settings and comments stay byte-for-byte intact in the installed file.
+func validateCollectorConfig(primary, name string, data []byte, want string) error {
+	// Struct decoders fold case, but the native collectors use exact keys.
+	var settings map[string]any
+	var err error
+	switch name {
+	case "trapd.json", "flow-collector.json":
+		err = json.Unmarshal(data, &settings)
+	default:
+		err = toml.Unmarshal(data, &settings)
 	}
-	return validateTOMLCollectorCreds(name, data)
-}
-
-func validateJSONCollectorCreds(name string, data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := validateJSONCredsValue(name, data, dec); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%w: invalid JSON in %s", ErrCollectorBundleIncomplete, name)
-	}
-	return nil
-}
-
-func validateJSONCredsValue(name string, data []byte, dec *json.Decoder) error {
-	tok, err := dec.Token()
 	if err != nil {
-		return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
+		return fmt.Errorf("%w: invalid configuration in %s: %w", ErrCollectorBundleIncomplete, name, err)
 	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
+
+	key := agentConfigKeyNATSCredsFile
+	switch name {
+	case collectorSyslogConfig:
+		settings, _ = settings["output"].(map[string]any)
+	case collectorOTELConfig, "log-collector.toml":
+		if name == "log-collector.toml" {
+			rules, exists := settings["rules"]
+			if !exists && primary == collectorOTELConfig {
+				return nil
+			}
+			settings, _ = rules.(map[string]any)
+		}
+		settings, _ = settings["nats"].(map[string]any)
+		key = "creds_file"
 	}
-	switch delim {
-	case '{':
-		for dec.More() {
-			keyStart := dec.InputOffset()
-			keyTok, err := dec.Token()
-			if err != nil {
-				return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-			}
-			keyEnd := dec.InputOffset()
-			key, _ := keyTok.(string)
-			if key == agentConfigKeyNATSCredsFile || key == collectorCredsFileKey {
-				rawKey := bytes.TrimSpace(bytes.TrimLeft(data[keyStart:keyEnd], " \t\r\n,{"))
-				valStart := dec.InputOffset()
-				valTok, err := dec.Token()
-				if err != nil {
-					return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-				}
-				valEnd := dec.InputOffset()
-				val, ok := valTok.(string)
-				rawVal := bytes.TrimSpace(bytes.TrimLeft(data[valStart:valEnd], " \t\r\n:"))
-				if !ok || val != collectorCredsPath || string(rawKey) != `"`+key+`"` || string(rawVal) != `"`+collectorCredsPath+`"` {
-					return fmt.Errorf("%w: unsupported NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
-				}
-				continue
-			}
-			if err := validateJSONCredsValue(name, data, dec); err != nil {
-				return err
-			}
-		}
-		if _, err := dec.Token(); err != nil {
-			return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-		}
-	case '[':
-		for dec.More() {
-			if err := validateJSONCredsValue(name, data, dec); err != nil {
-				return err
-			}
-		}
-		if _, err := dec.Token(); err != nil {
-			return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-		}
+	if got, _ := settings[key].(string); got != want {
+		return fmt.Errorf("%w: missing or incorrect NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
 	}
 	return nil
-}
-
-func validateTOMLCollectorCreds(name string, data []byte) error {
-	want := `"` + collectorCredsPath + `"`
-	for _, line := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "[") {
-			continue
-		}
-		lhs, rhs, ok := strings.Cut(trimmed, "=")
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(lhs)
-		if isCollectorCredsKey(key) {
-			if (key != agentConfigKeyNATSCredsFile && key != collectorCredsFileKey) || !isExactTOMLStringLiteral(rhs, want) {
-				return fmt.Errorf("%w: unsupported NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
-			}
-			continue
-		}
-		if strings.HasPrefix(strings.TrimSpace(rhs), "{") && tomlInlineCredsKey.MatchString(rhs) {
-			return fmt.Errorf("%w: unsupported NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
-		}
-	}
-	return nil
-}
-
-func isCollectorCredsKey(key string) bool {
-	if idx := strings.LastIndexByte(key, '.'); idx >= 0 {
-		key = key[idx+1:]
-	}
-	key = strings.Trim(strings.TrimSpace(key), `"'`)
-	return key == agentConfigKeyNATSCredsFile || key == collectorCredsFileKey
-}
-
-func isExactTOMLStringLiteral(rhs, want string) bool {
-	rhs = strings.TrimSpace(rhs)
-	if !strings.HasPrefix(rhs, want) {
-		return false
-	}
-	rest := strings.TrimSpace(rhs[len(want):])
-	return rest == "" || strings.HasPrefix(rest, "#")
 }
 
 func collectorHostCertState(certsDir string) (string, error) {

@@ -174,6 +174,13 @@ func downloadAgentBundle(ctx context.Context, opts EnrollOptions) (*bundlePayloa
 // backupExistingAgentAssets backs up the agent config and certificates an
 // enrollment is about to replace.
 func backupExistingAgentAssets(configPath, certDir string, logf func(string, ...interface{})) error {
+	backupDir, err := backupAgentCertificates(certDir)
+	if err != nil {
+		return err
+	}
+	if logf != nil && backupDir != "" {
+		logf("Existing agent certs backed up to %s", backupDir)
+	}
 	if fileExists(configPath) {
 		backupPath, err := backupFile(configPath)
 		if err != nil {
@@ -182,13 +189,6 @@ func backupExistingAgentAssets(configPath, certDir string, logf func(string, ...
 		if logf != nil && backupPath != "" {
 			logf("Existing agent config backed up to %s", backupPath)
 		}
-	}
-	backupDir, err := backupAgentCertificates(certDir)
-	if err != nil {
-		return err
-	}
-	if logf != nil && backupDir != "" {
-		logf("Existing agent certs backed up to %s", backupDir)
 	}
 
 	return nil

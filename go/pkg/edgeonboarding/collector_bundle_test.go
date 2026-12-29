@@ -137,13 +137,23 @@ func TestIncompleteLocalBundleDoesNotReplaceInstalledFiles(t *testing.T) {
 	}
 	target := filepath.Join(dir, "trapd.json")
 	require.NoError(t, os.WriteFile(target, []byte("original"), 0o600))
-	for _, file := range []string{"config/trapd.json", "creds/nats.creds", "certs/collector.pem"} {
-		require.NoError(t, os.WriteFile(filepath.Join(source, file), []byte("incoming"), 0o600))
+	for name, body := range map[string]string{
+		"config/trapd.json":   nativeJSONSettings,
+		"creds/nats.creds":    "incoming-creds",
+		"certs/collector.pem": "incoming-cert",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte(body), 0o600))
 	}
 	opts := CollectorEnrollOptions{ConfigDir: dir, CredsDir: dir, CertsDir: dir}
 	for _, name := range []string{"", "trapd.json", "log-collector.toml", "../trapd.json", "agent.json"} {
 		opts.ConfigFile = name
-		require.ErrorIs(t, InstallCollectorBundle(source, opts), ErrCollectorBundleIncomplete)
+		err := InstallCollectorBundle(source, opts)
+		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+		if name == "trapd.json" {
+			require.ErrorContains(t, err, "partial bundled certificates")
+		} else {
+			require.ErrorContains(t, err, "native collector input")
+		}
 	}
 	original, err := os.ReadFile(target)
 	require.NoError(t, err)
@@ -266,10 +276,7 @@ func TestInstallCollectorBundleUsesSelectedDirectoriesAcrossCollectors(t *testin
 				"certs/ca-chain.pem":      "synthetic-ca",
 			}
 			if tc.file == collectorOTELConfig {
-				entries["config/log-collector.toml"] = `[flowgger]
-config_file = "/etc/serviceradar/flowgger.toml"
-[otel]
-config_file = "/etc/serviceradar/otel.toml"`
+				entries["config/log-collector.toml"] = otelLauncherSettings
 			}
 			for name, data := range entries {
 				target := filepath.Join(source, name)
@@ -277,6 +284,9 @@ config_file = "/etc/serviceradar/otel.toml"`
 				require.NoError(t, os.WriteFile(target, []byte(data), 0o600))
 			}
 
+			if filepath.Separator == '/' {
+				dir = filepath.Join(dir, `custom "quoted" path`)
+			}
 			credsDir := filepath.Join(dir, `collector\credentials`)
 			certsDir := filepath.Join(dir, `collector\tls`)
 			configDir := filepath.Join(dir, `collector\config`)
@@ -296,7 +306,7 @@ config_file = "/etc/serviceradar/otel.toml"`
 	}
 }
 
-func TestCollectorRejectsLegacySharedNATSCredentials(t *testing.T) {
+func TestCollectorRequiresScopedCredentialsAtActiveSetting(t *testing.T) {
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 
 	cases := []struct {
@@ -304,6 +314,47 @@ func TestCollectorRejectsLegacySharedNATSCredentials(t *testing.T) {
 		primary string
 		configs map[string]string
 	}{
+		{
+			name: "flowgger-wrong-case", primary: "flowgger.toml",
+			configs: map[string]string{
+				"config/flowgger.toml": `[OUTPUT]
+nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
+				"config/log-collector.toml": launcherSettings,
+			},
+		},
+		{
+			name: "flowgger-disabled-section", primary: "flowgger.toml",
+			configs: map[string]string{
+				"config/flowgger.toml": `[input]
+nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
+				"config/log-collector.toml": launcherSettings,
+			},
+		},
+		{
+			name: "syslog-launcher-missing-rules", primary: "flowgger.toml",
+			configs: map[string]string{
+				"config/flowgger.toml": flowggerSettings,
+				"config/log-collector.toml": `[flowgger]
+enabled = true`,
+			},
+		},
+		{
+			name: "otel-wrong-table", primary: "otel.toml",
+			configs: map[string]string{
+				"config/otel.toml": `[server]
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
+				"config/log-collector.toml": `[otel]
+enabled = true`,
+			},
+		},
+		{
+			name: "trapd-missing", primary: "trapd.json",
+			configs: map[string]string{"config/trapd.json": `{}`},
+		},
+		{
+			name: "flow-nested", primary: "flow-collector.json",
+			configs: map[string]string{"config/flow-collector.json": `{"security":{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}}`},
+		},
 		{
 			name:    "flowgger-legacy-shared",
 			primary: "flowgger.toml",

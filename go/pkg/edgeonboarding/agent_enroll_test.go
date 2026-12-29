@@ -190,8 +190,19 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 	token, err := EncodeToken("pkg-trust", "download-token", server.URL)
 	require.NoError(t, err)
 
-	for _, skip := range []bool{false, true} {
-		mode := map[bool]string{false: "force", true: "skip-overwrite"}[skip]
+	t.Run("failed certificate backup keeps active config", func(t *testing.T) {
+		dir := t.TempDir()
+		config, certs := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
+		require.NoError(t, os.WriteFile(config, []byte(`{"agent_id":"prior-agent"}`), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Join(certs, "component-key.pem"), 0o700))
+		err := EnrollAgentFromToken(t.Context(), EnrollOptions{
+			Token: token, ConfigPath: config, CertDir: certs, HTTPClient: server.Client(), RestartService: noopRestartService,
+		})
+		require.ErrorContains(t, err, "component-key.pem")
+		require.JSONEq(t, `{"agent_id":"prior-agent"}`, readFile(t, config))
+	})
+
+	for mode, skip := range map[string]bool{"force": false, "skip-overwrite": true} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			configPath, certDir := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
@@ -315,10 +326,7 @@ func TestNormalizeCoreURLRequiresHTTPS(t *testing.T) {
 	require.ErrorIs(t, err, ErrCoreAPIURLMustUseHTTPS)
 }
 
-// noopRestartService stubs out the post-enrollment systemctl restart so the
-// agent enrollment tests exercise config/credential placement without touching
-// the host's service manager (which fails with "Interactive authentication
-// required" off-root and would otherwise make these tests environment-dependent).
+// Keep enrollment tests independent of the host's service manager.
 func noopRestartService(context.Context) error { return nil }
 
 func testAgentBundle(t *testing.T, overrides string) *bytes.Reader {
@@ -446,19 +454,12 @@ func TestBackupPrunesOldBackupsKeepingLatestN(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "agent.json")
-	certDir := filepath.Join(dir, "certs")
+	configPath, certDir := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
 
-	// Pre-seed 6 older timestamped backups for both file and directory, plus an unrelated file.
-	timestamps := []string{
-		"20260101-000001",
-		"20260101-000002",
-		"20260101-000003",
-		"20260101-000004",
-		"20260101-000005",
-		"20260101-000006",
-	}
-	for _, ts := range timestamps {
+	for _, ts := range []string{
+		"20260101-000001", "20260101-000002", "20260101-000003",
+		"20260101-000004", "20260101-000005", "20260101-000006",
+	} {
 		require.NoError(t, os.WriteFile(configPath+".bak."+ts, []byte(ts), 0o644))
 		bdir := certDir + ".bak." + ts
 		require.NoError(t, os.MkdirAll(bdir, 0o755))
@@ -473,15 +474,21 @@ func TestBackupPrunesOldBackupsKeepingLatestN(t *testing.T) {
 	assert.FileExists(t, backupPath)
 
 	require.NoError(t, os.MkdirAll(certDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("current"), 0o600))
+	keyPath := filepath.Join(certDir, "component-key.pem")
+	require.NoError(t, os.WriteFile(keyPath, []byte("current"), 0o644))
 	backupDir, err := backupAgentCertificates(certDir)
 	require.NoError(t, err)
-	assert.DirExists(t, backupDir)
+	savedKey := filepath.Join(backupDir, "component-key.pem")
+	info, err := os.Stat(savedKey)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	require.NoError(t, os.WriteFile(keyPath, []byte("renewed"), 0o600))
+	saved, err := os.ReadFile(savedKey)
+	require.NoError(t, err)
+	require.Equal(t, "current", string(saved), "renewing a certificate must leave the snapshot unchanged")
 
-	// Unrelated manual backup must remain untouched.
 	assert.FileExists(t, unrelated)
 
-	// Oldest two timestamped backups must be pruned, keeping exactly maxAgentAssetBackups total.
 	assert.NoFileExists(t, configPath+".bak.20260101-000001")
 	assert.NoFileExists(t, configPath+".bak.20260101-000002")
 	assert.FileExists(t, configPath+".bak.20260101-000003")

@@ -23,6 +23,7 @@ go_library(
     deps = [
         "//go/pkg/logger",
         "//go/pkg/models",
+        "@com_github_burntsushi_toml//:toml",
     ],
 )
 

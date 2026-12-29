@@ -3,8 +3,11 @@
 package edgeonboarding
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -51,4 +54,42 @@ func assertOwnerAndMode(t *testing.T, path string, uid, gid int, mode os.FileMod
 	require.EqualValues(t, uid, stat.Uid)
 	require.EqualValues(t, gid, stat.Gid)
 	require.Equal(t, mode, info.Mode().Perm())
+}
+
+func TestCollectorRefusesReadOnlyDestinationsBeforeSendingToken(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory write permissions")
+	}
+	for _, target := range []string{"config", "creds", "certs"} {
+		t.Run(target, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, target)
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			keep := filepath.Join(dir, "preserve-me")
+			require.NoError(t, os.WriteFile(keep, []byte("original"), 0o600))
+			require.NoError(t, os.Chmod(dir, 0o555))
+			t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o700)) })
+
+			var requests atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusGone)
+			}))
+			defer server.Close()
+			opts := CollectorEnrollOptions{
+				Token: signedInstallToken(t, server.URL, "trapd.json"), HTTPClient: server.Client(),
+				ConfigDir: filepath.Join(root, "config"), CertsDir: filepath.Join(root, "certs"),
+				CredsDir: filepath.Join(root, "creds"),
+			}
+			for _, skip := range []bool{false, true} {
+				opts.SkipOverwrite = skip
+				err := EnrollCollectorFromToken(t.Context(), opts)
+				require.Zero(t, requests.Load(), "a read-only destination spent a single-use token")
+				require.ErrorIs(t, err, errCollectorDestinationInvalid)
+			}
+			data, err := os.ReadFile(keep)
+			require.NoError(t, err)
+			require.Equal(t, "original", string(data))
+		})
+	}
 }
