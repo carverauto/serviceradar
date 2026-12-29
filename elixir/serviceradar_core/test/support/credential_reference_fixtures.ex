@@ -143,7 +143,6 @@ defmodule ServiceRadar.TestSupport.CredentialReferenceFixtures do
     |> Ash.create!()
   end
 
-  # Horde removes this registration when the owning test process exits.
   defp register_control_session!(agent_uid) do
     {:ok, _pid} =
       ProcessRegistry.register(
@@ -155,6 +154,10 @@ defmodule ServiceRadar.TestSupport.CredentialReferenceFixtures do
           capabilities: ["wasm"]
         }
       )
+
+    Process.put({__MODULE__, :agent_uids}, [
+      agent_uid | Process.get({__MODULE__, :agent_uids}, [])
+    ])
 
     assert_control_partition(agent_uid, 40)
   end
@@ -171,6 +174,14 @@ defmodule ServiceRadar.TestSupport.CredentialReferenceFixtures do
         Process.sleep(10)
         assert_control_partition(agent_uid, attempts - 1)
     end
+  end
+
+  def unregister_fixture_sessions do
+    {__MODULE__, :agent_uids}
+    |> Process.get([])
+    |> Enum.each(fn agent_uid ->
+      ProcessRegistry.unregister({:agent_control, @partition_id, agent_uid, node()})
+    end)
   end
 
   def system_actor, do: SystemActor.system(:credential_reference_constraints_test)

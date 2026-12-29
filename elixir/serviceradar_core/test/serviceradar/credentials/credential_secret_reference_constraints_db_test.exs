@@ -30,7 +30,9 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
   end
 
   setup do
-    {:ok, secret: secret_fixture()}
+    secret = secret_fixture()
+    on_exit(&unregister_fixture_sessions/0)
+    {:ok, secret: secret}
   end
 
   test "a JSON credential reference creates a restrictive binding", %{secret: secret} do
