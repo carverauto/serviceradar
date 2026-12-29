@@ -273,21 +273,28 @@ directory private because it contains credentials.
 
 ### Native collector files
 
-Both enrollment paths check destinations before reading the bundle. With
-`--token`, these checks run before `srctl` sends the token, so you can correct
-a failed destination check and retry with the same token.
+Both enrollment paths check destinations before reading the bundle.
+`srctl` probes each existing configuration, credential and certificate
+directory with a temporary file. For a missing directory, it probes the
+nearest existing parent.
 
-`srctl` tries to create and remove a temporary file in each configuration,
-credential and certificate directory, using the nearest existing parent for
-a missing directory. On packaged Unix installations, the `serviceradar` account
-needs search (execute) permission on each existing directory along all three
-paths, even when you run `srctl` with sudo.
+On packaged Unix installations, running `srctl` as root also checks that
+`serviceradar` can traverse each path, including intermediate symlink targets.
+The check accounts for supplementary groups. For missing directories,
+`srctl` tests group access with a temporary directory. It assigns the service
+group and mode `0750` to newly created directories only.
 
 If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
 and `ca-chain.pem` first. All three must be nonempty and readable by `srctl`
 and the collector service account. They can stay on a read-only mount even
 when you use `--force` to replace configuration. If the bundle includes
 certificates, the directory must be writable.
+
+With `--token`, `srctl` checks local destinations before sending the token.
+If the host certificates are complete but the directory is read-only,
+`srctl` asks Core to refuse replacement even with `--force`. You can correct
+a local preflight failure or a certificate conflict reported by Core and
+retry with the same token.
 
 Both paths resolve relative `--config-dir`, `--cert-dir` and `--creds-dir` values
 from the working directory where you run `srctl`. The installed configuration
