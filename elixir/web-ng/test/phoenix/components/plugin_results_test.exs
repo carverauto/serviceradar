@@ -328,11 +328,102 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   end
 
   test "indented examples cannot swallow later Markdown" do
-    for code <- ["<!-- example", "<![CDATA[", "<?xml", "<script>"],
-        document <- render_both("    #{code}\n\n# Upgrade\n\n- [x] ready\n\n</script>") do
+    for {code, closer} <- [
+          {"<!-- example", "-->"},
+          {"<![CDATA[", "]]>"},
+          {"<?xml", "?>"},
+          {"<script>", "</script>"}
+        ],
+        document <- render_both("    #{code}\n\n# Upgrade\n\n- [x] ready\n\n#{closer}") do
       assert document |> LazyHTML.query("pre > code") |> LazyHTML.text() == code <> "\n"
       assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Upgrade"
       assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
+    end
+  end
+
+  test "preserves complete multiline HTML comments, CDATA, PIs, and raw elements across blank lines" do
+    content = """
+    <!-- example
+
+    ![hidden](/hidden.svg)
+
+    [hidden](https://example.org/hidden)
+
+    -->
+
+    <![CDATA[ example
+
+    ![cdata](/cdata.svg)
+
+    ]]>
+
+    <?xml example
+
+    ![pi](/pi.svg)
+
+    ?>
+
+    <script>
+    const a = "![script-a](/a.svg)";
+
+    const b = "[script-b](https://example.org/b)";
+    </script>
+
+    # Upgrade
+
+    - [x] ready
+
+    [Docs](https://example.org/docs)
+    """
+
+    for document <- render_both(content) do
+      assert Enum.empty?(LazyHTML.query(document, "img, script"))
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/docs"]
+      assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Upgrade"
+      assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
+
+      text = LazyHTML.text(document)
+      assert text =~ "<!-- example"
+      assert text =~ "![hidden](/hidden.svg)"
+      assert text =~ "[hidden](https://example.org/hidden)"
+      assert text =~ "![cdata](/cdata.svg)"
+      assert text =~ "![pi](/pi.svg)"
+      assert text =~ ~s{const a = "![script-a](/a.svg)";}
+      assert text =~ ~s{const b = "[script-b](https://example.org/b)";}
+    end
+  end
+
+  test "preserves multiline raw HTML tags and comments inside blockquotes without activating attributes" do
+    content = """
+    > <span
+    > title="![hidden](/hidden.svg)">Label</span>
+
+    > > <span
+    > > title="[hidden](https://example.org/hidden)">Nested</span>
+
+    > <!-- note
+    >
+    > ![quoted](/quoted.svg)
+    >
+    > -->
+    >
+    > # Quoted
+    >
+    > - [x] verified
+    >
+    > [Ref](https://example.org/ref)
+    """
+
+    for document <- render_both(content) do
+      assert Enum.empty?(LazyHTML.query(document, "img"))
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/ref"]
+      assert document |> LazyHTML.query("blockquote h1") |> LazyHTML.text() == "Quoted"
+      assert [_] = Enum.to_list(LazyHTML.query(document, "blockquote li input[disabled][checked]"))
+
+      text = LazyHTML.text(document)
+      assert text =~ ~s{title="![hidden](/hidden.svg)">Label</span>}
+      assert text =~ ~s{title="[hidden](https://example.org/hidden)">Nested</span>}
+      assert text =~ "![quoted](/quoted.svg)"
     end
   end
 
