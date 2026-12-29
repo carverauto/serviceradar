@@ -16,12 +16,18 @@ use std::{
     future::Future,
     net::{Ipv4Addr, SocketAddr},
     pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::{net::TcpListener, task::JoinHandle, time::Sleep};
-use tokio_stream::{Stream, StreamExt, wrappers::TcpListenerStream};
+use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle, time::Sleep};
+use tokio_stream::{
+    Stream, StreamExt,
+    wrappers::{TcpListenerStream, UnboundedReceiverStream},
+};
 use tonic::{
     Request, Response, Status, Streaming,
     transport::{Identity, Server, ServerTlsConfig},
@@ -32,6 +38,7 @@ pub struct Peer {
     pub addr: SocketAddr,
     pub ca: Vec<u8>,
     pub ca_pem: String,
+    pub subscribe_calls: Arc<AtomicUsize>,
     server: JoinHandle<Result<(), tonic::transport::Error>>,
 }
 
@@ -51,11 +58,15 @@ pub enum Scenario {
         first_batch: usize,
         oversized_batch: usize,
     },
+    MultiUpdateNonAtomic {
+        count: usize,
+    },
     Incompatible {
         proto: bool,
         openconfig_interfaces: bool,
     },
     AiFabricFull,
+    AiFabricPush(Arc<Mutex<Option<mpsc::UnboundedReceiver<Event>>>>),
 }
 
 #[allow(dead_code)]
@@ -70,16 +81,19 @@ pub async fn start_scenario(scenario: Scenario) -> anyhow::Result<Peer> {
     let identity = Identity::from_pem(key.cert.pem(), key.signing_key.serialize_pem());
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
+    let subscribe_calls = Arc::new(AtomicUsize::new(0));
     let service = Server::builder()
         .tls_config(ServerTlsConfig::new().identity(identity))?
         .add_service(GNmiServer::new(Target {
             scenario,
             discovered: AtomicBool::new(false),
+            subscribe_calls: Arc::clone(&subscribe_calls),
         }));
     Ok(Peer {
         addr,
         ca: key.cert.der().to_vec(),
         ca_pem: key.cert.pem(),
+        subscribe_calls,
         server: tokio::spawn(service.serve_with_incoming(TcpListenerStream::new(listener))),
     })
 }
@@ -89,12 +103,26 @@ pub fn make_gnmi_service(scenario: Scenario) -> GNmiServer<Target> {
     GNmiServer::new(Target {
         scenario,
         discovered: AtomicBool::new(false),
+        subscribe_calls: Arc::new(AtomicUsize::new(0)),
+    })
+}
+
+#[allow(dead_code)]
+pub fn make_gnmi_service_counted(
+    scenario: Scenario,
+    subscribe_calls: Arc<AtomicUsize>,
+) -> GNmiServer<Target> {
+    GNmiServer::new(Target {
+        scenario,
+        discovered: AtomicBool::new(false),
+        subscribe_calls,
     })
 }
 
 pub struct Target {
     scenario: Scenario,
     discovered: AtomicBool,
+    subscribe_calls: Arc<AtomicUsize>,
 }
 
 #[tonic::async_trait]
@@ -128,7 +156,8 @@ impl GNmi for Target {
                     ..Default::default()
                 }))
             }
-            Scenario::AiFabricFull => Ok(Response::new(gnmi::CapabilityResponse {
+            Scenario::AiFabricFull | Scenario::AiFabricPush(_) => {
+                Ok(Response::new(gnmi::CapabilityResponse {
                 supported_models: vec![
                     gnmi::ModelData {
                         name: "openconfig-interfaces".into(),
@@ -154,7 +183,8 @@ impl GNmi for Target {
                 supported_encodings: vec![Encoding::Proto as i32],
                 g_nmi_version: "0.10.0".into(),
                 ..Default::default()
-            })),
+            }))
+            }
             _ => Ok(Response::new(gnmi::CapabilityResponse {
                 supported_models: vec![gnmi::ModelData {
                     name: "openconfig-interfaces".into(),
@@ -190,6 +220,7 @@ impl GNmi for Target {
         if !self.discovered.load(Ordering::Relaxed) {
             return Err(Status::failed_precondition("expected Capabilities first"));
         }
+        self.subscribe_calls.fetch_add(1, Ordering::SeqCst);
         let Some(Subscribe(list)) = request
             .into_inner()
             .message()
@@ -257,12 +288,20 @@ impl GNmi for Target {
                     ));
                 }
                 let events = [
-                    multi_update(*first_batch),
-                    multi_update(*oversized_batch),
+                    multi_update(*first_batch, true),
+                    multi_update(*oversized_batch, true),
                     Event::SyncResponse(true),
                 ]
                 .into_iter()
                 .map(wrap);
+                Ok(Response::new(Box::pin(
+                    tokio_stream::iter(events).chain(tokio_stream::pending()),
+                )))
+            }
+            Scenario::MultiUpdateNonAtomic { count } => {
+                let events = [multi_update(*count, false), Event::SyncResponse(true)]
+                    .into_iter()
+                    .map(wrap);
                 Ok(Response::new(Box::pin(
                     tokio_stream::iter(events).chain(tokio_stream::pending()),
                 )))
@@ -281,6 +320,27 @@ impl GNmi for Target {
                 Ok(Response::new(Box::pin(
                     tokio_stream::iter(events).chain(tokio_stream::pending()),
                 )))
+            }
+            Scenario::AiFabricPush(rx_slot) => {
+                let initial = [
+                    ai_fabric_sample_notification(),
+                    ai_fabric_on_change_notification(),
+                    Event::SyncResponse(true),
+                ]
+                .into_iter()
+                .map(wrap);
+                if let Some(rx) = rx_slot.lock().unwrap().take() {
+                    let tail = UnboundedReceiverStream::new(rx).map(wrap);
+                    Ok(Response::new(Box::pin(
+                        tokio_stream::iter(initial)
+                            .chain(tail)
+                            .chain(tokio_stream::pending()),
+                    )))
+                } else {
+                    Ok(Response::new(Box::pin(
+                        tokio_stream::iter(initial).chain(tokio_stream::pending()),
+                    )))
+                }
             }
         }
     }
@@ -445,7 +505,33 @@ pub(super) fn update(index: usize) -> Event {
     })
 }
 
-pub(super) fn multi_update(count: usize) -> Event {
+#[allow(dead_code)]
+pub fn ai_fabric_sample_notification_with_ts(ts: i64, in_errors: u64) -> Event {
+    use gnmi::typed_value::Value::UintVal;
+    Event::Update(Notification {
+        timestamp: ts,
+        atomic: false,
+        update: vec![Update {
+            path: Some(path_with(
+                "openconfig",
+                &[
+                    ("interfaces", &[]),
+                    ("interface", &[("name", "Ethernet1/1")]),
+                    ("state", &[]),
+                    ("counters", &[]),
+                    ("in-errors", &[]),
+                ],
+            )),
+            val: Some(TypedValue {
+                value: Some(UintVal(in_errors)),
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+}
+
+pub(super) fn multi_update(count: usize, atomic: bool) -> Event {
     let mut updates = Vec::with_capacity(count);
     for i in 0..count {
         let (leaf, val) = match i % 3 {
@@ -464,7 +550,7 @@ pub(super) fn multi_update(count: usize) -> Event {
     }
     Event::Update(Notification {
         timestamp: 1_700_000_000_000_000_000,
-        atomic: true,
+        atomic,
         update: updates,
         ..Default::default()
     })

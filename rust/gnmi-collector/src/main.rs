@@ -9,11 +9,11 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use serviceradar_gnmi_collector::{
     batch::BatchConfig,
-    client::probe_capabilities,
     desired::DEFAULT_DESIRED_BUCKET,
     leases::DEFAULT_LEASE_BUCKET,
     runtime::{
-        CollectorDaemon, DaemonConfig, default_replica_id, default_worker_count, load_root_store,
+        CollectorDaemon, DaemonConfig, PROBE_REQUEST_SCHEMA_V1, ProbeRequest, connect_nats,
+        default_replica_id, default_worker_count, run_probe_and_emit,
     },
 };
 use tracing::info;
@@ -125,13 +125,17 @@ struct Cli {
     #[arg(long)]
     probe_ca_file: Option<String>,
 
-    /// Optional mTLS client cert PEM file for `--probe-capabilities`.
+    /// Optional device UID for `--probe-capabilities` OCSF emission and grant redemption.
     #[arg(long)]
-    probe_cert_file: Option<String>,
+    probe_device_uid: Option<String>,
 
-    /// Optional mTLS client key PEM file for `--probe-capabilities`.
+    /// Optional scoped credential grant ID redeemed over NATS for `--probe-capabilities`.
     #[arg(long)]
-    probe_key_file: Option<String>,
+    probe_credential_grant_id: Option<String>,
+
+    /// Timeout in milliseconds for `--probe-capabilities`.
+    #[arg(long, default_value_t = 10_000)]
+    probe_timeout_ms: u64,
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -150,21 +154,6 @@ fn main() -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
 
-    if let Some(target) = non_empty(cli.probe_capabilities) {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("build probe runtime")?;
-        return rt.block_on(run_cli_probe(
-            &target,
-            cli.probe_server_name.as_deref(),
-            cli.probe_ca_file.as_deref(),
-            cli.probe_cert_file.as_deref(),
-            cli.probe_key_file.as_deref(),
-        ));
-    }
-
-    init_tracing();
     let workers = if cli.workers == 0 {
         default_worker_count()
     } else {
@@ -196,6 +185,23 @@ fn main() -> Result<()> {
         ..DaemonConfig::default()
     };
 
+    if let Some(target) = non_empty(cli.probe_capabilities) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("build probe runtime")?;
+        return rt.block_on(run_cli_probe(
+            &config,
+            target,
+            non_empty(cli.probe_server_name),
+            non_empty(cli.probe_ca_file),
+            non_empty(cli.probe_device_uid),
+            non_empty(cli.probe_credential_grant_id),
+            cli.probe_timeout_ms,
+        ));
+    }
+
+    init_tracing();
     info!(
         pool_id = %config.pool_id,
         replica_id = %config.replica_id,
@@ -210,27 +216,34 @@ fn main() -> Result<()> {
 }
 
 async fn run_cli_probe(
-    target: &str,
-    server_name: Option<&str>,
-    ca_file: Option<&str>,
-    cert_file: Option<&str>,
-    key_file: Option<&str>,
+    config: &DaemonConfig,
+    target: String,
+    server_name: Option<String>,
+    ca_file: Option<String>,
+    device_uid: Option<String>,
+    credential_grant_id: Option<String>,
+    timeout_ms: u64,
 ) -> Result<()> {
-    let addr = tokio::net::lookup_host(target)
-        .await
-        .with_context(|| format!("resolve probe target '{target}'"))?
-        .next()
-        .with_context(|| format!("no address resolved for '{target}'"))?;
-    let sni = server_name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| target.rsplit_once(':').map_or(target, |(h, _)| h));
-    let roots = load_root_store(None, ca_file)?;
-    let identity = match (cert_file, key_file) {
-        (Some(c), Some(k)) => Some((std::fs::read(c)?, std::fs::read(k)?)),
-        _ => None,
+    let ca_pem = match ca_file {
+        Some(path) => {
+            Some(std::fs::read_to_string(&path).with_context(|| format!("read CA file {path}"))?)
+        }
+        None => None,
     };
-    let report =
-        probe_capabilities(addr, sni, roots, identity, None, Duration::from_secs(10)).await?;
+    let nats_client = connect_nats(config, "cli-probe").await?;
+    let req = ProbeRequest {
+        schema: Some(PROBE_REQUEST_SCHEMA_V1.to_owned()),
+        pool_id: Some(config.pool_id.clone()),
+        endpoint: target,
+        device_uid,
+        tls_mode: Some("verified_tls".to_owned()),
+        server_name,
+        credential_grant_id,
+        ca_pem,
+        timeout_ms: Some(timeout_ms),
+    };
+    let report = run_probe_and_emit(config, &nats_client, &req).await;
+    let _ = nats_client.flush().await;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if !report.supported {
         std::process::exit(1);
@@ -274,6 +287,10 @@ mod tests {
             "127.0.0.1:6030",
             "--probe-server-name",
             "leaf01.example.test",
+            "--probe-device-uid",
+            "sr:leaf-01",
+            "--probe-credential-grant-id",
+            "grant-1",
         ])
         .expect("probe flags parse");
         assert_eq!(probe.probe_capabilities.as_deref(), Some("127.0.0.1:6030"));
@@ -281,5 +298,7 @@ mod tests {
             probe.probe_server_name.as_deref(),
             Some("leaf01.example.test")
         );
+        assert_eq!(probe.probe_device_uid.as_deref(), Some("sr:leaf-01"));
+        assert_eq!(probe.probe_credential_grant_id.as_deref(), Some("grant-1"));
     }
 }

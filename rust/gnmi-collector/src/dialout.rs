@@ -5,12 +5,13 @@
 //!
 //! Switches connect outbound over verified mTLS, register via `Tunnel/Register`,
 //! and open multiplexed `Tunnel/Tunnel` byte streams. Before opening a reverse
-//! `Subscribe`, the listener verifies `block_for_key(device_uid)` is locally
-//! owned by this replica in `gnmi_block_leases`.
+//! `Subscribe`, the listener verifies client certificate identity binding and
+//! checks that `block_for_key(device_uid)` is locally owned by this replica in
+//! `gnmi_block_leases`.
 
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     pin::Pin,
     sync::{
         Arc, RwLock,
@@ -22,6 +23,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use futures::Stream;
 use hyper_util::rt::TokioIo;
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
     net::TcpListener,
@@ -34,11 +36,15 @@ use tonic::{
 };
 use tower::service_fn;
 use tracing::info;
+use x509_cert::{
+    der::Decode,
+    ext::pkix::{SubjectAltName, name::GeneralName},
+};
 
 use crate::{
     desired::{DesiredTarget, TargetConnectMode},
     grpctunnel::{
-        self, Data, RegisterOp, Session, Target,
+        Data, RegisterOp, Session, Target,
         register_op::Registration,
         target::TargetOp,
         tunnel_server::{Tunnel, TunnelServer},
@@ -60,11 +66,99 @@ pub struct DialOutArrival {
     pub cancel_tx: tokio::sync::watch::Sender<bool>,
 }
 
+/// Authenticated mTLS client certificate identity extracted from the peer leaf cert.
+#[derive(Clone, Debug)]
+struct PeerIdentity {
+    cert_sha256: [u8; 32],
+    dns_sans: Vec<String>,
+    uri_sans: Vec<String>,
+    ip_sans: Vec<IpAddr>,
+}
+
+impl PeerIdentity {
+    fn from_request<T>(request: &Request<T>) -> std::result::Result<Self, Status> {
+        let certs = request
+            .peer_certs()
+            .ok_or_else(|| Status::unauthenticated("missing mTLS client certificate"))?;
+        let leaf = certs
+            .first()
+            .ok_or_else(|| Status::unauthenticated("empty mTLS client certificate chain"))?;
+        Self::from_der(leaf.as_ref())
+    }
+
+    fn from_der(der: &[u8]) -> std::result::Result<Self, Status> {
+        let cert_sha256: [u8; 32] = Sha256::digest(der).into();
+        let cert = x509_cert::Certificate::from_der(der)
+            .map_err(|_| Status::unauthenticated("invalid mTLS client certificate DER"))?;
+
+        let (_, san) = cert
+            .tbs_certificate()
+            .get_extension::<SubjectAltName>()
+            .map_err(|_| {
+                Status::unauthenticated(
+                    "malformed SubjectAltName extension in client certificate",
+                )
+            })?
+            .ok_or_else(|| {
+                Status::unauthenticated("client certificate missing SubjectAltName extension")
+            })?;
+
+        let mut dns_sans = Vec::new();
+        let mut uri_sans = Vec::new();
+        let mut ip_sans = Vec::new();
+        for name in san.0 {
+            match name {
+                GeneralName::DnsName(dns) => dns_sans.push(dns.as_str().to_owned()),
+                GeneralName::UniformResourceIdentifier(uri) => {
+                    uri_sans.push(uri.as_str().to_owned())
+                }
+                GeneralName::IpAddress(octets) => {
+                    let bytes = octets.as_bytes();
+                    if bytes.len() == 4 {
+                        let arr: [u8; 4] = bytes.try_into().expect("checked len 4");
+                        ip_sans.push(IpAddr::V4(Ipv4Addr::from(arr)));
+                    } else if bytes.len() == 16 {
+                        let arr: [u8; 16] = bytes.try_into().expect("checked len 16");
+                        ip_sans.push(IpAddr::V6(Ipv6Addr::from(arr)));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(Self {
+            cert_sha256,
+            dns_sans,
+            uri_sans,
+            ip_sans,
+        })
+    }
+
+    fn authorizes_target(&self, desired: &DesiredTarget) -> bool {
+        let expected = desired
+            .server_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| desired.dialout_lookup_key());
+        if expected.is_empty() || expected.contains('*') {
+            return false;
+        }
+        if let Ok(ip) = expected.parse::<IpAddr>() {
+            return self.ip_sans.contains(&ip);
+        }
+        self.dns_sans
+            .iter()
+            .any(|dns| !dns.contains('*') && dns.eq_ignore_ascii_case(expected))
+            || self.uri_sans.iter().any(|uri| uri == expected)
+    }
+}
+
 /// Thread-safe desired-state lookup table mapping `tunnel_target_id` -> `DesiredTarget`.
 #[derive(Default)]
 pub struct DialOutTargetIndex {
     by_tunnel_id: RwLock<HashMap<String, DesiredTarget>>,
-    by_key: RwLock<HashMap<String, String>>,
+    by_key: RwLock<HashMap<String, (u64, String)>>,
 }
 
 impl DialOutTargetIndex {
@@ -73,6 +167,10 @@ impl DialOutTargetIndex {
     }
 
     pub fn upsert(&self, key: &str, target: &DesiredTarget) {
+        self.upsert_rev(key, u64::MAX, target);
+    }
+
+    pub fn upsert_rev(&self, key: &str, kv_revision: u64, target: &DesiredTarget) {
         let mut by_key = self
             .by_key
             .write()
@@ -81,17 +179,27 @@ impl DialOutTargetIndex {
             .by_tunnel_id
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(old_id) = by_key.remove(key) {
+        if let Some((prev_rev, _)) = by_key.get(key)
+            && kv_revision != u64::MAX
+            && kv_revision <= *prev_rev
+        {
+            return;
+        }
+        if let Some((_, old_id)) = by_key.remove(key) {
             by_tunnel.remove(&old_id);
         }
         if target.connection_mode == TargetConnectMode::DialOutGrpctunnel && target.enabled {
             let tunnel_id = target.dialout_lookup_key().to_owned();
             by_tunnel.insert(tunnel_id.clone(), target.clone());
-            by_key.insert(key.to_owned(), tunnel_id);
+            by_key.insert(key.to_owned(), (kv_revision, tunnel_id));
         }
     }
 
     pub fn remove_by_key(&self, key: &str) {
+        self.remove_by_key_rev(key, u64::MAX);
+    }
+
+    pub fn remove_by_key_rev(&self, key: &str, kv_revision: u64) {
         let mut by_key = self
             .by_key
             .write()
@@ -100,8 +208,34 @@ impl DialOutTargetIndex {
             .by_tunnel_id
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(old_id) = by_key.remove(key) {
+        if let Some((prev_rev, _)) = by_key.get(key)
+            && kv_revision != u64::MAX
+            && kv_revision < *prev_rev
+        {
+            return;
+        }
+        if let Some((_, old_id)) = by_key.remove(key) {
             by_tunnel.remove(&old_id);
+        }
+    }
+
+    pub fn replace_all(&self, entries: &[(String, u64, DesiredTarget)]) {
+        let mut by_key = self
+            .by_key
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut by_tunnel = self
+            .by_tunnel_id
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        by_key.clear();
+        by_tunnel.clear();
+        for (key, kv_rev, target) in entries {
+            if target.connection_mode == TargetConnectMode::DialOutGrpctunnel && target.enabled {
+                let tunnel_id = target.dialout_lookup_key().to_owned();
+                by_tunnel.insert(tunnel_id.clone(), target.clone());
+                by_key.insert(key.clone(), (*kv_rev, tunnel_id));
+            }
         }
     }
 
@@ -141,6 +275,7 @@ impl DialOutTlsConfig {
 }
 
 struct PendingSession {
+    peer_cert_sha256: [u8; 32],
     tunnel_target_id: String,
     desired: DesiredTarget,
     target_type: String,
@@ -198,6 +333,7 @@ impl Tunnel for GnmiDialOutService {
         &self,
         request: Request<Streaming<RegisterOp>>,
     ) -> Result<Response<Self::RegisterStream>, Status> {
+        let peer = PeerIdentity::from_request(&request)?;
         let mut inbound = request.into_inner();
         let (tx, rx) = mpsc::channel::<Result<RegisterOp, Status>>(64);
         let service = self.clone();
@@ -243,6 +379,40 @@ impl Tunnel for GnmiDialOutService {
                                         .await;
                                     continue;
                                 };
+                                if !desired.enabled
+                                    || desired.connection_mode
+                                        != TargetConnectMode::DialOutGrpctunnel
+                                    || desired.dialout_lookup_key() != tunnel_target_id
+                                {
+                                    let _ = tx
+                                        .send(Ok(RegisterOp {
+                                            registration: Some(Registration::Target(Target {
+                                                op: TargetOp::Add as i32,
+                                                accept: false,
+                                                target: tunnel_target_id,
+                                                target_type,
+                                                error: "dial-out target disabled or mismatched"
+                                                    .into(),
+                                            })),
+                                        }))
+                                        .await;
+                                    continue;
+                                }
+                                if !peer.authorizes_target(&desired) {
+                                    let _ = tx
+                                        .send(Ok(RegisterOp {
+                                            registration: Some(Registration::Target(Target {
+                                                op: TargetOp::Add as i32,
+                                                accept: false,
+                                                target: tunnel_target_id,
+                                                target_type,
+                                                error: "client certificate not authorized for target"
+                                                    .into(),
+                                            })),
+                                        }))
+                                        .await;
+                                    continue;
+                                }
                                 let device_uid = desired.device_uid.clone();
                                 if !service.state.lease_mask.holds_device(&device_uid) {
                                     let _ = tx
@@ -282,6 +452,7 @@ impl Tunnel for GnmiDialOutService {
                                     guard.insert(
                                         tag,
                                         PendingSession {
+                                            peer_cert_sha256: peer.cert_sha256,
                                             tunnel_target_id: tunnel_target_id.clone(),
                                             desired,
                                             target_type: target_type.clone(),
@@ -319,7 +490,11 @@ impl Tunnel for GnmiDialOutService {
                     }
                     Some(Registration::Session(session)) if !session.error.is_empty() => {
                         let mut guard = service.state.pending_sessions.lock().await;
-                        if let Some(pending) = guard.remove(&session.tag) {
+                        if guard
+                            .get(&session.tag)
+                            .is_some_and(|p| p.peer_cert_sha256 == peer.cert_sha256)
+                            && let Some(pending) = guard.remove(&session.tag)
+                        {
                             let _ = pending.cancel_tx.send(true);
                         }
                     }
@@ -344,6 +519,7 @@ impl Tunnel for GnmiDialOutService {
         &self,
         request: Request<Streaming<Data>>,
     ) -> Result<Response<Self::TunnelStream>, Status> {
+        let peer = PeerIdentity::from_request(&request)?;
         let mut inbound = request.into_inner();
         let first = inbound
             .message()
@@ -353,28 +529,44 @@ impl Tunnel for GnmiDialOutService {
 
         let pending = {
             let mut guard = self.state.pending_sessions.lock().await;
-            guard.remove(&tag)
-        }
-        .ok_or_else(|| Status::not_found(format!("unknown tunnel session tag {tag}")))?;
+            let Some(existing) = guard.get(&tag) else {
+                return Err(Status::not_found(format!(
+                    "unknown tunnel session tag {tag}"
+                )));
+            };
+            if existing.peer_cert_sha256 != peer.cert_sha256 {
+                return Err(Status::permission_denied(
+                    "tunnel peer certificate does not match registered peer",
+                ));
+            }
+            guard.remove(&tag).expect("checked present")
+        };
 
-        // Re-verify target existence and local lease ownership before opening reverse Subscribe.
-        let latest_desired = self
-            .state
-            .target_index
-            .resolve(&pending.tunnel_target_id)
-            .unwrap_or(pending.desired);
+        let Some(latest_desired) = self.state.target_index.resolve(&pending.tunnel_target_id)
+        else {
+            let _ = pending.cancel_tx.send(true);
+            return Err(Status::failed_precondition(
+                "dial-out target no longer exists or is disabled",
+            ));
+        };
         if !latest_desired.enabled
+            || latest_desired.connection_mode != TargetConnectMode::DialOutGrpctunnel
+            || latest_desired.device_uid != pending.desired.device_uid
+            || latest_desired.dialout_lookup_key() != pending.tunnel_target_id
+            || !peer.authorizes_target(&latest_desired)
             || !self
                 .state
                 .lease_mask
                 .holds_device(&latest_desired.device_uid)
         {
+            let _ = pending.cancel_tx.send(true);
             return Err(Status::failed_precondition(
-                "block lease not held locally or target disabled for dial-out target",
+                "block lease expired, peer unauthorized, or target changed for dial-out target",
             ));
         }
 
         let Some(worker_tx) = self.worker_for(&latest_desired.device_uid).cloned() else {
+            let _ = pending.cancel_tx.send(true);
             return Err(Status::unavailable("no collector workers available"));
         };
 
@@ -403,7 +595,10 @@ impl Tunnel for GnmiDialOutService {
             .connect_timeout(Duration::from_secs(5))
             .connect_with_connector(connector)
             .await
-            .map_err(|e| Status::unavailable(format!("tunnel HTTP/2 attach failed: {e}")))?;
+            .map_err(|e| {
+                let _ = pending.cancel_tx.send(true);
+                Status::unavailable(format!("tunnel HTTP/2 attach failed: {e}"))
+            })?;
 
         let arrival = DialOutArrival {
             device_uid: latest_desired.device_uid.clone(),
@@ -413,7 +608,8 @@ impl Tunnel for GnmiDialOutService {
             channel,
             cancel_tx: pending.cancel_tx,
         };
-        if worker_tx.try_send(arrival).is_err() {
+        if let Err(err) = worker_tx.try_send(arrival) {
+            let _ = err.into_inner().cancel_tx.send(true);
             return Err(Status::resource_exhausted("worker dial-out queue full"));
         }
 
@@ -532,19 +728,33 @@ pub fn build_grpctunnel_server(
     ))
 }
 
-pub fn grpctunnel_package_name() -> &'static str {
-    let _ = grpctunnel::TargetType::GnmiGnoi;
-    "grpctunnel"
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::desired::{DESIRED_SCHEMA_V1, DesiredProfile};
     use crate::grpctunnel::tunnel_client::TunnelClient;
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use tonic::transport::ClientTlsConfig;
 
     #[tokio::test]
     async fn pending_sessions_purged_on_remove_and_register_stream_drop() -> Result<()> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate()?;
+        let ca_cert = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::from_params(&ca_params, &ca_key);
+
+        let srv_key = KeyPair::generate()?;
+        let srv_cert =
+            CertificateParams::new(vec!["localhost".into()])?.signed_by(&srv_key, &issuer)?;
+        let cli_key = KeyPair::generate()?;
+        let cli_cert = CertificateParams::new(vec!["purge-leaf.tunnel".into()])?
+            .signed_by(&cli_key, &issuer)?;
+        let other_key = KeyPair::generate()?;
+        let other_cert = CertificateParams::new(vec!["other-leaf.tunnel".into()])?
+            .signed_by(&other_key, &issuer)?;
+
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
         let lease_mask = Arc::new(LeaseOwnershipMask::new());
@@ -553,7 +763,7 @@ mod tests {
 
         let dev_uid = "sr:synthetic-purge-01";
         let tunnel_id = "purge-leaf.tunnel";
-        lease_mask.set(block_for_device(dev_uid));
+        lease_mask.set_for(block_for_device(dev_uid), Duration::from_secs(30));
         target_index.upsert(
             "pool.p.target.purge",
             &DesiredTarget {
@@ -575,21 +785,68 @@ mod tests {
             },
         );
 
+        let tls = ServerTlsConfig::new()
+            .identity(Identity::from_pem(srv_cert.pem(), srv_key.serialize_pem()))
+            .client_ca_root(Certificate::from_pem(ca_cert.pem()));
         let svc = GnmiDialOutService::new(lease_mask, target_index, vec![worker_tx]);
         let svc_probe = svc.clone();
         let srv = tokio::spawn(async move {
             let _ = Server::builder()
+                .tls_config(tls)
+                .unwrap()
                 .add_service(TunnelServer::new(svc))
                 .serve_with_incoming(TcpListenerStream::new(listener))
                 .await;
         });
 
-        let ch = Endpoint::from_shared(format!("http://{addr}"))?
+        let client_tls = ClientTlsConfig::new()
+            .domain_name("localhost")
+            .ca_certificate(Certificate::from_pem(ca_cert.pem()))
+            .identity(Identity::from_pem(cli_cert.pem(), cli_key.serialize_pem()));
+        let ch = Endpoint::from_shared(format!("https://{addr}"))?
+            .tls_config(client_tls)?
             .connect()
             .await?;
         let mut client = TunnelClient::new(ch);
 
-        // 1. Add then Remove purges unconsumed PendingSession.
+        // Unauthorized mTLS peer signed by the same CA is rejected on Register and cannot hijack tag.
+        let other_tls = ClientTlsConfig::new()
+            .domain_name("localhost")
+            .ca_certificate(Certificate::from_pem(ca_cert.pem()))
+            .identity(Identity::from_pem(
+                other_cert.pem(),
+                other_key.serialize_pem(),
+            ));
+        let other_ch = Endpoint::from_shared(format!("https://{addr}"))?
+            .tls_config(other_tls)?
+            .connect()
+            .await?;
+        let mut other_client = TunnelClient::new(other_ch);
+
+        let (otx, orx) = mpsc::channel::<RegisterOp>(4);
+        let mut ostream = other_client
+            .register(ReceiverStream::new(orx))
+            .await?
+            .into_inner();
+        otx.send(RegisterOp {
+            registration: Some(Registration::Target(Target {
+                op: TargetOp::Add as i32,
+                accept: false,
+                target: tunnel_id.into(),
+                target_type: "GNMI_GNOI".into(),
+                error: String::new(),
+            })),
+        })
+        .await?;
+        let oresp = ostream.message().await?.expect("unauth response");
+        match oresp.registration {
+            Some(Registration::Target(t)) => assert!(!t.accept),
+            other => panic!("unexpected registration {other:?}"),
+        }
+        assert_eq!(svc_probe.pending_session_count().await, 0);
+
+        // 1. Add then hijack attempt by other client fails without consuming PendingSession,
+        //    then Remove purges unconsumed PendingSession.
         let (tx, rx) = mpsc::channel::<RegisterOp>(8);
         let mut stream = client.register(ReceiverStream::new(rx)).await?.into_inner();
         tx.send(RegisterOp {
@@ -603,7 +860,22 @@ mod tests {
         })
         .await?;
         let _ = stream.message().await?;
-        let _ = stream.message().await?;
+        let sess_msg = stream.message().await?.expect("session op");
+        let tag = match sess_msg.registration {
+            Some(Registration::Session(s)) => s.tag,
+            other => panic!("expected session op, got {other:?}"),
+        };
+        assert_eq!(svc_probe.pending_session_count().await, 1);
+
+        let (htx, hrx) = mpsc::channel::<Data>(4);
+        htx.send(Data {
+            tag,
+            data: Vec::new(),
+            close: false,
+        })
+        .await?;
+        let hijack = other_client.tunnel(ReceiverStream::new(hrx)).await;
+        assert!(hijack.is_err());
         assert_eq!(svc_probe.pending_session_count().await, 1);
 
         tx.send(RegisterOp {

@@ -155,9 +155,40 @@ pub fn visit<'a, F>(frame: &'a [u8], on_sample: &mut F) -> Parsed<VisitOutcome>
 where
     F: FnMut(Sample<'a>) -> Parsed<()>,
 {
+    visit_from(frame, 0, &mut |_, sample| on_sample(sample))
+}
+
+pub(crate) fn notification_is_atomic(frame: &[u8]) -> Parsed<bool> {
+    match decode_top(frame)? {
+        Top::Sync => Ok(false),
+        Top::Notif(bytes) => {
+            let mut atomic = None;
+            let mut fields = Fields(bytes);
+            while let Some((tag, field)) = fields.next()? {
+                if tag == 6 {
+                    let flag = field.uint()?;
+                    if flag > 1 {
+                        return Err("invalid atomic flag");
+                    }
+                    once(&mut atomic, flag == 1)?;
+                }
+            }
+            Ok(atomic.unwrap_or(false))
+        }
+    }
+}
+
+pub(crate) fn visit_from<'a, F>(
+    frame: &'a [u8],
+    skip_updates: usize,
+    on_sample: &mut F,
+) -> Parsed<VisitOutcome>
+where
+    F: FnMut(usize, Sample<'a>) -> Parsed<()>,
+{
     match decode_top(frame)? {
         Top::Sync => Ok(VisitOutcome::Sync),
-        Top::Notif(bytes) => visit_notification(bytes, on_sample),
+        Top::Notif(bytes) => visit_notification(bytes, skip_updates, on_sample),
     }
 }
 
@@ -174,9 +205,31 @@ where
     F: FnMut(MappedSample<'a>) -> Parsed<()>,
     E: FnMut(ObservedEvent<'a>) -> Parsed<()>,
 {
+    visit_compiled_from(
+        frame,
+        profile,
+        0,
+        &mut |_, sample| on_sample(sample),
+        &mut |_, ev| on_event(ev),
+    )
+}
+
+pub(crate) fn visit_compiled_from<'a, F, E>(
+    frame: &'a [u8],
+    profile: &CompiledProfile,
+    skip_updates: usize,
+    on_sample: &mut F,
+    on_event: &mut E,
+) -> Parsed<CompiledVisitOutcome>
+where
+    F: FnMut(usize, MappedSample<'a>) -> Parsed<()>,
+    E: FnMut(usize, ObservedEvent<'a>) -> Parsed<()>,
+{
     match decode_top(frame)? {
         Top::Sync => Ok(CompiledVisitOutcome::Sync),
-        Top::Notif(bytes) => visit_compiled_notification(bytes, profile, on_sample, on_event),
+        Top::Notif(bytes) => {
+            visit_compiled_notification(bytes, profile, skip_updates, on_sample, on_event)
+        }
     }
 }
 
@@ -231,9 +284,13 @@ fn parse_single_notification(bytes: &[u8]) -> Parsed<Response<'_>> {
     )?))
 }
 
-fn visit_notification<'a, F>(bytes: &'a [u8], on_sample: &mut F) -> Parsed<VisitOutcome>
+fn visit_notification<'a, F>(
+    bytes: &'a [u8],
+    skip_updates: usize,
+    on_sample: &mut F,
+) -> Parsed<VisitOutcome>
 where
-    F: FnMut(Sample<'a>) -> Parsed<()>,
+    F: FnMut(usize, Sample<'a>) -> Parsed<()>,
 {
     let (mut timestamp, mut prefix, mut atomic) = (None, None, None);
     let mut first_update: Option<&'a [u8]> = None;
@@ -258,6 +315,7 @@ where
                         atomic,
                         first_update.unwrap_or_default(),
                         member,
+                        skip_updates,
                         on_sample,
                     );
                 }
@@ -278,7 +336,9 @@ where
     base_path.extend(prefix.unwrap_or_default())?;
     let member = first_update.ok_or("empty notification")?;
     let sample = decode_update(member, base_path, timestamp_ns)?;
-    on_sample(sample)?;
+    if skip_updates == 0 {
+        on_sample(0, sample)?;
+    }
     Ok(VisitOutcome::Samples {
         count: 1,
         atomic: atomic.unwrap_or(false),
@@ -294,10 +354,11 @@ fn visit_notification_multi<'a, F>(
     mut atomic: Option<bool>,
     first: &'a [u8],
     second: &'a [u8],
+    skip_updates: usize,
     on_sample: &mut F,
 ) -> Parsed<VisitOutcome>
 where
-    F: FnMut(Sample<'a>) -> Parsed<()>,
+    F: FnMut(usize, Sample<'a>) -> Parsed<()>,
 {
     let mut inline_updates = [&[][..]; INLINE_UPDATES];
     inline_updates[0] = first;
@@ -335,22 +396,28 @@ where
         for (i, member) in inline_updates[..update_count].iter().enumerate() {
             samples[i] = decode_update(member, base_path, timestamp_ns)?;
         }
-        for &sample in &samples[..update_count] {
-            on_sample(sample)?;
+        for (i, &sample) in samples[..update_count].iter().enumerate().skip(skip_updates) {
+            on_sample(i, sample)?;
         }
     } else {
-        // Two-pass validation for large notifications avoids heap allocation.
-        let mut pass1 = Fields(bytes);
-        while let Some((tag, field)) = pass1.next()? {
-            if tag == 4 {
-                let _ = decode_update(field.bytes()?, base_path, timestamp_ns)?;
+        if skip_updates == 0 {
+            let mut pass1 = Fields(bytes);
+            while let Some((tag, field)) = pass1.next()? {
+                if tag == 4 {
+                    let _ = decode_update(field.bytes()?, base_path, timestamp_ns)?;
+                }
             }
         }
         let mut pass2 = Fields(bytes);
+        let mut idx = 0usize;
         while let Some((tag, field)) = pass2.next()? {
             if tag == 4 {
-                let sample = decode_update(field.bytes()?, base_path, timestamp_ns)?;
-                on_sample(sample)?;
+                let raw = field.bytes()?;
+                if idx >= skip_updates {
+                    let sample = decode_update(raw, base_path, timestamp_ns)?;
+                    on_sample(idx, sample)?;
+                }
+                idx += 1;
             }
         }
     }
@@ -471,12 +538,13 @@ fn parse_map_entry(bytes: &[u8]) -> Parsed<(&[u8], &[u8])> {
 fn visit_compiled_notification<'a, F, E>(
     bytes: &'a [u8],
     profile: &CompiledProfile,
+    skip_updates: usize,
     on_sample: &mut F,
     on_event: &mut E,
 ) -> Parsed<CompiledVisitOutcome>
 where
-    F: FnMut(MappedSample<'a>) -> Parsed<()>,
-    E: FnMut(ObservedEvent<'a>) -> Parsed<()>,
+    F: FnMut(usize, MappedSample<'a>) -> Parsed<()>,
+    E: FnMut(usize, ObservedEvent<'a>) -> Parsed<()>,
 {
     let (mut timestamp, mut prefix, mut atomic) = (None, None, None);
     let mut deletes = 0usize;
@@ -534,41 +602,48 @@ where
         for (i, member) in updates[..update_count].iter().enumerate() {
             decoded[i] = decode_compiled_update(member, base_path, timestamp_ns, profile)?;
         }
-        for item in &decoded[..update_count] {
+        for (i, item) in decoded[..update_count].iter().enumerate().skip(skip_updates) {
             match *item {
                 CompiledItem::Sample(s) => {
-                    on_sample(s)?;
+                    on_sample(i, s)?;
                     samples_emitted += 1;
                 }
                 CompiledItem::Event(ev) => {
-                    on_event(ev)?;
+                    on_event(i, ev)?;
                     events_emitted += 1;
                 }
                 CompiledItem::Unmapped => unmapped += 1,
             }
         }
     } else {
-        // Two-pass atomic validation for > INLINE_UPDATES updates with zero heap allocation.
-        let mut pass1 = Fields(bytes);
-        while let Some((tag, field)) = pass1.next()? {
-            if tag == 4 {
-                let _ = decode_compiled_update(field.bytes()?, base_path, timestamp_ns, profile)?;
+        if skip_updates == 0 {
+            let mut pass1 = Fields(bytes);
+            while let Some((tag, field)) = pass1.next()? {
+                if tag == 4 {
+                    let _ =
+                        decode_compiled_update(field.bytes()?, base_path, timestamp_ns, profile)?;
+                }
             }
         }
         let mut pass2 = Fields(bytes);
+        let mut idx = 0usize;
         while let Some((tag, field)) = pass2.next()? {
             if tag == 4 {
-                match decode_compiled_update(field.bytes()?, base_path, timestamp_ns, profile)? {
-                    CompiledItem::Sample(s) => {
-                        on_sample(s)?;
-                        samples_emitted += 1;
+                let raw = field.bytes()?;
+                if idx >= skip_updates {
+                    match decode_compiled_update(raw, base_path, timestamp_ns, profile)? {
+                        CompiledItem::Sample(s) => {
+                            on_sample(idx, s)?;
+                            samples_emitted += 1;
+                        }
+                        CompiledItem::Event(ev) => {
+                            on_event(idx, ev)?;
+                            events_emitted += 1;
+                        }
+                        CompiledItem::Unmapped => unmapped += 1,
                     }
-                    CompiledItem::Event(ev) => {
-                        on_event(ev)?;
-                        events_emitted += 1;
-                    }
-                    CompiledItem::Unmapped => unmapped += 1,
                 }
+                idx += 1;
             }
         }
     }
@@ -759,17 +834,6 @@ fn decode_metric_value(bytes: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue>
         match (tag, spec) {
             (3, ValueTypeSpec::Uint64 | ValueTypeSpec::Uint16) => {
                 let v = field.uint()?;
-                if matches!(spec, ValueTypeSpec::Uint16) && v > u64::from(u16::MAX) {
-                    return Err("out-of-range MTU");
-                }
-                once(&mut out, SampleValue::Uint64(v))?;
-            }
-            (2, ValueTypeSpec::Uint64 | ValueTypeSpec::Uint16) => {
-                let signed = field.uint()? as i64;
-                if signed < 0 {
-                    return Err("negative int for unsigned metric");
-                }
-                let v = signed as u64;
                 if matches!(spec, ValueTypeSpec::Uint16) && v > u64::from(u16::MAX) {
                     return Err("out-of-range MTU");
                 }

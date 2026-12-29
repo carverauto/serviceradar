@@ -340,3 +340,133 @@ async fn multi_update_atomic_batch_and_oversized_gap() -> Result<()> {
     })
     .await?
 }
+
+#[tokio::test]
+async fn non_atomic_notification_splits_across_bounded_batches() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(20), async {
+        let target = peer::start_scenario(peer::Scenario::MultiUpdateNonAtomic { count: 7 }).await?;
+        let (_broker, publisher, mut stream) = Broker::start().await?;
+        let cfg = SessionConfig {
+            profile: Profile {
+                leaves: serviceradar_gnmi_collector::LeafSelection::StandardInterface,
+                batch: BatchConfig {
+                    max_points: 3,
+                    max_bytes: 16 * 1024,
+                    max_age: Duration::from_millis(100),
+                },
+                max_in_flight: 1,
+                ..Profile::standard_interface()
+            },
+            ..SessionConfig::default()
+        };
+        let mut sub = open_with(&target, "localhost", cfg).await?;
+
+        let mut total_points = 0usize;
+        let mut batch_counts = Vec::new();
+        loop {
+            match sub.step(&publisher, "metrics").await? {
+                Event::Stored { points, .. } => {
+                    total_points += points;
+                    batch_counts.push(points);
+                }
+                Event::Synchronized => break,
+                Event::Gap { .. } => anyhow::bail!("non-atomic notification must not drop points"),
+                Event::NotificationEvent { .. } => {}
+            }
+        }
+        assert_eq!(total_points, 7);
+        assert_eq!(batch_counts, vec![3, 3, 1]);
+        assert_eq!(sub.stats().dropped_points, 0);
+        assert_eq!(stream.info().await?.state.messages, 3);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn uncertain_publish_retries_original_msg_id_and_accounts_on_exhaustion() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener as TokioTcpListener;
+
+    install_aws_lc();
+    timeout(Duration::from_secs(20), async {
+        let target = peer::start(2).await?;
+        let listener = TokioTcpListener::bind(("127.0.0.1", 0)).await?;
+        let broker_addr = listener.local_addr()?;
+
+        // Fake NATS server that records every HPUB's (subject, Nats-Msg-Id, payload),
+        // drops the first PubAck to force a timeout retry, and acks the second attempt.
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, Vec<u8>)>::new()));
+        let seen_srv = std::sync::Arc::clone(&seen);
+        let srv = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (rd, mut wr) = sock.into_split();
+            let mut reader = BufReader::new(rd);
+            wr.write_all(b"INFO {\"server_id\":\"S1\",\"max_payload\":1048576,\"headers\":true}\r\n")
+                .await
+                .unwrap();
+            let mut line = String::new();
+            let mut hpub_count = 0usize;
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                if line.starts_with("PING") {
+                    wr.write_all(b"PONG\r\n").await.unwrap();
+                } else if let Some(rest) = line.strip_prefix("HPUB ") {
+                    let parts: Vec<&str> = rest.trim().split_whitespace().collect();
+                    let subject = parts[0].to_owned();
+                    let reply = parts[1].to_owned();
+                    let hdr_len: usize = parts[2].parse().unwrap();
+                    let total_len: usize = parts[3].parse().unwrap();
+                    let mut buf = vec![0u8; total_len + 2];
+                    reader.read_exact(&mut buf).await.unwrap();
+                    let hdr_str = std::str::from_utf8(&buf[..hdr_len]).unwrap();
+                    let msg_id = hdr_str
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Nats-Msg-Id:"))
+                        .unwrap()
+                        .trim()
+                        .to_owned();
+                    let payload = buf[hdr_len..total_len].to_vec();
+                    seen_srv.lock().unwrap().push((subject, msg_id, payload));
+                    hpub_count += 1;
+                    // Drop the 1st PubAck (retry succeeds on 2nd), then drop all PubAcks for batch 2.
+                    if hpub_count == 2 {
+                        let ack = b"{\"stream\":\"metrics\",\"seq\":1}";
+                        let msg = format!("MSG {reply} 1 {}\r\n", ack.len());
+                        wr.write_all(msg.as_bytes()).await.unwrap();
+                        wr.write_all(ack).await.unwrap();
+                        wr.write_all(b"\r\n").await.unwrap();
+                    }
+                }
+            }
+        });
+
+        let mut pub_cfg = PublisherConfig::plain(broker_addr);
+        pub_cfg.ack_timeout = Duration::from_millis(80);
+        let publisher = Publisher::connect(pub_cfg).await.map_err(anyhow::Error::msg)?;
+
+        let mut sub = open_with(&target, "localhost", single_point_config()).await?;
+        let ev = sub.step(&publisher, "metrics").await?;
+        assert_eq!(ev, Event::Stored { sequence: 1, points: 1 });
+        assert_eq!(sub.step(&publisher, "metrics").await?, Event::Synchronized);
+
+        // Second batch exhausts all 3 attempts -> fails closed and accounts for 1 unconfirmed point.
+        assert!(sub.step(&publisher, "metrics").await.is_err());
+        assert_eq!(sub.stats().dropped_points, 1);
+
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 5, "2 attempts for batch 1 + 3 attempts for batch 2");
+        assert_eq!(recorded[0], recorded[1], "retry 1 must reuse exact subject, msg_id, and frozen bytes");
+        assert_eq!(recorded[2], recorded[3], "retry 2 must reuse exact subject, msg_id, and frozen bytes");
+        assert_eq!(recorded[3], recorded[4], "retry 3 must reuse exact subject, msg_id, and frozen bytes");
+        assert_ne!(recorded[0].1, recorded[2].1, "distinct batches must have distinct msg_ids");
+        srv.abort();
+        Ok(())
+    })
+    .await?
+}

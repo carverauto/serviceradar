@@ -199,41 +199,53 @@ fn rejects_truncation_and_skips_unknown_fields() {
 }
 
 #[test]
-fn valid_interface_matches_reference_for_ascii_and_unicode() {
-    let reference = |name: &str| {
-        !name.is_empty()
-            && name.len() <= MAX_INTERFACE_BYTES
-            && name != "*"
-            && name.trim() == name
-            && !name.chars().any(char::is_control)
-    };
-    for b in 0u8..=127u8 {
-        let ch = b as char;
-        for s in [
-            format!("{ch}"),
-            format!("{ch}eth0"),
-            format!("eth0{ch}"),
-            format!("eth{ch}0"),
-        ] {
-            assert_eq!(valid_interface(&s), reference(&s), "mismatch on {s:?}");
-        }
-    }
-    for s in [
+fn valid_interface_enforces_wire_contract_examples() {
+    let max_ascii = "a".repeat(128);
+    let over_ascii = "a".repeat(129);
+    let max_utf8 = "é".repeat(64);
+    assert_eq!(max_utf8.len(), 128);
+    let over_utf8 = format!("a{}", "é".repeat(64));
+    assert_eq!(over_utf8.len(), 129);
+
+    for accepted in [
+        "eth0",
+        "Ethernet1/1",
+        "port/1/0.100",
+        "port 1/0",
+        "port\u{00a0}1",
         "uplink/é-界/1",
-        "port\u{0085}1",
-        "\u{0085}port",
-        "port\u{00a0}",
+        "a*b",
+        max_ascii.as_str(),
+        max_utf8.as_str(),
+    ] {
+        assert!(valid_interface(accepted), "expected accepted: {accepted:?}");
+    }
+
+    for rejected in [
+        "",
+        "*",
+        " ",
+        " eth0",
+        "eth0 ",
+        "\teth0",
+        "eth0\n",
         "\u{2003}port",
+        "port\u{2003}",
+        "port\u{00a0}",
+        "\u{0085}port",
+        "port\u{0085}1",
+        "eth\0",
+        "eth\x1f0",
+        "eth\x7f0",
         "port\u{0080}1",
         "port\u{009f}1",
-        "port\u{00a0}1",
-        "port 1/0",
-        " port",
-        "port ",
-        "*",
-        "",
+        over_ascii.as_str(),
+        over_utf8.as_str(),
     ] {
-        assert_eq!(valid_interface(s), reference(s), "mismatch on {s:?}");
+        assert!(
+            !valid_interface(rejected),
+            "expected rejected: {rejected:?}"
+        );
     }
 }
 
@@ -618,7 +630,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                         ("network-instances", &[]),
                         ("network-instance", &[("name", "default")]),
                         ("protocols", &[]),
-                        ("protocol", &[]),
+                        ("protocol", &[("identifier", "BGP"), ("name", "fabric")]),
                         ("bgp", &[]),
                         ("neighbors", &[]),
                         ("neighbor", &[("neighbor-address", "192.0.2.1")]),
@@ -655,7 +667,14 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 .map_err(|_| "push failed")
         },
         &mut |ev| {
-            events.push((ev.kind, format!("{:?}", ev.value), ev.attrs().len()));
+            events.push((
+                ev.kind,
+                format!("{:?}", ev.value),
+                ev.attrs()
+                    .iter()
+                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
             Ok(())
         },
     )
@@ -673,6 +692,15 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, OnChangeEventKind::BgpSessionState);
     assert_eq!(events[0].1, format!("{:?}", EventValue::Text("IDLE")));
+    assert_eq!(
+        events[0].2,
+        vec![
+            ("network_instance".to_owned(), "default".to_owned()),
+            ("protocol_identifier".to_owned(), "BGP".to_owned()),
+            ("protocol_name".to_owned(), "fabric".to_owned()),
+            ("neighbor".to_owned(), "192.0.2.1".to_owned()),
+        ]
+    );
 
     let mut out = BytesMut::with_capacity(compiled.batch.max_bytes);
     let pts = builder
@@ -890,4 +918,105 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
     );
     assert_eq!(c1_events.len(), 1);
     assert_eq!(c1_events[0].0, OnChangeEventKind::InterfaceOperStatus);
+
+    // Unsigned interface metrics must reject signed int_val in compiled profiles.
+    let signed_in_octets = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![Update {
+            path: Some(make_path(
+                "openconfig",
+                &[
+                    ("interfaces", &[]),
+                    ("interface", &[("name", "Ethernet1/1")]),
+                    ("state", &[]),
+                    ("counters", &[]),
+                    ("in-octets", &[]),
+                ],
+            )),
+            val: Some(TypedValue {
+                value: Some(Value::IntVal(42)),
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    assert!(
+        visit_compiled(&signed_in_octets, &compiled, &mut |_| Ok(()), &mut |_| {
+            Ok(())
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn capabilities_validation_derives_required_models_from_compiled_subscriptions() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, ProfilePreset,
+        gnmi::{CapabilityResponse, Encoding, ModelData},
+    };
+
+    let optics = CompiledProfile::from_preset(ProfilePreset::OpticsDom, Duration::from_secs(5))
+        .unwrap();
+    let optics_only_caps = CapabilityResponse {
+        supported_encodings: vec![Encoding::Proto as i32],
+        supported_models: vec![ModelData {
+            name: "openconfig-platform-transceiver".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(optics.validate_capabilities(&optics_only_caps).is_ok());
+
+    let interfaces_only_caps = CapabilityResponse {
+        supported_encodings: vec![Encoding::Proto as i32],
+        supported_models: vec![ModelData {
+            name: "openconfig-interfaces".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(optics.validate_capabilities(&interfaces_only_caps).is_err());
+
+    let qos = CompiledProfile::from_preset(ProfilePreset::AiFabricRocev2, Duration::from_secs(5))
+        .unwrap();
+    assert!(qos.validate_capabilities(&interfaces_only_caps).is_err());
+
+    let target = serviceradar_gnmi_collector::desired::DesiredTarget {
+        schema: serviceradar_gnmi_collector::desired::DESIRED_SCHEMA_V1.into(),
+        revision: 1,
+        pool_id: "pool-a".into(),
+        partition_id: "default".into(),
+        device_uid: "device/1".into(),
+        connection_mode: serviceradar_gnmi_collector::desired::TargetConnectMode::DialIn,
+        endpoint: "127.0.0.1:6030".into(),
+        server_name: None,
+        tunnel_target_id: None,
+        tls: None,
+        ca_pem: None,
+        profile: serviceradar_gnmi_collector::desired::DesiredProfile {
+            preset: Some(ProfilePreset::StandardInterface),
+            max_bytes: Some(1_048_576),
+            ..Default::default()
+        },
+        block_id: None,
+        enabled: true,
+        credential_grant: None,
+    };
+    let clamped = target
+        .compile_profile(BatchConfig {
+            max_points: 16,
+            max_bytes: 4096,
+            max_age: Duration::from_millis(100),
+        })
+        .unwrap();
+    assert_eq!(clamped.batch.max_bytes, 4096);
+    assert!(
+        target
+            .compile_profile(BatchConfig {
+                max_points: 16,
+                max_bytes: 0,
+                max_age: Duration::from_millis(100),
+            })
+            .is_err()
+    );
 }

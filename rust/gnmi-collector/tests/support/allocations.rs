@@ -109,7 +109,7 @@ fn warmed_multi_update_visit_and_48_point_batch_need_no_heap_allocations() {
     use std::{hint::black_box, time::Duration};
 
     let frame = SubscribeResponse {
-        response: Some(super::peer::multi_update(48)),
+        response: Some(super::peer::multi_update(48, true)),
         ..Default::default()
     }
     .encode_to_vec();

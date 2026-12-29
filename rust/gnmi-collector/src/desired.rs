@@ -29,7 +29,6 @@ pub const DESIRED_SCHEMA_V1: &str = "serviceradar.gnmi.desired_target.v1";
 pub enum TargetConnectMode {
     #[default]
     DialIn,
-    #[serde(alias = "dial_out")]
     DialOutGrpctunnel,
 }
 
@@ -54,8 +53,6 @@ pub struct CredentialGrantRef {
     pub purpose: Option<String>,
     #[serde(default)]
     pub expires_at: Option<String>,
-    #[serde(default)]
-    pub redeem_subject: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -98,19 +95,17 @@ const fn default_true() -> bool {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesiredTarget {
-    #[serde(alias = "schema_version")]
     pub schema: String,
     #[serde(default)]
     pub revision: u64,
     pub pool_id: String,
-    #[serde(alias = "partition")]
     pub partition_id: String,
     pub device_uid: String,
-    #[serde(default, alias = "mode")]
+    #[serde(default)]
     pub connection_mode: TargetConnectMode,
     #[serde(default)]
     pub endpoint: String,
-    #[serde(default, alias = "tls_server_name")]
+    #[serde(default)]
     pub server_name: Option<String>,
     #[serde(default)]
     pub tunnel_target_id: Option<String>,
@@ -229,11 +224,16 @@ impl DesiredTarget {
     }
 
     pub fn compile_profile(&self, default_batch: BatchConfig) -> Result<CompiledProfile> {
+        ensure!(default_batch.max_bytes > 0, "zero effective max_bytes ceiling");
         let default_interval =
             Duration::from_millis(self.profile.sample_interval_ms.unwrap_or(10_000).max(1));
+        let max_bytes = self
+            .profile
+            .max_bytes
+            .map_or(default_batch.max_bytes, |b| b.min(default_batch.max_bytes));
         let batch = BatchConfig {
             max_points: self.profile.max_points.unwrap_or(default_batch.max_points),
-            max_bytes: self.profile.max_bytes.unwrap_or(default_batch.max_bytes),
+            max_bytes,
             max_age: self
                 .profile
                 .max_age_ms
@@ -271,10 +271,12 @@ impl DesiredTarget {
 pub enum DesiredEvent {
     Upsert {
         key: String,
+        kv_revision: u64,
         target: Box<DesiredTarget>,
     },
     Delete {
         key: String,
+        kv_revision: u64,
     },
 }
 
@@ -282,8 +284,19 @@ pub fn target_watch_pattern(pool_id: &str) -> String {
     format!("pool.{pool_id}.target.*")
 }
 
+fn target_key_prefix(pool_id: &str) -> String {
+    format!("pool.{pool_id}.target.")
+}
+
+fn matches_target_key(pool_id: &str, key: &str) -> bool {
+    let prefix = target_key_prefix(pool_id);
+    key.strip_prefix(&prefix)
+        .is_some_and(|tail| !tail.is_empty() && !tail.contains('.'))
+}
+
 pub fn parse_kv_entry(expected_pool_id: &str, entry: Entry) -> Result<DesiredEvent> {
     let key = entry.key;
+    let kv_revision = entry.revision;
     match entry.operation {
         Operation::Put => {
             let target: DesiredTarget =
@@ -291,10 +304,11 @@ pub fn parse_kv_entry(expected_pool_id: &str, entry: Entry) -> Result<DesiredEve
             target.validate(expected_pool_id)?;
             Ok(DesiredEvent::Upsert {
                 key,
+                kv_revision,
                 target: Box::new(target),
             })
         }
-        Operation::Delete | Operation::Purge => Ok(DesiredEvent::Delete { key }),
+        Operation::Delete | Operation::Purge => Ok(DesiredEvent::Delete { key, kv_revision }),
     }
 }
 
@@ -309,6 +323,15 @@ impl DesiredWatcher {
         bucket: &str,
         pool_id: &str,
     ) -> Result<Self> {
+        let (watcher, _) = Self::bind_with_snapshot(js, bucket, pool_id).await?;
+        Ok(watcher)
+    }
+
+    pub async fn bind_with_snapshot(
+        js: &async_nats::jetstream::Context,
+        bucket: &str,
+        pool_id: &str,
+    ) -> Result<(Self, Vec<(String, u64, DesiredTarget)>)> {
         let store = js
             .get_key_value(bucket)
             .await
@@ -318,27 +341,67 @@ impl DesiredWatcher {
             .watch_with_history(&pattern)
             .await
             .with_context(|| format!("watch desired KV pattern '{pattern}'"))?;
-        Ok(Self {
-            pool_id: pool_id.to_owned(),
-            watch,
-        })
-    }
 
-    pub async fn next_event(&mut self) -> Option<DesiredEvent> {
-        while let Some(item) = self.watch.next().await {
-            match item {
-                Ok(entry) => match parse_kv_entry(&self.pool_id, entry) {
-                    Ok(ev) => return Some(ev),
-                    Err(err) => {
-                        warn!(pool_id = %self.pool_id, error = %err, "ignoring invalid desired_target KV entry");
-                    }
-                },
+        let mut snapshot = Vec::new();
+        let mut keys = store
+            .keys()
+            .await
+            .with_context(|| format!("list desired KV keys in '{bucket}'"))?;
+        while let Some(key_res) = keys.next().await {
+            let key = key_res.with_context(|| format!("read desired KV key in '{bucket}'"))?;
+            if !matches_target_key(pool_id, &key) {
+                continue;
+            }
+            let Some(entry) = store
+                .entry(&key)
+                .await
+                .with_context(|| format!("read desired KV entry '{key}'"))?
+            else {
+                continue;
+            };
+            if entry.operation != Operation::Put {
+                continue;
+            }
+            match parse_kv_entry(pool_id, entry) {
+                Ok(DesiredEvent::Upsert {
+                    key,
+                    kv_revision,
+                    target,
+                }) => snapshot.push((key, kv_revision, *target)),
+                Ok(DesiredEvent::Delete { .. }) => {}
                 Err(err) => {
-                    warn!(pool_id = %self.pool_id, error = %err, "desired_target KV watch error");
-                    return None;
+                    warn!(pool_id, key = %key, error = %err, "ignoring invalid desired_target KV entry in snapshot");
                 }
             }
         }
-        None
+
+        Ok((
+            Self {
+                pool_id: pool_id.to_owned(),
+                watch,
+            },
+            snapshot,
+        ))
+    }
+
+    pub async fn next_event(&mut self) -> Option<DesiredEvent> {
+        match self.watch.next().await {
+            Some(Ok(entry)) => {
+                let key = entry.key.clone();
+                let kv_revision = entry.revision;
+                match parse_kv_entry(&self.pool_id, entry) {
+                    Ok(ev) => Some(ev),
+                    Err(err) => {
+                        warn!(pool_id = %self.pool_id, key = %key, error = %err, "invalid desired_target KV entry; invalidating target");
+                        Some(DesiredEvent::Delete { key, kv_revision })
+                    }
+                }
+            }
+            Some(Err(err)) => {
+                warn!(pool_id = %self.pool_id, error = %err, "desired_target KV watch error");
+                None
+            }
+            None => None,
+        }
     }
 }

@@ -212,6 +212,14 @@ fn is_dup(seen: &mut u16, tag: u32) -> bool {
 }
 
 #[inline]
+fn is_dimension_key(key: &str) -> bool {
+    matches!(
+        key,
+        "interface" | "component" | "queue" | "channel" | "priority" | "traffic_class" | "worker"
+    )
+}
+
+#[inline]
 fn is_reserved_key(key: &str) -> bool {
     matches!(
         key,
@@ -457,11 +465,17 @@ fn validate_metric(bytes: &[u8]) -> Result<(), GnmiError> {
                 }
             }
             (30 | 31, wire::WIRE_LEN_DELIM) => {
-                let (k, _) = check_map_entry(r.read_len_delimited()?)?;
-                if matches!(k, "interface" | "component") {
+                let (k, v) = check_map_entry(r.read_len_delimited()?)?;
+                if is_dimension_key(k) {
                     return Err(err(
                         "invalid_gnmi_interface",
-                        "interface and component must be point attributes",
+                        "gNMI dimension keys must be point attributes",
+                    ));
+                }
+                if tag == 30 && (!is_valid_text(k) || !is_valid_text(v)) {
+                    return Err(err(
+                        "invalid_gnmi_interface",
+                        "invalid metric tag key or value",
                     ));
                 }
             }
@@ -556,11 +570,24 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
                         }
                         *slot = true;
                     }
-                    _ => {}
+                    _ => {
+                        if !is_valid_text(k) || !is_valid_text(v) {
+                            return Err(err(
+                                "invalid_gnmi_interface",
+                                "invalid point attribute key or value",
+                            ));
+                        }
+                    }
                 }
             }
             (21, wire::WIRE_LEN_DELIM) => {
-                check_map_entry(r.read_len_delimited()?)?;
+                let (k, _) = check_map_entry(r.read_len_delimited()?)?;
+                if is_dimension_key(k) {
+                    return Err(err(
+                        "invalid_gnmi_interface",
+                        "gNMI dimension keys must be point attributes",
+                    ));
+                }
             }
             _ => r.skip(wt)?,
         }

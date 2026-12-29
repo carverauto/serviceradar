@@ -38,8 +38,8 @@ use serviceradar_gnmi_collector::{
     },
     ocsf::OCSF_EVENT_SUBJECT,
     runtime::{
-        CollectorDaemon, DaemonConfig, PROBE_REQUEST_SCHEMA_V1, ProbeRequest, handle_probe_message,
-        probe_subject,
+        CollectorDaemon, DaemonConfig, PROBE_REQUEST_SCHEMA_V1, ProbeRequest,
+        handle_probe_message, probe_queue_group, probe_subject, run_probe_and_emit,
     },
 };
 use serviceradar_telemetry_writer::{
@@ -246,9 +246,14 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
             })
             .await?;
 
-        let target = peer::start_scenario(peer::Scenario::AiFabricFull).await?;
+        let (push_tx, push_rx) = mpsc::unbounded_channel();
+        let target = peer::start_scenario(peer::Scenario::AiFabricPush(Arc::new(
+            std::sync::Mutex::new(Some(push_rx)),
+        )))
+        .await?;
 
-        // Mock credential redemption responder validating Core C1 request shape and revoking on 4th call.
+        // Mock credential redemption responder validating Core C1 request shape,
+        // allowing uninterrupted renewals for the first 3 calls, and revoking on the 4th.
         let redeem_calls = Arc::new(AtomicUsize::new(0));
         let redeem_calls_srv = Arc::clone(&redeem_calls);
         let saw_grant_2 = Arc::new(AtomicUsize::new(0));
@@ -283,7 +288,7 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
                     client_key_pem: None,
                     ca_pem: None,
                     expires_at_unix_ms: 0,
-                    ttl_ms: Some(400),
+                    ttl_ms: Some(1_200),
                     revoked: count >= 4,
                     error: None,
                 };
@@ -330,7 +335,6 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
                 secret_ref: Some("cred:synthetic-1".into()),
                 purpose: Some("gnmi_subscribe".into()),
                 expires_at: Some("2026-12-29T04:30:00Z".into()),
-                redeem_subject: Some(CREDENTIAL_REDEEM_SUBJECT.into()),
             }),
         };
         desired_kv
@@ -361,8 +365,7 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
             CollectorDaemon::run_with_shutdown(cfg, shutdown_tx, shutdown_rx)
         });
 
-        // Wait for initial redemption + batch publication, then push a proactive KV grant renewal
-        // revision and ensure it is redeemed in memory without dropping the stream.
+        // Wait for initial redemption + batch publication.
         timeout(Duration::from_secs(10), async {
             loop {
                 if metrics_stream.info().await?.state.messages >= 1
@@ -375,13 +378,13 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
         })
         .await??;
 
+        let before_renewal_msgs = metrics_stream.info().await?.state.messages;
         desired.revision = 2;
         desired.credential_grant = Some(CredentialGrantRef {
             grant_id: "grant-ai-2".into(),
             secret_ref: Some("cred:synthetic-1".into()),
             purpose: Some("gnmi_subscribe".into()),
             expires_at: Some("2026-12-29T04:45:00Z".into()),
-            redeem_subject: Some(CREDENTIAL_REDEEM_SUBJECT.into()),
         });
         desired_kv
             .put(
@@ -390,14 +393,42 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
             )
             .await?;
 
-        // Wait until metrics + proactive KV grant renewal + TTL revocation event all complete.
+        // Wait for KV grant renewal (call 2), then push a post-renewal update on the SAME stream
+        // and verify only ONE Subscribe RPC occurred across renewal!
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if saw_grant_2.load(Ordering::SeqCst) >= 1 {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await??;
+        let _ = push_tx.send(peer::ai_fabric_sample_notification_with_ts(
+            1_800_000_000_000_009_999,
+            777,
+        ));
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if metrics_stream.info().await?.state.messages > before_renewal_msgs {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await??;
+        assert_eq!(
+            target.subscribe_calls.load(Ordering::SeqCst),
+            1,
+            "in-place credential renewal with unchanged material must keep a single Subscribe stream open"
+        );
+
+        // Wait for proactive timer renewal (call 3) and revocation (call 4).
         timeout(Duration::from_secs(15), async {
             loop {
-                let m_count = metrics_stream.info().await?.state.messages;
                 let e_count = events_stream.info().await?.state.messages;
                 let redeems = redeem_calls.load(Ordering::SeqCst);
-                let g2 = saw_grant_2.load(Ordering::SeqCst);
-                if m_count >= 1 && e_count >= 2 && redeems >= 4 && g2 >= 1 {
+                if e_count >= 2 && redeems >= 4 {
                     break Ok::<_, anyhow::Error>(());
                 }
                 sleep(Duration::from_millis(50)).await;
@@ -534,7 +565,7 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
     install_aws_lc();
     timeout(Duration::from_secs(20), async {
         let broker = Broker::start().await?;
-        let events_stream = broker
+        let mut events_stream = broker
             .js
             .create_stream(stream::Config {
                 name: "events".into(),
@@ -586,19 +617,38 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
             Some("incompatible_capabilities")
         );
 
-        // NATS responder on serviceradar.control.gnmi.probe.<pool_id>.
-        let cfg = DaemonConfig {
+        // Two queue-subscribed replicas on serviceradar.control.gnmi.probe.<pool_id>
+        // ensure each request runs once and emits exactly one OCSF 6007 event.
+        let cfg1 = DaemonConfig {
             pool_id: "pool-p".into(),
-            replica_id: "probe-rep".into(),
+            replica_id: "probe-rep-1".into(),
             ..DaemonConfig::default()
         };
-        let mut sub = broker.client.subscribe(probe_subject("pool-p")).await?;
-        let srv_client = broker.client.clone();
-        let srv = tokio::spawn(async move {
-            for _ in 0..2 {
-                if let Some(msg) = sub.next().await {
-                    handle_probe_message(&cfg, &srv_client, &msg.payload, msg.reply).await;
-                }
+        let cfg2 = DaemonConfig {
+            pool_id: "pool-p".into(),
+            replica_id: "probe-rep-2".into(),
+            ..DaemonConfig::default()
+        };
+        let qgroup = probe_queue_group("pool-p");
+        let mut sub1 = broker
+            .client
+            .queue_subscribe(probe_subject("pool-p"), qgroup.clone())
+            .await?;
+        let mut sub2 = broker
+            .client
+            .queue_subscribe(probe_subject("pool-p"), qgroup)
+            .await?;
+        broker.client.flush().await?;
+        let srv_client1 = broker.client.clone();
+        let srv_client2 = broker.client.clone();
+        let srv1 = tokio::spawn(async move {
+            while let Some(msg) = sub1.next().await {
+                handle_probe_message(&cfg1, &srv_client1, &msg.payload, msg.reply).await;
+            }
+        });
+        let srv2 = tokio::spawn(async move {
+            while let Some(msg) = sub2.next().await {
+                handle_probe_message(&cfg2, &srv_client2, &msg.payload, msg.reply).await;
             }
         });
 
@@ -611,8 +661,6 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
             server_name: Some("localhost".into()),
             credential_grant_id: None,
             ca_pem: Some(good.ca_pem.clone()),
-            client_cert_pem: None,
-            client_key_pem: None,
             timeout_ms: Some(5000),
         };
         let reply = broker
@@ -632,8 +680,6 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
             server_name: Some("localhost".into()),
             credential_grant_id: None,
             ca_pem: Some(bad.ca_pem.clone()),
-            client_cert_pem: None,
-            client_key_pem: None,
             timeout_ms: Some(5000),
         };
         let bad_reply = broker
@@ -645,7 +691,20 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
             .await?;
         let bad_decoded: CapabilitiesReport = serde_json::from_slice(&bad_reply.payload)?;
         assert!(!bad_decoded.supported);
-        srv.await?;
+        sleep(Duration::from_millis(50)).await;
+        srv1.abort();
+        srv2.abort();
+
+        // Standalone CLI probe path also emits OCSF 6007 via run_probe_and_emit.
+        let cli_cfg = DaemonConfig {
+            pool_id: "pool-p".into(),
+            replica_id: "cli-probe-rep".into(),
+            ..DaemonConfig::default()
+        };
+        let cli_report = run_probe_and_emit(&cli_cfg, &broker.client, &req).await;
+        assert!(cli_report.supported);
+        broker.client.flush().await?;
+        assert_eq!(events_stream.info().await?.state.messages, 3);
 
         // Verify OCSF 600702 (Completed) & 600706 (Error) events with UUIDv7, observables, and gnmi-capabilities log_provider.
         let raw = events_stream.get_raw_message(1).await?;
@@ -738,9 +797,14 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         let issuer = Issuer::from_params(&ca_params, &ca_key);
 
         let srv_key = KeyPair::generate()?;
-        let srv_cert = CertificateParams::new(vec!["localhost".into()])?.signed_by(&srv_key, &issuer)?;
+        let srv_cert =
+            CertificateParams::new(vec!["localhost".into()])?.signed_by(&srv_key, &issuer)?;
         let cli_key = KeyPair::generate()?;
-        let cli_cert = CertificateParams::new(vec!["switch-dialout.local".into()])?.signed_by(&cli_key, &issuer)?;
+        let cli_cert = CertificateParams::new(vec!["leaf01.tunnel.example.com".into()])?
+            .signed_by(&cli_key, &issuer)?;
+        let other_key = KeyPair::generate()?;
+        let other_cert = CertificateParams::new(vec!["other-leaf.tunnel.example.com".into()])?
+            .signed_by(&other_key, &issuer)?;
 
         let dialout_tls = DialOutTlsConfig {
             client_ca_pem: ca_cert.pem().into_bytes(),
@@ -843,8 +907,68 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         }
         assert!(worker_rx.try_recv().is_err());
 
-        // 2. Grant local lease ownership -> Add + Remove cleans pending session without leaking!
-        lease_mask.set(block);
+        // 2. Unauthorized client cert signed by same CA is rejected on Register even when leased.
+        lease_mask.set_for(block, Duration::from_secs(30));
+        let other_tls = ClientTlsConfig::new()
+            .domain_name("localhost")
+            .ca_certificate(Certificate::from_pem(ca_cert.pem()))
+            .identity(Identity::from_pem(
+                other_cert.pem(),
+                other_key.serialize_pem(),
+            ));
+        let other_ch: Channel = Endpoint::from_shared(format!("https://{listener_addr}"))?
+            .tls_config(other_tls)?
+            .connect()
+            .await?;
+        let mut other_client = TunnelClient::new(other_ch);
+        let (oreg_tx, oreg_rx) = mpsc::channel::<RegisterOp>(8);
+        let mut oreg_stream = other_client
+            .register(ReceiverStream::new(oreg_rx))
+            .await?
+            .into_inner();
+        oreg_tx
+            .send(RegisterOp {
+                registration: Some(Registration::Target(Target {
+                    op: TargetOp::Add as i32,
+                    accept: false,
+                    target: tunnel_target_id.into(),
+                    target_type: "GNMI_GNOI".into(),
+                    error: String::new(),
+                })),
+            })
+            .await?;
+        let oresp = oreg_stream.message().await?.expect("unauth target resp");
+        match oresp.registration {
+            Some(Registration::Target(t)) => {
+                assert!(!t.accept, "wrong SAN peer must be rejected")
+            }
+            other => panic!("unexpected registration {other:?}"),
+        }
+
+        // 2b. Expired lease rejects registration even without explicit clear().
+        lease_mask.set_for(block, Duration::from_millis(10));
+        sleep(Duration::from_millis(25)).await;
+        reg_tx
+            .send(RegisterOp {
+                registration: Some(Registration::Target(Target {
+                    op: TargetOp::Add as i32,
+                    accept: false,
+                    target: tunnel_target_id.into(),
+                    target_type: "GNMI_GNOI".into(),
+                    error: String::new(),
+                })),
+            })
+            .await?;
+        let exp_resp = reg_stream.message().await?.expect("expired lease resp");
+        match exp_resp.registration {
+            Some(Registration::Target(t)) => {
+                assert!(!t.accept, "expired block lease must reject dial-out")
+            }
+            other => panic!("unexpected registration {other:?}"),
+        }
+
+        // 2c. Deleting desired target between Register and Tunnel fails closed on Tunnel.
+        lease_mask.set_for(block, Duration::from_secs(30));
         reg_tx
             .send(RegisterOp {
                 registration: Some(Registration::Target(Target {
@@ -857,19 +981,24 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
             })
             .await?;
         let _ = reg_stream.message().await?.expect("target accept");
-        let _ = reg_stream.message().await?.expect("session request");
-        reg_tx
-            .send(RegisterOp {
-                registration: Some(Registration::Target(Target {
-                    op: TargetOp::Remove as i32,
-                    accept: false,
-                    target: tunnel_target_id.into(),
-                    target_type: "GNMI_GNOI".into(),
-                    error: String::new(),
-                })),
-            })
-            .await?;
-        sleep(Duration::from_millis(30)).await;
+        let stale_sess = reg_stream.message().await?.expect("session request");
+        let stale_tag = match stale_sess.registration {
+            Some(Registration::Session(s)) => s.tag,
+            other => panic!("expected Session request, got {other:?}"),
+        };
+        target_index.remove_by_key("pool.pool-a.target.dialout-01");
+        let (stx, srx) = mpsc::channel::<Data>(4);
+        stx.send(Data {
+            tag: stale_tag,
+            data: Vec::new(),
+            close: false,
+        })
+        .await?;
+        assert!(
+            tunnel_client.tunnel(ReceiverStream::new(srx)).await.is_err(),
+            "deleted target between Register and Tunnel must fail closed"
+        );
+        target_index.upsert("pool.pool-a.target.dialout-01", &dialout_desired);
 
         // 3. Re-add on lease owner -> Session tag issued -> open Tunnel -> resolved device_uid + reverse Subscribe!
         reg_tx
@@ -1024,4 +1153,361 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
 
 fn tunnel_client_channel(ch: Channel) -> Channel {
     ch
+}
+
+#[tokio::test]
+async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotation() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(25), async {
+        let broker = Broker::start().await?;
+        let mut metrics_stream = broker
+            .js
+            .create_stream(stream::Config {
+                name: "metrics".into(),
+                subjects: vec!["metrics.v1.*.gnmi.>".into()],
+                ..Default::default()
+            })
+            .await?;
+        let _events_stream = broker
+            .js
+            .create_stream(stream::Config {
+                name: "events".into(),
+                subjects: vec!["events.ocsf.>".into()],
+                ..Default::default()
+            })
+            .await?;
+        let desired_kv = broker
+            .js
+            .create_key_value(kv::Config {
+                bucket: "serviceradar-gnmi-desired".into(),
+                ..Default::default()
+            })
+            .await?;
+        let _lease_kv = broker
+            .js
+            .create_key_value(kv::Config {
+                bucket: "gnmi_block_leases".into(),
+                ..Default::default()
+            })
+            .await?;
+
+        let cert_dir = tempfile::tempdir()?;
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate()?;
+        let ca_cert = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::from_params(&ca_params, &ca_key);
+
+        let srv_key = KeyPair::generate()?;
+        let srv_cert =
+            CertificateParams::new(vec!["localhost".into()])?.signed_by(&srv_key, &issuer)?;
+        let cli_key = KeyPair::generate()?;
+        let cli_cert = CertificateParams::new(vec!["leaf-worker.tunnel.example.com".into()])?
+            .signed_by(&cli_key, &issuer)?;
+
+        let ca_path = cert_dir.path().join("ca.pem");
+        let srv_cert_path = cert_dir.path().join("srv.pem");
+        let srv_key_path = cert_dir.path().join("srv.key");
+        std::fs::write(&ca_path, ca_cert.pem())?;
+        std::fs::write(&srv_cert_path, srv_cert.pem())?;
+        std::fs::write(&srv_key_path, srv_key.serialize_pem())?;
+
+        let listener_addr = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
+        let dev_uid = "sr:synthetic-dialout-worker-01";
+        let tunnel_target_id = "leaf-worker.tunnel.example.com";
+
+        let mut desired = DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
+            revision: 1,
+            pool_id: "pool-d".into(),
+            partition_id: "rack.d".into(),
+            device_uid: dev_uid.into(),
+            connection_mode: TargetConnectMode::DialOutGrpctunnel,
+            endpoint: String::new(),
+            server_name: None,
+            tunnel_target_id: Some(tunnel_target_id.into()),
+            tls: None,
+            ca_pem: None,
+            profile: DesiredProfile {
+                preset: Some(ProfilePreset::AiFabricFull),
+                max_points: Some(16),
+                max_age_ms: Some(50),
+                ..Default::default()
+            },
+            block_id: Some(block_for_device(dev_uid)),
+            enabled: true,
+            credential_grant: Some(CredentialGrantRef {
+                grant_id: "grant-do-1".into(),
+                secret_ref: Some("cred:do-1".into()),
+                purpose: Some("gnmi_subscribe".into()),
+                expires_at: None,
+            }),
+        };
+        desired_kv
+            .put(
+                "pool.pool-d.target.dialout-worker-01",
+                serde_json::to_vec(&desired)?.into(),
+            )
+            .await?;
+
+        // Mock credential responder that rotates password on grant-do-2 to trigger Subscribe reopen on live tunnel.
+        let mut redeem_sub = broker.client.subscribe(CREDENTIAL_REDEEM_SUBJECT).await?;
+        let nats_srv = broker.client.clone();
+        let redeem_task = tokio::spawn(async move {
+            while let Some(msg) = redeem_sub.next().await {
+                let req_json: serde_json::Value =
+                    serde_json::from_slice(&msg.payload).expect("redeem JSON");
+                let grant_id = req_json["grant_id"].as_str().unwrap_or_default().to_owned();
+                let pass = if grant_id == "grant-do-2" {
+                    "rotated-secret-pw"
+                } else {
+                    "initial-secret-pw"
+                };
+                let resp = RedeemedCredential {
+                    ok: Some(true),
+                    schema: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+                    grant_id: Some(grant_id),
+                    device_uid: Some(dev_uid.into()),
+                    endpoint: Some(String::new()),
+                    expires_at: None,
+                    username: Some("netops".into()),
+                    password: Some(pass.into()),
+                    token: None,
+                    client_cert_ref: None,
+                    tls_server_name: None,
+                    verify_tls: Some(true),
+                    client_cert_pem: None,
+                    client_key_pem: None,
+                    ca_pem: None,
+                    expires_at_unix_ms: 0,
+                    ttl_ms: Some(10_000),
+                    revoked: false,
+                    error: None,
+                };
+                if let Some(reply) = msg.reply {
+                    let _ = nats_srv
+                        .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                        .await;
+                }
+            }
+        });
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let shutdown_ctrl = shutdown_tx.clone();
+        let cfg = DaemonConfig {
+            pool_id: "pool-d".into(),
+            replica_id: "collector-d1".into(),
+            nats_url: format!("nats://{}", broker.addr),
+            desired_bucket: "serviceradar-gnmi-desired".into(),
+            lease_bucket: "gnmi_block_leases".into(),
+            metrics_stream: "metrics".into(),
+            partition: "rack.d".into(),
+            workers: 1,
+            dialout_listen_addr: Some(listener_addr),
+            dialout_ca_file: Some(ca_path.to_string_lossy().into_owned()),
+            dialout_cert_file: Some(srv_cert_path.to_string_lossy().into_owned()),
+            dialout_key_file: Some(srv_key_path.to_string_lossy().into_owned()),
+            lease_ttl: Duration::from_secs(10),
+            lease_renew_interval: Duration::from_secs(2),
+            shutdown_drain_timeout: Duration::from_secs(3),
+            self_telemetry_interval: Duration::from_secs(30),
+            ..DaemonConfig::default()
+        };
+        let daemon_handle = std::thread::spawn(move || {
+            CollectorDaemon::run_with_shutdown(cfg, shutdown_tx, shutdown_rx)
+        });
+
+        // Connect switch mTLS client once listener is up and lease is acquired.
+        let client_tls = ClientTlsConfig::new()
+            .domain_name("localhost")
+            .ca_certificate(Certificate::from_pem(ca_cert.pem()))
+            .identity(Identity::from_pem(cli_cert.pem(), cli_key.serialize_pem()));
+        let tunnel_ch: Channel = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(ch) = Endpoint::from_shared(format!("https://{listener_addr}"))?
+                    .tls_config(client_tls.clone())?
+                    .connect()
+                    .await
+                {
+                    break Ok::<_, anyhow::Error>(ch);
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+
+        let mut tunnel_client = TunnelClient::new(tunnel_ch);
+        let (reg_tx, reg_rx) = mpsc::channel::<RegisterOp>(16);
+        let mut reg_stream = tunnel_client
+            .register(ReceiverStream::new(reg_rx))
+            .await?
+            .into_inner();
+
+        let tag = timeout(Duration::from_secs(10), async {
+            loop {
+                reg_tx
+                    .send(RegisterOp {
+                        registration: Some(Registration::Target(Target {
+                            op: TargetOp::Add as i32,
+                            accept: false,
+                            target: tunnel_target_id.into(),
+                            target_type: "GNMI_GNOI".into(),
+                            error: String::new(),
+                        })),
+                    })
+                    .await?;
+                let resp = reg_stream.message().await?.expect("register resp");
+                if let Some(Registration::Target(t)) = resp.registration
+                    && t.accept
+                {
+                    let sess = reg_stream.message().await?.expect("session resp");
+                    if let Some(Registration::Session(s)) = sess.registration {
+                        break Ok::<_, anyhow::Error>(s.tag);
+                    }
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await??;
+
+        let (data_tx, data_rx) = mpsc::channel::<Data>(64);
+        data_tx
+            .send(Data {
+                tag,
+                data: Vec::new(),
+                close: false,
+            })
+            .await?;
+        let mut tunnel_data_stream = tunnel_client
+            .tunnel(ReceiverStream::new(data_rx))
+            .await?
+            .into_inner();
+
+        let (switch_io, bridge_io) = tokio::io::duplex(256 * 1024);
+        let bridge_handle = tokio::spawn(async move {
+            let (mut reader, mut writer) = tokio::io::split(bridge_io);
+            let mut buf = vec![0u8; 16 * 1024];
+            loop {
+                tokio::select! {
+                    msg = tunnel_data_stream.message() => match msg {
+                        Ok(Some(d)) => {
+                            if !d.data.is_empty() && writer.write_all(&d.data).await.is_err() {
+                                break;
+                            }
+                            if d.close {
+                                let _ = writer.shutdown().await;
+                                break;
+                            }
+                        }
+                        _ => break,
+                    },
+                    n = reader.read(&mut buf) => match n {
+                        Ok(0) | Err(_) => {
+                            let _ = data_tx.send(Data { tag, data: Vec::new(), close: true }).await;
+                            break;
+                        }
+                        Ok(n) => {
+                            if data_tx.send(Data { tag, data: buf[..n].to_vec(), close: false }).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let sub_calls = Arc::new(AtomicUsize::new(0));
+        let sub_calls_srv = Arc::clone(&sub_calls);
+        let gnmi_srv_task = tokio::spawn(async move {
+            struct DuplexConn(tokio::io::DuplexStream);
+            impl tonic::transport::server::Connected for DuplexConn {
+                type ConnectInfo = ();
+                fn connect_info(&self) -> Self::ConnectInfo {}
+            }
+            impl tokio::io::AsyncRead for DuplexConn {
+                fn poll_read(
+                    mut self: std::pin::Pin<&mut Self>,
+                    cx: &mut std::task::Context<'_>,
+                    buf: &mut tokio::io::ReadBuf<'_>,
+                ) -> std::task::Poll<std::io::Result<()>> {
+                    std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+                }
+            }
+            impl tokio::io::AsyncWrite for DuplexConn {
+                fn poll_write(
+                    mut self: std::pin::Pin<&mut Self>,
+                    cx: &mut std::task::Context<'_>,
+                    buf: &[u8],
+                ) -> std::task::Poll<std::io::Result<usize>> {
+                    std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+                }
+                fn poll_flush(
+                    mut self: std::pin::Pin<&mut Self>,
+                    cx: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<std::io::Result<()>> {
+                    std::pin::Pin::new(&mut self.0).poll_flush(cx)
+                }
+                fn poll_shutdown(
+                    mut self: std::pin::Pin<&mut Self>,
+                    cx: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<std::io::Result<()>> {
+                    std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+                }
+            }
+            let incoming = tokio_stream::once(Ok::<_, std::io::Error>(DuplexConn(switch_io)));
+            let _ = Server::builder()
+                .add_service(peer::make_gnmi_service_counted(
+                    peer::Scenario::AiFabricFull,
+                    sub_calls_srv,
+                ))
+                .serve_with_incoming(incoming)
+                .await;
+        });
+
+        // Wait for initial dial-out Subscribe + metrics storage.
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if sub_calls.load(Ordering::SeqCst) >= 1
+                    && metrics_stream.info().await?.state.messages >= 1
+                {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+
+        // Rotate credential material via KV -> dial-out worker reopens Subscribe on the live tunnel.
+        desired.revision = 2;
+        desired.credential_grant = Some(CredentialGrantRef {
+            grant_id: "grant-do-2".into(),
+            secret_ref: Some("cred:do-2".into()),
+            purpose: Some("gnmi_subscribe".into()),
+            expires_at: None,
+        });
+        desired_kv
+            .put(
+                "pool.pool-d.target.dialout-worker-01",
+                serde_json::to_vec(&desired)?.into(),
+            )
+            .await?;
+
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if sub_calls.load(Ordering::SeqCst) >= 2 {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+
+        let _ = shutdown_ctrl.send(true);
+        let _ = tokio::task::spawn_blocking(move || daemon_handle.join()).await?;
+        gnmi_srv_task.abort();
+        bridge_handle.abort();
+        redeem_task.abort();
+        Ok(())
+    })
+    .await?
 }

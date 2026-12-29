@@ -41,6 +41,7 @@ tower = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 uuid = { workspace = true, features = ["v4"] }
+x509-cert = { workspace = true }
 zeroize = { workspace = true, features = ["alloc", "derive"] }
 
 [build-dependencies]

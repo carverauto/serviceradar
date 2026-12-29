@@ -7099,6 +7099,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "x509-cert 0.3.2",
  "zeroize",
 ]
 

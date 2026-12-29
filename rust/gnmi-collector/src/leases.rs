@@ -102,11 +102,16 @@ pub struct BlockLease {
     pub fencing_token: u64,
     pub revision: u64,
     pub expires_at_unix_ms: u64,
+    pub expires_at_mono: Instant,
 }
 
 impl BlockLease {
     pub fn is_expired_at(&self, now_unix_ms: u64) -> bool {
         now_unix_ms >= self.expires_at_unix_ms
+    }
+
+    pub fn is_expired_now(&self, now_mono: Instant, now_unix_ms: u64) -> bool {
+        now_mono >= self.expires_at_mono || now_unix_ms >= self.expires_at_unix_ms
     }
 }
 
@@ -140,45 +145,71 @@ impl FencingGuard {
     }
 }
 
-/// Lock-free 128-bit atomic bitmask tracking blocks currently held by this replica.
-/// Because each worker thread owns a disjoint set of `block_id % workers == worker_id`,
-/// updating individual bits never contends or loses writes.
-#[derive(Default)]
+/// Lock-free per-block monotonic lease deadline table for all 128 blocks.
+/// Each slot holds `0` when unheld, or `1 + millis_since_base` for the active lease deadline.
 pub struct LeaseOwnershipMask {
-    words: [AtomicU64; 2],
+    base: Instant,
+    deadlines_ms: [AtomicU64; BLOCK_COUNT as usize],
+}
+
+impl Default for LeaseOwnershipMask {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LeaseOwnershipMask {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            base: Instant::now(),
+            deadlines_ms: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
     }
 
     #[inline]
-    pub fn set(&self, block_id: u16) {
-        if block_id < u16::from(BLOCK_COUNT) {
-            let word = usize::from(block_id / 64);
-            let bit = 1u64 << (block_id % 64);
-            self.words[word].fetch_or(bit, Ordering::Release);
+    pub fn set_deadline(&self, block_id: u16, deadline: Instant) {
+        if let Some(slot) = self.deadlines_ms.get(usize::from(block_id)) {
+            let rel_ms = deadline
+                .saturating_duration_since(self.base)
+                .as_millis()
+                .min(u128::from(u64::MAX - 1)) as u64;
+            slot.store(rel_ms + 1, Ordering::Release);
         }
+    }
+
+    #[inline]
+    pub fn set_for(&self, block_id: u16, ttl: Duration) {
+        self.set_deadline(block_id, Instant::now() + ttl);
     }
 
     #[inline]
     pub fn clear(&self, block_id: u16) {
-        if block_id < u16::from(BLOCK_COUNT) {
-            let word = usize::from(block_id / 64);
-            let bit = 1u64 << (block_id % 64);
-            self.words[word].fetch_and(!bit, Ordering::Release);
+        if let Some(slot) = self.deadlines_ms.get(usize::from(block_id)) {
+            slot.store(0, Ordering::Release);
         }
     }
 
     #[inline]
-    pub fn holds(&self, block_id: u16) -> bool {
-        if block_id >= u16::from(BLOCK_COUNT) {
-            return false;
+    pub fn deadline(&self, block_id: u16) -> Option<Instant> {
+        let raw = self
+            .deadlines_ms
+            .get(usize::from(block_id))?
+            .load(Ordering::Acquire);
+        if raw == 0 {
+            return None;
         }
-        let word = usize::from(block_id / 64);
-        let bit = 1u64 << (block_id % 64);
-        (self.words[word].load(Ordering::Acquire) & bit) != 0
+        let dl = self.base + Duration::from_millis(raw - 1);
+        (Instant::now() < dl).then_some(dl)
+    }
+
+    #[inline]
+    pub fn deadline_for_device(&self, device_uid: &str) -> Option<Instant> {
+        self.deadline(block_for_device(device_uid))
+    }
+
+    #[inline]
+    pub fn holds(&self, block_id: u16) -> bool {
+        self.deadline(block_id).is_some()
     }
 
     #[inline]
@@ -305,8 +336,10 @@ impl PoolKvLeaseClient {
 
     pub async fn acquire(&self, block_id: u16) -> Result<BlockLease> {
         let key = block_lease_key(&self.config.pool_id, block_id);
+        let started_mono = Instant::now();
         let now_ms = unix_now_ms();
         let expires_at_unix_ms = now_ms.saturating_add(self.ttl_ms());
+        let expires_at_mono = started_mono + self.config.ttl;
 
         let existing = self.read_entry(&key).await?;
         let (expected_rev, fencing_token) = match existing {
@@ -381,6 +414,7 @@ impl PoolKvLeaseClient {
             fencing_token,
             revision,
             expires_at_unix_ms,
+            expires_at_mono,
         })
     }
 
@@ -392,8 +426,10 @@ impl PoolKvLeaseClient {
             });
         }
         let key = block_lease_key(&self.config.pool_id, lease.block_id);
+        let started_mono = Instant::now();
         let now_ms = unix_now_ms();
         let expires_at_unix_ms = now_ms.saturating_add(self.ttl_ms());
+        let expires_at_mono = started_mono + self.config.ttl;
 
         let record = BlockLeaseRecord {
             block_id: lease.block_id,
@@ -414,6 +450,7 @@ impl PoolKvLeaseClient {
                 fencing_token: lease.fencing_token,
                 revision,
                 expires_at_unix_ms,
+                expires_at_mono,
             }),
             Err(err) if err.kind() == UpdateErrorKind::WrongLastRevision => Err(self
                 .classify_cas_conflict(lease.block_id, &key, lease.fencing_token)
@@ -576,10 +613,11 @@ impl PoolLeaseManager {
     }
 
     pub fn holds_block(&self, block_id: u16) -> bool {
+        let now_mono = Instant::now();
         let now_ms = unix_now_ms();
         self.held
             .get(&block_id)
-            .is_some_and(|lease| !lease.is_expired_at(now_ms))
+            .is_some_and(|lease| !lease.is_expired_now(now_mono, now_ms))
     }
 
     pub fn holds_device(&self, device_uid: &str) -> bool {
@@ -596,11 +634,12 @@ impl PoolLeaseManager {
     }
 
     pub fn prune_expired(&mut self, mask: &LeaseOwnershipMask) -> Vec<u16> {
+        let now_mono = Instant::now();
         let now_ms = unix_now_ms();
         let expired: Vec<u16> = self
             .held
             .iter()
-            .filter_map(|(&id, lease)| lease.is_expired_at(now_ms).then_some(id))
+            .filter_map(|(&id, lease)| lease.is_expired_now(now_mono, now_ms).then_some(id))
             .collect();
         for &id in &expired {
             self.held.remove(&id);
@@ -717,8 +756,9 @@ impl PoolLeaseManager {
                         token = lease.fencing_token,
                         "acquired gNMI block lease"
                     );
+                    let deadline = lease.expires_at_mono;
                     self.held.insert(block_id, lease);
-                    mask.set(block_id);
+                    mask.set_deadline(block_id, deadline);
                     acquired.push(block_id);
                 }
                 Err(LeaseError::Contended { holder, .. }) => {
@@ -769,7 +809,9 @@ impl PoolLeaseManager {
                         mask.clear(block_id);
                         lost.push(block_id);
                     } else {
+                        let deadline = renewed.expires_at_mono;
                         self.held.insert(block_id, renewed);
+                        mask.set_deadline(block_id, deadline);
                     }
                 }
                 Err(err) => {

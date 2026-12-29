@@ -509,3 +509,76 @@ fn rejects_ai_fabric_and_optics_unit_value_and_attribute_violations() {
         assert_rejected(VALID_SUBJECT, &wrap_metric(metric), label);
     }
 }
+
+#[test]
+fn rejects_dimension_placement_trim_and_uniqueness_violations_across_all_maps() {
+    for dim in [
+        "interface",
+        "component",
+        "queue",
+        "channel",
+        "priority",
+        "traffic_class",
+        "worker",
+    ] {
+        let mut m_tag = MetricSpec::mtu("port/1", 1500);
+        m_tag.tags.push((dim, "v1"));
+        assert_rejected(
+            VALID_SUBJECT,
+            &wrap_metric(m_tag),
+            &format!("dimension {dim} in metric tags"),
+        );
+
+        let mut m_meta = MetricSpec::mtu("port/1", 1500);
+        m_meta.meta.push((dim, "v1"));
+        assert_rejected(
+            VALID_SUBJECT,
+            &wrap_metric(m_meta),
+            &format!("dimension {dim} in metric metadata"),
+        );
+
+        let mut pt_meta = PointSpec::valid("port/1", 1500);
+        pt_meta.meta.push((dim, "v1"));
+        let mut m_pmeta = MetricSpec::mtu("port/1", 1500);
+        m_pmeta.points = vec![encode_point(&pt_meta, "1500")];
+        assert_rejected(
+            VALID_SUBJECT,
+            &wrap_metric(m_pmeta),
+            &format!("dimension {dim} in point metadata"),
+        );
+    }
+
+    let mut trim_tag = MetricSpec::mtu("port/1", 1500);
+    trim_tag.tags.push(("custom_dim", " padded "));
+    assert_rejected(
+        VALID_SUBJECT,
+        &wrap_metric(trim_tag),
+        "trim-changing custom metric tag",
+    );
+
+    for (attrs, label) in [
+        (
+            vec![("interface", "port/1"), ("queue", " 3 ")],
+            "trim-changing queue point attr",
+        ),
+        (
+            vec![("interface", "port/1"), ("queue", "3"), ("queue", "4")],
+            "duplicate queue point attr",
+        ),
+        (
+            vec![("interface", "port/1"), ("priority", "*")],
+            "wildcard priority point attr",
+        ),
+    ] {
+        assert_rejected(
+            VALID_SUBJECT,
+            &wrap_metric(MetricSpec::counter_with_unit(
+                "gnmi.qos.ecn_marked",
+                "1",
+                attrs,
+                10,
+            )),
+            label,
+        );
+    }
+}

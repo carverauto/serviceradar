@@ -4,6 +4,7 @@
 use std::{
     collections::VecDeque,
     net::SocketAddr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,14 +21,18 @@ use crate::{
     config::{
         CapabilitiesModel, CapabilitiesReport, CompiledProfile, Event, FailGuard, LeafSelection,
         PendingBatch, SessionConfig, build_request, count_samples, count_updates_in_frame,
-        init_buf_pool, recycle_buffer, sync_sleep, unix_nanos,
+        init_buf_pool, model_matches_interfaces, model_matches_qos, model_matches_transceiver,
+        model_matches_wjh, recycle_buffer, sync_sleep, unix_nanos,
     },
     gnmi::{self, g_nmi_client::GNmiClient},
     grpc_frame::{GrpcAuthMetadata, GrpcFrameReader, open_subscribe_with_auth},
+    leases::LeaseOwnershipMask,
     projection::{self, CompiledVisitOutcome, MAX_FRAME_BYTES, VisitOutcome},
 };
 
 const MAX_CONFIGURED_IN_FLIGHT: usize = 16;
+const MAX_PUBLISH_ATTEMPTS: u8 = 3;
+const DEFAULT_DUPLICATE_WINDOW: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SessionStats {
@@ -140,18 +145,16 @@ pub fn build_capabilities_report(
         .supported_models
         .into_iter()
         .map(|m| {
-            let lower = m.name.to_ascii_lowercase();
-            if lower == "openconfig-interfaces" {
+            if model_matches_interfaces(&m.name) {
                 openconfig_interfaces_supported = true;
             }
-            if lower == "openconfig-qos" || lower.contains("openconfig-qos") {
+            if model_matches_qos(&m.name) {
                 openconfig_qos = true;
             }
-            if lower == "openconfig-platform-transceiver" || lower.contains("platform-transceiver")
-            {
+            if model_matches_transceiver(&m.name) {
                 openconfig_platform_transceiver = true;
             }
-            if lower.contains("what-just-happened") || lower.contains("wjh") {
+            if model_matches_wjh(&m.name) {
                 wjh_supported = true;
             }
             CapabilitiesModel {
@@ -193,12 +196,13 @@ pub struct Subscription {
     generation: u64,
     pending: VecDeque<PendingBatch>,
     queued_events: VecDeque<Event>,
-    inline_buf: BytesMut,
     buf_pool: Vec<BytesMut>,
     buf_cap: usize,
-    deferred_frame: Option<Bytes>,
+    deferred_frame: Option<(Bytes, usize)>,
     deferred_sync: bool,
     pending_gap: Option<Event>,
+    lease_guard: Option<(Arc<LeaseOwnershipMask>, u16)>,
+    duplicate_window: Duration,
     stats: SessionStats,
 }
 
@@ -265,7 +269,7 @@ impl Subscription {
                     && caps
                         .supported_models
                         .iter()
-                        .any(|model| model.name == "openconfig-interfaces"),
+                        .any(|model| model_matches_interfaces(&model.name)),
                 "target lacks PROTO or openconfig-interfaces"
             );
             open_subscribe_with_auth(
@@ -280,7 +284,6 @@ impl Subscription {
         .context("gNMI session setup timed out")??;
 
         let buf_cap = config.profile.batch.max_bytes.max(Route::MAX_BATCH_BYTES);
-        let inline_buf = BytesMut::with_capacity(buf_cap.min(INLINE_PAYLOAD_LIMIT));
         let buf_pool = init_buf_pool(buf_cap, config.profile.max_in_flight);
         Ok(Self {
             frames: Some(frames),
@@ -293,12 +296,13 @@ impl Subscription {
             generation: 1,
             pending: VecDeque::with_capacity(config.profile.max_in_flight),
             queued_events: VecDeque::new(),
-            inline_buf,
             buf_pool,
             buf_cap,
             deferred_frame: None,
             deferred_sync: false,
             pending_gap: None,
+            lease_guard: None,
+            duplicate_window: DEFAULT_DUPLICATE_WINDOW,
             stats: SessionStats::default(),
         })
     }
@@ -360,22 +364,13 @@ impl Subscription {
                 .capabilities(req)
                 .await?
                 .into_inner();
-            ensure!(
-                caps.supported_encodings
-                    .contains(&(gnmi::Encoding::Proto as i32))
-                    && caps
-                        .supported_models
-                        .iter()
-                        .any(|model| model.name == "openconfig-interfaces"),
-                "target lacks PROTO or openconfig-interfaces"
-            );
+            profile.validate_capabilities(&caps)?;
             open_subscribe_with_auth(channel, sub_req, MAX_FRAME_BYTES, auth).await
         })
         .await
         .context("gNMI session setup timed out")??;
 
         let buf_cap = profile.batch.max_bytes.max(Route::MAX_BATCH_BYTES);
-        let inline_buf = BytesMut::with_capacity(buf_cap.min(INLINE_PAYLOAD_LIMIT));
         let buf_pool = init_buf_pool(buf_cap, profile.max_in_flight);
         let max_in_flight = profile.max_in_flight;
         let builder =
@@ -391,14 +386,19 @@ impl Subscription {
             generation: 1,
             pending: VecDeque::with_capacity(max_in_flight),
             queued_events: VecDeque::new(),
-            inline_buf,
             buf_pool,
             buf_cap,
             deferred_frame: None,
             deferred_sync: false,
             pending_gap: None,
+            lease_guard: None,
+            duplicate_window: DEFAULT_DUPLICATE_WINDOW,
             stats: SessionStats::default(),
         })
+    }
+
+    pub fn set_lease_guard(&mut self, lease_mask: Arc<LeaseOwnershipMask>, block_id: u16) {
+        self.lease_guard = Some((lease_mask, block_id));
     }
 
     #[inline]
@@ -414,17 +414,27 @@ impl Subscription {
         }
     }
 
-    /// Close the stream, cancel any in-flight publish tickets, and advance generation.
+    /// Close the stream, cancel any in-flight publish tickets, account for unconfirmed work,
+    /// and advance generation.
     pub fn close(&mut self, publisher: &Publisher) {
         self.frames = None;
         self.deferred_frame = None;
         self.deferred_sync = false;
         self.pending_gap = None;
         self.queued_events.clear();
+        let mut unconfirmed = self.builder.len();
         self.builder.clear();
         while let Some(item) = self.pending.pop_front() {
+            unconfirmed = unconfirmed.saturating_add(item.points);
             publisher.cancel(item.ticket);
             recycle_buffer(&mut self.buf_pool, item.body, self.buf_cap);
+        }
+        if unconfirmed > 0 {
+            self.stats.dropped_points = self
+                .stats
+                .dropped_points
+                .saturating_add(unconfirmed as u64);
+            self.stats.gap_events = self.stats.gap_events.saturating_add(1);
         }
         self.stats.synchronized = false;
         self.generation = self.generation.wrapping_add(1);
@@ -439,9 +449,12 @@ impl Subscription {
         }
         let mut frames = self.frames.take().context("gNMI session closed")?;
         let max_in_flight = self.max_in_flight.min(publisher.capacity().max(1));
+        let lease_guard = self.lease_guard.clone();
+        let duplicate_window = self.duplicate_window;
         let mut guard = FailGuard {
             pending: &mut self.pending,
-            inline_buf: &mut self.inline_buf,
+            builder: &mut self.builder,
+            stats: &mut self.stats,
             buf_pool: &mut self.buf_pool,
             buf_cap: self.buf_cap,
             publisher,
@@ -455,20 +468,26 @@ impl Subscription {
         let ack_sleep = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(ack_sleep);
         let mut ack_armed_at: Option<Instant> = None;
+        let lease_sleep = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(lease_sleep);
+        let mut lease_armed_at: Option<Instant> = None;
 
         let event = 'step: loop {
+            check_lease_authority(&lease_guard)?;
             if !guard.pending.is_empty()
                 && (self.deferred_sync
                     || self.pending_gap.is_some()
                     || !self.queued_events.is_empty()
                     || guard.pending.len() >= max_in_flight)
             {
-                let lat_start = guard.pending.front().map(|p| p.enqueued_at);
-                let ev = guard.wait_oldest().await?;
-                if let Some(st) = lat_start {
-                    self.stats.last_puback_latency_ns =
-                        st.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-                }
+                let ev = wait_or_retry_oldest(
+                    &mut guard,
+                    &self.route,
+                    stream,
+                    &lease_guard,
+                    duplicate_window,
+                )
+                .await?;
                 break 'step ev;
             }
             if let Some(ev) = self.queued_events.pop_front() {
@@ -476,20 +495,20 @@ impl Subscription {
             }
             if self.deferred_sync {
                 self.deferred_sync = false;
-                self.stats.synchronized = true;
+                guard.stats.synchronized = true;
                 break 'step Event::Synchronized;
             }
             if let Some(gap) = self.pending_gap.take() {
                 break 'step gap;
             }
 
-            let frame = if let Some(df) = self.deferred_frame.take() {
+            let (frame, start_idx) = if let Some(df) = self.deferred_frame.take() {
                 df
             } else {
-                let flush_dl = self
+                let flush_dl = guard
                     .builder
                     .first_instant()
-                    .map(|inst| inst + self.builder.max_age());
+                    .map(|inst| inst + guard.builder.max_age());
                 sync_sleep(flush_sleep.as_mut(), &mut flush_armed_at, flush_dl);
                 let ack_info = guard
                     .pending
@@ -501,74 +520,122 @@ impl Subscription {
                     &mut ack_armed_at,
                     ack_info.map(|(_, dl)| dl),
                 );
+                let lease_dl = lease_guard_deadline(&lease_guard)?;
+                sync_sleep(lease_sleep.as_mut(), &mut lease_armed_at, lease_dl);
+
                 let next_event = tokio::select! {
                     biased;
+                    _ = &mut lease_sleep, if lease_armed_at.is_some() => {
+                        if lease_guard_deadline(&lease_guard)?.is_none() {
+                            return Err(anyhow::anyhow!("block lease expired"));
+                        }
+                        continue 'step;
+                    }
                     ack = std::future::poll_fn(|cx| publisher.poll_ack(ack_ticket.expect("checked"), cx)),
                         if ack_ticket.is_some() => {
-                        let ack = ack.map_err(anyhow::Error::msg)?;
-                        let item = guard.pending.pop_front().expect("checked non-empty");
-                        self.stats.last_puback_latency_ns =
-                            item.enqueued_at.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-                        recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
-                        break 'step Event::Stored {
-                            sequence: ack.sequence,
-                            points: item.points,
-                        };
+                        match ack {
+                            Ok(ack) => {
+                                let item = guard.pending.pop_front().expect("checked non-empty");
+                                guard.stats.last_puback_latency_ns =
+                                    item.enqueued_at.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                                recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
+                                break 'step Event::Stored {
+                                    sequence: ack.sequence,
+                                    points: item.points,
+                                };
+                            }
+                            Err(err) => {
+                                retry_front_or_fail(
+                                    &mut guard,
+                                    &self.route,
+                                    stream,
+                                    &lease_guard,
+                                    duplicate_window,
+                                    err,
+                                )
+                                .await?;
+                                continue 'step;
+                            }
+                        }
                     }
                     _ = &mut ack_sleep, if ack_ticket.is_some() => {
-                        return Err(anyhow::anyhow!("publish timed out"));
+                        retry_front_or_fail(
+                            &mut guard,
+                            &self.route,
+                            stream,
+                            &lease_guard,
+                            duplicate_window,
+                            PublishError::Timeout,
+                        )
+                        .await?;
+                        continue 'step;
                     }
-                    res = frames.message() => Some(res?.context("gNMI stream ended")?),
-                    _ = &mut flush_sleep, if flush_armed_at.is_some() => None,
+                    res = frames.message() => {
+                        if let Some(ticket) = ack_ticket {
+                            publisher.release_owner(ticket);
+                        }
+                        Some(res?.context("gNMI stream ended")?)
+                    }
+                    _ = &mut flush_sleep, if flush_armed_at.is_some() => {
+                        if let Some(ticket) = ack_ticket {
+                            publisher.release_owner(ticket);
+                        }
+                        None
+                    }
                 };
                 match next_event {
-                    Some(frame) => frame,
+                    Some(frame) => (frame, 0usize),
                     None => {
-                        // Internal flush timer: keep `frames` open, flush & confirm promptly.
+                        check_lease_authority(&lease_guard)?;
                         enqueue_batch(
-                            &mut self.builder,
                             &self.route,
                             &mut self.id_gen,
                             &mut guard,
                             stream,
+                            &lease_guard,
                         )
                         .await?;
-                        let lat_start = guard.pending.front().map(|p| p.enqueued_at);
-                        let ev = guard.wait_oldest().await?;
-                        if let Some(st) = lat_start {
-                            self.stats.last_puback_latency_ns =
-                                st.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-                        }
+                        let ev = wait_or_retry_oldest(
+                            &mut guard,
+                            &self.route,
+                            stream,
+                            &lease_guard,
+                            duplicate_window,
+                        )
+                        .await?;
                         break 'step ev;
                     }
                 }
             };
 
-            let started_empty = self.builder.is_empty();
+            let is_atomic = projection::notification_is_atomic(&frame).map_err(anyhow::Error::msg)?;
+            let started_empty = guard.builder.is_empty();
             let (batch_received_ns, batch_received_inst) = if started_empty {
                 (unix_nanos()?, Instant::now())
             } else {
-                (0, self.builder.first_instant().expect("non-empty batch"))
+                (0, guard.builder.first_instant().expect("non-empty batch"))
             };
-            let cp = self.builder.begin_group();
-            let mut push_err: Option<BatchPushError> = None;
+            let cp = guard.builder.begin_group();
+            let ev_cp = self.queued_events.len();
+            let mut push_err: Option<(usize, BatchPushError)> = None;
 
             let outcome_sync = if let Some(compiled) = &self.compiled_profile {
-                let outcome = projection::visit_compiled(
+                let outcome = projection::visit_compiled_from(
                     &frame,
                     compiled,
-                    &mut |sample| {
-                        if let Err(err) = self.builder.push_mapped_validated_at(
+                    start_idx,
+                    &mut |idx, sample| {
+                        if let Err(err) = guard.builder.push_mapped_validated_at(
                             &sample,
                             batch_received_ns,
                             batch_received_inst,
                         ) {
-                            push_err = Some(err);
+                            push_err = Some((idx, err));
                             return Err("batch push deferred");
                         }
                         Ok(())
                     },
-                    &mut |ev| {
+                    &mut |_idx, ev| {
                         let val_str = match ev.value {
                             projection::EventValue::Text(s) => s.to_owned(),
                             projection::EventValue::Uint64(u) => u.to_string(),
@@ -588,9 +655,6 @@ impl Subscription {
                         Ok(())
                     },
                 );
-                if push_err.is_some() {
-                    self.queued_events.clear();
-                }
                 match outcome {
                     Ok(CompiledVisitOutcome::Sync) => Ok(true),
                     Ok(CompiledVisitOutcome::Notification { .. }) => Ok(false),
@@ -598,16 +662,16 @@ impl Subscription {
                 }
             } else {
                 let leaves = self.legacy_leaves;
-                let outcome = projection::visit(&frame, &mut |sample| {
+                let outcome = projection::visit_from(&frame, start_idx, &mut |idx, sample| {
                     if !leaves.allows(sample.leaf) {
                         return Err("unrequested leaf");
                     }
-                    if let Err(err) = self.builder.push_validated_at(
+                    if let Err(err) = guard.builder.push_validated_at(
                         sample,
                         batch_received_ns,
                         batch_received_inst,
                     ) {
-                        push_err = Some(err);
+                        push_err = Some((idx, err));
                         return Err("batch push deferred");
                     }
                     Ok(())
@@ -619,69 +683,125 @@ impl Subscription {
                 }
             };
 
-            if let Some(err) = push_err {
-                self.builder.rollback_group(cp);
-                match err {
-                    BatchPushError::Full if !started_empty => {
-                        self.deferred_frame = Some(frame);
-                        enqueue_batch(
-                            &mut self.builder,
-                            &self.route,
-                            &mut self.id_gen,
-                            &mut guard,
-                            stream,
-                        )
-                        .await?;
-                        continue 'step;
-                    }
-                    BatchPushError::Full | BatchPushError::Oversized => {
-                        let dropped = if self.compiled_profile.is_some() {
-                            count_updates_in_frame(&frame)
-                        } else {
-                            count_samples(&frame)
-                        };
-                        self.stats.dropped_points =
-                            self.stats.dropped_points.saturating_add(dropped as u64);
-                        self.stats.gap_events = self.stats.gap_events.saturating_add(1);
-                        let gap = Event::Gap {
-                            dropped_points: dropped,
-                            reason: if matches!(err, BatchPushError::Full) {
-                                "atomic notification exceeds batch limit"
-                            } else {
-                                "sample exceeds batch limit"
-                            },
-                        };
-                        if !guard.pending.is_empty() {
-                            self.pending_gap = Some(gap);
-                            let ev = guard.wait_oldest().await?;
-                            break 'step ev;
+            if let Some((err_idx, err)) = push_err {
+                if is_atomic {
+                    guard.builder.rollback_group(cp);
+                    self.queued_events.truncate(ev_cp);
+                    match err {
+                        BatchPushError::Full if !started_empty => {
+                            self.deferred_frame = Some((frame, 0));
+                            enqueue_batch(
+                                &self.route,
+                                &mut self.id_gen,
+                                &mut guard,
+                                stream,
+                                &lease_guard,
+                            )
+                            .await?;
+                            continue 'step;
                         }
-                        break 'step gap;
+                        BatchPushError::Full | BatchPushError::Oversized => {
+                            let dropped = if self.compiled_profile.is_some() {
+                                count_updates_in_frame(&frame)
+                            } else {
+                                count_samples(&frame)
+                            };
+                            guard.stats.dropped_points =
+                                guard.stats.dropped_points.saturating_add(dropped as u64);
+                            guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
+                            let gap = Event::Gap {
+                                dropped_points: dropped,
+                                reason: if matches!(err, BatchPushError::Full) {
+                                    "atomic notification exceeds batch limit"
+                                } else {
+                                    "sample exceeds batch limit"
+                                },
+                            };
+                            if !guard.pending.is_empty() {
+                                self.pending_gap = Some(gap);
+                                let ev = wait_or_retry_oldest(
+                                    &mut guard,
+                                    &self.route,
+                                    stream,
+                                    &lease_guard,
+                                    duplicate_window,
+                                )
+                                .await?;
+                                break 'step ev;
+                            }
+                            break 'step gap;
+                        }
+                        BatchPushError::Invalid(reason) => return Err(anyhow::Error::msg(reason)),
                     }
-                    BatchPushError::Invalid(reason) => return Err(anyhow::Error::msg(reason)),
+                } else {
+                    match err {
+                        BatchPushError::Full => {
+                            self.deferred_frame = Some((frame, err_idx));
+                            enqueue_batch(
+                                &self.route,
+                                &mut self.id_gen,
+                                &mut guard,
+                                stream,
+                                &lease_guard,
+                            )
+                            .await?;
+                            continue 'step;
+                        }
+                        BatchPushError::Oversized => {
+                            let total = count_updates_in_frame(&frame);
+                            if err_idx + 1 < total {
+                                self.deferred_frame = Some((frame, err_idx + 1));
+                            }
+                            guard.stats.dropped_points =
+                                guard.stats.dropped_points.saturating_add(1);
+                            guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
+                            let gap = Event::Gap {
+                                dropped_points: 1,
+                                reason: "sample exceeds batch limit",
+                            };
+                            if !guard.pending.is_empty() {
+                                self.pending_gap = Some(gap);
+                                let ev = wait_or_retry_oldest(
+                                    &mut guard,
+                                    &self.route,
+                                    stream,
+                                    &lease_guard,
+                                    duplicate_window,
+                                )
+                                .await?;
+                                break 'step ev;
+                            }
+                            if !self.queued_events.is_empty() {
+                                self.pending_gap = Some(gap);
+                                break 'step self.queued_events.pop_front().expect("checked");
+                            }
+                            break 'step gap;
+                        }
+                        BatchPushError::Invalid(reason) => return Err(anyhow::Error::msg(reason)),
+                    }
                 }
             }
 
             let is_sync = outcome_sync.map_err(anyhow::Error::msg)?;
             if is_sync {
-                if !self.builder.is_empty() {
+                if !guard.builder.is_empty() {
                     enqueue_batch(
-                        &mut self.builder,
                         &self.route,
                         &mut self.id_gen,
                         &mut guard,
                         stream,
+                        &lease_guard,
                     )
                     .await?;
                 }
                 self.deferred_sync = true;
-            } else if self.builder.len() >= self.builder.max_points() {
+            } else if guard.builder.len() >= guard.builder.max_points() {
                 enqueue_batch(
-                    &mut self.builder,
                     &self.route,
                     &mut self.id_gen,
                     &mut guard,
                     stream,
+                    &lease_guard,
                 )
                 .await?;
             }
@@ -693,23 +813,69 @@ impl Subscription {
     }
 }
 
-async fn enqueue_owned(
-    guard: &mut FailGuard<'_>,
+#[inline]
+fn check_lease_authority(lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>) -> Result<()> {
+    if let Some((mask, block_id)) = lease_guard
+        && !mask.holds(*block_id)
+    {
+        return Err(anyhow::anyhow!("block lease expired or revoked"));
+    }
+    Ok(())
+}
+
+#[inline]
+fn lease_guard_deadline(
+    lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
+) -> Result<Option<Instant>> {
+    let Some((mask, block_id)) = lease_guard else {
+        return Ok(None);
+    };
+    let Some(dl) = mask.deadline(*block_id) else {
+        return Err(anyhow::anyhow!("block lease expired or revoked"));
+    };
+    Ok(Some(dl))
+}
+
+#[inline]
+fn is_retryable_publish_error(err: &PublishError) -> bool {
+    matches!(
+        err,
+        PublishError::Timeout | PublishError::Disconnected | PublishError::Io(_)
+    )
+}
+
+async fn enqueue_frozen(
+    publisher: &Publisher,
     subject: &[u8],
     stream: &[u8],
     msg_id: &[u8],
-    body: Bytes,
-    hdr_bound: usize,
-) -> Result<(PublishTicket, Option<Bytes>)> {
+    body: &Bytes,
+    lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
+) -> Result<PublishTicket> {
+    check_lease_authority(lease_guard)?;
+    let hdr_bound = publisher.header_overhead_bound(subject.len(), stream.len(), msg_id.len());
+    if body.len() <= INLINE_PAYLOAD_LIMIT {
+        let needed = body.len().saturating_add(hdr_bound);
+        loop {
+            check_lease_authority(lease_guard)?;
+            match publisher.enqueue_slice(subject, stream, None, msg_id, body) {
+                Ok(ticket) => return Ok(ticket),
+                Err(PublishError::QueueFull) => match publisher.wait_capacity(needed).await {
+                    Ok(()) => {}
+                    Err(PublishError::PayloadTooLarge) => break,
+                    Err(err) => return Err(anyhow::Error::msg(err)),
+                },
+                Err(PublishError::PayloadTooLarge) => break,
+                Err(err) => return Err(anyhow::Error::msg(err)),
+            }
+        }
+    }
     loop {
-        match guard
-            .publisher
-            .enqueue(subject, stream, None, msg_id, body.clone())
-        {
-            Ok(ticket) => return Ok((ticket, Some(body))),
+        check_lease_authority(lease_guard)?;
+        match publisher.enqueue(subject, stream, None, msg_id, body.clone()) {
+            Ok(ticket) => return Ok(ticket),
             Err(PublishError::QueueFull) => {
-                guard
-                    .publisher
+                publisher
                     .wait_capacity(hdr_bound)
                     .await
                     .map_err(anyhow::Error::msg)?;
@@ -719,88 +885,166 @@ async fn enqueue_owned(
     }
 }
 
+async fn retry_front_or_fail(
+    guard: &mut FailGuard<'_>,
+    route: &Route,
+    stream: &str,
+    lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
+    duplicate_window: Duration,
+    err: PublishError,
+) -> Result<()> {
+    let front_ticket = guard.pending.front().expect("checked non-empty").ticket;
+    guard.publisher.cancel(front_ticket);
+
+    if !is_retryable_publish_error(&err) {
+        return Err(anyhow::Error::msg(err));
+    }
+    check_lease_authority(lease_guard)?;
+
+    let can_retry = {
+        let item = guard.pending.front().expect("checked non-empty");
+        item.attempts < MAX_PUBLISH_ATTEMPTS && item.first_enqueued_at.elapsed() < duplicate_window
+    };
+    if !can_retry {
+        return Err(anyhow::Error::msg(err));
+    }
+
+    if matches!(err, PublishError::Disconnected | PublishError::Io(_)) {
+        guard
+            .publisher
+            .reconnect()
+            .await
+            .map_err(anyhow::Error::msg)?;
+        check_lease_authority(lease_guard)?;
+    }
+
+    let (body, msg_id, msg_id_len) = {
+        let item = guard.pending.front().expect("checked non-empty");
+        (item.body.clone(), item.msg_id, item.msg_id_len)
+    };
+    let ticket = enqueue_frozen(
+        guard.publisher,
+        route.subject_bytes(),
+        stream.as_bytes(),
+        &msg_id[..usize::from(msg_id_len)],
+        &body,
+        lease_guard,
+    )
+    .await?;
+
+    let item = guard.pending.front_mut().expect("checked non-empty");
+    item.ticket = ticket;
+    item.enqueued_at = Instant::now();
+    item.attempts = item.attempts.saturating_add(1);
+    Ok(())
+}
+
+async fn wait_or_retry_oldest(
+    guard: &mut FailGuard<'_>,
+    route: &Route,
+    stream: &str,
+    lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
+    duplicate_window: Duration,
+) -> Result<Event> {
+    loop {
+        check_lease_authority(lease_guard)?;
+        let (ticket, enqueued_at) = {
+            let item = guard.pending.front().expect("checked non-empty");
+            (item.ticket, item.enqueued_at)
+        };
+        let ack_dl = enqueued_at + guard.publisher.ack_timeout();
+        let wait_dl = match lease_guard_deadline(lease_guard)? {
+            Some(lease_dl) => ack_dl.min(lease_dl),
+            None => ack_dl,
+        };
+        let ack_fut = std::future::poll_fn(|cx| guard.publisher.poll_ack(ticket, cx));
+        let wait_res = tokio::time::timeout_at(wait_dl.into(), ack_fut).await;
+        match wait_res {
+            Ok(Ok(ack)) => {
+                let item = guard.pending.pop_front().expect("checked non-empty");
+                guard.stats.last_puback_latency_ns =
+                    item.enqueued_at.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
+                return Ok(Event::Stored {
+                    sequence: ack.sequence,
+                    points: item.points,
+                });
+            }
+            Ok(Err(err)) => {
+                retry_front_or_fail(guard, route, stream, lease_guard, duplicate_window, err)
+                    .await?;
+            }
+            Err(_) => {
+                check_lease_authority(lease_guard)?;
+                retry_front_or_fail(
+                    guard,
+                    route,
+                    stream,
+                    lease_guard,
+                    duplicate_window,
+                    PublishError::Timeout,
+                )
+                .await?;
+            }
+        }
+    }
+}
+
 async fn enqueue_batch(
-    builder: &mut BatchBuilder,
     route: &Route,
     id_gen: &mut IngressIdGenerator,
     guard: &mut FailGuard<'_>,
     stream: &str,
+    lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
 ) -> Result<()> {
+    check_lease_authority(lease_guard)?;
     let mut id_buf = [0u8; 32];
-    let msg_id = id_gen.next_into(&mut id_buf);
+    let msg_id_len = id_gen.next_into(&mut id_buf).len();
+    let msg_id_str = std::str::from_utf8(&id_buf[..msg_id_len]).expect("ASCII ingress ID");
     let emitted_ns = unix_nanos()?;
     let subject = route.subject_bytes();
     let stream_bytes = stream.as_bytes();
-    let msg_id_bytes = msg_id.as_bytes();
-    let mut pooled = (guard.buf_cap > INLINE_PAYLOAD_LIMIT).then(|| {
-        guard
-            .buf_pool
-            .pop()
-            .unwrap_or_else(|| BytesMut::with_capacity(guard.buf_cap))
-    });
-    let points = {
-        let out = pooled.as_mut().unwrap_or(&mut *guard.inline_buf);
-        builder
-            .finish_validated(route, msg_id, emitted_ns, out)
-            .map_err(anyhow::Error::msg)?
-    };
-    let len = pooled
-        .as_ref()
-        .map_or(guard.inline_buf.len(), BytesMut::len);
-    let hdr_bound = guard.publisher.header_overhead_bound(
-        subject.len(),
-        stream_bytes.len(),
-        msg_id_bytes.len(),
-    );
-    let inline_ticket = if len <= INLINE_PAYLOAD_LIMIT {
-        let needed = len.saturating_add(hdr_bound);
-        loop {
-            let slice: &[u8] = pooled.as_deref().unwrap_or(guard.inline_buf);
-            match guard
-                .publisher
-                .enqueue_slice(subject, stream_bytes, None, msg_id_bytes, slice)
-            {
-                Ok(ticket) => {
-                    if let Some(mut buf) = pooled.take() {
-                        buf.clear();
-                        if guard.buf_pool.len() < guard.buf_pool.capacity() {
-                            guard.buf_pool.push(buf);
-                        }
-                    } else {
-                        guard.inline_buf.clear();
-                    }
-                    break Some(ticket);
-                }
-                Err(PublishError::QueueFull) => match guard.publisher.wait_capacity(needed).await {
-                    Ok(()) => {}
-                    Err(PublishError::PayloadTooLarge) => break None,
-                    Err(err) => return Err(anyhow::Error::msg(err)),
-                },
-                Err(PublishError::PayloadTooLarge) => break None,
-                Err(err) => return Err(anyhow::Error::msg(err)),
-            }
-        }
-    } else {
-        None
-    };
-    let (ticket, body) = match inline_ticket {
-        Some(ticket) => (ticket, None),
-        None => {
-            let body = if let Some(buf) = pooled.take() {
-                buf.freeze()
-            } else {
-                let body = Bytes::copy_from_slice(guard.inline_buf);
-                guard.inline_buf.clear();
-                body
-            };
-            enqueue_owned(guard, subject, stream_bytes, msg_id_bytes, body, hdr_bound).await?
+    let msg_id_bytes = &id_buf[..msg_id_len];
+
+    let mut buf = guard
+        .buf_pool
+        .pop()
+        .unwrap_or_else(|| BytesMut::with_capacity(guard.buf_cap));
+    let points = guard
+        .builder
+        .finish_validated(route, msg_id_str, emitted_ns, &mut buf)
+        .map_err(anyhow::Error::msg)?;
+    let body = buf.freeze();
+
+    let ticket = match enqueue_frozen(
+        guard.publisher,
+        subject,
+        stream_bytes,
+        msg_id_bytes,
+        &body,
+        lease_guard,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(err) => {
+            guard.stats.dropped_points =
+                guard.stats.dropped_points.saturating_add(points as u64);
+            guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
+            recycle_buffer(guard.buf_pool, body, guard.buf_cap);
+            return Err(err);
         }
     };
+    let now = Instant::now();
     guard.pending.push_back(PendingBatch {
         ticket,
         points,
         body,
-        enqueued_at: Instant::now(),
+        msg_id: id_buf,
+        msg_id_len: msg_id_len as u8,
+        enqueued_at: now,
+        first_enqueued_at: now,
+        attempts: 1,
     });
     Ok(())
 }

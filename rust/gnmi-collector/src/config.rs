@@ -12,12 +12,13 @@ use std::{
 
 use anyhow::{Result, ensure};
 use bytes::{Bytes, BytesMut};
-use jetstream_push::{INLINE_PAYLOAD_LIMIT, PublishTicket, Publisher};
+use jetstream_push::{PublishTicket, Publisher};
 use serde::{Deserialize, Serialize};
 use tokio::time::Sleep;
 
 use crate::{
-    batch::BatchConfig,
+    batch::{BatchBuilder, BatchConfig},
+    client::SessionStats,
     gnmi,
     projection::{self, Leaf},
 };
@@ -363,7 +364,6 @@ pub enum ProfilePreset {
     #[serde(alias = "spectrum_x_roce")]
     AiFabricRocev2,
     OpticsDom,
-    #[serde(alias = "spectrum_x_full")]
     AiFabricFull,
     #[serde(other)]
     Custom,
@@ -375,7 +375,6 @@ pub enum SubscriptionModeSpec {
     #[default]
     Sample,
     OnChange,
-    TargetDefined,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -399,7 +398,6 @@ pub struct SubscriptionSpec {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MetricMappingSpec {
-    #[serde(alias = "path")]
     pub gnmi_path_pattern: String,
     #[serde(default)]
     pub metric_name: Option<String>,
@@ -554,7 +552,6 @@ impl CompiledProfile {
                     has_on_change = true;
                     0
                 }
-                SubscriptionModeSpec::TargetDefined => resolved_sample_ns.unwrap_or(default_ns),
             };
             let heartbeat_interval_ns = sub
                 .heartbeat_interval_ns
@@ -672,9 +669,6 @@ impl CompiledProfile {
                 let mode = match sub.mode {
                     SubscriptionModeSpec::Sample => gnmi::SubscriptionMode::Sample as i32,
                     SubscriptionModeSpec::OnChange => gnmi::SubscriptionMode::OnChange as i32,
-                    SubscriptionModeSpec::TargetDefined => {
-                        gnmi::SubscriptionMode::TargetDefined as i32
-                    }
                 };
                 gnmi::Subscription {
                     path: Some(gnmi::Path {
@@ -701,6 +695,94 @@ impl CompiledProfile {
             ..Default::default()
         }
     }
+
+    pub fn validate_capabilities(&self, caps: &gnmi::CapabilityResponse) -> Result<()> {
+        ensure!(
+            caps.supported_encodings
+                .contains(&(gnmi::Encoding::Proto as i32)),
+            "target lacks Encoding::Proto"
+        );
+        let mut need_interfaces = false;
+        let mut need_qos = false;
+        let mut need_transceiver = false;
+        let mut need_wjh = false;
+        for sub in &self.subscriptions {
+            if !sub.origin.is_empty() && sub.origin != "openconfig" {
+                continue;
+            }
+            match sub.segments.first().map(|s| s.name.as_str()) {
+                Some("interfaces") => need_interfaces = true,
+                Some("qos") => need_qos = true,
+                Some("components") => need_transceiver = true,
+                Some("system")
+                    if sub
+                        .segments
+                        .get(1)
+                        .is_some_and(|s| s.name.as_str() == "wjh") =>
+                {
+                    need_wjh = true;
+                }
+                _ => {}
+            }
+        }
+        let has_interfaces = caps
+            .supported_models
+            .iter()
+            .any(|m| model_matches_interfaces(&m.name));
+        let has_qos = caps
+            .supported_models
+            .iter()
+            .any(|m| model_matches_qos(&m.name));
+        let has_transceiver = caps
+            .supported_models
+            .iter()
+            .any(|m| model_matches_transceiver(&m.name));
+        let has_wjh = caps
+            .supported_models
+            .iter()
+            .any(|m| model_matches_wjh(&m.name));
+
+        ensure!(
+            !need_interfaces || has_interfaces,
+            "target lacks required openconfig-interfaces model"
+        );
+        ensure!(
+            !need_qos || has_qos,
+            "target lacks required openconfig-qos model"
+        );
+        ensure!(
+            !need_transceiver || has_transceiver,
+            "target lacks required openconfig-platform-transceiver model"
+        );
+        ensure!(
+            !need_wjh || has_wjh,
+            "target lacks required what-just-happened model"
+        );
+        Ok(())
+    }
+}
+
+#[inline]
+pub(crate) fn model_matches_interfaces(name: &str) -> bool {
+    name.eq_ignore_ascii_case("openconfig-interfaces")
+}
+
+#[inline]
+pub(crate) fn model_matches_qos(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "openconfig-qos" || lower.contains("openconfig-qos")
+}
+
+#[inline]
+pub(crate) fn model_matches_transceiver(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "openconfig-platform-transceiver" || lower.contains("platform-transceiver")
+}
+
+#[inline]
+pub(crate) fn model_matches_wjh(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("what-just-happened") || lower.contains("wjh")
 }
 
 pub(crate) fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
@@ -712,6 +794,8 @@ pub(crate) fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
         ("pfc-priority", "dot1p") => "priority",
         ("neighbor", "neighbor-address") => "neighbor",
         ("network-instance", "name") => "network_instance",
+        ("protocol", "identifier") => "protocol_identifier",
+        ("protocol", "name") => "protocol_name",
         ("event", "id") => "event_id",
         (_, "interface") => "interface",
         (_, "component") => "component",
@@ -935,7 +1019,7 @@ fn extend_preset(
             }
             for (path, kind) in [
                 (
-                    "/network-instances/network-instance[name=*]/protocols/protocol/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
                     OnChangeEventKind::BgpSessionState,
                 ),
                 (
@@ -1175,13 +1259,9 @@ pub(crate) fn build_request(interval_ns: u64, leaves: LeafSelection) -> gnmi::Su
 }
 
 pub(crate) fn init_buf_pool(buf_cap: usize, max_in_flight: usize) -> Vec<BytesMut> {
-    if buf_cap <= INLINE_PAYLOAD_LIMIT {
-        return Vec::new();
-    }
     let pool_len = max_in_flight + 1;
     let mut pool = Vec::with_capacity(pool_len);
     for _ in 0..pool_len {
-        // Pre-promote KIND_VEC -> KIND_ARC once so large-batch freeze/try_into_mut stays zero-alloc.
         let promoted = BytesMut::with_capacity(buf_cap)
             .freeze()
             .try_into_mut()
@@ -1218,15 +1298,18 @@ pub(crate) fn unix_nanos() -> Result<u64> {
 pub(crate) struct PendingBatch {
     pub(crate) ticket: PublishTicket,
     pub(crate) points: usize,
-    pub(crate) body: Option<Bytes>,
+    pub(crate) body: Bytes,
+    pub(crate) msg_id: [u8; 32],
+    pub(crate) msg_id_len: u8,
     pub(crate) enqueued_at: Instant,
+    pub(crate) first_enqueued_at: Instant,
+    pub(crate) attempts: u8,
 }
 
-// Cancels all in-flight tickets and bumps generation if `step` is dropped/cancelled
-// or exits with an error. Disarmed on normal `Ok` return.
 pub(crate) struct FailGuard<'a> {
     pub(crate) pending: &'a mut VecDeque<PendingBatch>,
-    pub(crate) inline_buf: &'a mut BytesMut,
+    pub(crate) builder: &'a mut BatchBuilder,
+    pub(crate) stats: &'a mut SessionStats,
     pub(crate) buf_pool: &'a mut Vec<BytesMut>,
     pub(crate) buf_cap: usize,
     pub(crate) publisher: &'a Publisher,
@@ -1234,38 +1317,32 @@ pub(crate) struct FailGuard<'a> {
     pub(crate) armed: bool,
 }
 
-impl FailGuard<'_> {
-    pub(crate) async fn wait_oldest(&mut self) -> Result<Event> {
-        let item = self.pending.pop_front().expect("checked non-empty");
-        let ack = self
-            .publisher
-            .wait_ack(item.ticket)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        recycle_buffer(self.buf_pool, item.body, self.buf_cap);
-        Ok(Event::Stored {
-            sequence: ack.sequence,
-            points: item.points,
-        })
-    }
-}
-
 impl Drop for FailGuard<'_> {
     fn drop(&mut self) {
         if !self.armed {
             return;
         }
+        let mut unconfirmed = self.builder.len();
+        self.builder.clear();
         while let Some(item) = self.pending.pop_front() {
+            unconfirmed = unconfirmed.saturating_add(item.points);
             self.publisher.cancel(item.ticket);
             recycle_buffer(self.buf_pool, item.body, self.buf_cap);
         }
+        if unconfirmed > 0 {
+            self.stats.dropped_points = self
+                .stats
+                .dropped_points
+                .saturating_add(unconfirmed as u64);
+            self.stats.gap_events = self.stats.gap_events.saturating_add(1);
+        }
+        self.stats.synchronized = false;
         *self.generation = self.generation.wrapping_add(1);
     }
 }
 
 #[inline]
-pub(crate) fn recycle_buffer(pool: &mut Vec<BytesMut>, body: Option<Bytes>, cap: usize) {
-    let Some(body) = body else { return };
+pub(crate) fn recycle_buffer(pool: &mut Vec<BytesMut>, body: Bytes, cap: usize) {
     let mut buf = body
         .try_into_mut()
         .unwrap_or_else(|_| BytesMut::with_capacity(cap));
