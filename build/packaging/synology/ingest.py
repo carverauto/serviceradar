@@ -80,7 +80,7 @@ class Listeners:
 
     def publish(self, files, services, lan_ip, agent_host):
         address = _lan_address(lan_ip)
-        used = {(50052, "tcp")} if agent_host is not None else set()
+        used = {(443, "tcp"), (50052, "tcp")} if agent_host is not None else set()
         bindings = (
             ("log-collector", self.syslog, 1514, "tcp"),
             ("log-collector", self.syslog, 1514, "udp"),

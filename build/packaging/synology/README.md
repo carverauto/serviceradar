@@ -115,10 +115,12 @@ bazel run --config=remote --platforms=@platforms//host //build/packaging/synolog
 ```
 
 Omit any unwanted port flag. Each host port must be in 1-65535 and unique
-per transport. If you also specify `--agent-host`, the gateway reserves
-TCP 50052 on the same address. The builder cannot check which ports DSM
-already uses. Before installing, verify the ports are free and restrict
-access to known senders with a site firewall. The SPK adds no firewall rules.
+per transport. If you also specify `--agent-host`, remote enrollment
+reserves TCP 443 for the DSM HTTPS reverse proxy and TCP 50052 for the
+agent gateway on the same address. The builder cannot check which other
+ports DSM already uses. Before installing, verify the ports are free and
+restrict access to known senders with a site firewall. The SPK adds no
+firewall rules.
 
 | Option | Sender requirements |
 | --- | --- |

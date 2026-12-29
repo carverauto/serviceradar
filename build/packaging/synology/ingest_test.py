@@ -67,6 +67,8 @@ class IngestPackageTest(unittest.TestCase):
              {"log-collector": SYSLOG + OTLP, "trapd": TRAPS, "agent-gateway": [f"{LAN}:50052:50052"]}),
             (["--otlp-port", "65535", "--trap-port", "65535"],
              {"log-collector": [f"{LAN}:65535:4317/tcp"], "trapd": [f"{LAN}:65535:1162/udp"]}),
+            (["--agent-host", "monitor.example.com", "--trap-port", "443"],
+             {"trapd": [f"{LAN}:443:1162/udp"], "agent-gateway": [f"{LAN}:50052:50052"]}),
         ]:
             with self.subTest(args=args):
                 services, files = self.build(*(["--lan-ip", LAN, *args] if args else []))
@@ -107,6 +109,9 @@ class IngestPackageTest(unittest.TestCase):
             (["--lan-ip", LAN, "--otlp-port", "-1"], "1..65535"),
             (["--lan-ip", LAN, "--syslog-port", "5000", "--trap-port", "5000"], "5000/udp"),
             (["--lan-ip", LAN, "--syslog-port", "5001", "--otlp-port", "5001"], "5001/tcp"),
+            (["--lan-ip", LAN, "--agent-host", "monitor.example.com", "--syslog-port", "443"], "443/tcp"),
+            (["--lan-ip", LAN, "--agent-host", "monitor.example.com", "--otlp-port", "443"], "443/tcp"),
+            (["--lan-ip", LAN, "--agent-host", "monitor.example.com", "--syslog-port", "50052"], "50052/tcp"),
             (["--lan-ip", LAN, "--agent-host", "monitor.example.com", "--otlp-port", "50052"], "50052/tcp"),
         ]:
             with self.subTest(args=args):
