@@ -1,5 +1,6 @@
 These Apache-2.0 protobuf inputs are unmodified from
-[openconfig/gnmi](https://github.com/openconfig/gnmi/tree/a4e40e60426e5b30ce29fd8115809d2dbe47584f/proto).
+[openconfig/gnmi](https://github.com/openconfig/gnmi/tree/a4e40e60426e5b30ce29fd8115809d2dbe47584f/proto)
+and [openconfig/grpctunnel](https://github.com/openconfig/grpctunnel).
 The directory layout preserves the upstream import paths. See LICENSE.
 
 | Input | SHA-256 |

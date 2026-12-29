@@ -159,3 +159,131 @@ fn warmed_multi_update_visit_and_48_point_batch_need_no_heap_allocations() {
     assert_eq!(total_points, 48);
     assert_eq!(batch.metrics.len(), 3);
 }
+
+#[test]
+fn warmed_compiled_ai_fabric_and_optics_need_no_heap_allocations() {
+    use bytes::BytesMut;
+    use jetstream_push::IngressIdGenerator;
+    use prost::Message;
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, ProfilePreset,
+        batch::{BatchBuilder, BatchConfig, Route},
+        gnmi::{
+            Notification, Path as GnmiPath, PathElem, SubscribeResponse, TypedValue, Update,
+            subscribe_response::Response as Body, typed_value::Value,
+        },
+        projection::visit_compiled,
+    };
+    use serviceradar_metric_proto::MetricBatch;
+    use std::{hint::black_box, time::Duration};
+
+    let make_path = |elems: &[(&str, &[(&str, &str)])]| GnmiPath {
+        origin: "openconfig".into(),
+        elem: elems
+            .iter()
+            .map(|(n, ks)| PathElem {
+                name: (*n).into(),
+                key: ks.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let frame = SubscribeResponse {
+        response: Some(Body::Update(Notification {
+            timestamp: 1_800_000_000_000_000_000,
+            atomic: true,
+            update: vec![
+                Update {
+                    path: Some(make_path(&[
+                        ("qos", &[]),
+                        ("interfaces", &[]),
+                        ("interface", &[("interface-id", "Ethernet1/1")]),
+                        ("output", &[]),
+                        ("queues", &[]),
+                        ("queue", &[("name", "3")]),
+                        ("state", &[]),
+                        ("ecn-marked-pkts", &[]),
+                    ])),
+                    val: Some(TypedValue {
+                        value: Some(Value::UintVal(999)),
+                    }),
+                    ..Default::default()
+                },
+                Update {
+                    path: Some(make_path(&[
+                        ("components", &[]),
+                        ("component", &[("name", "Ethernet1/1")]),
+                        ("transceiver", &[]),
+                        ("physical-channels", &[]),
+                        ("channel", &[("index", "1")]),
+                        ("state", &[]),
+                        ("output-power", &[]),
+                        ("instant", &[]),
+                    ])),
+                    val: Some(TypedValue {
+                        value: Some(Value::DoubleVal(-2.25)),
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+    .encode_to_vec();
+
+    let compiled =
+        CompiledProfile::from_preset(ProfilePreset::AiFabricFull, Duration::from_secs(10)).unwrap();
+    let route = Route::new("rack.a", "reader+1", "device/7").unwrap();
+    let cfg = BatchConfig {
+        max_points: 16,
+        max_bytes: 16 * 1024,
+        max_age: Duration::from_millis(100),
+    };
+    let mut builder = BatchBuilder::for_compiled_profile(&route, cfg, compiled.active_mask);
+    let mut out = BytesMut::with_capacity(cfg.max_bytes);
+    let mut id_gen = IngressIdGenerator::from_seed([9, 8, 7, 6, 5, 4, 3, 2]);
+    let mut id_buf = [0u8; 32];
+
+    // Warm once.
+    visit_compiled(
+        black_box(&frame),
+        &compiled,
+        &mut |sample| {
+            builder
+                .push_mapped(&sample, sample.timestamp_ns + 1)
+                .map_err(|_| "push failed")
+        },
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let msg_id = id_gen.next_into(&mut id_buf);
+    builder
+        .finish(&route, msg_id, 1_800_000_000_000_000_010, &mut out)
+        .unwrap();
+
+    let before = count();
+    for _ in 0..32 {
+        visit_compiled(
+            black_box(&frame),
+            &compiled,
+            &mut |sample| {
+                builder
+                    .push_mapped(&sample, sample.timestamp_ns + 1)
+                    .map_err(|_| "push failed")
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        let msg_id = id_gen.next_into(&mut id_buf);
+        let n = builder
+            .finish(&route, msg_id, 1_800_000_000_000_000_010, &mut out)
+            .unwrap();
+        assert_eq!(n, 2);
+        black_box(&out[..]);
+    }
+    assert_eq!(count(), before);
+
+    let batch = MetricBatch::decode(&out[..]).unwrap();
+    assert_eq!(batch.metrics.len(), 2);
+}

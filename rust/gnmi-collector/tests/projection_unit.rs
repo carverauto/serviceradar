@@ -487,3 +487,261 @@ fn canonical_route_and_batch_builder_preserve_counter_precision_and_rollback() {
     );
     assert!(short.is_empty());
 }
+
+#[test]
+fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, MetricId, MetricMappingSpec, OnChangeEventKind, ProfilePreset,
+        SubscriptionModeSpec, SubscriptionSpec,
+        gnmi::{Decimal64, SubscriptionMode, subscription_list},
+        projection::{CompiledVisitOutcome, EventValue, MappedSample, SampleValue, visit_compiled},
+    };
+
+    let custom_mapping = MetricMappingSpec {
+        path: "nvidia:/vendor/roce/interface[name=*]/ecn-marked".into(),
+        metric_name: "gnmi.qos.ecn_marked".into(),
+        origin: Some("nvidia".into()),
+    };
+    let custom_sub = SubscriptionSpec {
+        path: "nvidia:/vendor/roce/interface[name=*]/ecn-marked".into(),
+        origin: Some("nvidia".into()),
+        mode: SubscriptionModeSpec::Sample,
+        sample_interval_ms: Some(1_000),
+        heartbeat_interval_ms: None,
+        suppress_redundant: false,
+    };
+    let compiled = CompiledProfile::compile(
+        Some(ProfilePreset::AiFabricFull),
+        &[custom_sub],
+        &[custom_mapping],
+        &[],
+        Duration::from_secs(5),
+        BatchConfig::default(),
+        2,
+        256 * 1024,
+        1024 * 1024,
+    )
+    .unwrap();
+
+    let sub_req = compiled.build_subscribe_request();
+    let Some(serviceradar_gnmi_collector::gnmi::subscribe_request::Request::Subscribe(list)) =
+        sub_req.request
+    else {
+        panic!("expected subscribe list")
+    };
+    assert_eq!(list.mode, subscription_list::Mode::Stream as i32);
+    assert!(
+        list.subscription
+            .iter()
+            .any(|s| s.mode == SubscriptionMode::Sample as i32 && s.sample_interval > 0)
+    );
+    assert!(
+        list.subscription
+            .iter()
+            .any(|s| s.mode == SubscriptionMode::OnChange as i32 && s.sample_interval == 0)
+    );
+
+    let make_path = |origin: &str, elems: &[(&str, &[(&str, &str)])]| GnmiPath {
+        origin: origin.into(),
+        elem: elems
+            .iter()
+            .map(|(n, ks)| PathElem {
+                name: (*n).into(),
+                key: ks.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    #[allow(deprecated)]
+    let notif_frame = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_999,
+        atomic: true,
+        update: vec![
+            Update {
+                path: Some(make_path(
+                    "nvidia",
+                    &[
+                        ("vendor", &[]),
+                        ("roce", &[]),
+                        ("interface", &[("name", "swp1")]),
+                        ("ecn-marked", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::UintVal(1234)),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("components", &[]),
+                        ("component", &[("name", "Ethernet1/1")]),
+                        ("transceiver", &[]),
+                        ("physical-channels", &[]),
+                        ("channel", &[("index", "1")]),
+                        ("state", &[]),
+                        ("output-power", &[]),
+                        ("instant", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::DecimalVal(Decimal64 {
+                        digits: -225,
+                        precision: 2,
+                    })),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("components", &[]),
+                        ("component", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("temperature", &[]),
+                        ("instant", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::FloatVal(42.5)),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("network-instances", &[]),
+                        ("network-instance", &[("name", "default")]),
+                        ("protocols", &[]),
+                        ("protocol", &[]),
+                        ("bgp", &[]),
+                        ("neighbors", &[]),
+                        ("neighbor", &[("neighbor-address", "192.0.2.1")]),
+                        ("state", &[]),
+                        ("session-state", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("IDLE".into())),
+                }),
+                ..Default::default()
+            },
+        ],
+        delete: vec![make_path(
+            "openconfig",
+            &[
+                ("interfaces", &[]),
+                ("interface", &[("name", "Ethernet1/9")]),
+            ],
+        )],
+        ..Default::default()
+    }));
+
+    let route = Route::new("rack.a", "collector-1", "device/7").unwrap();
+    let mut builder =
+        BatchBuilder::for_compiled_profile(&route, compiled.batch, compiled.active_mask);
+    let mut events = Vec::new();
+    let outcome = visit_compiled(
+        &notif_frame,
+        &compiled,
+        &mut |sample| {
+            builder
+                .push_mapped(&sample, sample.timestamp_ns + 10)
+                .map_err(|_| "push failed")
+        },
+        &mut |ev| {
+            events.push((ev.kind, format!("{:?}", ev.value), ev.attrs().len()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        outcome,
+        CompiledVisitOutcome::Notification {
+            samples: 3,
+            events: 1,
+            deletes: 1,
+            unmapped: 0,
+            atomic: true,
+        }
+    );
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, OnChangeEventKind::BgpSessionState);
+    assert_eq!(events[0].1, format!("{:?}", EventValue::Text("IDLE")));
+
+    let mut out = BytesMut::with_capacity(compiled.batch.max_bytes);
+    let pts = builder
+        .finish(&route, "compiled-1", 1_800_000_000_000_001_000, &mut out)
+        .unwrap();
+    assert_eq!(pts, 3);
+    let decoded = MetricBatch::decode(&out[..]).unwrap();
+    assert_eq!(decoded.metrics.len(), 3);
+    let ecn = decoded
+        .metrics
+        .iter()
+        .find(|m| m.name == "gnmi.qos.ecn_marked")
+        .unwrap();
+    assert_eq!(ecn.unit, "1");
+    assert_eq!(ecn.points[0].raw_value, "1234");
+    let txp = decoded
+        .metrics
+        .iter()
+        .find(|m| m.name == "gnmi.transceiver.tx_power")
+        .unwrap();
+    assert_eq!(txp.unit, "dBm");
+    assert_eq!(txp.points[0].value, -2.25);
+    assert_eq!(txp.points[0].raw_value, "-2.25");
+    assert_eq!(txp.points[0].raw_value_type(), MetricValueType::Double);
+    let temp = decoded
+        .metrics
+        .iter()
+        .find(|m| m.name == "gnmi.transceiver.temperature")
+        .unwrap();
+    assert_eq!(temp.unit, "Cel");
+    assert_eq!(temp.points[0].value, 42.5);
+
+    // Verify self-telemetry encoding
+    let mut self_mask = [false; MetricId::COUNT];
+    self_mask[MetricId::CollectorActiveSessions.index()] = true;
+    self_mask[MetricId::CollectorPubackLatencyNs.index()] = true;
+    let mut self_builder =
+        BatchBuilder::for_compiled_profile(&route, BatchConfig::default(), self_mask);
+    self_builder
+        .push_mapped(
+            &MappedSample {
+                metric: MetricId::CollectorActiveSessions,
+                value: SampleValue::Uint64(5),
+                timestamp_ns: 1_800_000_000_000_000_000,
+                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", "")],
+                attr_len: 1,
+            },
+            1_800_000_000_000_000_001,
+        )
+        .unwrap();
+    self_builder
+        .push_mapped(
+            &MappedSample {
+                metric: MetricId::CollectorPubackLatencyNs,
+                value: SampleValue::Uint64(150_000),
+                timestamp_ns: 1_800_000_000_000_000_000,
+                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", "")],
+                attr_len: 1,
+            },
+            1_800_000_000_000_000_001,
+        )
+        .unwrap();
+    let mut self_out = BytesMut::with_capacity(4096);
+    assert_eq!(
+        self_builder
+            .finish(&route, "self-1", 1_800_000_000_000_000_002, &mut self_out)
+            .unwrap(),
+        2
+    );
+    let self_decoded = MetricBatch::decode(&self_out[..]).unwrap();
+    assert_eq!(self_decoded.metrics.len(), 2);
+}

@@ -27,9 +27,11 @@ use tonic::{
     transport::{Identity, Server, ServerTlsConfig},
 };
 
+#[allow(dead_code)]
 pub struct Peer {
     pub addr: SocketAddr,
     pub ca: Vec<u8>,
+    pub ca_pem: String,
     server: JoinHandle<Result<(), tonic::transport::Error>>,
 }
 
@@ -39,6 +41,7 @@ impl Drop for Peer {
     }
 }
 
+#[allow(dead_code)]
 pub enum Scenario {
     Simple(usize),
     Delayed {
@@ -48,13 +51,20 @@ pub enum Scenario {
         first_batch: usize,
         oversized_batch: usize,
     },
+    Incompatible {
+        proto: bool,
+        openconfig_interfaces: bool,
+    },
+    AiFabricFull,
 }
 
+#[allow(dead_code)]
 pub async fn start(count: usize) -> anyhow::Result<Peer> {
     anyhow::ensure!(count > 0, "the initial snapshot needs at least one sample");
     start_scenario(Scenario::Simple(count)).await
 }
 
+#[allow(dead_code)]
 pub async fn start_scenario(scenario: Scenario) -> anyhow::Result<Peer> {
     let key = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let identity = Identity::from_pem(key.cert.pem(), key.signing_key.serialize_pem());
@@ -69,11 +79,20 @@ pub async fn start_scenario(scenario: Scenario) -> anyhow::Result<Peer> {
     Ok(Peer {
         addr,
         ca: key.cert.der().to_vec(),
+        ca_pem: key.cert.pem(),
         server: tokio::spawn(service.serve_with_incoming(TcpListenerStream::new(listener))),
     })
 }
 
-struct Target {
+#[allow(dead_code)]
+pub fn make_gnmi_service(scenario: Scenario) -> GNmiServer<Target> {
+    GNmiServer::new(Target {
+        scenario,
+        discovered: AtomicBool::new(false),
+    })
+}
+
+pub struct Target {
     scenario: Scenario,
     discovered: AtomicBool,
 }
@@ -85,15 +104,67 @@ impl GNmi for Target {
         _: Request<gnmi::CapabilityRequest>,
     ) -> Result<Response<gnmi::CapabilityResponse>, Status> {
         self.discovered.store(true, Ordering::Relaxed);
-        Ok(Response::new(gnmi::CapabilityResponse {
-            supported_models: vec![gnmi::ModelData {
-                name: "openconfig-interfaces".into(),
+        match &self.scenario {
+            Scenario::Incompatible {
+                proto,
+                openconfig_interfaces,
+            } => {
+                let mut models = Vec::new();
+                if *openconfig_interfaces {
+                    models.push(gnmi::ModelData {
+                        name: "openconfig-interfaces".into(),
+                        ..Default::default()
+                    });
+                }
+                let encodings = if *proto {
+                    vec![Encoding::Proto as i32]
+                } else {
+                    vec![Encoding::Json as i32]
+                };
+                Ok(Response::new(gnmi::CapabilityResponse {
+                    supported_models: models,
+                    supported_encodings: encodings,
+                    g_nmi_version: "0.10.0".into(),
+                    ..Default::default()
+                }))
+            }
+            Scenario::AiFabricFull => Ok(Response::new(gnmi::CapabilityResponse {
+                supported_models: vec![
+                    gnmi::ModelData {
+                        name: "openconfig-interfaces".into(),
+                        organization: "OpenConfig working group".into(),
+                        version: "2.4.0".into(),
+                    },
+                    gnmi::ModelData {
+                        name: "openconfig-qos".into(),
+                        organization: "OpenConfig working group".into(),
+                        version: "0.9.0".into(),
+                    },
+                    gnmi::ModelData {
+                        name: "openconfig-platform-transceiver".into(),
+                        organization: "OpenConfig working group".into(),
+                        version: "0.7.0".into(),
+                    },
+                    gnmi::ModelData {
+                        name: "what-just-happened".into(),
+                        organization: "Synthetic Lab".into(),
+                        version: "1.0.0".into(),
+                    },
+                ],
+                supported_encodings: vec![Encoding::Proto as i32],
+                g_nmi_version: "0.10.0".into(),
                 ..Default::default()
-            }],
-            supported_encodings: vec![Encoding::Proto as i32],
-            g_nmi_version: "0.10.0".into(),
-            ..Default::default()
-        }))
+            })),
+            _ => Ok(Response::new(gnmi::CapabilityResponse {
+                supported_models: vec![gnmi::ModelData {
+                    name: "openconfig-interfaces".into(),
+                    ..Default::default()
+                }],
+                supported_encodings: vec![Encoding::Proto as i32],
+                g_nmi_version: "0.10.0".into(),
+                ..Default::default()
+            })),
+        }
     }
 
     async fn get(
@@ -136,8 +207,10 @@ impl GNmi for Target {
             return Err(Status::invalid_argument("invalid subscription list"));
         }
         for sub in &list.subscription {
-            if sub.mode != SubscriptionMode::Sample as i32 || sub.sample_interval == 0 {
-                return Err(Status::invalid_argument("invalid subscription entry"));
+            if sub.mode == SubscriptionMode::Sample as i32 && sub.sample_interval == 0 {
+                return Err(Status::invalid_argument(
+                    "SAMPLE subscription requires sample_interval > 0",
+                ));
             }
         }
 
@@ -194,8 +267,147 @@ impl GNmi for Target {
                     tokio_stream::iter(events).chain(tokio_stream::pending()),
                 )))
             }
+            Scenario::Incompatible { .. } => {
+                Err(Status::failed_precondition("incompatible target"))
+            }
+            Scenario::AiFabricFull => {
+                let events = [
+                    ai_fabric_sample_notification(),
+                    ai_fabric_on_change_notification(),
+                    Event::SyncResponse(true),
+                ]
+                .into_iter()
+                .map(wrap);
+                Ok(Response::new(Box::pin(
+                    tokio_stream::iter(events).chain(tokio_stream::pending()),
+                )))
+            }
         }
     }
+}
+
+fn path_with(origin: &str, elems: &[(&str, &[(&str, &str)])]) -> Path {
+    Path {
+        origin: origin.into(),
+        elem: elems
+            .iter()
+            .map(|(name, keys)| PathElem {
+                name: (*name).into(),
+                key: keys
+                    .iter()
+                    .map(|(k, v)| ((*k).into(), (*v).into()))
+                    .collect(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn ai_fabric_sample_notification() -> Event {
+    use gnmi::typed_value::Value::{DoubleVal, UintVal};
+    Event::Update(Notification {
+        timestamp: 1_800_000_000_000_000_123,
+        atomic: true,
+        update: vec![
+            Update {
+                path: Some(path_with(
+                    "openconfig",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("counters", &[]),
+                        ("in-errors", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(UintVal(12)),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(path_with(
+                    "openconfig",
+                    &[
+                        ("qos", &[]),
+                        ("interfaces", &[]),
+                        ("interface", &[("interface-id", "Ethernet1/1")]),
+                        ("output", &[]),
+                        ("queues", &[]),
+                        ("queue", &[("name", "3")]),
+                        ("state", &[]),
+                        ("ecn-marked-pkts", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(UintVal(450)),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(path_with(
+                    "openconfig",
+                    &[
+                        ("components", &[]),
+                        ("component", &[("name", "Ethernet1/1")]),
+                        ("transceiver", &[]),
+                        ("physical-channels", &[]),
+                        ("channel", &[("index", "1")]),
+                        ("state", &[]),
+                        ("output-power", &[]),
+                        ("instant", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(DoubleVal(-2.25)),
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })
+}
+
+fn ai_fabric_on_change_notification() -> Event {
+    use gnmi::typed_value::Value::StringVal;
+    Event::Update(Notification {
+        timestamp: 1_800_000_000_000_000_456,
+        update: vec![
+            Update {
+                path: Some(path_with(
+                    "openconfig",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("oper-status", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(StringVal("DOWN".into())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(path_with(
+                    "openconfig",
+                    &[
+                        ("system", &[]),
+                        ("wjh", &[]),
+                        ("events", &[]),
+                        ("event", &[("id", "drop-1")]),
+                        ("state", &[]),
+                        ("drop-reason", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(StringVal("BUFFER_CONGESTION".into())),
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })
 }
 
 fn leaf_path(interface: &str, leaf: &str) -> Path {

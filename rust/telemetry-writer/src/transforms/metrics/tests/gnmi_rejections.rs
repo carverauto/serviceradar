@@ -419,3 +419,93 @@ fn rejects_boundary_override_and_suppression_reserved_keys() {
         );
     }
 }
+
+#[test]
+fn rejects_ai_fabric_and_optics_unit_value_and_attribute_violations() {
+    for (metric, label) in [
+        (
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.tx_power",
+                "mW",
+                vec![("component", "Ethernet1/1")],
+                1.0,
+                "1.0",
+            ),
+            "wrong UCUM unit for tx_power",
+        ),
+        (
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.temperature",
+                "C",
+                vec![("component", "Ethernet1/1")],
+                42.0,
+                "42.0",
+            ),
+            "wrong UCUM unit for temperature",
+        ),
+        (
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.pre_fec_ber",
+                "1",
+                vec![("component", "Ethernet1/1")],
+                -0.001,
+                "-0.001",
+            ),
+            "negative pre_fec_ber",
+        ),
+        (
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.rx_power",
+                "dBm",
+                vec![("component", "Ethernet1/1")],
+                f64::NAN,
+                "NaN",
+            ),
+            "NaN rx_power",
+        ),
+        (
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.rx_power",
+                "dBm",
+                vec![("component", "Ethernet1/1")],
+                -2.5,
+                "-2.6",
+            ),
+            "double value/raw_value mismatch",
+        ),
+        (
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.voltage",
+                "V",
+                vec![("channel", "1")],
+                3.3,
+                "3.3",
+            ),
+            "transceiver missing component or interface",
+        ),
+        (
+            MetricSpec::counter_with_unit(
+                "gnmi.qos.pfc_rx",
+                "packets",
+                vec![("interface", "Ethernet1/1")],
+                10,
+            ),
+            "wrong UCUM unit for pfc_rx",
+        ),
+        (
+            MetricSpec::counter_with_unit("gnmi.qos.ecn_marked", "1", vec![("queue", "3")], 10),
+            "qos missing interface",
+        ),
+        (
+            MetricSpec::uint_gauge(
+                "gnmi.collector.puback_latency_ns",
+                "ms",
+                vec![("worker", "core-0")],
+                10,
+            ),
+            "wrong UCUM unit for puback_latency_ns",
+        ),
+    ] {
+        assert_rejected(VALID_SUBJECT, &wrap_metric(metric), label);
+    }
+}

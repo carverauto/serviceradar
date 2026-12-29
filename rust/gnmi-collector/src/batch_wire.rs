@@ -3,14 +3,21 @@
 
 //! Low-level protobuf wire formatting and decimal encoding for MetricBatch.
 
+use std::fmt::{self, Write as _};
+
 use bytes::{BufMut, BytesMut};
 use prost::Message;
 use serviceradar_metric_proto::{Metric, MetricKind, MetricTemporality};
 
-use crate::projection::{Leaf, Sample};
+use crate::{
+    config::MetricId,
+    projection::{Leaf, MappedSample, Sample, SampleValue},
+};
 
 /// Worst-case encoded size of one MetricPoint (128B interface, u64::MAX, i64::MAX timestamp).
 pub(crate) const MAX_POINT_WIRE_BYTES: usize = 200;
+/// Worst-case encoded size of a multi-attribute MetricPoint (up to 4 attributes).
+pub(crate) const MAX_MULTI_ATTR_POINT_WIRE_BYTES: usize = 640;
 
 const TAG_INGRESS_ID: u8 = 0x22; // MetricBatch.ingress_id (field 4, LD)
 const TAG_INGRESS_TS: u8 = 0x28; // MetricBatch.ingress_timestamp_unix_nano (field 5, varint)
@@ -18,9 +25,11 @@ const TAG_EMITTED_TS: u8 = 0x30; // MetricBatch.emitted_at_unix_nano (field 6, v
 pub(crate) const TAG_REPEATED_20: [u8; 2] = [0xa2, 0x01]; // field 20, LD (metrics/points/attributes)
 const TAG_POINT_VALUE: u8 = 0x09; // MetricPoint.value (field 1, fixed64)
 const TAG_POINT_RAW_VALUE: u8 = 0x12; // MetricPoint.raw_value (field 2, LD)
+const FIELD_RAW_VALUE_TYPE_DOUBLE: [u8; 2] = [0x18, 0x01]; // raw_value_type = DOUBLE (1)
 const FIELD_RAW_VALUE_TYPE_UINT64: [u8; 2] = [0x18, 0x03]; // raw_value_type = UINT64 (3)
 const TAG_POINT_OBSERVED_AT: u8 = 0x20; // MetricPoint.observed_at_unix_nano (field 4, varint)
 const INTERFACE_KEY_FIELD: [u8; 11] = *b"\x0a\x09interface"; // StringMapEntry.key = "interface"
+const TAG_ENTRY_KEY: u8 = 0x0a; // StringMapEntry.key (field 1, LD)
 const TAG_ENTRY_VALUE: u8 = 0x12; // StringMapEntry.value (field 2, LD)
 
 const DIGITS_200: &[u8; 200] = b"\
@@ -61,6 +70,32 @@ pub(crate) fn format_u64(mut value: u64, out: &mut [u8; 20]) -> &[u8] {
     &out[i..]
 }
 
+struct StackWrite<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl fmt::Write for StackWrite<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        if self.len + bytes.len() > self.buf.len() {
+            return Err(fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+#[inline]
+pub(crate) fn format_f64(value: f64, out: &mut [u8; 64]) -> &[u8] {
+    let norm = if value == 0.0 { 0.0 } else { value };
+    let mut w = StackWrite { buf: out, len: 0 };
+    let _ = write!(w, "{norm}");
+    let len = w.len;
+    &out[..len]
+}
+
 #[inline]
 pub(crate) fn point_sizes(sample: Sample<'_>, digits_len: usize) -> (usize, usize) {
     let iface_len = sample.interface.len();
@@ -76,6 +111,39 @@ pub(crate) fn point_sizes(sample: Sample<'_>, digits_len: usize) -> (usize, usiz
         + varint_len(attr_len as u64)
         + attr_len;
     (point_len, attr_len)
+}
+
+#[inline]
+pub(crate) fn mapped_point_size(sample: &MappedSample<'_>, raw_len: usize) -> usize {
+    let f64_val = match sample.value {
+        SampleValue::Uint64(v) => v as f64,
+        SampleValue::Double(v) => {
+            if v == 0.0 {
+                0.0
+            } else {
+                v
+            }
+        }
+    };
+    let value_len = if f64_val != 0.0 || f64_val.to_bits() != 0 {
+        9
+    } else {
+        0
+    };
+    let mut attrs_wire_len = 0usize;
+    for &(k, v) in sample.attrs() {
+        let entry_len =
+            1 + varint_len(k.len() as u64) + k.len() + 1 + varint_len(v.len() as u64) + v.len();
+        attrs_wire_len += 2 + varint_len(entry_len as u64) + entry_len;
+    }
+    value_len
+        + 1
+        + varint_len(raw_len as u64)
+        + raw_len
+        + 2
+        + 1
+        + varint_len(sample.timestamp_ns)
+        + attrs_wire_len
 }
 
 #[inline]
@@ -129,6 +197,43 @@ pub(crate) fn write_point(
 }
 
 #[inline]
+pub(crate) fn write_mapped_point(
+    out: &mut BytesMut,
+    sample: &MappedSample<'_>,
+    raw_bytes: &[u8],
+    point_len: usize,
+) {
+    out.put_slice(&TAG_REPEATED_20);
+    put_varint(out, point_len as u64);
+    let (f64_val, type_bytes) = match sample.value {
+        SampleValue::Uint64(v) => (v as f64, &FIELD_RAW_VALUE_TYPE_UINT64),
+        SampleValue::Double(v) => (if v == 0.0 { 0.0 } else { v }, &FIELD_RAW_VALUE_TYPE_DOUBLE),
+    };
+    if f64_val != 0.0 || f64_val.to_bits() != 0 {
+        out.put_u8(TAG_POINT_VALUE);
+        out.put_slice(&f64_val.to_le_bytes());
+    }
+    out.put_u8(TAG_POINT_RAW_VALUE);
+    put_varint(out, raw_bytes.len() as u64);
+    out.put_slice(raw_bytes);
+    out.put_slice(type_bytes);
+    out.put_u8(TAG_POINT_OBSERVED_AT);
+    put_varint(out, sample.timestamp_ns);
+    for &(k, v) in sample.attrs() {
+        let entry_len =
+            1 + varint_len(k.len() as u64) + k.len() + 1 + varint_len(v.len() as u64) + v.len();
+        out.put_slice(&TAG_REPEATED_20);
+        put_varint(out, entry_len as u64);
+        out.put_u8(TAG_ENTRY_KEY);
+        put_varint(out, k.len() as u64);
+        out.put_slice(k.as_bytes());
+        out.put_u8(TAG_ENTRY_VALUE);
+        put_varint(out, v.len() as u64);
+        out.put_slice(v.as_bytes());
+    }
+}
+
+#[inline]
 pub(crate) fn ts_field_len(ts: u64) -> usize {
     if ts == 0 { 0 } else { 1 + varint_len(ts) }
 }
@@ -156,15 +261,21 @@ pub(crate) fn put_varint(out: &mut BytesMut, mut value: u64) {
     out.put_slice(&buf[..=n]);
 }
 
-pub(crate) fn metric_prefix(name: &str, kind: MetricKind) -> Vec<u8> {
+pub(crate) fn metric_prefix_for(id: MetricId) -> Vec<u8> {
+    let def = id.def();
+    let kind = if def.is_counter {
+        MetricKind::Sum
+    } else {
+        MetricKind::Gauge
+    };
     let mut metric = Metric {
-        name: name.into(),
+        name: def.name.into(),
         metric_type: "gnmi".into(),
         kind: kind as i32,
-        unit: "By".into(),
+        unit: def.unit.into(),
         ..Default::default()
     };
-    if kind == MetricKind::Sum {
+    if def.is_counter {
         metric.temporality = MetricTemporality::Cumulative as i32;
         metric.is_monotonic = true;
         metric.counter_width = 64;

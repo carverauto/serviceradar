@@ -26,8 +26,10 @@ impl<'a> Fields<'a> {
         let field = match key & 0x07 {
             0 => Field::Uint(self.read_varint_fast("invalid varint")?),
             1 => {
-                self.take(8)?;
-                Field::Fixed
+                let raw = self.take(8)?;
+                Field::Fixed64(u64::from_le_bytes([
+                    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+                ]))
             }
             2 => {
                 let len = self.read_varint_fast("invalid length")?;
@@ -36,8 +38,8 @@ impl<'a> Fields<'a> {
             }
             3 | 4 => return Err("unsupported protobuf group"),
             5 => {
-                self.take(4)?;
-                Field::Fixed
+                let raw = self.take(4)?;
+                Field::Fixed32(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
             }
             _ => return Err("invalid protobuf key"),
         };
@@ -93,7 +95,8 @@ impl<'a> Fields<'a> {
 pub(crate) enum Field<'a> {
     Bytes(&'a [u8]),
     Uint(u64),
-    Fixed,
+    Fixed64(u64),
+    Fixed32(u32),
 }
 
 impl<'a> Field<'a> {
@@ -110,6 +113,22 @@ impl<'a> Field<'a> {
         match self {
             Self::Uint(value) => Ok(value),
             _ => Err("expected varint"),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fixed64(self) -> Result<u64, &'static str> {
+        match self {
+            Self::Fixed64(v) => Ok(v),
+            _ => Err("expected fixed64"),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fixed32(self) -> Result<u32, &'static str> {
+        match self {
+            Self::Fixed32(v) => Ok(v),
+            _ => Err("expected fixed32"),
         }
     }
 }

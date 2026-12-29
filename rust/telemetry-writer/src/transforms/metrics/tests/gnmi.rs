@@ -109,6 +109,96 @@ impl<'a> MetricSpec<'a> {
             points: vec![encode_point(&PointSpec::valid(interface, value), &raw)],
         }
     }
+
+    pub(super) fn counter_with_unit(
+        name: &'a str,
+        unit: &'a str,
+        attrs: Vec<(&'a str, &'a str)>,
+        value: u64,
+    ) -> Self {
+        let raw = value.to_string();
+        let pt = PointSpec {
+            value: value as f64,
+            raw_value: "",
+            raw_type: 3,
+            observed_ns: TEST_OBS_NS,
+            if_index: 0,
+            attrs,
+            meta: vec![],
+        };
+        Self {
+            name,
+            metric_type: "gnmi",
+            kind: 2,
+            temporality: 2,
+            monotonic: true,
+            unit,
+            counter_width: 64,
+            tags: vec![],
+            meta: vec![],
+            points: vec![encode_point(&pt, &raw)],
+        }
+    }
+
+    pub(super) fn uint_gauge(
+        name: &'a str,
+        unit: &'a str,
+        attrs: Vec<(&'a str, &'a str)>,
+        value: u64,
+    ) -> Self {
+        let raw = value.to_string();
+        let pt = PointSpec {
+            value: value as f64,
+            raw_value: "",
+            raw_type: 3,
+            observed_ns: TEST_OBS_NS,
+            if_index: 0,
+            attrs,
+            meta: vec![],
+        };
+        Self {
+            name,
+            metric_type: "gnmi",
+            kind: 1,
+            temporality: 0,
+            monotonic: false,
+            unit,
+            counter_width: 0,
+            tags: vec![],
+            meta: vec![],
+            points: vec![encode_point(&pt, &raw)],
+        }
+    }
+
+    pub(super) fn double_gauge(
+        name: &'a str,
+        unit: &'a str,
+        attrs: Vec<(&'a str, &'a str)>,
+        value: f64,
+        raw: &'a str,
+    ) -> Self {
+        let pt = PointSpec {
+            value,
+            raw_value: raw,
+            raw_type: 1,
+            observed_ns: TEST_OBS_NS,
+            if_index: 0,
+            attrs,
+            meta: vec![],
+        };
+        Self {
+            name,
+            metric_type: "gnmi",
+            kind: 1,
+            temporality: 0,
+            monotonic: false,
+            unit,
+            counter_width: 0,
+            tags: vec![],
+            meta: vec![],
+            points: vec![encode_point(&pt, raw)],
+        }
+    }
 }
 
 pub(super) fn encode_batch(
@@ -356,4 +446,195 @@ fn handles_out_of_order_metric_fields_via_second_pass_and_empty_disallowed_resou
         "late header violation: {out:?}"
     );
     assert_eq!(rows(&sinks, TableId::TimeseriesMetrics).len(), 0);
+}
+
+#[test]
+fn accepts_ai_fabric_optics_dom_and_collector_self_telemetry_with_ucum_units() {
+    let payload = encode_batch(
+        "rack.a",
+        "reader+1",
+        "device/7",
+        "",
+        "",
+        "gnmi",
+        &[
+            MetricSpec::counter_with_unit(
+                "gnmi.interface.in_errors",
+                "1",
+                vec![("interface", "Ethernet1/1")],
+                42,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.interface.out_errors",
+                "1",
+                vec![("interface", "Ethernet1/1")],
+                3,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.interface.in_discards",
+                "1",
+                vec![("interface", "Ethernet1/1")],
+                7,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.interface.out_discards",
+                "1",
+                vec![("interface", "Ethernet1/1")],
+                9,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.interface.fcs_errors",
+                "1",
+                vec![("interface", "Ethernet1/1")],
+                1,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.qos.ecn_marked",
+                "1",
+                vec![
+                    ("interface", "Ethernet1/1"),
+                    ("queue", "3"),
+                    ("traffic_class", "rocev2"),
+                ],
+                500,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.qos.pfc_rx",
+                "1",
+                vec![("interface", "Ethernet1/1"), ("priority", "3")],
+                120,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.qos.pfc_tx",
+                "1",
+                vec![("interface", "Ethernet1/1"), ("priority", "3")],
+                15,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.qos.cnp_rx",
+                "1",
+                vec![("interface", "Ethernet1/1"), ("queue", "3")],
+                88,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.qos.cnp_tx",
+                "1",
+                vec![("interface", "Ethernet1/1"), ("queue", "3")],
+                44,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.qos.queue_drops",
+                "1",
+                vec![("interface", "Ethernet1/1"), ("queue", "3")],
+                2,
+            ),
+            MetricSpec::uint_gauge(
+                "gnmi.qos.buffer_watermark",
+                "By",
+                vec![("interface", "Ethernet1/1"), ("queue", "3")],
+                65536,
+            ),
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.tx_power",
+                "dBm",
+                vec![("component", "Ethernet1/1"), ("channel", "1")],
+                -2.25,
+                "-2.25",
+            ),
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.rx_power",
+                "dBm",
+                vec![("component", "Ethernet1/1"), ("channel", "1")],
+                -3.5,
+                "-3.5",
+            ),
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.temperature",
+                "Cel",
+                vec![("component", "Ethernet1/1")],
+                43.75,
+                "43.75",
+            ),
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.voltage",
+                "V",
+                vec![("component", "Ethernet1/1")],
+                3.31,
+                "3.31",
+            ),
+            MetricSpec::double_gauge(
+                "gnmi.transceiver.pre_fec_ber",
+                "1",
+                vec![("component", "Ethernet1/1")],
+                1.5e-8,
+                "0.000000015",
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.transceiver.post_fec_uncorrectable",
+                "1",
+                vec![("component", "Ethernet1/1")],
+                0,
+            ),
+            MetricSpec::uint_gauge(
+                "gnmi.collector.active_sessions",
+                "1",
+                vec![("worker", "core-0")],
+                12,
+            ),
+            MetricSpec::uint_gauge(
+                "gnmi.collector.publish_queue_depth",
+                "1",
+                vec![("worker", "core-0")],
+                4,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.collector.reconnects",
+                "1",
+                vec![("worker", "core-0")],
+                2,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.collector.dropped_points",
+                "1",
+                vec![("worker", "core-0")],
+                0,
+            ),
+            MetricSpec::counter_with_unit(
+                "gnmi.collector.gap_events",
+                "1",
+                vec![("worker", "core-0")],
+                1,
+            ),
+            MetricSpec::uint_gauge(
+                "gnmi.collector.puback_latency_ns",
+                "ns",
+                vec![("worker", "core-0")],
+                245_000,
+            ),
+        ],
+    );
+    let mut sinks = ndjson_sinks();
+    let out = run_gnmi(VALID_SUBJECT, &payload, "", "", &mut sinks);
+    assert_eq!(out, TransformOutcome::Stored);
+
+    let stored = rows(&sinks, TableId::TimeseriesMetrics);
+    assert_eq!(stored.len(), 24);
+    assert_eq!(stored[5]["metric_name"], "gnmi.qos.ecn_marked");
+    assert_eq!(stored[5]["unit"], "1");
+    assert_eq!(stored[5]["tags"]["queue"], "3");
+    assert_eq!(stored[5]["tags"]["traffic_class"], "rocev2");
+    assert_eq!(stored[11]["metric_name"], "gnmi.qos.buffer_watermark");
+    assert_eq!(stored[11]["unit"], "By");
+    assert_eq!(stored[12]["metric_name"], "gnmi.transceiver.tx_power");
+    assert_eq!(stored[12]["unit"], "dBm");
+    assert_eq!(stored[12]["value"], -2.25);
+    assert_eq!(stored[12]["metadata"]["raw_value_type"], "double");
+    assert_eq!(stored[14]["unit"], "Cel");
+    assert_eq!(stored[15]["unit"], "V");
+    assert_eq!(
+        stored[23]["metric_name"],
+        "gnmi.collector.puback_latency_ns"
+    );
+    assert_eq!(stored[23]["unit"], "ns");
+    assert_eq!(stored[23]["tags"]["worker"], "core-0");
 }

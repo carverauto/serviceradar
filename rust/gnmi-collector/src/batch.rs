@@ -9,15 +9,17 @@ use std::time::{Duration, Instant};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::{BufMut, BytesMut};
 use prost::Message;
-use serviceradar_metric_proto::{IngestIdentity, MetricBatch, MetricKind, MetricResource};
+use serviceradar_metric_proto::{IngestIdentity, MetricBatch, MetricResource};
 use serviceradar_telemetry_proto::partition::block_for_key;
 
 use crate::{
     batch_wire::{
-        MAX_POINT_WIRE_BYTES, TAG_REPEATED_20, format_u64, leaf_index, metric_prefix, point_sizes,
-        put_varint, ts_field_len, varint_len, write_batch_header, write_point,
+        MAX_MULTI_ATTR_POINT_WIRE_BYTES, MAX_POINT_WIRE_BYTES, TAG_REPEATED_20, format_f64,
+        format_u64, leaf_index, mapped_point_size, metric_prefix_for, point_sizes, put_varint,
+        ts_field_len, varint_len, write_batch_header, write_mapped_point, write_point,
     },
-    projection::{Leaf, Sample, valid_interface},
+    config::{MetricId, RequiredAttr, ValueTypeSpec},
+    projection::{Leaf, MappedSample, Sample, SampleValue, valid_attr_value, valid_interface},
 };
 
 const SCHEMA: &str = "serviceradar.metric.v1";
@@ -28,7 +30,7 @@ pub const HEADER_OVERHEAD: usize = 256;
 pub struct Route {
     subject: String,
     batch: Vec<u8>,
-    prefixes: [Vec<u8>; 3],
+    prefixes: [Vec<u8>; MetricId::COUNT],
 }
 
 impl Route {
@@ -69,14 +71,11 @@ impl Route {
             ..Default::default()
         }
         .encode_to_vec();
+        let prefixes = std::array::from_fn(|i| metric_prefix_for(MetricId::ALL[i]));
         Ok(Self {
             subject,
             batch,
-            prefixes: [
-                metric_prefix("gnmi.interface.in_octets", MetricKind::Sum),
-                metric_prefix("gnmi.interface.out_octets", MetricKind::Sum),
-                metric_prefix("gnmi.interface.mtu", MetricKind::Gauge),
-            ],
+            prefixes,
         })
     }
 
@@ -183,7 +182,7 @@ pub enum BatchPushError {
 
 #[derive(Clone, Copy, Debug)]
 pub struct BatchCheckpoint {
-    slab_lens: [usize; 3],
+    slab_lens: [usize; MetricId::COUNT],
     points: usize,
     first_received_ns: Option<u64>,
     first_instant: Option<Instant>,
@@ -192,9 +191,9 @@ pub struct BatchCheckpoint {
 /// Reusable multi-leaf point slab accumulator with atomic rollback and zero
 /// steady-state heap allocations.
 pub struct BatchBuilder {
-    slabs: [BytesMut; 3],
-    active: [bool; 3],
-    prefix_lens: [usize; 3],
+    slabs: [BytesMut; MetricId::COUNT],
+    active: [bool; MetricId::COUNT],
+    prefix_lens: [usize; MetricId::COUNT],
     batch_prefix_len: usize,
     points: usize,
     first_received_ns: Option<u64>,
@@ -209,10 +208,23 @@ impl BatchBuilder {
         Self::with_leaves(route, config, [true, true, true])
     }
 
-    pub fn with_leaves(route: &Route, config: BatchConfig, active: [bool; 3]) -> Self {
+    pub fn with_leaves(route: &Route, config: BatchConfig, active_leaves: [bool; 3]) -> Self {
+        let mut active = [false; MetricId::COUNT];
+        active[0] = active_leaves[0];
+        active[1] = active_leaves[1];
+        active[2] = active_leaves[2];
+        Self::with_active_mask(route, config, active, MAX_POINT_WIRE_BYTES)
+    }
+
+    pub fn with_active_mask(
+        route: &Route,
+        config: BatchConfig,
+        active: [bool; MetricId::COUNT],
+        point_budget: usize,
+    ) -> Self {
         let slab_cap = config
             .max_points
-            .saturating_mul(MAX_POINT_WIRE_BYTES)
+            .saturating_mul(point_budget)
             .min(config.max_bytes);
         let slabs = std::array::from_fn(|i| {
             if active[i] {
@@ -221,14 +233,11 @@ impl BatchBuilder {
                 BytesMut::new()
             }
         });
+        let prefix_lens = std::array::from_fn(|i| route.prefixes[i].len());
         Self {
             slabs,
             active,
-            prefix_lens: [
-                route.prefixes[0].len(),
-                route.prefixes[1].len(),
-                route.prefixes[2].len(),
-            ],
+            prefix_lens,
             batch_prefix_len: route.batch.len(),
             points: 0,
             first_received_ns: None,
@@ -237,6 +246,14 @@ impl BatchBuilder {
             max_bytes: config.max_bytes,
             max_age: config.max_age,
         }
+    }
+
+    pub fn for_compiled_profile(
+        route: &Route,
+        config: BatchConfig,
+        active: [bool; MetricId::COUNT],
+    ) -> Self {
+        Self::with_active_mask(route, config, active, MAX_MULTI_ATTR_POINT_WIRE_BYTES)
     }
 
     #[inline]
@@ -276,12 +293,12 @@ impl BatchBuilder {
 
     #[inline]
     pub fn begin_group(&self) -> BatchCheckpoint {
+        let mut slab_lens = [0usize; MetricId::COUNT];
+        for (dst, slab) in slab_lens.iter_mut().zip(self.slabs.iter()) {
+            *dst = slab.len();
+        }
         BatchCheckpoint {
-            slab_lens: [
-                self.slabs[0].len(),
-                self.slabs[1].len(),
-                self.slabs[2].len(),
-            ],
+            slab_lens,
             points: self.points,
             first_received_ns: self.first_received_ns,
             first_instant: self.first_instant,
@@ -290,18 +307,28 @@ impl BatchBuilder {
 
     #[inline]
     pub fn rollback_group(&mut self, cp: BatchCheckpoint) {
-        self.slabs[0].truncate(cp.slab_lens[0]);
-        self.slabs[1].truncate(cp.slab_lens[1]);
-        self.slabs[2].truncate(cp.slab_lens[2]);
+        for (slab, &len) in self.slabs.iter_mut().zip(cp.slab_lens.iter()) {
+            slab.truncate(len);
+        }
         self.points = cp.points;
         self.first_received_ns = cp.first_received_ns;
         self.first_instant = cp.first_instant;
     }
 
-    /// Validate and append a single sample into the appropriate leaf slab.
+    /// Validate and append a single legacy sample into the appropriate leaf slab.
     pub fn push(&mut self, sample: Sample<'_>, received_ns: u64) -> Result<(), BatchPushError> {
         validate_sample(sample).map_err(BatchPushError::Invalid)?;
         self.push_inner(sample, received_ns, None)
+    }
+
+    /// Validate and append a compiled profile sample into the appropriate metric slab.
+    pub fn push_mapped(
+        &mut self,
+        sample: &MappedSample<'_>,
+        received_ns: u64,
+    ) -> Result<(), BatchPushError> {
+        validate_mapped_sample(sample).map_err(BatchPushError::Invalid)?;
+        self.push_mapped_inner(sample, received_ns, None)
     }
 
     /// Append a sample already validated by `projection::visit` or `projection::parse`.
@@ -313,6 +340,17 @@ impl BatchBuilder {
         received_inst: Instant,
     ) -> Result<(), BatchPushError> {
         self.push_inner(sample, received_ns, Some(received_inst))
+    }
+
+    /// Append a mapped sample already validated by `projection::visit_compiled`.
+    #[inline]
+    pub(crate) fn push_mapped_validated_at(
+        &mut self,
+        sample: &MappedSample<'_>,
+        received_ns: u64,
+        received_inst: Instant,
+    ) -> Result<(), BatchPushError> {
+        self.push_mapped_inner(sample, received_ns, Some(received_inst))
     }
 
     #[inline]
@@ -355,7 +393,51 @@ impl BatchBuilder {
         Ok(())
     }
 
-    /// Encode all accumulated leaf slabs directly into `out`, clear slabs, and return point count.
+    #[inline]
+    fn push_mapped_inner(
+        &mut self,
+        sample: &MappedSample<'_>,
+        received_ns: u64,
+        received_inst: Option<Instant>,
+    ) -> Result<(), BatchPushError> {
+        if self.max_points == 0 {
+            return Err(BatchPushError::Oversized);
+        }
+        let idx = sample.metric.index();
+        if !self.active[idx] {
+            return Err(BatchPushError::Invalid("unconfigured metric"));
+        }
+        if self.points >= self.max_points {
+            return Err(BatchPushError::Full);
+        }
+        let mut decimal_buf = [0u8; 20];
+        let mut float_buf = [0u8; 64];
+        let raw_bytes = match sample.value {
+            SampleValue::Uint64(v) => format_u64(v, &mut decimal_buf),
+            SampleValue::Double(v) => format_f64(v, &mut float_buf),
+        };
+        let point_len = mapped_point_size(sample, raw_bytes.len());
+        let entry_len = 2 + varint_len(point_len as u64) + point_len;
+        let overflow_err = if self.points == 0 {
+            BatchPushError::Oversized
+        } else {
+            BatchPushError::Full
+        };
+        if self.slabs[idx].len() + entry_len > self.slabs[idx].capacity()
+            || self.projected_max_bytes(idx, entry_len) > self.max_bytes
+        {
+            return Err(overflow_err);
+        }
+        write_mapped_point(&mut self.slabs[idx], sample, raw_bytes, point_len);
+        if self.points == 0 {
+            self.first_received_ns = Some(received_ns);
+            self.first_instant = Some(received_inst.unwrap_or_else(Instant::now));
+        }
+        self.points += 1;
+        Ok(())
+    }
+
+    /// Encode all accumulated metric slabs directly into `out`, clear slabs, and return point count.
     /// On error, `out` is cleared and accumulated points are preserved.
     pub fn finish(
         &mut self,
@@ -419,9 +501,9 @@ impl BatchBuilder {
 
     #[inline]
     pub fn clear(&mut self) {
-        self.slabs[0].clear();
-        self.slabs[1].clear();
-        self.slabs[2].clear();
+        for slab in &mut self.slabs {
+            slab.clear();
+        }
         self.points = 0;
         self.first_received_ns = None;
         self.first_instant = None;
@@ -461,6 +543,42 @@ fn validate_sample(sample: Sample<'_>) -> Result<(), &'static str> {
     }
     if sample.leaf == Leaf::Mtu && sample.value > u64::from(u16::MAX) {
         return Err("invalid gNMI MTU");
+    }
+    Ok(())
+}
+
+#[inline]
+fn validate_mapped_sample(sample: &MappedSample<'_>) -> Result<(), &'static str> {
+    if !(1..=i64::MAX as u64).contains(&sample.timestamp_ns) {
+        return Err("invalid gNMI timestamp");
+    }
+    let def = sample.metric.def();
+    match (def.value_spec, sample.value) {
+        (ValueTypeSpec::Uint64, SampleValue::Uint64(_)) => {}
+        (ValueTypeSpec::Uint16, SampleValue::Uint64(v)) if v <= u64::from(u16::MAX) => {}
+        (ValueTypeSpec::Double, SampleValue::Double(v)) if v.is_finite() => {}
+        (ValueTypeSpec::NonNegDouble, SampleValue::Double(v))
+            if v.is_finite() && !v.is_sign_negative() => {}
+        _ => return Err("invalid gNMI value"),
+    }
+    let mut has_iface = false;
+    let mut has_comp = false;
+    for &(k, v) in sample.attrs() {
+        if !valid_attr_value(v) {
+            return Err("invalid gNMI attribute value");
+        }
+        if k == "interface" {
+            has_iface = true;
+        } else if k == "component" {
+            has_comp = true;
+        }
+    }
+    match def.required_attr {
+        RequiredAttr::Interface if !has_iface => return Err("missing interface attribute"),
+        RequiredAttr::ComponentOrInterface if !has_comp && !has_iface => {
+            return Err("missing component or interface attribute");
+        }
+        _ => {}
     }
     Ok(())
 }

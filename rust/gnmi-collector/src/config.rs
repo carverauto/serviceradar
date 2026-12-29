@@ -1,7 +1,8 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Subscription profile, timeouts, events, and OpenConfig SubscribeRequest builder.
+//! Subscription profiles, compiled metric mappings, OpenConfig presets,
+//! timeouts, events, and SubscribeRequest builders.
 
 use std::{
     collections::VecDeque,
@@ -9,9 +10,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use bytes::{Bytes, BytesMut};
 use jetstream_push::{INLINE_PAYLOAD_LIMIT, PublishTicket, Publisher};
+use serde::{Deserialize, Serialize};
 use tokio::time::Sleep;
 
 use crate::{
@@ -19,6 +21,957 @@ use crate::{
     gnmi,
     projection::{self, Leaf},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum MetricId {
+    InterfaceInOctets = 0,
+    InterfaceOutOctets = 1,
+    InterfaceMtu = 2,
+    InterfaceInErrors = 3,
+    InterfaceOutErrors = 4,
+    InterfaceInDiscards = 5,
+    InterfaceOutDiscards = 6,
+    InterfaceFcsErrors = 7,
+    QosEcnMarked = 8,
+    QosPfcRx = 9,
+    QosPfcTx = 10,
+    QosCnpRx = 11,
+    QosCnpTx = 12,
+    QosQueueDrops = 13,
+    QosBufferWatermark = 14,
+    TransceiverTxPower = 15,
+    TransceiverRxPower = 16,
+    TransceiverTemperature = 17,
+    TransceiverVoltage = 18,
+    TransceiverPreFecBer = 19,
+    TransceiverPostFecUncorrectable = 20,
+    CollectorActiveSessions = 21,
+    CollectorPublishQueueDepth = 22,
+    CollectorReconnects = 23,
+    CollectorDroppedPoints = 24,
+    CollectorGapEvents = 25,
+    CollectorPubackLatencyNs = 26,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueTypeSpec {
+    Uint64,
+    Uint16,
+    Double,
+    NonNegDouble,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequiredAttr {
+    Interface,
+    ComponentOrInterface,
+    Optional,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetricDef {
+    pub id: MetricId,
+    pub name: &'static str,
+    pub is_counter: bool,
+    pub unit: &'static str,
+    pub value_spec: ValueTypeSpec,
+    pub required_attr: RequiredAttr,
+}
+
+impl MetricId {
+    pub const COUNT: usize = 27;
+
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::InterfaceInOctets,
+        Self::InterfaceOutOctets,
+        Self::InterfaceMtu,
+        Self::InterfaceInErrors,
+        Self::InterfaceOutErrors,
+        Self::InterfaceInDiscards,
+        Self::InterfaceOutDiscards,
+        Self::InterfaceFcsErrors,
+        Self::QosEcnMarked,
+        Self::QosPfcRx,
+        Self::QosPfcTx,
+        Self::QosCnpRx,
+        Self::QosCnpTx,
+        Self::QosQueueDrops,
+        Self::QosBufferWatermark,
+        Self::TransceiverTxPower,
+        Self::TransceiverRxPower,
+        Self::TransceiverTemperature,
+        Self::TransceiverVoltage,
+        Self::TransceiverPreFecBer,
+        Self::TransceiverPostFecUncorrectable,
+        Self::CollectorActiveSessions,
+        Self::CollectorPublishQueueDepth,
+        Self::CollectorReconnects,
+        Self::CollectorDroppedPoints,
+        Self::CollectorGapEvents,
+        Self::CollectorPubackLatencyNs,
+    ];
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[inline]
+    pub const fn def(self) -> MetricDef {
+        match self {
+            Self::InterfaceInOctets => MetricDef {
+                id: self,
+                name: "gnmi.interface.in_octets",
+                is_counter: true,
+                unit: "By",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::InterfaceOutOctets => MetricDef {
+                id: self,
+                name: "gnmi.interface.out_octets",
+                is_counter: true,
+                unit: "By",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::InterfaceMtu => MetricDef {
+                id: self,
+                name: "gnmi.interface.mtu",
+                is_counter: false,
+                unit: "By",
+                value_spec: ValueTypeSpec::Uint16,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::InterfaceInErrors => MetricDef {
+                id: self,
+                name: "gnmi.interface.in_errors",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::InterfaceOutErrors => MetricDef {
+                id: self,
+                name: "gnmi.interface.out_errors",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::InterfaceInDiscards => MetricDef {
+                id: self,
+                name: "gnmi.interface.in_discards",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::InterfaceOutDiscards => MetricDef {
+                id: self,
+                name: "gnmi.interface.out_discards",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::InterfaceFcsErrors => MetricDef {
+                id: self,
+                name: "gnmi.interface.fcs_errors",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::QosEcnMarked => MetricDef {
+                id: self,
+                name: "gnmi.qos.ecn_marked",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::QosPfcRx => MetricDef {
+                id: self,
+                name: "gnmi.qos.pfc_rx",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::QosPfcTx => MetricDef {
+                id: self,
+                name: "gnmi.qos.pfc_tx",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::QosCnpRx => MetricDef {
+                id: self,
+                name: "gnmi.qos.cnp_rx",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::QosCnpTx => MetricDef {
+                id: self,
+                name: "gnmi.qos.cnp_tx",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::QosQueueDrops => MetricDef {
+                id: self,
+                name: "gnmi.qos.queue_drops",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::QosBufferWatermark => MetricDef {
+                id: self,
+                name: "gnmi.qos.buffer_watermark",
+                is_counter: false,
+                unit: "By",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Interface,
+            },
+            Self::TransceiverTxPower => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.tx_power",
+                is_counter: false,
+                unit: "dBm",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverRxPower => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.rx_power",
+                is_counter: false,
+                unit: "dBm",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverTemperature => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.temperature",
+                is_counter: false,
+                unit: "Cel",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverVoltage => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.voltage",
+                is_counter: false,
+                unit: "V",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverPreFecBer => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.pre_fec_ber",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::NonNegDouble,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverPostFecUncorrectable => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.post_fec_uncorrectable",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::CollectorActiveSessions => MetricDef {
+                id: self,
+                name: "gnmi.collector.active_sessions",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::CollectorPublishQueueDepth => MetricDef {
+                id: self,
+                name: "gnmi.collector.publish_queue_depth",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::CollectorReconnects => MetricDef {
+                id: self,
+                name: "gnmi.collector.reconnects",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::CollectorDroppedPoints => MetricDef {
+                id: self,
+                name: "gnmi.collector.dropped_points",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::CollectorGapEvents => MetricDef {
+                id: self,
+                name: "gnmi.collector.gap_events",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::CollectorPubackLatencyNs => MetricDef {
+                id: self,
+                name: "gnmi.collector.puback_latency_ns",
+                is_counter: false,
+                unit: "ns",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|id| id.def().name == name)
+    }
+
+    #[inline]
+    pub const fn from_leaf(leaf: Leaf) -> Self {
+        match leaf {
+            Leaf::InOctets => Self::InterfaceInOctets,
+            Leaf::OutOctets => Self::InterfaceOutOctets,
+            Leaf::Mtu => Self::InterfaceMtu,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfilePreset {
+    #[default]
+    InOctetsOnly,
+    StandardInterface,
+    InterfaceExtended,
+    AiFabricRocev2,
+    OpticsDom,
+    AiFabricFull,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SubscriptionModeSpec {
+    #[default]
+    Sample,
+    OnChange,
+    TargetDefined,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionSpec {
+    pub path: String,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub mode: SubscriptionModeSpec,
+    #[serde(default)]
+    pub sample_interval_ms: Option<u64>,
+    #[serde(default)]
+    pub heartbeat_interval_ms: Option<u64>,
+    #[serde(default)]
+    pub suppress_redundant: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricMappingSpec {
+    pub path: String,
+    pub metric_name: String,
+    #[serde(default)]
+    pub origin: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnChangeEventKind {
+    InterfaceOperStatus,
+    BgpSessionState,
+    HardwareDropWjh,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventMappingSpec {
+    pub path: String,
+    pub kind: OnChangeEventKind,
+    #[serde(default)]
+    pub origin: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledKeyMatcher {
+    pub elem_key: String,
+    pub attr_name: &'static str,
+    pub literal_value: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledSegment {
+    pub name: String,
+    pub keys: Vec<CompiledKeyMatcher>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledMapping {
+    pub origin: Option<String>,
+    pub segments: Vec<CompiledSegment>,
+    pub metric: MetricId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledEventMapping {
+    pub origin: Option<String>,
+    pub segments: Vec<CompiledSegment>,
+    pub kind: OnChangeEventKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledSubscription {
+    pub origin: String,
+    pub segments: Vec<CompiledSegment>,
+    pub mode: SubscriptionModeSpec,
+    pub sample_interval_ns: u64,
+    pub heartbeat_interval_ns: u64,
+    pub suppress_redundant: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledProfile {
+    pub subscriptions: Vec<CompiledSubscription>,
+    pub mappings: Vec<CompiledMapping>,
+    pub event_mappings: Vec<CompiledEventMapping>,
+    pub active_mask: [bool; MetricId::COUNT],
+    pub has_on_change: bool,
+    pub has_heartbeat: bool,
+    pub allow_deletes: bool,
+    pub batch: BatchConfig,
+    pub max_in_flight: usize,
+    pub stream_window_bytes: u32,
+    pub connection_window_bytes: u32,
+}
+
+impl CompiledProfile {
+    pub fn from_preset(preset: ProfilePreset, default_interval: Duration) -> Result<Self> {
+        Self::compile(
+            Some(preset),
+            &[],
+            &[],
+            &[],
+            default_interval,
+            BatchConfig::default(),
+            1,
+            256 * 1024,
+            1024 * 1024,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile(
+        preset: Option<ProfilePreset>,
+        extra_subs: &[SubscriptionSpec],
+        extra_mappings: &[MetricMappingSpec],
+        extra_events: &[EventMappingSpec],
+        default_interval: Duration,
+        batch: BatchConfig,
+        max_in_flight: usize,
+        stream_window_bytes: u32,
+        connection_window_bytes: u32,
+    ) -> Result<Self> {
+        ensure!(batch.max_points > 0, "zero max_points");
+        ensure!(batch.max_bytes > 0, "zero max_bytes");
+        ensure!(
+            (1..=16).contains(&max_in_flight),
+            "max_in_flight out of range"
+        );
+
+        let default_ms = u64::try_from(default_interval.as_millis())?.max(1);
+        let mut raw_subs = Vec::new();
+        let mut raw_maps = Vec::new();
+        let mut raw_events = Vec::new();
+
+        if let Some(p) = preset {
+            extend_preset(p, default_ms, &mut raw_subs, &mut raw_maps, &mut raw_events);
+        }
+        raw_subs.extend(extra_subs.iter().cloned());
+        raw_maps.extend(extra_mappings.iter().cloned());
+        raw_events.extend(extra_events.iter().cloned());
+        ensure!(
+            !raw_subs.is_empty(),
+            "profile requires at least one subscription"
+        );
+
+        let mut subscriptions = Vec::with_capacity(raw_subs.len());
+        let mut has_on_change = false;
+        let mut has_heartbeat = false;
+        for sub in raw_subs {
+            let (origin, segments) = parse_compiled_path(&sub.path, sub.origin.as_deref())?;
+            let sample_interval_ns = match sub.mode {
+                SubscriptionModeSpec::Sample => {
+                    let ms = sub.sample_interval_ms.unwrap_or(default_ms);
+                    ensure!(
+                        ms > 0,
+                        "SAMPLE subscription requires sample_interval_ms > 0"
+                    );
+                    ms.saturating_mul(1_000_000)
+                }
+                SubscriptionModeSpec::OnChange => {
+                    has_on_change = true;
+                    0
+                }
+                SubscriptionModeSpec::TargetDefined => sub
+                    .sample_interval_ms
+                    .unwrap_or(default_ms)
+                    .saturating_mul(1_000_000),
+            };
+            let heartbeat_interval_ns = sub
+                .heartbeat_interval_ms
+                .unwrap_or(0)
+                .saturating_mul(1_000_000);
+            if heartbeat_interval_ns > 0 {
+                has_heartbeat = true;
+            }
+            subscriptions.push(CompiledSubscription {
+                origin: origin.unwrap_or_else(|| "openconfig".to_owned()),
+                segments,
+                mode: sub.mode,
+                sample_interval_ns,
+                heartbeat_interval_ns,
+                suppress_redundant: sub.suppress_redundant,
+            });
+        }
+
+        let mut active_mask = [false; MetricId::COUNT];
+        let mut mappings = Vec::with_capacity(raw_maps.len());
+        for m in raw_maps {
+            let metric = MetricId::from_name(&m.metric_name).ok_or_else(|| {
+                anyhow::anyhow!("unsupported gNMI metric mapping '{}'", m.metric_name)
+            })?;
+            let (origin, segments) = parse_compiled_path(&m.path, m.origin.as_deref())?;
+            active_mask[metric.index()] = true;
+            mappings.push(CompiledMapping {
+                origin,
+                segments,
+                metric,
+            });
+        }
+
+        let mut event_mappings = Vec::with_capacity(raw_events.len());
+        for ev in raw_events {
+            let (origin, segments) = parse_compiled_path(&ev.path, ev.origin.as_deref())?;
+            event_mappings.push(CompiledEventMapping {
+                origin,
+                segments,
+                kind: ev.kind,
+            });
+        }
+
+        Ok(Self {
+            subscriptions,
+            mappings,
+            event_mappings,
+            active_mask,
+            has_on_change,
+            has_heartbeat,
+            allow_deletes: preset.is_some_and(|p| {
+                !matches!(
+                    p,
+                    ProfilePreset::InOctetsOnly | ProfilePreset::StandardInterface
+                )
+            }) || !extra_mappings.is_empty()
+                || !extra_events.is_empty(),
+            batch,
+            max_in_flight,
+            stream_window_bytes,
+            connection_window_bytes,
+        })
+    }
+
+    pub fn build_subscribe_request(&self) -> gnmi::SubscribeRequest {
+        let subscription = self
+            .subscriptions
+            .iter()
+            .map(|sub| {
+                let elem = sub
+                    .segments
+                    .iter()
+                    .map(|seg| {
+                        let mut key = std::collections::HashMap::new();
+                        for k in &seg.keys {
+                            key.insert(
+                                k.elem_key.clone(),
+                                k.literal_value.clone().unwrap_or_else(|| "*".to_owned()),
+                            );
+                        }
+                        gnmi::PathElem {
+                            name: seg.name.clone(),
+                            key,
+                        }
+                    })
+                    .collect();
+                let mode = match sub.mode {
+                    SubscriptionModeSpec::Sample => gnmi::SubscriptionMode::Sample as i32,
+                    SubscriptionModeSpec::OnChange => gnmi::SubscriptionMode::OnChange as i32,
+                    SubscriptionModeSpec::TargetDefined => {
+                        gnmi::SubscriptionMode::TargetDefined as i32
+                    }
+                };
+                gnmi::Subscription {
+                    path: Some(gnmi::Path {
+                        origin: sub.origin.clone(),
+                        elem,
+                        ..Default::default()
+                    }),
+                    mode,
+                    sample_interval: sub.sample_interval_ns,
+                    suppress_redundant: sub.suppress_redundant,
+                    heartbeat_interval: sub.heartbeat_interval_ns,
+                }
+            })
+            .collect();
+        gnmi::SubscribeRequest {
+            request: Some(gnmi::subscribe_request::Request::Subscribe(
+                gnmi::SubscriptionList {
+                    subscription,
+                    encoding: gnmi::Encoding::Proto as i32,
+                    mode: gnmi::subscription_list::Mode::Stream as i32,
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        }
+    }
+}
+
+fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
+    match (elem_name, key_name) {
+        ("interface", "name" | "interface-id") => "interface",
+        ("component", "name") => "component",
+        ("channel", "index") => "channel",
+        ("queue", "name") => "queue",
+        ("pfc-priority", "dot1p") => "priority",
+        ("neighbor", "neighbor-address") => "neighbor",
+        ("network-instance", "name") => "network_instance",
+        ("event", "id") => "event_id",
+        (_, "interface") => "interface",
+        (_, "component") => "component",
+        (_, "queue") => "queue",
+        (_, "channel") => "channel",
+        (_, "priority" | "dot1p") => "priority",
+        (_, "traffic-class" | "traffic_class") => "traffic_class",
+        _ => "key",
+    }
+}
+
+pub fn parse_compiled_path(
+    raw: &str,
+    explicit_origin: Option<&str>,
+) -> Result<(Option<String>, Vec<CompiledSegment>)> {
+    let (origin, path_part) = if let Some((orig, rest)) = raw.split_once(":/") {
+        (Some(orig.to_owned()), rest)
+    } else {
+        (explicit_origin.map(str::to_owned), raw)
+    };
+    let trimmed = path_part.trim().trim_start_matches('/');
+    ensure!(!trimmed.is_empty(), "empty gNMI path");
+
+    let mut segments = Vec::new();
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let seg_start = i;
+        while i < bytes.len() && bytes[i] != b'/' && bytes[i] != b'[' {
+            i += 1;
+        }
+        let name = trimmed[seg_start..i].trim();
+        ensure!(!name.is_empty(), "empty path element name in '{raw}'");
+        let mut keys = Vec::new();
+        while i < bytes.len() && bytes[i] == b'[' {
+            i += 1;
+            let key_start = i;
+            let mut bracket_depth = 1usize;
+            while i < bytes.len() && bracket_depth > 0 {
+                if bytes[i] == b'[' {
+                    bracket_depth += 1;
+                } else if bytes[i] == b']' {
+                    bracket_depth -= 1;
+                    if bracket_depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            ensure!(bracket_depth == 0, "unclosed '[' in '{raw}'");
+            let kv = &trimmed[key_start..i];
+            i += 1; // skip ']'
+            let (k, v) = kv
+                .split_once('=')
+                .ok_or_else(|| anyhow::anyhow!("expected key=val in '{raw}'"))?;
+            let k = k.trim();
+            let v = v.trim();
+            ensure!(
+                !k.is_empty() && !v.is_empty(),
+                "empty key or value in '{raw}'"
+            );
+            let attr_name = map_attr_name(name, k);
+            keys.push(CompiledKeyMatcher {
+                elem_key: k.to_owned(),
+                attr_name,
+                literal_value: (v != "*").then(|| v.to_owned()),
+            });
+        }
+        segments.push(CompiledSegment {
+            name: name.to_owned(),
+            keys,
+        });
+        if i < bytes.len() {
+            ensure!(bytes[i] == b'/', "expected '/' after key in '{raw}'");
+            i += 1;
+        }
+    }
+    ensure!(
+        segments.len() <= projection::MAX_PATH_ELEMS,
+        "path exceeds max depth {}",
+        projection::MAX_PATH_ELEMS
+    );
+    Ok((origin, segments))
+}
+
+fn extend_preset(
+    preset: ProfilePreset,
+    interval_ms: u64,
+    subs: &mut Vec<SubscriptionSpec>,
+    maps: &mut Vec<MetricMappingSpec>,
+    events: &mut Vec<EventMappingSpec>,
+) {
+    let add_sample = |path: &str,
+                      metric: &str,
+                      subs: &mut Vec<SubscriptionSpec>,
+                      maps: &mut Vec<MetricMappingSpec>| {
+        subs.push(SubscriptionSpec {
+            path: path.to_owned(),
+            origin: Some("openconfig".to_owned()),
+            mode: SubscriptionModeSpec::Sample,
+            sample_interval_ms: Some(interval_ms),
+            heartbeat_interval_ms: None,
+            suppress_redundant: false,
+        });
+        maps.push(MetricMappingSpec {
+            path: path.to_owned(),
+            metric_name: metric.to_owned(),
+            origin: None,
+        });
+    };
+
+    match preset {
+        ProfilePreset::InOctetsOnly => {
+            add_sample(
+                "/interfaces/interface[name=*]/state/counters/in-octets",
+                "gnmi.interface.in_octets",
+                subs,
+                maps,
+            );
+        }
+        ProfilePreset::StandardInterface => {
+            add_sample(
+                "/interfaces/interface[name=*]/state/counters/in-octets",
+                "gnmi.interface.in_octets",
+                subs,
+                maps,
+            );
+            add_sample(
+                "/interfaces/interface[name=*]/state/counters/out-octets",
+                "gnmi.interface.out_octets",
+                subs,
+                maps,
+            );
+            add_sample(
+                "/interfaces/interface[name=*]/state/mtu",
+                "gnmi.interface.mtu",
+                subs,
+                maps,
+            );
+        }
+        ProfilePreset::InterfaceExtended => {
+            extend_preset(
+                ProfilePreset::StandardInterface,
+                interval_ms,
+                subs,
+                maps,
+                events,
+            );
+            for (leaf, metric) in [
+                ("in-errors", "gnmi.interface.in_errors"),
+                ("out-errors", "gnmi.interface.out_errors"),
+                ("in-discards", "gnmi.interface.in_discards"),
+                ("out-discards", "gnmi.interface.out_discards"),
+                ("in-fcs-errors", "gnmi.interface.fcs_errors"),
+            ] {
+                add_sample(
+                    &format!("/interfaces/interface[name=*]/state/counters/{leaf}"),
+                    metric,
+                    subs,
+                    maps,
+                );
+            }
+            let oper_path = "/interfaces/interface[name=*]/state/oper-status";
+            subs.push(SubscriptionSpec {
+                path: oper_path.to_owned(),
+                origin: Some("openconfig".to_owned()),
+                mode: SubscriptionModeSpec::OnChange,
+                sample_interval_ms: None,
+                heartbeat_interval_ms: None,
+                suppress_redundant: true,
+            });
+            events.push(EventMappingSpec {
+                path: oper_path.to_owned(),
+                kind: OnChangeEventKind::InterfaceOperStatus,
+                origin: None,
+            });
+        }
+        ProfilePreset::AiFabricRocev2 => {
+            extend_preset(
+                ProfilePreset::InterfaceExtended,
+                interval_ms,
+                subs,
+                maps,
+                events,
+            );
+            for (path, metric) in [
+                (
+                    "/qos/interfaces/interface[interface-id=*]/output/queues/queue[name=*]/state/ecn-marked-pkts",
+                    "gnmi.qos.ecn_marked",
+                ),
+                (
+                    "/qos/interfaces/interface[interface-id=*]/pfc/pfc-priorities/pfc-priority[dot1p=*]/state/pause-frames-rx",
+                    "gnmi.qos.pfc_rx",
+                ),
+                (
+                    "/qos/interfaces/interface[interface-id=*]/pfc/pfc-priorities/pfc-priority[dot1p=*]/state/pause-frames-tx",
+                    "gnmi.qos.pfc_tx",
+                ),
+                (
+                    "/qos/interfaces/interface[interface-id=*]/roce/state/cnp-rx-pkts",
+                    "gnmi.qos.cnp_rx",
+                ),
+                (
+                    "/qos/interfaces/interface[interface-id=*]/roce/state/cnp-tx-pkts",
+                    "gnmi.qos.cnp_tx",
+                ),
+                (
+                    "/qos/interfaces/interface[interface-id=*]/output/queues/queue[name=*]/state/dropped-pkts",
+                    "gnmi.qos.queue_drops",
+                ),
+                (
+                    "/qos/interfaces/interface[interface-id=*]/output/queues/queue[name=*]/state/buffer-watermark",
+                    "gnmi.qos.buffer_watermark",
+                ),
+            ] {
+                add_sample(path, metric, subs, maps);
+            }
+            for (path, kind) in [
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
+                    OnChangeEventKind::BgpSessionState,
+                ),
+                (
+                    "/system/wjh/events/event[id=*]/state/drop-reason",
+                    OnChangeEventKind::HardwareDropWjh,
+                ),
+            ] {
+                subs.push(SubscriptionSpec {
+                    path: path.to_owned(),
+                    origin: Some("openconfig".to_owned()),
+                    mode: SubscriptionModeSpec::OnChange,
+                    sample_interval_ms: None,
+                    heartbeat_interval_ms: None,
+                    suppress_redundant: true,
+                });
+                events.push(EventMappingSpec {
+                    path: path.to_owned(),
+                    kind,
+                    origin: None,
+                });
+            }
+        }
+        ProfilePreset::OpticsDom => {
+            for (path, metric) in [
+                (
+                    "/components/component[name=*]/transceiver/physical-channels/channel[index=*]/state/output-power/instant",
+                    "gnmi.transceiver.tx_power",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/physical-channels/channel[index=*]/state/input-power/instant",
+                    "gnmi.transceiver.rx_power",
+                ),
+                (
+                    "/components/component[name=*]/state/temperature/instant",
+                    "gnmi.transceiver.temperature",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/state/supply-voltage/instant",
+                    "gnmi.transceiver.voltage",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/state/pre-fec-ber/instant",
+                    "gnmi.transceiver.pre_fec_ber",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/state/post-fec-uncorrectable-blocks",
+                    "gnmi.transceiver.post_fec_uncorrectable",
+                ),
+            ] {
+                add_sample(path, metric, subs, maps);
+            }
+        }
+        ProfilePreset::AiFabricFull => {
+            extend_preset(
+                ProfilePreset::AiFabricRocev2,
+                interval_ms,
+                subs,
+                maps,
+                events,
+            );
+            extend_preset(ProfilePreset::OpticsDom, interval_ms, subs, maps, events);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilitiesModel {
+    pub name: String,
+    pub organization: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilitiesReport {
+    pub target: String,
+    pub gnmi_version: String,
+    pub proto_supported: bool,
+    pub openconfig_interfaces: bool,
+    pub openconfig_qos: bool,
+    pub openconfig_platform_transceiver: bool,
+    pub wjh_supported: bool,
+    pub supported_encodings: Vec<String>,
+    pub supported_models: Vec<CapabilitiesModel>,
+    pub compatible: bool,
+    pub error: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeafSelection {
@@ -40,6 +993,14 @@ impl LeafSelection {
         match self {
             Self::InOctetsOnly => leaf == Leaf::InOctets,
             Self::StandardInterface => true,
+        }
+    }
+
+    #[inline]
+    pub fn as_preset(self) -> ProfilePreset {
+        match self {
+            Self::InOctetsOnly => ProfilePreset::InOctetsOnly,
+            Self::StandardInterface => ProfilePreset::StandardInterface,
         }
     }
 }
@@ -95,7 +1056,7 @@ impl Default for SessionConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Synchronized,
     Stored {
@@ -105,6 +1066,12 @@ pub enum Event {
     Gap {
         dropped_points: usize,
         reason: &'static str,
+    },
+    NotificationEvent {
+        kind: OnChangeEventKind,
+        timestamp_ns: u64,
+        value: String,
+        attrs: Vec<(String, String)>,
     },
 }
 
@@ -262,5 +1229,23 @@ pub(crate) fn count_samples(frame: &[u8]) -> usize {
         n += 1;
         Ok(())
     });
+    n
+}
+
+pub(crate) fn count_updates_in_frame(frame: &[u8]) -> usize {
+    let mut n = 0usize;
+    let mut fields = crate::wire::Fields(frame);
+    while let Ok(Some((tag, field))) = fields.next() {
+        if tag == 1
+            && let Ok(notif) = field.bytes()
+        {
+            let mut nf = crate::wire::Fields(notif);
+            while let Ok(Some((ntag, _))) = nf.next() {
+                if ntag == 4 {
+                    n += 1;
+                }
+            }
+        }
+    }
     n
 }

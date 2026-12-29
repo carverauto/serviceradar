@@ -13,20 +13,151 @@ use jetstream_push::{
     INLINE_PAYLOAD_LIMIT, IngressIdGenerator, PublishError, PublishTicket, Publisher,
 };
 use tokio::time::timeout;
-use tonic::transport::{ClientTlsConfig, Endpoint};
+use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Identity};
 
 use crate::{
     batch::{BatchBuilder, BatchPushError, Route},
     config::{
-        Event, FailGuard, PendingBatch, SessionConfig, build_request, count_samples, init_buf_pool,
-        recycle_buffer, sync_sleep, unix_nanos,
+        CapabilitiesModel, CapabilitiesReport, CompiledProfile, Event, FailGuard, LeafSelection,
+        PendingBatch, SessionConfig, build_request, count_samples, count_updates_in_frame,
+        init_buf_pool, recycle_buffer, sync_sleep, unix_nanos,
     },
     gnmi::{self, g_nmi_client::GNmiClient},
-    grpc_frame::{GrpcFrameReader, open_subscribe},
-    projection::{self, MAX_FRAME_BYTES, VisitOutcome},
+    grpc_frame::{GrpcAuthMetadata, GrpcFrameReader, open_subscribe_with_auth},
+    projection::{self, CompiledVisitOutcome, MAX_FRAME_BYTES, VisitOutcome},
 };
 
 const MAX_CONFIGURED_IN_FLIGHT: usize = 16;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SessionStats {
+    pub dropped_points: u64,
+    pub gap_events: u64,
+    pub last_puback_latency_ns: u64,
+    pub in_flight_batches: usize,
+    pub synchronized: bool,
+}
+
+/// Standalone unary gNMI `Capabilities` probe over verified TLS.
+pub async fn probe_capabilities(
+    addr: SocketAddr,
+    server_name: &str,
+    roots: rustls::RootCertStore,
+    client_identity: Option<(Vec<u8>, Vec<u8>)>,
+    auth: Option<&GrpcAuthMetadata>,
+    timeout_dur: Duration,
+) -> Result<CapabilitiesReport> {
+    ensure!(!roots.is_empty(), "missing device trust roots");
+    let mut tls = ClientTlsConfig::new()
+        .domain_name(server_name)
+        .trust_anchors(roots.roots);
+    if let Some((cert, key)) = client_identity {
+        tls = tls.identity(Identity::from_pem(cert, key));
+    }
+    let endpoint = Endpoint::from_shared(format!("https://{addr}"))?
+        .tcp_nodelay(true)
+        .tls_config(tls)?
+        .connect_timeout(timeout_dur);
+
+    let target = format!("{addr}");
+    let res = timeout(timeout_dur, async {
+        let channel = endpoint.connect().await?;
+        let mut req = tonic::Request::new(gnmi::CapabilityRequest::default());
+        if let Some(auth) = auth {
+            auth.apply_to_tonic_metadata(req.metadata_mut())?;
+        }
+        let resp = GNmiClient::new(channel)
+            .max_decoding_message_size(MAX_FRAME_BYTES)
+            .capabilities(req)
+            .await?
+            .into_inner();
+        Ok::<_, anyhow::Error>(resp)
+    })
+    .await
+    .context("gNMI Capabilities timed out")?;
+
+    match res {
+        Ok(caps) => Ok(build_capabilities_report(target, caps)),
+        Err(err) => Ok(CapabilitiesReport {
+            target,
+            gnmi_version: String::new(),
+            proto_supported: false,
+            openconfig_interfaces: false,
+            openconfig_qos: false,
+            openconfig_platform_transceiver: false,
+            wjh_supported: false,
+            supported_encodings: Vec::new(),
+            supported_models: Vec::new(),
+            compatible: false,
+            error: Some(err.to_string()),
+        }),
+    }
+}
+
+pub fn build_capabilities_report(
+    target: String,
+    caps: gnmi::CapabilityResponse,
+) -> CapabilitiesReport {
+    let proto_supported = caps
+        .supported_encodings
+        .contains(&(gnmi::Encoding::Proto as i32));
+    let supported_encodings = caps
+        .supported_encodings
+        .iter()
+        .map(|&code| match gnmi::Encoding::try_from(code) {
+            Ok(gnmi::Encoding::Json) => "JSON".to_owned(),
+            Ok(gnmi::Encoding::Bytes) => "BYTES".to_owned(),
+            Ok(gnmi::Encoding::Proto) => "PROTO".to_owned(),
+            Ok(gnmi::Encoding::Ascii) => "ASCII".to_owned(),
+            Ok(gnmi::Encoding::JsonIetf) => "JSON_IETF".to_owned(),
+            Err(_) => format!("UNKNOWN({code})"),
+        })
+        .collect();
+    let mut openconfig_interfaces = false;
+    let mut openconfig_qos = false;
+    let mut openconfig_platform_transceiver = false;
+    let mut wjh_supported = false;
+    let supported_models = caps
+        .supported_models
+        .into_iter()
+        .map(|m| {
+            let lower = m.name.to_ascii_lowercase();
+            if lower == "openconfig-interfaces" {
+                openconfig_interfaces = true;
+            }
+            if lower == "openconfig-qos" || lower.contains("openconfig-qos") {
+                openconfig_qos = true;
+            }
+            if lower == "openconfig-platform-transceiver" || lower.contains("platform-transceiver")
+            {
+                openconfig_platform_transceiver = true;
+            }
+            if lower.contains("what-just-happened") || lower.contains("wjh") {
+                wjh_supported = true;
+            }
+            CapabilitiesModel {
+                name: m.name,
+                organization: m.organization,
+                version: m.version,
+            }
+        })
+        .collect();
+    let compatible = proto_supported && openconfig_interfaces;
+    CapabilitiesReport {
+        target,
+        gnmi_version: caps.g_nmi_version,
+        proto_supported,
+        openconfig_interfaces,
+        openconfig_qos,
+        openconfig_platform_transceiver,
+        wjh_supported,
+        supported_encodings,
+        supported_models,
+        compatible,
+        error: (!compatible)
+            .then(|| "target lacks Encoding::Proto or openconfig-interfaces".to_owned()),
+    }
+}
 
 /// A single device stream with zero-alloc multi-leaf batching and bounded PubAck
 /// pipelining. Fatal errors or cancellation close the session and increment generation.
@@ -34,16 +165,20 @@ pub struct Subscription {
     frames: Option<GrpcFrameReader>,
     route: Route,
     builder: BatchBuilder,
-    config: SessionConfig,
+    legacy_leaves: LeafSelection,
+    compiled_profile: Option<CompiledProfile>,
+    max_in_flight: usize,
     id_gen: IngressIdGenerator,
     generation: u64,
     pending: VecDeque<PendingBatch>,
+    queued_events: VecDeque<Event>,
     inline_buf: BytesMut,
     buf_pool: Vec<BytesMut>,
     buf_cap: usize,
     deferred_frame: Option<Bytes>,
     deferred_sync: bool,
     pending_gap: Option<Event>,
+    stats: SessionStats,
 }
 
 impl Subscription {
@@ -66,7 +201,7 @@ impl Subscription {
         .await
     }
 
-    /// Start a device subscription using the provided profile and timeouts.
+    /// Start a device subscription using the provided legacy profile and timeouts.
     pub async fn open_with_config(
         addr: SocketAddr,
         server_name: &str,
@@ -112,7 +247,13 @@ impl Subscription {
                         .any(|model| model.name == "openconfig-interfaces"),
                 "target lacks PROTO or openconfig-interfaces"
             );
-            open_subscribe(channel, build_request(interval_ns, leaves), MAX_FRAME_BYTES).await
+            open_subscribe_with_auth(
+                channel,
+                build_request(interval_ns, leaves),
+                MAX_FRAME_BYTES,
+                None,
+            )
+            .await
         })
         .await
         .context("gNMI session setup timed out")??;
@@ -124,16 +265,118 @@ impl Subscription {
             frames: Some(frames),
             builder: BatchBuilder::with_leaves(&route, config.profile.batch, leaves.active_mask()),
             route,
-            config,
+            legacy_leaves: leaves,
+            compiled_profile: None,
+            max_in_flight: config.profile.max_in_flight,
             id_gen: IngressIdGenerator::new(),
             generation: 1,
             pending: VecDeque::with_capacity(config.profile.max_in_flight),
+            queued_events: VecDeque::new(),
             inline_buf,
             buf_pool,
             buf_cap,
             deferred_frame: None,
             deferred_sync: false,
             pending_gap: None,
+            stats: SessionStats::default(),
+        })
+    }
+
+    /// Start a compiled-profile subscription over verified TLS (with optional mTLS + auth).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_with_profile(
+        addr: SocketAddr,
+        server_name: &str,
+        roots: rustls::RootCertStore,
+        client_identity: Option<(Vec<u8>, Vec<u8>)>,
+        auth: Option<&GrpcAuthMetadata>,
+        route: Route,
+        profile: CompiledProfile,
+        connect_timeout: Duration,
+        setup_timeout: Duration,
+    ) -> Result<Self> {
+        ensure!(!roots.is_empty(), "missing device trust roots");
+        let mut tls = ClientTlsConfig::new()
+            .domain_name(server_name)
+            .trust_anchors(roots.roots);
+        if let Some((cert, key)) = client_identity {
+            tls = tls.identity(Identity::from_pem(cert, key));
+        }
+        let endpoint = Endpoint::from_shared(format!("https://{addr}"))?
+            .tcp_nodelay(true)
+            .http2_adaptive_window(false)
+            .initial_connection_window_size(profile.connection_window_bytes)
+            .initial_stream_window_size(profile.stream_window_bytes)
+            .tls_config(tls)?
+            .connect_timeout(connect_timeout);
+
+        let channel = timeout(connect_timeout, endpoint.connect())
+            .await
+            .context("gNMI connect timed out")??;
+        Self::open_on_channel(channel, auth, route, profile, setup_timeout).await
+    }
+
+    /// Open Capabilities + Subscribe over an already-established tonic Channel (e.g., grpctunnel).
+    pub async fn open_on_channel(
+        channel: Channel,
+        auth: Option<&GrpcAuthMetadata>,
+        route: Route,
+        profile: CompiledProfile,
+        setup_timeout: Duration,
+    ) -> Result<Self> {
+        ensure!(
+            (1..=MAX_CONFIGURED_IN_FLIGHT).contains(&profile.max_in_flight),
+            "max_in_flight out of range"
+        );
+        let sub_req = profile.build_subscribe_request();
+        let frames = timeout(setup_timeout, async {
+            let mut req = tonic::Request::new(gnmi::CapabilityRequest::default());
+            if let Some(auth) = auth {
+                auth.apply_to_tonic_metadata(req.metadata_mut())?;
+            }
+            let caps = GNmiClient::new(channel.clone())
+                .max_decoding_message_size(MAX_FRAME_BYTES)
+                .capabilities(req)
+                .await?
+                .into_inner();
+            ensure!(
+                caps.supported_encodings
+                    .contains(&(gnmi::Encoding::Proto as i32))
+                    && caps
+                        .supported_models
+                        .iter()
+                        .any(|model| model.name == "openconfig-interfaces"),
+                "target lacks PROTO or openconfig-interfaces"
+            );
+            open_subscribe_with_auth(channel, sub_req, MAX_FRAME_BYTES, auth).await
+        })
+        .await
+        .context("gNMI session setup timed out")??;
+
+        let buf_cap = profile.batch.max_bytes.max(Route::MAX_BATCH_BYTES);
+        let inline_buf = BytesMut::with_capacity(buf_cap.min(INLINE_PAYLOAD_LIMIT));
+        let buf_pool = init_buf_pool(buf_cap, profile.max_in_flight);
+        let max_in_flight = profile.max_in_flight;
+        let builder =
+            BatchBuilder::for_compiled_profile(&route, profile.batch, profile.active_mask);
+        Ok(Self {
+            frames: Some(frames),
+            route,
+            builder,
+            legacy_leaves: LeafSelection::StandardInterface,
+            compiled_profile: Some(profile),
+            max_in_flight,
+            id_gen: IngressIdGenerator::new(),
+            generation: 1,
+            pending: VecDeque::with_capacity(max_in_flight),
+            queued_events: VecDeque::new(),
+            inline_buf,
+            buf_pool,
+            buf_cap,
+            deferred_frame: None,
+            deferred_sync: false,
+            pending_gap: None,
+            stats: SessionStats::default(),
         })
     }
 
@@ -142,30 +385,39 @@ impl Subscription {
         self.generation
     }
 
+    #[inline]
+    pub fn stats(&self) -> SessionStats {
+        SessionStats {
+            in_flight_batches: self.pending.len(),
+            ..self.stats
+        }
+    }
+
     /// Close the stream, cancel any in-flight publish tickets, and advance generation.
     pub fn close(&mut self, publisher: &Publisher) {
         self.frames = None;
         self.deferred_frame = None;
         self.deferred_sync = false;
         self.pending_gap = None;
+        self.queued_events.clear();
         self.builder.clear();
         while let Some(item) = self.pending.pop_front() {
             publisher.cancel(item.ticket);
             recycle_buffer(&mut self.buf_pool, item.body, self.buf_cap);
         }
+        self.stats.synchronized = false;
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Advance the session until the next durable `Stored`, `Synchronized`, or `Gap` event.
+    /// Advance the session until the next durable `Stored`, `Synchronized`, `Gap`, or `NotificationEvent`.
     /// Flush deadline expiry never closes the HTTP/2 stream. External cancellation or any
     /// fatal error closes the stream, cancels remaining tickets, and increments generation.
     pub async fn step(&mut self, publisher: &Publisher, stream: &str) -> Result<Event> {
+        if let Some(ev) = self.queued_events.pop_front() {
+            return Ok(ev);
+        }
         let mut frames = self.frames.take().context("gNMI session closed")?;
-        let max_in_flight = self
-            .config
-            .profile
-            .max_in_flight
-            .min(publisher.capacity().max(1));
+        let max_in_flight = self.max_in_flight.min(publisher.capacity().max(1));
         let mut guard = FailGuard {
             pending: &mut self.pending,
             inline_buf: &mut self.inline_buf,
@@ -187,12 +439,23 @@ impl Subscription {
             if !guard.pending.is_empty()
                 && (self.deferred_sync
                     || self.pending_gap.is_some()
+                    || !self.queued_events.is_empty()
                     || guard.pending.len() >= max_in_flight)
             {
-                break 'step guard.wait_oldest().await?;
+                let lat_start = guard.pending.front().map(|p| p.enqueued_at);
+                let ev = guard.wait_oldest().await?;
+                if let Some(st) = lat_start {
+                    self.stats.last_puback_latency_ns =
+                        st.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                }
+                break 'step ev;
+            }
+            if let Some(ev) = self.queued_events.pop_front() {
+                break 'step ev;
             }
             if self.deferred_sync {
                 self.deferred_sync = false;
+                self.stats.synchronized = true;
                 break 'step Event::Synchronized;
             }
             if let Some(gap) = self.pending_gap.take() {
@@ -223,6 +486,8 @@ impl Subscription {
                         if ack_ticket.is_some() => {
                         let ack = ack.map_err(anyhow::Error::msg)?;
                         let item = guard.pending.pop_front().expect("checked non-empty");
+                        self.stats.last_puback_latency_ns =
+                            item.enqueued_at.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
                         recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
                         break 'step Event::Stored {
                             sequence: ack.sequence,
@@ -247,7 +512,13 @@ impl Subscription {
                             stream,
                         )
                         .await?;
-                        break 'step guard.wait_oldest().await?;
+                        let lat_start = guard.pending.front().map(|p| p.enqueued_at);
+                        let ev = guard.wait_oldest().await?;
+                        if let Some(st) = lat_start {
+                            self.stats.last_puback_latency_ns =
+                                st.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                        }
+                        break 'step ev;
                     }
                 }
             };
@@ -259,21 +530,73 @@ impl Subscription {
                 (0, self.builder.first_instant().expect("non-empty batch"))
             };
             let cp = self.builder.begin_group();
-            let leaves = self.config.profile.leaves;
             let mut push_err: Option<BatchPushError> = None;
-            let outcome = projection::visit(&frame, &mut |sample| {
-                if !leaves.allows(sample.leaf) {
-                    return Err("unrequested leaf");
+
+            let outcome_sync = if let Some(compiled) = &self.compiled_profile {
+                let outcome = projection::visit_compiled(
+                    &frame,
+                    compiled,
+                    &mut |sample| {
+                        if let Err(err) = self.builder.push_mapped_validated_at(
+                            &sample,
+                            batch_received_ns,
+                            batch_received_inst,
+                        ) {
+                            push_err = Some(err);
+                            return Err("batch push deferred");
+                        }
+                        Ok(())
+                    },
+                    &mut |ev| {
+                        let val_str = match ev.value {
+                            projection::EventValue::Text(s) => s.to_owned(),
+                            projection::EventValue::Uint64(u) => u.to_string(),
+                            projection::EventValue::Bool(b) => b.to_string(),
+                        };
+                        let attrs = ev
+                            .attrs()
+                            .iter()
+                            .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                            .collect();
+                        self.queued_events.push_back(Event::NotificationEvent {
+                            kind: ev.kind,
+                            timestamp_ns: ev.timestamp_ns,
+                            value: val_str,
+                            attrs,
+                        });
+                        Ok(())
+                    },
+                );
+                if push_err.is_some() {
+                    self.queued_events.clear();
                 }
-                if let Err(err) =
-                    self.builder
-                        .push_validated_at(sample, batch_received_ns, batch_received_inst)
-                {
-                    push_err = Some(err);
-                    return Err("batch push deferred");
+                match outcome {
+                    Ok(CompiledVisitOutcome::Sync) => Ok(true),
+                    Ok(CompiledVisitOutcome::Notification { .. }) => Ok(false),
+                    Err(e) => Err(e),
                 }
-                Ok(())
-            });
+            } else {
+                let leaves = self.legacy_leaves;
+                let outcome = projection::visit(&frame, &mut |sample| {
+                    if !leaves.allows(sample.leaf) {
+                        return Err("unrequested leaf");
+                    }
+                    if let Err(err) = self.builder.push_validated_at(
+                        sample,
+                        batch_received_ns,
+                        batch_received_inst,
+                    ) {
+                        push_err = Some(err);
+                        return Err("batch push deferred");
+                    }
+                    Ok(())
+                });
+                match outcome {
+                    Ok(VisitOutcome::Sync) => Ok(true),
+                    Ok(VisitOutcome::Samples { .. }) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
 
             if let Some(err) = push_err {
                 self.builder.rollback_group(cp);
@@ -291,8 +614,16 @@ impl Subscription {
                         continue 'step;
                     }
                     BatchPushError::Full | BatchPushError::Oversized => {
+                        let dropped = if self.compiled_profile.is_some() {
+                            count_updates_in_frame(&frame)
+                        } else {
+                            count_samples(&frame)
+                        };
+                        self.stats.dropped_points =
+                            self.stats.dropped_points.saturating_add(dropped as u64);
+                        self.stats.gap_events = self.stats.gap_events.saturating_add(1);
                         let gap = Event::Gap {
-                            dropped_points: count_samples(&frame),
+                            dropped_points: dropped,
                             reason: if matches!(err, BatchPushError::Full) {
                                 "atomic notification exceeds batch limit"
                             } else {
@@ -301,7 +632,8 @@ impl Subscription {
                         };
                         if !guard.pending.is_empty() {
                             self.pending_gap = Some(gap);
-                            break 'step guard.wait_oldest().await?;
+                            let ev = guard.wait_oldest().await?;
+                            break 'step ev;
                         }
                         break 'step gap;
                     }
@@ -309,32 +641,28 @@ impl Subscription {
                 }
             }
 
-            match outcome.map_err(anyhow::Error::msg)? {
-                VisitOutcome::Sync => {
-                    if !self.builder.is_empty() {
-                        enqueue_batch(
-                            &mut self.builder,
-                            &self.route,
-                            &mut self.id_gen,
-                            &mut guard,
-                            stream,
-                        )
-                        .await?;
-                    }
-                    self.deferred_sync = true;
+            let is_sync = outcome_sync.map_err(anyhow::Error::msg)?;
+            if is_sync {
+                if !self.builder.is_empty() {
+                    enqueue_batch(
+                        &mut self.builder,
+                        &self.route,
+                        &mut self.id_gen,
+                        &mut guard,
+                        stream,
+                    )
+                    .await?;
                 }
-                VisitOutcome::Samples { .. } => {
-                    if self.builder.len() >= self.builder.max_points() {
-                        enqueue_batch(
-                            &mut self.builder,
-                            &self.route,
-                            &mut self.id_gen,
-                            &mut guard,
-                            stream,
-                        )
-                        .await?;
-                    }
-                }
+                self.deferred_sync = true;
+            } else if self.builder.len() >= self.builder.max_points() {
+                enqueue_batch(
+                    &mut self.builder,
+                    &self.route,
+                    &mut self.id_gen,
+                    &mut guard,
+                    stream,
+                )
+                .await?;
             }
         };
 

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Zero-allocation writer boundary validation for gNMI `serviceradar.metric.v1`
-//! batches (`openspec/changes/add-gnmi-collector/design.md` §5).
+//! batches (`openspec/changes/add-gnmi-collector/design.md` §5 and AI Fabric /
+//! Optics DOM / Collector Self-Telemetry extensions).
 
 use serviceradar_telemetry_proto::partition::{BLOCK_COUNT, block_for_key};
 
@@ -15,6 +16,7 @@ const MAX_B64_TOKEN_LEN: usize = 171; // ceil(128 * 4 / 3)
 const KIND_GAUGE: u64 = 1;
 const KIND_SUM: u64 = 2;
 const TEMPORALITY_CUMULATIVE: u64 = 2;
+const VALUE_TYPE_DOUBLE: u64 = 1;
 const VALUE_TYPE_UINT64: u64 = 3;
 
 const fn err(reason: &'static str, detail: &'static str) -> GnmiError {
@@ -327,9 +329,84 @@ fn validate_identity(bytes: &[u8], route: &RouteBuf) -> Result<(), GnmiError> {
 }
 
 #[derive(Clone, Copy)]
-enum Profile {
-    Counter,
-    Mtu,
+enum ValueSpec {
+    Uint64,
+    Uint16,
+    Double,
+    NonNegDouble,
+}
+
+#[derive(Clone, Copy)]
+enum RequiredAttr {
+    Interface,
+    ComponentOrInterface,
+    Optional,
+}
+
+#[derive(Clone, Copy)]
+struct Profile {
+    is_counter: bool,
+    unit: &'static str,
+    value_spec: ValueSpec,
+    required_attr: RequiredAttr,
+}
+
+const fn counter(unit: &'static str, required_attr: RequiredAttr) -> Profile {
+    Profile {
+        is_counter: true,
+        unit,
+        value_spec: ValueSpec::Uint64,
+        required_attr,
+    }
+}
+
+const fn gauge(unit: &'static str, value_spec: ValueSpec, required_attr: RequiredAttr) -> Profile {
+    Profile {
+        is_counter: false,
+        unit,
+        value_spec,
+        required_attr,
+    }
+}
+
+fn lookup_profile(name: &str) -> Option<Profile> {
+    use RequiredAttr::{ComponentOrInterface, Interface, Optional};
+    use ValueSpec::{Double, NonNegDouble, Uint16, Uint64};
+    Some(match name {
+        // Interface metrics
+        "gnmi.interface.in_octets" | "gnmi.interface.out_octets" => counter("By", Interface),
+        "gnmi.interface.mtu" => gauge("By", Uint16, Interface),
+        "gnmi.interface.in_errors"
+        | "gnmi.interface.out_errors"
+        | "gnmi.interface.in_discards"
+        | "gnmi.interface.out_discards"
+        | "gnmi.interface.fcs_errors" => counter("1", Interface),
+        // AI Fabric RoCEv2 QoS metrics
+        "gnmi.qos.ecn_marked"
+        | "gnmi.qos.pfc_rx"
+        | "gnmi.qos.pfc_tx"
+        | "gnmi.qos.cnp_rx"
+        | "gnmi.qos.cnp_tx"
+        | "gnmi.qos.queue_drops" => counter("1", Interface),
+        "gnmi.qos.buffer_watermark" => gauge("By", Uint64, Interface),
+        // Optics / Transceiver DOM metrics
+        "gnmi.transceiver.tx_power" | "gnmi.transceiver.rx_power" => {
+            gauge("dBm", Double, ComponentOrInterface)
+        }
+        "gnmi.transceiver.temperature" => gauge("Cel", Double, ComponentOrInterface),
+        "gnmi.transceiver.voltage" => gauge("V", Double, ComponentOrInterface),
+        "gnmi.transceiver.pre_fec_ber" => gauge("1", NonNegDouble, ComponentOrInterface),
+        "gnmi.transceiver.post_fec_uncorrectable" => counter("1", ComponentOrInterface),
+        // Collector self-telemetry
+        "gnmi.collector.active_sessions" | "gnmi.collector.publish_queue_depth" => {
+            gauge("1", Uint64, Optional)
+        }
+        "gnmi.collector.reconnects"
+        | "gnmi.collector.dropped_points"
+        | "gnmi.collector.gap_events" => counter("1", Optional),
+        "gnmi.collector.puback_latency_ns" => gauge("ns", Uint64, Optional),
+        _ => return None,
+    })
 }
 
 fn validate_metric(bytes: &[u8]) -> Result<(), GnmiError> {
@@ -339,19 +416,15 @@ fn validate_metric(bytes: &[u8]) -> Result<(), GnmiError> {
     let (mut mono, mut scale, mut seen) = (false, 0.0f64, 0u16);
     let (mut inline, mut header_after_point) = (None, false);
     let resolve = |name, mtype, unit, kind, temp, width, mono, scale| {
-        let profile = match name {
-            "gnmi.interface.in_octets" | "gnmi.interface.out_octets" => Profile::Counter,
-            "gnmi.interface.mtu" => Profile::Mtu,
-            _ => return Err(err("invalid_gnmi_profile", "unsupported gNMI metric name")),
-        };
+        let profile = lookup_profile(name)
+            .ok_or(err("invalid_gnmi_profile", "unsupported gNMI metric name"))?;
         let ok = mtype == "gnmi"
-            && unit == "By"
+            && unit == profile.unit
             && scale == 0.0
-            && match profile {
-                Profile::Counter => {
-                    kind == KIND_SUM && temp == TEMPORALITY_CUMULATIVE && mono && width == 64
-                }
-                Profile::Mtu => kind == KIND_GAUGE && temp == 0 && !mono && width == 0,
+            && if profile.is_counter {
+                kind == KIND_SUM && temp == TEMPORALITY_CUMULATIVE && mono && width == 64
+            } else {
+                kind == KIND_GAUGE && temp == 0 && !mono && width == 0
             };
         ok.then_some(profile)
             .ok_or(err("invalid_gnmi_profile", "metric semantics mismatch"))
@@ -385,10 +458,10 @@ fn validate_metric(bytes: &[u8]) -> Result<(), GnmiError> {
             }
             (30 | 31, wire::WIRE_LEN_DELIM) => {
                 let (k, _) = check_map_entry(r.read_len_delimited()?)?;
-                if k == "interface" {
+                if matches!(k, "interface" | "component") {
                     return Err(err(
                         "invalid_gnmi_interface",
-                        "interface must be a point attribute",
+                        "interface and component must be point attributes",
                     ));
                 }
             }
@@ -415,7 +488,14 @@ fn validate_metric(bytes: &[u8]) -> Result<(), GnmiError> {
 fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
     let mut r = wire::WireReader::new(bytes);
     let (mut value, mut raw, mut raw_type, mut obs_ns) = (0.0f64, "", 0u64, 0u64);
-    let (mut seen, mut seen_interface) = (0u16, false);
+    let (mut seen, mut seen_interface, mut seen_component) = (0u16, false, false);
+    let (
+        mut seen_queue,
+        mut seen_channel,
+        mut seen_priority,
+        mut seen_traffic_class,
+        mut seen_worker,
+    ) = (false, false, false, false, false);
     while let Some((tag, wt)) = r.next_tag()? {
         if matches!(tag, 1..=9) && is_dup(&mut seen, tag) {
             return Err(err("invalid_gnmi_value", "duplicate point field"));
@@ -441,14 +521,42 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
             }
             (20, wire::WIRE_LEN_DELIM) => {
                 let (k, v) = check_map_entry(r.read_len_delimited()?)?;
-                if k == "interface" {
-                    if seen_interface || v == "*" || !is_valid_text(v) {
-                        return Err(err(
-                            "invalid_gnmi_interface",
-                            "invalid or duplicate interface",
-                        ));
+                match k {
+                    "interface" => {
+                        if seen_interface || v == "*" || !is_valid_text(v) {
+                            return Err(err(
+                                "invalid_gnmi_interface",
+                                "invalid or duplicate interface",
+                            ));
+                        }
+                        seen_interface = true;
                     }
-                    seen_interface = true;
+                    "component" => {
+                        if seen_component || v == "*" || !is_valid_text(v) {
+                            return Err(err(
+                                "invalid_gnmi_interface",
+                                "invalid or duplicate component",
+                            ));
+                        }
+                        seen_component = true;
+                    }
+                    "queue" | "channel" | "priority" | "traffic_class" | "worker" => {
+                        let slot = match k {
+                            "queue" => &mut seen_queue,
+                            "channel" => &mut seen_channel,
+                            "priority" => &mut seen_priority,
+                            "traffic_class" => &mut seen_traffic_class,
+                            _ => &mut seen_worker,
+                        };
+                        if *slot || v == "*" || !is_valid_text(v) {
+                            return Err(err(
+                                "invalid_gnmi_interface",
+                                "invalid or duplicate point attribute",
+                            ));
+                        }
+                        *slot = true;
+                    }
+                    _ => {}
                 }
             }
             (21, wire::WIRE_LEN_DELIM) => {
@@ -457,24 +565,70 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
             _ => r.skip(wt)?,
         }
     }
-    if raw_type != VALUE_TYPE_UINT64 {
-        return Err(err("invalid_gnmi_value", "expected uint64 raw_value_type"));
+
+    match profile.value_spec {
+        ValueSpec::Uint64 | ValueSpec::Uint16 => {
+            if raw_type != VALUE_TYPE_UINT64 {
+                return Err(err("invalid_gnmi_value", "expected uint64 raw_value_type"));
+            }
+            let raw_u64 =
+                parse_u64(raw).ok_or(err("invalid_gnmi_value", "invalid decimal raw_value"))?;
+            if matches!(profile.value_spec, ValueSpec::Uint16) && raw_u64 > u64::from(u16::MAX) {
+                return Err(err("invalid_gnmi_value", "MTU exceeds uint16 range"));
+            }
+            if !value.is_finite() || value.is_sign_negative() || value != (raw_u64 as f64) {
+                return Err(err("invalid_gnmi_value", "value does not match raw_value"));
+            }
+        }
+        ValueSpec::Double | ValueSpec::NonNegDouble => {
+            if raw_type != VALUE_TYPE_DOUBLE {
+                return Err(err("invalid_gnmi_value", "expected double raw_value_type"));
+            }
+            if !value.is_finite() || !is_valid_text(raw) {
+                return Err(err("invalid_gnmi_value", "non-finite or invalid double"));
+            }
+            if matches!(profile.value_spec, ValueSpec::NonNegDouble) && value.is_sign_negative() {
+                return Err(err(
+                    "invalid_gnmi_value",
+                    "negative value disallowed for non-negative metric",
+                ));
+            }
+            let parsed = raw
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or(err("invalid_gnmi_value", "invalid float raw_value"))?;
+            if parsed != value
+                || (matches!(profile.value_spec, ValueSpec::NonNegDouble)
+                    && parsed.is_sign_negative())
+            {
+                return Err(err("invalid_gnmi_value", "value does not match raw_value"));
+            }
+        }
     }
-    let raw_u64 = parse_u64(raw).ok_or(err("invalid_gnmi_value", "invalid decimal raw_value"))?;
-    if matches!(profile, Profile::Mtu) && raw_u64 > u64::from(u16::MAX) {
-        return Err(err("invalid_gnmi_value", "MTU exceeds uint16 range"));
-    }
-    if !value.is_finite() || value.is_sign_negative() || value != (raw_u64 as f64) {
-        return Err(err("invalid_gnmi_value", "value does not match raw_value"));
-    }
+
     if !(1..=i64::MAX as u64).contains(&obs_ns) {
         return Err(err(
             "invalid_gnmi_timestamp",
             "invalid observed_at_unix_nano",
         ));
     }
-    if !seen_interface {
-        return Err(err("invalid_gnmi_interface", "missing interface attribute"));
+
+    match profile.required_attr {
+        RequiredAttr::Interface => {
+            if !seen_interface {
+                return Err(err("invalid_gnmi_interface", "missing interface attribute"));
+            }
+        }
+        RequiredAttr::ComponentOrInterface => {
+            if !seen_component && !seen_interface {
+                return Err(err(
+                    "invalid_gnmi_interface",
+                    "missing component or interface attribute",
+                ));
+            }
+        }
+        RequiredAttr::Optional => {}
     }
     Ok(())
 }

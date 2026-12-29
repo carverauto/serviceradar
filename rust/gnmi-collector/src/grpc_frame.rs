@@ -3,27 +3,103 @@
 
 //! Zero-copy gRPC response deframing over HTTP/2 without `tonic::Streaming`.
 
+use std::fmt;
+
 use anyhow::{Context, Result};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::{
-    HeaderMap, StatusCode, Uri,
-    header::{CONTENT_TYPE, TE},
+    HeaderMap, HeaderName, HeaderValue, StatusCode, Uri,
+    header::{AUTHORIZATION, CONTENT_TYPE, TE},
     uri::PathAndQuery,
 };
 use http_body_util::{BodyExt, Full};
 use prost::Message;
 use tonic::{Code, Status, body::Body, client::GrpcService, transport::Channel};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::gnmi;
 
 const SUBSCRIBE_PATH: &str = "/gnmi.gNMI/Subscribe";
 const GRPC_HEADER_LEN: usize = 5;
 
+/// Optional per-RPC gNMI authentication headers kept in RAM and zeroized on drop.
+#[derive(Clone, Default, Zeroize, ZeroizeOnDrop)]
+pub struct GrpcAuthMetadata {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub bearer_token: Option<String>,
+}
+
+impl fmt::Debug for GrpcAuthMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcAuthMetadata")
+            .field("has_username", &self.username.is_some())
+            .field("has_password", &self.password.is_some())
+            .field("has_bearer_token", &self.bearer_token.is_some())
+            .finish()
+    }
+}
+
+impl GrpcAuthMetadata {
+    pub(crate) fn apply_to_tonic_metadata(
+        &self,
+        meta: &mut tonic::metadata::MetadataMap,
+    ) -> Result<()> {
+        if let Some(user) = &self.username {
+            meta.insert(
+                "username",
+                user.parse::<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>()
+                    .context("invalid gNMI username header")?,
+            );
+        }
+        if let Some(pass) = &self.password {
+            meta.insert(
+                "password",
+                pass.parse::<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>()
+                    .context("invalid gNMI password header")?,
+            );
+        }
+        if let Some(tok) = &self.bearer_token {
+            let val = format!("Bearer {tok}");
+            meta.insert(
+                "authorization",
+                val.parse::<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>()
+                    .context("invalid gNMI authorization header")?,
+            );
+        }
+        Ok(())
+    }
+
+    fn apply_to_http_headers(&self, headers: &mut HeaderMap) -> Result<()> {
+        if let Some(user) = &self.username {
+            headers.insert(
+                HeaderName::from_static("username"),
+                HeaderValue::from_str(user).context("invalid gNMI username header")?,
+            );
+        }
+        if let Some(pass) = &self.password {
+            headers.insert(
+                HeaderName::from_static("password"),
+                HeaderValue::from_str(pass).context("invalid gNMI password header")?,
+            );
+        }
+        if let Some(tok) = &self.bearer_token {
+            let val = format!("Bearer {tok}");
+            headers.insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&val).context("invalid gNMI authorization header")?,
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Open `/gnmi.gNMI/Subscribe` directly over `GrpcService` with an uncompressed request body.
-pub(crate) async fn open_subscribe(
+pub(crate) async fn open_subscribe_with_auth(
     mut channel: Channel,
     request: gnmi::SubscribeRequest,
     max_message_size: usize,
+    auth: Option<&GrpcAuthMetadata>,
 ) -> Result<GrpcFrameReader> {
     let req_len = u32::try_from(request.encoded_len())
         .map_err(|_| Status::out_of_range("gRPC request exceeds u32 length"))?;
@@ -36,13 +112,16 @@ pub(crate) async fn open_subscribe(
 
     let mut parts = http::uri::Parts::default();
     parts.path_and_query = Some(PathAndQuery::from_static(SUBSCRIBE_PATH));
-    let req = http::Request::builder()
+    let mut req = http::Request::builder()
         .method(http::Method::POST)
         .version(http::Version::HTTP_2)
         .uri(Uri::from_parts(parts)?)
         .header(TE, "trailers")
         .header(CONTENT_TYPE, "application/grpc")
         .body(Body::new(Full::new(buf.freeze())))?;
+    if let Some(auth) = auth {
+        auth.apply_to_http_headers(req.headers_mut())?;
+    }
 
     std::future::poll_fn(|cx| GrpcService::poll_ready(&mut channel, cx)).await?;
     let resp = GrpcService::call(&mut channel, req).await?;
