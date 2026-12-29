@@ -518,9 +518,33 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
       end)
 
     report_grant_kicks(@grant_kicks_per_scan - scan.budget)
-    scan.admitted |> Enum.reverse() |> Enum.each(&confirm_use/1)
+    admitted = Enum.reverse(scan.admitted)
+    Enum.each(admitted, &confirm_use/1)
+    reconcile_collector_presence(admitted, connz)
     %{connz: connz, grant_kicks: scan.kicked}
   end
+
+  @doc false
+  def reconcile_collector_presence(admitted_connections, connz)
+      when is_list(admitted_connections) do
+    fingerprints = Enum.map(admitted_connections, & &1.fingerprint)
+    complete_scan? = complete_connz_scan?(connz)
+
+    ServiceRadar.Edge.CollectorFleet.reconcile_observed_fingerprints(
+      fingerprints,
+      complete_scan?: complete_scan?
+    )
+  rescue
+    _exception -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp complete_connz_scan?(%{offsets: offsets}) when is_map(offsets) do
+    map_size(offsets) > 0 and Enum.all?(Map.values(offsets), &(&1 == 0))
+  end
+
+  defp complete_connz_scan?(_), do: false
 
   defp presented_static(:unloaded, _snapshot, _component_id, _connection), do: nil
 
