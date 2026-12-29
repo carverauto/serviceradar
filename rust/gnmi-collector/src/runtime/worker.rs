@@ -342,5 +342,5 @@ pub(super) async fn run_worker(
         .release_all_with_deadline(deadline, &lease_mask)
         .await;
     drop(nats_client);
-    events::drain(event_driver, deadline).await
+    events::drain(event_driver, deadline, "gNMI event acknowledgements").await
 }

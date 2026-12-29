@@ -43,22 +43,60 @@ struct Frame {
     deadline: Deadline,
 }
 
+struct BufferPool {
+    buffers: RefCell<Vec<Vec<u8>>>,
+    limit: usize,
+}
+
+impl BufferPool {
+    fn new(limit: usize) -> Self {
+        Self {
+            buffers: RefCell::new(Vec::with_capacity(limit)),
+            limit,
+        }
+    }
+
+    fn take(&self) -> Vec<u8> {
+        self.buffers.borrow_mut().pop().unwrap_or_default()
+    }
+
+    fn put(&self, mut buf: Vec<u8>) {
+        if self.limit == 0 || buf.capacity() == 0 {
+            return;
+        }
+        buf.clear();
+        let mut pool = self.buffers.borrow_mut();
+        if pool.len() < self.limit {
+            pool.push(buf);
+        }
+    }
+}
+
 impl Frame {
     fn encode(
-        mut payload: Vec<u8>,
+        pool: &BufferPool,
         build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>,
     ) -> Result<Self> {
+        let mut payload = pool.take();
         payload.clear();
-        let id = build(&mut payload)?;
-        ensure!(
-            !payload.is_empty() && payload.len() <= MAX_EVENT_BYTES,
-            "invalid gNMI OCSF event size"
-        );
-        Ok(Self {
-            id,
-            payload,
-            deadline: Deadline::now() + DELIVERY_TIMEOUT,
-        })
+        let result = build(&mut payload).and_then(|id| {
+            ensure!(
+                !payload.is_empty() && payload.len() <= MAX_EVENT_BYTES,
+                "invalid gNMI OCSF event size"
+            );
+            Ok(id)
+        });
+        match result {
+            Ok(id) => Ok(Self {
+                id,
+                payload,
+                deadline: Deadline::now() + DELIVERY_TIMEOUT,
+            }),
+            Err(err) => {
+                pool.put(payload);
+                Err(err)
+            }
+        }
     }
 }
 
@@ -68,14 +106,17 @@ impl Frame {
 pub(super) struct EventOutput {
     tx: mpsc::Sender<Frame>,
     publisher: Rc<RefCell<Publisher>>,
-    buffers: Rc<RefCell<Vec<Vec<u8>>>>,
+    buffers: Rc<BufferPool>,
 }
 
 impl EventOutput {
-    pub(super) fn start(config: &DaemonConfig, publisher: Publisher) -> (Self, JoinHandle<()>) {
+    pub(super) fn start(
+        config: &DaemonConfig,
+        publisher: Publisher,
+    ) -> (Self, JoinHandle<Result<()>>) {
         let (tx, rx) = mpsc::channel::<Frame>(QUEUE);
         let publisher = Rc::new(RefCell::new(publisher));
-        let buffers = Rc::new(RefCell::new(Vec::with_capacity(QUEUE + WINDOW)));
+        let buffers = Rc::new(BufferPool::new(QUEUE + WINDOW));
         let output = Self {
             tx,
             publisher: publisher.clone(),
@@ -90,9 +131,9 @@ impl EventOutput {
                     Ok(ack) => debug!(id = %frame.id, sequence = ack.sequence, duplicate = ack.duplicate, "gNMI event acknowledged"),
                     Err(err) => error!(id = %frame.id, error = %format!("{err:#}"), "gNMI event delivery failed"),
                 }
-                frame.payload.clear();
-                buffers.borrow_mut().push(frame.payload);
+                buffers.put(frame.payload);
             }).await;
+            Ok(())
         });
         (output, driver)
     }
@@ -112,24 +153,28 @@ impl EventOutput {
 // metric, credential or lease processing path.
 fn enqueue(
     tx: &mpsc::Sender<Frame>,
-    buffers: &RefCell<Vec<Vec<u8>>>,
+    buffers: &BufferPool,
     build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>,
 ) -> Result<()> {
     let permit = tx
         .try_reserve()
         .context("gNMI event queue full or closed")?;
-    let buf = buffers.borrow_mut().pop().unwrap_or_default();
-    permit.send(Frame::encode(buf, build)?);
+    permit.send(Frame::encode(buffers, build)?);
     Ok(())
 }
 
-pub(super) async fn drain(mut driver: JoinHandle<()>, deadline: Instant) -> Result<()> {
+pub(super) async fn drain(
+    mut driver: JoinHandle<Result<()>>,
+    deadline: Instant,
+    pending: &str,
+) -> Result<()> {
     match timeout_at(deadline.into(), &mut driver).await {
-        Ok(result) => result.context("gNMI event publisher exited unexpectedly"),
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => Err(err).with_context(|| format!("{pending} task exited unexpectedly")),
         Err(_) => {
             driver.abort();
             let _ = driver.await;
-            anyhow::bail!("gNMI event acknowledgements still pending at shutdown")
+            anyhow::bail!("{pending} still pending at shutdown")
         }
     }
 }
@@ -152,13 +197,23 @@ fn transient(err: &PublishError) -> bool {
 pub(super) struct ProbeLink<'a> {
     endpoint: &'a ValidatedNatsEndpoint,
     cache: tokio::sync::Mutex<Option<Rc<Publisher>>>,
+    buffers: BufferPool,
 }
 
 impl<'a> ProbeLink<'a> {
     pub(super) fn new(endpoint: &'a ValidatedNatsEndpoint) -> Self {
+        Self::with_buffers(endpoint, 0)
+    }
+
+    pub(super) fn pooled(endpoint: &'a ValidatedNatsEndpoint) -> Self {
+        Self::with_buffers(endpoint, WINDOW)
+    }
+
+    fn with_buffers(endpoint: &'a ValidatedNatsEndpoint, limit: usize) -> Self {
         Self {
             endpoint,
             cache: tokio::sync::Mutex::new(None),
+            buffers: BufferPool::new(limit),
         }
     }
 
@@ -290,7 +345,7 @@ pub(super) async fn publish_probe(
     req: &ProbeRequest,
     report: &CapabilitiesReport,
 ) -> Result<ConfirmedAck> {
-    let mut frame = Frame::encode(Vec::new(), |out| {
+    let mut frame = Frame::encode(&link.buffers, |out| {
         build_capabilities_probe_event(
             out,
             &config.pool_id,
@@ -299,13 +354,15 @@ pub(super) async fn publish_probe(
             report,
         )
     })?;
-    deliver(
+    let result = deliver(
         Link::Probe(link),
         &config.events_stream,
         config.nats_domain.as_deref(),
         &mut frame,
     )
-    .await
+    .await;
+    link.buffers.put(frame.payload);
+    result
 }
 
 #[cfg(test)]
@@ -315,7 +372,8 @@ mod tests {
     #[test]
     fn bounded_queue_refuses_before_encoding_and_recovers_credit() -> Result<()> {
         let (tx, mut rx) = mpsc::channel(QUEUE);
-        let buffers = RefCell::new(vec![Vec::with_capacity(1024)]);
+        let buffers = BufferPool::new(QUEUE + WINDOW);
+        buffers.put(Vec::with_capacity(1024));
         for i in 1..=QUEUE {
             enqueue(&tx, &buffers, |out| {
                 out.push(i as u8);
@@ -328,7 +386,7 @@ mod tests {
         assert_eq!(first.payload, [1]);
         assert_eq!(first.id.as_u128(), 1);
         assert_eq!(first.payload.capacity(), 1024);
-        buffers.borrow_mut().push(first.payload);
+        buffers.put(first.payload);
         assert!(
             enqueue(&tx, &buffers, |out| {
                 assert!(out.is_empty());
@@ -341,12 +399,49 @@ mod tests {
         assert!(enqueue(&tx, &buffers, |_| anyhow::bail!("encoder failed")).is_err());
         assert_eq!(tx.capacity(), 1);
         enqueue(&tx, &buffers, |out| {
+            assert!(out.capacity() >= 1024);
             out.resize(MAX_EVENT_BYTES, 7);
             Ok(Uuid::from_u128(99))
         })?;
         assert_eq!(tx.capacity(), 0);
         drop(rx);
         assert!(enqueue(&tx, &buffers, |_| panic!("encoded after shutdown")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn probe_buffer_pool_reuses_up_to_window_and_unpooled_retains_none() -> Result<()> {
+        let cfg = DaemonConfig::default();
+        let endpoint = ValidatedNatsEndpoint::parse(&cfg)?;
+
+        let unpooled = ProbeLink::new(&endpoint);
+        let frame = Frame::encode(&unpooled.buffers, |out| {
+            out.extend_from_slice(&[1; 256]);
+            Ok(Uuid::from_u128(1))
+        })?;
+        unpooled.buffers.put(frame.payload);
+        assert_eq!(unpooled.buffers.take().capacity(), 0);
+
+        let pooled = ProbeLink::pooled(&endpoint);
+        let mut frames = Vec::new();
+        for i in 1..=(WINDOW + 2) {
+            frames.push(Frame::encode(&pooled.buffers, |out| {
+                out.resize(256, i as u8);
+                Ok(Uuid::from_u128(i as u128))
+            })?);
+        }
+        let expected_cap = frames[0].payload.capacity();
+        for frame in frames {
+            pooled.buffers.put(frame.payload);
+        }
+        assert_eq!(pooled.buffers.buffers.borrow().len(), WINDOW);
+        let reused = Frame::encode(&pooled.buffers, |out| {
+            assert!(out.is_empty());
+            assert_eq!(out.capacity(), expected_cap);
+            out.extend_from_slice(b"reused");
+            Ok(Uuid::from_u128(99))
+        })?;
+        assert_eq!(reused.payload.capacity(), expected_cap);
         Ok(())
     }
 

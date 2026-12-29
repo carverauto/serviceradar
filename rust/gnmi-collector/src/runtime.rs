@@ -85,7 +85,7 @@ use subscription::{SessionLoopOutcome, drive_subscription_with_credentials};
 use targets::{
     apply_desired_snapshot, handle_dialout_arrival, prune_finished_targets,
     reconcile_single_target, stop_active_target, stop_all_active_targets, stop_targets_for_blocks,
-    terminate_tasks_concurrently,
+    terminate_task,
 };
 use telemetry::{build_self_telemetry_builder, effective_batch_max_bytes, emit_self_telemetry};
 use worker::run_worker;
@@ -365,9 +365,7 @@ async fn run_control_plane(
         let cfg = config.clone();
         let nats = nats_cfg.clone();
         let stop = shutdown_rx.clone();
-        tokio::task::spawn_local(async move {
-            run_probe_responder(&cfg, &nats, stop).await;
-        })
+        tokio::task::spawn_local(async move { run_probe_responder(&cfg, &nats, stop).await })
     };
 
     let dialout_task = match (config.dialout_listen_addr, dialout_tls) {
@@ -395,12 +393,16 @@ async fn run_control_plane(
     }
 
     let deadline = Instant::now() + config.shutdown_drain_timeout;
-    let mut control_tasks = vec![probe_task];
-    if let Some(dt) = dialout_task {
-        control_tasks.push(dt);
-    }
-    terminate_tasks_concurrently(control_tasks, deadline).await;
-    Ok(())
+    let dialout_stop = async {
+        if let Some(dt) = dialout_task {
+            terminate_task(dt, deadline).await;
+        }
+    };
+    let (probe_result, ()) = tokio::join!(
+        events::drain(probe_task, deadline, "gNMI probe scan acknowledgements"),
+        dialout_stop,
+    );
+    probe_result
 }
 
 async fn wait_for_shutdown_signal() {

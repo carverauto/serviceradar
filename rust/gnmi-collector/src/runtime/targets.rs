@@ -230,7 +230,7 @@ pub(super) async fn reconcile_single_target(
     );
 }
 
-async fn terminate_task(mut task: JoinHandle<()>, deadline: Instant) {
+pub(super) async fn terminate_task(mut task: JoinHandle<()>, deadline: Instant) {
     if tokio::time::timeout_at(deadline.into(), &mut task)
         .await
         .is_err()
@@ -240,7 +240,7 @@ async fn terminate_task(mut task: JoinHandle<()>, deadline: Instant) {
     }
 }
 
-pub(super) async fn terminate_tasks_concurrently(tasks: Vec<JoinHandle<()>>, deadline: Instant) {
+async fn terminate_tasks_concurrently(tasks: Vec<JoinHandle<()>>, deadline: Instant) {
     if tasks.is_empty() {
         return;
     }

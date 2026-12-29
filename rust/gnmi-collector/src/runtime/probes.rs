@@ -48,34 +48,36 @@ pub(super) async fn run_probe_responder(
     config: &DaemonConfig,
     nats_cfg: &ValidatedNatsEndpoint,
     mut stop: watch::Receiver<bool>,
-) {
+) -> Result<()> {
     let subject = probe_subject(&config.pool_id);
     let queue_group = probe_queue_group(&config.pool_id);
     loop {
         let Some(client) = connect_nats_until_shutdown(config, nats_cfg, "probe", &mut stop).await
         else {
-            return;
+            return Ok(());
         };
-        let sub = match client
-            .queue_subscribe(subject.clone(), queue_group.clone())
-            .await
-        {
+        let sub_res = tokio::select! {
+            biased;
+            _ = stop.wait_for(|&s| s) => return Ok(()),
+            res = client.queue_subscribe(subject.clone(), queue_group.clone()) => res,
+        };
+        let sub = match sub_res {
             Ok(s) => s,
             Err(err) => {
                 warn!(subject = %subject, queue_group = %queue_group, error = %err, "failed to subscribe probe subject");
                 tokio::select! {
-                    _ = stop.wait_for(|&s| s) => return,
+                    _ = stop.wait_for(|&s| s) => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
                 }
             }
         };
         info!(subject = %subject, queue_group = %queue_group, "listening for gNMI Capabilities probe requests");
         if let Err(err) = serve_probe_requests(config, &client, sub, &mut stop).await {
-            error!(error=%format!("{err:#}"), "failed to prepare gNMI probe responder");
-            return;
+            error!(error = %format!("{err:#}"), "failed to prepare gNMI probe responder");
+            return Err(err);
         }
         if *stop.borrow() || stop.has_changed().is_err() {
-            return;
+            return Ok(());
         }
     }
 }
@@ -88,7 +90,7 @@ pub async fn serve_probe_requests(
     stop: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     let endpoint = ValidatedNatsEndpoint::parse(config)?;
-    let link = events::ProbeLink::new(&endpoint);
+    let link = events::ProbeLink::pooled(&endpoint);
     let events = &link;
     // Apply backpressure at the subscription before retaining a request or
     // dialing a target. A stalled store must not create unbounded tasks.
@@ -107,6 +109,7 @@ pub async fn serve_probe_requests(
             }
         }
     }
+    drop(sub);
     while active.next().await.is_some() {}
     Ok(())
 }
@@ -200,6 +203,13 @@ async fn handle_probe_message(
     }
 }
 
+fn remaining_budget(deadline: Instant, step: &str) -> Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .with_context(|| format!("probe timed out before {step}"))
+}
+
 async fn execute_probe_request(
     config: &DaemonConfig,
     nats_client: &async_nats::Client,
@@ -212,6 +222,7 @@ async fn execute_probe_request(
             "unexpected capabilities probe request schema '{schema}'"
         );
     }
+    let deadline = Instant::now() + timeout_dur;
     let redeemed = if let Some(grant_id) = req
         .credential_grant_id
         .as_deref()
@@ -224,7 +235,8 @@ async fn execute_probe_request(
             endpoint: &req.endpoint,
             pool_id: req.pool_id.as_deref().unwrap_or(&config.pool_id),
         };
-        let (cred, _ttl) = redeem_credential(nats_client, &redeem_req, timeout_dur)
+        let remaining = remaining_budget(deadline, "credential redemption")?;
+        let (cred, _ttl) = redeem_credential(nats_client, &redeem_req, remaining)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         Some(cred)
@@ -232,8 +244,10 @@ async fn execute_probe_request(
         None
     };
 
-    let addr = tokio::net::lookup_host(&req.endpoint)
+    let remaining = remaining_budget(deadline, "target resolution")?;
+    let addr = tokio::time::timeout(remaining, tokio::net::lookup_host(&req.endpoint))
         .await
+        .with_context(|| format!("timed out resolving probe target '{}'", req.endpoint))?
         .with_context(|| format!("resolve probe target '{}'", req.endpoint))?
         .next()
         .with_context(|| format!("no address resolved for '{}'", req.endpoint))?;
@@ -261,13 +275,6 @@ async fn execute_probe_request(
     let roots = load_root_store(inline_ca, config.nats_ca_file.as_deref())?;
     let identity = redeemed.as_ref().and_then(|r| r.client_identity_pem());
     let auth = redeemed.as_ref().and_then(|r| r.grpc_auth());
-    probe_capabilities(
-        addr,
-        server_name,
-        roots,
-        identity,
-        auth.as_ref(),
-        timeout_dur,
-    )
-    .await
+    let remaining = remaining_budget(deadline, "gNMI Capabilities RPC")?;
+    probe_capabilities(addr, server_name, roots, identity, auth.as_ref(), remaining).await
 }

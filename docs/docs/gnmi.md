@@ -342,8 +342,11 @@ can lose scans or count them twice.
    event for the target in SRQL. Check the event log for delivery errors
    and the dead-letter stream for rejected events before resuming the pool.
 4. To roll back, repeat steps 1 and 2 with the binary writer running.
-   Restore the previous writer and Core, then start the matching older
-   collectors and repeat the single-probe check.
+   Restore the previous writer and Core, then start one matching older
+   collector. Run a CLI probe (`--probe-capabilities`) to confirm a single
+   `6007` event in SRQL (a pool probe on the previous release publishes both
+   the collector scan and a second Core scan on a valid reply), and check
+   the dead-letter stream for rejected events before resuming the pool.
 
 ## Querying gNMI Data with SRQL
 
