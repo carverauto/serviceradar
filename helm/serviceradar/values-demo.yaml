@@ -1324,6 +1324,15 @@ bmpCollector:
       metallb.universe.tf/address-pool: k3s-lan-pool
     loadBalancerIP: "192.168.6.92"
     externalTrafficPolicy: Local
+
+gnmiCollector:
+  enabled: true
+  # Two replicas exercise 128-block NATS KV lease sharding and handoff in demo.
+  replicaCount: 2
+  poolId: "demo"
+  partition: "default"
+  image:
+    repository: ""
 # The name edge leaf servers on the LAN dial. It is added to the broker
 # certificate and given to web-ng as the leaf upstream address. The LAN-only
 # LoadBalancer behind it lives in carverauto/gitops

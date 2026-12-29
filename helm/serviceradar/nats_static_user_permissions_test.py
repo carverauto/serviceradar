@@ -138,6 +138,60 @@ class BmpSessionPermissionsTest(unittest.TestCase):
         self.assertFalse(may_publish(bmp, "traps.snmp.v1.default.b001"))
 
 
+class GnmiCollectorPermissionsTest(unittest.TestCase):
+    def test_collector_permissions_follow_enabled_flag_and_pool_scope(self):
+        identity = chart_subject("serviceradar-gnmi-collector")
+        disabled_data = render_static_users_configmap({"gnmiCollector.enabled": False})
+        self.assertNotIn(identity, yaml.safe_load(disabled_data["chart-identities.yaml"]))
+
+        enabled_data = render_static_users_configmap({
+            "gnmiCollector.enabled": True,
+            "gnmiCollector.poolId": "pool-a",
+            "gnmiCollector.desiredBucket": "custom-gnmi-desired",
+            "gnmiCollector.leaseBucket": "custom_gnmi_leases",
+        })
+        self.assertEqual(yaml.safe_load(enabled_data["chart-identities.yaml"]).count(identity), 1)
+        gnmi = index_users_by_subject(yaml.safe_load(enabled_data["static-users.yaml"]))[identity]
+
+        for subject in (
+            "metrics.v1.b022.gnmi.p.c.d",
+            "events.ocsf.gnmi.v1",
+            "serviceradar.control.gnmi.credentials.redeem",
+            "_INBOX.reply",
+            "$KV.custom_gnmi_leases.pool.pool-a.block.000",
+            "$JS.API.STREAM.INFO.KV_custom_gnmi_leases",
+            "$JS.API.DIRECT.GET.KV_custom_gnmi_leases.pool.pool-a.block.000",
+            "$JS.API.STREAM.MSG.GET.KV_custom_gnmi_leases",
+            "$JS.API.STREAM.INFO.KV_custom-gnmi-desired",
+            "$JS.API.DIRECT.GET.KV_custom-gnmi-desired.pool.pool-a.target.r1",
+            "$JS.API.STREAM.MSG.GET.KV_custom-gnmi-desired",
+            "$JS.API.CONSUMER.CREATE.KV_custom-gnmi-desired",
+            "$JS.API.CONSUMER.CREATE.KV_custom-gnmi-desired.ephemeral",
+            "$JS.API.CONSUMER.DELETE.KV_custom-gnmi-desired.ephemeral",
+            "$JS.FC.KV_custom-gnmi-desired.ephemeral",
+        ):
+            with self.subTest(publish=subject):
+                self.assertTrue(may_publish(gnmi, subject))
+
+        for denied in (
+            "$KV.custom-gnmi-desired.pool.pool-a.target.r1",
+            "$KV.gnmi_block_leases.pool.pool-a.block.000",
+            "logs.normalized.syslog",
+            "$JS.API.STREAM.CREATE.metrics",
+            "$JS.API.STREAM.UPDATE.KV_custom_gnmi_leases",
+            "$JS.API.STREAM.DELETE.KV_custom-gnmi-desired",
+            "$JS.API.STREAM.PURGE.KV_custom_gnmi_leases",
+            "$SYS.REQ.SERVER.PING",
+        ):
+            with self.subTest(denied_publish=denied):
+                self.assertFalse(may_publish(gnmi, denied))
+
+        self.assertTrue(may(gnmi, "subscribe", "serviceradar.control.gnmi.probe.pool-a"))
+        self.assertTrue(may(gnmi, "subscribe", "_INBOX.reply"))
+        self.assertFalse(may(gnmi, "subscribe", "serviceradar.control.gnmi.probe.pool-b"))
+        self.assertFalse(may(gnmi, "subscribe", "$SYS.REQ.SERVER.PING"))
+
+
 class NormalizedLogSubjectTest(unittest.TestCase):
     def test_custom_otlp_log_grant_is_exact(self):
         subject = "logs.collector.only.example"

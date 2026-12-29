@@ -51,6 +51,11 @@ _INBOX.media-worker
 {{- $flowCollectorConfig := default (dict) $flowCollector.config -}}
 {{- $flowCollectorEnabled := default false $flowCollector.enabled -}}
 {{- $flowCollectorStream := default "flows" $flowCollectorConfig.stream_name -}}
+{{- $gnmiCollector := default (dict) .Values.gnmiCollector -}}
+{{- $gnmiCollectorEnabled := default false $gnmiCollector.enabled -}}
+{{- $gnmiPoolId := default "default" $gnmiCollector.poolId -}}
+{{- $gnmiDesiredBucket := default "serviceradar-gnmi-desired" $gnmiCollector.desiredBucket -}}
+{{- $gnmiLeaseBucket := default "gnmi_block_leases" $gnmiCollector.leaseBucket -}}
 {{- /* B-5 sub-issue 2: partition_id scopes the agent's config subjects. The
      top-level `.Values.partitionId` is the source of truth; agent.partitionId
      is honored as a fallback for releases that only set it under .agent. It
@@ -258,6 +263,46 @@ _INBOX.media-worker
   subscribe:
     allow: ["_INBOX.>"]
 {{- end }}
+- user: "CN=serviceradar-gnmi-collector,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
+  publish:
+    {{- if $gnmiCollectorEnabled }}
+    allow:
+      - "metrics.v1.*.gnmi.>"
+      - "events.ocsf.gnmi.v1"
+      - "serviceradar.control.gnmi.credentials.redeem"
+      - "_INBOX.>"
+      - "$KV.{{ $gnmiLeaseBucket }}.>"
+      - "$JS.API.STREAM.INFO.KV_{{ $gnmiLeaseBucket }}"
+      - "$JS.API.DIRECT.GET.KV_{{ $gnmiLeaseBucket }}.>"
+      - "$JS.API.STREAM.MSG.GET.KV_{{ $gnmiLeaseBucket }}"
+      - "$JS.API.STREAM.INFO.KV_{{ $gnmiDesiredBucket }}"
+      - "$JS.API.DIRECT.GET.KV_{{ $gnmiDesiredBucket }}.>"
+      - "$JS.API.STREAM.MSG.GET.KV_{{ $gnmiDesiredBucket }}"
+      - "$JS.API.CONSUMER.CREATE.KV_{{ $gnmiDesiredBucket }}"
+      - "$JS.API.CONSUMER.CREATE.KV_{{ $gnmiDesiredBucket }}.>"
+      - "$JS.API.CONSUMER.DELETE.KV_{{ $gnmiDesiredBucket }}.>"
+      - "$JS.FC.KV_{{ $gnmiDesiredBucket }}.>"
+    deny:
+      - "logs.normalized.>"
+      - "$JS.API.STREAM.CREATE.>"
+      - "$JS.API.STREAM.UPDATE.>"
+      - "$JS.API.STREAM.DELETE.>"
+      - "$JS.API.STREAM.PURGE.>"
+      - "$SYS.>"
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
+  subscribe:
+    {{- if $gnmiCollectorEnabled }}
+    allow:
+      - "serviceradar.control.gnmi.probe.{{ $gnmiPoolId }}"
+      - "_INBOX.>"
+    deny: ["$SYS.>"]
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
 {{- /* Standalone Rust telemetry writer (openspec add-rust-telemetry-writer):
      bind-only consumption of reconciled durables, acknowledgements, candidates,
      state inputs, dead letters (including edge-record DLQ), add-on records,

@@ -333,6 +333,9 @@ spec:
         {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
         {{- $baselineCerts = concat $baselineCerts (list "telemetry-writer.pem" "telemetry-writer-key.pem") }}
         {{- end }}
+        {{- if default false (default (dict) .Values.gnmiCollector).enabled }}
+        {{- $baselineCerts = concat $baselineCerts (list "gnmi-collector.pem" "gnmi-collector-key.pem") }}
+        {{- end }}
         {{- $projectedCerts := list }}
         {{- if eq "true" (include "serviceradar.coreProjectsFixedNatsInventory" .) }}
         {{- range (include "serviceradar.natsChartIdentities" . | fromYamlArray) }}
