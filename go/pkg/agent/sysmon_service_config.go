@@ -220,11 +220,13 @@ func (s *SysmonService) Reconfigure(config *sysmon.ParsedConfig) error {
 		return ErrCollectorNotInitialized
 	}
 
+	prev := s.config
 	if err := s.collector.Reconfigure(config); err != nil {
 		return fmt.Errorf("failed to reconfigure collector: %w", err)
 	}
 
 	s.config = config
+	s.recordCgroupCutoffLocked(prev, config)
 	s.logger.Info().Msg("Sysmon service reconfigured")
 	return nil
 }
@@ -249,6 +251,7 @@ func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) e
 		return fmt.Errorf("failed to parse sysmon config: %w", err)
 	}
 
+	prev := s.config
 	if s.collector != nil {
 		if err := s.collector.Reconfigure(parsed); err != nil {
 			return fmt.Errorf("failed to reconfigure collector: %w", err)
@@ -269,6 +272,7 @@ func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) e
 	}
 
 	s.config = parsed
+	s.recordCgroupCutoffLocked(prev, parsed)
 	s.rawConfig = config
 	s.configHash = newHash
 	s.configSource = source

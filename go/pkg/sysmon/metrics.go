@@ -17,6 +17,8 @@
 package sysmon
 
 import (
+	"bytes"
+	"encoding/json"
 	"time"
 )
 
@@ -79,6 +81,38 @@ type CgroupMetric struct {
 	ObservedAtUnixNano uint64            `json:"observed_at_unix_nano,omitempty"`
 	Counters           map[string]uint64 `json:"counters,omitempty"`
 	Gauges             map[string]uint64 `json:"gauges,omitempty"`
+}
+
+func (m *CgroupMetric) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	type cgroupMetricAlias CgroupMetric
+	raw := struct {
+		*cgroupMetricAlias
+		Counters map[string]*uint64 `json:"counters,omitempty"`
+		Gauges   map[string]*uint64 `json:"gauges,omitempty"`
+	}{cgroupMetricAlias: (*cgroupMetricAlias)(m)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.Counters = compactUint64Map(raw.Counters)
+	m.Gauges = compactUint64Map(raw.Gauges)
+	return nil
+}
+
+func compactUint64Map(in map[string]*uint64) map[string]uint64 {
+	var out map[string]uint64
+	for k, v := range in {
+		if v == nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]uint64, len(in))
+		}
+		out[k] = *v
+	}
+	return out
 }
 
 // CPUMetric represents CPU utilization for a single core.

@@ -47,6 +47,9 @@ func sysmonWorkloadMetrics(rows []sysmon.CgroupMetric, observedAt uint64) []*met
 		}
 		at := row.ObservedAtUnixNano
 		if at == 0 {
+			if row.Path == "" {
+				continue
+			}
 			at = observedAt
 		}
 		tags := map[string]string{"cgroup_path": row.Path, "container_id": row.ContainerID}

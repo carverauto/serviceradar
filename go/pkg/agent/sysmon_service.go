@@ -76,6 +76,7 @@ type SysmonService struct {
 	configDir             string
 	cachePath             string
 	lastDockerObservation int64
+	dockerCutoff          int64
 
 	// Config refresh
 	rawConfig    sysmon.Config // Original config for hash comparison
@@ -147,6 +148,8 @@ func (s *SysmonService) Start(ctx context.Context) error {
 
 	// Check if sysmon is enabled
 	if !config.Enabled {
+		s.recordCgroupCutoffLocked(s.config, nil)
+		s.config = nil
 		s.rawConfig = config
 		s.configHash = computeConfigHash(config)
 		s.configSource = source
@@ -160,6 +163,7 @@ func (s *SysmonService) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to parse sysmon config: %w", err)
 	}
 
+	s.recordCgroupCutoffLocked(s.config, parsed)
 	s.config = parsed
 	s.rawConfig = config
 	s.configHash = computeConfigHash(config)
@@ -230,6 +234,7 @@ func (s *SysmonService) Stop(ctx context.Context) error {
 			return fmt.Errorf("failed to stop sysmon collector: %w", err)
 		}
 	}
+	s.recordCgroupCutoffLocked(s.config, nil)
 
 	s.logger.Info().Msg("Sysmon service stopped")
 	return nil

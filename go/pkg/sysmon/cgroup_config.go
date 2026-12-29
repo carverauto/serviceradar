@@ -4,6 +4,8 @@
 package sysmon
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -76,4 +78,69 @@ func validCgroupSelector(s string, root bool) bool {
 	}
 	_, err := path.Match(s, "/")
 	return err == nil
+}
+
+func (c *Config) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	type configAlias Config
+	raw := struct {
+		*configAlias
+		CollectCgroups json.RawMessage `json:"collect_cgroups"`
+		CgroupRoots    json.RawMessage `json:"cgroup_roots"`
+		CgroupInclude  json.RawMessage `json:"cgroup_include"`
+		CgroupExclude  json.RawMessage `json:"cgroup_exclude"`
+		CgroupLimit    json.RawMessage `json:"cgroup_limit"`
+	}{configAlias: (*configAlias)(c)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if err := c.unmarshalCgroupFields(raw.CollectCgroups, raw.CgroupRoots, raw.CgroupInclude, raw.CgroupExclude, raw.CgroupLimit); err != nil {
+		c.CollectCgroups = false
+		c.CgroupRoots = nil
+		c.CgroupInclude = nil
+		c.CgroupExclude = nil
+		c.CgroupLimit = 0
+	}
+	return nil
+}
+
+func (c *Config) unmarshalCgroupFields(collect, roots, include, exclude, limit json.RawMessage) error {
+	collectCgroups := c.CollectCgroups
+	cgroupRoots := c.CgroupRoots
+	cgroupInclude := c.CgroupInclude
+	cgroupExclude := c.CgroupExclude
+	cgroupLimit := c.CgroupLimit
+	if len(collect) > 0 {
+		if err := json.Unmarshal(collect, &collectCgroups); err != nil {
+			return err
+		}
+	}
+	if len(roots) > 0 {
+		if err := json.Unmarshal(roots, &cgroupRoots); err != nil {
+			return err
+		}
+	}
+	if len(include) > 0 {
+		if err := json.Unmarshal(include, &cgroupInclude); err != nil {
+			return err
+		}
+	}
+	if len(exclude) > 0 {
+		if err := json.Unmarshal(exclude, &cgroupExclude); err != nil {
+			return err
+		}
+	}
+	if len(limit) > 0 {
+		if err := json.Unmarshal(limit, &cgroupLimit); err != nil {
+			return err
+		}
+	}
+	c.CollectCgroups = collectCgroups
+	c.CgroupRoots = cgroupRoots
+	c.CgroupInclude = cgroupInclude
+	c.CgroupExclude = cgroupExclude
+	c.CgroupLimit = cgroupLimit
+	return nil
 }

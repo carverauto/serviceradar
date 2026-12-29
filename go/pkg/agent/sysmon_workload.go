@@ -31,7 +31,7 @@ type dockerResourceSnapshot struct {
 
 // The Workload Identity add-on owns the socket. Opting into Docker metrics
 // produces this separate, atomic snapshot alongside its inventory file.
-func readDockerResources(path string, last int64, now time.Time) ([]sysmon.CgroupMetric, int64, error) {
+func readDockerResources(path string, last, cutoff int64, now time.Time) ([]sysmon.CgroupMetric, int64, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, last, err
@@ -53,27 +53,30 @@ func readDockerResources(path string, last int64, now time.Time) ([]sysmon.Cgrou
 		return nil, last, errInvalidWorkloadSnapshot
 	}
 	oldest := now.Add(-workloadSnapshotTTL).UnixNano()
-	if snapshot.ObservedAt <= last || snapshot.ObservedAt < oldest || snapshot.ObservedAt > now.UnixNano() {
+	if oldest <= 0 || snapshot.ObservedAt <= last || snapshot.ObservedAt <= cutoff || snapshot.ObservedAt < oldest || snapshot.ObservedAt > now.UnixNano() {
 		return nil, last, nil
 	}
 	seen := make(map[string]bool, len(snapshot.Workloads))
+	rows := make([]sysmon.CgroupMetric, 0, len(snapshot.Workloads))
 	for i := range snapshot.Workloads {
 		w := &snapshot.Workloads[i]
-		// A sample can precede completion of the whole Docker scan. Retain
-		// its own observation time so CPU and IO rates use the real interval.
-		if w.ObservedAtUnixNano == 0 {
-			w.ObservedAtUnixNano = uint64(snapshot.ObservedAt)
-		}
 		if seen[w.ContainerID] || !validDockerWorkload(w, oldest, snapshot.ObservedAt) {
 			return nil, last, errInvalidWorkloadSnapshot
 		}
 		seen[w.ContainerID] = true
+		if cutoff > 0 && w.ObservedAtUnixNano <= uint64(cutoff) {
+			continue
+		}
+		if len(w.Counters)+len(w.Gauges) == 0 {
+			continue
+		}
+		rows = append(rows, *w)
 	}
-	return snapshot.Workloads, snapshot.ObservedAt, nil
+	return rows, snapshot.ObservedAt, nil
 }
 
 func validDockerWorkload(w *sysmon.CgroupMetric, oldest, completed int64) bool {
-	if w.ObservedAtUnixNano < uint64(oldest) || w.ObservedAtUnixNano > uint64(completed) {
+	if oldest <= 0 || completed < oldest || w.ObservedAtUnixNano == 0 || w.ObservedAtUnixNano < uint64(oldest) || w.ObservedAtUnixNano > uint64(completed) {
 		return false
 	}
 	if len(w.ContainerID) != 64 || w.Path != "" || w.Slice != "" || w.PodUID != "" || len(w.ContainerName) > 255 || len(w.ComposeProject) > 255 || len(w.ComposeService) > 255 {
@@ -87,18 +90,51 @@ func validDockerWorkload(w *sysmon.CgroupMetric, oldest, completed int64) bool {
 	return ok && id == w.ContainerID && err == nil && start > 0 && uint64(start) <= w.ObservedAtUnixNano
 }
 
+func (s *SysmonService) advanceDockerCutoffLocked(ts int64) {
+	if ts > s.dockerCutoff {
+		s.dockerCutoff = ts
+	}
+}
+
+func (s *SysmonService) recordCgroupCutoffLocked(prev, next *sysmon.ParsedConfig) {
+	if prev != nil && prev.Enabled && prev.CollectCgroups && (next == nil || !next.Enabled || !next.CollectCgroups) {
+		s.advanceDockerCutoffLocked(time.Now().UnixNano())
+	}
+}
+
+func hasCgroupSamples(samples []*sysmon.MetricSample) bool {
+	for _, sample := range samples {
+		if sample != nil && len(sample.Cgroups) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Drain hands ownership to the edge queue. A retry reuses the original sample
 // and timestamp. Never mutate a sample that Latest may still be serving.
 func (s *SysmonService) appendDockerResources(samples []*sysmon.MetricSample) {
-	if len(samples) == 0 || s.config == nil || !s.config.Enabled || s.config.CollectCgroups {
+	now := time.Now()
+	if s.config == nil || !s.config.Enabled {
+		return
+	}
+	if s.config.CollectCgroups {
+		s.advanceDockerCutoffLocked(now.UnixNano())
+		return
+	}
+	if len(samples) == 0 {
+		return
+	}
+	if hasCgroupSamples(samples) {
+		s.advanceDockerCutoffLocked(now.UnixNano())
 		return
 	}
 	index := len(samples) - 1
-	if samples[index] == nil || len(samples[index].Cgroups) != 0 {
+	if samples[index] == nil {
 		return
 	}
 	path := filepath.Join(filepath.Dir(workloadSnapshotPath(s.configDir)), "resource-metrics.json")
-	rows, stamp, err := readDockerResources(path, s.lastDockerObservation, time.Now())
+	rows, stamp, err := readDockerResources(path, s.lastDockerObservation, s.dockerCutoff, now)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			s.logger.Warn().Err(err).Msg("Skipping Docker resource snapshot")

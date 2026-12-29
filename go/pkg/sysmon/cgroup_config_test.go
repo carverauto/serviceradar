@@ -5,6 +5,7 @@ package sysmon
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -88,5 +89,72 @@ func TestCgroupUnavailableKeepsHostMetrics(t *testing.T) {
 	sample, err := collector.Collect(t.Context())
 	if err != nil || sample == nil || sample.Memory.TotalBytes == 0 || len(sample.Cgroups) > 0 {
 		t.Fatalf("cgroup failure interfered with host sample: %v", err)
+	}
+}
+
+func TestConfigUnmarshalIsolatesWrongTypedCgroupFields(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"collect_cgroups", `{"enabled":false,"collect_memory":true,"collect_cgroups":"true"}`},
+		{"cgroup_roots", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_roots":"/sys/fs/cgroup"}`},
+		{"cgroup_include", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_include":123}`},
+		{"cgroup_exclude", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_exclude":{}}`},
+		{"cgroup_limit", `{"enabled":false,"collect_memory":true,"collect_cgroups":true,"cgroup_limit":"32"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			if err := json.Unmarshal([]byte(tc.body), &cfg); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.Enabled || !cfg.CollectMemory {
+				t.Fatalf("host fields lost: %+v", cfg)
+			}
+			if cfg.CollectCgroups || len(cfg.CgroupRoots) != 0 || len(cfg.CgroupInclude) != 0 || len(cfg.CgroupExclude) != 0 || cfg.CgroupLimit != 0 {
+				t.Fatalf("malformed cgroup fields not cleared: %+v", cfg)
+			}
+		})
+	}
+
+	var badHost Config
+	if err := json.Unmarshal([]byte(`{"enabled":"false"}`), &badHost); err == nil {
+		t.Fatal("expected error for wrong-typed host field")
+	}
+}
+
+func TestCgroupMetricUnmarshalOmitsNullsAndPreservesZeroAndUint64(t *testing.T) {
+	raw := `{
+		"reset_anchor":"anchor-1",
+		"counters":{"cpu.usage_usec":null,"io.rbytes":0,"io.wbytes":18446744073709551615},
+		"gauges":{"memory.current":null,"pids.current":0,"memory.anon":1152921504606846977}
+	}`
+	var metric CgroupMetric
+	if err := json.Unmarshal([]byte(raw), &metric); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := metric.Counters["cpu.usage_usec"]; ok {
+		t.Fatal("null counter should be omitted")
+	}
+	if _, ok := metric.Gauges["memory.current"]; ok {
+		t.Fatal("null gauge should be omitted")
+	}
+	if v, ok := metric.Counters["io.rbytes"]; !ok || v != 0 {
+		t.Fatalf("genuine zero counter lost: ok=%v v=%d", ok, v)
+	}
+	if v, ok := metric.Counters["io.wbytes"]; !ok || v != math.MaxUint64 {
+		t.Fatalf("max uint64 counter lost: ok=%v v=%d", ok, v)
+	}
+	if v, ok := metric.Gauges["pids.current"]; !ok || v != 0 {
+		t.Fatalf("genuine zero gauge lost: ok=%v v=%d", ok, v)
+	}
+	if v, ok := metric.Gauges["memory.anon"]; !ok || v != 1<<60+1 {
+		t.Fatalf("exact uint64 gauge lost: ok=%v v=%d", ok, v)
+	}
+
+	var negative CgroupMetric
+	if err := json.Unmarshal([]byte(`{"counters":{"io.rbytes":-1}}`), &negative); err == nil {
+		t.Fatal("expected error for negative counter value")
 	}
 }
