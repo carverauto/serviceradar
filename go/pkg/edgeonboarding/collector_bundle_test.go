@@ -15,13 +15,23 @@ import (
 func TestDownloadedAndSignedCollectorInstallMatch(t *testing.T) {
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 	files := map[string]string{
-		"config/flowgger.toml":      flowggerSettings,
-		"config/log-collector.toml": launcherSettings,
-		"certs/collector.pem":       "synthetic-cert",
-		"certs/collector-key.pem":   "synthetic-key",
-		"certs/ca-chain.pem":        "synthetic-ca",
-		"creds/nats.creds":          "synthetic-creds",
-		"config/unrelated.toml":     "unselected",
+		"config/flowgger.toml": flowggerSettings + `
+nats_tls_ca_file = "/etc/serviceradar/certs/ca-chain.pem"
+nats_tls_cert = "/etc/serviceradar/certs/collector.pem"
+nats_tls_key = "/etc/serviceradar/certs/collector-key.pem"
+partition = "/etc/serviceradar/certs"
+[grpc]
+cert_dir = "/etc/serviceradar/certs"`,
+		"config/log-collector.toml": launcherSettings + `
+[rules.nats.tls]
+key_file = "/etc/serviceradar/certs/collector-key.pem"
+[flowgger]
+config_file = "/etc/serviceradar/flowgger.toml"`,
+		"certs/collector.pem":     "synthetic-cert",
+		"certs/collector-key.pem": "synthetic-key",
+		"certs/ca-chain.pem":      "synthetic-ca",
+		"creds/nats.creds":        "synthetic-creds",
+		"config/unrelated.toml":   "unselected",
 	}
 	bundle := buildCollectorTarball(t, files)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -36,14 +46,36 @@ func TestDownloadedAndSignedCollectorInstallMatch(t *testing.T) {
 		require.NoError(t, os.WriteFile(target, []byte(data), 0o600))
 	}
 	dir := t.TempDir()
+	t.Chdir(dir)
 	opts := CollectorEnrollOptions{
-		ConfigDir: dir, CredsDir: filepath.Join(dir, "creds"), CertsDir: filepath.Join(dir, "certs"),
+		ConfigDir: ".", CredsDir: "./creds", CertsDir: "./certs",
 		ConfigFile: "flowgger.toml", SkipOverwrite: true,
 	}
+	require.NoError(t, os.MkdirAll(opts.CredsDir, 0o700))
+	agent := filepath.Join(opts.CredsDir, "nats-agent.creds")
+	collector := filepath.Join(dir, opts.CredsDir, defaultCollectorNATSCredsName)
+	require.NoError(t, os.WriteFile(agent, []byte("synthetic-agent-identity"), 0o600))
+	checkIdentities := func() {
+		t.Helper()
+		assertInstalledSetting(t, dir, "flowgger.toml", collector, "output", "nats_creds_file")
+		assertInstalledSetting(t, dir, "log-collector.toml", collector, "rules", "nats", "creds_file")
+		for path, want := range map[string]string{agent: "synthetic-agent-identity", collector: "synthetic-creds"} {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, want, string(data), path)
+		}
+	}
+
 	require.NoError(t, InstallCollectorBundle(source, opts))
+	checkIdentities()
 	require.ErrorIs(t, InstallCollectorBundle(source, opts), ErrCollectorConfigExists)
 	require.NoFileExists(t, filepath.Join(dir, "unrelated.toml"))
 	require.NoFileExists(t, filepath.Join(dir, "creds/nats.creds"))
+
+	opts.SkipOverwrite = false
+	require.NoError(t, os.WriteFile(collector, []byte("expired-offline"), 0o600))
+	require.NoError(t, InstallCollectorBundle(source, opts))
+	checkIdentities()
 
 	expected := map[string]os.FileMode{
 		"flowgger.toml": 0o644, "log-collector.toml": 0o644,
@@ -61,12 +93,22 @@ func TestDownloadedAndSignedCollectorInstallMatch(t *testing.T) {
 		installed[name] = string(data)
 		require.NoError(t, os.Remove(target))
 	}
-	require.Contains(t, installed["log-collector.toml"], filepath.Join(dir, "creds/nats-collector.creds"))
 	require.Equal(t, "synthetic-creds", installed["creds/nats-collector.creds"])
 
+	require.NoError(t, os.WriteFile(collector, []byte("expired-online"), 0o600))
 	opts.Token = signedCollectorToken(t, server.URL, "collector-pkg", "synthetic-secret", opts.ConfigFile)
 	opts.HTTPClient = server.Client()
 	require.NoError(t, EnrollCollectorFromToken(context.Background(), opts))
+	checkIdentities()
+	certs := filepath.Join(dir, "certs")
+	assertInstalledSetting(t, dir, "log-collector.toml", filepath.Join(dir, "flowgger.toml"), "flowgger", "config_file")
+	assertInstalledSetting(t, dir, "log-collector.toml", filepath.Join(certs, "collector-key.pem"), "rules", "nats", "tls", "key_file")
+	assertInstalledSetting(t, dir, "flowgger.toml", filepath.Join(certs, "ca-chain.pem"), "output", "nats_tls_ca_file")
+	assertInstalledSetting(t, dir, "flowgger.toml", filepath.Join(certs, "collector.pem"), "output", "nats_tls_cert")
+	assertInstalledSetting(t, dir, "flowgger.toml", filepath.Join(certs, "collector-key.pem"), "output", "nats_tls_key")
+	assertInstalledSetting(t, dir, "flowgger.toml", certs, "grpc", "cert_dir")
+	assertInstalledSetting(t, dir, "flowgger.toml", "/etc/serviceradar/certs", "output", "partition")
+
 	for name, want := range installed {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		require.NoError(t, err)
@@ -112,14 +154,18 @@ func TestBundleArchiveReadsOnlyRequestedPaths(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidBundle)
 }
 
-func TestInstallCollectorBundleRewritesLegacyCredsPathAcrossCollectors(t *testing.T) {
+func TestInstallCollectorBundleUsesSelectedDirectoriesAcrossCollectors(t *testing.T) {
 	for _, tc := range []struct {
-		file    string
-		content string
+		file     string
+		content  string
+		certKeys []string
 	}{
-		{"trapd.json", `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`},
-		{"flow-collector.json", `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`},
-		{"otel.toml", "[nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n"},
+		{"trapd.json", `{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds",
+            "nats_security": {"cert_file": "/etc/serviceradar/certs/collector.pem"},
+            "partition": "/etc/serviceradar/certs/collector.pem"}`, []string{"nats_security", "cert_file"}},
+		{"flow-collector.json", `{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds",
+            "security": {"tls": {"cert_file":"/etc/serviceradar/certs/collector.pem"}}}`, []string{"security", "tls", "cert_file"}},
+		{"otel.toml", otelSettings, []string{"nats", "tls", "cert_file"}},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			source, dir := t.TempDir(), t.TempDir()
@@ -130,8 +176,9 @@ func TestInstallCollectorBundleRewritesLegacyCredsPathAcrossCollectors(t *testin
 				"certs/collector-key.pem": "synthetic-key",
 				"certs/ca-chain.pem":      "synthetic-ca",
 			}
-			if tc.file == "otel.toml" {
-				entries["config/log-collector.toml"] = legacyLauncherSettings
+			if tc.file == collectorOTELConfig {
+				entries["config/log-collector.toml"] = `[otel]
+config_file = "/etc/serviceradar/otel.toml"`
 			}
 			for name, data := range entries {
 				target := filepath.Join(source, name)
@@ -139,17 +186,27 @@ func TestInstallCollectorBundleRewritesLegacyCredsPathAcrossCollectors(t *testin
 				require.NoError(t, os.WriteFile(target, []byte(data), 0o600))
 			}
 
-			credsDir := filepath.Join(dir, "creds")
+			credsDir := filepath.Join(dir, `collector\credentials`)
+			certsDir := filepath.Join(dir, `collector\tls`)
+			configDir := filepath.Join(dir, `collector\config`)
 			err := InstallCollectorBundle(source, CollectorEnrollOptions{
-				ConfigDir: dir, CredsDir: credsDir, CertsDir: filepath.Join(dir, "certs"), ConfigFile: tc.file,
+				ConfigDir: configDir, CredsDir: credsDir, CertsDir: certsDir, ConfigFile: tc.file,
 			})
 			require.NoError(t, err)
-
 			wantCreds := filepath.Join(credsDir, defaultCollectorNATSCredsName)
-			written, err := os.ReadFile(filepath.Join(dir, tc.file))
-			require.NoError(t, err)
-			require.Contains(t, string(written), wantCreds)
-			require.NotContains(t, string(written), legacySharedNATSCredsPath)
+			wantCert := filepath.Join(certsDir, "collector.pem")
+			require.FileExists(t, wantCreds)
+			require.FileExists(t, wantCert)
+			assertInstalledSetting(t, configDir, tc.file, wantCert, tc.certKeys...)
+			if tc.file == collectorOTELConfig {
+				assertInstalledSetting(t, configDir, tc.file, wantCreds, "nats", "creds_file")
+				assertInstalledSetting(t, configDir, "log-collector.toml", filepath.Join(configDir, tc.file), "otel", "config_file")
+			} else {
+				assertInstalledSetting(t, configDir, tc.file, wantCreds, "nats_creds_file")
+			}
+			if tc.file == "trapd.json" {
+				assertInstalledSetting(t, configDir, tc.file, "/etc/serviceradar/certs/collector.pem", "partition")
+			}
 		})
 	}
 }

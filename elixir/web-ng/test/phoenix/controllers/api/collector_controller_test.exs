@@ -379,10 +379,9 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
           trapd: "trapd.json",
           falcosidekick: "falcosidekick.yaml"
         ] do
-      test "delivers the complete #{type} bundle once", %{conn: conn} do
-        type = unquote(type)
-        name = unquote(filename)
-        falco? = unquote(type == :falcosidekick)
+      @tag collector: {type, filename}
+      test "delivers the complete #{type} bundle once", %{conn: conn, collector: {type, name}} do
+        falco? = type == :falcosidekick
         {package, token} = create_ready_collector_package(type, %{tls: not falco?})
         route = ~p"/api/admin/collectors/#{package.id}/download"
         response = post(conn, route, %{"download_token" => token})

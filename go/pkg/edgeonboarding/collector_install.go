@@ -27,18 +27,16 @@ func collectorCertNames() []string {
 	return []string{"collector.pem", "collector-key.pem", "ca-chain.pem"}
 }
 
-// The signed configuration filename identifies the native input. Both log
-// inputs also ship the launcher that selects which one the service runs.
-func expectedCollectorConfigs(signed, override string) ([]string, error) {
-	var names []string
-	if signed != "" {
-		if !filepath.IsLocal(signed) || filepath.Base(signed) != signed || signed == "." {
-			return nil, ErrCollectorBundleIncomplete
-		}
-		names = append(names, signed)
-		if signed == "flowgger.toml" || signed == "otel.toml" {
-			names = append(names, "log-collector.toml")
-		}
+// Check the primary input for both install paths before spending a token.
+// A signed Helm bundle also has a filename, but no native configuration.
+func expectedCollectorConfigs(primary, override string) ([]string, error) {
+	names := []string{primary}
+	switch primary {
+	case collectorSyslogConfig, collectorOTELConfig:
+		names = append(names, "log-collector.toml")
+	case "flow-collector.json", "trapd.json":
+	default:
+		return nil, fmt.Errorf("%w: expected a native collector input", ErrCollectorBundleIncomplete)
 	}
 	if name := strings.TrimSpace(override); name != "" && !slices.Contains(names, name) {
 		return nil, fmt.Errorf("%w: --config-file must name the signed input or its launcher", ErrCollectorBundleIncomplete)
@@ -120,9 +118,9 @@ func collectorOwner(certsDir, credsDir, configDir string) (fileOwner, error) {
 		return fileOwner{}, fmt.Errorf("look up collector service user: %w", err)
 	}
 	// A custom destination may be a staging tree with no system account.
-	if !found && (filepath.Clean(certsDir) == "/etc/serviceradar/certs" ||
-		filepath.Clean(credsDir) == "/etc/serviceradar/creds" ||
-		filepath.Clean(configDir) == "/etc/serviceradar") {
+	if !found && (filepath.Clean(certsDir) == collectorCertsDir ||
+		filepath.Clean(credsDir) == collectorCredsDir ||
+		filepath.Clean(configDir) == collectorConfigDir) {
 		return fileOwner{}, errCollectorServiceUser
 	}
 	return fileOwner{uid: uid, gid: gid, assign: found}, nil

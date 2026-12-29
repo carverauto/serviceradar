@@ -179,6 +179,10 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 	configPath := filepath.Join(dir, "agent.json")
 	certDir := filepath.Join(dir, "certs")
 	ca := []byte("-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n")
+	require.NoError(t, os.MkdirAll(certDir, 0o755))
+	for _, name := range []string{"ca-chain.pem", "collector.pem", "collector-key.pem"} {
+		require.NoError(t, os.WriteFile(filepath.Join(certDir, name), []byte("prior-"+name), 0o600))
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := testAgentBundleWith(t, withAgentConfig(`{
   "agent_id": "agent-enrolled",
@@ -195,11 +199,25 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, EnrollAgentFromToken(context.Background(), EnrollOptions{
 		Token:          token,
+		SkipOverwrite:  true,
 		ConfigPath:     configPath,
 		CertDir:        certDir,
 		HTTPClient:     server.Client(),
 		RestartService: noopRestartService,
 	}))
+
+	backups, err := filepath.Glob(certDir + ".bak.*")
+	require.NoError(t, err)
+	require.Len(t, backups, 1)
+	for _, name := range []string{"collector.pem", "collector-key.pem"} {
+		data, err := os.ReadFile(filepath.Join(certDir, name))
+		require.NoError(t, err)
+		assert.Equal(t, "prior-"+name, string(data))
+		assert.NoFileExists(t, filepath.Join(backups[0], name))
+	}
+	previous, err := os.ReadFile(filepath.Join(backups[0], "ca-chain.pem"))
+	require.NoError(t, err)
+	assert.Equal(t, "prior-ca-chain.pem", string(previous))
 
 	identity, err := os.ReadFile(filepath.Join(dir, "host-trust", "identity.json"))
 	require.NoError(t, err)
@@ -458,7 +476,7 @@ func TestBackupPrunesOldBackupsKeepingLatestN(t *testing.T) {
 
 	require.NoError(t, os.MkdirAll(certDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("current"), 0o600))
-	backupDir, err := backupDirectory(certDir)
+	backupDir, err := backupAgentCertificates(certDir)
 	require.NoError(t, err)
 	assert.DirExists(t, backupDir)
 

@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
   use ExUnit.Case, async: true
 
-  import ServiceRadarWebNG.CollectorBundleHelpers, only: [install_bundle: 2, installed_path: 2, parse_toml!: 1]
+  import ServiceRadarWebNG.CollectorBundleHelpers, only: [assert_installed_tls: 2, install_bundle: 2, parse_toml!: 1]
 
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
@@ -250,15 +250,9 @@ defmodule ServiceRadarWebNG.Edge.ManagedCollectorConfigurationTest do
       assert config["stream_name"] == "flows"
       assert config["partition"] == "example-partition"
       assert config["security"]["mode"] == "mtls"
-      assert config["security"]["tls"]["cert_file"] == "/etc/serviceradar/certs/collector.pem"
-      assert config["security"]["tls"]["key_file"] == "/etc/serviceradar/certs/collector-key.pem"
-      assert config["security"]["tls"]["ca_file"] == "/etc/serviceradar/certs/ca-chain.pem"
+      assert_installed_tls(config["security"]["tls"], installed)
       assert config["nats_creds_file"] == Path.join(installed, "creds/nats-collector.creds")
       assert File.read!(Path.join(installed, "creds/nats-collector.creds")) == "example-creds"
-
-      for path <- Map.values(config["security"]["tls"]) do
-        assert File.regular?(installed_path(installed, path))
-      end
 
       assert config["listeners"] == [
                %{"protocol" => to_string(type), "listen_addr" => addr, "subject" => "flows.raw.#{type}"}

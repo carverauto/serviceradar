@@ -21,6 +21,7 @@ go_test(
     data = [":srctl"],
     env = {"SRCTL_BINARY": "$(rootpath :srctl)"},
     target_compatible_with = ["@platforms//os:linux"],
+    deps = ["@com_github_burntsushi_toml//:toml"],
 )
 
 # srctl for the Windows agent MSIs, installed beside the agent and put on PATH.

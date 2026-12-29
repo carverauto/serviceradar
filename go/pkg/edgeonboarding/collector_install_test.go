@@ -94,13 +94,15 @@ func TestPreflightDoesNotRedeemTokenOverExistingCredentials(t *testing.T) {
 	require.False(t, called.Load())
 }
 
-func TestCollectorConfigOverrideRequiresSignedTargetBeforeRedemption(t *testing.T) {
+func TestCollectorRequiresSupportedSignedTargetBeforeRedemption(t *testing.T) {
 	for _, tt := range []struct{ signed, override string }{
 		{"otel.toml", "flowgger.toml"},
 		{"flowgger.toml", "otel.toml"},
 		{"trapd.json", "log-collector.toml"},
 		{"otel.toml", "../otel.toml"},
 		{"", "flowgger.toml"},
+		{"falcosidekick.yaml", ""},
+		{"falcosidekick.yaml", "falcosidekick.yaml"},
 	} {
 		for _, skip := range []bool{false, true} {
 			mode := "force"
@@ -119,7 +121,7 @@ func TestCollectorConfigOverrideRequiresSignedTargetBeforeRedemption(t *testing.
 					Token: signedInstallToken(t, server.URL, tt.signed), HTTPClient: server.Client(),
 					ConfigDir: dir, CredsDir: dir, CertsDir: dir, ConfigFile: tt.override, SkipOverwrite: skip,
 				})
-				require.Zero(t, requests.Load(), "invalid override attempted to spend the one-use token")
+				require.Zero(t, requests.Load(), "unsupported selection attempted to spend the one-use token")
 				require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
 				files, err := os.ReadDir(dir)
 				require.NoError(t, err)

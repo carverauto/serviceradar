@@ -185,14 +185,12 @@ func backupExistingAgentAssets(configPath, certDir string, logf func(string, ...
 			logf("Existing agent config backed up to %s", backupPath)
 		}
 	}
-	if anyCertExists(certDir) {
-		backupDir, err := backupDirectory(certDir)
-		if err != nil {
-			return err
-		}
-		if logf != nil && backupDir != "" {
-			logf("Existing agent certs backed up to %s", backupDir)
-		}
+	backupDir, err := backupAgentCertificates(certDir)
+	if err != nil {
+		return err
+	}
+	if logf != nil && backupDir != "" {
+		logf("Existing agent certs backed up to %s", backupDir)
 	}
 
 	return nil

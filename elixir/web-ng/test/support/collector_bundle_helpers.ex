@@ -300,13 +300,23 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     #!/bin/bash
     printf '%s\\n' "$*" >> "#{log}"
     if [ "$1" = "list-unit-files" ]; then
-      echo "#{service}.service enabled"
+      printf '%s\\t%s\\n' "#{service}.service" enabled
     fi
     exit 0
     """
   end
 
-  def installed_path(installed, "/etc/serviceradar/" <> relative), do: Path.join(installed, relative)
+  def assert_installed_tls(tls, installed) do
+    for {field, filename} <- [
+          {"cert_file", "collector.pem"},
+          {"key_file", "collector-key.pem"},
+          {"ca_file", "ca-chain.pem"}
+        ] do
+      path = Path.join([installed, "certs", filename])
+      assert tls[field] == path
+      assert File.regular?(path)
+    end
+  end
 
   def with_tls_certs(package) do
     %{package | tls_cert_pem: "cert-pem\n", ca_chain_pem: "ca-pem\n"}

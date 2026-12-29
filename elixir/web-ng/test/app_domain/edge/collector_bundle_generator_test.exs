@@ -223,6 +223,15 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
         )
 
       assert_enrollment_examples(tarball)
+
+      assert {:error, {1, output, untouched}} =
+               install_bundle(tarball, service: "serviceradar-log-collector.service.backup", host_certs: true)
+
+      assert output =~ "Install the serviceradar-log-collector package first."
+      assert File.read!(Path.join(untouched, "systemctl.log")) == "list-unit-files\n"
+      refute File.exists?(Path.join(untouched, "creds/nats-collector.creds"))
+      refute File.exists?(Path.join(untouched, "flowgger.toml"))
+
       assert {:ok, installed} = install_bundle(tarball, host_certs: true)
 
       assert File.read!(Path.join(installed, "creds/nats-collector.creds")) == sample_nats_creds()
@@ -242,19 +251,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       assert launcher["rules"]["nats"]["creds_file"] == Path.join(installed, "creds/nats-collector.creds")
       refute Map.has_key?(launcher["rules"]["nats"], "domain")
 
-      for path <- [
-            flowgger["output"]["nats_tls_ca_file"],
-            flowgger["output"]["nats_tls_cert"],
-            flowgger["output"]["nats_tls_key"],
-            flowgger["grpc"]["cert_file"],
-            flowgger["grpc"]["key_file"],
-            flowgger["grpc"]["ca_file"],
-            launcher["rules"]["nats"]["tls"]["cert_file"],
-            launcher["rules"]["nats"]["tls"]["key_file"],
-            launcher["rules"]["nats"]["tls"]["ca_file"]
-          ] do
-        assert File.regular?(installed_path(installed, path))
-      end
+      assert_log_collector_tls(flowgger, launcher, installed)
 
       log = File.read!(Path.join(installed, "systemctl.log"))
       assert log == "list-unit-files\nrestart serviceradar-log-collector\n"
@@ -288,19 +285,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       flowgger = installed |> Path.join("flowgger.toml") |> File.read!() |> parse_toml!()
       launcher = installed |> Path.join("log-collector.toml") |> File.read!() |> parse_toml!()
 
-      for path <- [
-            flowgger["output"]["nats_tls_ca_file"],
-            flowgger["output"]["nats_tls_cert"],
-            flowgger["output"]["nats_tls_key"],
-            flowgger["grpc"]["cert_file"],
-            flowgger["grpc"]["key_file"],
-            flowgger["grpc"]["ca_file"],
-            launcher["rules"]["nats"]["tls"]["cert_file"],
-            launcher["rules"]["nats"]["tls"]["key_file"],
-            launcher["rules"]["nats"]["tls"]["ca_file"]
-          ] do
-        assert File.regular?(installed_path(installed, path))
-      end
+      assert_log_collector_tls(flowgger, launcher, installed)
 
       log = File.read!(Path.join(installed, "systemctl.log"))
       assert log == "list-unit-files\nrestart serviceradar-log-collector\n"
@@ -417,7 +402,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
                  run_enrollment_command(command,
                    token: token,
                    public_key: "other-key",
-                   units: ["serviceradar-agent.service"]
+                   units: ["serviceradar-agent.service", "#{service}.service.backup"]
                  )
 
         assert message == "Install the #{service} package first."
@@ -467,5 +452,19 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       assert Enum.any?(exec_lines, &String.starts_with?(&1, "helm upgrade --install "))
       refute Enum.any?(exec_lines, &String.starts_with?(&1, "sudo "))
     end
+  end
+
+  defp assert_log_collector_tls(flowgger, launcher, installed) do
+    output = flowgger["output"]
+
+    nats_tls = %{
+      "cert_file" => output["nats_tls_cert"],
+      "key_file" => output["nats_tls_key"],
+      "ca_file" => output["nats_tls_ca_file"]
+    }
+
+    assert_installed_tls(nats_tls, installed)
+    assert_installed_tls(flowgger["grpc"], installed)
+    assert_installed_tls(launcher["rules"]["nats"]["tls"], installed)
   end
 end
