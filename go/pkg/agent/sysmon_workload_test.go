@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const expectedWorkloadMetricType = "sysmon.workload"
+
 func TestWorkloadsReachSysmonEdgeRecords(t *testing.T) {
 	sp := openTestEdgeSpool(t)
 	loop, collector := sysmonEdgeLoop(t, sp)
@@ -40,7 +42,7 @@ func TestWorkloadsReachSysmonEdgeRecords(t *testing.T) {
 	require.Equal(t, sysmonEdgeAgentID, b.GetResource().GetAgentId())
 	m := map[string]*metricpb.Metric{}
 	for _, metric := range b.Metrics {
-		if metric.MetricType == "sysmon.workload" {
+		if metric.MetricType == expectedWorkloadMetricType {
 			m[metric.Name] = metric
 		}
 	}
@@ -130,7 +132,7 @@ func TestDockerSnapshotUsesOriginalTimeOnceAndEnforcesTransitionCutoff(t *testin
 	require.Empty(t, shared.Cgroups)
 	var names []string
 	for _, m := range batch.Metrics {
-		if m.MetricType != "sysmon.workload" {
+		if m.MetricType != expectedWorkloadMetricType {
 			continue
 		}
 		names = append(names, m.Name)
@@ -172,7 +174,7 @@ func TestDockerSnapshotUsesOriginalTimeOnceAndEnforcesTransitionCutoff(t *testin
 	require.NoError(t, err)
 	var foundCgroup bool
 	for _, m := range cgroupBatch.Metrics {
-		if m.MetricType == "sysmon.workload" && m.Name == "workload.pids.current" {
+		if m.MetricType == expectedWorkloadMetricType && m.Name == "workload.pids.current" {
 			require.Len(t, m.Points, 1)
 			require.Equal(t, expectedObserved, m.Points[0].ObservedAtUnixNano)
 			foundCgroup = true
@@ -268,7 +270,7 @@ func TestDockerSnapshotOmitsNullReadingsAndPreservesZeroAndUint64(t *testing.T) 
 
 	got := map[string]string{}
 	for _, m := range batch.Metrics {
-		if m.MetricType == "sysmon.workload" {
+		if m.MetricType == expectedWorkloadMetricType {
 			require.Len(t, m.Points, 1)
 			got[m.Name] = m.Points[0].RawValue
 		}
