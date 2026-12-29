@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -67,6 +68,25 @@ func (dest *collectorInstall) checkAccessibleDir(dir string) (string, error) {
 	return cur, nil
 }
 
+// Check group assignment on a disposable child before redeeming the token.
+// A writable ancestor alone does not prove a new directory is usable.
+func (dest *collectorInstall) probeDir(existing, requested string) error {
+	if !dest.owner.assign || existing == filepath.Clean(requested) {
+		return probeDestinationDir(existing, requested, errCollectorDestinationInvalid)
+	}
+	tmp, err := os.MkdirTemp(existing, ".srctl-check-*")
+	if err != nil {
+		return fmt.Errorf("%w: create directory under %s: %w", errCollectorDestinationInvalid, existing, err)
+	}
+	if err = dest.owner.setDirectoryAccess(tmp); err == nil {
+		_, err = dest.checkAccessibleDir(tmp)
+	}
+	if err = errors.Join(err, os.Remove(tmp)); err != nil {
+		return fmt.Errorf("%w: prepare directory %s: %w", errCollectorDestinationInvalid, requested, err)
+	}
+	return nil
+}
+
 func (dest *collectorInstall) checkDestinations(probe bool) error {
 	for _, dir := range []string{dest.configDir, filepath.Dir(dest.credsPath)} {
 		cur, err := dest.checkAccessibleDir(dir)
@@ -74,7 +94,7 @@ func (dest *collectorInstall) checkDestinations(probe bool) error {
 			return err
 		}
 		if probe {
-			if err := probeDestinationDir(cur, dir, errCollectorDestinationInvalid); err != nil {
+			if err := dest.probeDir(cur, dir); err != nil {
 				return err
 			}
 		}
@@ -84,7 +104,7 @@ func (dest *collectorInstall) checkDestinations(probe bool) error {
 		return err
 	}
 	if probe {
-		certsWriteErr := probeDestinationDir(certsExisting, dest.certsDir, errCollectorDestinationInvalid)
+		certsWriteErr := dest.probeDir(certsExisting, dest.certsDir)
 		if certsWriteErr != nil && dest.hostCerts != hostCertsComplete {
 			return certsWriteErr
 		}
@@ -262,17 +282,31 @@ func collectorOwner(certsDir, credsDir, configDir string) (fileOwner, error) {
 	if os.Geteuid() != 0 {
 		return fileOwner{}, nil
 	}
-	uid, gid, found, err := lookupUserIDs("serviceradar")
+	owner, account, err := lookupServiceOwner()
 	if err != nil {
 		return fileOwner{}, fmt.Errorf("look up collector service user: %w", err)
 	}
 	// A custom destination may be a staging tree with no system account.
-	if !found && (filepath.Clean(certsDir) == collectorCertsDir ||
+	if !owner.assign && (filepath.Clean(certsDir) == collectorCertsDir ||
 		filepath.Clean(credsDir) == collectorCredsDir ||
 		filepath.Clean(configDir) == collectorConfigDir) {
 		return fileOwner{}, errCollectorServiceUser
 	}
-	return fileOwner{uid: uid, gid: gid, assign: found}, nil
+	if !owner.assign {
+		return owner, nil
+	}
+	groups, err := account.GroupIds()
+	if err != nil {
+		return fileOwner{}, fmt.Errorf("look up collector groups: %w", err)
+	}
+	for _, group := range groups {
+		gid, err := strconv.Atoi(group)
+		if err != nil {
+			return fileOwner{}, fmt.Errorf("parse collector group: %w", err)
+		}
+		owner.groups = append(owner.groups, gid)
+	}
+	return owner, nil
 }
 
 func (dest *collectorInstall) validateCertificates(files bundleFiles) (bool, error) {

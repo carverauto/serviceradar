@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
-	"strings"
 )
 
 // The zero value preserves the caller's ownership on newly created files.
@@ -14,6 +15,7 @@ import (
 type fileOwner struct {
 	uid, gid int
 	assign   bool
+	groups   []int
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
@@ -22,7 +24,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 
 func (owner fileOwner) writeFile(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := owner.createParents(dir); err != nil {
 		return fmt.Errorf("create dir %s: %w", dir, err)
 	}
 
@@ -124,30 +126,59 @@ func checkDestinationTarget(target string, conflict, invalid error, skipOverwrit
 	}
 }
 
-func lookupUserIDs(name string) (int, int, bool, error) {
-	data, err := os.ReadFile("/etc/passwd")
+// Resolve the identity once through the system account database. Only the
+// collector preflight needs the supplementary groups.
+func lookupServiceOwner() (fileOwner, *user.User, error) {
+	account, err := user.Lookup("serviceradar")
+	var unknown user.UnknownUserError
+	if errors.As(err, &unknown) {
+		return fileOwner{}, nil, nil
+	}
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("read /etc/passwd: %w", err)
+		return fileOwner{}, nil, fmt.Errorf("look up service account: %w", err)
 	}
-
-	for _, line := range strings.Split(string(data), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Split(line, ":")
-		if len(fields) < 4 || fields[0] != name {
-			continue
-		}
-		uid, err := strconv.Atoi(fields[2])
-		if err != nil {
-			return 0, 0, false, fmt.Errorf("parse uid for %s: %w", name, err)
-		}
-		gid, err := strconv.Atoi(fields[3])
-		if err != nil {
-			return 0, 0, false, fmt.Errorf("parse gid for %s: %w", name, err)
-		}
-		return uid, gid, true, nil
+	uid, err := strconv.Atoi(account.Uid)
+	if err != nil {
+		return fileOwner{}, nil, fmt.Errorf("parse service uid: %w", err)
 	}
+	gid, err := strconv.Atoi(account.Gid)
+	if err != nil {
+		return fileOwner{}, nil, fmt.Errorf("parse service gid: %w", err)
+	}
+	return fileOwner{uid: uid, gid: gid, assign: true}, account, nil
+}
 
-	return 0, 0, false, nil
+// The installing user keeps ownership. Give the service group read and
+// search permission only on the directories this installation created.
+func (owner fileOwner) setDirectoryAccess(path string) error {
+	if err := os.Chown(path, -1, owner.gid); err != nil {
+		return fmt.Errorf("assign service group to %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o750); err != nil {
+		return fmt.Errorf("grant service directory access to %s: %w", path, err)
+	}
+	return nil
+}
+
+func (owner fileOwner) createParents(dir string) error {
+	if !owner.assign {
+		return os.MkdirAll(dir, 0o755)
+	}
+	parent, err := existingDestinationDir(dir, errCollectorDestinationInvalid)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for cur := filepath.Clean(dir); cur != parent; cur = filepath.Dir(cur) {
+		missing = append(missing, cur)
+	}
+	for _, path := range slices.Backward(missing) {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			return err
+		}
+		if err := owner.setDirectoryAccess(path); err != nil {
+			return err
+		}
+	}
+	return nil
 }

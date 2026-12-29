@@ -5,6 +5,7 @@ package edgeonboarding
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 )
 
@@ -63,7 +64,7 @@ func (owner fileOwner) hasPermission(info os.FileInfo, bit os.FileMode) bool {
 	switch {
 	case owner.uid == int(st.Uid):
 		bit <<= 6
-	case owner.gid == int(st.Gid):
+	case owner.gid == int(st.Gid) || slices.Contains(owner.groups, int(st.Gid)):
 		bit <<= 3
 	}
 	return info.Mode().Perm()&bit != 0

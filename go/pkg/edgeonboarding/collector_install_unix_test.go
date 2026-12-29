@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"syscall"
@@ -253,6 +254,24 @@ func TestCollectorRequiresCertificateAccessForServiceOwner(t *testing.T) {
 		}
 	}
 
+	// The account can read a certificate group without using it as its
+	// primary group. The file owner still takes precedence over groups.
+	require.NoError(t, os.Chmod(dir, 0o750))
+	dest.owner.gid = int(stat.Gid) + 1
+	check(hostCertsPartial)
+	dest.owner.groups = []int{int(stat.Gid) + 2, int(stat.Gid)}
+	check(hostCertsComplete)
+	_, err = dest.checkAccessibleDir(dir)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(key, 0o600))
+	check(hostCertsPartial)
+	require.NoError(t, os.Chmod(key, 0o640))
+	dest.owner.uid = int(stat.Uid)
+	require.NoError(t, os.Chmod(key, 0o040))
+	check(hostCertsPartial)
+	require.NoError(t, os.Chmod(key, 0o640))
+	dest.owner = owner
+
 	check(hostCertsComplete)
 	for _, name := range collectorCertNames() {
 		path := filepath.Join(dir, name)
@@ -325,4 +344,51 @@ func TestCollectorPreflightRequiresServiceDirectoryTraversal(t *testing.T) {
 	require.ErrorIs(t, linked.checkDestinations(true), errCollectorDestinationInvalid)
 	require.NoError(t, os.Chmod("private", 0o755))
 	require.NoError(t, linked.checkDestinations(true))
+}
+
+func TestCollectorCreatesTraversablePrivateDirectories(t *testing.T) {
+	// Run the restrictive sudo umask in a child. Umask is process-wide.
+	const marker = "SRCTL_TEST_PRIVATE_UMASK"
+	if os.Getenv(marker) != "1" {
+		self, err := os.Executable()
+		require.NoError(t, err)
+		cmd := exec.CommandContext(t.Context(), self, "-test.run=^TestCollectorCreatesTraversablePrivateDirectories$")
+		cmd.Env = append(os.Environ(), marker+"=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return
+	}
+
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Chmod(".", 0o755))
+	previous := syscall.Umask(0o077)
+	defer syscall.Umask(previous)
+	require.NoError(t, os.Mkdir("installed", 0o700))
+	require.NoError(t, os.Chmod("installed", 0o751))
+
+	writer := fileOwner{assign: true, uid: os.Geteuid(), gid: os.Getegid()}
+	service := writer
+	service.uid++ // Model the daemon as a different user with the installation group.
+	dest := collectorInstall{
+		configDir: "installed/new/config", certsDir: "installed/new/certs",
+		credsPath: filepath.Join("installed/new/creds", defaultCollectorNATSCredsName),
+		configs:   []string{"trapd.json"}, owner: service, hostCerts: hostCertsAbsent,
+	}
+	require.NoError(t, dest.checkDestinations(true))
+	require.NoDirExists(t, "installed/new")
+	entries, err := os.ReadDir("installed")
+	require.NoError(t, err)
+	require.Empty(t, entries, "preflight must remove all probes")
+	for _, path := range []string{dest.credsPath, filepath.Join(dest.configDir, "trapd.json"), filepath.Join(dest.certsDir, "collector-key.pem")} {
+		require.NoError(t, writer.writeFile(path, []byte("synthetic"), 0o600))
+		require.True(t, service.canTraverseDir(filepath.Dir(path)), path)
+		assertOwnerAndMode(t, path, writer.uid, writer.gid, 0o600)
+	}
+	require.NoError(t, dest.checkDestinations(false))
+	for _, path := range []string{"installed/new", dest.configDir, dest.certsDir, filepath.Dir(dest.credsPath)} {
+		assertOwnerAndMode(t, path, writer.uid, writer.gid, 0o750)
+	}
+	info, err := os.Stat("installed")
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o751), info.Mode().Perm(), "existing directory changed")
 }

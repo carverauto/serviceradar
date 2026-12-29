@@ -221,11 +221,11 @@ func chownAgentAssets(configPath, certDir, overridesPath string, logf func(strin
 		return nil
 	}
 
-	uid, gid, ok, err := lookupUserIDs("serviceradar")
+	owner, _, err := lookupServiceOwner()
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if !owner.assign {
 		if logf != nil {
 			logf("serviceradar user not found; skipping ownership update")
 		}
@@ -251,7 +251,7 @@ func chownAgentAssets(configPath, certDir, overridesPath string, logf func(strin
 			}
 			return fmt.Errorf("stat %s: %w", path, err)
 		}
-		if err := os.Chown(path, uid, gid); err != nil {
+		if err := os.Chown(path, owner.uid, owner.gid); err != nil {
 			return fmt.Errorf("chown %s: %w", path, err)
 		}
 	}
