@@ -74,6 +74,7 @@ type SysmonService struct {
 	logger                logger.Logger
 	started               bool
 	configDir             string
+	platformConfigPath    func() string
 	cachePath             string
 	lastDockerObservation int64
 	dockerCutoff          int64
@@ -107,12 +108,13 @@ type SysmonServiceConfig struct {
 // NewSysmonService creates a new sysmon service.
 func NewSysmonService(cfg SysmonServiceConfig) (*SysmonService, error) {
 	s := &SysmonService{
-		agentID:    cfg.AgentID,
-		partition:  cfg.Partition,
-		configDir:  cfg.ConfigDir,
-		cachePath:  cfg.CachePath,
-		logger:     cfg.Logger,
-		testConfig: cfg.TestConfig,
+		agentID:            cfg.AgentID,
+		partition:          cfg.Partition,
+		configDir:          cfg.ConfigDir,
+		platformConfigPath: defaultSysmonConfigPath,
+		cachePath:          cfg.CachePath,
+		logger:             cfg.Logger,
+		testConfig:         cfg.TestConfig,
 	}
 
 	if s.logger == nil {

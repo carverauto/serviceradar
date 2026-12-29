@@ -4,7 +4,6 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -72,7 +71,7 @@ func TestDockerSnapshotUsesOriginalTimeOnceAndEnforcesTransitionCutoff(t *testin
 	dir := t.TempDir()
 	idA := strings.Repeat("b", 64)
 	idB := strings.Repeat("c", 64)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "workload-identity-snapshot.path"), []byte(filepath.Join(dir, "latest.json")), 0600))
+	svc := isolatedSysmonService(t, dir)
 	path := filepath.Join(dir, "resource-metrics.json")
 
 	beforeSwitch := time.Now().Add(-time.Minute).UnixNano()
@@ -87,13 +86,8 @@ func TestDockerSnapshotUsesOriginalTimeOnceAndEnforcesTransitionCutoff(t *testin
 	require.NoError(t, os.WriteFile(path, data, 0600))
 
 	collector := &fakeSysmonCollector{Collector: &stubSysmonCollector{}, queued: syntheticSysmonSamples(1)}
-	svc := &SysmonService{
-		collector: collector,
-		logger:    logger.NewTestLogger(),
-		configDir: dir,
-		cachePath: filepath.Join(dir, "cache.json"),
-		config:    &sysmon.ParsedConfig{Enabled: true, CollectCgroups: true},
-	}
+	svc.collector = collector
+	svc.config = &sysmon.ParsedConfig{Enabled: true, CollectCgroups: true}
 	require.Empty(t, svc.DrainMetrics()[0].Cgroups)
 
 	require.NoError(t, svc.ApplyRemoteConfig(sysmon.Config{Enabled: true, CollectMemory: true}))
@@ -335,18 +329,21 @@ func TestLocalCgroupScopeSurvivesGatewayConfigWithoutStickingInCache(t *testing.
 	cache := filepath.Join(dir, "cache.json")
 	local := filepath.Join(dir, "sysmon.json")
 	require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"collect_cgroups":true,"cgroup_roots":["/sys/fs/cgroup/example.slice"],"cgroup_include":["/example.slice"],"cgroup_limit":2}`), 0600))
-	svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: cache})
-	require.NoError(t, err)
+	svc := isolatedSysmonService(t, dir)
+	// Capture the gateway's effective scope without sampling the host hierarchy.
+	collector := &stubSysmonCollector{}
+	svc.collector = collector
 	require.NoError(t, svc.Start(t.Context()))
-	t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
 	require.False(t, svc.IsEnabled())
 
 	remote := sysmon.Config{Enabled: true, CollectMemory: true, SampleInterval: "17s"}
 	require.NoError(t, svc.ApplyRemoteConfig(remote))
 	require.True(t, svc.IsEnabled())
-	require.True(t, svc.config.CollectCgroups)
-	require.Equal(t, 2, svc.config.CgroupLimit)
-	require.Equal(t, []string{"/sys/fs/cgroup/example.slice"}, svc.config.CgroupRoots)
+	require.Len(t, collector.reconfigured, 1)
+	scope := collector.reconfigured[0]
+	require.True(t, scope.CollectCgroups)
+	require.Equal(t, 2, scope.CgroupLimit)
+	require.Equal(t, []string{"/sys/fs/cgroup/example.slice"}, scope.CgroupRoots)
 	stored, err := sysmon.LoadConfigFromFile(cache)
 	require.NoError(t, err)
 	assert.Equal(t, remote, *stored, "cache should hold only the host profile")
@@ -355,12 +352,15 @@ func TestLocalCgroupScopeSurvivesGatewayConfigWithoutStickingInCache(t *testing.
 	require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"sample_interval":"3s","collect_cgroups":true,"cgroup_limit":4}`), 0600))
 	svc.checkConfigUpdate()
 	require.True(t, svc.IsEnabled())
-	require.Equal(t, 4, svc.config.CgroupLimit)
-	require.Equal(t, 17*time.Second, svc.config.SampleInterval)
-	require.True(t, svc.config.CollectMemory)
+	require.Len(t, collector.reconfigured, 2)
+	updated := collector.reconfigured[1]
+	require.Equal(t, 4, updated.CgroupLimit)
+	require.Equal(t, 17*time.Second, updated.SampleInterval)
+	require.True(t, updated.CollectMemory)
 	require.NoError(t, os.Remove(local))
 	svc.checkConfigUpdate()
-	require.False(t, svc.config.CollectCgroups)
+	require.Len(t, collector.reconfigured, 3)
+	require.False(t, collector.reconfigured[2].CollectCgroups)
 	require.Equal(t, configSourceRemote, svc.GetConfigSource())
 }
 
@@ -368,10 +368,8 @@ func TestInvalidCgroupScopePreservesHostSampling(t *testing.T) {
 	dir := t.TempDir()
 	err := os.WriteFile(filepath.Join(dir, "sysmon.json"), []byte(`{"enabled":true,"collect_memory":true,"collect_cgroups":true,"cgroup_include":["/invalid["]}`), 0600)
 	require.NoError(t, err)
-	svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: filepath.Join(dir, "cache.json")})
-	require.NoError(t, err)
+	svc := isolatedSysmonService(t, dir)
 	require.NoError(t, svc.Start(t.Context()))
-	t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
 	require.True(t, svc.IsEnabled())
 	require.True(t, svc.config.CollectMemory)
 	require.False(t, svc.config.CollectCgroups)
@@ -379,10 +377,8 @@ func TestInvalidCgroupScopePreservesHostSampling(t *testing.T) {
 
 func TestInvalidLocalCgroupScopeCannotBlockGatewayDisable(t *testing.T) {
 	dir := t.TempDir()
-	svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: filepath.Join(dir, "cache.json")})
-	require.NoError(t, err)
+	svc := isolatedSysmonService(t, dir)
 	require.NoError(t, svc.ApplyRemoteConfig(sysmon.Config{Enabled: true, CollectMemory: true}))
-	t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
 	require.True(t, svc.IsEnabled())
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sysmon.json"), []byte(`{"enabled":true,"collect_cgroups":true,"cgroup_limit":-1}`), 0600))
 	require.NoError(t, svc.ApplyRemoteConfig(sysmon.Config{Enabled: false}))
@@ -398,19 +394,15 @@ func TestWrongTypedLocalCgroupSelectorPreservesDisableAndHostSettings(t *testing
 	require.NoError(t, os.WriteFile(cache, []byte(`{"enabled":true,"collect_cpu":true,"collect_memory":true}`), 0600))
 	require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"collect_cgroups":true,"cgroup_limit":"32"}`), 0600))
 
-	svc, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: cache})
-	require.NoError(t, err)
+	svc := isolatedSysmonService(t, dir)
 	require.NoError(t, svc.Start(t.Context()))
-	t.Cleanup(func() { require.NoError(t, svc.Stop(context.Background())) })
 	require.False(t, svc.IsEnabled())
 	require.Equal(t, "local:"+local, svc.GetConfigSource())
 
 	// Local enabled host settings survive wrong-typed selectors without falling back to cache.
 	require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"collect_cpu":false,"collect_memory":true,"collect_cgroups":true,"cgroup_roots":"/sys/fs/cgroup"}`), 0600))
-	svc2, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: cache})
-	require.NoError(t, err)
+	svc2 := isolatedSysmonService(t, dir)
 	require.NoError(t, svc2.Start(t.Context()))
-	t.Cleanup(func() { require.NoError(t, svc2.Stop(context.Background())) })
 	require.True(t, svc2.IsEnabled())
 	require.False(t, svc2.config.CollectCPU)
 	require.True(t, svc2.config.CollectMemory)
@@ -432,10 +424,8 @@ func TestWrongTypedLocalCgroupSelectorPreservesDisableAndHostSettings(t *testing
 	// Cached disable survives wrong-typed cgroup selector instead of falling through to defaults.
 	require.NoError(t, os.Remove(local))
 	require.NoError(t, os.WriteFile(cache, []byte(`{"enabled":false,"collect_cgroups":true,"cgroup_limit":"32"}`), 0600))
-	svc3, err := NewSysmonService(SysmonServiceConfig{ConfigDir: dir, CachePath: cache})
-	require.NoError(t, err)
+	svc3 := isolatedSysmonService(t, dir)
 	require.NoError(t, svc3.Start(t.Context()))
-	t.Cleanup(func() { require.NoError(t, svc3.Stop(context.Background())) })
 	require.False(t, svc3.IsEnabled())
 	require.Equal(t, "cache:"+cache, svc3.GetConfigSource())
 }

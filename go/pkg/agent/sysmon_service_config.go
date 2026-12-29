@@ -42,8 +42,8 @@ func (s *SysmonService) loadConfig() (sysmon.Config, string) {
 
 func (s *SysmonService) localConfig() (sysmon.Config, string) {
 	// Check the platform path before the agent config directory.
-	localPath := s.getLocalConfigPath()
-	if localPath != "" {
+	if s.platformConfigPath != nil {
+		localPath := s.platformConfigPath()
 		if cfg, err := sysmon.LoadConfigFromFile(localPath); err == nil {
 			s.logger.Info().Str("path", localPath).Msg("Loaded sysmon config from local file")
 			return s.validateLocalCgroups(*cfg), "local:" + localPath
@@ -177,8 +177,8 @@ func (s *SysmonService) checkConfigUpdate() {
 	}
 }
 
-// getLocalConfigPath returns the platform-specific local config path.
-func (s *SysmonService) getLocalConfigPath() string {
+// Resolve on each refresh because the preferred file can change on macOS.
+func defaultSysmonConfigPath() string {
 	switch runtime.GOOS {
 	case "darwin":
 		// Try Linux path first, then macOS-specific path
