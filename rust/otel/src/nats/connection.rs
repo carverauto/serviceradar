@@ -1,5 +1,4 @@
-//! NATS connection management: connect options, access to the current
-//! JetStream context, and generation-counted recovery behind a narrow lock.
+//! NATS control and publishing connections with generation-counted recovery.
 
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
@@ -39,9 +38,8 @@ pub(super) struct ConnectionState {
     pub(super) jetstream: Option<jetstream::Context>,
     pub(super) push: Option<PushClient>,
     pub(super) cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
-    /// Bumped after every recovery attempt (success or failure) so
-    /// concurrent publishers can tell whether another task already
-    /// reconnected while they waited.
+    /// Changes when recovery replaces or clears the connections so waiting
+    /// publishers can detect a newer worker.
     pub(super) generation: u64,
 }
 
@@ -161,9 +159,8 @@ impl NATSOutput {
     }
 
     /// Reconnects and re-ensures the stream behind the narrow `recovery`
-    /// lock. Publishers that lost the recovery race reuse the fresh context
-    /// instead of reconnecting again; if the racing recovery failed, this
-    /// attempt proceeds with its own reconnect.
+    /// lock. Waiting publishers reuse the new worker if recovery succeeded
+    /// or try their own reconnect if it failed.
     async fn recover(&self, observed_generation: u64) -> Result<ConnectionLease> {
         let _guard = self.recovery.lock().await;
 

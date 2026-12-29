@@ -1,9 +1,8 @@
 //! `Nats-Msg-Id` derivation for published OTLP chunks.
 //!
-//! The id is derived from the chunk itself (signal, subject, sender identity
-//! and encoded payload), so republishing the same logical chunk — for example
-//! when an export is retried after a partial failure — carries the same id and
-//! JetStream drops the duplicate within the stream's duplicate window.
+//! The id includes the signal, subject, sender identity, chunk index and
+//! encoded payload. Retrying an export with the same chunk order lets JetStream
+//! suppress duplicates within the stream's duplicate window.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 

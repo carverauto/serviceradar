@@ -261,6 +261,10 @@ impl Publisher {
 
     /// Validates and queues a JetStream `HPUB` with additional NATS headers
     /// without allocating or awaiting.
+    ///
+    /// Header names must be nonempty, visible ASCII without a colon. The
+    /// publisher reserves `Nats-Msg-Id` and `Nats-Expected-Stream` regardless
+    /// of case. Values may not contain ASCII control characters.
     pub fn enqueue_with_headers(
         &self,
         subject: &[u8],
@@ -304,7 +308,8 @@ impl Publisher {
     }
 
     /// Copies the payload into the write buffer with additional NATS headers so
-    /// the caller can immediately reuse all slices.
+    /// the caller can immediately reuse all slices. The header rules in
+    /// [`Self::enqueue_with_headers`] apply.
     pub fn enqueue_slice_with_headers(
         &self,
         subject: &[u8],
@@ -369,7 +374,9 @@ impl Publisher {
     /// of buffer space are available, the connection closes, or `ack_timeout`
     /// expires. Success reserves no capacity, so retry the enqueue.
     ///
-    /// For inline writes, add the payload length to [`Self::header_overhead_bound`].
+    /// Use [`Self::header_overhead_bound_with_headers`] for extra headers or
+    /// [`Self::header_overhead_bound`] otherwise. For inline writes, add the
+    /// payload length to that bound.
     /// Vectored writes keep the payload outside the buffer. Requests larger
     /// than the buffer return [`PublishError::PayloadTooLarge`]. If all
     /// preallocated waiter slots are occupied, this returns [`PublishError::QueueFull`]

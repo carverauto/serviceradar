@@ -163,15 +163,10 @@ impl NATSConfig {
 /// JetStream-backed [`crate::output::TelemetryOutput`] (the
 /// central-deployment backend).
 ///
-/// Publishes hold no global lock: the `jetstream::Context` is `Clone` and
-/// internally synchronized, so concurrent export requests publish
-/// independently. Mutable state is confined to two narrow synchronization
-/// points, neither held across a publish/ack await:
-///
-/// - `state` (`RwLock`): locked only long enough to clone out or swap the
-///   current JetStream context.
-/// - `recovery` (`Mutex`): serializes reconnect + ensure_stream so a publish
-///   error storm triggers one reconnection instead of N.
+/// The JetStream context manages the stream. Concurrent exports submit chunks
+/// to a dedicated `jetstream-push` worker. Each holds a semaphore permit while
+/// awaiting acknowledgement, leaving the state and recovery locks free so
+/// other exports can submit chunks or recover the connection.
 pub struct NATSOutput {
     config: NATSConfig,
     state: RwLock<ConnectionState>,
