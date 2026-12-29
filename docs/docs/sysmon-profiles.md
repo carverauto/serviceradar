@@ -185,8 +185,9 @@ and child usage because a parent can include its descendants.
 The agent samples up to 32 groups by default and accepts a limit up to 128.
 Discovery considers at most 1,024 directories and 2,048 entries per directory.
 Narrow the roots if groups are missing. Check the agent log for invalid
-selectors, unavailable controllers or unreadable files. Host metrics continue
-when a workload cannot be read.
+selectors, an unavailable hierarchy or unreadable files. Missing optional
+controller files are skipped silently. Host metrics continue when a workload
+cannot be read.
 
 The agent reads workload selectors locally on startup and refreshes
 them about every five minutes.
@@ -207,7 +208,7 @@ the current run.
 
 ### Find a busy workload
 
-Open the device's metrics tab. **Workloads** appears only when the query
+Open the device's **Details** tab. **Workloads** appears only when the query
 returns usable rows. The table uses up to 4,096 recent points from the
 last 15 minutes and shows up to 50 workloads,
 ordered by CPU cores used. One fully occupied core reads as 1.00. Memory and

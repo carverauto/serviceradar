@@ -23,5 +23,5 @@
 
 ## 5. Docker compatibility
 - [x] 5.1 Read fresh, bounded Docker resource snapshots through sysmon and enforce one source per node.
-- [ ] 5.2 Publish one-shot stats in the native Workload Identity add-on, independently of inventory.
-- [ ] 5.3 Exercise running, stopped, restarted and unavailable containers with synthetic socket responses.
+- [x] 5.2 Publish one-shot stats in the native Workload Identity add-on, independently of inventory (companion PR #8135).
+- [x] 5.3 Exercise running, stopped, restarted and unavailable containers with synthetic socket responses (companion PR #8135).

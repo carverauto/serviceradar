@@ -14,8 +14,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
   def load_metric_sections(srql_module, filter_tokens, scope, opts \\ []) do
     sections = Sections.load_metric_sections(srql_module, filter_tokens, scope, opts)
 
-    with [_ | _] <- filter_tokens,
-         uid when is_binary(uid) <- Keyword.get(opts, :device_uid),
+    # An agent can report workload gauges with every host collector off.
+    # These rows use the authorized device UID, independent of host filters.
+    with uid when is_binary(uid) <- Keyword.get(opts, :device_uid),
          [_ | _] = rows <- WorkloadMetrics.for_display(scope, uid) do
       sections ++
         [
@@ -61,7 +62,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics do
     %{
       metric_sections: sections,
       process_metrics: load_process_metrics(srql_module, live_filters, scope),
-      sysmon_presence: live_filters != []
+      sysmon_presence: live_filters != [] or Enum.any?(sections, &(&1.key == "workloads"))
     }
   end
 

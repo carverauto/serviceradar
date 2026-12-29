@@ -1,3 +1,7 @@
+if !Code.ensure_loaded?(ServiceRadar.TestSupport.TelemetryRows) do
+  Code.require_file("../../../../../serviceradar_core/test/support/telemetry_rows.ex", __DIR__)
+end
+
 defmodule ServiceRadarWebNGWeb.DeviceLive.WorkloadMetricsDbTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
@@ -69,6 +73,35 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.WorkloadMetricsDbTest do
     assert has_element?(view, "#{table} tbody tr:first-child td:first-of-type", "1.50")
     assert has_element?(view, "#{table} tbody tr:nth-child(50)")
     refute has_element?(view, "#{table} tbody tr:nth-child(51)")
+  end
+
+  test "a device with only workload gauges still shows Workloads", %{conn: conn} do
+    user = AshTestHelpers.admin_user_fixture()
+    %{uid: uid} = AshTestHelpers.device_fixture()
+
+    point = %MetricPoint{
+      observed_at_unix_nano: System.system_time(:nanosecond) - 1_000_000_000,
+      value: 7.0,
+      raw_value: "7",
+      raw_value_type: :METRIC_VALUE_TYPE_UINT64,
+      reset_anchor: "worker-instance",
+      attributes: [%StringMapEntry{key: "cgroup_path", value: "/example.slice"}]
+    }
+
+    publish(uid, "metrics.sysmon.sysmon_workload.workload_pids_current", %Metric{
+      name: "workload.pids.current",
+      metric_type: "sysmon.workload",
+      kind: :METRIC_KIND_GAUGE,
+      points: [point]
+    })
+
+    response = conn |> log_in_api_user(user) |> get(~p"/api/devices/#{uid}/workloads")
+    assert %{"data" => [%{"name" => "/example.slice", "tasks" => 7, "cpu_cores" => nil}]} = json_response(response, 200)
+
+    {:ok, view, _} = live(log_in_user(conn, user), ~p"/devices/#{uid}")
+    render_async(view, 10_000)
+    assert has_element?(view, "#device-#{uid}-workloads tbody th", "/example.slice")
+    assert has_element?(view, "#device-#{uid}-workloads tbody td:nth-of-type(3)", "7")
   end
 
   defp publish(uid, subject, metric) do
