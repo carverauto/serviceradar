@@ -58,7 +58,6 @@ pub const PROBE_REQUEST_SCHEMA_V1: &str = "serviceradar.gnmi.capabilities_probe_
 
 const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const CREDENTIAL_RETRY_INTERVAL: Duration = Duration::from_millis(200);
-const OCSF_PUBLISH_QUEUE_CAP: usize = 512;
 const OCSF_BUF_CAP: usize = 64 * 1024;
 const OCSF_REFILL_THRESHOLD: usize = 4096;
 const MAX_CONCURRENT_PROBES: usize = 16;
@@ -191,7 +190,6 @@ struct WorkerCounters {
     active_sessions: u64,
     reconnects: u64,
     dropped_points: u64,
-    dropped_events: u64,
     gap_events: u64,
     last_puback_latency_ns: u64,
 }
@@ -204,17 +202,13 @@ enum WorkerDesiredMsg {
 struct OcsfEmitter {
     id_gen: OcsfIdGenerator,
     buf: BytesMut,
-    tx: mpsc::Sender<Bytes>,
-    dropped: u64,
 }
 
 impl OcsfEmitter {
-    fn new(tx: mpsc::Sender<Bytes>) -> Self {
+    fn new() -> Self {
         Self {
             id_gen: OcsfIdGenerator::new(),
             buf: BytesMut::with_capacity(OCSF_BUF_CAP),
-            tx,
-            dropped: 0,
         }
     }
 
@@ -226,20 +220,9 @@ impl OcsfEmitter {
         }
     }
 
-    #[inline]
-    fn finish_and_try_send(&mut self, counters: &Rc<RefCell<WorkerCounters>>) {
-        let payload = self.buf.split().freeze();
-        if self.tx.try_send(payload).is_err() {
-            self.dropped = self.dropped.saturating_add(1);
-            let mut c = counters.borrow_mut();
-            c.dropped_events = c.dropped_events.saturating_add(1);
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn emit_lifecycle(
+    fn encode_lifecycle(
         &mut self,
-        counters: &Rc<RefCell<WorkerCounters>>,
         pool_id: &str,
         replica_id: &str,
         device_uid: &str,
@@ -250,7 +233,7 @@ impl OcsfEmitter {
         message: &str,
         reason: &str,
         dropped_points: usize,
-    ) {
+    ) -> Bytes {
         self.prepare_buf();
         write_lifecycle_gap_event(
             &mut self.buf,
@@ -266,13 +249,12 @@ impl OcsfEmitter {
             reason,
             dropped_points,
         );
-        self.finish_and_try_send(counters);
+        self.buf.split().freeze()
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_notification(
+    fn encode_notification(
         &mut self,
-        counters: &Rc<RefCell<WorkerCounters>>,
         pool_id: &str,
         replica_id: &str,
         device_uid: &str,
@@ -282,7 +264,7 @@ impl OcsfEmitter {
         value: &str,
         attrs: &[(&'static str, SmallStr); crate::projection::MAX_POINT_ATTRS],
         attr_len: usize,
-    ) {
+    ) -> Bytes {
         let mut stack_attrs = [("", ""); crate::projection::MAX_POINT_ATTRS];
         let count = attr_len.min(crate::projection::MAX_POINT_ATTRS);
         for (dst, (k, v)) in stack_attrs[..count].iter_mut().zip(attrs[..count].iter()) {
@@ -301,8 +283,66 @@ impl OcsfEmitter {
             value,
             &stack_attrs[..count],
         );
-        self.finish_and_try_send(counters);
+        self.buf.split().freeze()
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn emit_lifecycle_ocsf(
+    ocsf: &Rc<RefCell<OcsfEmitter>>,
+    nats: &async_nats::Client,
+    pool_id: &str,
+    replica_id: &str,
+    device_uid: &str,
+    endpoint: Option<&str>,
+    activity_id: i32,
+    severity_id: i32,
+    status_id: i32,
+    message: &str,
+    reason: &str,
+    dropped_points: usize,
+) {
+    let payload = ocsf.borrow_mut().encode_lifecycle(
+        pool_id,
+        replica_id,
+        device_uid,
+        endpoint,
+        activity_id,
+        severity_id,
+        status_id,
+        message,
+        reason,
+        dropped_points,
+    );
+    publish_ocsf_bytes(nats, payload).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn emit_notification_ocsf(
+    ocsf: &Rc<RefCell<OcsfEmitter>>,
+    nats: &async_nats::Client,
+    pool_id: &str,
+    replica_id: &str,
+    device_uid: &str,
+    endpoint: Option<&str>,
+    kind: OnChangeEventKind,
+    timestamp_ns: u64,
+    value: &str,
+    attrs: &[(&'static str, SmallStr); crate::projection::MAX_POINT_ATTRS],
+    attr_len: usize,
+) {
+    let payload = ocsf.borrow_mut().encode_notification(
+        pool_id,
+        replica_id,
+        device_uid,
+        endpoint,
+        kind,
+        timestamp_ns,
+        value,
+        attrs,
+        attr_len,
+    );
+    publish_ocsf_bytes(nats, payload).await;
 }
 
 struct ActiveSessionGuard(Rc<RefCell<WorkerCounters>>);
@@ -326,6 +366,7 @@ impl Drop for ActiveSessionGuard {
 
 struct DialOutTunnelHandle {
     tunnel_target_id: String,
+    peer_identity: String,
     channel: Rc<RefCell<Option<tonic::transport::Channel>>>,
     tunnel_cancel: watch::Sender<bool>,
 }
@@ -1138,15 +1179,7 @@ async fn run_worker(
     let mut desired_by_key: HashMap<String, (u64, DesiredTarget)> = HashMap::new();
     let mut key_by_device: HashMap<String, String> = HashMap::new();
     let counters = Rc::new(RefCell::new(WorkerCounters::default()));
-
-    let (ocsf_tx, mut ocsf_rx) = mpsc::channel::<Bytes>(OCSF_PUBLISH_QUEUE_CAP);
-    let ocsf_emitter = Rc::new(RefCell::new(OcsfEmitter::new(ocsf_tx)));
-    let ocsf_nats = nats_client.clone();
-    let ocsf_forwarder = tokio::task::spawn_local(async move {
-        while let Some(payload) = ocsf_rx.recv().await {
-            publish_ocsf_bytes(&ocsf_nats, payload).await;
-        }
-    });
+    let ocsf_emitter = Rc::new(RefCell::new(OcsfEmitter::new()));
 
     let mut reconcile_tick = tokio::time::interval(Duration::from_secs(1));
     reconcile_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1509,12 +1542,9 @@ async fn run_worker(
     let deadline = Instant::now() + config.shutdown_drain_timeout;
     let target_stop_deadline = (Instant::now() + config.shutdown_drain_timeout / 2).min(deadline);
     stop_all_active_targets(&mut active_targets, target_stop_deadline).await;
-    drop(ocsf_emitter);
     leases
         .release_all_with_deadline(deadline, &lease_mask)
         .await;
-    let ocsf_deadline = (Instant::now() + Duration::from_millis(500)).min(deadline);
-    terminate_task(ocsf_forwarder, ocsf_deadline).await;
     match fatal_err {
         Some(err) => Err(err),
         None => Ok(()),
@@ -1681,10 +1711,12 @@ async fn handle_dialout_arrival(
         || desired.connection_mode != TargetConnectMode::DialOutGrpctunnel
         || desired.device_uid != arrival.device_uid
         || desired.dialout_lookup_key() != arrival.tunnel_target_id
+        || desired.dialout_peer_identity() != arrival.desired.dialout_peer_identity()
     {
         let _ = arrival.cancel_tx.send(true);
         return;
     }
+    let peer_identity = arrival.desired.dialout_peer_identity().to_owned();
     stop_active_target(active_targets, &arrival.device_uid).await;
     spawn_dialout_target_task(
         config,
@@ -1697,6 +1729,7 @@ async fn handle_dialout_arrival(
         active_targets,
         desired,
         arrival.tunnel_target_id,
+        peer_identity,
         DialOutSource::Duplex(arrival.tunnel_io),
         arrival.cancel_tx,
     );
@@ -1774,10 +1807,10 @@ async fn reconcile_single_target(
         if let Some(mut entry) = active_targets.remove(&device_uid) {
             let same_dialout_identity = entry.desired.connection_mode
                 == TargetConnectMode::DialOutGrpctunnel
-                && entry
-                    .dialout
-                    .as_ref()
-                    .is_some_and(|t| t.tunnel_target_id == desired.dialout_lookup_key());
+                && entry.dialout.as_ref().is_some_and(|t| {
+                    t.tunnel_target_id == desired.dialout_lookup_key()
+                        && t.peer_identity == desired.dialout_peer_identity()
+                });
             let mut dialout = entry.dialout.take();
             let _ = entry.cancel_tx.send(true);
             if !same_dialout_identity && let Some(ref tunnel) = dialout {
@@ -1801,6 +1834,7 @@ async fn reconcile_single_target(
                         active_targets,
                         desired,
                         tunnel.tunnel_target_id,
+                        tunnel.peer_identity,
                         DialOutSource::Attached(channel),
                         tunnel.tunnel_cancel,
                     );
@@ -1971,6 +2005,7 @@ fn spawn_dialout_target_task(
     active_targets: &mut HashMap<String, ActiveTarget>,
     desired: DesiredTarget,
     tunnel_target_id: String,
+    peer_identity: String,
     source: DialOutSource,
     tunnel_cancel: watch::Sender<bool>,
 ) {
@@ -1989,6 +2024,7 @@ fn spawn_dialout_target_task(
     let ocsf = Rc::clone(ocsf_emitter);
     let ctrs = Rc::clone(counters);
     let desired_clone = desired.clone();
+    let session_peer_identity = peer_identity.clone();
     let channel_slot = Rc::new(RefCell::new(match &source {
         DialOutSource::Duplex(_) => None,
         DialOutSource::Attached(ch) => Some(ch.clone()),
@@ -2043,6 +2079,7 @@ fn spawn_dialout_target_task(
         run_dialout_session(
             cfg,
             desired_clone,
+            session_peer_identity,
             mask,
             channel,
             session_tunnel_cancel,
@@ -2067,6 +2104,7 @@ fn spawn_dialout_target_task(
             grant_tx,
             dialout: Some(DialOutTunnelHandle {
                 tunnel_target_id,
+                peer_identity,
                 channel: channel_slot,
                 tunnel_cancel,
             }),
@@ -2126,7 +2164,6 @@ async fn require_and_redeem_grant(
     block_id: u16,
     nats: &async_nats::Client,
     ocsf: &Rc<RefCell<OcsfEmitter>>,
-    counters: &Rc<RefCell<WorkerCounters>>,
     grant_rx: &mut watch::Receiver<Option<CredentialGrantRef>>,
     cancel: &mut watch::Receiver<bool>,
 ) -> GrantAcquireResult {
@@ -2137,8 +2174,9 @@ async fn require_and_redeem_grant(
         let current_grant = grant_rx.borrow_and_update().clone();
         let Some(grant) = current_grant.filter(|g| !g.grant_id.trim().is_empty()) else {
             warn!(device_uid = %desired.device_uid, "missing gNMI credential grant; refusing to subscribe");
-            ocsf.borrow_mut().emit_lifecycle(
-                counters,
+            emit_lifecycle_ocsf(
+                ocsf,
+                nats,
                 &config.pool_id,
                 &config.replica_id,
                 &desired.device_uid,
@@ -2149,7 +2187,8 @@ async fn require_and_redeem_grant(
                 "gNMI credential grant missing; refusing to subscribe",
                 "missing_credential_grant",
                 0,
-            );
+            )
+            .await;
             tokio::select! {
                 biased;
                 _ = cancel.wait_for(|&c| c) => return GrantAcquireResult::Stopped,
@@ -2174,8 +2213,9 @@ async fn require_and_redeem_grant(
             Ok(lease) => return GrantAcquireResult::Ready(grant, Box::new(lease)),
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %err, "credential grant redemption failed");
-                ocsf.borrow_mut().emit_lifecycle(
-                    counters,
+                emit_lifecycle_ocsf(
+                    ocsf,
+                    nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -2186,7 +2226,8 @@ async fn require_and_redeem_grant(
                     "gNMI credential grant redemption failed",
                     "credential_redeem_failed",
                     0,
-                );
+                )
+                .await;
                 return GrantAcquireResult::RetryAfterBackoff;
             }
         }
@@ -2237,7 +2278,6 @@ async fn run_dialin_target_loop(
             block_id,
             &nats,
             &ocsf,
-            &counters,
             &mut grant_rx,
             &mut cancel,
         )
@@ -2356,8 +2396,9 @@ async fn run_dialin_target_loop(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "gNMI connect/subscribe failed");
                 counters.borrow_mut().reconnects += 1;
-                ocsf.borrow_mut().emit_lifecycle(
-                    &counters,
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -2368,7 +2409,8 @@ async fn run_dialin_target_loop(
                     "gNMI dial-in subscription setup failed",
                     "subscribe_setup_failed",
                     0,
-                );
+                )
+                .await;
                 let jitter = Duration::from_millis((attempt.wrapping_mul(37)) % 250);
                 attempt += 1;
                 tokio::select! {
@@ -2408,8 +2450,9 @@ async fn run_dialin_target_loop(
         match outcome {
             SessionLoopOutcome::Cancelled | SessionLoopOutcome::LeaseExpired => return,
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                ocsf.borrow_mut().emit_lifecycle(
-                    &counters,
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -2420,7 +2463,8 @@ async fn run_dialin_target_loop(
                     "gNMI credential expired or revoked; session torn down",
                     "credential_expired_or_revoked",
                     0,
-                );
+                )
+                .await;
                 tokio::select! {
                     biased;
                     _ = cancel.wait_for(|&c| c) => return,
@@ -2475,6 +2519,7 @@ impl Drop for TunnelCloseGuard {
 async fn run_dialout_session(
     config: DaemonConfig,
     desired: DesiredTarget,
+    authenticated_peer_identity: String,
     lease_mask: Arc<LeaseOwnershipMask>,
     channel: tonic::transport::Channel,
     tunnel_cancel: watch::Sender<bool>,
@@ -2488,6 +2533,11 @@ async fn run_dialout_session(
 ) {
     let tunnel_cancel_check = tunnel_cancel.clone();
     let mut close_guard = TunnelCloseGuard::new(tunnel_cancel);
+    if desired.dialout_peer_identity() != authenticated_peer_identity
+        || *tunnel_cancel_check.borrow()
+    {
+        return;
+    }
     let block_id = desired.block_id();
     if Route::new(
         &desired.partition_id,
@@ -2506,6 +2556,9 @@ async fn run_dialout_session(
     let mut attempt = 0u64;
 
     loop {
+        if *tunnel_cancel_check.borrow() {
+            return;
+        }
         if *cancel.borrow() {
             if !*tunnel_cancel_check.borrow() {
                 close_guard.disarm();
@@ -2522,7 +2575,6 @@ async fn run_dialout_session(
             block_id,
             &nats,
             &ocsf,
-            &counters,
             &mut grant_rx,
             &mut cancel,
         )
@@ -2556,6 +2608,11 @@ async fn run_dialout_session(
             }
         };
 
+        if desired.dialout_peer_identity() != authenticated_peer_identity
+            || *tunnel_cancel_check.borrow()
+        {
+            return;
+        }
         let auth = cred_lease.cred.grpc_auth();
         let route = Route::new(
             &desired.partition_id,
@@ -2586,8 +2643,9 @@ async fn run_dialout_session(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "dial-out reverse Subscribe failed; closing tunnel for replacement registration");
                 counters.borrow_mut().reconnects += 1;
-                ocsf.borrow_mut().emit_lifecycle(
-                    &counters,
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -2598,7 +2656,8 @@ async fn run_dialout_session(
                     "gNMI dial-out reverse Subscribe failed",
                     "dialout_subscribe_failed",
                     0,
-                );
+                )
+                .await;
                 return;
             }
         };
@@ -2652,8 +2711,9 @@ async fn run_dialout_session(
                 }
             }
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                ocsf.borrow_mut().emit_lifecycle(
-                    &counters,
+                emit_lifecycle_ocsf(
+                    &ocsf,
+                    &nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -2664,7 +2724,8 @@ async fn run_dialout_session(
                     "gNMI dial-out credential expired or revoked; closing tunnel",
                     "credential_expired_or_revoked",
                     0,
-                );
+                )
+                .await;
                 return;
             }
             SessionLoopOutcome::Cancelled => {
@@ -2695,24 +2756,20 @@ fn sync_counters_and_drop_delta(
     sub: &Subscription,
     counters: &Rc<RefCell<WorkerCounters>>,
     prev_dropped: &mut u64,
-    prev_dropped_events: &mut u64,
     prev_gaps: &mut u64,
 ) -> usize {
     let st = sub.stats();
     let dropped_delta = st.dropped_points.saturating_sub(*prev_dropped);
-    let dropped_ev_delta = st.dropped_events.saturating_sub(*prev_dropped_events);
     let gaps_delta = st.gap_events.saturating_sub(*prev_gaps);
     {
         let mut c = counters.borrow_mut();
         c.dropped_points = c.dropped_points.saturating_add(dropped_delta);
-        c.dropped_events = c.dropped_events.saturating_add(dropped_ev_delta);
         c.gap_events = c.gap_events.saturating_add(gaps_delta);
         if st.last_puback_latency_ns > 0 {
             c.last_puback_latency_ns = st.last_puback_latency_ns;
         }
     }
     *prev_dropped = st.dropped_points;
-    *prev_dropped_events = st.dropped_events;
     *prev_gaps = st.gap_events;
     usize::try_from(dropped_delta).unwrap_or(usize::MAX)
 }
@@ -2734,7 +2791,6 @@ async fn drive_subscription_with_credentials(
     cancel: &mut watch::Receiver<bool>,
 ) -> SessionLoopOutcome {
     let mut prev_dropped = 0u64;
-    let mut prev_dropped_events = 0u64;
     let mut prev_gaps = 0u64;
     let mut next_cred_check = cred_lease.renew_at.min(cred_lease.expires_at);
 
@@ -2765,16 +2821,12 @@ async fn drive_subscription_with_credentials(
         let now = Instant::now();
         let Some(lease_dl) = lease_mask.deadline_at(block_id, now) else {
             sub.close(publisher);
-            let unconfirmed = sync_counters_and_drop_delta(
-                &sub,
-                counters,
-                &mut prev_dropped,
-                &mut prev_dropped_events,
-                &mut prev_gaps,
-            );
+            let unconfirmed =
+                sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
             if unconfirmed > 0 {
-                ocsf.borrow_mut().emit_lifecycle(
-                    counters,
+                emit_lifecycle_ocsf(
+                    ocsf,
+                    nats,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -2785,19 +2837,15 @@ async fn drive_subscription_with_credentials(
                     "gNMI lease expired with unconfirmed batches",
                     "lease_expired_unconfirmed",
                     unconfirmed,
-                );
+                )
+                .await;
             }
             return SessionLoopOutcome::LeaseExpired;
         };
         if cred_lease.is_expired(now) {
             sub.close(publisher);
-            let _ = sync_counters_and_drop_delta(
-                &sub,
-                counters,
-                &mut prev_dropped,
-                &mut prev_dropped_events,
-                &mut prev_gaps,
-            );
+            let _ =
+                sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
             return SessionLoopOutcome::CredentialRevokedOrExpired;
         }
         sync_sleep(lease_sleep.as_mut(), &mut lease_armed_at, Some(lease_dl));
@@ -2995,16 +3043,12 @@ async fn drive_subscription_with_credentials(
         match action {
             InnerStepAction::Close(outcome) => {
                 sub.close(publisher);
-                let unconfirmed = sync_counters_and_drop_delta(
-                    &sub,
-                    counters,
-                    &mut prev_dropped,
-                    &mut prev_dropped_events,
-                    &mut prev_gaps,
-                );
+                let unconfirmed =
+                    sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
                 if unconfirmed > 0 {
-                    ocsf.borrow_mut().emit_lifecycle(
-                        counters,
+                    emit_lifecycle_ocsf(
+                        ocsf,
+                        nats,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -3015,23 +3059,20 @@ async fn drive_subscription_with_credentials(
                         "gNMI session closed with unconfirmed batches",
                         "unconfirmed_batches_on_close",
                         unconfirmed,
-                    );
+                    )
+                    .await;
                 }
                 return outcome;
             }
             InnerStepAction::Stepped(step_res) => {
-                let newly_dropped = sync_counters_and_drop_delta(
-                    &sub,
-                    counters,
-                    &mut prev_dropped,
-                    &mut prev_dropped_events,
-                    &mut prev_gaps,
-                );
+                let newly_dropped =
+                    sync_counters_and_drop_delta(&sub, counters, &mut prev_dropped, &mut prev_gaps);
 
                 match step_res {
                     Ok(Event::Synchronized) => {
-                        ocsf.borrow_mut().emit_lifecycle(
-                            counters,
+                        emit_lifecycle_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -3042,15 +3083,17 @@ async fn drive_subscription_with_credentials(
                             "gNMI subscription synchronized",
                             "synchronized",
                             0,
-                        );
+                        )
+                        .await;
                     }
                     Ok(Event::Stored { .. }) => {}
                     Ok(Event::Gap {
                         dropped_points,
                         reason,
                     }) => {
-                        ocsf.borrow_mut().emit_lifecycle(
-                            counters,
+                        emit_lifecycle_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -3061,7 +3104,8 @@ async fn drive_subscription_with_credentials(
                             "gNMI subscription gap detected",
                             reason,
                             dropped_points,
-                        );
+                        )
+                        .await;
                     }
                     Ok(Event::NotificationEvent {
                         kind,
@@ -3070,8 +3114,9 @@ async fn drive_subscription_with_credentials(
                         attrs,
                         attr_len,
                     }) => {
-                        ocsf.borrow_mut().emit_notification(
-                            counters,
+                        emit_notification_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -3081,7 +3126,8 @@ async fn drive_subscription_with_credentials(
                             value.as_str(),
                             &attrs,
                             usize::from(attr_len),
-                        );
+                        )
+                        .await;
                     }
                     Err(err) => {
                         sub.close(publisher);
@@ -3089,7 +3135,6 @@ async fn drive_subscription_with_credentials(
                             &sub,
                             counters,
                             &mut prev_dropped,
-                            &mut prev_dropped_events,
                             &mut prev_gaps,
                         );
                         let total_unconfirmed = newly_dropped.saturating_add(extra_dropped);
@@ -3101,8 +3146,9 @@ async fn drive_subscription_with_credentials(
                             return SessionLoopOutcome::LeaseExpired;
                         }
                         warn!(device_uid = %desired.device_uid, unconfirmed_points = total_unconfirmed, error = %format!("{err:#}"), "gNMI session error; marking gap and reconnecting");
-                        ocsf.borrow_mut().emit_lifecycle(
-                            counters,
+                        emit_lifecycle_ocsf(
+                            ocsf,
+                            nats,
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
@@ -3113,7 +3159,8 @@ async fn drive_subscription_with_credentials(
                             "gNMI stream disconnected",
                             "stream_error",
                             total_unconfirmed,
-                        );
+                        )
+                        .await;
                         return SessionLoopOutcome::ReconnectRequested;
                     }
                 }

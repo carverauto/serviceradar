@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use bytes::{Bytes, BytesMut};
 use jetstream_push::{
-    INLINE_PAYLOAD_LIMIT, IngressIdGenerator, PublishError, PublishTicket, Publisher,
+    ConfirmedAck, INLINE_PAYLOAD_LIMIT, IngressIdGenerator, PublishError, PublishTicket, Publisher,
 };
 use tokio::time::{Sleep, timeout};
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Identity};
@@ -176,7 +176,6 @@ impl ReconnectGate {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SessionStats {
     pub dropped_points: u64,
-    pub dropped_events: u64,
     pub gap_events: u64,
     pub last_puback_latency_ns: u64,
     pub in_flight_batches: usize,
@@ -335,6 +334,7 @@ pub struct Subscription {
     id_gen: IngressIdGenerator,
     generation: u64,
     pending: VecDeque<PendingBatch>,
+    completed_events: VecDeque<Event>,
     queued_events: VecDeque<Event>,
     buf_pool: Vec<BytesMut>,
     buf_cap: usize,
@@ -442,6 +442,7 @@ impl Subscription {
             id_gen: IngressIdGenerator::new(),
             generation: 1,
             pending: VecDeque::with_capacity(config.profile.max_in_flight),
+            completed_events: VecDeque::new(),
             queued_events: VecDeque::new(),
             buf_pool,
             buf_cap,
@@ -540,6 +541,7 @@ impl Subscription {
             id_gen: IngressIdGenerator::new(),
             generation: 1,
             pending: VecDeque::with_capacity(max_in_flight),
+            completed_events: VecDeque::new(),
             queued_events: VecDeque::with_capacity(if has_on_change {
                 MAX_QUEUED_EVENTS
             } else {
@@ -591,11 +593,14 @@ impl Subscription {
         self.deferred_frame = None;
         self.deferred_sync = false;
         self.pending_gap = None;
+        self.completed_events.clear();
         self.queued_events.clear();
         let mut unconfirmed = self.builder.len();
         self.builder.clear();
         while let Some(item) = self.pending.pop_front() {
-            unconfirmed = unconfirmed.saturating_add(item.points);
+            if item.confirmed.is_none() {
+                unconfirmed = unconfirmed.saturating_add(item.points);
+            }
             if let Some(ticket) = item.ticket {
                 publisher.cancel(ticket);
             }
@@ -634,11 +639,20 @@ impl Subscription {
         manage_lease_timer: bool,
     ) -> Result<Event> {
         check_lease_authority(&self.lease_guard, Instant::now())?;
-        if self.frames.is_some()
-            && self.pending.is_empty()
-            && let Some(ev) = self.queued_events.pop_front()
-        {
-            return Ok(ev);
+        if self.frames.is_some() {
+            if let Some(ev) = self.completed_events.pop_front() {
+                return Ok(ev);
+            }
+            if self.pending.is_empty()
+                && let Some(ev) = self.queued_events.pop_front()
+            {
+                if self.queued_events.is_empty()
+                    && self.queued_events.capacity() > MAX_QUEUED_EVENTS * 2
+                {
+                    self.queued_events.shrink_to(MAX_QUEUED_EVENTS);
+                }
+                return Ok(ev);
+            }
         }
         let mut frames = self.frames.take().context("gNMI session closed")?;
         let max_in_flight = self.max_in_flight.min(publisher.capacity().max(1));
@@ -647,6 +661,7 @@ impl Subscription {
         let duplicate_window = self.duplicate_window;
         let mut guard = FailGuard {
             pending: &mut self.pending,
+            completed_events: &mut self.completed_events,
             builder: &mut self.builder,
             stats: &mut self.stats,
             buf_pool: &mut self.buf_pool,
@@ -657,6 +672,18 @@ impl Subscription {
         };
 
         let event = 'step: loop {
+            if let Some(ev) = guard.completed_events.pop_front() {
+                break 'step ev;
+            }
+            if guard.pending.front().is_some_and(|p| p.confirmed.is_some()) {
+                let item = guard.pending.pop_front().expect("checked non-empty");
+                let ack = item.confirmed.expect("checked some");
+                recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
+                break 'step Event::Stored {
+                    sequence: ack.sequence,
+                    points: item.points,
+                };
+            }
             let now = Instant::now();
             let lease_dl = lease_guard_deadline_at(lease_guard, now)?;
             if has_pending_to_reenqueue(&guard) {
@@ -669,6 +696,7 @@ impl Subscription {
                     duplicate_window,
                 )
                 .await?;
+                continue 'step;
             }
             if !guard.pending.is_empty()
                 && (self.deferred_sync
@@ -688,6 +716,11 @@ impl Subscription {
                 break 'step ev;
             }
             if let Some(ev) = self.queued_events.pop_front() {
+                if self.queued_events.is_empty()
+                    && self.queued_events.capacity() > MAX_QUEUED_EVENTS * 2
+                {
+                    self.queued_events.shrink_to(MAX_QUEUED_EVENTS);
+                }
                 break 'step ev;
             }
             if self.deferred_sync {
@@ -700,11 +733,17 @@ impl Subscription {
             }
 
             let mut is_atomic = false;
-            let (started_empty, cp, ev_cp, outcome_sync, deferred_owned, push_err) = if let Some(
-                (df, start_idx),
-            ) =
-                self.deferred_frame.take()
-            {
+            let (
+                started_empty,
+                cp,
+                ev_cp,
+                mut outcome_sync,
+                mut deferred_owned,
+                mut push_err,
+                event_full_idx,
+                batch_received_ns,
+                batch_received_inst,
+            ) = if let Some((df, start_idx)) = self.deferred_frame.take() {
                 let started_empty = guard.builder.is_empty();
                 let (batch_received_ns, batch_received_inst) = if started_empty {
                     (unix_nanos()?, now)
@@ -714,6 +753,7 @@ impl Subscription {
                 let cp = guard.builder.begin_group();
                 let ev_cp = self.queued_events.len();
                 let mut push_err: Option<(usize, BatchPushError)> = None;
+                let mut event_full_idx: Option<usize> = None;
                 let outcome_sync = project_frame_slice(
                     &df,
                     self.compiled_profile.as_ref(),
@@ -722,12 +762,13 @@ impl Subscription {
                     &mut is_atomic,
                     guard.builder,
                     &mut self.queued_events,
-                    guard.stats,
+                    false,
                     batch_received_ns,
                     batch_received_inst,
                     &mut push_err,
+                    &mut event_full_idx,
                 );
-                let deferred_owned = push_err.is_some().then_some(df);
+                let deferred_owned = (push_err.is_some() || event_full_idx.is_some()).then_some(df);
                 (
                     started_empty,
                     cp,
@@ -735,6 +776,9 @@ impl Subscription {
                     outcome_sync,
                     deferred_owned,
                     push_err,
+                    event_full_idx,
+                    batch_received_ns,
+                    batch_received_inst,
                 )
             } else {
                 let flush_dl = guard
@@ -776,6 +820,9 @@ impl Subscription {
                         ev_cp: usize,
                         outcome_sync: std::result::Result<bool, &'static str>,
                         push_err: Option<(usize, BatchPushError)>,
+                        event_full_idx: Option<usize>,
+                        batch_received_ns: u64,
+                        batch_received_inst: Instant,
                     },
                 }
                 let wake = tokio::select! {
@@ -810,6 +857,7 @@ impl Subscription {
                                 let cp = guard.builder.begin_group();
                                 let ev_cp = self.queued_events.len();
                                 let mut push_err: Option<(usize, BatchPushError)> = None;
+                                let mut event_full_idx: Option<usize> = None;
                                 let outcome_sync = project_frame_slice(
                                     slice,
                                     self.compiled_profile.as_ref(),
@@ -818,10 +866,11 @@ impl Subscription {
                                     &mut is_atomic,
                                     guard.builder,
                                     &mut self.queued_events,
-                                    guard.stats,
+                                    false,
                                     batch_received_ns,
                                     batch_received_inst,
                                     &mut push_err,
+                                    &mut event_full_idx,
                                 );
                                 SelectWake::FrameArrived {
                                     started_empty,
@@ -829,6 +878,9 @@ impl Subscription {
                                     ev_cp,
                                     outcome_sync,
                                     push_err,
+                                    event_full_idx,
+                                    batch_received_ns,
+                                    batch_received_inst,
                                 }
                             }
                             None => return Err(anyhow::anyhow!("gNMI stream ended")),
@@ -924,8 +976,12 @@ impl Subscription {
                         ev_cp,
                         outcome_sync,
                         push_err,
+                        event_full_idx,
+                        batch_received_ns,
+                        batch_received_inst,
                     } => {
-                        let deferred_owned = push_err.is_some().then(|| frames.current_bytes());
+                        let deferred_owned = (push_err.is_some() || event_full_idx.is_some())
+                            .then(|| frames.current_bytes());
                         (
                             started_empty,
                             cp,
@@ -933,10 +989,44 @@ impl Subscription {
                             outcome_sync,
                             deferred_owned,
                             push_err,
+                            event_full_idx,
+                            batch_received_ns,
+                            batch_received_inst,
                         )
                     }
                 }
             };
+
+            if let Some(ev_idx) = event_full_idx {
+                let frame = deferred_owned.expect("populated when event_full_idx is Some");
+                if !is_atomic {
+                    self.deferred_frame = Some((frame, ev_idx));
+                    continue 'step;
+                }
+                guard.builder.rollback_group(cp);
+                self.queued_events.truncate(ev_cp);
+                if ev_cp > 0 {
+                    self.deferred_frame = Some((frame, 0));
+                    continue 'step;
+                }
+                let mut retry_event_full = None;
+                push_err = None;
+                outcome_sync = project_frame_slice(
+                    &frame,
+                    self.compiled_profile.as_ref(),
+                    self.legacy_leaves,
+                    0,
+                    &mut is_atomic,
+                    guard.builder,
+                    &mut self.queued_events,
+                    true,
+                    batch_received_ns,
+                    batch_received_inst,
+                    &mut push_err,
+                    &mut retry_event_full,
+                );
+                deferred_owned = push_err.is_some().then_some(frame);
+            }
 
             if let Some((err_idx, err)) = push_err {
                 let frame = deferred_owned.expect("populated when push_err is Some");
@@ -1088,10 +1178,11 @@ fn project_frame_slice(
     is_atomic: &mut bool,
     builder: &mut BatchBuilder,
     queued_events: &mut VecDeque<Event>,
-    stats: &mut SessionStats,
+    allow_event_overflow: bool,
     batch_received_ns: u64,
     batch_received_inst: Instant,
     push_err: &mut Option<(usize, BatchPushError)>,
+    event_full_idx: &mut Option<usize>,
 ) -> std::result::Result<bool, &'static str> {
     if let Some(compiled) = compiled_profile {
         let outcome = projection::visit_compiled_from(
@@ -1110,10 +1201,10 @@ fn project_frame_slice(
                 }
                 Ok(())
             },
-            &mut |_idx, ev| {
-                if queued_events.len() >= MAX_QUEUED_EVENTS {
-                    stats.dropped_events = stats.dropped_events.saturating_add(1);
-                    return Ok(());
+            &mut |idx, ev| {
+                if !allow_event_overflow && queued_events.len() >= MAX_QUEUED_EVENTS {
+                    *event_full_idx = Some(idx);
+                    return Err("event queue deferred");
                 }
                 let value = match ev.value {
                     projection::EventValue::Text(s) => SmallStr::from_text(s),
@@ -1201,8 +1292,131 @@ fn is_retryable_publish_error(err: &PublishError) -> bool {
     )
 }
 
+struct ReleaseOwnerGuard<'a> {
+    publisher: &'a Publisher,
+    ticket: PublishTicket,
+    armed: bool,
+}
+
+impl Drop for ReleaseOwnerGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.publisher.release_owner(self.ticket);
+        }
+    }
+}
+
+enum WaitCapOutcome {
+    Ready,
+    PayloadTooLarge,
+}
+
+async fn wait_capacity_or_drain_ack(
+    guard: &mut FailGuard<'_>,
+    needed: usize,
+    lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
+) -> Result<WaitCapOutcome> {
+    let lease_dl = lease_guard_deadline_at(lease_guard, Instant::now())?;
+    let cur_gen = guard.publisher.generation();
+    let ack_target = guard.pending.iter().enumerate().find_map(|(idx, item)| {
+        item.ticket
+            .filter(|t| t.generation == cur_gen)
+            .map(|t| (idx, t))
+    });
+    let publisher = guard.publisher;
+    let lease_sleep = tokio::time::sleep_until(lease_dl.unwrap_or_else(Instant::now).into());
+    tokio::pin!(lease_sleep);
+
+    let Some((ack_idx, ticket)) = ack_target else {
+        let cap = tokio::select! {
+            biased;
+            _ = &mut lease_sleep, if lease_dl.is_some() => {
+                let check_now = Instant::now();
+                if let Some(dl) = lease_guard_deadline_at(lease_guard, check_now)?
+                    && dl.saturating_duration_since(check_now) <= LEASE_EXPIRY_JITTER_GUARD
+                {
+                    return Err(anyhow::anyhow!("block lease expired"));
+                }
+                return Ok(WaitCapOutcome::Ready);
+            }
+            res = publisher.wait_capacity(needed) => res,
+        };
+        return match cap {
+            Ok(()) => Ok(WaitCapOutcome::Ready),
+            Err(PublishError::PayloadTooLarge) => Ok(WaitCapOutcome::PayloadTooLarge),
+            Err(err) => Err(anyhow::Error::new(err)),
+        };
+    };
+
+    enum WaitWake {
+        LeaseFired,
+        Ack(std::result::Result<ConfirmedAck, PublishError>),
+        Cap(std::result::Result<(), PublishError>),
+    }
+
+    let mut owner_guard = ReleaseOwnerGuard {
+        publisher,
+        ticket,
+        armed: true,
+    };
+    let wake = tokio::select! {
+        biased;
+        _ = &mut lease_sleep, if lease_dl.is_some() => WaitWake::LeaseFired,
+        res = std::future::poll_fn(|cx| publisher.poll_ack(ticket, cx)) => {
+            owner_guard.armed = false;
+            WaitWake::Ack(res)
+        }
+        res = publisher.wait_capacity(needed) => WaitWake::Cap(res),
+    };
+    drop(owner_guard);
+
+    match wake {
+        WaitWake::LeaseFired => {
+            let check_now = Instant::now();
+            if let Some(dl) = lease_guard_deadline_at(lease_guard, check_now)?
+                && dl.saturating_duration_since(check_now) <= LEASE_EXPIRY_JITTER_GUARD
+            {
+                return Err(anyhow::anyhow!("block lease expired"));
+            }
+            Ok(WaitCapOutcome::Ready)
+        }
+        WaitWake::Cap(Ok(())) => Ok(WaitCapOutcome::Ready),
+        WaitWake::Cap(Err(PublishError::PayloadTooLarge)) => Ok(WaitCapOutcome::PayloadTooLarge),
+        WaitWake::Cap(Err(err)) => Err(anyhow::Error::new(err)),
+        WaitWake::Ack(Ok(ack)) => {
+            if ack_idx == 0 {
+                let item = guard.pending.pop_front().expect("checked non-empty");
+                guard.stats.last_puback_latency_ns =
+                    item.enqueued_at
+                        .elapsed()
+                        .as_nanos()
+                        .min(u128::from(u64::MAX)) as u64;
+                recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
+                guard.completed_events.push_back(Event::Stored {
+                    sequence: ack.sequence,
+                    points: item.points,
+                });
+            } else {
+                let item = &mut guard.pending[ack_idx];
+                guard.stats.last_puback_latency_ns =
+                    item.enqueued_at
+                        .elapsed()
+                        .as_nanos()
+                        .min(u128::from(u64::MAX)) as u64;
+                item.ticket = None;
+                item.confirmed = Some(ack);
+            }
+            Ok(WaitCapOutcome::Ready)
+        }
+        WaitWake::Ack(Err(err)) => {
+            guard.pending[ack_idx].ticket = None;
+            Err(anyhow::Error::new(err))
+        }
+    }
+}
+
 async fn enqueue_frozen(
-    publisher: &Publisher,
+    guard: &mut FailGuard<'_>,
     subject: &[u8],
     stream: &[u8],
     msg_id: &[u8],
@@ -1210,18 +1424,24 @@ async fn enqueue_frozen(
     lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
 ) -> Result<PublishTicket> {
     check_lease_authority(lease_guard, Instant::now())?;
-    let hdr_bound = publisher.header_overhead_bound(subject.len(), stream.len(), msg_id.len());
+    let hdr_bound = guard
+        .publisher
+        .header_overhead_bound(subject.len(), stream.len(), msg_id.len());
     if body.len() <= INLINE_PAYLOAD_LIMIT {
         let needed = body.len().saturating_add(hdr_bound);
         loop {
             check_lease_authority(lease_guard, Instant::now())?;
-            match publisher.enqueue_slice(subject, stream, None, msg_id, body) {
+            match guard
+                .publisher
+                .enqueue_slice(subject, stream, None, msg_id, body)
+            {
                 Ok(ticket) => return Ok(ticket),
-                Err(PublishError::QueueFull) => match publisher.wait_capacity(needed).await {
-                    Ok(()) => {}
-                    Err(PublishError::PayloadTooLarge) => break,
-                    Err(err) => return Err(anyhow::Error::new(err)),
-                },
+                Err(PublishError::QueueFull) => {
+                    match wait_capacity_or_drain_ack(guard, needed, lease_guard).await? {
+                        WaitCapOutcome::Ready => {}
+                        WaitCapOutcome::PayloadTooLarge => break,
+                    }
+                }
                 Err(PublishError::PayloadTooLarge) => break,
                 Err(err) => return Err(anyhow::Error::new(err)),
             }
@@ -1229,13 +1449,18 @@ async fn enqueue_frozen(
     }
     loop {
         check_lease_authority(lease_guard, Instant::now())?;
-        match publisher.enqueue(subject, stream, None, msg_id, body.clone()) {
+        match guard
+            .publisher
+            .enqueue(subject, stream, None, msg_id, body.clone())
+        {
             Ok(ticket) => return Ok(ticket),
             Err(PublishError::QueueFull) => {
-                publisher
-                    .wait_capacity(hdr_bound)
-                    .await
-                    .map_err(anyhow::Error::new)?;
+                if matches!(
+                    wait_capacity_or_drain_ack(guard, hdr_bound, lease_guard).await?,
+                    WaitCapOutcome::PayloadTooLarge
+                ) {
+                    return Err(anyhow::Error::new(PublishError::PayloadTooLarge));
+                }
             }
             Err(err) => return Err(anyhow::Error::new(err)),
         }
@@ -1247,7 +1472,7 @@ fn has_pending_to_reenqueue(guard: &FailGuard<'_>) -> bool {
     guard
         .pending
         .iter()
-        .any(|p| p.ticket.is_none_or(|t| t.generation != cur_gen))
+        .any(|p| p.confirmed.is_none() && p.ticket.is_none_or(|t| t.generation != cur_gen))
 }
 
 fn cancel_stale_pending_entries(guard: &mut FailGuard<'_>, max_stale_gen: u64) {
@@ -1277,6 +1502,7 @@ async fn reconnect_once_for_gen(
             .map(|_| ())
             .map_err(anyhow::Error::new)
     } else {
+        publisher.wait_reconnecting().await;
         Ok(())
     }
 }
@@ -1303,11 +1529,16 @@ async fn reenqueue_pending_fifo(
             }
         }
         if !guard.publisher.is_connected() {
+            guard.publisher.wait_reconnecting().await;
+            if guard.publisher.is_connected() {
+                continue;
+            }
             check_lease_authority(lease_guard, Instant::now())?;
             if reconnect_gate.is_none()
                 || reconnect_attempts >= MAX_PUBLISH_ATTEMPTS
                 || guard.pending.iter().any(|p| {
-                    p.ticket.is_none()
+                    p.confirmed.is_none()
+                        && p.ticket.is_none()
                         && (p.attempts >= MAX_PUBLISH_ATTEMPTS
                             || p.first_enqueued_at.elapsed() >= duplicate_window)
                 })
@@ -1319,10 +1550,11 @@ async fn reenqueue_pending_fifo(
             continue;
         }
         let mut restarted = false;
-        for idx in 0..guard.pending.len() {
-            if guard.pending[idx].ticket.is_some() {
-                continue;
-            }
+        while let Some(idx) = guard
+            .pending
+            .iter()
+            .position(|p| p.confirmed.is_none() && p.ticket.is_none())
+        {
             check_lease_authority(lease_guard, Instant::now())?;
             let (body, msg_id, msg_id_len, attempts, first_enqueued_at) = {
                 let item = &guard.pending[idx];
@@ -1338,7 +1570,7 @@ async fn reenqueue_pending_fifo(
                 return Err(anyhow::Error::new(PublishError::Disconnected));
             }
             let ticket = match enqueue_frozen(
-                guard.publisher,
+                guard,
                 route.subject_bytes(),
                 stream.as_bytes(),
                 &msg_id[..usize::from(msg_id_len)],
@@ -1355,7 +1587,12 @@ async fn reenqueue_pending_fifo(
                     if is_disconnect {
                         let cur_after = guard.publisher.generation();
                         let (new_attempts, elapsed) = {
-                            let item = &mut guard.pending[idx];
+                            let cur_idx = guard
+                                .pending
+                                .iter()
+                                .position(|p| p.confirmed.is_none() && p.ticket.is_none())
+                                .expect("pending entry remains until ticketed");
+                            let item = &mut guard.pending[cur_idx];
                             item.attempts = item.attempts.saturating_add(1);
                             (item.attempts, item.first_enqueued_at.elapsed())
                         };
@@ -1376,7 +1613,12 @@ async fn reenqueue_pending_fifo(
                     return Err(err);
                 }
             };
-            let item = &mut guard.pending[idx];
+            let cur_idx = guard
+                .pending
+                .iter()
+                .position(|p| p.confirmed.is_none() && p.ticket.is_none())
+                .expect("pending entry remains until ticketed");
+            let item = &mut guard.pending[cur_idx];
             item.ticket = Some(ticket);
             item.enqueued_at = Instant::now();
             item.attempts = item.attempts.saturating_add(1);
@@ -1447,15 +1689,40 @@ async fn retry_front_or_fail(
         let item = guard.pending.front().expect("checked non-empty");
         (item.body.clone(), item.msg_id, item.msg_id_len)
     };
-    let ticket = enqueue_frozen(
-        guard.publisher,
+    let pre_gen = guard.publisher.generation();
+    let ticket = match enqueue_frozen(
+        guard,
         route.subject_bytes(),
         stream.as_bytes(),
         &msg_id[..usize::from(msg_id_len)],
         &body,
         lease_guard,
     )
-    .await?;
+    .await
+    {
+        Ok(t) => t,
+        Err(enqueue_err) => {
+            let is_dc = enqueue_err
+                .downcast_ref::<PublishError>()
+                .is_some_and(|e| matches!(e, PublishError::Disconnected | PublishError::Io(_)));
+            if is_dc {
+                let cur_after = guard.publisher.generation();
+                cancel_stale_pending_entries(guard, cur_after.max(pre_gen));
+                reconnect_once_for_gen(guard.publisher, reconnect_gate, pre_gen).await?;
+                check_lease_authority(lease_guard, Instant::now())?;
+                return reenqueue_pending_fifo(
+                    guard,
+                    route,
+                    stream,
+                    lease_guard,
+                    reconnect_gate,
+                    duplicate_window,
+                )
+                .await;
+            }
+            return Err(enqueue_err);
+        }
+    };
 
     let item = guard.pending.front_mut().expect("checked non-empty");
     item.ticket = Some(ticket);
@@ -1473,6 +1740,18 @@ async fn wait_or_retry_oldest(
     duplicate_window: Duration,
 ) -> Result<Event> {
     loop {
+        if let Some(ev) = guard.completed_events.pop_front() {
+            return Ok(ev);
+        }
+        if guard.pending.front().is_some_and(|p| p.confirmed.is_some()) {
+            let item = guard.pending.pop_front().expect("checked non-empty");
+            let ack = item.confirmed.expect("checked some");
+            recycle_buffer(guard.buf_pool, item.body, guard.buf_cap);
+            return Ok(Event::Stored {
+                sequence: ack.sequence,
+                points: item.points,
+            });
+        }
         let now = Instant::now();
         let lease_dl = lease_guard_deadline_at(lease_guard, now)?;
         if has_pending_to_reenqueue(guard) {
@@ -1485,6 +1764,7 @@ async fn wait_or_retry_oldest(
                 duplicate_window,
             )
             .await?;
+            continue;
         }
         let (ticket, enqueued_at) = {
             let item = guard.pending.front().expect("checked non-empty");
@@ -1591,7 +1871,7 @@ async fn enqueue_batch(
 
     let pre_gen = guard.publisher.generation();
     let ticket = match enqueue_frozen(
-        guard.publisher,
+        guard,
         subject,
         stream_bytes,
         msg_id_bytes,
@@ -1634,7 +1914,7 @@ async fn enqueue_batch(
                     return Err(re_err);
                 }
                 match enqueue_frozen(
-                    guard.publisher,
+                    guard,
                     subject,
                     stream_bytes,
                     msg_id_bytes,
@@ -1664,6 +1944,7 @@ async fn enqueue_batch(
     let now = Instant::now();
     guard.pending.push_back(PendingBatch {
         ticket: Some(ticket),
+        confirmed: None,
         points,
         body,
         msg_id: id_buf,

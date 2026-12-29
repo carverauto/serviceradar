@@ -229,12 +229,25 @@ impl Publisher {
     /// Fails all pending slots from the previous generation, opens a fresh
     /// connection, and returns the new generation number.
     pub async fn reconnect(&self) -> Result<u64, PublishError> {
+        struct ReconnectGuard<'a>(&'a Publisher);
+        impl Drop for ReconnectGuard<'_> {
+            fn drop(&mut self) {
+                let notify = {
+                    let mut inner = self.0.inner.borrow_mut();
+                    inner.reconnecting = false;
+                    Rc::clone(&inner.reconnect_done)
+                };
+                notify.notify_waiters();
+            }
+        }
         let (config, next_gen) = {
             let mut inner = self.inner.borrow_mut();
+            inner.reconnecting = true;
             inner.disconnect_with(|| PublishError::Disconnected);
             let next_gen = inner.slots.advance_generation();
             (inner.config.clone(), next_gen)
         };
+        let _guard = ReconnectGuard(self);
         let hs = handshake(&config, next_gen).await?;
         let mut inner = self.inner.borrow_mut();
         if inner.slots.generation() != next_gen {
@@ -242,6 +255,18 @@ impl Publisher {
         }
         inner.install_handshake(hs)?;
         Ok(next_gen)
+    }
+
+    /// Waits for an in-progress [`Self::reconnect`] handshake on this publisher to finish.
+    pub async fn wait_reconnecting(&self) {
+        let notify = {
+            let inner = self.inner.borrow();
+            if !inner.reconnecting {
+                return;
+            }
+            Rc::clone(&inner.reconnect_done)
+        };
+        notify.notified().await;
     }
 
     /// Validates and queues a JetStream `HPUB` without allocating or awaiting.

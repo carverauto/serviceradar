@@ -297,13 +297,14 @@ fn corrupted_gnmi_protobuf_contracts_are_strictly_rejected(tc: TestCase) {
         .unwrap()
         .subject()
         .to_owned();
-    let payload = match tc.draw(gs::integers::<u8>().max_value(10)) {
+    let payload = match tc.draw(gs::integers::<u8>().max_value(13)) {
         0 => {
-            // Wrong wire type on metric tag 1..=8.
+            // Wrong wire type on metric tag 1..=8 or repeated tags 20, 30..=32.
             let mut m = valid_mtu_batch().metrics.remove(0).encode_to_vec();
-            let tag = tc.draw(gs::integers::<u32>().min_value(1).max_value(8));
+            let tags = [1u32, 2, 3, 4, 5, 6, 7, 8, 20, 30, 31, 32];
+            let tag = tags[tc.draw(gs::integers::<usize>().min_value(0).max_value(tags.len() - 1))];
             let wt = match tag {
-                1 | 2 | 6 | 7 => WireType::Varint,
+                1 | 2 | 6 | 7 | 20 | 30 | 31 | 32 => WireType::Varint,
                 _ => WireType::LengthDelimited,
             };
             encode_key(tag, wt, &mut m);
@@ -317,9 +318,10 @@ fn corrupted_gnmi_protobuf_contracts_are_strictly_rejected(tc: TestCase) {
             wrap_single_metric_raw(&m)
         }
         1 => {
-            // Wrong wire type on point tag 1..=4.
+            // Wrong wire type on point tag 1..=4 or map tags 20..=21.
             let mut pt = valid_mtu_batch().metrics[0].points[0].encode_to_vec();
-            let tag = tc.draw(gs::integers::<u32>().min_value(1).max_value(4));
+            let tags = [1u32, 2, 3, 4, 20, 21];
+            let tag = tags[tc.draw(gs::integers::<usize>().min_value(0).max_value(tags.len() - 1))];
             let wt = match tag {
                 1 | 3 | 4 => WireType::LengthDelimited,
                 _ => WireType::Varint,
@@ -339,6 +341,37 @@ fn corrupted_gnmi_protobuf_contracts_are_strictly_rejected(tc: TestCase) {
             encode_varint(pt.len() as u64, &mut mraw);
             mraw.extend_from_slice(&pt);
             wrap_single_metric_raw(&mraw)
+        }
+        11 => {
+            // Wrong wire type on batch fields 4..=6 or 20.
+            let mut b = valid_mtu_batch().encode_to_vec();
+            let tags = [4u32, 5, 6, 20];
+            let tag = tags[tc.draw(gs::integers::<usize>().min_value(0).max_value(tags.len() - 1))];
+            let wt = match tag {
+                4 | 20 => WireType::Varint,
+                _ => WireType::LengthDelimited,
+            };
+            encode_key(tag, wt, &mut b);
+            match wt {
+                WireType::Varint => encode_varint(1, &mut b),
+                _ => {
+                    encode_varint(1, &mut b);
+                    b.push(b'x');
+                }
+            }
+            b
+        }
+        12 => {
+            // Wrong wire type on StringMapEntry key/value inside metric tags.
+            let mut entry = Vec::new();
+            let field = if tc.draw(gs::booleans()) { 1 } else { 2 };
+            encode_key(field, WireType::Varint, &mut entry);
+            encode_varint(1, &mut entry);
+            let mut m = valid_mtu_batch().metrics.remove(0).encode_to_vec();
+            encode_key(30, WireType::LengthDelimited, &mut m);
+            encode_varint(entry.len() as u64, &mut m);
+            m.extend_from_slice(&entry);
+            wrap_single_metric_raw(&m)
         }
         2 => {
             // Reserved key in point attributes.
