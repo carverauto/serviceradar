@@ -86,20 +86,23 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
     // Postgrex.Result has no type metadata. A raw UUID can be valid UTF-8,
     // indistinguishable from a title with the same bytes. Cast only the row
     // projection so filters, ordering and the native Rust reader keep UUIDs.
+    // Keep names visible to the mobile contract reader outside each CAST.
     use crate::schema::alerts as a;
     let query = build_query(plan)?
         .select((
-            a::id.cast::<Text>(),
+            sql::<Text>(r#"CAST("alerts"."id" AS text) AS id"#),
             a::title,
             a::description,
             a::severity,
             a::status,
             a::source_type,
             a::source_id,
-            a::service_check_id.cast::<Nullable<Text>>(),
+            sql::<Nullable<Text>>(
+                r#"CAST("alerts"."service_check_id" AS text) AS service_check_id"#,
+            ),
             a::device_uid,
             a::agent_uid,
-            a::event_id.cast::<Nullable<Text>>(),
+            sql::<Nullable<Text>>(r#"CAST("alerts"."event_id" AS text) AS event_id"#),
             a::event_time,
             a::metric_name,
             a::metric_value,

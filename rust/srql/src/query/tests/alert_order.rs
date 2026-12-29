@@ -28,7 +28,7 @@ fn alert_rows_project_all_columns_and_keep_uuid_binds_across_pages(tc: hegel::Te
     let mut expected = diesel_sql(&crate::schema::alerts::all_columns).unwrap();
     for name in ["id", "event_id", "service_check_id"] {
         let column = format!(r#""alerts"."{name}""#);
-        expected = expected.replace(&column, &format!("CAST({column} AS text)"));
+        expected = expected.replace(&column, &format!("CAST({column} AS text) AS {name}"));
     }
     assert_eq!(projection, format!("SELECT {expected}"));
     assert!(!rest.contains("CAST("), "{rest}");
