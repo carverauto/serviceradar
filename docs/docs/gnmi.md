@@ -92,6 +92,25 @@ Key architectural properties:
 
 ## Deployment and Enrollment
 
+### Helm hub pool
+
+Set `gnmiCollector.enabled=true` to deploy the dial-in collector in the
+ServiceRadar chart. The base chart leaves it disabled and defaults to one
+replica when enabled. The demo overlay enables two replicas. Set
+`gnmiCollector.poolId` to match the gNMI profile (default `pool-core-01`).
+Each pod uses its name as the replica ID for lease coordination.
+
+The chart uses the collector's [runtime certificate](./tls-security.md#in-chart-certificate-generator)
+to authenticate to the chart's NATS broker. It sets `NATS_INBOX_PREFIX` to
+`_INBOX.gnmi-collector.<pool_id>` for request replies and publish acknowledgments.
+Core provisions both hub KV buckets during desired-state reconciliation.
+
+The dedicated NetworkPolicy allows DNS and NATS egress and no ingress by
+default. Add Kubernetes egress rules for the intended device addresses and
+ports under `gnmiCollector.networkPolicy.targetEgress`.
+
+### Package enrollment for hub or leaf collectors
+
 Enroll a `gnmi-collector` pool or HA pair using `srctl` (shipped in
 `serviceradar-cli`) and `edge-onboarding` against either the central `hub` or a
 site `local-leaf` NATS domain:
@@ -150,11 +169,9 @@ site `local-leaf` NATS domain:
    - Collectors on a `local-leaf` read desired state from the local mirror of
      `KV_serviceradar-gnmi-desired` and coordinate HA leases on local
      `KV_gnmi_block_leases`, eliminating WAN round-trips for lease renewals.
-   - `ManagedComponentNatsPermissions` scopes `"gnmi-collector"` to
-     `metrics.v1.b*.gnmi.>`, `events.ocsf.gnmi.>`, `events.v1.b*.ocsf.gnmi`,
-     `KV_serviceradar-gnmi-desired` read/watch, `KV_gnmi_block_leases` CAS,
-     `serviceradar.control.gnmi.credentials.redeem`, and
-     `serviceradar.control.gnmi.probe.<pool_id>`.
+   - `ManagedComponentNatsPermissions` grants enrolled collectors access to
+     telemetry publishing, desired-state watches, lease updates, credential
+     redemption and [capability probes](#stage-2-active-unary-capabilities-probe).
    - Raw telemetry subjects (`metrics.>`, `events.>`) remain denied on core-NATS
      leaf links; hub ingestion reads JetStream leaf streams through durable
      JetStream sourcing.
@@ -182,8 +199,10 @@ without altering DIRE identity resolution and records an OCSF Network Activity
 
 Choose **Test Capabilities** under **Device Details > Interfaces** or call
 `POST /api/v1/gnmi/capabilities/probe`. Core sends the request to one
-collector on `serviceradar.control.gnmi.probe.<pool_id>`. For a direct probe,
-run `serviceradar-gnmi-collector --probe-capabilities <host:port>`. The CLI
+collector on `serviceradar.control.gnmi.probe.<pool_id>` and listens for the
+reply on `serviceradar.control.gnmi.probe_replies.<pool_id>.<token>` with a
+fresh token per request. For a direct probe, run
+`serviceradar-gnmi-collector --probe-capabilities <host:port>`. The CLI
 contacts the device itself and needs NATS to publish the scan.
 
 In both modes the collector checks
