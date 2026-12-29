@@ -4,6 +4,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -57,7 +58,112 @@ def install_mdex(files, web):
     )
 
 
-def project_files(data, version):
+PERSISTENT_PATHS = {
+    "logs": "logs",
+    "docker/compose/rules/device-enrichment": "device-enrichment-rules",
+}
+
+
+def _validate_volume(key, volumes):
+    if not isinstance(key, str) or not wizard.DATA_KEY_RE.fullmatch(key) or key not in volumes:
+        raise ValueError(f"unknown data mount: {key}")
+    if (volumes[key] or {}).keys() - {"name"}:
+        raise ValueError(f"unsupported volume options: {key}")
+
+
+def bind_storage(project):
+    """Resolve the release's volume sources under DSM's persistent package path."""
+    volumes = project.pop("volumes")
+    services = project["services"]
+    for name, service in services.items():
+        mounts = service.get("volumes", [])
+        for index, mount in enumerate(mounts):
+            if isinstance(mount, dict):
+                # Only the telemetry writer uses a subdirectory of the shared volume.
+                target = "/etc/serviceradar/cnpg"
+                expected = {
+                    "type": "volume",
+                    "source": wizard.WRITER_VOLUME,
+                    "target": target,
+                    "read_only": True,
+                    "volume": {"subpath": "writer"},
+                }
+                if name != "telemetry-writer" or mount != expected or mount["read_only"] is not True:
+                    raise ValueError("unsupported Compose volume mount")
+                _validate_volume(wizard.WRITER_VOLUME, volumes)
+                mounts[index] = f"{wizard.DATA_ROOT}/{wizard.WRITER_DIR}:{target}:ro"
+                continue
+            if not isinstance(mount, str):
+                raise ValueError("expected Compose mount syntax")
+            # Resolve the release defaults, keeping seed files in the package.
+            mount = re.sub(r"^\$\{[A-Z_]+:-([^}]+)\}:", r"\1:", mount)
+            key, sep, target = mount.partition(":")
+            if not sep or not target.startswith("/"):
+                raise ValueError(f"invalid mount syntax: {mount}")
+            if key.startswith("./"):
+                rel = PurePosixPath(key)
+                if not rel.parts or ".." in rel.parts:
+                    raise ValueError(f"invalid relative mount: {key}")
+                mapped = PERSISTENT_PATHS.get(rel.as_posix())
+                mounts[index] = f"{wizard.DATA_ROOT}/{mapped}:{target}" if mapped else mount
+                continue
+            _validate_volume(key, volumes)
+            mounts[index] = f"{wizard.DATA_ROOT}/{key}:{target}"
+
+    # Bind mounts lack Docker's image-directory ownership initialization.
+    owned = {"datasvc-data", "device-enrichment-rules", "log-collector-data", "logs"}
+    paths = {
+        parts[0]
+        for service in services.values()
+        if service.get("user") == "10001:10001"
+        for mount in service.get("volumes", [])
+        if mount.startswith(wizard.DATA_ROOT + "/")
+        for parts in [mount[len(wizard.DATA_ROOT) + 1:].split(":")]
+        if parts[0] in owned and (len(parts) < 3 or "ro" not in parts[2].split(","))
+    }
+    if paths:
+        services["storage-init"] = {
+            "image": services["config-updater"]["image"],
+            "user": "0:0",
+            "volumes": [f"{wizard.DATA_ROOT}/{key}:/storage/{key}" for key in sorted(paths)],
+            "command": ["sh", "-ec", "chown 10001:10001 /storage/* && chmod 750 /storage/*"],
+        }
+        for name, service in services.items():
+            if name == "storage-init" or service.get("user") != "10001:10001":
+                continue
+            if any(
+                mount.startswith(wizard.DATA_ROOT + "/")
+                and mount[len(wizard.DATA_ROOT) + 1:].split(":", 1)[0] in paths
+                for mount in service.get("volumes", [])
+            ):
+                service.setdefault("depends_on", {})["storage-init"] = {
+                    "condition": "service_completed_successfully",
+                }
+
+
+def agent_access(services, host, lan_ip):
+    if host is None and lan_ip is None:
+        return
+    label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    if (not host or not lan_ip or len(host) > 253 or not re.fullmatch(rf"(?:{label}\.)+[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9]", host)
+            or len(host.split(".")[-1]) > 63):
+        raise ValueError("provide both --agent-host DNS name and --lan-ip NAS IPv4 address")
+    address = ipaddress.IPv4Address(lan_ip)
+    if not address.is_private or address.is_loopback or address.is_link_local or address.is_reserved or address.is_unspecified:
+        raise ValueError("expected a private NAS LAN address")
+    services["agent-gateway"]["ports"] = [f"{address}:50052:50052"]
+    web = services["web-ng"]
+    settings = {
+        "PHX_HOST": host,
+        "PHX_CHECK_ORIGIN": f"https://{host},http://localhost:18080,http://127.0.0.1:18080",
+        "SERVICERADAR_GATEWAY_ADDR": host + ":50052",
+        "SERVICERADAR_GATEWAY_SERVER_NAME": "agent-gateway.serviceradar",
+    }
+    env = [v for v in web.get("environment", []) if v.partition("=")[0] not in settings]
+    web["environment"] = env + [f"{key}={value}" for key, value in settings.items()]
+
+
+def project_files(data, version, *, agent_host=None, lan_ip=None):
     files = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for item in archive:
@@ -104,12 +210,12 @@ def project_files(data, version):
         service.pop("ports", None)
         if "build" in service or ":latest" in service["image"]:
             raise ValueError(f"{name}: expected a release image")
-        for index, mount in enumerate(service.get("volumes", [])):
-            source = mount if isinstance(mount, str) else mount.get("source", "")
-            if "docker.sock" in source:
+        for mount in service.get("volumes", []):
+            source = mount if isinstance(mount, str) else mount.get("source", "") if isinstance(mount, dict) else ""
+            if isinstance(source, str) and "docker.sock" in source:
                 raise ValueError(f"{name}: Docker socket mount")
-            if isinstance(mount, str) and mount.startswith("./logs:"):
-                service["volumes"][index] = "logs:" + mount.split(":", 1)[1]
+    agent_access(services, agent_host, lan_ip)
+    bind_storage(project)
     if version == "1.15.1":
         if not services["web-ng"]["image"].endswith(":v" + version):
             raise ValueError("release version and web image differ")
@@ -120,8 +226,8 @@ def project_files(data, version):
     return files
 
 
-def package(source, version, revision):
-    project = project_files(source, version)
+def package(source, version, revision, *, agent_host=None, lan_ip=None):
+    project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip)
     payload = gzip.compress(pack(project), mtime=0)
     resource = {"docker-project": {"projects": [{
         "name": "serviceradar",
@@ -140,15 +246,19 @@ startable="yes"
 '''
     members = {
         "INFO": info.encode(),
+        "PACKAGE_ICON.PNG": Path(__file__).with_name("PACKAGE_ICON.PNG").read_bytes(),
+        "PACKAGE_ICON_256.PNG": Path(__file__).with_name("PACKAGE_ICON_256.PNG").read_bytes(),
         "WIZARD_UIFILES/install_uifile": wizard.install_ui(),
+        "WIZARD_UIFILES/uninstall_uifile": wizard.uninstall_ui(),
+        "scripts/preuninst": wizard.PREUNINST,
         "scripts/preinst": wizard.VALIDATE,
-        "scripts/postinst": wizard.POSTINST,
+        "scripts/postinst": wizard.postinst(yaml.safe_load(project["serviceradar/compose.yaml"])["services"]),
         "package.tgz": payload,
         "conf/resource": json.dumps(resource).encode(),
         "conf/privilege": json.dumps({"defaults": {"run-as": "package"}}).encode(),
         "scripts/start-stop-status": STATUS,
     }
-    for step in ("preuninst", "postuninst", "preupgrade", "postupgrade"):
+    for step in ("postuninst", "preupgrade", "postupgrade"):
         members["scripts/" + step] = b"#!/bin/sh\nexit 0\n"
     return pack(members)
 
@@ -157,6 +267,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--revision", type=int, default=1)
+    parser.add_argument("--agent-host", help="DNS name served by the trusted DSM HTTPS reverse proxy")
+    parser.add_argument("--lan-ip", help="NAS LAN IPv4 address for the mTLS gateway on TCP 50052")
     args = parser.parse_args()
     source = args.archive
     match = re.fullmatch(r"serviceradar-compose-(\d+\.\d+\.\d+)\.tar\.gz", source.name)
@@ -168,7 +280,7 @@ def main():
         parser.error("invalid release archive checksum")
     version = match[1]
     output = source.with_name(f"ServiceRadar-{version}-{args.revision:04d}.spk")
-    content = package(data, version, args.revision)
+    content = package(data, version, args.revision, agent_host=args.agent_host, lan_ip=args.lan_ip)
     output.write_bytes(content)
     output.with_suffix(".spk.sha256").write_text(f"{hashlib.sha256(content).hexdigest()}  {output.name}\n")
     print(output)

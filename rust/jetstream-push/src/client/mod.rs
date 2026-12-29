@@ -420,6 +420,8 @@ impl Publisher {
     }
 
     /// Drives the shared socket until the broker confirms or rejects `ticket`.
+    /// Timing out or dropping the future while pending calls [`Self::cancel`].
+    /// Use [`Self::poll_ack`] to pause and resume waiting for the same ticket.
     pub async fn wait_ack(&self, ticket: PublishTicket) -> Result<ConfirmedAck, PublishError> {
         let ack_timeout = {
             let mut inner = self.inner.borrow_mut();
@@ -518,7 +520,9 @@ impl Publisher {
         self.wait_ack(ticket).await
     }
 
-    /// Cancels a ticket and frees its slot if it still matches `(token, generation)`.
+    /// Frees the matching ticket's slot and wakes its registered waiter, which
+    /// receives [`PublishError::UnexpectedAck`] on its next poll. Cancellation
+    /// leaves queued writes intact, so the broker may still store the message.
     pub fn cancel(&self, ticket: PublishTicket) {
         self.inner.borrow_mut().cancel(ticket);
     }

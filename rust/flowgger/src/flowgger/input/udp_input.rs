@@ -276,7 +276,7 @@ mod test {
     fn compressed_records_respect_expanded_size_limit() {
         let config = Config::from_string("").unwrap();
         let decoder = crate::flowgger::decoder::AutoDecoder::new(&config);
-        let encoder = crate::flowgger::encoder::GelfEncoder::new(&config);
+        let encoder = crate::flowgger::encoder::PassthroughEncoder::new(&config);
         let (tx, rx) = sync_channel(1);
         for size in [MAX_DECOMPRESSED_SIZE, MAX_DECOMPRESSED_SIZE + 1] {
             let input = "x".repeat(size);
@@ -294,9 +294,7 @@ mod test {
                 );
                 if size == MAX_DECOMPRESSED_SIZE {
                     result.unwrap();
-                    let record: serde_json::Value =
-                        serde_json::from_slice(&rx.recv().unwrap()).unwrap();
-                    assert_eq!(record["short_message"].as_str(), Some(input.as_str()));
+                    assert_eq!(rx.recv().unwrap(), input.as_bytes());
                 } else {
                     assert_eq!(result, Err("Decompressed UDP record exceeds size limit"));
                     assert!(matches!(
@@ -306,27 +304,6 @@ mod test {
                 }
             }
         }
-    }
-
-    #[test]
-    fn syslog_transport_address_survives_structured_data_collisions() {
-        let config =
-            Config::from_string("[output.gelf_extra]\n_remote_addr = \"198.51.100.2\"\n").unwrap();
-        let decoder = crate::flowgger::decoder::AutoDecoder::new(&config);
-        let encoder = crate::flowgger::encoder::GelfEncoder::new(&config);
-        let (tx, rx) = sync_channel(1);
-        let line = br#"<13>1 2030-01-02T03:04:05Z host01.example.com app - - [test@1 remote_addr="198.51.100.1" detail="synthetic"] message"#;
-        handle_record_maybe_compressed(
-            line,
-            "192.0.2.1:514".parse().unwrap(),
-            &tx,
-            &decoder,
-            &encoder,
-        )
-        .unwrap();
-        let record: serde_json::Value = serde_json::from_slice(&rx.recv().unwrap()).unwrap();
-        assert_eq!(record["_remote_addr"], "192.0.2.1");
-        assert_eq!(record["_detail"], "synthetic");
     }
 
     #[test]

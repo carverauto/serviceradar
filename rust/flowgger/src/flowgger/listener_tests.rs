@@ -1,3 +1,4 @@
+use super::decoder::{Decoder, RFC5424Decoder};
 use super::{Config, configured_listeners, start_pipeline};
 use std::fs;
 use std::io::Write;
@@ -93,13 +94,14 @@ fn pipeline_child() {
 }
 
 fn output_config() -> &'static str {
-    "[output]\ntype = 'debug'\nformat = 'gelf'\nframing = 'line'\n"
+    "[output]\ntype = 'debug'\nformat = 'rfc5424'\nframing = 'line'\n"
 }
 
 fn has_message(output: &str, message: &str) -> bool {
     output.lines().any(|line| {
-        serde_json::from_str::<serde_json::Value>(line)
-            .is_ok_and(|record| record["short_message"] == message)
+        RFC5424Decoder
+            .decode(line)
+            .is_ok_and(|record| record.msg.as_deref() == Some(message))
     })
 }
 
@@ -110,7 +112,7 @@ fn udp_and_tcp_use_independent_codecs_and_one_output() {
     let reserved_udp = UdpSocket::bind(listen).unwrap();
     let config = format!(
         "[input]\nqueuesize = 8\ntype = 'udp'\nlisten = '{listen}'\nformat = 'rfc5424'\n\
-         [[inputs]]\ntype = 'tcp'\nlisten = '{listen}'\nformat = 'gelf'\nframing = 'nul'\n{}",
+         [[inputs]]\ntype = 'tcp'\nlisten = '{listen}'\nformat = 'rfc3164'\nframing = 'nul'\n{}",
         output_config()
     );
     let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -127,7 +129,7 @@ fn udp_and_tcp_use_independent_codecs_and_one_output() {
     });
     stream
         .unwrap()
-        .write_all(b"{\"version\":\"1.1\",\"host\":\"host02.example.com\",\"short_message\":\"tcp-synthetic\",\"timestamp\":1735689600}\0")
+        .write_all(b"<13>Jan  1 00:00:00 host02.example.com tcp-synthetic\0")
         .unwrap();
     pipeline.wait_until(|output| has_message(output, "tcp-synthetic"));
     assert!(has_message(&pipeline.output(), "udp-synthetic"));

@@ -18,3 +18,17 @@ The sysmon library SHALL attach reset anchors to cumulative cgroup counters that
 - **WHEN** a cgroup path is deleted and recreated while the host remains online
 - **THEN** sysmon emits a new reset anchor for counters from the recreated cgroup
 - **AND** downstream consumers treat subsequent lower counter values as a reset rather than a wrap
+
+### Requirement: Docker workload measurements on older Linux hosts
+The agent SHALL accept bounded, fresh workload observations from the optional native Workload Identity collector through the same sysmon metrics contract without granting the agent Docker socket access.
+
+#### Scenario: Docker status collector on a cgroup-v1 host
+- **WHEN** the operator enables resource collection in Docker status mode and sysmon is active
+- **THEN** the add-on samples running containers and reports only supported measurements
+- **AND** it keeps resource counters separate from identity snapshots
+- **AND** a missing stats response does not remove container inventory or report zero usage
+
+#### Scenario: Source selection and restart
+- **WHEN** a workload snapshot is stale, repeated, malformed or the node explicitly selects the cgroup-v2 collector
+- **THEN** the agent omits the Docker measurements and continues ordinary host sampling
+- **AND** a new start time on the same container ID begins a new rate baseline

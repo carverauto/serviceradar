@@ -330,13 +330,15 @@ struct ManagedPolicy {
     local_leaf: Option<LocalLeafBinding>,
 }
 
+type TlsConfigWithPeer = (Arc<ClientConfig>, Arc<Mutex<Option<VerifiedPeer>>>);
+
 fn build_managed_client_config(
     store: Arc<Store>,
     local_leaf: Option<&LocalLeafBinding>,
     ca_file: &Path,
     cert_file: &Path,
     key_file: &Path,
-) -> Result<(Arc<ClientConfig>, Arc<Mutex<Option<VerifiedPeer>>>)> {
+) -> Result<TlsConfigWithPeer> {
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_file_iter(ca_file)? {
         roots.add(cert?)?;

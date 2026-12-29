@@ -21,6 +21,7 @@ flowchart LR
     Syslog["Syslog gateway"]
     Netflow["NetFlow collector (Rust)"]
     Trapd["SNMP trap receiver"]
+    Gnmi["gNMI collector (Rust)"]
   end
 
   NATS["NATS JetStream"]
@@ -34,11 +35,12 @@ flowchart LR
   Syslog -->|"logs.normalized.syslog"| NATS
   Trapd -->|"traps.snmp.v1.>"| NATS
   Netflow -->|"flows.raw.>"| NATS
+  Gnmi -->|"metrics.v1.b*.gnmi.>, events.ocsf.gnmi.>"| NATS
 
-  NATS -->|"logs.normalized.syslog, traps.snmp.v1.>, logs.otel"| Core
-  NATS -->|"flows.raw.>"| Core
-  Core -->|"logs (when StarRocks off)"| CNPG
-  Core -->|"flows; logs (when StarRocks on)"| Warehouse
+  NATS -->|"logs.normalized.syslog, traps.snmp.v1.>, logs.otel, events.ocsf.gnmi.>"| Core
+  NATS -->|"flows.raw.>, metrics.v1.b*.gnmi.>"| Core
+  Core -->|"logs, metrics (when StarRocks off)"| CNPG
+  Core -->|"flows; logs, metrics (when StarRocks on)"| Warehouse
 ```
 
 Syslog arrives as OTLP protobuf. Trapd sends zstd-compressed OTLP protobuf
@@ -348,11 +350,44 @@ key keep verifying. Rolling back across this release is not supported: the
 same release removes the legacy status path, and records spooled under derived
 epochs would be withheld by an older gateway.
 
+## Zero-Allocation JetStream Push Publisher (rust/jetstream-push)
+
+Rust bulk collectors (`serviceradar-gnmi-collector`, `serviceradar-bmp-collector`,
+`serviceradar-flow-collector`, `serviceradar-otel`, and `correlation-engine`)
+share the `rust/jetstream-push` crate for high-throughput JetStream publishing.
+
+Each collector worker pins a `jetstream_push::Publisher` to a single OS thread
+running a Tokio `current_thread` `LocalSet` and a single TCP/mTLS socket to
+NATS. Producers submit payloads through bounded per-worker channels or directly
+on the worker `LocalSet` using zero-allocation slot and slice APIs:
+
+- **`enqueue` / `enqueue_slice`**: Submits pre-encoded telemetry frames into a
+  power-of-two `SlotTable` with O(1) waker tracking and 1-turn FIFO write
+  coalescing, avoiding per-message heap allocations on the steady-state hot path.
+- **`enqueue_with_headers`**: Zero-allocation extra-header slice API used by
+  collectors that attach per-batch routing or schema headers (such as
+  `Content-Type`, `Sr-Otlp-Signal`, `Sr-Ingest-Identity`, and `Sr-Device-Id` in
+  `rust/otel`, or `Content-Type: application/x-serviceradar-flow-batch-v1` in
+  `rust/flow-collector`).
+- **Preserved durability and security invariants**: Enforces `PubAck`
+  confirmation, `Nats-Msg-Id` deduplication (`IngressIdGenerator`),
+  `Nats-Expected-Stream` verification, `Resumption::disabled()` TLS/mTLS with
+  STARTTLS plaintext injection guards, and automatic stream recovery.
+- **Control-plane separation**: Non-publish paths (NATS KV watches, request-reply
+  credential redemption, and JetStream pull consumers such as RUM policy
+  watches or correlation subscribers) continue using `async_nats::Client`.
+- **Trap collector (`rust/trapd`)**: `trapd` retains its per-block
+  `FuturesUnordered` publisher backed by a persistent local `DiskSpool` to
+  guarantee SNMP Inform acknowledgement bounds and disk-backed replay.
+
+For gNMI collector ingestion details, see
+[gNMI Streaming Telemetry](./gnmi.md).
+
 ## Data Service (datasvc)
 
 `datasvc` is a gRPC service (port `50057`) that fronts the platform's NATS-backed
 key-value and object stores. Other components use it for shared configuration and
-state—for example, the KV bucket `serviceradar-datasvc` holds rule definitions
+state -- for example, the KV bucket `serviceradar-datasvc` holds rule definitions
 and runtime settings, and the object store carries larger payloads. Routing this
 state through one service keeps NATS KV/object access consistent and avoids
 components manipulating JetStream buckets directly.

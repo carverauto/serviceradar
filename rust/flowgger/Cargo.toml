@@ -59,12 +59,13 @@ tonic-prost-build = { workspace = true }
 [features]
 capnp-recompile = []
 coroutines = ["may", "tls"]
-default = ["syslog", "tls", "gelf" ]
+default = ["syslog", "tls", "nats-output"]
 redis-input = ["redis"]
 kafka-output = ["kafka"]
 # Zen expressions operate on in-memory values. Only OTLP crosses NATS.
 nats-output = ["async-nats", "serde_json", "dep:base64", "dep:prost", "dep:serviceradar-zen-normalize"]
 tls = ["dep:rustls", "dep:rustls-pemfile"]
+# Optional input decoder for library users. All NATS output uses OTLP.
 gelf = ["serde", "serde_json"]
 ltsv = []
 syslog = ["rfc5424", "rfc3164", "passthrough"]

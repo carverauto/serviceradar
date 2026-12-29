@@ -33,6 +33,7 @@ use serviceradar_telemetry_writer::arena::{
 };
 use serviceradar_telemetry_writer::coalescer::{BisectionPlan, MessageBatchTracker, MessageState};
 use serviceradar_telemetry_writer::tables::{DatasetId, TableId};
+use serviceradar_telemetry_writer::transforms::flows::FLOW_BATCH_CONTENT_TYPE;
 use serviceradar_telemetry_writer::transforms::{
     MessageView, TransformContext, TransformOutcome, TransformOutputs, deterministic_uuid_v7,
     dispatch_dataset, extract_leaf_source_header,
@@ -363,6 +364,87 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
     let payload = tc.draw(gs::binary().max_size(256));
     let (dataset, subject) = tc.draw(gs::sampled_from(DATASETS));
 
+    let (outcome, total_rows, outputs) = dispatch_wire(dataset, subject, &payload, None);
+    match outcome {
+        TransformOutcome::Stored => {
+            assert!(total_rows > 0 || !outputs.is_empty());
+        }
+        TransformOutcome::AckUnstored => {
+            assert!(total_rows == 0 && outputs.is_empty());
+        }
+        TransformOutcome::DeadLetter { reason, .. }
+        | TransformOutcome::EdgeDeadLetter { reason, .. } => {
+            assert!(!reason.is_empty());
+            if subject.starts_with("arancini.") {
+                assert_eq!(total_rows, 0);
+                assert!(outputs.is_empty());
+            }
+        }
+        TransformOutcome::DeferRetry => {}
+    }
+}
+
+#[hegel::test]
+fn raw_flow_text_cannot_publish_rows_or_interface_state(tc: TestCase) {
+    let subject = tc.draw(gs::sampled_from(&[
+        "flows.raw.netflow",
+        "flows.raw.sflow",
+        "flows.raw.ipfix",
+        "flows.raw.example",
+    ]));
+    let prefix = tc.draw(gs::sampled_from(&["", " ", "  ", "\r", "\r\n", "\t", "\n"]));
+    let text = match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => {
+            let bytes = tc.draw(gs::integers::<u32>());
+            let interface = tc.draw(gs::integers::<u16>().min_value(1));
+            format!(
+                r#"{prefix}{{"timestamp":1750000000,"bytes":{bytes},"input_snmp":{interface},"sampler_address":"192.0.2.1"}}"#
+            )
+        }
+        1 => {
+            let id = tc.draw(gs::integers::<u8>().max_value(9));
+            format!(r#"{prefix}{{"id":{id}}}"#)
+        }
+        2 => {
+            let raw = tc.draw(
+                gs::vecs(gs::integers::<u8>().min_value(0x20).max_value(0x7e))
+                    .min_size(1)
+                    .max_size(64),
+            );
+            format!("{prefix}{}", std::str::from_utf8(&raw).unwrap())
+        }
+        _ => format!("{prefix}{}", serde_json::to_string(&tc.draw(gs::text())).unwrap()),
+    };
+
+    let payload = text.as_bytes();
+    let assert_dead_letter = |bytes: &[u8], ct: Option<&str>, allow_batch_reason: bool| {
+        let (outcome, rows, outputs) = dispatch_wire(DatasetId::Flows, subject, bytes, ct);
+        assert_eq!(rows, 0);
+        assert!(outputs.is_empty());
+        assert!(matches!(
+            outcome,
+            TransformOutcome::DeadLetter { ref reason, .. }
+                if reason == "invalid_flow_protobuf"
+                    || (allow_batch_reason && reason == "invalid_flow_batch_protobuf")
+        ));
+    };
+    assert_dead_letter(payload, None, false);
+    assert_dead_letter(payload, Some(FLOW_BATCH_CONTENT_TYPE), true);
+    if payload.len() < 128 {
+        let mut framed = Vec::with_capacity(2 + payload.len());
+        framed.push(0x0a);
+        framed.push(payload.len() as u8);
+        framed.extend_from_slice(payload);
+        assert_dead_letter(&framed, Some(FLOW_BATCH_CONTENT_TYPE), false);
+    }
+}
+
+fn dispatch_wire(
+    dataset: DatasetId,
+    subject: &str,
+    payload: &[u8],
+    content_type: Option<&str>,
+) -> (TransformOutcome, usize, TransformOutputs) {
     let snapshots = SnapshotRegistry::new();
     let mut arena = ScratchArena::with_defaults();
     let mut sinks: Vec<TableRowSink> = TableId::ALL
@@ -373,7 +455,7 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
 
     let msg = MessageView {
         subject,
-        payload: &payload,
+        payload,
         nats_msg_id: Some("00000000-0000-4000-8000-000000000001"),
         stream: "TEST",
         stream_seq: 1,
@@ -381,7 +463,7 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
         ingest_agent_id: "agent-example-01",
         ingest_partition: "default",
         log_schema: Some("otlp-normalized-v1"),
-        content_type: None,
+        content_type,
         otlp_signal: None,
         leaf_source: None,
         late_admission_grant: None,
@@ -407,21 +489,5 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
             total_rows += sink.row_count();
         }
     }
-    match outcome {
-        TransformOutcome::Stored => {
-            assert!(total_rows > 0 || !outputs.is_empty());
-        }
-        TransformOutcome::AckUnstored => {
-            assert!(total_rows == 0 && outputs.is_empty());
-        }
-        TransformOutcome::DeadLetter { reason, .. }
-        | TransformOutcome::EdgeDeadLetter { reason, .. } => {
-            assert!(!reason.is_empty());
-            if subject.starts_with("arancini.") {
-                assert_eq!(total_rows, 0);
-                assert!(outputs.is_empty());
-            }
-        }
-        TransformOutcome::DeferRetry => {}
-    }
+    (outcome, total_rows, outputs)
 }

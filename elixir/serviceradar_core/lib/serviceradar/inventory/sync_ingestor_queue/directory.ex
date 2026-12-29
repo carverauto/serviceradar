@@ -4,11 +4,9 @@ defmodule ServiceRadar.Inventory.SyncIngestorQueue.Directory do
 
   `ServiceRadar.Inventory.SyncIngestorQueue` runs on the coordinator only: it is
   started by `ServiceRadar.Ingestion.Supervisor`, a coordinator child. Its
-  producers are not confined to that node. EventWriter workers run on every
-  core replica, and the edge-record projectors they run (mapper, netprobe and
-  sync-page discovery, add-on discovery telemetry) hand their updates to the
-  queue. A registered name resolves only on its own node, so from every other
-  replica the queue looked absent.
+  producers are not confined to that node. Edge-record projectors on other Core
+  replicas also send discovery updates to the queue. A registered name resolves
+  only on its own node, so other replicas need a cluster-wide lookup.
 
   The queue joins an OTP `:pg` group named for its registered name, and `:pg`
   replicates that membership to every node in the scope, where it is a local

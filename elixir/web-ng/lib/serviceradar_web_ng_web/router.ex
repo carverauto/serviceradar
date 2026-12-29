@@ -746,6 +746,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/devices/deleted-seen", DeletedDeviceController, :index)
     get("/devices/deleted-seen/summary", DeletedDeviceController, :summary)
     get("/devices/:uid", DeviceController, :show)
+    get("/devices/:uid/workloads", DeviceWorkloadsController, :index)
     get("/devices/:uid/classification", DeviceClassificationController, :show)
     put("/devices/:uid/classification", DeviceClassificationController, :update)
     post("/devices/:uid/deleted-seen/keep", DeletedDeviceController, :keep)

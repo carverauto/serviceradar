@@ -94,7 +94,22 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     end
   end
 
-  test "copies the enrollment command and single-use token separately during creation", %{conn: conn} do
+  test "missing public key leaves only the creator's single-use token available", %{conn: conn} do
+    Application.delete_env(:serviceradar_web_ng, :onboarding_token_public_key)
+    {lv, html} = create_syslog_collector(conn)
+
+    assert html =~ "Collector Created"
+    assert has_element?(lv, "#create_modal", "Installation command unavailable")
+    assert has_element?(lv, "#create_modal", "Deployment onboarding public key is not configured.")
+    refute has_element?(lv, "button", "Copy command")
+    refute html =~ "collectorpkg-v2:"
+
+    render_click(lv, "copy_command")
+    refute_push_event(lv, "clipboard", _)
+    assert_token_copy_until_closed(lv)
+  end
+
+  defp create_syslog_collector(conn) do
     {:ok, lv, _html} = live(conn, ~p"/admin/collectors")
     lv |> element("button", "New Collector") |> render_click()
 
@@ -108,6 +123,11 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
       })
       |> render_submit()
 
+    {lv, html}
+  end
+
+  test "copies the enrollment command and single-use token separately during creation", %{conn: conn} do
+    {lv, html} = create_syslog_collector(conn)
     assert html =~ "sudo apt install serviceradar-log-collector"
     assert html =~ "sudo dnf install serviceradar-log-collector"
     refute html =~ "install serviceradar-cli"
@@ -122,6 +142,10 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     assert command =~ @public_key
     refute command =~ "collectorpkg-v2:"
 
+    assert_token_copy_until_closed(lv)
+  end
+
+  defp assert_token_copy_until_closed(lv) do
     lv |> element("button", "Copy token") |> render_click()
     assert_push_event(lv, "clipboard", %{text: "collectorpkg-v2:" <> _})
 

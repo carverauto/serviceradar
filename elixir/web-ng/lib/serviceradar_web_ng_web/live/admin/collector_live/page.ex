@@ -257,6 +257,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
         edge_sites={@edge_sites}
         created_package={@created_package}
         created_install_command={@created_install_command}
+        created_install_command_error={@created_install_command_error}
+        token_available={is_binary(@created_download_token)}
       />
 
       <.details_modal

@@ -1,6 +1,6 @@
 ## 1. Resolution
 
-- [x] 1.1 Fail-first tests in `snmp_compiler_test.exs`: two rules on one agent
+- [x] 1.1 Fail-first tests in `snmp_compiler_explicit_targets_test.exs`: two rules on one agent
       with different target queries; an explicit target on a host no device
       holds gets neither rule and, without a credential of its own, compiles no
       target and is reported; with its own credential it is polled with that;
@@ -31,7 +31,7 @@
 
 ## 5. Follow-up: explicit targets on a host that belongs to a device
 
-- [x] 5.1 Fail-first tests in `snmp_compiler_test.exs`: a device override beats
+- [x] 5.1 Fail-first tests in `snmp_compiler_explicit_targets_test.exs`: a device override beats
       a matching rule and the target's own credential; a matching rule beats
       the target's own credential; a target no rule selects is polled with its
       own credential, else its profile's, on a device or on no device

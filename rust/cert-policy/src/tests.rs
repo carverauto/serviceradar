@@ -725,7 +725,7 @@ async fn peer_tls_authorizes_publishing_peer_independently_of_control_peer() {
     let tcp_addr_b = format!("127.0.0.1:{}", addr_b.port());
 
     let store = Arc::new(Store::default());
-    apply(&store, ChronoDuration::seconds(20), &[fp_a.clone()]);
+    apply(&store, ChronoDuration::seconds(20), std::slice::from_ref(&fp_a));
 
     // Control connection connects to peer A (allowed).
     let (_control_client, guard) = super::connect_with_store(

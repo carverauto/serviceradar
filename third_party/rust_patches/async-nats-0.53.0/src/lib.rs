@@ -453,11 +453,29 @@ struct Subscription {
     max: Option<u64>,
 }
 
+const MULTIPLEXER_PRUNE_INTERVAL: usize = 256;
+
 #[derive(Debug)]
 struct Multiplexer {
     subject: Subject,
     prefix: Subject,
     senders: HashMap<String, oneshot::Sender<Message>>,
+    inserts_since_prune: usize,
+}
+
+impl Multiplexer {
+    fn insert(&mut self, token: String, sender: oneshot::Sender<Message>) {
+        self.inserts_since_prune += 1;
+        if self.inserts_since_prune >= MULTIPLEXER_PRUNE_INTERVAL {
+            self.retain_open();
+        }
+        self.senders.insert(token, sender);
+    }
+
+    fn retain_open(&mut self) {
+        self.inserts_since_prune = 0;
+        self.senders.retain(|_, sender| !sender.is_closed());
+    }
 }
 
 /// A connection handler which facilitates communication from channels to a single shared connection.
@@ -915,6 +933,7 @@ impl ConnectionHandler {
                         subject,
                         prefix,
                         senders: HashMap::new(),
+                        inserts_since_prune: 0,
                     })
                 };
                 self.connector
@@ -922,7 +941,7 @@ impl ConnectionHandler {
                     .out_messages
                     .add(1, Ordering::Relaxed);
 
-                multiplexer.senders.insert(token.to_owned(), sender);
+                multiplexer.insert(token.to_owned(), sender);
 
                 let respond: Subject = format!("{}{}", multiplexer.prefix, token).into();
 
@@ -1013,7 +1032,8 @@ impl ConnectionHandler {
             }
         }
 
-        if let Some(multiplexer) = &self.multiplexer {
+        if let Some(multiplexer) = &mut self.multiplexer {
+            multiplexer.retain_open();
             self.connection.enqueue_write_op(&ClientOp::Subscribe {
                 sid: MULTIPLEXER_SID,
                 subject: multiplexer.subject.to_owned(),
@@ -2133,5 +2153,36 @@ mod tests {
         drop(subscriber);
 
         tokio::task::yield_now().await;
+    }
+
+    #[test]
+    fn multiplexer_prunes_closed_senders_periodically_and_on_reconnect() {
+        let mut multiplexer = Multiplexer {
+            subject: Subject::from_static("_INBOX.test.*"),
+            prefix: Subject::from_static("_INBOX.test."),
+            senders: HashMap::new(),
+            inserts_since_prune: 0,
+        };
+
+        let mut open_receivers = Vec::new();
+        for i in 0..MULTIPLEXER_PRUNE_INTERVAL {
+            let (tx, rx) = oneshot::channel();
+            if i == 0 {
+                open_receivers.push(rx);
+            } else {
+                drop(rx);
+            }
+            multiplexer.insert(format!("t{i}"), tx);
+        }
+        // Periodic prune runs on the 256th insert before inserting the new entry.
+        assert_eq!(multiplexer.senders.len(), 2);
+        assert!(multiplexer.senders.contains_key("t0"));
+        assert!(multiplexer.senders.contains_key("t255"));
+
+        // Explicit reconnect cleanup drops the remaining closed sender while keeping open ones.
+        multiplexer.retain_open();
+        assert_eq!(multiplexer.senders.len(), 1);
+        assert!(multiplexer.senders.contains_key("t0"));
+        drop(open_receivers);
     }
 }

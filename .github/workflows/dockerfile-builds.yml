@@ -6,9 +6,10 @@ name: dockerfile-builds
 # `make -f Makefile.docker docker-build` (scripts/build-images.sh), .deb packaging
 # (build/packaging/components.json via scripts/setup-package.sh) and the faker README.
 #
-# On pull requests, only trigger when Dockerfiles, compose configs, or dependency/build
-# manifests change (normal Go/Elixir/Rust source PRs are already compiled and tested by
-# BazelCI). A nightly schedule runs all 14 Dockerfiles to catch rare source-only breakage.
+# On pull requests, only trigger when Dockerfiles, .dockerignore, or compose/packaging
+# configs embedded by those Dockerfiles change. Dependency manifests (Cargo.toml,
+# Cargo.lock, go.mod, mix.exs) and source edits are already compiled and tested by
+# BazelCI, and a nightly schedule runs all 14 Dockerfiles to catch drift.
 # The shared docs-only tail comes from
 # `python3 build/ci/detect_docs_only.py --print-github-paths <scope>`.
 #
@@ -22,32 +23,15 @@ on:
     paths:
       - '.dockerignore'
       - '.github/workflows/dockerfile-builds.yml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '**/Cargo.toml'
-      - 'go.mod'
-      - 'go.sum'
       - '**/Dockerfile*'
       - 'docker/compose/**'
-      - 'elixir/*/mix.exs'
-      - 'elixir/*/mix.lock'
       - 'build/packaging/datasvc/config/datasvc.json'
       - 'build/packaging/trapd/config/trapd.json'
-      - 'third_party/hex_vendored/**'
-      - 'third_party/rust_patches/**'
       - '!**/*.md'
       - 'docker/compose/self-hosted.md'
-      - 'third_party/hex_vendored/**/*.md'
-      - 'third_party/rust_patches/**/*.md'
       - 'docker/compose/**/vendor/**/*.md'
-      - 'third_party/hex_vendored/**/vendor/**/*.md'
-      - 'third_party/rust_patches/**/vendor/**/*.md'
       - 'docker/compose/**/priv/**/*.md'
-      - 'third_party/hex_vendored/**/priv/**/*.md'
-      - 'third_party/rust_patches/**/priv/**/*.md'
       - 'docker/compose/**/testdata/**/*.md'
-      - 'third_party/hex_vendored/**/testdata/**/*.md'
-      - 'third_party/rust_patches/**/testdata/**/*.md'
   # Nightly full sweep of all 14 Dockerfiles to catch source-only breakage.
   schedule:
     - cron: '17 7 * * *'
@@ -85,85 +69,35 @@ jobs:
           python3 - >> "${GITHUB_OUTPUT}" <<'PY'
           import fnmatch, json, os, re, subprocess
 
-          # Go code outside go/ that the commands import.
-          GO = ["go.mod", "go.sum", "go/**", "config/**", "proto/**/*.go", "demo/**/*.go",
-                "third_party/**/*.go"]
-          # Cargo reads every workspace member's Cargo.toml, so manifest/lock changes affect
-          # every Rust build; source edits only affect images that actually compile that crate.
-          RUST_WORKSPACE = [
-              "Cargo.toml", "Cargo.lock", "**/Cargo.toml", "third_party/rust_patches/**",
-          ]
-          TRAPD_RUST = RUST_WORKSPACE + [
-              "config/**", "proto/**",
-              "rust/cert-policy/**", "rust/config-bootstrap/**", "rust/kvutil/**",
-              "rust/snmp-trap/**", "rust/trapd/**",
-          ]
-          LOG_COLLECTOR_RUST = RUST_WORKSPACE + [
-              "config/**", "proto/**",
-              "rust/cert-policy/**", "rust/config-bootstrap/**", "rust/flowgger/**",
-              "rust/kvutil/**", "rust/log-collector/**", "rust/metric-proto/**",
-              "rust/otel/**", "rust/zen-normalize/**",
-          ]
-          FLOW_COLLECTOR_RUST = RUST_WORKSPACE + [
-              "config/**", "proto/**",
-              "rust/cert-policy/**", "rust/flow-collector/**",
-          ]
-          BMP_COLLECTOR_RUST = RUST_WORKSPACE + [
-              "config/**", "proto/**",
-              "rust/bmp-collector/**", "rust/cert-policy/**",
-          ]
-          ELIXIR_RUST = RUST_WORKSPACE + [
-              "config/**", "elixir/*/native/**", "js/topology-layout/**", "proto/**",
-              "rust/anomaly-core/**", "rust/anomaly-disposition/**",
-              "rust/dgraph-migrate/**", "rust/dgraph-topology/**",
-              "rust/network-config-downparser/**", "rust/srql/**",
-              "rust/topology-atlas/**", "rust/zen-normalize/**",
-          ]
-          ELIXIR = ELIXIR_RUST + ["addons/**", "third_party/hex_vendored/**"]
-          CORE = [f"elixir/{app}/**" for app in (
-              "palisade", "serviceradar_core", "serviceradar_recording_control",
-              "serviceradar_recording_metadata", "serviceradar_srql",
-          )]
-
           # Files never compiled by any prod Dockerfile (Bazel metadata, Go/Elixir tests, docs).
           IGNORED_PATTERNS = [
               "**/BUILD", "**/BUILD.bazel", "**/*.bzl", "**/*.md",
               "elixir/*/test/**", "**/*_test.go", "**/*_test.exs",
           ]
 
-          # name, Dockerfile, heavy (needs the runner's disk cleared), inputs
+          # name, Dockerfile, heavy (needs the runner's disk cleared), extra compose/packaging inputs
+          # On pull_request, only build images whose Dockerfile or directly embedded config changed;
+          # nightly schedule and workflow_dispatch build all 14 images.
           IMAGES = [
               ("compose-agent", "docker/compose/Dockerfile.agent", False,
-               GO + ["docker/compose/agent.docker.json", "docker/compose/sweep.docker.json"]),
-              ("compose-cert-generator", "docker/compose/Dockerfile.cert-generator", False, GO),
-              ("compose-config-updater", "docker/compose/Dockerfile.config-updater", False, GO),
+               ["docker/compose/agent.docker.json", "docker/compose/sweep.docker.json"]),
+              ("compose-cert-generator", "docker/compose/Dockerfile.cert-generator", False, []),
+              ("compose-config-updater", "docker/compose/Dockerfile.config-updater", False, []),
               ("compose-datasvc", "docker/compose/Dockerfile.datasvc", False,
-               GO + ["build/packaging/datasvc/config/datasvc.json"]),
+               ["build/packaging/datasvc/config/datasvc.json"]),
               ("compose-tools", "docker/compose/Dockerfile.tools", False,
-               GO + ["docker/compose/setup-nats-context.sh"]),
-              ("faker", "go/cmd/faker/Dockerfile", False, GO),
+               ["docker/compose/setup-nats-context.sh"]),
+              ("faker", "go/cmd/faker/Dockerfile", False, []),
               ("compose-trapd", "docker/compose/Dockerfile.trapd", False,
-               TRAPD_RUST + ["docker/compose/trapd.docker.json"]),
-              ("compose-log-collector", "docker/compose/Dockerfile.log-collector", False,
-               LOG_COLLECTOR_RUST),
-              ("flow-collector", "rust/flow-collector/Dockerfile", False, FLOW_COLLECTOR_RUST),
+               ["docker/compose/trapd.docker.json"]),
+              ("compose-log-collector", "docker/compose/Dockerfile.log-collector", False, []),
+              ("flow-collector", "rust/flow-collector/Dockerfile", False, []),
               ("trapd", "rust/trapd/Dockerfile", False,
-               TRAPD_RUST + ["build/packaging/trapd/config/trapd.json"]),
-              ("bmp-collector", "rust/bmp-collector/Dockerfile", False, BMP_COLLECTOR_RUST),
-              ("compose-agent-gateway", "docker/compose/Dockerfile.agent-gateway", True,
-               ELIXIR + CORE + ["elixir/serviceradar_agent_gateway/**"]),
-              ("compose-core-elx", "docker/compose/Dockerfile.core-elx", True,
-               ELIXIR + CORE + [f"elixir/{app}/**" for app in (
-                   "serviceradar_core_elx", "serviceradar_nvr_client",
-                   "serviceradar_object_storage", "serviceradar_recording",
-               )]),
-              ("compose-web-ng", "docker/compose/Dockerfile.web-ng", True,
-               ELIXIR + CORE + [
-                   "integrations/**", "go/cmd/wasm-plugins/*/display/**",
-                   "go/pkg/trivysidecar/display/**",
-               ] + [f"elixir/{app}/**" for app in (
-                   "web-ng", "datasvc", "serviceradar_nvr_client", "serviceradar_ui",
-               )]),
+               ["build/packaging/trapd/config/trapd.json"]),
+              ("bmp-collector", "rust/bmp-collector/Dockerfile", False, []),
+              ("compose-agent-gateway", "docker/compose/Dockerfile.agent-gateway", True, []),
+              ("compose-core-elx", "docker/compose/Dockerfile.core-elx", True, []),
+              ("compose-web-ng", "docker/compose/Dockerfile.web-ng", True, []),
           ]
           ALWAYS = [".dockerignore", ".github/workflows/dockerfile-builds.yml"]
 

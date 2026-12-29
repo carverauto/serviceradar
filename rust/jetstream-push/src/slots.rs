@@ -13,6 +13,7 @@ pub const MAX_META_LEN: usize = 128;
 /// Tracks pending and completed JetStream publish acks without heap allocation.
 pub struct SlotTable {
     slots: Box<[Slot]>,
+    max_in_flight: usize,
     mask: usize,
     in_flight: usize,
     waker_count: usize,
@@ -69,15 +70,17 @@ enum SlotState {
 }
 
 impl SlotTable {
-    /// Allocates a fixed power-of-two slot table (minimum 1 slot).
+    /// Allocates a fixed slot table enforcing `requested_capacity.max(1)` in-flight.
     pub fn new(requested_capacity: usize) -> Self {
-        let cap = requested_capacity.max(1).next_power_of_two();
+        let max_in_flight = requested_capacity.max(1);
+        let cap = max_in_flight.next_power_of_two();
         let slots = (0..cap)
             .map(|_| Slot::empty())
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Self {
             slots,
+            max_in_flight,
             mask: cap - 1,
             in_flight: 0,
             waker_count: 0,
@@ -88,7 +91,7 @@ impl SlotTable {
 
     #[inline]
     pub fn capacity(&self) -> usize {
-        self.slots.len()
+        self.max_in_flight
     }
 
     #[inline]
@@ -99,7 +102,7 @@ impl SlotTable {
     /// Returns `true` when `allocate` can immediately reserve the next slot without colliding.
     #[inline]
     pub fn can_allocate(&self) -> bool {
-        self.in_flight < self.slots.len()
+        self.in_flight < self.max_in_flight
             && matches!(
                 self.slots[(self.next_token as usize) & self.mask].state,
                 SlotState::Empty
@@ -136,7 +139,7 @@ impl SlotTable {
                 "expected_domain must be 1..=128 bytes",
             ));
         }
-        if self.in_flight >= self.slots.len() {
+        if self.in_flight >= self.max_in_flight {
             return Err(PublishError::QueueFull);
         }
 
@@ -248,11 +251,15 @@ impl SlotTable {
         if !slot.matches(token, generation) || matches!(slot.state, SlotState::Empty) {
             return false;
         }
-        if slot.waker.take().is_some() {
+        let waker = slot.waker.take();
+        if waker.is_some() {
             self.waker_count -= 1;
         }
         slot.clear();
         self.in_flight -= 1;
+        if let Some(waker) = waker {
+            waker.wake();
+        }
         true
     }
 
@@ -335,28 +342,19 @@ mod tests {
             table.expected(t1.token, t1.generation),
             Some((b"metrics".as_slice(), Some(b"hub".as_slice())))
         );
-        assert!(!table.resolve(
-            t1.token,
-            t1.generation + 1,
-            Ok(ConfirmedAck {
-                sequence: 1,
-                duplicate: false
-            })
-        ));
-        assert!(table.resolve(
-            t1.token,
-            t1.generation,
-            Ok(ConfirmedAck {
-                sequence: 42,
-                duplicate: true
-            })
-        ));
+        let stale_ack = ConfirmedAck {
+            sequence: 1,
+            duplicate: false,
+        };
+        let good_ack = ConfirmedAck {
+            sequence: 42,
+            duplicate: true,
+        };
+        assert!(!table.resolve(t1.token, t1.generation + 1, Ok(stale_ack)));
+        assert!(table.resolve(t1.token, t1.generation, Ok(good_ack)));
         assert_eq!(
             table.take_done(t1.token, t1.generation).unwrap().unwrap(),
-            ConfirmedAck {
-                sequence: 42,
-                duplicate: true
-            }
+            good_ack
         );
         assert_eq!(table.in_flight(), 1);
         assert!(table.cancel(t2.token, t2.generation));
@@ -443,7 +441,9 @@ mod tests {
         assert_eq!(c1.0.load(Ordering::Relaxed), 1);
 
         assert!(table.cancel(t2.token, t2.generation));
+        assert_eq!(c2.0.load(Ordering::Relaxed), 2);
         assert!(table.cancel(t1.token, t1.generation));
+        assert_eq!(c1.0.load(Ordering::Relaxed), 1);
         assert_eq!(table.waker_count, 0);
     }
 
@@ -473,6 +473,25 @@ mod tests {
         assert!(table.cancel(t3.token, t3.generation));
         assert!(table.cancel(t4.token, t4.generation));
         assert!(table.cancel(t5.token, t5.generation));
+        assert_eq!(table.in_flight(), 0);
+    }
+
+    #[test]
+    fn non_power_of_two_capacity_enforces_exact_cap() {
+        let mut table = SlotTable::new(3);
+        assert_eq!(table.capacity(), 3);
+        let t1 = table.allocate(b"metrics", None).unwrap();
+        let t2 = table.allocate(b"metrics", None).unwrap();
+        let t3 = table.allocate(b"metrics", None).unwrap();
+        assert!(!table.can_allocate());
+        let err = table.allocate(b"metrics", None).unwrap_err();
+        assert!(matches!(err, PublishError::QueueFull));
+        assert!(table.cancel(t1.token, t1.generation));
+        assert!(table.can_allocate());
+        let t4 = table.allocate(b"metrics", None).unwrap();
+        assert!(table.cancel(t2.token, t2.generation));
+        assert!(table.cancel(t3.token, t3.generation));
+        assert!(table.cancel(t4.token, t4.generation));
         assert_eq!(table.in_flight(), 0);
     }
 }

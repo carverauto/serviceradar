@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure sans-I/O, zero-allocation NATS wire protocol encoders and parsers.
+//! Sans-I/O NATS wire protocol encoders and parsers.
 
 mod auth;
 mod frame;
@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use bytes::BytesMut;
 use thiserror::Error;
 
-use json::Scanner;
+use json::{Scanner, decode_validated, json_string_eq_bytes};
 
 pub use auth::write_connect;
 pub use frame::parse_frame;
@@ -104,64 +104,99 @@ pub enum ServerFrame<'a> {
     },
 }
 
-/// Parses a JetStream `PubAck` JSON object without allocating.
-pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> {
-    let mut scan = Scanner::new(bytes);
-    let mut stream = None;
-    let mut seq = None;
-    let mut domain = None;
-    let mut duplicate = false;
-    let mut error = None;
+/// Result of validating a JetStream `PubAck` against expected metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PubAckMatch<'a> {
+    Ack { seq: u64, duplicate: bool },
+    Mismatch,
+    Error(PubAckError<'a>),
+}
 
-    scan.read_object(|key, s| match key {
-        "stream" => {
-            stream = if s.consume_null() {
-                None
-            } else {
-                Some(s.read_string()?)
-            };
-            Ok(())
-        }
-        "seq" => {
-            seq = Some(s.read_u64()?);
-            Ok(())
-        }
-        "domain" => {
-            domain = if s.consume_null() {
-                None
-            } else {
-                Some(s.read_string()?)
-            };
-            Ok(())
-        }
-        "duplicate" => {
-            duplicate = s.read_bool()?;
-            Ok(())
-        }
-        "error" => {
+#[derive(Default)]
+struct RawPubAck<'a> {
+    stream: Option<(&'a str, bool)>,
+    seq: Option<u64>,
+    domain: Option<(&'a str, bool)>,
+    duplicate: bool,
+    error: Option<PubAckError<'a>>,
+}
+
+fn parse_pub_ack_raw<'a>(bytes: &'a [u8]) -> Result<RawPubAck<'a>, ProtocolError> {
+    let mut scan = Scanner::new(bytes);
+    let mut out = RawPubAck::default();
+    scan.read_object_raw(|key, key_esc, s| {
+        if json_string_eq_bytes(key, key_esc, b"stream") {
+            out.stream = (!s.consume_null())
+                .then(|| s.read_string_raw())
+                .transpose()?;
+        } else if json_string_eq_bytes(key, key_esc, b"seq") {
+            out.seq = Some(s.read_u64()?);
+        } else if json_string_eq_bytes(key, key_esc, b"domain") {
+            out.domain = (!s.consume_null())
+                .then(|| s.read_string_raw())
+                .transpose()?;
+        } else if json_string_eq_bytes(key, key_esc, b"duplicate") {
+            out.duplicate = s.read_bool()?;
+        } else if json_string_eq_bytes(key, key_esc, b"error") {
             if !s.consume_null() {
-                error = Some(parse_pub_ack_error(s)?);
+                out.error = Some(parse_pub_ack_error(s)?);
             }
-            Ok(())
+        } else {
+            s.skip_value(1)?;
         }
-        _ => s.skip_value(1),
+        Ok(())
     })?;
     scan.skip_ws();
     if !scan.is_eof() {
         return Err(ProtocolError::InvalidJson);
     }
+    Ok(out)
+}
 
-    if let Some(err) = error {
+/// Validates a JetStream `PubAck` against expected stream and domain without
+/// allocating on success, including when keys or values are JSON-escaped.
+pub(crate) fn match_pub_ack<'a>(
+    bytes: &'a [u8],
+    expected_stream: &[u8],
+    expected_domain: Option<&[u8]>,
+) -> Result<PubAckMatch<'a>, ProtocolError> {
+    let raw = parse_pub_ack_raw(bytes)?;
+    if let Some(err) = raw.error {
+        return Ok(PubAckMatch::Error(err));
+    }
+    let (Some((stream, stream_esc)), Some(seq)) = (raw.stream, raw.seq) else {
+        return Err(ProtocolError::InvalidPubAck);
+    };
+    if !json_string_eq_bytes(stream, stream_esc, expected_stream) {
+        return Ok(PubAckMatch::Mismatch);
+    }
+    if let Some(exp_dom) = expected_domain
+        && !raw
+            .domain
+            .is_some_and(|(d, esc)| json_string_eq_bytes(d, esc, exp_dom))
+    {
+        return Ok(PubAckMatch::Mismatch);
+    }
+    Ok(PubAckMatch::Ack {
+        seq,
+        duplicate: raw.duplicate,
+    })
+}
+
+/// Parses a JetStream `PubAck` JSON object without allocating on unescaped values.
+pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> {
+    let raw = parse_pub_ack_raw(bytes)?;
+    if let Some(err) = raw.error {
         return Ok(PubAckResponse::Error(err));
     }
-    let (Some(stream), Some(seq)) = (stream, seq) else {
+    let (Some((stream, stream_esc)), Some(seq)) = (raw.stream, raw.seq) else {
         return Err(ProtocolError::InvalidPubAck);
     };
     Ok(PubAckResponse::Ack(PubAck {
-        stream,
+        stream: decode_validated(stream, stream_esc),
         seq,
-        domain,
-        duplicate,
+        domain: raw.domain.map(|(d, esc)| decode_validated(d, esc)),
+        duplicate: raw.duplicate,
     }))
 }
 
@@ -169,24 +204,21 @@ fn parse_pub_ack_error<'a>(scan: &mut Scanner<'a>) -> Result<PubAckError<'a>, Pr
     let mut code = None;
     let mut err_code = 0u16;
     let mut description = Cow::Borrowed("");
-    scan.read_object(|key, s| match key {
-        "code" => {
+    scan.read_object_raw(|key, key_esc, s| {
+        if json_string_eq_bytes(key, key_esc, b"code") {
             code = Some(u16::try_from(s.read_u64()?).map_err(|_| ProtocolError::InvalidPubAck)?);
-            Ok(())
-        }
-        "err_code" => {
+        } else if json_string_eq_bytes(key, key_esc, b"err_code") {
             err_code = u16::try_from(s.read_u64()?).map_err(|_| ProtocolError::InvalidPubAck)?;
-            Ok(())
-        }
-        "description" => {
+        } else if json_string_eq_bytes(key, key_esc, b"description") {
             description = if s.consume_null() {
                 Cow::Borrowed("")
             } else {
                 s.read_string()?
             };
-            Ok(())
+        } else {
+            s.skip_value(1)?;
         }
-        _ => s.skip_value(1),
+        Ok(())
     })?;
     let Some(code) = code else {
         return Err(ProtocolError::InvalidPubAck);
@@ -202,37 +234,28 @@ fn parse_pub_ack_error<'a>(scan: &mut Scanner<'a>) -> Result<PubAckError<'a>, Pr
 pub fn parse_server_info(bytes: &[u8]) -> Result<ServerInfo<'_>, ProtocolError> {
     let mut scan = Scanner::new(bytes);
     let mut info = ServerInfo::default();
-    scan.read_object(|key, s| match key {
-        "nonce" => {
+    scan.read_object_raw(|key, key_esc, s| {
+        if json_string_eq_bytes(key, key_esc, b"nonce") {
             info.nonce = if s.consume_null() {
                 None
             } else {
                 Some(s.read_string()?)
             };
-            Ok(())
-        }
-        "tls_required" => {
+        } else if json_string_eq_bytes(key, key_esc, b"tls_required") {
             info.tls_required = s.read_bool()?;
-            Ok(())
-        }
-        "tls_available" => {
+        } else if json_string_eq_bytes(key, key_esc, b"tls_available") {
             info.tls_available = s.read_bool()?;
-            Ok(())
-        }
-        "max_payload" => {
+        } else if json_string_eq_bytes(key, key_esc, b"max_payload") {
             let v = s.read_u64()?;
             info.max_payload = Some(usize::try_from(v).map_err(|_| ProtocolError::InvalidJson)?);
-            Ok(())
-        }
-        "headers" => {
+        } else if json_string_eq_bytes(key, key_esc, b"headers") {
             info.headers = s.read_bool()?;
-            Ok(())
-        }
-        "ldm" => {
+        } else if json_string_eq_bytes(key, key_esc, b"ldm") {
             info.ldm = s.read_bool()?;
-            Ok(())
+        } else {
+            s.skip_value(1)?;
         }
-        _ => s.skip_value(1),
+        Ok(())
     })?;
     scan.skip_ws();
     if !scan.is_eof() {

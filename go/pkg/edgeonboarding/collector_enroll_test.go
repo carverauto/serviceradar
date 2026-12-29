@@ -96,8 +96,8 @@ func TestEnrollCollectorSendsSignedTokenAndInstallsAllConfigs(t *testing.T) {
 	assert.NotEqual(t, "raw-secret-only", receivedHeader)
 
 	scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
-	assertInstalledCredentials(t, configDir, "flowgger.toml", scopedCredsPath, "output", "nats_creds_file")
-	assertInstalledCredentials(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+	assertInstalledSetting(t, configDir, "flowgger.toml", scopedCredsPath, "output", "nats_creds_file")
+	assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
 	assert.FileExists(t, scopedCredsPath)
 }
 
@@ -184,8 +184,9 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		assert.True(t, consumed.Load())
 
 		scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
-		assertInstalledCredentials(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
-		assertInstalledCredentials(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "otel.toml", filepath.Join(certsDir, "ca-chain.pem"), "nats", "tls", "ca_file")
+		assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
 	})
 
 	t.Run("preserves single-use token when bundled certs conflict under skip-overwrite", func(t *testing.T) {
@@ -250,8 +251,8 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		assert.Equal(t, "host-cert\n", string(certData))
 
 		scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
-		assertInstalledCredentials(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
-		assertInstalledCredentials(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
 		assert.FileExists(t, scopedCredsPath)
 	})
 
@@ -295,23 +296,32 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 }
 
 const (
-	legacyFlowggerSettings = `[output]
-nats_creds_file = "/etc/serviceradar/creds/nats.creds"`
 	flowggerSettings = `[output]
 nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 	otelSettings = `[nats]
-creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
-	legacyLauncherSettings = `[rules.nats]
-creds_file = "/etc/serviceradar/creds/nats.creds"`
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"
+[nats.tls]
+cert_file = "/etc/serviceradar/certs/collector.pem"
+key_file = "/etc/serviceradar/certs/collector-key.pem"
+ca_file = "/etc/serviceradar/certs/ca-chain.pem"
+[grpc_tls]
+cert_file = "/etc/serviceradar/certs/collector.pem"
+key_file = "/etc/serviceradar/certs/collector-key.pem"
+ca_file = "/etc/serviceradar/certs/ca-chain.pem"`
 	launcherSettings = `[rules.nats]
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 )
 
-func assertInstalledCredentials(t *testing.T, dir, name, want string, keys ...string) {
+func assertInstalledSetting(t *testing.T, dir, name, want string, keys ...string) {
 	t.Helper()
 	var doc map[string]any
-	_, err := toml.DecodeFile(filepath.Join(dir, name), &doc)
+	data, err := os.ReadFile(filepath.Join(dir, name))
 	require.NoError(t, err)
+	if filepath.Ext(name) == ".json" {
+		require.NoError(t, json.Unmarshal(data, &doc))
+	} else {
+		require.NoError(t, toml.Unmarshal(data, &doc))
+	}
 	var v any = doc
 	for _, key := range keys {
 		section, ok := v.(map[string]any)
@@ -319,7 +329,7 @@ func assertInstalledCredentials(t *testing.T, dir, name, want string, keys ...st
 		require.Contains(t, section, key, "missing setting in %s", name)
 		v = section[key]
 	}
-	assert.Equal(t, want, v, "credential location for %s", name)
+	assert.Equal(t, want, v, "setting %v in %s", keys, name)
 }
 
 func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.T) {
@@ -331,8 +341,8 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	credsDir := filepath.Join(dir, "creds")
 
 	bundle := buildCollectorTarball(t, map[string]string{
-		"config/flowgger.toml":      legacyFlowggerSettings,
-		"config/log-collector.toml": legacyLauncherSettings,
+		"config/flowgger.toml":      flowggerSettings,
+		"config/log-collector.toml": launcherSettings,
 		"certs/collector.pem":       "cert",
 		"certs/collector-key.pem":   "key",
 		"certs/ca-chain.pem":        "ca",
@@ -364,18 +374,8 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	assert.Equal(t, "collector-creds", string(creds))
 	assert.False(t, fileExists(filepath.Join(credsDir, "nats.creds")))
 
-	assertInstalledCredentials(t, configDir, "flowgger.toml", scopedCredsPath, "output", "nats_creds_file")
-	assertInstalledCredentials(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
-
-	for _, sample := range []string{
-		legacyFlowggerSettings,
-		legacyLauncherSettings,
-		`{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`,
-	} {
-		rewritten := string(normalizeCollectorCredsPath([]byte(sample), collectorCredsPath))
-		assert.Contains(t, rewritten, collectorCredsPath)
-		assert.NotContains(t, rewritten, legacySharedNATSCredsPath)
-	}
+	assertInstalledSetting(t, configDir, "flowgger.toml", scopedCredsPath, "output", "nats_creds_file")
+	assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
 }
 
 func TestParseCollectorTokenRequiresHTTPS(t *testing.T) {

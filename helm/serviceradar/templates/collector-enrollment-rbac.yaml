@@ -1,0 +1,44 @@
+{{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+{{- $coreVals := default (dict) .Values.core -}}
+{{- $webVals := default (dict) .Values.webNg -}}
+{{- $coreEnabled := or (not (hasKey $coreVals "enabled")) $coreVals.enabled -}}
+{{- $webEnabled := or (not (hasKey $webVals "enabled")) $webVals.enabled -}}
+{{- if or $coreEnabled $webEnabled }}
+{{- $roleName := printf "serviceradar-core-tokenreview-%s" .Release.Namespace -}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $roleName }}
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: collector-enrollment
+rules:
+- apiGroups: ["authentication.k8s.io"]
+  resources: ["tokenreviews"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $roleName }}
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: collector-enrollment
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $roleName }}
+subjects:
+{{- if $coreEnabled }}
+- kind: ServiceAccount
+  name: {{ include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "core") }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if $webEnabled }}
+- kind: ServiceAccount
+  name: {{ include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "webNg") }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}

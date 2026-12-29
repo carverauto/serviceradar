@@ -167,3 +167,66 @@ impl Broker {
         Ok((broker, tls, other_ca.pem().into_bytes()))
     }
 }
+
+#[allow(dead_code)]
+pub async fn mock_handshake(sock: &mut tokio::net::TcpStream, max_payload: usize) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let info = format!("INFO {{\"headers\":true,\"max_payload\":{max_payload}}}\r\n");
+    sock.write_all(info.as_bytes()).await?;
+    let mut buf = [0u8; 4096];
+    let mut acc = Vec::new();
+    loop {
+        let n = sock.read(&mut buf).await?;
+        if n == 0 {
+            anyhow::bail!("client disconnected during mock handshake");
+        }
+        acc.extend_from_slice(&buf[..n]);
+        if acc.windows(6).any(|w| w == b"PING\r\n") {
+            sock.write_all(b"PONG\r\n").await?;
+            return Ok(());
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub async fn read_hpub_replies(
+    sock: &mut tokio::net::TcpStream,
+    expected: usize,
+) -> Result<Vec<Vec<u8>>> {
+    use tokio::io::AsyncReadExt;
+    let mut replies = Vec::with_capacity(expected);
+    let mut buf = [0u8; 4096];
+    let mut acc = Vec::new();
+    while replies.len() < expected {
+        let n = sock.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        acc.extend_from_slice(&buf[..n]);
+        let mut cursor = 0;
+        while let Some(pos) = acc[cursor..].windows(2).position(|w| w == b"\r\n") {
+            let line = &acc[cursor..cursor + pos];
+            if line.starts_with(b"HPUB ") {
+                let parts: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+                replies.push(parts[2].to_vec());
+            }
+            cursor += pos + 2;
+        }
+        acc.drain(..cursor);
+    }
+    Ok(replies)
+}
+
+#[allow(dead_code)]
+pub async fn send_ack(sock: &mut tokio::net::TcpStream, reply: &[u8], seq: u64) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let body = format!("{{\"stream\":\"metrics\",\"seq\":{seq}}}");
+    let msg = format!(
+        "MSG {} 1 {}\r\n{}\r\n",
+        std::str::from_utf8(reply)?,
+        body.len(),
+        body
+    );
+    sock.write_all(msg.as_bytes()).await?;
+    Ok(())
+}

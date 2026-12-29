@@ -1564,15 +1564,14 @@ async fn run_worker(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_empty();
-            if pending_cmd.is_some() || queue_non_empty {
-                if let Some(q_earliest) =
+            if (pending_cmd.is_some() || queue_non_empty)
+                && let Some(q_earliest) =
                     reap_queued_items(&shared, &mut pending_cmd, &mut reap_buf, now)
-                {
-                    earliest = Some(match earliest {
-                        Some(prev) => prev.min(q_earliest),
-                        None => q_earliest,
-                    });
-                }
+            {
+                earliest = Some(match earliest {
+                    Some(prev) => prev.min(q_earliest),
+                    None => q_earliest,
+                });
             }
             if pending_cmd.is_some() && active_indices.is_empty() {
                 pub_ref.release_idle();

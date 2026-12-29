@@ -5,9 +5,8 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
   alias ServiceRadar.EventWriter.Config.Sizing
   alias ServiceRadar.EventWriter.Config.Streams
 
-  # Durables earlier releases created that nothing consumes any more. The shared
-  # pipeline deletes them once its own consumers are ready, so they do not sit
-  # on the server as dead state with an ever-growing pending count.
+  # The reconciler removes unused durables after provisioning to prevent
+  # pending counts from growing on consumers that no longer have a reader.
   @retired_consumers [
     # Core's standalone log promotion consumer. The LOGS consumer already
     # promotes every log on the same stream, so the two promoted each processed
@@ -17,8 +16,6 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
     %{stream_name: "events", consumer_name: "db-event-writer"},
     # The retired zen rules engine; the LOGS consumer reads its logs.* subjects.
     %{stream_name: "events", consumer_name: "zen-consumer"},
-    # EventWriter's former FLOW_ATTRIBUTION stream config; EVENTS now reads
-    # events.flow.attribution and routes it to the :flow_attribution batcher.
     %{stream_name: "events", consumer_name: "serviceradar-event-writer-flow-attribution"},
     %{stream_name: "events", consumer_name: "serviceradar-event-writer-bmp-causal"}
   ]
@@ -73,7 +70,6 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
       :subject,
       :processor,
       :allow_stream_fallback,
-      :batch_size,
       :stream_retention,
       :stream_storage,
       :stream_discard,
@@ -135,7 +131,6 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
       :subject,
       :processor,
       :allow_stream_fallback,
-      :batch_size,
       :stream_retention,
       :stream_storage,
       :stream_discard,
@@ -153,18 +148,10 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
   @doc false
   def assert_no_canonical_consumer_collisions!(streams, consumer_base)
       when is_list(streams) and is_binary(consumer_base) do
-    # Durables are per JetStream stream: entries on different streams may
-    # intentionally share durable_source_name so a pre-existing ACK cursor resumes.
     streams
     |> Enum.group_by(&Sizing.jetstream_stream_name/1)
     |> Enum.each(fn {js_stream, group} ->
-      durables =
-        Enum.map(group, fn stream ->
-          key = Map.get(stream, :durable_source_name) || stream.name
-          Sizing.durable_name(consumer_base, key)
-        end)
-
-      # Private functions
+      durables = Enum.map(group, &Sizing.durable_name(consumer_base, &1.name))
 
       if length(durables) != length(Enum.uniq(durables)) do
         raise ArgumentError,
@@ -172,7 +159,6 @@ defmodule ServiceRadar.EventWriter.Config.Validation do
       end
     end)
 
-    # Pull inboxes are connection-global (one Gnat per producer).
     pull_keys =
       Enum.map(streams, fn stream ->
         suffix =

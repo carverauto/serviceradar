@@ -18,7 +18,7 @@ use std::{
 };
 
 use anyhow::Result;
-use broker::Broker;
+use broker::{Broker, mock_handshake, read_hpub_replies, send_ack};
 use jetstream_push::{
     INLINE_PAYLOAD_LIMIT, IngressIdGenerator, PublishError, PublishTicket, Publisher,
     PublisherConfig,
@@ -165,63 +165,66 @@ async fn local_set_coalescing_publish_slice_and_owner_handoff() -> Result<()> {
     Ok(())
 }
 
-async fn mock_handshake(sock: &mut tokio::net::TcpStream, max_payload: usize) -> Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let info = format!("INFO {{\"headers\":true,\"max_payload\":{max_payload}}}\r\n");
-    sock.write_all(info.as_bytes()).await?;
-    let mut buf = [0u8; 4096];
-    let mut acc = Vec::new();
-    loop {
-        let n = sock.read(&mut buf).await?;
-        if n == 0 {
-            anyhow::bail!("client disconnected during mock handshake");
-        }
-        acc.extend_from_slice(&buf[..n]);
-        if acc.windows(6).any(|w| w == b"PING\r\n") {
-            sock.write_all(b"PONG\r\n").await?;
-            return Ok(());
-        }
-    }
-}
+#[tokio::test]
+async fn clone_cancel_wakes_parked_wait_ack_for_non_owner_and_owner() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    use tokio::{net::TcpListener, sync::oneshot};
 
-async fn read_hpub_replies(
-    sock: &mut tokio::net::TcpStream,
-    expected: usize,
-) -> Result<Vec<Vec<u8>>> {
-    use tokio::io::AsyncReadExt;
-    let mut replies = Vec::with_capacity(expected);
-    let mut buf = [0u8; 4096];
-    let mut acc = Vec::new();
-    while replies.len() < expected {
-        let n = sock.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        acc.extend_from_slice(&buf[..n]);
-        let mut cursor = 0;
-        while let Some(pos) = acc[cursor..].windows(2).position(|w| w == b"\r\n") {
-            let line = &acc[cursor..cursor + pos];
-            if line.starts_with(b"HPUB ") {
-                let parts: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
-                replies.push(parts[2].to_vec());
-            }
-            cursor += pos + 2;
-        }
-        acc.drain(..cursor);
-    }
-    Ok(replies)
-}
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let (flushed_tx, flushed_rx) = oneshot::channel::<()>();
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let mut cfg = PublisherConfig::plain(listener.local_addr()?);
+    cfg.ack_timeout = Duration::from_secs(10);
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await?;
+        mock_handshake(&mut sock, 1_048_576).await?;
+        let replies = read_hpub_replies(&mut sock, 3).await?;
+        let _ = flushed_tx.send(());
+        let _ = release_rx.await;
+        send_ack(&mut sock, &replies[2], 3).await
+    });
 
-async fn send_ack(sock: &mut tokio::net::TcpStream, reply: &[u8], seq: u64) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let body = format!("{{\"stream\":\"metrics\",\"seq\":{seq}}}");
-    let msg = format!(
-        "MSG {} 1 {}\r\n{}\r\n",
-        std::str::from_utf8(reply)?,
-        body.len(),
-        body
-    );
-    sock.write_all(msg.as_bytes()).await?;
+    let publisher = Publisher::connect(cfg).await?;
+    let payload = [0x66u8; 16];
+    let t1 = publisher.enqueue_slice(b"metrics.v1.x", b"metrics", None, b"x1", &payload)?;
+    let t2 = publisher.enqueue_slice(b"metrics.v1.x", b"metrics", None, b"x2", &payload)?;
+    let t3 = publisher.enqueue_slice(b"metrics.v1.x", b"metrics", None, b"x3", &payload)?;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (p1, p2, p3) = (publisher.clone(), publisher.clone(), publisher.clone());
+            let polled_t2 = Rc::new(Cell::new(false));
+            let flag = polled_t2.clone();
+            let h1 = tokio::task::spawn_local(async move { p1.wait_ack(t1).await });
+            let h2 = tokio::task::spawn_local(async move {
+                flag.set(true);
+                p2.wait_ack(t2).await
+            });
+            let h3 = tokio::task::spawn_local(async move { p3.wait_ack(t3).await });
+
+            timeout(Duration::from_secs(2), flushed_rx).await??;
+            tokio::task::yield_now().await;
+            assert!(polled_t2.get());
+
+            publisher.clone().cancel(t2);
+            assert!(matches!(
+                timeout(Duration::from_millis(500), h2).await??,
+                Err(PublishError::UnexpectedAck)
+            ));
+            publisher.clone().cancel(t1);
+            assert!(matches!(
+                timeout(Duration::from_millis(500), h1).await??,
+                Err(PublishError::UnexpectedAck)
+            ));
+
+            let _ = release_tx.send(());
+            assert_eq!(timeout(Duration::from_secs(2), h3).await???.sequence, 3);
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+
+    server.await??;
+    assert_eq!(publisher.in_flight(), 0);
     Ok(())
 }
 
@@ -309,27 +312,16 @@ async fn wait_capacity_preserves_single_io_owner_and_wakes_concurrent_waiters() 
         }
     })
     .await?;
-    assert!(
-        timeout(Duration::from_secs(2), publisher.wait_ack(t1))
-            .await??
-            .sequence
-            > 0
-    );
-    assert!(
-        timeout(Duration::from_secs(2), publisher.wait_ack(t2))
-            .await??
-            .sequence
-            > 0
-    );
-    assert!(cap_a_hits.0.load(Ordering::Relaxed) >= 1);
-    assert!(cap_b_hits.0.load(Ordering::Relaxed) >= 1);
+    let a1 = timeout(Duration::from_secs(2), publisher.wait_ack(t1)).await??;
+    let a2 = timeout(Duration::from_secs(2), publisher.wait_ack(t2)).await??;
+    assert!(a1.sequence > 0 && a2.sequence > 0);
+    assert!(cap_a_hits.0.load(Ordering::Relaxed) >= 1 && cap_b_hits.0.load(Ordering::Relaxed) >= 1);
     assert!(matches!(
-        cap_a.as_mut().poll(&mut cap_a_cx),
-        Poll::Ready(Ok(()))
-    ));
-    assert!(matches!(
-        cap_b.as_mut().poll(&mut cap_b_cx),
-        Poll::Ready(Ok(()))
+        (
+            cap_a.as_mut().poll(&mut cap_a_cx),
+            cap_b.as_mut().poll(&mut cap_b_cx)
+        ),
+        (Poll::Ready(Ok(())), Poll::Ready(Ok(())))
     ));
     let _ = done_tx.send(());
     server.await??;

@@ -6,10 +6,11 @@
 # consumer of the resulting upstream current-state data.
 id: workload-identity
 name: Workload Identity
-version: 0.1.13
+version: 0.1.15
 description: >-
   Node-local CRI/container workload metadata collector for Kubernetes pod,
-  namespace, container, image, and runtime identity enrichment.
+  namespace, container, image, and runtime identity enrichment. Docker
+  status mode can also collect resource usage for running containers.
 
 kind: native
 delivery: pushed-artifact

@@ -10,24 +10,29 @@ use ed25519_dalek::{Signer, SigningKey};
 use super::{ProtocolError, json::write_json_escaped};
 use crate::client::AuthConfig;
 
-/// Encodes a NATS `CONNECT {...}\r\n` command into `buf`.
+/// Appends one NATS `CONNECT {...}\r\n` command to `buf`.
+/// On error the buffer is unchanged and can be reused for a retry.
 pub fn write_connect(
     buf: &mut BytesMut,
     auth: &AuthConfig,
     nonce: Option<&str>,
 ) -> Result<(), ProtocolError> {
+    let sig_b64;
+    let creds = match auth {
+        AuthConfig::None => None,
+        AuthConfig::Creds { jwt, seed } => {
+            let nonce = nonce.ok_or(ProtocolError::MissingNonce)?;
+            sig_b64 = sign_nonce(seed, nonce)?;
+            let sig_str = std::str::from_utf8(&sig_b64).map_err(|_| ProtocolError::InvalidCreds)?;
+            Some((jwt.as_str(), sig_str))
+        }
+    };
     buf.extend_from_slice(
         br#"CONNECT {"verbose":false,"pedantic":false,"tls_required":false,"headers":true,"no_responders":true,"protocol":1,"lang":"rust","version":"0.1.0""#,
     );
-    match auth {
-        AuthConfig::None => {}
-        AuthConfig::Creds { jwt, seed } => {
-            let nonce = nonce.ok_or(ProtocolError::MissingNonce)?;
-            let sig_b64 = sign_nonce(seed, nonce)?;
-            write_kv(buf, b"jwt", jwt);
-            let sig_str = std::str::from_utf8(&sig_b64).map_err(|_| ProtocolError::InvalidCreds)?;
-            write_kv(buf, b"sig", sig_str);
-        }
+    if let Some((jwt, sig_str)) = creds {
+        write_kv(buf, b"jwt", jwt);
+        write_kv(buf, b"sig", sig_str);
     }
     buf.extend_from_slice(b"}\r\n");
     Ok(())
@@ -149,26 +154,49 @@ mod tests {
             write_connect(&mut buf, &auth, None),
             Err(ProtocolError::MissingNonce)
         );
+        assert!(buf.is_empty());
+        assert_eq!(
+            write_connect(
+                &mut buf,
+                &AuthConfig::Creds {
+                    jwt: "j".into(),
+                    seed: RFC8032_TEST1_BAD_CRC_SEED.into(),
+                },
+                Some(nonce)
+            ),
+            Err(ProtocolError::InvalidCreds)
+        );
+        assert!(buf.is_empty());
         write_connect(&mut buf, &auth, Some(nonce)).unwrap();
         let line = std::str::from_utf8(&buf).unwrap();
-        let sig_start = line.find("\"sig\":\"").unwrap() + 7;
-        let sig_end = line[sig_start..].find('"').unwrap() + sig_start;
-        let sig_bytes = URL_SAFE_NO_PAD.decode(&line[sig_start..sig_end]).unwrap();
+        let json_str = line
+            .strip_prefix("CONNECT ")
+            .and_then(|s| s.strip_suffix("\r\n"))
+            .expect("single CONNECT command");
+        let parsed: serde_json::Value = serde_json::from_str(json_str).unwrap();
+        assert_eq!(parsed["jwt"], "synthetic.jwt.token");
+        assert_eq!(parsed["headers"], true);
+        assert_eq!(parsed["no_responders"], true);
+        assert!(parsed.get("no_echo").is_none());
+        let sig_b64 = parsed["sig"].as_str().unwrap();
+        let sig_bytes = URL_SAFE_NO_PAD.decode(sig_b64).unwrap();
         let sig = Signature::from_slice(&sig_bytes).unwrap();
         let verifying_key = VerifyingKey::from_bytes(&RFC8032_TEST1_PUBLIC_KEY).unwrap();
         verifying_key.verify(nonce.as_bytes(), &sig).unwrap();
 
-        assert!(!line.contains("no_echo"));
-
         let invalid_seeds = [
             RFC8032_TEST1_BAD_CRC_SEED.to_owned(),
             format!("{RFC8032_TEST1_USER_SEED}======"),
-            format!("{}={}", &RFC8032_TEST1_USER_SEED[..10], &RFC8032_TEST1_USER_SEED[10..]),
+            format!(
+                "{}={}",
+                &RFC8032_TEST1_USER_SEED[..10],
+                &RFC8032_TEST1_USER_SEED[10..]
+            ),
             format!("{}B", &RFC8032_TEST1_USER_SEED[..57]),
             format!("{RFC8032_TEST1_USER_SEED}A"),
         ];
         for bad_seed in invalid_seeds {
-            let mut bad_buf = BytesMut::new();
+            let mut bad_buf = BytesMut::from("KEEP");
             assert_eq!(
                 write_connect(
                     &mut bad_buf,
@@ -180,6 +208,7 @@ mod tests {
                 ),
                 Err(ProtocolError::InvalidCreds)
             );
+            assert_eq!(&bad_buf[..], b"KEEP");
         }
     }
 }

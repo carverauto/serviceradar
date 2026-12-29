@@ -28,6 +28,124 @@ pub fn fingerprint_tls_client_hello(payload: &[u8]) -> Option<String> {
     parse_tls_client_hello(payload).map(|client_hello| fingerprint(&client_hello))
 }
 
+/// Returns `true` when `payload` is a TLS ClientHello record whose ALPN
+/// extension (`0x0010`) includes `target` anywhere in its protocol list.
+pub fn tls_client_hello_has_alpn(payload: &[u8], target: &[u8]) -> bool {
+    if target.is_empty() {
+        return false;
+    }
+    let Some(hello) = parse_borrowed_client_hello(payload) else {
+        return false;
+    };
+    let mut matched = false;
+    walk_client_hello_extensions(hello.extensions, |extension_type, extension_data| {
+        if extension_type == EXT_ALPN {
+            matched = alpn_list_contains(extension_data, target);
+        }
+    })
+    .is_some()
+        && matched
+}
+
+struct BorrowedClientHello<'a> {
+    protocol_version: u16,
+    cipher_suites: &'a [u8],
+    extensions: &'a [u8],
+}
+
+fn parse_borrowed_client_hello(payload: &[u8]) -> Option<BorrowedClientHello<'_>> {
+    if payload.len() < 9
+        || payload[0] != 0x16
+        || payload[1] != 0x03
+        || !(0x00..=0x04).contains(&payload[2])
+        || payload[5] != 0x01
+    {
+        return None;
+    }
+
+    let record_len = u16::from_be_bytes([payload[3], payload[4]]) as usize;
+    let record_end = 5usize.checked_add(record_len)?;
+    if record_len < 4 || payload.len() < record_end {
+        return None;
+    }
+
+    let handshake_len =
+        ((payload[6] as usize) << 16) | ((payload[7] as usize) << 8) | payload[8] as usize;
+    let handshake_end = 9usize.checked_add(handshake_len)?;
+    if handshake_len < 38 || handshake_end > record_end {
+        return None;
+    }
+
+    let protocol_version = u16::from_be_bytes([payload[9], payload[10]]);
+    let mut offset = 11 + 32;
+
+    let session_len = usize::from(*payload.get(offset)?);
+    offset = offset.checked_add(1 + session_len)?;
+    if offset + 2 > handshake_end {
+        return None;
+    }
+
+    let cipher_len = u16::from_be_bytes([payload[offset], payload[offset + 1]]) as usize;
+    offset += 2;
+    let cipher_end = offset.checked_add(cipher_len)?;
+    if cipher_len & 1 != 0 || cipher_end > handshake_end {
+        return None;
+    }
+    let cipher_suites = &payload[offset..cipher_end];
+    offset = cipher_end;
+
+    let compression_len = usize::from(*payload.get(offset)?);
+    offset = offset.checked_add(1 + compression_len)?;
+    if offset == handshake_end {
+        return Some(BorrowedClientHello {
+            protocol_version,
+            cipher_suites,
+            extensions: &[],
+        });
+    }
+    if offset + 2 > handshake_end {
+        return None;
+    }
+
+    let extensions_len = u16::from_be_bytes([payload[offset], payload[offset + 1]]) as usize;
+    offset += 2;
+    let extensions_end = offset.checked_add(extensions_len)?;
+    if extensions_end > handshake_end {
+        return None;
+    }
+
+    Some(BorrowedClientHello {
+        protocol_version,
+        cipher_suites,
+        extensions: &payload[offset..extensions_end],
+    })
+}
+
+fn walk_client_hello_extensions<'a>(
+    extensions: &'a [u8],
+    mut visitor: impl FnMut(u16, &'a [u8]),
+) -> Option<()> {
+    let mut offset = 0usize;
+    while offset + 4 <= extensions.len() {
+        let extension_type = u16::from_be_bytes([extensions[offset], extensions[offset + 1]]);
+        let extension_len =
+            u16::from_be_bytes([extensions[offset + 2], extensions[offset + 3]]) as usize;
+        offset += 4;
+        let extension_end = offset.checked_add(extension_len)?;
+        if extension_end > extensions.len() {
+            return None;
+        }
+        visitor(extension_type, &extensions[offset..extension_end]);
+        offset = extension_end;
+    }
+
+    if offset != extensions.len() {
+        return None;
+    }
+
+    Some(())
+}
+
 pub fn fingerprint(client_hello: &Ja4ClientHello) -> String {
     let ciphers = filtered_sorted(client_hello.cipher_suites.iter().copied());
     let extensions = filtered_extensions_for_count(&client_hello.extensions);
@@ -59,67 +177,14 @@ pub fn fingerprint(client_hello: &Ja4ClientHello) -> String {
 }
 
 pub fn parse_tls_client_hello(payload: &[u8]) -> Option<Ja4ClientHello> {
-    if payload.len() < 9 || payload[0] != 0x16 || payload[5] != 0x01 {
-        return None;
-    }
-    let record_len = u16::from_be_bytes([payload[3], payload[4]]) as usize;
-    if payload.len() < 5 + record_len {
-        return None;
-    }
-
-    let handshake_len =
-        ((payload[6] as usize) << 16) | ((payload[7] as usize) << 8) | payload[8] as usize;
-    let handshake_end = 9usize.checked_add(handshake_len)?;
-    if handshake_len < 38 || handshake_end > payload.len() {
-        return None;
-    }
-
-    let protocol_version = u16::from_be_bytes([payload[9], payload[10]]);
-    let mut offset = 11 + 32;
-
-    let session_len = usize::from(*payload.get(offset)?);
-    offset = offset.checked_add(1 + session_len)?;
-    if offset + 2 > handshake_end {
-        return None;
-    }
-
-    let cipher_len = u16::from_be_bytes([payload[offset], payload[offset + 1]]) as usize;
-    offset += 2;
-    if cipher_len & 1 != 0 || offset + cipher_len > handshake_end {
-        return None;
-    }
-    let cipher_suites = payload[offset..offset + cipher_len]
+    let hello = parse_borrowed_client_hello(payload)?;
+    let cipher_suites = hello
+        .cipher_suites
         .as_chunks::<2>()
         .0
         .iter()
         .map(|chunk| u16::from_be_bytes(*chunk))
         .collect::<Vec<_>>();
-    offset += cipher_len;
-
-    let compression_len = usize::from(*payload.get(offset)?);
-    offset = offset.checked_add(1 + compression_len)?;
-    if offset == handshake_end {
-        return Some(Ja4ClientHello {
-            transport: Ja4Transport::TlsOverTcp,
-            protocol_version,
-            supported_versions: Vec::new(),
-            has_sni: false,
-            cipher_suites,
-            extensions: Vec::new(),
-            signature_algorithms: Vec::new(),
-            alpn_first_value: None,
-        });
-    }
-    if offset + 2 > handshake_end {
-        return None;
-    }
-
-    let extensions_len = u16::from_be_bytes([payload[offset], payload[offset + 1]]) as usize;
-    offset += 2;
-    let extensions_end = offset.checked_add(extensions_len)?;
-    if extensions_end > handshake_end {
-        return None;
-    }
 
     let mut extensions = Vec::new();
     let mut supported_versions = Vec::new();
@@ -127,16 +192,7 @@ pub fn parse_tls_client_hello(payload: &[u8]) -> Option<Ja4ClientHello> {
     let mut alpn_first_value = None;
     let mut has_sni = false;
 
-    while offset + 4 <= extensions_end {
-        let extension_type = u16::from_be_bytes([payload[offset], payload[offset + 1]]);
-        let extension_len = u16::from_be_bytes([payload[offset + 2], payload[offset + 3]]) as usize;
-        offset += 4;
-        let extension_end = offset.checked_add(extension_len)?;
-        if extension_end > extensions_end {
-            return None;
-        }
-
-        let extension_data = &payload[offset..extension_end];
+    walk_client_hello_extensions(hello.extensions, |extension_type, extension_data| {
         extensions.push(extension_type);
         match extension_type {
             EXT_SNI => has_sni = true,
@@ -151,17 +207,11 @@ pub fn parse_tls_client_hello(payload: &[u8]) -> Option<Ja4ClientHello> {
             }
             _ => {}
         }
-
-        offset = extension_end;
-    }
-
-    if offset != extensions_end {
-        return None;
-    }
+    })?;
 
     Some(Ja4ClientHello {
         transport: Ja4Transport::TlsOverTcp,
-        protocol_version,
+        protocol_version: hello.protocol_version,
         supported_versions,
         has_sni,
         cipher_suites,
@@ -285,19 +335,50 @@ fn is_grease(value: u16) -> bool {
     value & 0x0f0f == 0x0a0a && ((value >> 8) as u8) == (value as u8)
 }
 
+fn alpn_list_contains(data: &[u8], target: &[u8]) -> bool {
+    let mut matched = false;
+    visit_alpn_protocols(data, |protocol| {
+        if protocol == target {
+            matched = true;
+        }
+    }) && matched
+}
+
 fn parse_first_alpn(data: &[u8]) -> Option<&[u8]> {
-    if data.len() < 3 {
+    let mut first = None;
+    if !visit_alpn_protocols(data, |protocol| {
+        if first.is_none() {
+            first = Some(protocol);
+        }
+    }) {
         return None;
+    }
+    first
+}
+
+fn visit_alpn_protocols<'a>(data: &'a [u8], mut visitor: impl FnMut(&'a [u8])) -> bool {
+    if data.len() < 3 {
+        return false;
     }
     let list_len = u16::from_be_bytes([data[0], data[1]]) as usize;
-    if data.len() < 2 + list_len || list_len == 0 {
-        return None;
+    if list_len == 0 || 2 + list_len != data.len() {
+        return false;
     }
-    let value_len = usize::from(data[2]);
-    if value_len == 0 || data.len() < 3 + value_len {
-        return None;
+    let list = &data[2..2 + list_len];
+    let mut offset = 0usize;
+    while offset < list.len() {
+        let name_len = usize::from(list[offset]);
+        offset += 1;
+        let Some(end) = offset.checked_add(name_len) else {
+            return false;
+        };
+        if name_len == 0 || end > list.len() {
+            return false;
+        }
+        visitor(&list[offset..end]);
+        offset = end;
     }
-    Some(&data[3..3 + value_len])
+    true
 }
 
 fn parse_u16_list(data: &[u8], length_prefix_bytes: usize) -> Vec<u16> {
@@ -341,7 +422,10 @@ fn strip_length_prefix(data: &[u8], length_prefix_bytes: usize) -> Option<&[u8]>
 
 #[cfg(test)]
 mod tests {
-    use super::{Ja4ClientHello, Ja4Transport, fingerprint, fingerprint_tls_client_hello};
+    use super::{
+        Ja4ClientHello, Ja4Transport, fingerprint, fingerprint_tls_client_hello,
+        parse_tls_client_hello, tls_client_hello_has_alpn,
+    };
 
     #[test]
     fn matches_foxio_reference_vector() {
@@ -403,6 +487,85 @@ mod tests {
                 alpn_first_value: Some(b"h2".to_vec()),
             })
         );
+    }
+
+    #[test]
+    fn checks_full_alpn_protocol_list_and_rejects_malformed_alpn() {
+        let multi = tls_client_hello_with_alpn(&[b"http/1.1", b"h2"]);
+        assert!(tls_client_hello_has_alpn(&multi, b"h2"));
+        assert!(tls_client_hello_has_alpn(&multi, b"http/1.1"));
+        assert!(!tls_client_hello_has_alpn(&multi, b"spdy/3.1"));
+
+        let http1_only = tls_client_hello_with_alpn(&[b"http/1.1"]);
+        assert!(!tls_client_hello_has_alpn(&http1_only, b"h2"));
+
+        // Truncated ALPN entry length must be rejected cleanly.
+        let malformed = tls_client_hello_with_raw_alpn(&[0x00, 0x04, 0x02, b'h', b'2']);
+        assert!(!tls_client_hello_has_alpn(&malformed, b"h2"));
+
+        let truncated_trailing = tls_client_hello_with_raw_alpn_and_trailing(
+            &[0x00, 0x03, 0x02, b'h', b'2'],
+            &[0x00, 0x2b, 0x00, 0x04, 0x02],
+        );
+        assert!(parse_tls_client_hello(&truncated_trailing).is_none());
+        assert!(!tls_client_hello_has_alpn(&truncated_trailing, b"h2"));
+
+        let leftover_trailing = tls_client_hello_with_raw_alpn_and_trailing(
+            &[0x00, 0x03, 0x02, b'h', b'2'],
+            &[0x00, 0x2b],
+        );
+        assert!(parse_tls_client_hello(&leftover_trailing).is_none());
+        assert!(!tls_client_hello_has_alpn(&leftover_trailing, b"h2"));
+    }
+
+    fn tls_client_hello_with_alpn(protocols: &[&[u8]]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for protocol in protocols {
+            list.push(protocol.len() as u8);
+            list.extend_from_slice(protocol);
+        }
+        let mut alpn = Vec::with_capacity(2 + list.len());
+        alpn.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        alpn.extend_from_slice(&list);
+        tls_client_hello_with_raw_alpn(&alpn)
+    }
+
+    fn tls_client_hello_with_raw_alpn(alpn_ext_data: &[u8]) -> Vec<u8> {
+        tls_client_hello_with_raw_alpn_and_trailing(alpn_ext_data, &[])
+    }
+
+    fn tls_client_hello_with_raw_alpn_and_trailing(
+        alpn_ext_data: &[u8],
+        trailing_extensions_bytes: &[u8],
+    ) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x0303u16.to_be_bytes());
+        body.extend_from_slice(&[0u8; 32]);
+        body.push(0);
+        body.extend_from_slice(&2u16.to_be_bytes());
+        body.extend_from_slice(&0x1301u16.to_be_bytes());
+        body.push(1);
+        body.push(0);
+
+        let mut extensions = Vec::new();
+        push_extension(&mut extensions, 0x0010, alpn_ext_data);
+        extensions.extend_from_slice(trailing_extensions_bytes);
+        body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+        body.extend_from_slice(&extensions);
+
+        let mut handshake = vec![0x01];
+        let len = body.len() as u32;
+        handshake.extend_from_slice(&[
+            ((len >> 16) & 0xff) as u8,
+            ((len >> 8) & 0xff) as u8,
+            (len & 0xff) as u8,
+        ]);
+        handshake.extend_from_slice(&body);
+
+        let mut record = vec![0x16, 0x03, 0x03];
+        record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+        record.extend_from_slice(&handshake);
+        record
     }
 
     fn tls_client_hello_record() -> Vec<u8> {

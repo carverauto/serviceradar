@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetricSectionComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  import ServiceRadarWebNGWeb.DeviceLive.WorkloadComponents, only: [workload_table: 1]
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
   import ServiceRadarWebNGWeb.SRQLComponents, only: [srql_results_table: 1]
 
@@ -117,24 +118,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetricSectionComponents do
         </div>
 
         <div :if={is_nil(section.error)}>
-          <%= if section.key == "processes" do %>
-            <.srql_results_table
-              id={"device-#{@device_uid}-processes"}
-              rows={Map.get(section, :rows, [])}
-              columns={["process", "pid", "cpu_pct", "memory_pct"]}
-              container={false}
-              timezone={@timezone}
-              empty_message="No process metrics yet."
-            />
-          <% else %>
-            <%= for {panel, idx} <- Enum.with_index(section.panels) do %>
-              <.live_component
-                module={panel.plugin}
-                id={"device-#{@device_uid}-#{section.key}-#{panel.id}-#{idx}"}
-                title={Map.get(panel, :title) || section.title}
-                panel_assigns={panel_assigns(panel, @chart_focus, @timezone, @time_range)}
+          <%= cond do %>
+            <% section.key == "workloads" -> %>
+              <.workload_table rows={section.rows} device_uid={@device_uid} timezone={@timezone} />
+            <% section.key == "processes" -> %>
+              <.srql_results_table
+                id={"device-#{@device_uid}-processes"}
+                rows={Map.get(section, :rows, [])}
+                columns={["process", "pid", "cpu_pct", "memory_pct"]}
+                container={false}
+                timezone={@timezone}
+                empty_message="No process metrics yet."
               />
-            <% end %>
+            <% true -> %>
+              <%= for {panel, idx} <- Enum.with_index(section.panels) do %>
+                <.live_component
+                  module={panel.plugin}
+                  id={"device-#{@device_uid}-#{section.key}-#{panel.id}-#{idx}"}
+                  title={Map.get(panel, :title) || section.title}
+                  panel_assigns={panel_assigns(panel, @chart_focus, @timezone, @time_range)}
+                />
+              <% end %>
           <% end %>
         </div>
       </div>

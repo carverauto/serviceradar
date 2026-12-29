@@ -726,8 +726,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     activity = Map.get(event, "activity_name")
     log_name = Map.get(event, "log_name")
     log_level = Map.get(event, "log_level") || Map.get(event, "level")
-    actor_app = nested_string(event, ["actor", "app_name"])
-    actor_process = nested_string(event, ["actor", "process"])
+    actor_app = actor_app_name(event)
+    actor_process = actor_process_name(event)
 
     facts =
       [
@@ -931,7 +931,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   end
 
   defp event_context_facts(event) when is_map(event) do
-    actor = map_value(event, "actor") || %{}
     metadata = map_value(event, "metadata") || %{}
     unmapped = map_value(event, "unmapped") || %{}
     raw = map_value(event, "raw_data") || %{}
@@ -939,17 +938,17 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     base = [
       %{
         label: "Application",
-        value: nested_string(event, ["actor", "app_name"]) || map_value(actor, "app_name"),
+        value: actor_app_name(event),
         mono?: true
       },
       %{
         label: "Process",
-        value: nested_string(event, ["actor", "process"]) || map_value(actor, "process"),
+        value: actor_process_name(event),
         mono?: true
       },
       %{
         label: "Status",
-        value: Map.get(event, "status") || Map.get(event, "status_detail"),
+        value: scalar_from_maps([event], ["status", "status_detail"]),
         mono?: false
       },
       %{
@@ -1017,7 +1016,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       },
       %{
         label: "Trace",
-        value: Map.get(event, "trace_id") || nested_string(metadata, ["trace_id"]),
+        value: scalar_from_maps([event], ["trace_id"]) || nested_string(metadata, ["trace_id"]),
         mono?: true
       }
     ]
@@ -1031,11 +1030,27 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       |> Enum.reject(fn fact -> MapSet.member?(used_labels, fact.label) end)
 
     (base ++ extra)
-    |> Enum.reject(fn fact -> blank_value?(fact.value) end)
+    |> Enum.reject(fn fact -> not scalar_fact_value?(fact.value) or blank_value?(fact.value) end)
     |> Enum.uniq_by(fn fact -> {fact.label, to_string(fact.value)} end)
   end
 
   defp event_context_facts(_), do: []
+
+  defp actor_app_name(event) when is_map(event) do
+    nested_string(event, ["actor", "app_name"]) ||
+      scalar_from_maps([map_value(event, "actor")], ["app_name"])
+  end
+
+  defp actor_process_name(event) when is_map(event) do
+    nested_string(event, ["actor", "process", "name"]) ||
+      nested_string(event, ["actor", "process"]) ||
+      scalar_from_maps([map_value(event, "actor")], ["process"])
+  end
+
+  defp scalar_fact_value?(value) when is_binary(value) or is_number(value) or is_boolean(value), do: true
+
+  defp scalar_fact_value?(value) when is_atom(value) and not is_nil(value), do: true
+  defp scalar_fact_value?(_), do: false
 
   defp scalar_from_maps(maps, keys) when is_list(maps) and is_list(keys) do
     Enum.find_value(maps, fn
