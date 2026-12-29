@@ -222,7 +222,7 @@ pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> 
         ParsedRawPubAck::Error(err) => return Ok(PubAckResponse::Error(err)),
         ParsedRawPubAck::Ack(ack) => ack,
     };
-    if seq == 0 {
+    if ack.seq == 0 {
         return Err(ProtocolError::InvalidPubAck);
     }
     Ok(PubAckResponse::Ack(PubAck {

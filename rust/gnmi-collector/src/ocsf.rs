@@ -101,7 +101,7 @@ struct Event<'a> {
     replica_id: &'a str,
     device_uid: Option<&'a str>,
     endpoint: Option<&'a str>,
-    attrs: &'a [(String, String)],
+    attrs: &'a [(&'a str, &'a str)],
     time_ms: u64,
     class_uid: i32,
     activity_id: i32,
@@ -191,8 +191,8 @@ impl Event<'_> {
                         item.decimal("value", port.into());
                     });
                 }
-                for (k, v) in self.attrs {
-                    match k.as_str() {
+                for &(k, v) in self.attrs {
+                    match k {
                         "neighbor" | "ip" | "src_ip" | "dst_ip"
                             if v.parse::<std::net::IpAddr>().is_ok() =>
                         {
@@ -341,7 +341,7 @@ pub fn build_lifecycle_gap_event(
 
 /// Append one 4001 transition or 1008 WJH event, returning its JetStream message ID.
 #[allow(clippy::too_many_arguments)]
-pub fn build_notification_ocsf_event(
+pub fn build_notification_ocsf_event<K: AsRef<str>, V: AsRef<str>>(
     out: &mut Vec<u8>,
     pool_id: &str,
     replica_id: &str,
@@ -350,7 +350,7 @@ pub fn build_notification_ocsf_event(
     kind: OnChangeEventKind,
     timestamp_ns: u64,
     value: &str,
-    attrs: &[(String, String)],
+    attrs: &[(K, V)],
 ) -> Result<Uuid> {
     let (class_uid, activity_id, severity_id, status_id, prefix) = match kind {
         OnChangeEventKind::InterfaceOperStatus => {
@@ -384,6 +384,14 @@ pub fn build_notification_ocsf_event(
         attrs.len() <= MAX_EVENT_BYTES / 9,
         "gNMI attributes exceed event size limit"
     );
+    let mut orig_inline = [("", ""); crate::projection::MAX_POINT_ATTRS];
+    let mut orig_spill;
+    let orig: &mut [(&str, &str)] = if let Some(slots) = orig_inline.get_mut(..attrs.len()) {
+        slots
+    } else {
+        orig_spill = vec![("", ""); attrs.len()];
+        &mut orig_spill[..]
+    };
     let mut inline = [("", ""); crate::projection::MAX_POINT_ATTRS];
     let mut spill;
     let sorted = if let Some(slots) = inline.get_mut(..attrs.len()) {
@@ -392,9 +400,12 @@ pub fn build_notification_ocsf_event(
         spill = vec![("", ""); attrs.len()];
         &mut spill[..]
     };
-    for (dst, (key, value)) in sorted.iter_mut().zip(attrs) {
+    for ((orig_dst, dst), (key, value)) in orig.iter_mut().zip(sorted.iter_mut()).zip(attrs) {
+        let key = key.as_ref();
         ensure!(!key.is_empty(), "empty gNMI attribute key");
-        *dst = (key.as_str(), value.as_str());
+        let pair = (key, value.as_ref());
+        *orig_dst = pair;
+        *dst = pair;
     }
     sorted.sort_unstable_by_key(|(key, _)| *key);
     ensure!(
@@ -407,7 +418,7 @@ pub fn build_notification_ocsf_event(
         replica_id,
         device_uid: Some(device_uid),
         endpoint,
-        attrs,
+        attrs: orig,
         time_ms: ns_to_ms(timestamp_ns),
         class_uid,
         activity_id,

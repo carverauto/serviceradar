@@ -1263,6 +1263,13 @@ impl std::ops::Deref for SmallStr {
     }
 }
 
+impl AsRef<str> for SmallStr {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {

@@ -108,6 +108,16 @@ pub(super) async fn handle_dialout_arrival(
         return;
     }
     stop_active_target(active_targets, &arrival.device_uid).await;
+    let Ok(channel) = crate::dialout::attach_dialout_channel(
+        arrival.tunnel_io,
+        1 << 20,
+        4 << 20,
+    )
+    .await
+    else {
+        let _ = arrival.cancel_tx.send(true);
+        return;
+    };
     spawn_dialout_target_task(
         config,
         lease_mask,
@@ -117,7 +127,7 @@ pub(super) async fn handle_dialout_arrival(
         active_targets,
         desired,
         arrival.tunnel_target_id,
-        arrival.channel,
+        channel,
         arrival.cancel_tx,
     );
 }

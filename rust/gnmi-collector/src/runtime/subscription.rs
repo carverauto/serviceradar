@@ -310,6 +310,7 @@ pub(super) async fn drive_subscription_with_credentials(
                         timestamp_ns,
                         value,
                         attrs,
+                        attr_len,
                     }) => {
                         nats.events.emit(|out| {
                             build_notification_ocsf_event(
@@ -321,7 +322,7 @@ pub(super) async fn drive_subscription_with_credentials(
                                 kind,
                                 timestamp_ns,
                                 &value,
-                                &attrs,
+                                &attrs[..attr_len as usize],
                             )
                         });
                     }
