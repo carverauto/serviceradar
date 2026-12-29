@@ -154,8 +154,18 @@ impl Publisher {
         self.inner.borrow().slots.capacity()
     }
 
-    pub fn max_payload(&self) -> usize {
-        self.inner.borrow().max_payload()
+    /// Returns the raw `max_payload` advertised by the broker in `INFO`.
+    /// This limit covers both NATS `HPUB` headers and payload bytes; use
+    /// [`Self::max_payload_for`] for the usable payload ceiling.
+    pub fn broker_max_payload(&self) -> Option<usize> {
+        self.inner.borrow().broker_max_payload()
+    }
+
+    /// Returns the maximum usable payload byte length for a publish with
+    /// `stream_len` and `msg_id_len`, accounting for `PublisherConfig::max_payload_bytes`
+    /// and the broker's `INFO.max_payload` minus the exact `HPUB` header size.
+    pub fn max_payload_for(&self, stream_len: usize, msg_id_len: usize) -> usize {
+        self.inner.borrow().max_payload_for(stream_len, msg_id_len)
     }
 
     pub fn ack_timeout(&self) -> Duration {
@@ -290,15 +300,15 @@ impl Publisher {
             if inner.has_capacity(needed_write_bytes) {
                 return Ok(());
             }
-            let waiter_id = inner.register_capacity_waiter(needed_write_bytes);
+            let waiter_id = inner.register_capacity_waiter(needed_write_bytes)?;
             (inner.config.ack_timeout, waiter_id)
         };
-        let sleep = tokio::time::sleep(ack_timeout);
-        tokio::pin!(sleep);
         let guard = CapacityWaiterGuard {
             publisher: self,
             waiter_id,
         };
+        let sleep = tokio::time::sleep(ack_timeout);
+        tokio::pin!(sleep);
         std::future::poll_fn(|cx| {
             let poll = guard.publisher.inner.borrow_mut().poll_capacity(
                 guard.waiter_id,

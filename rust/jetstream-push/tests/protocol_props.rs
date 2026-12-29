@@ -7,7 +7,9 @@ use bytes::BytesMut;
 use hegel::{TestCase, generators as gs};
 use jetstream_push::{
     IngressIdGenerator,
-    protocol::{PubAckResponse, ServerFrame, parse_frame, parse_pub_ack, write_hpub},
+    protocol::{
+        PubAckResponse, ServerFrame, parse_frame, parse_pub_ack, parse_server_info, write_hpub,
+    },
 };
 use serde_json::Value;
 
@@ -29,8 +31,29 @@ fn draw_ident(tc: &TestCase) -> String {
     )
 }
 
+fn draw_json_value_str(tc: &TestCase) -> String {
+    let base = draw_ident(tc);
+    match tc.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
+        0 => base,
+        1 => format!(r"{base}\u0026x"),
+        2 => format!(r#"{base}\"\\\/\n\t"#),
+        3 => format!(r"{base}\u00e9"),
+        _ => format!(r"{base}\uD83D\uDE00"),
+    }
+}
+
+fn maybe_escape_key(tc: &TestCase, key: &str) -> String {
+    if tc.draw(gs::booleans())
+        && let Some((&first, rest)) = key.as_bytes().split_first()
+    {
+        let rest = std::str::from_utf8(rest).unwrap();
+        return format!(r"\u00{first:02x}{rest}");
+    }
+    key.to_owned()
+}
+
 fn draw_unknown_pair(tc: &TestCase) -> String {
-    let key = draw_ident(tc);
+    let key = format!("ext_{}", draw_ident(tc));
     let val = match tc.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
         0 => "null".to_owned(),
         1 => "true".to_owned(),
@@ -49,31 +72,39 @@ fn parse_pub_ack_matches_serde_json_oracle(tc: TestCase) {
     if is_error {
         let code = tc.draw(gs::integers::<u16>().min_value(100).max_value(599));
         let err_code = tc.draw(gs::integers::<u16>());
-        let desc = draw_ident(&tc);
+        let desc = draw_json_value_str(&tc);
         let include_err_code = tc.draw(gs::booleans());
+        let code_key = maybe_escape_key(&tc, "code");
+        let desc_key = maybe_escape_key(&tc, "description");
         let mut err_fields = vec![
-            format!(r#""code":{code}"#),
-            format!(r#""description":"{desc}""#),
+            format!(r#""{code_key}":{code}"#),
+            format!(r#""{desc_key}":"{desc}""#),
         ];
         if include_err_code {
-            err_fields.push(format!(r#""err_code":{err_code}"#));
+            let ec_key = maybe_escape_key(&tc, "err_code");
+            err_fields.push(format!(r#""{ec_key}":{err_code}"#));
         }
         if tc.draw(gs::booleans()) {
             err_fields.push(draw_unknown_pair(&tc));
         }
-        fields.push(format!(r#""error":{{{}}}"#, err_fields.join(",")));
+        let err_key = maybe_escape_key(&tc, "error");
+        fields.push(format!(r#""{err_key}":{{{}}}"#, err_fields.join(",")));
     } else {
-        let stream = draw_ident(&tc);
+        let stream = draw_json_value_str(&tc);
         let seq = tc.draw(gs::integers::<u64>());
-        fields.push(format!(r#""stream":"{stream}""#));
-        fields.push(format!(r#""seq":{seq}"#));
+        let stream_key = maybe_escape_key(&tc, "stream");
+        let seq_key = maybe_escape_key(&tc, "seq");
+        fields.push(format!(r#""{stream_key}":"{stream}""#));
+        fields.push(format!(r#""{seq_key}":{seq}"#));
         if tc.draw(gs::booleans()) {
-            let domain = draw_ident(&tc);
-            fields.push(format!(r#""domain":"{domain}""#));
+            let domain = draw_json_value_str(&tc);
+            let dom_key = maybe_escape_key(&tc, "domain");
+            fields.push(format!(r#""{dom_key}":"{domain}""#));
         }
         if tc.draw(gs::booleans()) {
             let dup = tc.draw(gs::booleans());
-            fields.push(format!(r#""duplicate":{dup}"#));
+            let dup_key = maybe_escape_key(&tc, "duplicate");
+            fields.push(format!(r#""{dup_key}":{dup}"#));
         }
     }
     let extra_count = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
@@ -103,16 +134,19 @@ fn parse_pub_ack_matches_serde_json_oracle(tc: TestCase) {
             err.get("err_code").and_then(Value::as_u64).unwrap_or(0)
         );
         assert_eq!(
-            actual.description,
+            actual.description.as_ref(),
             err.get("description").and_then(Value::as_str).unwrap_or("")
         );
     } else {
         let PubAckResponse::Ack(actual) = parsed else {
             panic!("expected ok PubAck for {json}");
         };
-        assert_eq!(actual.stream, oracle["stream"].as_str().unwrap());
+        assert_eq!(actual.stream.as_ref(), oracle["stream"].as_str().unwrap());
         assert_eq!(actual.seq, oracle["seq"].as_u64().unwrap());
-        assert_eq!(actual.domain, oracle.get("domain").and_then(Value::as_str));
+        assert_eq!(
+            actual.domain.as_deref(),
+            oracle.get("domain").and_then(Value::as_str)
+        );
         assert_eq!(
             actual.duplicate,
             oracle
@@ -121,6 +155,31 @@ fn parse_pub_ack_matches_serde_json_oracle(tc: TestCase) {
                 .unwrap_or(false)
         );
     }
+}
+
+#[hegel::test]
+fn parse_server_info_matches_serde_json_oracle_with_escapes(tc: TestCase) {
+    let nonce = draw_json_value_str(&tc);
+    let headers = tc.draw(gs::booleans());
+    let max_payload = tc.draw(gs::integers::<usize>().min_value(64).max_value(10_000_000));
+    let nonce_key = maybe_escape_key(&tc, "nonce");
+    let headers_key = maybe_escape_key(&tc, "headers");
+    let max_key = maybe_escape_key(&tc, "max_payload");
+    let json = format!(
+        r#"{{"{nonce_key}":"{nonce}","{headers_key}":{headers},"{max_key}":{max_payload},{}}}"#,
+        draw_unknown_pair(&tc)
+    );
+    let oracle: Value = serde_json::from_str(&json).expect("generated INFO JSON must be valid");
+    let parsed = parse_server_info(json.as_bytes()).expect("parser must accept valid INFO JSON");
+    assert_eq!(
+        parsed.nonce.as_deref(),
+        oracle.get("nonce").and_then(Value::as_str)
+    );
+    assert_eq!(parsed.headers, oracle["headers"].as_bool().unwrap());
+    assert_eq!(
+        parsed.max_payload,
+        oracle["max_payload"].as_u64().map(|v| v as usize)
+    );
 }
 
 #[hegel::test]
@@ -133,9 +192,10 @@ fn parse_pub_ack_rejects_malformed_or_incomplete_json(tc: TestCase) {
     }
     if let Ok(PubAckResponse::Ack(ack)) = parsed {
         let v = oracle_ok.expect("accepted Ack must be valid JSON");
-        if !ack.stream.contains('\\') {
-            assert_eq!(v.get("stream").and_then(Value::as_str), Some(ack.stream));
-        }
+        assert_eq!(
+            v.get("stream").and_then(Value::as_str),
+            Some(ack.stream.as_ref())
+        );
         assert_eq!(v.get("seq").and_then(Value::as_u64), Some(ack.seq));
     }
 }

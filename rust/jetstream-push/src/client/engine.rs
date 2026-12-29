@@ -90,11 +90,21 @@ impl PublisherInner {
         })
     }
 
-    pub(super) fn max_payload(&self) -> usize {
+    pub(super) fn broker_max_payload(&self) -> Option<usize> {
         self.broker_max_payload
-            .map_or(self.config.max_payload_bytes, |srv| {
-                self.config.max_payload_bytes.min(srv)
-            })
+    }
+
+    pub(super) fn max_payload_for(&self, stream_len: usize, msg_id_len: usize) -> usize {
+        let Some(meta_len) = protocol::hpub_meta_len(msg_id_len, stream_len) else {
+            return 0;
+        };
+        match self.broker_max_payload {
+            Some(broker_limit) => self
+                .config
+                .max_payload_bytes
+                .min(broker_limit.saturating_sub(meta_len)),
+            None => self.config.max_payload_bytes,
+        }
     }
 
     pub(super) fn install_handshake(&mut self, hs: HandshakeOutput) -> Result<(), PublishError> {

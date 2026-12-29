@@ -312,8 +312,13 @@ async fn hpub_total_size_enforces_broker_max_payload_distinct_from_config_limit(
     let mut cfg = PublisherConfig::plain(addr);
     cfg.max_payload_bytes = 256;
     let publisher = Publisher::connect(cfg).await?;
+    assert_eq!(publisher.broker_max_payload(), Some(256));
+    assert_eq!(
+        publisher.max_payload_for(b"metrics".len(), b"m1".len()),
+        256 - hdr_bytes
+    );
 
-    let over = vec![0x41u8; 256 - hdr_bytes + 1];
+    let over = vec![0x41u8; publisher.max_payload_for(b"metrics".len(), b"m1".len()) + 1];
     assert!(matches!(
         publisher.enqueue_slice(b"metrics.v1.a", b"metrics", None, b"m1", &over),
         Err(PublishError::PayloadTooLarge)
@@ -352,6 +357,8 @@ async fn hpub_total_size_enforces_broker_max_payload_distinct_from_config_limit(
     let mut cfg2 = PublisherConfig::plain(addr2);
     cfg2.max_payload_bytes = 64;
     let pub2 = Publisher::connect(cfg2).await?;
+    assert_eq!(pub2.broker_max_payload(), Some(1024));
+    assert_eq!(pub2.max_payload_for(b"metrics".len(), b"m1".len()), 64);
     assert!(matches!(
         pub2.enqueue_slice(b"metrics.v1.a", b"metrics", None, b"m1", &[0u8; 65]),
         Err(PublishError::PayloadTooLarge)

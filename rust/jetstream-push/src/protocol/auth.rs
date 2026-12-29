@@ -17,7 +17,7 @@ pub fn write_connect(
     nonce: Option<&str>,
 ) -> Result<(), ProtocolError> {
     buf.extend_from_slice(
-        br#"CONNECT {"verbose":false,"pedantic":false,"tls_required":false,"headers":true,"no_responders":true,"no_echo":true,"protocol":1,"lang":"rust","version":"0.1.0""#,
+        br#"CONNECT {"verbose":false,"pedantic":false,"tls_required":false,"headers":true,"no_responders":true,"protocol":1,"lang":"rust","version":"0.1.0""#,
     );
     match auth {
         AuthConfig::None => {}
@@ -42,8 +42,12 @@ fn write_kv(buf: &mut BytesMut, key: &[u8], value: &str) {
 }
 
 fn sign_nonce(seed: &str, nonce: &str) -> Result<[u8; 86], ProtocolError> {
+    let seed = seed.trim();
+    if seed.len() != 58 {
+        return Err(ProtocolError::InvalidCreds);
+    }
     let mut decoded = [0u8; 36];
-    let len = decode_base32_nopad(seed.trim(), &mut decoded)?;
+    let len = decode_base32_nopad(seed, &mut decoded)?;
     if len != 36 {
         return Err(ProtocolError::InvalidCreds);
     }
@@ -76,9 +80,6 @@ fn decode_base32_nopad(input: &str, out: &mut [u8]) -> Result<usize, ProtocolErr
     let mut bits = 0u8;
     let mut written = 0usize;
     for b in input.bytes() {
-        if b == b'=' {
-            continue;
-        }
         let val = match b {
             b'A'..=b'Z' => b - b'A',
             b'2'..=b'7' => b - b'2' + 26,
@@ -94,6 +95,9 @@ fn decode_base32_nopad(input: &str, out: &mut [u8]) -> Result<usize, ProtocolErr
             out[written] = (buf >> bits) as u8;
             written += 1;
         }
+    }
+    if bits >= 5 || (bits > 0 && (buf & ((1u16 << bits) - 1)) != 0) {
+        return Err(ProtocolError::InvalidCreds);
     }
     Ok(written)
 }
@@ -154,17 +158,28 @@ mod tests {
         let verifying_key = VerifyingKey::from_bytes(&RFC8032_TEST1_PUBLIC_KEY).unwrap();
         verifying_key.verify(nonce.as_bytes(), &sig).unwrap();
 
-        let mut bad_buf = BytesMut::new();
-        assert_eq!(
-            write_connect(
-                &mut bad_buf,
-                &AuthConfig::Creds {
-                    jwt: "j".into(),
-                    seed: RFC8032_TEST1_BAD_CRC_SEED.into(),
-                },
-                Some(nonce)
-            ),
-            Err(ProtocolError::InvalidCreds)
-        );
+        assert!(!line.contains("no_echo"));
+
+        let invalid_seeds = [
+            RFC8032_TEST1_BAD_CRC_SEED.to_owned(),
+            format!("{RFC8032_TEST1_USER_SEED}======"),
+            format!("{}={}", &RFC8032_TEST1_USER_SEED[..10], &RFC8032_TEST1_USER_SEED[10..]),
+            format!("{}B", &RFC8032_TEST1_USER_SEED[..57]),
+            format!("{RFC8032_TEST1_USER_SEED}A"),
+        ];
+        for bad_seed in invalid_seeds {
+            let mut bad_buf = BytesMut::new();
+            assert_eq!(
+                write_connect(
+                    &mut bad_buf,
+                    &AuthConfig::Creds {
+                        jwt: "j".into(),
+                        seed: bad_seed,
+                    },
+                    Some(nonce)
+                ),
+                Err(ProtocolError::InvalidCreds)
+            );
+        }
     }
 }

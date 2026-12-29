@@ -24,7 +24,7 @@ impl CapacityWaiter {
 }
 
 pub(super) struct CapacityWaiterTable {
-    entries: Vec<CapacityWaiter>,
+    entries: Box<[CapacityWaiter]>,
     active_count: usize,
     waker_count: usize,
 }
@@ -32,8 +32,10 @@ pub(super) struct CapacityWaiterTable {
 impl CapacityWaiterTable {
     pub(super) fn new(preallocated: usize) -> Self {
         let cap = preallocated.max(MIN_PREALLOCATED_WAITERS);
-        let mut entries = Vec::with_capacity(cap);
-        entries.resize_with(cap, CapacityWaiter::empty);
+        let entries = (0..cap)
+            .map(|_| CapacityWaiter::empty())
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
             entries,
             active_count: 0,
@@ -46,26 +48,20 @@ impl CapacityWaiterTable {
         self.waker_count > 0
     }
 
-    pub(super) fn register(&mut self, needed_write_bytes: usize) -> usize {
-        if self.active_count < self.entries.len() {
-            for (idx, entry) in self.entries.iter_mut().enumerate() {
-                if !entry.active {
-                    entry.active = true;
-                    entry.needed_write_bytes = needed_write_bytes;
-                    entry.waker = None;
-                    self.active_count += 1;
-                    return idx;
-                }
+    pub(super) fn register(&mut self, needed_write_bytes: usize) -> Option<usize> {
+        if self.active_count >= self.entries.len() {
+            return None;
+        }
+        for (idx, entry) in self.entries.iter_mut().enumerate() {
+            if !entry.active {
+                entry.active = true;
+                entry.needed_write_bytes = needed_write_bytes;
+                entry.waker = None;
+                self.active_count += 1;
+                return Some(idx);
             }
         }
-        let idx = self.entries.len();
-        self.entries.push(CapacityWaiter {
-            active: true,
-            needed_write_bytes,
-            waker: None,
-        });
-        self.active_count += 1;
-        idx
+        None
     }
 
     pub(super) fn unregister(&mut self, id: usize) {
@@ -172,5 +168,23 @@ impl CapacityWaiterTable {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapacityWaiterTable, MIN_PREALLOCATED_WAITERS};
+
+    #[test]
+    fn waiter_table_bounds_registrations_without_growing() {
+        let mut table = CapacityWaiterTable::new(2);
+        let mut ids = Vec::with_capacity(MIN_PREALLOCATED_WAITERS);
+        for i in 0..MIN_PREALLOCATED_WAITERS {
+            ids.push(table.register(i).expect("within fixed capacity"));
+        }
+        assert_eq!(table.register(999), None);
+        table.unregister(ids[0]);
+        assert_eq!(table.register(42), Some(ids[0]));
+        assert_eq!(table.register(43), None);
     }
 }

@@ -111,8 +111,13 @@ impl PublisherInner {
         }
     }
 
-    pub(super) fn register_capacity_waiter(&mut self, needed_write_bytes: usize) -> usize {
-        self.capacity_waiters.register(needed_write_bytes)
+    pub(super) fn register_capacity_waiter(
+        &mut self,
+        needed_write_bytes: usize,
+    ) -> Result<usize, PublishError> {
+        self.capacity_waiters
+            .register(needed_write_bytes)
+            .ok_or(PublishError::QueueFull)
     }
 
     pub(super) fn unregister_capacity_waiter(&mut self, id: usize) {

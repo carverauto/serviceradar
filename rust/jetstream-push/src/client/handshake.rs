@@ -157,7 +157,7 @@ async fn handshake_inner(
     protocol::validate_token_bytes(&inbox_prefix[..inbox_prefix_len])
         .map_err(|_| PublishError::Protocol("invalid inbox prefix"))?;
     let mut out = BytesMut::with_capacity(1024);
-    protocol::write_connect(&mut out, &config.auth, info.nonce)
+    protocol::write_connect(&mut out, &config.auth, info.nonce.as_deref())
         .map_err(|_| PublishError::Protocol("failed to encode CONNECT"))?;
     out.extend_from_slice(b"SUB ");
     out.extend_from_slice(&inbox_prefix[..inbox_prefix_len]);
