@@ -1321,12 +1321,12 @@ fn logs_severity_text_filter_sql(filter: &Filter) -> Result<String> {
 }
 
 /// `device_id:` on logs. A log row carries no device uid; CNPG resolves the
-/// uid to the addresses and names the inventory knows and matches the syslog
-/// `source` / `source_ip` columns against them, with uncorrelated subqueries so
-/// each is evaluated once (query/logs/metadata.rs). The same eight lookups run
-/// here through the JDBC catalog. An interface's addresses are a PostgreSQL
-/// array, which the catalog cannot carry, so that one reads the view CNPG
-/// unnests them into.
+/// uid to the addresses and names the inventory knows and matches the log
+/// `source_ip`, `source`, `service_name`, and `resource_attributes['host.name']`
+/// fields against them, with uncorrelated subqueries so each is evaluated once
+/// (query/logs/metadata.rs). The same lookups run here through the JDBC
+/// catalog. An interface's addresses are a PostgreSQL array, which the catalog
+/// cannot carry, so that one reads the view CNPG unnests them into.
 fn logs_device_identity_filter_sql(filter: &Filter) -> Result<String> {
     let (values, negate) = exact_values(filter, &filter.field)?;
     let clauses = values
@@ -1347,8 +1347,9 @@ fn logs_device_identity_filter_sql(filter: &Filter) -> Result<String> {
             let interface_device_ip = format!(
                 "SELECT di_if.device_ip FROM {CNPG_CATALOG}.discovered_interfaces di_if WHERE di_if.device_id = {uid} AND di_if.device_ip IS NOT NULL"
             );
+            let host_name = "get_json_string(resource_attributes, '$.\"host.name\"')";
             format!(
-                "source_ip IN ({ip}) OR source IN ({ip}) OR source IN ({hostname}) OR source IN ({name}) OR source_ip IN ({identifiers}) OR source IN ({identifiers}) OR source_ip IN ({interface_addresses}) OR source_ip IN ({interface_device_ip})",
+                "source_ip IN ({ip}) OR source IN ({ip}) OR source IN ({hostname}) OR service_name IN ({hostname}) OR {host_name} IN ({hostname}) OR source IN ({name}) OR service_name IN ({name}) OR {host_name} IN ({name}) OR source_ip IN ({identifiers}) OR source IN ({identifiers}) OR service_name IN ({identifiers}) OR {host_name} IN ({identifiers}) OR source_ip IN ({interface_addresses}) OR source_ip IN ({interface_device_ip})",
                 ip = device("ip"),
                 hostname = device("hostname"),
                 name = device("name"),
@@ -6871,9 +6872,23 @@ AND milliseconds_diff({home}, start_time) > 0)"
             ),
             "{sql}"
         );
+        let host_name = "get_json_string(resource_attributes, '$.\"host.name\"')";
         assert!(sql.contains("source IN (SELECT d.hostname FROM"), "{sql}");
+        assert!(
+            sql.contains("service_name IN (SELECT d.hostname FROM"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(&format!("{host_name} IN (SELECT d.hostname FROM")),
+            "{sql}"
+        );
         assert!(sql.contains("source IN (SELECT d.name FROM"), "{sql}");
-        for column in ["source_ip", "source"] {
+        assert!(sql.contains("service_name IN (SELECT d.name FROM"), "{sql}");
+        assert!(
+            sql.contains(&format!("{host_name} IN (SELECT d.name FROM")),
+            "{sql}"
+        );
+        for column in ["source_ip", "source", "service_name", host_name] {
             assert!(
                 sql.contains(&format!(
                     "{column} IN (SELECT di.identifier_value FROM cnpg_platform.platform.device_identifiers di WHERE di.device_id = 'sr:device-0001' AND di.identifier_type IN ('ip', 'hostname') AND di.identifier_value IS NOT NULL)"

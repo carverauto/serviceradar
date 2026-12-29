@@ -70,7 +70,7 @@ pub(super) fn transform_json_log(
     };
 
     let received_ns = msg.received_at_us.saturating_mul(1_000);
-    let resource_attrs = json_object_field(
+    let mut resource_attrs = json_object_field(
         obj.get("resource_attributes")
             .or_else(|| obj.get("resourceAttributes"))
             .or_else(|| obj.get("resource")),
@@ -150,6 +150,21 @@ pub(super) fn transform_json_log(
             .and_then(json_scalar_text)
     })
     .filter(|s| !s.is_empty());
+    let has_resource_host = ["host.name", "host_name"].into_iter().any(|key| {
+        resource_attrs
+            .get(key)
+            .and_then(json_scalar_text)
+            .is_some_and(|s| !s.trim().is_empty())
+    });
+    if !has_resource_host
+        && let Some(host) = ["host", "hostname"].into_iter().find_map(|key| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })
+    {
+        resource_attrs.insert("host.name".to_owned(), Value::String(host.to_owned()));
+    }
     let service_version = json_service_field(
         obj,
         &resource_attrs,

@@ -142,7 +142,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.QueryData do
         if ip_identity?(value) do
           ["in:logs source_ip:\"#{escaped}\" time:last_24h sort:timestamp:desc"]
         else
-          ["in:logs source:\"#{escaped}\" time:last_24h sort:timestamp:desc"]
+          [
+            "in:logs source:\"#{escaped}\" time:last_24h sort:timestamp:desc",
+            "in:logs service_name:\"#{escaped}\" time:last_24h sort:timestamp:desc"
+          ]
         end
       end)
 

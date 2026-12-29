@@ -531,6 +531,16 @@ mod tests {
             "device_id should match syslog source hostname, got: {sql}"
         );
         assert!(
+            sql.contains("logs.service_name IN ("),
+            "device_id should match RFC 3164 syslog service_name hostname, got: {sql}"
+        );
+        assert!(
+            sql.contains(
+                "CASE WHEN left(btrim(COALESCE(logs.resource_attributes, '')), 1) = '{' THEN (logs.resource_attributes::jsonb)->>'host.name' END IN ("
+            ),
+            "device_id should match resource_attributes host.name, got: {sql}"
+        );
+        assert!(
             sql.contains("platform.discovered_interfaces"),
             "device_id should match discovered interface IPs, got: {sql}"
         );

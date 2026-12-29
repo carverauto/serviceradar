@@ -462,6 +462,97 @@ fn log_candidates_honor_inline_max_bytes_and_defer_oversized() {
     );
 }
 
+#[test]
+fn json_log_preserves_host_in_resource_attributes_without_changing_service_precedence() {
+    let cases = [
+        (
+            "rfc5424 keeps application_name as service_name and stores host.name",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "switch01.example.com",
+                "application_name": "net-daemon",
+                "body": "port state changed"
+            }),
+            "net-daemon",
+            Some("switch01.example.com"),
+            None,
+        ),
+        (
+            "rfc3164 falls back to host for service_name and stores host.name",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "switch01.example.com",
+                "body": "link up"
+            }),
+            "switch01.example.com",
+            Some("switch01.example.com"),
+            None,
+        ),
+        (
+            "existing resource_attributes host.name is preserved",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "switch01.example.com",
+                "application_name": "net-daemon",
+                "resource_attributes": {
+                    "host.name": "core01.example.com"
+                },
+                "body": "keep existing host.name"
+            }),
+            "net-daemon",
+            Some("core01.example.com"),
+            None,
+        ),
+        (
+            "existing resource_attributes host_name prevents overwriting with host.name",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "hostname": "switch01.example.com",
+                "application_name": "net-daemon",
+                "resource_attributes": {
+                    "host_name": "core02.example.com"
+                },
+                "body": "keep existing host_name"
+            }),
+            "net-daemon",
+            None,
+            Some("core02.example.com"),
+        ),
+    ];
+
+    for (label, payload, expected_service, expected_host_dot, expected_host_underscore) in cases {
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let mut sinks = ndjson_sinks();
+        assert_eq!(
+            run(&msg("logs.external.gelf", &bytes), &mut sinks),
+            TransformOutcome::Stored,
+            "{label}"
+        );
+        let row = &rows(&sinks, TableId::Logs)[0];
+        assert_eq!(row["source"], "syslog", "{label}");
+        assert_eq!(row["source_ip"], "192.0.2.10", "{label}");
+        assert_eq!(row["service_name"], expected_service, "{label}");
+        assert_eq!(
+            row["resource_attributes"]
+                .get("host.name")
+                .and_then(Value::as_str),
+            expected_host_dot,
+            "{label}: {row}"
+        );
+        assert_eq!(
+            row["resource_attributes"]
+                .get("host_name")
+                .and_then(Value::as_str),
+            expected_host_underscore,
+            "{label}: {row}"
+        );
+    }
+}
+
 mod collector_e2e;
 mod nul_and_snmp;
 mod promotions;

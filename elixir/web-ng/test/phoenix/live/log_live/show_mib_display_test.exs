@@ -255,4 +255,22 @@ defmodule ServiceRadarWebNGWeb.LogLive.ShowMibDisplayTest do
     assert is_map(row["attributes"]["snmp"]["trap"])
     assert is_map(row["attributes"]["snmp"]["catalog"])
   end
+
+  test "DeviceLive.QueryData.logs_queries emits source and service_name queries for hostnames" do
+    queries =
+      QueryData.logs_queries("dev-synth-01", [
+        "192.0.2.10",
+        "switch01.example.com",
+        "switch01.example.com",
+        "   ",
+        ""
+      ])
+
+    assert queries == [
+             ~s(in:logs device_id:"dev-synth-01" time:last_24h sort:timestamp:desc),
+             ~s(in:logs source_ip:"192.0.2.10" time:last_24h sort:timestamp:desc),
+             ~s(in:logs source:"switch01.example.com" time:last_24h sort:timestamp:desc),
+             ~s(in:logs service_name:"switch01.example.com" time:last_24h sort:timestamp:desc)
+           ]
+  end
 end
