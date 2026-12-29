@@ -13,7 +13,6 @@ defmodule ServiceRadarUI.Charts.Uptime do
   attr :id, :string, required: true
   attr :label, :string, required: true
   attr :segments, :list, required: true
-  attr :height, :any, default: 20
   attr :class, :any, default: nil
 
   def uptime_bar(assigns) do
@@ -32,15 +31,16 @@ defmodule ServiceRadarUI.Charts.Uptime do
       viewBox={"0 0 #{@total} 1"}
       preserveAspectRatio="none"
       width="100%"
-      height={@height}
+      height="20"
       role="img"
       aria-label={@label}
       focusable="false"
     >
       <title>{@label}</title>
-      <g :for={{segment, x} <- @buckets} class={["sr-chart-bar-item", tone_class(segment.status)]}>
+      <g :for={{segment, x} <- @buckets}>
         <rect
-          class="sr-chart-bar-value"
+          class={segment_class(segment.status)}
+          fill={segment_fill(segment.status)}
           x={x}
           width={segment.width}
           height="1"
@@ -67,8 +67,11 @@ defmodule ServiceRadarUI.Charts.Uptime do
     """
   end
 
-  @doc "The chart tone for a matching legend swatch."
-  def tone_class(:online), do: "sr-tone-success"
-  def tone_class(:offline), do: "sr-tone-danger"
-  def tone_class(:unknown), do: "sr-tone-neutral"
+  defp segment_class(:online), do: "fill-emerald-500"
+  defp segment_class(:offline), do: "fill-red-500"
+  defp segment_class(:unknown), do: "fill-sr-line-strong"
+
+  defp segment_fill(:online), do: "var(--color-emerald-500, oklch(69.6% 0.17 162.48))"
+  defp segment_fill(:offline), do: "var(--color-red-500, oklch(63.7% 0.237 25.331))"
+  defp segment_fill(:unknown), do: "var(--sr-color-line-strong)"
 end

@@ -53,8 +53,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents do
           />
         </div>
         <div class="flex flex-wrap items-center gap-4 text-sm">
-          <div :for={{status, key} <- bucket_keys()} class="flex items-center gap-2">
-            <span class={["sr-chart-legend-swatch", Uptime.tone_class(status)]}></span>
+          <div :for={{status, key, color} <- bucket_legend()} class="flex items-center gap-2">
+            <span class={["w-3 h-3 rounded-sm", color]}></span>
             <span class="tabular-nums font-semibold">{Map.get(@availability, key, 0)}</span>
             <span class="text-sr-muted">{status} buckets</span>
           </div>
@@ -68,7 +68,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents do
     """
   end
 
-  defp bucket_keys, do: [online: :online_checks, offline: :offline_checks, unknown: :unknown_checks]
+  defp bucket_legend do
+    [
+      {:online, :online_checks, "bg-emerald-500"},
+      {:offline, :offline_checks, "bg-red-500"},
+      {:unknown, :unknown_checks, "bg-sr-line-strong"}
+    ]
+  end
 
   defp timeline_source_label(:merged), do: "merged availability (the badge's value)"
   defp timeline_source_label(:agent_probe), do: "probe history of the selected agent"
@@ -84,9 +90,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents do
   attr(:merged_availability, :map, default: nil)
 
   def agent_availability_section(assigns) do
-    primary_agent_id = device_availability_source_agent_id(assigns.device_row)
+    primary_agent_id = device_field(assigns.device_row, :availability_source_agent_id)
     merged = assigns.merged_availability || %{}
-    source_profile_id = device_availability_source_profile_id(assigns.device_row)
+    source_profile_id = device_field(assigns.device_row, :availability_source_profile_id)
 
     {display_rows, availability_source} =
       availability_display_rows(assigns.rows, assigns.sweep_results)
@@ -418,19 +424,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AvailabilityComponents do
     end
   end
 
-  defp device_availability_source_agent_id(device_row) when is_map(device_row) do
-    Map.get(device_row, "availability_source_agent_id") ||
-      Map.get(device_row, :availability_source_agent_id)
-  end
-
-  defp device_availability_source_agent_id(_), do: nil
-
-  defp device_availability_source_profile_id(device_row) when is_map(device_row) do
-    Map.get(device_row, "availability_source_profile_id") ||
-      Map.get(device_row, :availability_source_profile_id)
-  end
-
-  defp device_availability_source_profile_id(_), do: nil
+  defp device_field(%{} = row, key), do: Map.get(row, Atom.to_string(key)) || Map.get(row, key)
+  defp device_field(_row, _key), do: nil
 
   defp availability_display_rows(rows, _sweep_results) when is_list(rows) and rows != [] do
     {rows, :canonical}
