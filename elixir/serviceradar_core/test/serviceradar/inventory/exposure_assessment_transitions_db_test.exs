@@ -99,7 +99,8 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
       Repo.query!(
         """
         SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
-          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2)
+          AND granted AND classid::bigint = 74526 AND objid = 0 AND objsubid = 2
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))
         """,
         []
       ).rows
@@ -4529,6 +4530,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
       Repo.query!("""
       SELECT 1 FROM pg_locks
       WHERE relation = 'platform.exposure_delivery_batches'::regclass
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
         AND NOT granted
         AND mode = 'RowExclusiveLock'
       """).rows != []
@@ -4552,6 +4554,7 @@ defmodule ServiceRadar.Inventory.ExposureAssessmentTransitionsDbTest do
       SELECT pid FROM pg_locks
       WHERE locktype = 'advisory' AND granted
         AND classid = 74525 AND objid = $1 AND objsubid = 2
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
       """,
       [bucket]
     ).rows
