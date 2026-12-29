@@ -86,16 +86,8 @@ class SynologyPackageTest(unittest.TestCase):
 
         self.assertNotIn("ports", render()["agent-gateway"])
         host = "monitor.example.com"
-        services = render(agent_host=host, lan_ip="192.0.2.10")
-        self.assertEqual(services["agent-gateway"]["ports"], ["192.0.2.10:50052:50052"])
-        self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
-        env = services["web-ng"]["environment"]
-        self.assertIn("PHX_HOST=monitor.example.com", env)
-        self.assertEqual([v for v in env if v.startswith("PHX_CHECK_ORIGIN=")], [
-            "PHX_CHECK_ORIGIN=https://monitor.example.com,http://localhost:18080,http://127.0.0.1:18080"
-        ])
-        self.assertIn("SERVICERADAR_GATEWAY_ADDR=monitor.example.com:50052", env)
-        self.assertIn("SERVICERADAR_GATEWAY_SERVER_NAME=agent-gateway.serviceradar", env)
+        with self.assertRaisesRegex(ValueError, "enrollment signing"):
+            render(agent_host=host, lan_ip="192.0.2.10")
         for name, address in [(host, None), (None, "192.0.2.10"), (host, "0.0.0.0"),
                               (host, "127.0.0.1"), ("https://example.com/", "192.0.2.10")]:
             with self.assertRaises(ValueError):
@@ -207,6 +199,13 @@ class SynologyPackageTest(unittest.TestCase):
                 expected_ports = {"caddy": ["127.0.0.1:18080:80"]}
                 if kwargs:
                     expected_ports["agent-gateway"] = ["192.0.2.10:50052:50052"]
+                    env = services["web-ng"]["environment"]
+                    self.assertIn("PHX_HOST=monitor.example.com", env)
+                    self.assertEqual([v for v in env if v.startswith("PHX_CHECK_ORIGIN=")], [
+                        "PHX_CHECK_ORIGIN=https://monitor.example.com,http://localhost:18080,http://127.0.0.1:18080"
+                    ])
+                    self.assertIn("SERVICERADAR_GATEWAY_ADDR=monitor.example.com:50052", env)
+                    self.assertIn("SERVICERADAR_GATEWAY_SERVER_NAME=agent-gateway.serviceradar", env)
                 self.assertEqual(published, expected_ports)
                 with tempfile.TemporaryDirectory() as tmp:
                     password = secrets.token_hex(12)

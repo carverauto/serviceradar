@@ -84,6 +84,11 @@ stored outside the data directory are unaffected.
 
 ## Optional remote agents
 
+Use a matching release that provisions a persistent enrollment signing key.
+The builder rejects older archives for remote enrollment. They can publish a
+gateway but cannot issue a usable signed agent bundle. Local-only packaging
+does not require the enrollment signer.
+
 For a site-specific SPK, add both `--agent-host monitor.example.com` and
 `--lan-ip 192.0.2.10` to the build command, substituting the DNS name and
 private IPv4 address of the NAS. Use a distinct revision for that build.
