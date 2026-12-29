@@ -1,13 +1,17 @@
 defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   @moduledoc """
-  JSON API controller for collector package operations.
+  JSON API controller for unified collector inventory, lifecycle, and legacy
+  collector package operations.
 
-  Provides REST endpoints for managing collector packages (flowgger, trapd, netflow, otel),
-  including creation, listing, download, and revocation.
+  Provides REST endpoints for managing collectors across Kubernetes, Docker
+  Compose, edge host, and edge leaf deployments, including creation, listing,
+  instance inspection, active certificate/JWT grants, download, revocation, and
+  re-enrollment.
   """
 
   use ServiceRadarWebNGWeb, :controller
 
+  alias ServiceRadar.Edge.CollectorFleet
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadarWebNG.Accounts.Scope
@@ -23,47 +27,45 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
+  @accepted_collector_types ~w(
+    log_collector
+    flowgger
+    otel
+    flow_collector
+    netflow
+    sflow
+    trapd
+    bmp
+    gnmi
+    k8s_inventory
+    trivy_sidecar
+    falcosidekick
+  )
+
   @doc """
   GET /api/admin/collectors
 
-  Lists collector packages.
+  Lists logical collectors across all deployment modes with fleet summary
+  fields and backward-compatible package fields.
   """
   def index(conn, params) do
     limit = parse_int(params["limit"]) || 50
 
-    query =
-      CollectorPackage
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.load(edge_site: :nats_leaf_server)
-      |> Ash.Query.limit(limit)
-
-    query =
-      if status = params["status"] do
-        case parse_status(status) do
-          nil -> query
-          status_atom -> Ash.Query.filter(query, status == ^status_atom)
-        end
-      else
-        query
-      end
-
-    query =
-      if collector_type = params["collector_type"] do
-        case parse_collector_type(collector_type) do
-          nil -> query
-          type_atom -> Ash.Query.filter(query, collector_type == ^type_atom)
-        end
-      else
-        query
-      end
+    filters =
+      %{}
+      |> maybe_put_filter(:deployment_mode, params["deployment_mode"])
+      |> maybe_put_filter(:collector_type, params["collector_type"])
+      |> maybe_put_filter(:status, params["status"])
 
     with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, "settings.edge.manage") do
-      actor = get_user_actor(conn)
+      scope = current_scope(conn)
 
-      case Ash.read(query, actor: actor) do
-        {:ok, packages} ->
-          json(conn, Enum.map(packages, &package_to_json/1))
+      case CollectorFleet.list_collectors(filters, scope: scope) do
+        {:ok, summaries} ->
+          limited = Enum.take(summaries, limit)
+          extras = load_package_extras(Enum.map(limited, & &1.id), scope)
+          json(conn, Enum.map(limited, &fleet_summary_to_json(&1, Map.get(extras, &1.id))))
 
         {:error, error} ->
           {:error, error}
@@ -77,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   Creates a new collector package.
 
   Request body:
-    - collector_type: flowgger, trapd, netflow, or otel (required)
+    - collector_type: one of the supported collector catalog types (required)
     - site: deployment site/location (optional)
     - hostname: target hostname (optional)
     - config_overrides: collector-specific config overrides (optional)
@@ -86,7 +88,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   def create(conn, params) do
     collector_type = params["collector_type"]
 
-    if collector_type in ["flowgger", "trapd", "netflow", "sflow", "otel", "falcosidekick", "bmp", "gnmi"] do
+    if collector_type in @accepted_collector_types do
       with :ok <- require_authenticated(conn),
            :ok <- require_collectors_enabled(conn),
            :ok <- require_permission(conn, "settings.edge.manage") do
@@ -114,7 +116,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
       return_error(
         conn,
         :bad_request,
-        "collector_type must be one of: flowgger, trapd, netflow, sflow, otel, falcosidekick, bmp, gnmi"
+        "collector_type must be one of: #{Enum.join(@accepted_collector_types, ", ")}"
       )
     end
   end
@@ -122,20 +124,61 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   @doc """
   GET /api/admin/collectors/:id
 
-  Gets a single collector package by ID.
+  Gets a single logical collector by ID with fleet summary fields and its
+  runtime `instances` list.
   """
   def show(conn, %{"id" => id}) do
     with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, "settings.edge.manage") do
-      actor = get_user_actor(conn)
+      scope = current_scope(conn)
 
-      case CollectorPackage
-           |> Ash.Query.for_read(:read)
-           |> Ash.Query.filter(id == ^id)
-           |> Ash.Query.load(edge_site: :nats_leaf_server)
-           |> Ash.read_one(actor: actor) do
-        {:ok, nil} -> {:error, :not_found}
-        {:ok, package} -> json(conn, package_to_json(package))
+      case CollectorFleet.get_collector(id, scope: scope) do
+        {:ok, detail} ->
+          extras = load_package_extras([detail.id], scope)
+
+          payload =
+            detail
+            |> fleet_summary_to_json(Map.get(extras, detail.id))
+            |> Map.put(:instances, Enum.map(detail.instances, &instance_to_json/1))
+
+          json(conn, payload)
+
+        {:error, :not_found} ->
+          {:error, :not_found}
+
+        {:error, error} ->
+          {:error, error}
+      end
+    end
+  end
+
+  @doc """
+  GET /api/admin/collectors/:id/instances
+
+  Lists runtime instances belonging to a logical collector.
+  """
+  def instances(conn, %{"id" => id}) do
+    with :ok <- require_authenticated(conn),
+         :ok <- require_permission(conn, "settings.edge.manage") do
+      case CollectorFleet.list_instances(id, scope: current_scope(conn)) do
+        {:ok, rows} -> json(conn, Enum.map(rows, &instance_to_json/1))
+        {:error, :not_found} -> {:error, :not_found}
+        {:error, error} -> {:error, error}
+      end
+    end
+  end
+
+  @doc """
+  GET /api/admin/collectors/grants
+
+  Returns active PKIX certificate authorization grants and legacy NATS JWT
+  credentials in one unified list.
+  """
+  def grants(conn, _params) do
+    with :ok <- require_authenticated(conn),
+         :ok <- require_permission(conn, "settings.edge.manage") do
+      case CollectorFleet.list_active_grants(scope: current_scope(conn)) do
+        {:ok, rows} -> json(conn, Enum.map(rows, &grant_to_json/1))
         {:error, error} -> {:error, error}
       end
     end
@@ -246,34 +289,102 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   @doc """
   POST /api/admin/collectors/:id/revoke
 
-  Revokes a collector package and its associated NATS credentials.
+  Revokes a collector package, blocks any linked managed component, and revokes
+  all active collector instances.
   """
   def revoke(conn, %{"id" => id} = params) do
     reason = params["reason"]
 
     with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, "settings.edge.manage") do
-      actor = get_user_actor(conn)
-      opts = [actor: actor]
+      scope = current_scope(conn)
 
-      case CollectorPackage
-           |> Ash.Query.for_read(:read)
-           |> Ash.Query.filter(id == ^id)
-           |> Ash.read_one(opts) do
-        {:ok, nil} ->
+      case CollectorFleet.revoke_collector(id, reason, scope: scope) do
+        {:ok, result} ->
+          case CollectorFleet.get_collector(id, scope: scope) do
+            {:ok, detail} ->
+              extras = load_package_extras([detail.id], scope)
+
+              payload =
+                detail
+                |> fleet_summary_to_json(Map.get(extras, detail.id))
+                |> Map.put(:revoked_instance_count, result.revoked_instance_count)
+
+              json(conn, payload)
+
+            _ ->
+              json(conn, %{
+                id: result.collector_id,
+                collector_id: result.collector_id,
+                component_id: result.component_id,
+                generation: result.generation,
+                status: to_string(result.status),
+                revoked_instance_count: result.revoked_instance_count
+              })
+          end
+
+        {:error, :not_found} ->
           {:error, :not_found}
 
-        {:ok, package} ->
-          case package
-               |> Ash.Changeset.for_update(:revoke)
-               |> Ash.Changeset.set_argument(:reason, reason)
-               |> Ash.update(opts) do
-            {:ok, updated_package} ->
-              json(conn, package_to_json(updated_package))
+        {:error, error} ->
+          {:error, error}
+      end
+    end
+  end
 
-            {:error, changeset} ->
-              {:error, changeset}
-          end
+  @doc """
+  POST /api/admin/collectors/:id/reenroll
+
+  Advances a revoked collector's generation so new attested enrollments are
+  permitted while prior-generation certificates remain rejected.
+  """
+  def reenroll(conn, %{"id" => id}) do
+    with :ok <- require_authenticated(conn),
+         :ok <- require_permission(conn, "settings.edge.manage") do
+      case CollectorFleet.reenroll_collector(id, scope: current_scope(conn)) do
+        {:ok, result} ->
+          json(conn, %{
+            collector_id: result.collector_id,
+            component_id: result.component_id,
+            generation: result.generation,
+            status: to_string(result.status)
+          })
+
+        {:error, :not_found} ->
+          {:error, :not_found}
+
+        {:error, :component_not_found} ->
+          return_error(conn, :conflict, "component_not_found")
+
+        {:error, error} ->
+          {:error, error}
+      end
+    end
+  end
+
+  @doc """
+  POST /api/admin/collectors/:id/instances/:instance_id/revoke
+
+  Revokes a single collector instance and its certificate fingerprint without
+  disrupting sibling replicas.
+  """
+  def revoke_instance(conn, %{"id" => id, "instance_id" => instance_id} = params) do
+    reason = params["reason"]
+
+    with :ok <- require_authenticated(conn),
+         :ok <- require_permission(conn, "settings.edge.manage") do
+      case CollectorFleet.revoke_instance(id, instance_id, reason, scope: current_scope(conn)) do
+        {:ok, result} ->
+          json(conn, %{
+            collector_id: result.collector_id,
+            component_id: result.component_id,
+            instance_id: result.instance_id,
+            revoked_fingerprint: result.revoked_fingerprint,
+            status: to_string(result.status)
+          })
+
+        {:error, reason} when reason in [:not_found, :instance_not_found] ->
+          {:error, :not_found}
 
         {:error, error} ->
           {:error, error}
@@ -359,15 +470,114 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   defp parse_status("deleted"), do: :deleted
   defp parse_status(_), do: nil
 
-  defp parse_collector_type("bmp"), do: :bmp
+  defp parse_collector_type("log_collector"), do: :log_collector
   defp parse_collector_type("flowgger"), do: :flowgger
-  defp parse_collector_type("trapd"), do: :trapd
+  defp parse_collector_type("otel"), do: :otel
+  defp parse_collector_type("flow_collector"), do: :flow_collector
   defp parse_collector_type("netflow"), do: :netflow
   defp parse_collector_type("sflow"), do: :sflow
-  defp parse_collector_type("otel"), do: :otel
-  defp parse_collector_type("falcosidekick"), do: :falcosidekick
+  defp parse_collector_type("trapd"), do: :trapd
+  defp parse_collector_type("bmp"), do: :bmp
   defp parse_collector_type("gnmi"), do: :gnmi
+  defp parse_collector_type("k8s_inventory"), do: :k8s_inventory
+  defp parse_collector_type("trivy_sidecar"), do: :trivy_sidecar
+  defp parse_collector_type("falcosidekick"), do: :falcosidekick
   defp parse_collector_type(_), do: nil
+
+  defp maybe_put_filter(filters, _key, nil), do: filters
+
+  defp maybe_put_filter(filters, key, value) when is_binary(value) do
+    trimmed = String.trim(value)
+    if trimmed == "", do: filters, else: Map.put(filters, key, trimmed)
+  end
+
+  defp maybe_put_filter(filters, _key, _value), do: filters
+
+  defp load_package_extras([], _scope), do: %{}
+
+  defp load_package_extras(ids, scope) do
+    case CollectorPackage
+         |> Ash.Query.for_read(:read)
+         |> Ash.Query.filter(id in ^ids)
+         |> Ash.Query.load(edge_site: :nats_leaf_server)
+         |> Ash.read(scope: scope) do
+      {:ok, packages} -> Map.new(packages, &{&1.id, &1})
+      {:error, _} -> %{}
+    end
+  end
+
+  defp fleet_summary_to_json(summary, package) do
+    base = %{
+      id: summary.id,
+      collector_type: to_string(summary.collector_type),
+      user_name: summary.user_name,
+      site: summary.site,
+      hostname: summary.hostname,
+      status: to_string(summary.status),
+      deployment_mode: to_string(summary.deployment_mode),
+      attestation_mode: to_string(summary.attestation_mode),
+      workload_identity: summary.workload_identity,
+      component_id: summary.component_id,
+      generation: summary.generation,
+      blocked: summary.blocked,
+      instance_count: summary.instance_count,
+      connected_instance_count: summary.connected_instance_count,
+      revoked_instance_count: summary.revoked_instance_count,
+      latest_certificate_expires_at: format_datetime(summary.latest_certificate_expires_at),
+      certificate_status: to_string(summary.certificate_status),
+      nats_credential_id: package && package.nats_credential_id,
+      edge_site_id: summary.edge_site_id,
+      downloaded_at: format_datetime(package && package.downloaded_at),
+      installed_at: format_datetime(package && package.installed_at),
+      revoked_at: format_datetime(package && package.revoked_at),
+      revoke_reason: package && package.revoke_reason,
+      error_message: package && package.error_message,
+      inserted_at: format_datetime(summary.inserted_at),
+      updated_at: format_datetime(summary.updated_at)
+    }
+
+    maybe_put_edge_site(base, package)
+  end
+
+  defp instance_to_json(inst) do
+    %{
+      id: inst.id,
+      instance_id: inst.instance_id,
+      workload_name: inst.workload_name,
+      namespace: inst.namespace,
+      node_name: inst.node_name,
+      image_digest: inst.image_digest,
+      generation: inst.generation,
+      current_certificate_fingerprint: inst.current_certificate_fingerprint,
+      certificate_expires_at: format_datetime(inst.certificate_expires_at),
+      status: to_string(inst.status),
+      last_enrolled_at: format_datetime(inst.last_enrolled_at),
+      last_renewed_at: format_datetime(inst.last_renewed_at),
+      last_seen_at: format_datetime(inst.last_seen_at),
+      revoked_at: format_datetime(inst.revoked_at),
+      revoke_reason: inst.revoke_reason
+    }
+  end
+
+  defp grant_to_json(grant) do
+    %{
+      id: grant.id,
+      grant_type: to_string(grant.grant_type),
+      collector_id: grant.collector_id,
+      component_id: grant.component_id,
+      instance_id: grant.instance_id,
+      collector_type: if(grant.collector_type, do: to_string(grant.collector_type)),
+      deployment_mode: if(grant.deployment_mode, do: to_string(grant.deployment_mode)),
+      name: grant.name,
+      fingerprint: grant.fingerprint,
+      user_public_key: grant.user_public_key,
+      status: to_string(grant.status),
+      expires_at: format_datetime(grant.expires_at),
+      generation: grant.generation,
+      last_seen_at: format_datetime(grant.last_seen_at),
+      subjects: grant.subjects || []
+    }
+  end
 
   defp package_to_json(package) do
     base = %{
@@ -377,6 +587,9 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
       site: package.site,
       hostname: package.hostname,
       status: to_string(package.status),
+      deployment_mode: if(package.deployment_mode, do: to_string(package.deployment_mode)),
+      attestation_mode: if(package.attestation_mode, do: to_string(package.attestation_mode)),
+      workload_identity: package.workload_identity,
       nats_credential_id: package.nats_credential_id,
       edge_site_id: package.edge_site_id,
       downloaded_at: format_datetime(package.downloaded_at),
@@ -388,20 +601,19 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
       updated_at: format_datetime(package.updated_at)
     }
 
-    # Add edge site details if loaded
-    case package do
-      %{edge_site: %{id: _, name: name, slug: slug, nats_leaf_url: url} = site} ->
-        Map.put(base, :edge_site, %{
-          name: name,
-          slug: slug,
-          nats_leaf_url: url,
-          nats_url: CollectorBundleGenerator.get_nats_url(%CollectorPackage{edge_site: site})
-        })
-
-      _ ->
-        base
-    end
+    maybe_put_edge_site(base, package)
   end
+
+  defp maybe_put_edge_site(base, %{edge_site: %{id: _, name: name, slug: slug, nats_leaf_url: url} = site}) do
+    Map.put(base, :edge_site, %{
+      name: name,
+      slug: slug,
+      nats_leaf_url: url,
+      nats_url: CollectorBundleGenerator.get_nats_url(%CollectorPackage{edge_site: site})
+    })
+  end
+
+  defp maybe_put_edge_site(base, _package), do: base
 
   defp credential_to_json(credential) do
     %{
@@ -470,6 +682,8 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
   defp require_permission(conn, permission) do
     if RBAC.can?(conn.assigns[:current_scope], permission), do: :ok, else: {:error, :forbidden}
   end
+
+  defp current_scope(conn), do: conn.assigns[:current_scope]
 
   defp get_user_actor(conn) do
     case conn.assigns[:current_scope] do

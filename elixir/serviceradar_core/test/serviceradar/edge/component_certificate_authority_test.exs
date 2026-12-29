@@ -1,8 +1,10 @@
 defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ComponentCertificate
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
+  alias ServiceRadar.Edge.ManagedComponent
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.NATS.CertificateAuthorizationToken
 
@@ -308,6 +310,139 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
         ] do
       refute Enum.any?(trapd_allow, &nats_subject_allows?(&1, subject))
     end
+  end
+
+  test "gnmi, k8s-inventory, and trivy-sidecar grants follow least privilege" do
+    site = "00000000-0000-4000-8000-000000000123"
+
+    gnmi_hub =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_id: "col-gnmi-hub",
+        component_type: "gnmi-collector",
+        metadata: %{"pool_id" => "core-a"}
+      })
+
+    gnmi_leaf =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_id: "col-gnmi-leaf",
+        component_type: "gnmi-collector",
+        edge_site_id: site,
+        metadata: %{"pool_id" => "edge-a"}
+      })
+
+    k8s =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_id: "col-k8s",
+        component_type: "k8s-inventory"
+      })
+
+    trivy =
+      ManagedComponentNatsPermissions.for_component(%{
+        component_id: "col-trivy",
+        component_type: "trivy-sidecar"
+      })
+
+    assert Enum.any?(
+             gnmi_hub.publish,
+             &nats_subject_allows?(&1, "metrics.v1.b001.gnmi.default.col1.dev1")
+           )
+
+    assert Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "events.ocsf.gnmi.v1"))
+    assert Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "events.v1.b001.ocsf.gnmi"))
+    assert "serviceradar.control.gnmi.credentials.redeem" in gnmi_hub.publish
+    assert "serviceradar.control.gnmi.probe.core-a" in gnmi_hub.subscribe
+    assert "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_hub.publish
+    assert "$KV.gnmi_block_leases.>" in gnmi_hub.publish
+    assert "$KV.serviceradar-gnmi-desired.>" in gnmi_hub.publish_deny
+    refute Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "logs.normalized.syslog"))
+    refute Enum.any?(gnmi_hub.publish, &nats_subject_allows?(&1, "flows.raw.netflow"))
+
+    assert "$JS.edge_00000000000040008000000000000123.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in gnmi_leaf.publish
+
+    assert "$JS.edge_00000000000040008000000000000123.API.STREAM.CREATE.KV_gnmi_block_leases" in gnmi_leaf.publish
+
+    assert Enum.any?(k8s.publish, &nats_subject_allows?(&1, "inventory.k8s.public_endpoints"))
+    assert Enum.any?(k8s.publish, &nats_subject_allows?(&1, "inventory.k8s.nodes"))
+    assert "$JS.API.STREAM.UPDATE.k8s_inventory" in k8s.publish
+    refute Enum.any?(k8s.publish, &nats_subject_allows?(&1, "trivy.report.scan"))
+    refute Enum.any?(k8s.publish, &nats_subject_allows?(&1, "logs.normalized.syslog"))
+
+    assert Enum.any?(trivy.publish, &nats_subject_allows?(&1, "trivy.report.pod1"))
+    assert "$JS.API.STREAM.UPDATE.trivy_reports" in trivy.publish
+    refute Enum.any?(trivy.publish, &nats_subject_allows?(&1, "inventory.k8s.nodes"))
+    refute Enum.any?(trivy.publish, &nats_subject_allows?(&1, "logs.normalized.syslog"))
+  end
+
+  test "managed component enrollment requires host_agent_id only for host_agent attestation" do
+    for type <- [
+          "log-collector",
+          "flow-collector",
+          "gnmi-collector",
+          "k8s-inventory",
+          "trivy-sidecar"
+        ] do
+      default_changeset =
+        Ash.Changeset.for_create(ManagedComponent, :enroll, %{
+          component_id: "col-host-#{type}",
+          component_type: type,
+          partition_id: "default"
+        })
+
+      refute default_changeset.valid?
+
+      for mode <- [:kubernetes_sa, :bootstrap_token] do
+        attested_changeset =
+          Ash.Changeset.for_create(ManagedComponent, :enroll, %{
+            component_id: "col-#{mode}-#{type}",
+            component_type: type,
+            partition_id: "monitoring",
+            attestation_mode: mode
+          })
+
+        assert attested_changeset.valid?, "expected #{type} with #{mode} to be valid"
+      end
+    end
+  end
+
+  test "collector package accepts expanded catalog and deployment/attestation modes" do
+    for type <- [
+          :log_collector,
+          :flowgger,
+          :otel,
+          :flow_collector,
+          :netflow,
+          :sflow,
+          :trapd,
+          :bmp,
+          :gnmi,
+          :k8s_inventory,
+          :trivy_sidecar,
+          :falcosidekick
+        ] do
+      changeset =
+        Ash.Changeset.for_create(CollectorPackage, :create_attested, %{
+          collector_type: type,
+          deployment_mode: :kubernetes,
+          attestation_mode: :kubernetes_sa,
+          workload_identity: "k8s:monitoring:serviceradar-#{type}:#{type}",
+          site: "monitoring",
+          metadata: %{"pool_id" => "default"}
+        })
+
+      assert changeset.valid?, "expected #{type} package to be valid"
+      assert Ash.Changeset.get_attribute(changeset, :status) == :installed
+    end
+  end
+
+  test "component certificate accepts optional instance_id", ctx do
+    attrs =
+      ctx.certificate
+      |> Map.delete(:generation)
+      |> Map.merge(%{expected_generation: 1, role: "client", instance_id: "pod-uid-example-1"})
+
+    changeset = Ash.Changeset.for_create(ComponentCertificate, :record_issuance, attrs)
+    assert changeset.valid?
+    assert Ash.Changeset.get_attribute(changeset, :instance_id) == "pod-uid-example-1"
   end
 
   test "receiver lease and certificate validity have independent strict boundaries", ctx do

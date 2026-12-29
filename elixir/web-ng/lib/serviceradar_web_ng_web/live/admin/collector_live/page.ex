@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
           <div>
             <h1 class="text-2xl font-semibold text-sr-ink">Collectors</h1>
             <p class="text-sm text-sr-muted">
-              Manage NATS-connected data collectors for your account.
+              Unified inventory for Kubernetes, Docker Compose, and edge data collectors.
             </p>
           </div>
           <div class="flex gap-2">
@@ -57,16 +57,28 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
         <.ui_panel>
           <:header>
             <div>
-              <div class="text-sm font-semibold">Collector Packages</div>
+              <div class="text-sm font-semibold">Data Collectors</div>
               <p class="text-xs text-sr-muted">
-                {@packages |> length()} package(s)
+                {@packages |> length()} collector(s)
               </p>
             </div>
-            <div class="flex gap-2">
+            <div id="collector-filters" class="flex flex-wrap gap-2">
+              <select
+                name="deployment_mode"
+                class={ui_field_class(size: "sm")}
+                phx-change="filter"
+                aria-label="Filter by deployment mode"
+              >
+                <option value="">All Modes</option>
+                <%= for {label, value} <- @deployment_modes do %>
+                  <option value={value} selected={@filter_mode == value}>{label}</option>
+                <% end %>
+              </select>
               <select
                 name="status"
                 class={ui_field_class(size: "sm")}
                 phx-change="filter"
+                aria-label="Filter by status"
               >
                 <option value="">All Statuses</option>
                 <option value="pending" selected={@filter_status == "pending"}>Pending</option>
@@ -85,6 +97,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                 name="collector_type"
                 class={ui_field_class(size: "sm")}
                 phx-change="filter"
+                aria-label="Filter by collector type"
               >
                 <option value="">All Types</option>
                 <%= for {label, value} <- @collector_types do %>
@@ -100,7 +113,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                 <div class="text-sm font-semibold text-sr-ink">No collectors found</div>
                 <p class="mt-1 text-xs text-sr-muted">
                   <%= if @account_status == :ready do %>
-                    Create a new collector package to start sending data.
+                    Enroll a cluster collector or create a new edge collector package to start sending data.
                   <% else %>
                     NATS is not configured for this deployment, so collector packages cannot be created yet.
                   <% end %>
@@ -112,10 +125,10 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                   <tr class="text-xs uppercase tracking-wide text-sr-muted">
                     <th>Collector</th>
                     <th>Type</th>
-                    <th>Deployment</th>
-                    <th>Site</th>
-                    <th>Edge Site</th>
-                    <th>Created</th>
+                    <th>Mode</th>
+                    <th>Placement</th>
+                    <th>Instances</th>
+                    <th>Status / Auth</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -123,40 +136,42 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                   <%= for package <- @packages do %>
                     <tr id={"collector-#{package.id}"} class="hover:bg-sr-subtle/30">
                       <td>
-                        <div class="font-medium font-mono text-xs">{package.user_name}</div>
-                        <div class="text-xs text-sr-muted">
-                          {String.slice(package.id, 0, 8)}...
+                        <div class="font-medium font-mono text-xs text-sr-ink">
+                          {package.user_name}
+                        </div>
+                        <div class="text-xs text-sr-muted font-mono truncate max-w-xs">
+                          {package.workload_identity || "#{String.slice(package.id, 0, 8)}..."}
                         </div>
                       </td>
                       <td>
                         <.collector_type_badge type={package.collector_type} />
                       </td>
                       <td>
-                        <.deployment_badge record={package} />
+                        <.deployment_mode_badge mode={package.deployment_mode} />
                       </td>
-                      <td class="text-xs">{package.site || "-"}</td>
                       <td class="text-xs">
-                        <%= if package.edge_site do %>
-                          <.link
-                            navigate={~p"/admin/edge-sites/#{package.edge_site.id}"}
-                            class="text-sr-brand hover:underline"
-                          >
-                            {package.edge_site.name}
-                          </.link>
+                        <.placement_cell package={package} />
+                      </td>
+                      <td class="text-xs font-mono text-sr-ink">
+                        <%= if package.instance_count > 0 do %>
+                          <span>{package.connected_instance_count}/{package.instance_count} connected</span>
                         <% else %>
-                          <span class="text-sr-muted">SaaS</span>
+                          <span class="text-sr-muted">-</span>
                         <% end %>
                       </td>
-                      <td class="text-xs text-sr-muted">
-                        <.user_time
-                          id={"admin-collector-package-#{package.id}-inserted-at"}
-                          value={package.inserted_at}
-                          timezone={@current_scope.user.timezone || "Etc/UTC"}
-                          style={:compact}
-                        />
+                      <td>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <.deployment_badge record={package} />
+                          <span
+                            :if={package.instance_count > 0 && package.certificate_status != :none}
+                            class="text-[11px] text-sr-muted"
+                          >
+                            {package.certificate_status}
+                          </span>
+                        </div>
                       </td>
                       <td>
-                        <div class="flex gap-1">
+                        <div class="flex flex-wrap gap-1 justify-end">
                           <.ui_button
                             variant="ghost"
                             size="xs"
@@ -165,11 +180,22 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                             View
                           </.ui_button>
                           <.ui_button
+                            :if={revoked?(package) && package.component_id}
+                            variant="ghost"
+                            size="xs"
+                            phx-click="reenroll_collector"
+                            phx-value-id={package.id}
+                          >
+                            Re-enroll
+                          </.ui_button>
+                          <.ui_button
                             :if={managed?(package)}
                             variant="ghost"
                             size="xs"
                             navigate={~p"/admin/service-certificates"}
-                          >Certificates</.ui_button>
+                          >
+                            Certificates
+                          </.ui_button>
                           <.ui_button
                             :if={
                               !managed?(package) && package.status in [:pending, :ready, :downloaded]
@@ -192,55 +218,66 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
           </div>
         </.ui_panel>
 
-        <.ui_panel>
+        <.ui_panel id="active-grants-panel">
           <:header>
             <div class="flex items-center gap-2">
-              <.icon name="hero-key" class="size-4 text-secondary" />
-              <span class="font-semibold text-sm">NATS Credentials</span>
+              <.icon name="hero-key" class="size-4 text-sr-brand" />
+              <span class="font-semibold text-sm">
+                Active Certificate Grants & NATS Credentials
+              </span>
             </div>
+            <span class="text-xs text-sr-muted">{length(@grants)} active</span>
           </:header>
 
-          <%= if @credentials == [] do %>
+          <%= if @grants == [] do %>
             <div class="text-center py-4 text-sm text-sr-muted">
-              No credentials issued yet.
+              No active certificate grants or NATS credentials yet.
             </div>
           <% else %>
-            <div class="sr-ui-table-shell">
+            <div class="sr-ui-table-shell overflow-x-auto">
               <table class={ui_table_class(size: "xs")}>
                 <thead>
                   <tr class="text-[11px] uppercase tracking-wide text-sr-muted">
-                    <th>User</th>
+                    <th>Grant</th>
+                    <th>Subject / User</th>
                     <th>Type</th>
+                    <th>Fingerprint / Key</th>
                     <th>Status</th>
-                    <th>Issued</th>
                     <th>Expires</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <%= for cred <- @credentials do %>
-                    <tr>
-                      <td class="font-mono text-xs">{cred.user_name}</td>
+                  <%= for grant <- @grants do %>
+                    <tr id={"grant-#{grant.id}"}>
                       <td>
-                        <.collector_type_badge type={cred.collector_type} size="xs" />
+                        <.grant_type_badge grant_type={grant.grant_type} />
+                      </td>
+                      <td class="font-mono text-xs text-sr-ink">{grant.name || "-"}</td>
+                      <td>
+                        <.collector_type_badge
+                          :if={grant.collector_type}
+                          type={grant.collector_type}
+                          size="xs"
+                        />
+                        <span :if={!grant.collector_type} class="text-xs text-sr-muted">-</span>
+                      </td>
+                      <td class="font-mono text-xs text-sr-muted">
+                        {format_grant_key(grant)}
                       </td>
                       <td>
-                        <.status_badge status={cred.status} size="xs" />
+                        <.status_badge status={grant.status} size="xs" />
                       </td>
                       <td class="text-xs">
-                        <.user_time
-                          id={"admin-collector-credential-#{cred.id}-issued-at"}
-                          value={cred.issued_at}
-                          timezone={@current_scope.user.timezone || "Etc/UTC"}
-                          style={:compact}
-                        />
-                      </td>
-                      <td class="text-xs">
-                        <.user_time
-                          id={"admin-collector-credential-#{cred.id}-expires-at"}
-                          value={cred.expires_at}
-                          timezone={@current_scope.user.timezone || "Etc/UTC"}
-                          style={:compact}
-                        />
+                        <%= if grant.expires_at do %>
+                          <.user_time
+                            id={"admin-collector-grant-#{grant.id}-expires-at"}
+                            value={grant.expires_at}
+                            timezone={@current_scope.user.timezone || "Etc/UTC"}
+                            style={:compact}
+                          />
+                        <% else %>
+                          <span class="text-sr-muted">-</span>
+                        <% end %>
                       </td>
                     </tr>
                   <% end %>
@@ -253,7 +290,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
 
       <.create_modal
         :if={@show_create_modal and @collectors_enabled}
-        collector_types={@collector_types}
+        collector_types={@package_collector_types}
         edge_sites={@edge_sites}
         created_package={@created_package}
         created_install_command={@created_install_command}
@@ -267,6 +304,38 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
         timezone={@current_scope.user.timezone || "Etc/UTC"}
       />
     </Layouts.app>
+    """
+  end
+
+  defp placement_cell(%{package: %{edge_site: %{id: id, name: name}}} = assigns) do
+    assigns = assign(assigns, site_id: id, site_name: name)
+
+    ~H"""
+    <.link navigate={~p"/admin/edge-sites/#{@site_id}"} class="text-sr-brand hover:underline">
+      {@site_name}
+    </.link>
+    """
+  end
+
+  defp placement_cell(%{package: %{metadata: %{"namespace" => ns} = meta}} = assigns) when is_binary(ns) and ns != "" do
+    sa = Map.get(meta, "service_account")
+    label = if is_binary(sa) and sa != "", do: "#{ns}/#{sa}", else: ns
+    assigns = assign(assigns, :label, label)
+
+    ~H"""
+    <span class="font-mono text-xs text-sr-ink">{@label}</span>
+    """
+  end
+
+  defp placement_cell(%{package: %{site: site}} = assigns) when is_binary(site) and site != "" do
+    ~H"""
+    <span class="text-sr-ink">{@package.site}</span>
+    """
+  end
+
+  defp placement_cell(assigns) do
+    ~H"""
+    <span class="text-sr-muted">SaaS</span>
     """
   end
 
@@ -317,6 +386,35 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
     """
   end
 
+  defp grant_type_badge(assigns) do
+    {label, variant} =
+      case assigns.grant_type do
+        :certificate -> {"Certificate", "primary"}
+        :nats_jwt -> {"NATS JWT", "info"}
+        other -> {to_string(other), "ghost"}
+      end
+
+    assigns = assign(assigns, label: label, variant: variant)
+
+    ~H"""
+    <.ui_badge variant={@variant} size="xs">{@label}</.ui_badge>
+    """
+  end
+
+  defp format_grant_key(%{fingerprint: fp}) when is_binary(fp) and fp != "" do
+    "sha256:#{String.slice(fp, 0, 16)}..."
+  end
+
+  defp format_grant_key(%{user_public_key: key}) when is_binary(key) and key != "" do
+    "#{String.slice(key, 0, 16)}..."
+  end
+
+  defp format_grant_key(_), do: "-"
+
+  defp revoked?(package) do
+    package.status == :revoked || package.deployment_status == "revoked" || package.blocked == true
+  end
+
   defp status_badge(assigns) do
     size = assigns[:size] || "sm"
     status = assigns.status
@@ -324,10 +422,14 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
     variant =
       case status do
         :pending -> "warning"
+        :enrolling -> "warning"
         :provisioning -> "info"
+        :active -> "success"
+        :connected -> "success"
         :ready -> "success"
         :downloaded -> "success"
         :installed -> "success"
+        :stale -> "warning"
         :revoked -> "error"
         :failed -> "error"
         _ -> "ghost"

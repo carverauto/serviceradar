@@ -34,6 +34,7 @@ defmodule ServiceRadar.Edge.ComponentCertificate do
                  :issuer_fingerprint,
                  :serial_number,
                  :component_id,
+                 :instance_id,
                  :role,
                  :not_before,
                  :not_after
@@ -76,6 +77,7 @@ defmodule ServiceRadar.Edge.ComponentCertificate do
     end
 
     attribute :serial_number, :string, allow_nil?: false, public?: true
+    attribute :instance_id, :string, allow_nil?: true, public?: true
     attribute :generation, :integer, allow_nil?: false, public?: true, constraints: [min: 1]
 
     attribute :role, :string do

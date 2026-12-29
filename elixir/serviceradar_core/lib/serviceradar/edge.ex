@@ -82,6 +82,7 @@ defmodule ServiceRadar.Edge do
     resource ServiceRadar.Edge.OnboardingEvent
     resource ServiceRadar.Edge.NatsCredential
     resource ServiceRadar.Edge.CollectorPackage
+    resource ServiceRadar.Edge.CollectorInstance
     resource ServiceRadar.Edge.EdgeSite
     resource ServiceRadar.Edge.NatsLeafServer
     resource ServiceRadar.Edge.AgentCommand
