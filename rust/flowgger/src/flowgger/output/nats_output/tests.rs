@@ -1,6 +1,90 @@
 use super::*;
 use std::sync::mpsc::sync_channel;
 
+fn output_with(setting: &str) -> NATSOutput {
+    let cfg = Config::from_string(&format!(
+        "[output]\nnats_url = \"nats://localhost:4222\"\n{setting}\n"
+    ))
+    .unwrap();
+    NATSOutput::new(&cfg)
+}
+
+#[test]
+#[should_panic(expected = "output.nats_timeout must be a positive integer")]
+fn rejects_zero_publish_timeout() {
+    output_with("nats_timeout = 0");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_timeout must be a positive integer")]
+fn rejects_negative_publish_timeout_before_conversion() {
+    output_with("nats_timeout = -1");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_threads")]
+fn rejects_zero_workers_instead_of_starting_without_a_publisher() {
+    output_with("nats_threads = 0");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_threads")]
+fn rejects_negative_worker_count() {
+    output_with("nats_threads = -1");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_threads")]
+fn rejects_worker_count_that_would_wrap_to_zero() {
+    output_with("nats_threads = 4294967296");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_connect_attempts")]
+fn rejects_retry_count_that_would_wrap_to_unlimited() {
+    output_with("nats_connect_attempts = 4294967296");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_stream_replicas")]
+fn rejects_negative_replica_count() {
+    output_with("nats_stream_replicas = -1");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_connect_initial_backoff_ms")]
+fn rejects_negative_initial_backoff() {
+    output_with("nats_connect_initial_backoff_ms = -1");
+}
+
+#[test]
+#[should_panic(expected = "output.nats_connect_max_backoff_ms")]
+fn rejects_negative_max_backoff() {
+    output_with("nats_connect_max_backoff_ms = -1");
+}
+
+#[test]
+fn zero_attempts_keeps_unlimited_retries_with_a_nonzero_delay() {
+    let cfg = output_with("nats_connect_attempts = 0\nnats_connect_initial_backoff_ms = 0\nnats_connect_max_backoff_ms = 0").cfg;
+    assert_eq!(cfg.connect_attempts, 0);
+    assert_eq!(cfg.connect_initial_backoff, Duration::from_millis(1));
+    assert_eq!(cfg.connect_max_backoff, cfg.connect_initial_backoff);
+}
+
+#[hegel::test]
+fn props_publisher_settings_keep_their_units_and_range(tc: hegel::TestCase) {
+    use hegel::generators::integers;
+    let timeout = tc.draw(integers::<u32>().min_value(1));
+    let workers = tc.draw(integers::<u32>().min_value(1).max_value(32));
+    let attempts = tc.draw(integers::<u32>());
+    let output = output_with(&format!(
+        "nats_threads = {workers}\nnats_connect_attempts = {attempts}\nnats_timeout = {timeout}"
+    ));
+    assert_eq!(output.workers, workers);
+    assert_eq!(output.cfg.connect_attempts, attempts);
+    assert_eq!(output.cfg.timeout, Duration::from_millis(timeout.into()));
+}
+
 #[test]
 fn enrolled_domain_is_retained_in_output_configuration() {
     let config = Config::from_string(

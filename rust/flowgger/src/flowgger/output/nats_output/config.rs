@@ -28,6 +28,18 @@ pub(super) struct NATSConfig {
     pub(super) limits: Limits,
 }
 
+// Zero has meaning for retry counts and delays. Reject out-of-range
+// values before a narrowing cast can change the retry policy.
+fn unsigned<T: TryFrom<i64>>(cfg: &Config, key: &str, default: T) -> T {
+    let Some(value) = cfg.lookup(key) else {
+        return default;
+    };
+    value
+        .as_integer()
+        .and_then(|n| T::try_from(n).ok())
+        .unwrap_or_else(|| panic!("{key} must be a nonnegative integer in range"))
+}
+
 impl NATSOutput {
     pub fn new(cfg: &Config) -> Self {
         // ---- mandatory ----
@@ -58,16 +70,12 @@ impl NATSOutput {
         let stream = cfg
             .lookup("output.nats_stream")
             .map_or("events".into(), |v| v.as_str().unwrap().to_owned());
-        let stream_replicas = cfg
-            .lookup("output.nats_stream_replicas")
-            .map_or(1, |v| v.as_integer().unwrap() as usize);
+        let stream_replicas = unsigned(cfg, "output.nats_stream_replicas", 1);
         let stream_max_bytes =
             nats_stream_limit::configured_max_bytes(&stream, |name| std::env::var_os(name))
                 .unwrap_or_else(|error| panic!("{error}"));
-        let timeout = Duration::from_millis(
-            cfg.lookup("output.nats_timeout")
-                .map_or(30_000, |v| v.as_integer().unwrap() as u64),
-        );
+        let timeout =
+            Duration::from_millis(positive_size(cfg, "output.nats_timeout", 30_000) as u64);
 
         let cert_policy_file = cfg.lookup("output.nats_cert_policy_file").map(|v| {
             PathBuf::from(
@@ -101,20 +109,13 @@ impl NATSOutput {
             }
         });
 
-        let workers = cfg
-            .lookup("output.nats_threads")
-            .map_or(1, |v| v.as_integer().unwrap() as u32);
-        let connect_attempts = cfg
-            .lookup("output.nats_connect_attempts")
-            .map_or(0, |v| v.as_integer().unwrap() as u32);
-        let mut connect_initial_backoff = Duration::from_millis(
-            cfg.lookup("output.nats_connect_initial_backoff_ms")
-                .map_or(500, |v| v.as_integer().unwrap() as u64),
-        );
-        let mut connect_max_backoff = Duration::from_millis(
-            cfg.lookup("output.nats_connect_max_backoff_ms")
-                .map_or(30_000, |v| v.as_integer().unwrap() as u64),
-        );
+        let workers = u32::try_from(positive_size(cfg, "output.nats_threads", 1))
+            .expect("output.nats_threads exceeds the supported range");
+        let connect_attempts = unsigned(cfg, "output.nats_connect_attempts", 0);
+        let mut connect_initial_backoff =
+            Duration::from_millis(unsigned(cfg, "output.nats_connect_initial_backoff_ms", 500));
+        let mut connect_max_backoff =
+            Duration::from_millis(unsigned(cfg, "output.nats_connect_max_backoff_ms", 30_000));
         if connect_initial_backoff.is_zero() {
             connect_initial_backoff = Duration::from_millis(1);
         }

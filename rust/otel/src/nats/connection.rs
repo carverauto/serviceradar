@@ -87,6 +87,7 @@ impl NATSOutput {
             cert_file: config.tls_cert.as_deref(),
             key_file: config.tls_key.as_deref(),
         }
+        .validate(cert_policy.is_some())?
         .options("otel-js-push", config.timeout, cert_policy)
         .map_err(anyhow::Error::from_boxed)?;
         Ok(PushClient::connect(opts).await?)

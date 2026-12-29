@@ -1,5 +1,6 @@
 use super::*;
 use jetstream_push::{slots::MAX_META_LEN, worker::WorkerConfigError};
+use serviceradar_cert_policy::push::CheckedEndpoint;
 
 fn validate_token(name: &str, value: &str) -> Result<(), WorkerConfigError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -35,7 +36,12 @@ impl NATSPublisher {
         }
     }
 
-    pub(super) fn validate(&self) -> Result<(), WorkerConfigError> {
+    fn validate(&self) -> Result<CheckedEndpoint<'_>, WorkerConfigError> {
+        if self.cfg.timeout.is_zero() {
+            return Err(WorkerConfigError::Invalid(
+                "output.nats_timeout must be positive".into(),
+            ));
+        }
         validate_token("output.nats_subject", &self.cfg.subject)?;
         validate_metadata("output.nats_stream", &self.cfg.stream)?;
         if let Some(domain) = &self.cfg.domain {
@@ -50,12 +56,15 @@ impl NATSPublisher {
             .validate(self.cfg.cert_policy_file.is_some())
     }
 
+    #[cfg(test)]
     pub(super) async fn connect_once(&self) -> Result<NATSConnection, async_nats::Error> {
-        self.validate()?;
-        let mut push_options =
-            self.push_endpoint()
-                .options("flowgger-js-push", self.cfg.timeout, None)?;
+        self.connect_checked(&self.validate()?).await
+    }
 
+    async fn connect_checked(
+        &self,
+        endpoint: &CheckedEndpoint<'_>,
+    ) -> Result<NATSConnection, async_nats::Error> {
         // The control connection provisions the stream and tracks trust policy.
         // Only the dedicated PushClient sends syslog data.
         let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
@@ -63,7 +72,16 @@ impl NATSPublisher {
         );
 
         if let Some(creds_file) = &self.cfg.creds_file {
-            options = options.credentials_file(creds_file).await?;
+            options = match options.credentials_file(creds_file).await {
+                Ok(options) => options,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    return Err(WorkerConfigError::Invalid(
+                        "invalid NATS USER JWT or key in credentials file".into(),
+                    )
+                    .into());
+                }
+                Err(e) => return Err(e.into()),
+            };
         }
 
         // Apply CA file if provided, to verify the server's certificate.
@@ -79,7 +97,7 @@ impl NATSPublisher {
         // Connect to the server using the constructed options.
         let (client, cert_policy) = serviceradar_cert_policy::nats::connect(
             options,
-            &self.cfg.url,
+            endpoint.servers(),
             self.cfg.cert_policy_file.as_deref(),
             self.cfg.cert_policy_local_leaf_file.as_deref(),
             self.cfg.tls_ca.as_deref(),
@@ -87,11 +105,8 @@ impl NATSPublisher {
             self.cfg.tls_key.as_deref(),
         )
         .await?;
-        if let Some(policy) = cert_policy.as_ref() {
-            push_options =
-                self.push_endpoint()
-                    .options("flowgger-js-push", self.cfg.timeout, Some(policy))?;
-        }
+        let mut push_options =
+            endpoint.options("flowgger-js-push", self.cfg.timeout, cert_policy.as_ref())?;
         push_options.max_in_flight = self.cfg.max_inflight;
         // A single record may exceed the batch target, but never the
         // worker's byte budget. The broker also enforces its own ceiling.
@@ -136,7 +151,7 @@ impl NATSPublisher {
     }
 
     pub(super) async fn connect_with_retry(&self) -> Result<NATSConnection, async_nats::Error> {
-        self.validate()?;
+        let endpoint = self.validate()?;
         let mut attempt: u32 = 0;
         let mut backoff = min(
             self.cfg.connect_initial_backoff,
@@ -145,7 +160,7 @@ impl NATSPublisher {
 
         loop {
             attempt += 1;
-            match self.connect_once().await {
+            match self.connect_checked(&endpoint).await {
                 Ok(conn) => return Ok(conn),
                 Err(err) => {
                     if err.is::<nats_stream_limit::StreamCreateRefused>() {

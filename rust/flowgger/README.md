@@ -58,6 +58,11 @@ policy requires the CA file, `output.nats_tls_cert` and `output.nats_tls_key`.
 
 Use 1 to 128 printable ASCII characters without whitespace for
 `output.nats_stream` (default `events`) and, if set, `output.nats_domain`.
+Set `output.nats_threads` to a positive worker count (default `1`).
+Use nonnegative retry counts and delays. Zero connection attempts means
+unlimited retries. Set `output.nats_timeout` to a positive number of milliseconds (default
+`30000`). Use a nonzero broker port and supply both halves of a client
+certificate and key pair when using mTLS.
 Flowgger rejects violations of these limits and inline credentials in
 `output.nats_url` before connecting or changing the stream, even with
 unlimited connection retries.

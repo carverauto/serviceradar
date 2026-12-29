@@ -2,11 +2,12 @@
 //! its control connection. Each connection must verify its own broker peer.
 
 use crate::nats::{Guard, PeerGuard};
+use async_nats::ServerAddr;
 use jetstream_push::{
     PeerAuthorizer, PushClientOptions,
     worker::{WorkerConfigError, parse_endpoint_specs},
 };
-use std::{borrow::Cow, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy)]
 pub struct PushEndpoint<'a> {
@@ -17,84 +18,101 @@ pub struct PushEndpoint<'a> {
     pub key_file: Option<&'a Path>,
 }
 
-impl PushEndpoint<'_> {
-    fn validate_managed_files(&self) -> Result<(&Path, &Path, &Path), WorkerConfigError> {
-        let ca = self.ca_file.ok_or_else(|| {
-            WorkerConfigError::Invalid("managed NATS TLS requires a CA file".into())
-        })?;
-        let cert = self.cert_file.ok_or_else(|| {
-            WorkerConfigError::Invalid("managed NATS TLS requires a client certificate".into())
-        })?;
-        let key = self.key_file.ok_or_else(|| {
-            WorkerConfigError::Invalid("managed NATS TLS requires a private key".into())
-        })?;
-        Ok((ca, cert, key))
-    }
+/// The control connection consumes these parsed addresses. Build the
+/// publisher only after the control connection has established its guard.
+pub struct CheckedEndpoint<'a> {
+    config: PushEndpoint<'a>,
+    servers: Vec<ServerAddr>,
+    managed: Option<(&'a Path, &'a Path, &'a Path)>,
+}
 
-    pub fn validate(&self, managed_tls: bool) -> Result<(), WorkerConfigError> {
-        if managed_tls {
-            self.validate_managed_files()?;
-        }
-        let has_ca = self.ca_file.is_some();
-        let tls_required = self.cert_file.is_some() && self.key_file.is_some();
-        let normalized: Cow<'_, str> = if has_ca {
-            let entries: Vec<_> = self
-                .url
-                .split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .map(|entry| match entry.strip_prefix("tls://") {
-                    Some(rest) => format!("nats://{rest}"),
-                    None => entry.to_owned(),
-                })
-                .collect();
-            Cow::Owned(entries.join(","))
+fn invalid(reason: &str) -> WorkerConfigError {
+    WorkerConfigError::Invalid(reason.into())
+}
+
+impl<'a> PushEndpoint<'a> {
+    pub fn validate(self, managed_tls: bool) -> Result<CheckedEndpoint<'a>, WorkerConfigError> {
+        let managed = if managed_tls {
+            Some((
+                self.ca_file
+                    .ok_or_else(|| invalid("managed NATS TLS requires a CA file"))?,
+                self.cert_file
+                    .ok_or_else(|| invalid("managed NATS TLS requires a client certificate"))?,
+                self.key_file
+                    .ok_or_else(|| invalid("managed NATS TLS requires a private key"))?,
+            ))
         } else {
-            Cow::Borrowed(self.url)
+            None
         };
-        let specs = parse_endpoint_specs(
-            &normalized,
-            None,
-            !has_ca && tls_required,
-            false,
-            None,
-            None,
-            None,
-            None,
-        )?;
-        if specs.iter().any(|spec| spec.host.is_empty()) {
-            return Err(WorkerConfigError::Invalid(format!(
-                "empty host in NATS endpoint {:?}",
-                self.url
-            )));
+        if self.cert_file.is_some() != self.key_file.is_some() {
+            return Err(invalid(
+                "NATS client certificate and private key must be supplied together",
+            ));
         }
-        Ok(())
+
+        let mut servers = Vec::new();
+        for raw in self.url.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if raw.contains('@') {
+                return Err(invalid(
+                    "NATS URL userinfo is unsupported; use a credentials file",
+                ));
+            }
+            let server = raw
+                .parse::<ServerAddr>()
+                .map_err(|_| invalid("invalid NATS endpoint"))?;
+            if server.is_websocket() {
+                return Err(invalid("unsupported NATS URL scheme"));
+            }
+            if server.host().is_empty() {
+                return Err(invalid("empty host in NATS endpoint"));
+            }
+            if server.port() == 0 {
+                return Err(invalid("NATS destination port must be nonzero"));
+            }
+            if (server.tls_required() || self.cert_file.is_some()) && self.ca_file.is_none() {
+                return Err(invalid("NATS TLS requested with no CA certificate"));
+            }
+            servers.push(server);
+        }
+        if servers.is_empty() {
+            return Err(invalid("no NATS endpoints configured"));
+        }
+        Ok(CheckedEndpoint {
+            config: self,
+            servers,
+            managed,
+        })
+    }
+}
+
+impl CheckedEndpoint<'_> {
+    pub fn servers(&self) -> &[ServerAddr] {
+        &self.servers
     }
 
     pub fn options(
-        self,
+        &self,
         worker: &str,
         timeout: Duration,
         policy: Option<&Guard>,
     ) -> Result<PushClientOptions, async_nats::Error> {
-        self.validate(policy.is_some())?;
-        let (tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) = match policy {
-            None => (None, None),
-            Some(guard) => {
-                let (ca, cert, key) = self.validate_managed_files()?;
-                let (config, peer) = guard.peer_tls(self.url, ca, cert, key)?;
+        let (tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) = match (self.managed, policy) {
+            (None, None) => (None, None),
+            (Some((ca, cert, key)), Some(guard)) => {
+                let (config, peer) = guard.peer_tls(self.servers(), ca, cert, key)?;
                 (Some(config), Some(Arc::new(peer)))
             }
+            _ => return Err(invalid("NATS control and publisher policies differ").into()),
         };
-
+        let cfg = &self.config;
         let endpoints = parse_endpoint_specs(
-            self.url,
-            self.creds_file,
+            cfg.url,
+            cfg.creds_file,
             false,
             false,
-            self.ca_file,
-            self.cert_file,
-            self.key_file,
+            cfg.ca_file,
+            cfg.cert_file,
+            cfg.key_file,
             tls,
         )?;
         Ok(PushClientOptions::new(worker, endpoints, timeout).with_authorizer(authorizer))
@@ -130,6 +148,40 @@ mod tests {
     }
 
     #[test]
+    fn zero_destination_ports_are_rejected_in_every_endpoint() {
+        for url in ["nats://127.0.0.1:0", "nats://localhost:4222,[::1]:0"] {
+            let err = endpoint(url)
+                .validate(false)
+                .err()
+                .expect("zero port was accepted");
+            assert!(matches!(err, WorkerConfigError::Invalid(_)));
+            assert!(err.to_string().contains("port"), "{err}");
+        }
+    }
+
+    #[test]
+    fn unmanaged_tls_requires_both_halves_of_the_identity() {
+        let path = Some(Path::new("/synthetic/absent/file.pem"));
+        for (cert_file, key_file) in [(path, None), (None, path)] {
+            let ep = PushEndpoint {
+                ca_file: path,
+                cert_file,
+                key_file,
+                ..endpoint("tls://localhost:4222")
+            };
+            let err = ep
+                .validate(false)
+                .err()
+                .expect("incomplete client identity was accepted");
+            assert!(matches!(err, WorkerConfigError::Invalid(_)));
+            assert!(
+                err.to_string().contains("certificate and private key"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn validate_rejects_deterministic_endpoint_and_tls_errors_without_reading_files() {
         let missing = Path::new("/synthetic/absent/file.pem");
         let with_ca = PushEndpoint {
@@ -139,7 +191,10 @@ mod tests {
             cert_file: Some(missing),
             key_file: Some(missing),
         };
-        let err = with_ca.validate(true).unwrap_err();
+        let err = with_ca
+            .validate(true)
+            .err()
+            .expect("invalid settings accepted");
         assert!(matches!(err, WorkerConfigError::Invalid(_)), "{err:?}");
         assert!(err.to_string().contains("userinfo"), "{err}");
 
@@ -150,7 +205,13 @@ mod tests {
             key_file: Some(missing),
             creds_file: None,
         };
-        assert!(valid_tls.validate(true).is_ok());
+        let checked = valid_tls.validate(true).unwrap();
+        assert!(checked.servers()[0].tls_required());
+        assert!(
+            checked
+                .options("test", Duration::from_secs(1), None)
+                .is_err()
+        );
 
         for (case, managed, expected) in [
             (endpoint("tls://127.0.0.1:4222"), false, "no CA certificate"),
@@ -174,7 +235,10 @@ mod tests {
                 "private key",
             ),
         ] {
-            let err = case.validate(managed).unwrap_err();
+            let err = case
+                .validate(managed)
+                .err()
+                .expect("invalid settings accepted");
             assert!(matches!(err, WorkerConfigError::Invalid(_)), "{err:?}");
             assert!(err.to_string().contains(expected), "{err}");
         }
