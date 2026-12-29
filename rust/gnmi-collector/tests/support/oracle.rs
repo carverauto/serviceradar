@@ -167,9 +167,8 @@ pub fn draw_valid_interface(tc: &TestCase) -> String {
             format!("Port {port}/0")
         }
         3 => {
-            let ch = [b'a', b'Z', b'0', b'9', b'/', b'-', b'_'][usize::from(
-                tc.draw(gs::integers::<u8>().max_value(6)),
-            )];
+            let ch = [b'a', b'Z', b'0', b'9', b'/', b'-', b'_']
+                [usize::from(tc.draw(gs::integers::<u8>().max_value(6)))];
             String::from(ch as char)
         }
         4 => {
@@ -199,10 +198,7 @@ pub fn draw_distinct_slash_interfaces(tc: &TestCase) -> (String, String) {
             format!("et-0/{slot}/{port}"),
             format!("et-0/{slot}/{}", u16::from(port) + 1),
         ),
-        _ => (
-            format!("port/{slot}/{port}"),
-            format!("port/{slot}{port}"),
-        ),
+        _ => (format!("port/{slot}/{port}"), format!("port/{slot}{port}")),
     }
 }
 

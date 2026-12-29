@@ -15,27 +15,22 @@ use serviceradar_gnmi_collector::{
     projection::{Response, parse},
 };
 
-fn synthetic_frame(interface: &str, leaf: &str, split: usize, value: u64) -> Vec<u8> {
-    let mut names = vec!["interfaces", "interface", "state"];
-    if leaf != "mtu" {
-        names.push("counters");
-    }
-    names.push(leaf);
-    let mut prefix_elems: Vec<_> = names
+fn synthetic_in_octets_frame() -> Vec<u8> {
+    let mut elem: Vec<_> = ["interfaces", "interface", "state", "counters", "in-octets"]
         .into_iter()
         .map(|name| PathElem {
             name: name.into(),
             ..Default::default()
         })
         .collect();
-    prefix_elems[1].key.insert("name".into(), interface.into());
-    let rel_elems = prefix_elems.split_off(split);
+    elem[1].key.insert("name".into(), "port/1".into());
+    let rel_elems = elem.split_off(2);
     SubscribeResponse {
         response: Some(Body::Update(Notification {
             timestamp: 1_800_000_000_000_000_123,
             prefix: Some(GnmiPath {
                 origin: "openconfig".into(),
-                elem: prefix_elems,
+                elem,
                 ..Default::default()
             }),
             update: vec![Update {
@@ -44,7 +39,7 @@ fn synthetic_frame(interface: &str, leaf: &str, split: usize, value: u64) -> Vec
                     ..Default::default()
                 }),
                 val: Some(TypedValue {
-                    value: Some(Value::UintVal(value)),
+                    value: Some(Value::UintVal(9_007_199_254_740_993)),
                 }),
                 ..Default::default()
             }],
@@ -56,7 +51,7 @@ fn synthetic_frame(interface: &str, leaf: &str, split: usize, value: u64) -> Vec
 }
 
 fn projection_benchmarks(c: &mut Criterion) {
-    let frame = synthetic_frame("port/1", "in-octets", 2, 9_007_199_254_740_993);
+    let frame = synthetic_in_octets_frame();
     let route = Route::new("rack.a", "reader+1", "device/7").unwrap();
     let Response::Sample(sample) = parse(&frame).unwrap() else {
         panic!("expected synthetic sample")

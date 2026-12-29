@@ -9,9 +9,9 @@ mod oracle;
 use bytes::BytesMut;
 use hegel::{TestCase, generators as gs};
 use oracle::{
-    build_elems, draw_distinct_slash_interfaces, draw_invalid_interface, draw_leaf,
-    draw_timestamp, draw_u64_boundary, draw_valid_interface, encode_unknown_field, frame_for,
-    oracle_parse, single_update, to_oracle, wrap_notification,
+    build_elems, draw_distinct_slash_interfaces, draw_invalid_interface, draw_leaf, draw_timestamp,
+    draw_u64_boundary, draw_valid_interface, encode_unknown_field, frame_for, oracle_parse,
+    single_update, to_oracle, wrap_notification,
 };
 use prost::Message;
 use serviceradar_gnmi_collector::{
@@ -174,7 +174,9 @@ fn distinct_slash_interfaces_never_collapse(tc: TestCase) {
         let Response::Sample(sample) = parse(&frame).expect("valid slash interface") else {
             panic!("expected sample")
         };
-        route.encode(sample, "msg-slash", ts as u64, ts as u64, out).unwrap();
+        route
+            .encode(sample, "msg-slash", ts as u64, ts as u64, out)
+            .unwrap();
         let batch = MetricBatch::decode(&out[..]).unwrap();
         batch.metrics[0].points[0].attributes[0].value.clone()
     };
@@ -396,7 +398,11 @@ fn rejects_invalid_ambiguous_delete_and_extension_frames(tc: TestCase) {
         }
         _ => {
             let mut bytes = frame_for(valid_notif);
-            let cut = tc.draw(gs::integers::<usize>().min_value(0).max_value(bytes.len() - 1));
+            let cut = tc.draw(
+                gs::integers::<usize>()
+                    .min_value(0)
+                    .max_value(bytes.len() - 1),
+            );
             bytes.truncate(cut);
             bytes
         }

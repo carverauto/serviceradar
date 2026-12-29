@@ -3,7 +3,7 @@
 
 use std::{
     net::SocketAddr,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -87,7 +87,7 @@ fn request(interval_ns: u64) -> gnmi::SubscribeRequest {
 
 pub enum Event {
     Synchronized,
-    Stored { sequence: u64, latency: Duration },
+    Stored { sequence: u64 },
 }
 
 /// A single device stream. Failure or cancellation ends the session.
@@ -179,7 +179,6 @@ impl Subscription {
         js: &jetstream::Context,
         stream: &str,
     ) -> Result<Event> {
-        let start = Instant::now();
         let received = unix_nanos()?;
         let sample = match projection::parse(&frame).map_err(anyhow::Error::msg)? {
             Response::Sync => return Ok(Event::Synchronized),
@@ -209,13 +208,11 @@ impl Subscription {
             ack.stream == stream && ack.sequence > 0,
             "unexpected gNMI PubAck"
         );
-        let latency = start.elapsed();
         self.buffer = body
             .try_into_mut()
             .unwrap_or_else(|_| BytesMut::with_capacity(Route::MAX_BATCH_BYTES));
         Ok(Event::Stored {
             sequence: ack.sequence,
-            latency,
         })
     }
 }

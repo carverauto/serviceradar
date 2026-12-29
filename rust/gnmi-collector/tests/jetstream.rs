@@ -99,11 +99,7 @@ async fn open(peer: &peer::Peer, name: &str) -> Result<Subscription> {
     .await
 }
 
-async fn assert_stored(
-    stream: &stream::Stream,
-    sequence: u64,
-    sample_index: u64,
-) -> Result<()> {
+async fn assert_stored(stream: &stream::Stream, sequence: u64, sample_index: u64) -> Result<()> {
     let message = stream.get_raw_message(sequence).await?;
     assert_eq!(
         message.subject.as_str(),
@@ -142,7 +138,7 @@ async fn tls_stream_to_confirmed_native_metric() -> Result<()> {
                     Event::Synchronized
                 ));
             }
-            let Event::Stored { sequence, .. } = sub.step(&js, "metrics").await? else {
+            let Event::Stored { sequence } = sub.step(&js, "metrics").await? else {
                 anyhow::bail!("missing confirmed point")
             };
             assert_eq!(sequence, idx + 1);
@@ -166,7 +162,7 @@ async fn cancelled_step_discards_session_and_allows_clean_reconnect() -> Result<
         let (_broker, js, mut stream) = Broker::start().await?;
         let mut sub = open(&target, "localhost").await?;
 
-        let Event::Stored { sequence, .. } = sub.step(&js, "metrics").await? else {
+        let Event::Stored { sequence } = sub.step(&js, "metrics").await? else {
             anyhow::bail!("missing initial snapshot point")
         };
         assert_eq!(sequence, 1);
@@ -174,7 +170,7 @@ async fn cancelled_step_discards_session_and_allows_clean_reconnect() -> Result<
             sub.step(&js, "metrics").await?,
             Event::Synchronized
         ));
-        let Event::Stored { sequence, .. } = sub.step(&js, "metrics").await? else {
+        let Event::Stored { sequence } = sub.step(&js, "metrics").await? else {
             anyhow::bail!("missing post-sync point")
         };
         assert_eq!(sequence, 2);
@@ -190,7 +186,7 @@ async fn cancelled_step_discards_session_and_allows_clean_reconnect() -> Result<
 
         // Reconnecting opens a fresh session with a new snapshot and sync.
         let mut reconnected = open(&target, "localhost").await?;
-        let Event::Stored { sequence, .. } = reconnected.step(&js, "metrics").await? else {
+        let Event::Stored { sequence } = reconnected.step(&js, "metrics").await? else {
             anyhow::bail!("missing reconnected snapshot point")
         };
         assert_eq!(sequence, 3);
@@ -199,7 +195,7 @@ async fn cancelled_step_discards_session_and_allows_clean_reconnect() -> Result<
             reconnected.step(&js, "metrics").await?,
             Event::Synchronized
         ));
-        let Event::Stored { sequence, .. } = reconnected.step(&js, "metrics").await? else {
+        let Event::Stored { sequence } = reconnected.step(&js, "metrics").await? else {
             anyhow::bail!("missing reconnected post-sync point")
         };
         assert_eq!(sequence, 4);
