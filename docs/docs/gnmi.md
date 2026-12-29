@@ -284,8 +284,12 @@ metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(devi
   `raw_value` preserved in metadata) and UCUM units (`"By"`, `"1"`).
 - Instantaneous readings use `Gauge` with UCUM units (`"By"`, `"dBm"`,
   `"Cel"`, `"V"`, `"ns"`, `"1"`).
-- `rust/telemetry-writer` validates the physical NATS subject against the
-  payload's `partition`, `collector`, and `device`, enforces profile semantics,
+- `rust/telemetry-writer` checks the block in the original NATS subject against
+  the decoded device ID. It dead-letters batches on the wrong block
+  (`gnmi_block_mismatch`) or on malformed or unversioned gNMI metric subjects
+  (`invalid_gnmi_subject`).
+- The writer checks the subject's partition, collector, and device against
+  the payload, enforces profile semantics,
   rejects reserved/duplicate fields, and stores rows in `timeseries_metrics`
   with `metric_type = "gnmi"`.
 

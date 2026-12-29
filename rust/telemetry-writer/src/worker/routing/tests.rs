@@ -1,3 +1,5 @@
+mod gnmi_metrics;
+
 use super::*;
 use crate::worker::config::{default_enabled_datasets, is_exposure};
 
