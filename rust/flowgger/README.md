@@ -46,13 +46,20 @@ messages and their encoded payload bytes. Set the count to `1` for serial
 publishing. Both values must be positive integers. A record larger than the byte
 budget fails the output explicitly rather than waiting forever or being dropped.
 
-These limits apply **per `nats_threads` worker**, including records waiting for
-retry. Each worker still owns a connection and stream reconciliation. A retry
-retains its original message ID, payload and admission slot; reconnects within a
-worker are coordinated. Concurrent publishing does not guarantee completion order.
-Closing the input queue drains pending publishes before flushing. An ambiguous
-ACK failure is retried only within the stream's duplicate window; send failures
-before possible persistence retain the configured connection retry policy.
+These limits apply **per `nats_threads` worker**, including batches waiting for
+retry. Each worker opens two NATS connections. The control connection checks
+the stream and reads its duplicate window. The shared Rust `jetstream-push`
+publisher sends the encoded bytes on a dedicated connection. Each connection
+verifies its own broker when managed certificate policy is active. Configure
+`output.nats_tls_ca_file` for TLS and use a client certificate and key or
+`output.nats_creds_file` for authentication. Inline URL credentials are
+unsupported.
+
+Retries retain the original message ID, payload and admission slot. Workers
+coordinate reconnects and drain pending publishes when the input queue closes.
+Acknowledgments can arrive out of order. After a possible write, a retry must
+fit within the stream's duplicate window with time for a full publish timeout.
+Failures before a possible write follow the configured connection retry policy.
 
 A fatal output error still stops the collector. Records already admitted get one
 `output.nats_timeout` to be acknowledged first; the error then reports how many
@@ -77,8 +84,10 @@ bridge thread per worker keeps an idle synchronous queue off the Tokio runtime.
 
 The NATS output sends OTLP `ExportLogsServiceRequest` batches on
 `logs.normalized.syslog`. This is the only accepted `output.nats_subject`. Each
-message carries `Content-Type: application/x-protobuf`, a `Nats-Msg-Id` and
-`Sr-Log-Schema: otlp-normalized-v1`. While the first rule bundle is loading,
+message carries `Content-Type: application/x-protobuf`, `Nats-Msg-Id`,
+`Nats-Expected-Stream` and `Sr-Log-Schema: otlp-normalized-v1`. The publisher
+checks the stream and any configured `output.nats_domain` on acknowledgments.
+While the first rule bundle is loading,
 the built-in mapping supplies the columns and `Sr-Ruleset-Id` is absent.
 Once rules are active, their digest identifies each batch. Changing the
 digest closes the current batch. `output.fields` supplies constant fields to

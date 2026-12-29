@@ -6,10 +6,8 @@ pub(super) struct NATSPublisher {
 
 impl NATSPublisher {
     pub(super) async fn connect_once(&self) -> Result<NATSConnection, async_nats::Error> {
-        // Start with default connect options.
-        // The outer worker owns long-lived reconnect policy. Keeping each
-        // async-nats client to one automatic reconnect prevents an abandoned
-        // client from retaining an ambiguous publish indefinitely.
+        // The control connection provisions the stream and tracks trust policy.
+        // Only the dedicated PushClient sends syslog data.
         let mut options = serviceradar_cert_policy::nats::prefer_hybrid_key_exchange(
             ConnectOptions::new().max_reconnects(1),
         );
@@ -39,6 +37,20 @@ impl NATSPublisher {
             self.cfg.tls_key.as_deref(),
         )
         .await?;
+        // Validate publisher settings before creating or resizing a stream.
+        let mut options = PushEndpoint {
+            url: &self.cfg.url,
+            creds_file: self.cfg.creds_file.as_deref(),
+            ca_file: self.cfg.tls_ca.as_deref(),
+            cert_file: self.cfg.tls_cert.as_deref(),
+            key_file: self.cfg.tls_key.as_deref(),
+        }
+        .options("flowgger-js-push", self.cfg.timeout, cert_policy.as_ref())?;
+        options.max_in_flight = self.cfg.max_inflight;
+        // A single record may exceed the batch target, but never the
+        // worker's byte budget. The broker also enforces its own ceiling.
+        options.max_payload_bytes = self.cfg.max_inflight_bytes;
+
         let builder = ContextBuilder::new()
             .timeout(self.cfg.timeout)
             .ack_timeout(self.cfg.timeout);
@@ -67,10 +79,12 @@ impl NATSPublisher {
         let stream = js.get_stream(&self.cfg.stream).await?;
         let duplicate_window = stream.cached_info().config.duplicate_window;
 
+        let push = PushClient::connect(options).await?;
+
         Ok(NATSConnection {
             cert_policy,
             client,
-            js,
+            push,
             duplicate_window,
         })
     }
@@ -89,6 +103,11 @@ impl NATSPublisher {
                 Err(err) => {
                     if err.is::<nats_stream_limit::StreamCreateRefused>() {
                         eprintln!("NATS stream creation refused: {err}");
+                        return Err(err);
+                    }
+
+                    use jetstream_push::worker::WorkerConfigError;
+                    if matches!(err.downcast_ref(), Some(WorkerConfigError::Invalid(_))) {
                         return Err(err);
                     }
 
@@ -113,40 +132,14 @@ impl NATSPublisher {
         }
     }
 
-    async fn publish_once(
-        &self,
-        js: &jetstream::Context,
-        subject: &str,
-        publish: PublishMessage,
-    ) -> Result<(), PublishFailure> {
-        // Start the dedupe clock before handing the request to async-nats. If
-        // send_publish succeeds, the server could persist the record at any
-        // point after this instant even when its ACK never reaches us.
-        let possible_store_started = Instant::now();
-        let ack: PublishAckFuture =
-            js.send_publish(subject.to_owned(), publish)
-                .await
-                .map_err(|error| PublishFailure {
-                    stage: PublishStage::Send,
-                    error,
-                    possible_store_started: None,
-                })?;
-
-        ack.await.map(|_| ()).map_err(|error| PublishFailure {
-            stage: PublishStage::Acknowledgment,
-            error,
-            possible_store_started: Some(possible_store_started),
-        })
-    }
-
     pub(super) async fn publish_with_retry(
         &self,
         shared: &AsyncMutex<Arc<NATSConnection>>,
-        subject: &str,
-        publish: PublishMessage,
-        message_id: &str,
-        payload_size: usize,
+        message: &Message,
     ) -> Result<(), String> {
+        let subject = &self.cfg.subject;
+        let message_id = message.id();
+        let payload_size = message.payload.len();
         let mut connection = shared.lock().await.clone();
         let mut retry_count = 0_u64;
         let mut first_possible_store = None;
@@ -200,12 +193,9 @@ impl NATSPublisher {
                 connection = self.reconnect(shared, &connection, retry_deadline).await?;
                 continue;
             }
-            match self
-                .publish_once(&connection.js, subject, publish.clone())
-                .await
-            {
+            match message.publish(&connection.push, &self.cfg).await {
                 Ok(()) => return Ok(()),
-                Err(failure) if permanent_publish_error(failure.error.kind()) => {
+                Err(failure) if permanent_publish_error(&failure.error.kind) => {
                     eprintln!(
                         "Dropping NATS record message_id={message_id} subject={} bytes={payload_size}: permanent {} error: {}",
                         subject, failure.stage, failure.error

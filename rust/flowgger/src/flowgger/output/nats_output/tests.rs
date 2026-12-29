@@ -98,32 +98,41 @@ fn retry_budget_expires_and_rejects_backoff_that_consumes_it() {
 
 #[test]
 fn only_per_record_publish_errors_are_permanent() {
-    assert!(permanent_publish_error(
-        PublishErrorKind::MaxPayloadExceeded
-    ));
-    assert!(permanent_publish_error(
-        PublishErrorKind::WrongLastMessageId
-    ));
-    assert!(permanent_publish_error(PublishErrorKind::WrongLastSequence));
-
+    let broker = |err_code| PushErrorKind::BrokerError {
+        code: 400,
+        err_code,
+        description: String::new(),
+    };
+    for kind in [PushErrorKind::PayloadTooLarge, broker(10070), broker(10071)] {
+        assert!(permanent_publish_error(&kind));
+    }
     for kind in [
-        PublishErrorKind::StreamNotFound,
-        PublishErrorKind::TimedOut,
-        PublishErrorKind::BrokenPipe,
-        PublishErrorKind::MaxAckPending,
-        PublishErrorKind::Other,
+        PushErrorKind::NoResponders,
+        PushErrorKind::Timeout,
+        PushErrorKind::Disconnected,
+        PushErrorKind::UnexpectedAck,
+        broker(10059),
+        broker(10060),
     ] {
-        assert!(!permanent_publish_error(kind));
+        assert!(!permanent_publish_error(&kind));
     }
 }
 
 #[test]
 fn generated_message_id_is_stable_header_safe_hex() {
-    let message_id = new_message_id();
-    let suffix = message_id
+    let mut ids = IngressIdGenerator::new();
+    let message = Message::new(
+        Batch {
+            payload: vec![1],
+            ruleset: String::new(),
+            records: 1,
+        },
+        &mut ids,
+    );
+    let suffix = message
+        .id()
         .strip_prefix("flowgger-")
         .expect("message ID prefix");
-
     assert_eq!(suffix.len(), 32);
     assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }

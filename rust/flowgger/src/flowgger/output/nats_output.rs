@@ -8,12 +8,13 @@ use {
         batch::{Batch, Batcher, Limits},
     },
     crate::flowgger::{config::Config, merger::Merger},
-    async_nats::jetstream::{
-        context::{ContextBuilder, PublishAckFuture, PublishError, PublishErrorKind},
-        message::PublishMessage,
+    async_nats::{
+        Client, ConnectOptions,
+        jetstream::{self, context::ContextBuilder},
     },
-    async_nats::{Client, ConnectOptions, jetstream},
+    jetstream_push::{IngressIdGenerator, PushClient, PushError, PushErrorKind},
     serviceradar_cert_policy::nats_stream_limit::{self, StreamSetup},
+    serviceradar_cert_policy::push::PushEndpoint,
     std::{
         any::Any,
         cmp::{max, min},
@@ -68,17 +69,16 @@ fn retry_delay(backoff: Duration, remaining: Duration) -> Option<Duration> {
     (backoff < remaining).then_some(backoff)
 }
 
-fn new_message_id() -> String {
-    format!("flowgger-{:032x}", rand::random::<u128>())
-}
-
-fn permanent_publish_error(kind: PublishErrorKind) -> bool {
-    matches!(
-        kind,
-        PublishErrorKind::MaxPayloadExceeded
-            | PublishErrorKind::WrongLastMessageId
-            | PublishErrorKind::WrongLastSequence
-    )
+fn permanent_publish_error(kind: &PushErrorKind) -> bool {
+    use jetstream::ErrorCode;
+    match kind {
+        PushErrorKind::PayloadTooLarge => true,
+        PushErrorKind::BrokerError { err_code, .. } => matches!(
+            ErrorCode(u64::from(*err_code)),
+            ErrorCode::STREAM_WRONG_LAST_MESSAGE_ID | ErrorCode::STREAM_WRONG_LAST_SEQUENCE
+        ),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,14 +99,14 @@ impl std::fmt::Display for PublishStage {
 #[derive(Debug)]
 struct PublishFailure {
     stage: PublishStage,
-    error: PublishError,
+    error: PushError,
     possible_store_started: Option<Instant>,
 }
 
 struct NATSConnection {
     cert_policy: Option<serviceradar_cert_policy::nats::Guard>,
     client: Client,
-    js: jetstream::Context,
+    push: PushClient,
     duplicate_window: Duration,
 }
 
@@ -162,9 +162,11 @@ fn positive_size(cfg: &Config, key: &str, default: usize) -> usize {
 }
 
 mod config;
+mod message;
 mod publisher;
 use config::NATSConfig;
 pub use config::NATSOutput;
+use message::Message;
 use publisher::NATSPublisher;
 
 struct NATSWorker {
@@ -184,6 +186,7 @@ impl NATSWorker {
                 .map_err(|err| format!("NATS initial connection failed: {err}"))?,
         )));
         let mut records = receive_records(Arc::clone(&self.arx))?;
+        let mut ids = IngressIdGenerator::new();
         let mut pending = JoinSet::new();
         let mut pending_bytes = 0usize;
         let mut staged: Option<Batch> = None;
@@ -198,33 +201,13 @@ impl NATSWorker {
                 && pending.len() < self.cfg.max_inflight
                 && message.payload.len() <= self.cfg.max_inflight_bytes - pending_bytes
             {
-                let Batch {
-                    payload, ruleset, ..
-                } = staged.take().unwrap();
-                let (schema, schema_value) = normalized::SCHEMA_HEADER;
-                let payload_size = payload.len();
-                let message_id = new_message_id();
-                let mut publish = PublishMessage::build()
-                    .payload(payload.into())
-                    .header("Content-Type", "application/x-protobuf")
-                    .header(schema, schema_value)
-                    .message_id(&message_id);
-                if !ruleset.is_empty() {
-                    publish = publish.header(normalized::RULESET_HEADER, ruleset.as_str());
-                }
+                let message = Message::new(staged.take().unwrap(), &mut ids);
+                let payload_size = message.payload.len();
                 let publisher = Arc::clone(&publisher);
                 let connection = Arc::clone(&connection);
                 pending_bytes += payload_size;
                 pending.spawn(async move {
-                    let result = publisher
-                        .publish_with_retry(
-                            &connection,
-                            &publisher.cfg.subject,
-                            publish,
-                            &message_id,
-                            payload_size,
-                        )
-                        .await;
+                    let result = publisher.publish_with_retry(&connection, &message).await;
                     (payload_size, result)
                 });
                 continue;
