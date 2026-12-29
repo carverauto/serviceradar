@@ -251,16 +251,43 @@ pub fn write_hpub(
     expected_stream: &[u8],
     payload: &[u8],
 ) -> Result<(), ProtocolError> {
+    write_hpub_with_headers(
+        buf,
+        subject,
+        reply_prefix,
+        token,
+        msg_id,
+        expected_stream,
+        &[],
+        payload,
+    )
+}
+
+/// Encodes a complete `HPUB` frame with additional NATS headers, payload, and
+/// trailing `\r\n`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_hpub_with_headers(
+    buf: &mut BytesMut,
+    subject: &[u8],
+    reply_prefix: &[u8],
+    token: u64,
+    msg_id: &[u8],
+    expected_stream: &[u8],
+    extra_headers: &[(&[u8], &[u8])],
+    payload: &[u8],
+) -> Result<(), ProtocolError> {
     validate_token_bytes(subject)?;
     validate_token_bytes(reply_prefix)?;
     validate_token_bytes(msg_id)?;
     validate_token_bytes(expected_stream)?;
-    let meta = HpubHeaderMeta::new(
+    validate_extra_headers(extra_headers)?;
+    let meta = HpubHeaderMeta::with_extra_headers(
         subject.len(),
         reply_prefix.len(),
         token,
         msg_id.len(),
         expected_stream.len(),
+        extra_headers,
         payload.len(),
     )?;
     let start = buf.len();
@@ -271,6 +298,7 @@ pub fn write_hpub(
         reply_prefix,
         msg_id,
         expected_stream,
+        extra_headers,
         &meta,
     )?;
     debug_assert_eq!(written, meta.wire_header_len);
@@ -291,39 +319,60 @@ pub(crate) struct HpubHeaderMeta {
 }
 
 #[inline]
-pub(crate) fn hpub_meta_len(msg_id_len: usize, expected_stream_len: usize) -> Option<usize> {
+pub(crate) fn extra_headers_wire_len(extra_headers: &[(&[u8], &[u8])]) -> Option<usize> {
+    let mut extra_len = 0usize;
+    for &(key, value) in extra_headers {
+        extra_len = extra_len
+            .checked_add(2)?
+            .checked_add(key.len())?
+            .checked_add(2)?
+            .checked_add(value.len())?;
+    }
+    Some(extra_len)
+}
+
+#[inline]
+pub(crate) fn hpub_meta_len_with_headers(
+    msg_id_len: usize,
+    expected_stream_len: usize,
+    extra_headers: &[(&[u8], &[u8])],
+) -> Option<usize> {
     HDR_PREFIX
         .len()
         .checked_add(msg_id_len)?
         .checked_add(HDR_STREAM.len())?
         .checked_add(expected_stream_len)?
+        .checked_add(extra_headers_wire_len(extra_headers)?)?
         .checked_add(HDR_END.len())
 }
 
 #[inline]
-pub(crate) fn hpub_total_len(
+pub(crate) fn hpub_total_len_with_headers(
     msg_id_len: usize,
     expected_stream_len: usize,
+    extra_headers: &[(&[u8], &[u8])],
     payload_len: usize,
 ) -> Option<usize> {
-    hpub_meta_len(msg_id_len, expected_stream_len)?.checked_add(payload_len)
+    hpub_meta_len_with_headers(msg_id_len, expected_stream_len, extra_headers)?
+        .checked_add(payload_len)
 }
 
 impl HpubHeaderMeta {
     #[inline]
-    pub(crate) fn new(
+    pub(crate) fn with_extra_headers(
         subject_len: usize,
         reply_prefix_len: usize,
         token: u64,
         msg_id_len: usize,
         expected_stream_len: usize,
+        extra_headers: &[(&[u8], &[u8])],
         payload_len: usize,
     ) -> Result<Self, ProtocolError> {
         let mut tok_buf = [0u8; 16];
         let mut hdr_buf = [0u8; 20];
         let mut tot_buf = [0u8; 20];
         let tok_len = format_u64_hex_trimmed(token, &mut tok_buf).len();
-        let meta_len = hpub_meta_len(msg_id_len, expected_stream_len)
+        let meta_len = hpub_meta_len_with_headers(msg_id_len, expected_stream_len, extra_headers)
             .ok_or(ProtocolError::BufferTooSmall)?;
         let total_len = meta_len
             .checked_add(payload_len)
@@ -376,6 +425,7 @@ pub(crate) fn write_hpub_header_with_meta(
     reply_prefix: &[u8],
     msg_id: &[u8],
     expected_stream: &[u8],
+    extra_headers: &[(&[u8], &[u8])],
     meta: &HpubHeaderMeta,
 ) -> Result<usize, ProtocolError> {
     if out.len() < meta.wire_header_len {
@@ -397,12 +447,21 @@ pub(crate) fn write_hpub_header_with_meta(
         msg_id,
         HDR_STREAM,
         expected_stream,
-        HDR_END,
     ] {
         let end = pos + part.len();
         out[pos..end].copy_from_slice(part);
         pos = end;
     }
+    for &(key, value) in extra_headers {
+        for part in [b"\r\n".as_slice(), key, b": ", value] {
+            let end = pos + part.len();
+            out[pos..end].copy_from_slice(part);
+            pos = end;
+        }
+    }
+    let end = pos + HDR_END.len();
+    out[pos..end].copy_from_slice(HDR_END);
+    pos = end;
     debug_assert_eq!(pos, meta.wire_header_len);
     Ok(pos)
 }
@@ -411,6 +470,26 @@ pub(crate) fn write_hpub_header_with_meta(
 pub(crate) fn validate_token_bytes(bytes: &[u8]) -> Result<(), ProtocolError> {
     if bytes.is_empty() || !bytes.iter().all(|b| b.is_ascii_graphic()) {
         return Err(ProtocolError::InvalidToken);
+    }
+    Ok(())
+}
+
+#[inline]
+pub(crate) fn validate_extra_headers(
+    extra_headers: &[(&[u8], &[u8])],
+) -> Result<(), ProtocolError> {
+    for &(key, value) in extra_headers {
+        if key.is_empty() || !key.iter().all(|&b| b.is_ascii_graphic() && b != b':') {
+            return Err(ProtocolError::InvalidToken);
+        }
+        if key.eq_ignore_ascii_case(b"Nats-Msg-Id")
+            || key.eq_ignore_ascii_case(b"Nats-Expected-Stream")
+        {
+            return Err(ProtocolError::InvalidToken);
+        }
+        if value.iter().any(|&b| matches!(b, b'\r' | b'\n' | b'\0')) {
+            return Err(ProtocolError::InvalidToken);
+        }
     }
     Ok(())
 }

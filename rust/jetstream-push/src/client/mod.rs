@@ -172,6 +172,19 @@ impl Publisher {
         self.inner.borrow().max_payload_for(stream_len, msg_id_len)
     }
 
+    /// Returns the maximum usable payload byte length for a publish with
+    /// `stream_len`, `msg_id_len`, and `extra_headers`.
+    pub fn max_payload_for_with_headers(
+        &self,
+        stream_len: usize,
+        msg_id_len: usize,
+        extra_headers: &[(&[u8], &[u8])],
+    ) -> usize {
+        self.inner
+            .borrow()
+            .max_payload_for_with_headers(stream_len, msg_id_len, extra_headers)
+    }
+
     pub fn ack_timeout(&self) -> Duration {
         self.inner.borrow().config.ack_timeout
     }
@@ -184,9 +197,27 @@ impl Publisher {
         stream_len: usize,
         msg_id_len: usize,
     ) -> usize {
+        self.header_overhead_bound_with_headers(subject_len, stream_len, msg_id_len, &[])
+    }
+
+    /// Returns an upper bound on HPUB header and CRLF framing bytes including
+    /// `extra_headers`, for capacity checks passed to [`Self::wait_capacity`].
+    pub fn header_overhead_bound_with_headers(
+        &self,
+        subject_len: usize,
+        stream_len: usize,
+        msg_id_len: usize,
+        extra_headers: &[(&[u8], &[u8])],
+    ) -> usize {
+        let extra_len = extra_headers.iter().fold(0usize, |acc, &(k, v)| {
+            acc.saturating_add(4)
+                .saturating_add(k.len())
+                .saturating_add(v.len())
+        });
         subject_len
             .saturating_add(stream_len)
             .saturating_add(msg_id_len)
+            .saturating_add(extra_len)
             .saturating_add(self.inner.borrow().inbox_prefix_len)
             .saturating_add(128)
     }
@@ -218,9 +249,35 @@ impl Publisher {
         msg_id: &[u8],
         payload: Bytes,
     ) -> Result<PublishTicket, PublishError> {
-        self.inner
-            .borrow_mut()
-            .enqueue(subject, expected_stream, expected_domain, msg_id, payload)
+        self.enqueue_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            &[],
+            payload,
+        )
+    }
+
+    /// Validates and queues a JetStream `HPUB` with additional NATS headers
+    /// without allocating or awaiting.
+    pub fn enqueue_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: Bytes,
+    ) -> Result<PublishTicket, PublishError> {
+        self.inner.borrow_mut().enqueue_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
+            payload,
+        )
     }
 
     /// Copies the payload into the write buffer so the caller can immediately
@@ -236,11 +293,33 @@ impl Publisher {
         msg_id: &[u8],
         payload: &[u8],
     ) -> Result<PublishTicket, PublishError> {
-        self.inner.borrow_mut().enqueue_slice(
+        self.enqueue_slice_with_headers(
             subject,
             expected_stream,
             expected_domain,
             msg_id,
+            &[],
+            payload,
+        )
+    }
+
+    /// Copies the payload into the write buffer with additional NATS headers so
+    /// the caller can immediately reuse all slices.
+    pub fn enqueue_slice_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: &[u8],
+    ) -> Result<PublishTicket, PublishError> {
+        self.inner.borrow_mut().enqueue_slice_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
             payload,
         )
     }
@@ -268,10 +347,7 @@ impl Publisher {
     /// Drives socket reads and `PING`/`PONG` keepalives under the single `io_owner`
     /// protocol while no publish or capacity waiter owns the socket. Callers that
     /// stop polling `poll_idle` should call [`Self::release_idle`].
-    pub fn poll_idle(
-        &self,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<Result<(), PublishError>> {
+    pub fn poll_idle(&self, cx: &mut std::task::Context<'_>) -> Poll<Result<(), PublishError>> {
         self.inner.borrow_mut().poll_idle(cx)
     }
 
@@ -379,6 +455,27 @@ impl Publisher {
         self.wait_ack(ticket).await
     }
 
+    /// Convenience helper combining [`Self::enqueue_with_headers`] and [`Self::wait_ack`].
+    pub async fn publish_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: Bytes,
+    ) -> Result<ConfirmedAck, PublishError> {
+        let ticket = self.enqueue_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
+            payload,
+        )?;
+        self.wait_ack(ticket).await
+    }
+
     /// Convenience helper combining [`Self::enqueue_slice`] and [`Self::wait_ack`].
     pub async fn publish_slice(
         &self,
@@ -390,6 +487,27 @@ impl Publisher {
     ) -> Result<ConfirmedAck, PublishError> {
         let ticket =
             self.enqueue_slice(subject, expected_stream, expected_domain, msg_id, payload)?;
+        self.wait_ack(ticket).await
+    }
+
+    /// Convenience helper combining [`Self::enqueue_slice_with_headers`] and [`Self::wait_ack`].
+    pub async fn publish_slice_with_headers(
+        &self,
+        subject: &[u8],
+        expected_stream: &[u8],
+        expected_domain: Option<&[u8]>,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: &[u8],
+    ) -> Result<ConfirmedAck, PublishError> {
+        let ticket = self.enqueue_slice_with_headers(
+            subject,
+            expected_stream,
+            expected_domain,
+            msg_id,
+            extra_headers,
+            payload,
+        )?;
         self.wait_ack(ticket).await
     }
 

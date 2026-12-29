@@ -95,7 +95,18 @@ impl PublisherInner {
     }
 
     pub(super) fn max_payload_for(&self, stream_len: usize, msg_id_len: usize) -> usize {
-        let Some(meta_len) = protocol::hpub_meta_len(msg_id_len, stream_len) else {
+        self.max_payload_for_with_headers(stream_len, msg_id_len, &[])
+    }
+
+    pub(super) fn max_payload_for_with_headers(
+        &self,
+        stream_len: usize,
+        msg_id_len: usize,
+        extra_headers: &[(&[u8], &[u8])],
+    ) -> usize {
+        let Some(meta_len) =
+            protocol::hpub_meta_len_with_headers(msg_id_len, stream_len, extra_headers)
+        else {
             return 0;
         };
         match self.broker_max_payload {
@@ -179,12 +190,14 @@ impl PublisherInner {
         self.write_end - self.write_start
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_enqueue(
         &mut self,
         subject: &[u8],
         expected_stream: &[u8],
         expected_domain: Option<&[u8]>,
         msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
         payload_len: usize,
     ) -> Result<(PublishTicket, HpubHeaderMeta), PublishError> {
         if self.stream.is_none() {
@@ -198,8 +211,15 @@ impl PublisherInner {
         protocol::validate_token_bytes(msg_id).map_err(|_| PublishError::InvalidInput("msg_id"))?;
         protocol::validate_token_bytes(expected_stream)
             .map_err(|_| PublishError::InvalidInput("expected_stream"))?;
-        let total_len = protocol::hpub_total_len(msg_id.len(), expected_stream.len(), payload_len)
-            .ok_or(PublishError::PayloadTooLarge)?;
+        protocol::validate_extra_headers(extra_headers)
+            .map_err(|_| PublishError::InvalidInput("extra_headers"))?;
+        let total_len = protocol::hpub_total_len_with_headers(
+            msg_id.len(),
+            expected_stream.len(),
+            extra_headers,
+            payload_len,
+        )
+        .ok_or(PublishError::PayloadTooLarge)?;
         if self
             .broker_max_payload
             .is_some_and(|broker_limit| total_len > broker_limit)
@@ -207,12 +227,13 @@ impl PublisherInner {
             return Err(PublishError::PayloadTooLarge);
         }
         let ticket = self.slots.allocate(expected_stream, expected_domain)?;
-        let meta = HpubHeaderMeta::new(
+        let meta = HpubHeaderMeta::with_extra_headers(
             subject.len(),
             self.inbox_prefix_len,
             ticket.token,
             msg_id.len(),
             expected_stream.len(),
+            extra_headers,
             payload_len,
         )
         .map_err(|_| {
@@ -222,12 +243,14 @@ impl PublisherInner {
         Ok((ticket, meta))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_inline_frame(
         &mut self,
         ticket: PublishTicket,
         subject: &[u8],
         msg_id: &[u8],
         expected_stream: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
         payload: &[u8],
         meta: &HpubHeaderMeta,
     ) -> Result<(), PublishError> {
@@ -242,6 +265,7 @@ impl PublisherInner {
             &self.inbox_prefix[..self.inbox_prefix_len],
             msg_id,
             expected_stream,
+            extra_headers,
             meta,
         )
         .map_err(|_| {
@@ -274,12 +298,13 @@ impl PublisherInner {
             && self.slots.can_allocate()
     }
 
-    pub(super) fn enqueue_slice(
+    pub(super) fn enqueue_slice_with_headers(
         &mut self,
         subject: &[u8],
         expected_stream: &[u8],
         expected_domain: Option<&[u8]>,
         msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
         payload: &[u8],
     ) -> Result<PublishTicket, PublishError> {
         if payload.len() > INLINE_PAYLOAD_LIMIT {
@@ -290,6 +315,7 @@ impl PublisherInner {
             expected_stream,
             expected_domain,
             msg_id,
+            extra_headers,
             payload.len(),
         )?;
         let inline_total = meta
@@ -305,16 +331,25 @@ impl PublisherInner {
             self.slots.cancel(ticket.token, ticket.generation);
             return Err(PublishError::QueueFull);
         }
-        self.write_inline_frame(ticket, subject, msg_id, expected_stream, payload, &meta)?;
+        self.write_inline_frame(
+            ticket,
+            subject,
+            msg_id,
+            expected_stream,
+            extra_headers,
+            payload,
+            &meta,
+        )?;
         Ok(ticket)
     }
 
-    pub(super) fn enqueue(
+    pub(super) fn enqueue_with_headers(
         &mut self,
         subject: &[u8],
         expected_stream: &[u8],
         expected_domain: Option<&[u8]>,
         msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
         payload: Bytes,
     ) -> Result<PublishTicket, PublishError> {
         let (ticket, meta) = self.prepare_enqueue(
@@ -322,6 +357,7 @@ impl PublisherInner {
             expected_stream,
             expected_domain,
             msg_id,
+            extra_headers,
             payload.len(),
         )?;
         let inline_total = meta
@@ -330,7 +366,15 @@ impl PublisherInner {
             .saturating_add(2);
         let free = self.write_buf.len() - (self.write_end - self.write_start);
         if payload.len() <= INLINE_PAYLOAD_LIMIT && free >= inline_total {
-            self.write_inline_frame(ticket, subject, msg_id, expected_stream, &payload, &meta)?;
+            self.write_inline_frame(
+                ticket,
+                subject,
+                msg_id,
+                expected_stream,
+                extra_headers,
+                &payload,
+                &meta,
+            )?;
             return Ok(ticket);
         }
         let hdr_len = meta.wire_header_len;
@@ -356,6 +400,7 @@ impl PublisherInner {
             &self.inbox_prefix[..self.inbox_prefix_len],
             msg_id,
             expected_stream,
+            extra_headers,
             &meta,
         )
         .map_err(|_| {

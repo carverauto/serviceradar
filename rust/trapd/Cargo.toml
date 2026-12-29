@@ -7,9 +7,11 @@ edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
+jetstream-push = { path = "../jetstream-push" }
 serviceradar-cert-policy = { path = "../cert-policy" }
 anyhow = { workspace = true }
 async-nats = { workspace = true }
+bytes = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 config-bootstrap = { path = "../../rust/config-bootstrap" }
 snmp-mib = { path = "../snmp-mib" }

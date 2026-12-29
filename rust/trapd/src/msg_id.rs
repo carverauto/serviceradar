@@ -1,3 +1,4 @@
+#[cfg(test)]
 use snmp_trap::{LOG_SCHEMA_HEADER, OTLP_NORMALIZED_SCHEMA};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -8,6 +9,7 @@ use std::sync::atomic::AtomicU64;
 mod loom_model;
 mod sequence;
 
+#[cfg(test)]
 pub(crate) const NATS_MSG_ID_HEADER: &str = "Nats-Msg-Id";
 
 static MSG_ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -49,6 +51,7 @@ pub(crate) fn next_msg_id() -> String {
     sequence::issue(instance_id(), &MSG_ID_SEQ)
 }
 
+#[cfg(test)]
 pub(crate) fn build_trap_headers(msg_id: &str) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
     headers.insert(NATS_MSG_ID_HEADER, msg_id);

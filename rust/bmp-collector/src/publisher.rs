@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::encoding;
 use crate::model::{PeerEventPayload, RouterEventPayload};
-use async_nats::{Subject, jetstream};
+use async_nats::jetstream;
 use bytes::Bytes;
 use log::{debug, warn};
 use prost::Message;
@@ -9,20 +9,24 @@ use std::fmt::Write as _;
 use stream::ensure_stream;
 
 mod admission;
+mod push;
 mod stream;
 #[cfg(test)]
 mod tests;
 use anyhow::{Context, Result};
 use arancini_lib::update::Update;
 use async_nats::ConnectOptions;
+use push::{PushClient, PushError, resolve_publisher_configs};
 use std::future::Future;
 use std::net::IpAddr;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::time::timeout;
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 pub trait BmpEventSender: Send + Sync + 'static {
     fn send_route_update<'a>(
@@ -48,7 +52,10 @@ pub struct Publisher {
     cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
     config: Arc<Config>,
     js: jetstream::Context,
+    push: PushClient,
     budget: Arc<Mutex<PublishBudget>>,
+    msg_id_prefix: [u8; 16],
+    msg_id_seq: Arc<AtomicU64>,
 }
 
 impl Publisher {
@@ -106,18 +113,49 @@ impl Publisher {
 
         ensure_stream(&config, &js).await?;
 
+        let cert_policy = cert_policy.map(Arc::new);
+        let push_configs = resolve_publisher_configs(
+            &config.nats_url,
+            config.nats_creds_file.as_deref().map(Path::new),
+            config.nats_tls_required,
+            config.nats_tls_first,
+            config.nats_tls_ca_cert_path.as_deref().map(Path::new),
+            pair.as_ref().map(|p| Path::new(&p.0)),
+            pair.as_ref().map(|p| Path::new(&p.1)),
+            Duration::from_millis(config.publish_timeout_ms),
+        )
+        .await?;
+        let push = PushClient::connect(push_configs, cert_policy.clone()).await?;
+
+        let mut id_gen = jetstream_push::IngressIdGenerator::new();
+        let mut seed_buf = [0u8; 32];
+        let seed_str = id_gen.next_into(&mut seed_buf);
+        let mut msg_id_prefix = [0u8; 16];
+        msg_id_prefix.copy_from_slice(&seed_str.as_bytes()[..16]);
+
         Ok(Self {
-            cert_policy: cert_policy.map(Arc::new),
+            cert_policy,
             config,
             js,
+            push,
             budget: Arc::new(Mutex::new(PublishBudget::default())),
+            msg_id_prefix,
+            msg_id_seq: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    fn next_msg_id(&self, out: &mut [u8; 32]) {
+        let seq = self.msg_id_seq.fetch_add(1, Ordering::Relaxed);
+        out[..16].copy_from_slice(&self.msg_id_prefix);
+        for (i, b) in seq.to_be_bytes().into_iter().enumerate() {
+            out[16 + i * 2] = HEX_LOWER[(b >> 4) as usize];
+            out[16 + i * 2 + 1] = HEX_LOWER[(b & 0x0f) as usize];
+        }
     }
 
     async fn publish_update(&self, update: &Update) -> Result<()> {
         let subject = subject_for_update(&self.config.subject_prefix, update);
         let payload = encoding::encode(update)?;
-        let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
             "published arancini update router={} peer={} prefix={}/{} path_id={:?} to {}",
@@ -142,7 +180,6 @@ impl Publisher {
             event.peer_asn,
         );
         let payload = Bytes::from(event.encode_to_vec());
-        let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
             "published BMP peer event router={} peer={} asn={} state={} to {}",
@@ -158,7 +195,6 @@ impl Publisher {
     ) -> Result<()> {
         let subject = subject_for_router_event(&self.config.routers_subject_prefix, router_addr);
         let payload = Bytes::from(event.encode_to_vec());
-        let subject = Subject::from(subject);
         self.publish_bytes(&subject, payload).await?;
         debug!(
             "published BMP router event router={} state={} event={} to {}",
@@ -167,8 +203,10 @@ impl Publisher {
         Ok(())
     }
 
-    async fn publish_bytes(&self, subject: &Subject, payload: Bytes) -> Result<()> {
-        match self.publish_bytes_once(subject, &payload).await {
+    async fn publish_bytes(&self, subject: &str, payload: Bytes) -> Result<()> {
+        let mut msg_id = [0u8; 32];
+        self.next_msg_id(&mut msg_id);
+        match self.publish_bytes_once(subject, &msg_id, &payload).await {
             Ok(()) => Ok(()),
             Err(err) if stream_missing(&err) => {
                 warn!(
@@ -176,13 +214,18 @@ impl Publisher {
                     self.config.stream_name
                 );
                 ensure_stream(&self.config, &self.js).await?;
-                self.publish_bytes_once(subject, &payload).await
+                self.publish_bytes_once(subject, &msg_id, &payload).await
             }
             Err(err) => Err(err),
         }
     }
 
-    async fn publish_bytes_once(&self, subject: &Subject, payload: &Bytes) -> Result<()> {
+    async fn publish_bytes_once(
+        &self,
+        subject: &str,
+        msg_id: &[u8; 32],
+        payload: &Bytes,
+    ) -> Result<()> {
         loop {
             let wait = admission::reserve(
                 &self.budget,
@@ -201,25 +244,18 @@ impl Publisher {
                 .ensure_authorized()
                 .map_err(anyhow::Error::from_boxed)?;
         }
-        timeout(
-            Duration::from_millis(self.config.publish_timeout_ms),
-            async {
-                let ack = self
-                    .js
-                    .publish(subject.clone(), payload.clone())
-                    .await
-                    .with_context(|| format!("failed publishing message to {subject}"))?;
-                ack.await?;
-                Ok::<(), anyhow::Error>(())
-            },
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "publish timeout for subject {subject} after {}ms",
-                self.config.publish_timeout_ms
+        self.push
+            .publish(
+                subject.as_bytes(),
+                self.config.stream_name.as_bytes(),
+                self.config.nats_domain.as_deref().map(str::as_bytes),
+                msg_id,
+                &[],
+                payload.clone(),
+                Duration::from_millis(self.config.publish_timeout_ms),
             )
-        })??;
+            .await
+            .with_context(|| format!("failed publishing message to {subject}"))?;
 
         Ok(())
     }
@@ -321,6 +357,9 @@ impl BmpEventSender for Publisher {
 
 fn stream_missing(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
+        if let Some(push_err) = cause.downcast_ref::<PushError>() {
+            return push_err.is_stream_missing();
+        }
         cause
             .to_string()
             .contains("no stream found for given subject")

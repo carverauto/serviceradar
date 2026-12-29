@@ -75,6 +75,7 @@ rust_library(
         ":build_script",
         "//rust/addon-sdk:addon_sdk",
         "//rust/cert-policy:cert_policy",
+        "//rust/jetstream-push:jetstream_push",
         "//rust/kvutil",
         "//rust/metric-proto:serviceradar_metric_proto",
     ],
@@ -88,6 +89,34 @@ rust_test(
     env = {
         "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
     },
+)
+
+rust_test(
+    name = "otel_zero_alloc_publish_test",
+    size = "small",
+    srcs = [
+        "tests/support/allocations.rs",
+        "tests/zero_alloc_publish.rs",
+    ],
+    crate_root = "tests/zero_alloc_publish.rs",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    deps = [
+        ":otel_lib",
+        "//rust/jetstream-push:jetstream_push",
+        "@crates//:anyhow",
+        "@crates//:async-nats",
+        "@crates//:bytes",
+        "@crates//:futures",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+    ],
 )
 
 rust_test(

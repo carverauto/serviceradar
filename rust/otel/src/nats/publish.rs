@@ -2,10 +2,9 @@
 //! handling, and the per-signal [`TelemetryOutput`] implementation.
 
 use anyhow::{Result, anyhow};
-use async_nats::jetstream::context::{PublishAckFuture, PublishErrorKind};
-use log::{debug, error, info, warn};
+use bytes::Bytes;
+use log::{debug, error, info};
 use prost::Message;
-use tokio::time::timeout;
 
 use crate::opentelemetry::proto::collector::logs::v1::ExportLogsServiceRequest;
 use crate::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -22,13 +21,17 @@ use super::chunker::{
     MAX_PROTO_PUBLISH_BYTES, metric_request_data_points, split_logs_request, split_metrics_request,
     split_traces_request,
 };
+#[cfg(test)]
 use super::msg_id::ensure_msg_id_header;
+use super::msg_id::{chunk_msg_id, chunk_msg_id_into};
+use super::push::MAX_INLINE_HEADERS;
 
-/// Builds the attribution headers for a published chunk. The `Nats-Msg-Id`
-/// is stamped later by [`ensure_msg_id_header`] from the encoded chunk, so a
-/// retried chunk keeps its id. Downstream consumers ignore headers they do not
-/// know.
-fn build_headers(signal: &'static str, identity: Option<&str>, device_ids: &[String]) -> async_nats::HeaderMap {
+#[cfg(test)]
+fn build_headers(
+    signal: &'static str,
+    identity: Option<&str>,
+    device_ids: &[String],
+) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
     headers.insert("Content-Type", "application/x-protobuf");
     headers.insert("Sr-Otlp-Signal", signal);
@@ -68,22 +71,16 @@ fn log_chunk_device_ids(chunk: &ExportLogsServiceRequest) -> Vec<String> {
 }
 
 impl NATSOutput {
-    /// Publishes one encoded chunk and waits for the JetStream ack.
-    ///
-    /// Holds no lock across the publish/ack awaits; a semaphore permit
-    /// bounds the number of concurrently in-flight chunk publishes across
-    /// all export requests.
-    ///
-    /// When `headers` is set the chunk is published with those headers so
-    /// downstream consumers can attribute the data without inspecting the
-    /// payload. See [`build_headers`] for the canonical header builder.
-    async fn publish_chunk(
+    /// Zero-allocation raw publish helper using `jetstream-push` over the
+    /// `LocalSet` publisher worker. Used directly by the telemetry handlers and
+    /// steady-state zero-allocation integration tests.
+    #[doc(hidden)]
+    pub async fn publish_raw_with_headers(
         &self,
         subject: &str,
-        payload: Vec<u8>,
-        signal: &str,
-        headers: Option<async_nats::HeaderMap>,
-        index: usize,
+        msg_id: &[u8],
+        extra_headers: &[(&[u8], &[u8])],
+        payload: Bytes,
     ) -> Result<()> {
         let _permit = self
             .publish_permits
@@ -91,60 +88,121 @@ impl NATSOutput {
             .await
             .map_err(|_| anyhow!("NATS publish semaphore closed"))?;
 
-        let (js, generation, cert_policy) = self.current_jetstream().await?;
+        let (push, generation, cert_policy) = self.current_push().await?;
         if let Some(guard) = &cert_policy {
             guard
                 .ensure_authorized()
                 .map_err(anyhow::Error::from_boxed)?;
         }
 
-        let mut headers = headers.unwrap_or_default();
-        ensure_msg_id_header(&mut headers, signal, subject, &payload, index);
-
-        let publish_result = js
-            .publish_with_headers(subject.to_string(), headers, payload.into())
+        let ack_result = push
+            .publish(
+                subject.as_bytes(),
+                self.config.stream.as_bytes(),
+                self.config.domain.as_deref().map(str::as_bytes),
+                msg_id,
+                extra_headers,
+                payload,
+                self.config.timeout,
+            )
             .await;
 
-        let ack: PublishAckFuture = match publish_result {
-            Ok(future) => future,
-            Err(e) => {
-                error!("Failed to publish {signal} to NATS: {e}");
-                if Self::publish_error_indicates_missing_stream(&e) {
-                    self.try_recover_after_error(generation, &format!("{signal} publish"))
-                        .await;
-                }
-                return Err(e.into());
-            }
-        };
-
-        debug!(
-            "Waiting for NATS acknowledgment for {signal} (timeout: {:?})",
-            self.config.timeout
-        );
-        match timeout(self.config.timeout, ack).await {
-            Ok(Ok(ack_result)) => {
+        match ack_result {
+            Ok(ack) => {
                 debug!(
-                    "NATS {signal} publish acknowledged: stream={}, sequence={}",
-                    ack_result.stream, ack_result.sequence
+                    "NATS publish acknowledged: stream={}, sequence={}",
+                    self.config.stream, ack.sequence
                 );
                 Ok(())
             }
-            Ok(Err(e)) => {
-                error!("NATS {signal} acknowledgment failed: {e}");
-                if e.kind() == PublishErrorKind::StreamNotFound {
-                    self.try_recover_after_error(generation, &format!("{signal} acknowledgment"))
-                        .await;
+            Err(err) => {
+                error!("Failed to publish to NATS ({subject}): {err}");
+                if err.is_stream_missing() {
+                    self.try_recover_after_error(generation, subject).await;
                 }
-                Err(anyhow!("NATS {signal} acknowledgment failed: {e}"))
-            }
-            Err(_) => {
-                warn!(
-                    "NATS {signal} ack timed out after {:?}",
-                    self.config.timeout
-                );
-                Err(anyhow!("NATS {signal} publish timeout"))
+                Err(err.into())
             }
         }
+    }
+
+    async fn publish_chunk_with_otlp_headers(
+        &self,
+        subject: &str,
+        payload: Vec<u8>,
+        signal: &str,
+        otlp_signal: &'static str,
+        identity: Option<&str>,
+        device_ids: &[String],
+        index: usize,
+    ) -> Result<()> {
+        let mut msg_id_buf = [0u8; 96];
+        let fallback_id;
+        let msg_id_bytes: &[u8] = if let Some(len) =
+            chunk_msg_id_into(signal, subject, identity, &payload, index, &mut msg_id_buf)
+        {
+            &msg_id_buf[..len]
+        } else {
+            fallback_id = chunk_msg_id(signal, subject, identity, &payload, index);
+            fallback_id.as_bytes()
+        };
+
+        let fixed_count = 2 + usize::from(identity.is_some());
+        if fixed_count + device_ids.len() <= MAX_INLINE_HEADERS {
+            let mut hdrs = [(&[][..], &[][..]); MAX_INLINE_HEADERS];
+            hdrs[0] = (b"Content-Type", b"application/x-protobuf");
+            hdrs[1] = (b"Sr-Otlp-Signal", otlp_signal.as_bytes());
+            let mut pos = 2;
+            if let Some(id) = identity {
+                hdrs[pos] = (INGEST_IDENTITY_HEADER.as_bytes(), id.as_bytes());
+                pos += 1;
+            }
+            for device_id in device_ids {
+                hdrs[pos] = (SR_DEVICE_ID_HEADER.as_bytes(), device_id.as_bytes());
+                pos += 1;
+            }
+            self.publish_raw_with_headers(subject, msg_id_bytes, &hdrs[..pos], Bytes::from(payload))
+                .await
+        } else {
+            let mut hdrs = Vec::with_capacity(fixed_count + device_ids.len());
+            hdrs.push((
+                b"Content-Type".as_slice(),
+                b"application/x-protobuf".as_slice(),
+            ));
+            hdrs.push((b"Sr-Otlp-Signal".as_slice(), otlp_signal.as_bytes()));
+            if let Some(id) = identity {
+                hdrs.push((INGEST_IDENTITY_HEADER.as_bytes(), id.as_bytes()));
+            }
+            for device_id in device_ids {
+                hdrs.push((SR_DEVICE_ID_HEADER.as_bytes(), device_id.as_bytes()));
+            }
+            self.publish_raw_with_headers(subject, msg_id_bytes, &hdrs, Bytes::from(payload))
+                .await
+        }
+    }
+
+    async fn publish_chunk_with_rum_headers(
+        &self,
+        subject: &str,
+        payload: Vec<u8>,
+        signal: &str,
+        web_property_id: &str,
+    ) -> Result<()> {
+        let mut msg_id_buf = [0u8; 96];
+        let fallback_id;
+        let msg_id_bytes: &[u8] = if let Some(len) =
+            chunk_msg_id_into(signal, subject, None, &payload, 0, &mut msg_id_buf)
+        {
+            &msg_id_buf[..len]
+        } else {
+            fallback_id = chunk_msg_id(signal, subject, None, &payload, 0);
+            fallback_id.as_bytes()
+        };
+        let hdrs: [(&[u8], &[u8]); 1] = [(
+            SR_WEB_PROPERTY_ID_HEADER.as_bytes(),
+            web_property_id.as_bytes(),
+        )];
+        self.publish_raw_with_headers(subject, msg_id_bytes, &hdrs, Bytes::from(payload))
+            .await
     }
 }
 
@@ -203,11 +261,13 @@ impl TelemetryOutput for NATSOutput {
                 trace_chunks.len(),
                 payload.len()
             );
-            self.publish_chunk(
+            self.publish_chunk_with_otlp_headers(
                 &traces_subject,
                 payload,
                 "traces",
-                Some(build_headers("traces", ctx.identity.as_deref(), &[])),
+                "traces",
+                ctx.identity.as_deref(),
+                &[],
                 index,
             )
             .await?;
@@ -279,11 +339,13 @@ impl TelemetryOutput for NATSOutput {
                 payload.len(),
                 device_ids.len(),
             );
-            self.publish_chunk(
+            self.publish_chunk_with_otlp_headers(
                 logs_subject.as_ref(),
                 payload,
                 "logs",
-                Some(build_headers("logs", ctx.identity.as_deref(), &device_ids)),
+                "logs",
+                ctx.identity.as_deref(),
+                &device_ids,
                 index,
             )
             .await?;
@@ -329,11 +391,13 @@ impl TelemetryOutput for NATSOutput {
             });
         }
 
-        self.publish_chunk(
+        self.publish_chunk_with_otlp_headers(
             &otel_metrics_subject,
             payload,
             "derived_metrics",
-            Some(build_headers("metrics_derived", ctx.identity.as_deref(), &[])),
+            "metrics_derived",
+            ctx.identity.as_deref(),
+            &[],
             0,
         )
         .await?;
@@ -390,11 +454,13 @@ impl TelemetryOutput for NATSOutput {
                 metric_chunks.len(),
                 payload.len()
             );
-            self.publish_chunk(
+            self.publish_chunk_with_otlp_headers(
                 &raw_subject,
                 payload,
                 "raw_metrics",
-                Some(build_headers("metrics_raw", ctx.identity.as_deref(), &[])),
+                "metrics_raw",
+                ctx.identity.as_deref(),
+                &[],
                 index,
             )
             .await?;
@@ -426,10 +492,8 @@ impl TelemetryOutput for NATSOutput {
         let mut payload = Vec::with_capacity(beacon.encoded_len());
         beacon.encode(&mut payload)?;
         let subject = format!("rum.beacons.{web_property_id}");
-        let mut headers = async_nats::HeaderMap::new();
-        headers.insert(SR_WEB_PROPERTY_ID_HEADER, web_property_id);
 
-        self.publish_chunk(&subject, payload, "rum_beacon", Some(headers), 0)
+        self.publish_chunk_with_rum_headers(&subject, payload, "rum_beacon", web_property_id)
             .await?;
 
         Ok(PublishOutcome {
@@ -454,10 +518,8 @@ impl TelemetryOutput for NATSOutput {
         let mut payload = Vec::with_capacity(metrics.encoded_len());
         metrics.encode(&mut payload)?;
         let subject = format!("metrics.rum.{web_property_id}");
-        let mut headers = async_nats::HeaderMap::new();
-        headers.insert(SR_WEB_PROPERTY_ID_HEADER, web_property_id);
 
-        self.publish_chunk(&subject, payload, "rum_metrics", Some(headers), 0)
+        self.publish_chunk_with_rum_headers(&subject, payload, "rum_metrics", web_property_id)
             .await?;
 
         Ok(PublishOutcome {

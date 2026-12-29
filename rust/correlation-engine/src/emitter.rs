@@ -8,25 +8,76 @@
 //! DETERMINISTIC so re-emitting the same verdict is idempotent (the processor
 //! dedupes on `event_identity`).
 
-use async_nats::jetstream::Context as JetStreamContext;
+use std::time::Duration;
+
+use bytes::Bytes;
 use chrono::Utc;
+use jetstream_push::PublisherConfig;
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::error::{CorrelationEngineError, Result};
+use crate::nats;
+use crate::push::PushClient;
 use crate::reasoner::{Classification, Verdict};
 
 /// Root subject for emitted predictions. Per-entity tokens are appended.
 const PREDICTION_SUBJECT_ROOT: &str = "signals.analytics.predictions";
 
-/// Publishes verdicts to the prediction subject via JetStream.
+/// Publishes verdicts to the prediction subject via `jetstream-push` pinned to
+/// a dedicated `LocalSet` I/O thread.
 pub struct Emitter {
-    js: JetStreamContext,
+    push: PushClient,
+    stream_name: String,
+    domain: Option<String>,
+    ack_timeout: Duration,
 }
 
 impl Emitter {
-    /// Build an emitter over an existing JetStream context (see [`crate::nats::connect`]).
-    pub fn new(js: JetStreamContext) -> Self {
-        Self { js }
+    /// Connect a dedicated `LocalSet` `jetstream-push` emitter from engine config.
+    pub async fn connect(config: &Config) -> Result<Self> {
+        let push = nats::connect_push(config).await?;
+        Ok(Self {
+            push,
+            stream_name: config.nats_stream.clone(),
+            domain: config.nats_domain.clone(),
+            ack_timeout: Duration::from_millis(config.publish_timeout_ms.max(50)),
+        })
+    }
+
+    /// Connect directly with explicit `jetstream-push` configs (used in integration tests).
+    pub async fn connect_configs(
+        configs: Vec<PublisherConfig>,
+        stream_name: impl Into<String>,
+        domain: Option<String>,
+        ack_timeout: Duration,
+    ) -> Result<Self> {
+        let push = PushClient::connect(configs)
+            .await
+            .map_err(|e| CorrelationEngineError::Emit(format!("connect: {e}")))?;
+        Ok(Self {
+            push,
+            stream_name: stream_name.into(),
+            domain,
+            ack_timeout,
+        })
+    }
+
+    /// Publish a single pre-encoded verdict payload with zero heap allocations
+    /// across the submission + `LocalSet` publisher loop.
+    pub async fn emit_raw(&self, subject: &[u8], msg_id: &[u8], payload: Bytes) -> Result<()> {
+        self.push
+            .publish(
+                subject,
+                self.stream_name.as_bytes(),
+                self.domain.as_deref().map(str::as_bytes),
+                msg_id,
+                payload,
+                self.ack_timeout,
+            )
+            .await
+            .map_err(|e| CorrelationEngineError::Emit(format!("publish/ack: {e}")))?;
+        Ok(())
     }
 
     /// Publish a batch of verdicts, one message per verdict, awaiting each ack.
@@ -39,12 +90,9 @@ impl Emitter {
                 "{PREDICTION_SUBJECT_ROOT}.{}",
                 subject_token(&verdict.entity_id)
             );
-            self.js
-                .publish(subject, payload.into())
-                .await
-                .map_err(|e| CorrelationEngineError::Emit(format!("publish: {e}")))?
-                .await
-                .map_err(|e| CorrelationEngineError::Emit(format!("ack: {e}")))?;
+            let msg_id = deterministic_prediction_id(verdict);
+            self.emit_raw(subject.as_bytes(), msg_id.as_bytes(), Bytes::from(payload))
+                .await?;
         }
         Ok(())
     }

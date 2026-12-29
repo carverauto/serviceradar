@@ -20,6 +20,7 @@ tokio-rustls = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 async-nats = { workspace = true }
+futures = { workspace = true }
 hegeltest = { workspace = true }
 rcgen = { workspace = true }
 serde_json = { workspace = true }

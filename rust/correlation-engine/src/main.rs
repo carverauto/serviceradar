@@ -22,10 +22,10 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     info!(?config, "starting correlation-engine");
 
-    let (nats_client, jetstream) = nats::connect(&config).await?;
+    let (nats_client, _jetstream) = nats::connect(&config).await?;
     let hydrator = ContextHydrator::connect(&config.snapshot_path).await?;
     let reasoner = Reasoner::new();
-    let emitter = Emitter::new(jetstream);
+    let emitter = Emitter::connect(&config).await?;
 
     // Live push input: apply `signals.state.>` deltas to the shared Context
     // between SRQL refreshes (best-effort; refresh reconciles any gaps).

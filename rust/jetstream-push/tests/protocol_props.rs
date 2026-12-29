@@ -8,7 +8,8 @@ use hegel::{TestCase, generators as gs};
 use jetstream_push::{
     IngressIdGenerator,
     protocol::{
-        PubAckResponse, ServerFrame, parse_frame, parse_pub_ack, parse_server_info, write_hpub,
+        ProtocolError, PubAckResponse, ServerFrame, parse_frame, parse_pub_ack, parse_server_info,
+        write_hpub, write_hpub_with_headers,
     },
 };
 use serde_json::Value;
@@ -280,6 +281,72 @@ fn write_hpub_encodes_exact_lengths_and_hex_token(tc: TestCase) {
     assert!(hdr.contains(&format!("Nats-Msg-Id: {msg_id}\r\n")));
     assert!(hdr.contains(&format!("Nats-Expected-Stream: {stream}\r\n")));
     assert_eq!(&body[hdr_len..total_len], &payload[..]);
+}
+
+#[hegel::test]
+fn write_hpub_with_headers_encodes_extra_headers_and_rejects_injection(tc: TestCase) {
+    let subject = draw_ident(&tc);
+    let stream = draw_ident(&tc);
+    let msg_id = draw_ident(&tc);
+    let token = tc.draw(gs::integers::<u64>());
+    let payload = tc.draw(gs::binary().max_size(128));
+    let k1 = draw_ident(&tc);
+    let v1 = draw_ident(&tc);
+    let k2 = draw_ident(&tc);
+    let v2 = draw_ident(&tc);
+    let extra: [(&[u8], &[u8]); 2] = [
+        (k1.as_bytes(), v1.as_bytes()),
+        (k2.as_bytes(), v2.as_bytes()),
+    ];
+    let mut buf = BytesMut::new();
+    write_hpub_with_headers(
+        &mut buf,
+        subject.as_bytes(),
+        b"_INBOX.seed.1.",
+        token,
+        msg_id.as_bytes(),
+        stream.as_bytes(),
+        &extra,
+        &payload,
+    )
+    .expect("valid extra headers must encode");
+
+    let head_end = buf.windows(2).position(|w| w == b"\r\n").unwrap();
+    let head = std::str::from_utf8(&buf[..head_end]).unwrap();
+    let parts: Vec<&str> = head.split(' ').collect();
+    let hdr_len: usize = parts[3].parse().unwrap();
+    let total_len: usize = parts[4].parse().unwrap();
+    let body = &buf[head_end + 2..];
+    assert_eq!(body.len(), total_len + 2);
+    let hdr = std::str::from_utf8(&body[..hdr_len]).unwrap();
+    assert!(hdr.ends_with("\r\n\r\n"));
+    assert!(hdr.contains(&format!("\r\n{k1}: {v1}\r\n")));
+    assert!(hdr.contains(&format!("\r\n{k2}: {v2}\r\n")));
+    assert_eq!(&body[hdr_len..total_len], &payload[..]);
+
+    for (bad_k, bad_v) in [
+        (b"".as_slice(), b"ok".as_slice()),
+        (b"Bad:Key".as_slice(), b"ok".as_slice()),
+        (b"Nats-Msg-Id".as_slice(), b"override".as_slice()),
+        (b"nats-expected-stream".as_slice(), b"override".as_slice()),
+        (b"X-Test".as_slice(), b"a\r\nInjected: 1".as_slice()),
+        (b"X-Test".as_slice(), b"nul\0byte".as_slice()),
+    ] {
+        let mut bad_buf = BytesMut::new();
+        assert_eq!(
+            write_hpub_with_headers(
+                &mut bad_buf,
+                subject.as_bytes(),
+                b"_INBOX.seed.1.",
+                token,
+                msg_id.as_bytes(),
+                stream.as_bytes(),
+                &[(bad_k, bad_v)],
+                &payload,
+            ),
+            Err(ProtocolError::InvalidToken)
+        );
+    }
 }
 
 #[hegel::test]

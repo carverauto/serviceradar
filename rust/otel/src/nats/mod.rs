@@ -15,6 +15,7 @@ mod msg_id;
 #[cfg(test)]
 pub(crate) use msg_id::ensure_msg_id_header;
 mod publish;
+mod push;
 mod stream;
 
 use std::path::PathBuf;
@@ -192,11 +193,14 @@ impl NATSOutput {
 
         let (_client, jetstream, cert_policy) = Self::connect(&config).await?;
         stream::ensure_stream(&jetstream, &config).await?;
+        let cert_policy = cert_policy.map(Arc::new);
+        let push = Self::connect_push(&config, cert_policy.clone()).await?;
 
         info!("NATS output initialized successfully");
         Ok(Self::from_parts(
             config,
             Some(jetstream),
+            Some(push),
             cert_policy,
             false,
         ))
@@ -204,20 +208,22 @@ impl NATSOutput {
 
     pub fn disabled() -> Self {
         info!("NATS output disabled (no-op)");
-        Self::from_parts(NATSConfig::default(), None, None, true)
+        Self::from_parts(NATSConfig::default(), None, None, None, true)
     }
 
     fn from_parts(
         config: NATSConfig,
         jetstream: Option<jetstream::Context>,
-        cert_policy: Option<serviceradar_cert_policy::nats::Guard>,
+        push: Option<push::PushClient>,
+        cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
         disabled: bool,
     ) -> Self {
         let permits = config.max_inflight_publishes.max(1);
         Self {
             state: RwLock::new(ConnectionState {
                 jetstream,
-                cert_policy: cert_policy.map(Arc::new),
+                push,
+                cert_policy,
                 generation: 0,
             }),
             recovery: Mutex::new(()),

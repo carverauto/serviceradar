@@ -117,14 +117,26 @@ fn default_metrics_interval_secs() -> u64 {
     30
 }
 
+fn default_nats_stream() -> String {
+    "SNMP_TRAPS".to_string()
+}
+
+fn default_publish_timeout_ms() -> u64 {
+    5000
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub listen_addr: String,
     pub nats_url: String,
+    #[serde(default = "default_nats_stream")]
+    pub nats_stream: String,
     #[serde(default)]
     pub nats_domain: Option<String>,
     #[serde(default)]
     pub nats_creds_file: Option<String>,
+    #[serde(default = "default_publish_timeout_ms")]
+    pub publish_timeout_ms: u64,
     #[serde(default, alias = "security")]
     pub nats_security: Option<SecurityConfig>,
     pub grpc_listen_addr: Option<String>,
@@ -324,8 +336,10 @@ pub(crate) fn test_base_config() -> Config {
     Config {
         listen_addr: "0.0.0.0:162".into(),
         nats_url: "tls://serviceradar-nats:4222".into(),
+        nats_stream: default_nats_stream(),
         nats_domain: None,
         nats_creds_file: None,
+        publish_timeout_ms: default_publish_timeout_ms(),
         nats_security: None,
         grpc_listen_addr: Some("0.0.0.0:50043".into()),
         grpc_security: Some(SecurityConfig {

@@ -17,39 +17,61 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        socket.write_all(b"INFO {\"server_id\":\"synthetic\",\"version\":\"2.10.0\",\"proto\":1,\"host\":\"127.0.0.1\",\"port\":4222,\"max_payload\":1048576}\r\n").await.unwrap();
-        let mut reader = BufReader::new(socket);
-        let mut sid = String::new();
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).await.unwrap() == 0 {
-                break;
-            }
-            let fields: Vec<_> = line.split_whitespace().collect();
-            match fields.first().copied() {
-                Some("PING") => reader.get_mut().write_all(b"PONG\r\n").await.unwrap(),
-                Some("SUB") => sid = fields.last().unwrap().to_string(),
-                Some("PUB") => {
-                    let length: usize = fields.last().unwrap().parse().unwrap();
-                    let mut payload = vec![0; length + 2];
-                    reader.read_exact(&mut payload).await.unwrap();
-                    let ack = r#"{"stream":"SYNTHETIC_BMP_TEST","seq":1}"#;
-                    let response =
-                        format!("MSG {} {} {}\r\n{}\r\n", fields[2], sid, ack.len(), ack);
-                    reader
-                        .get_mut()
-                        .write_all(response.as_bytes())
-                        .await
-                        .unwrap();
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(socket);
+                if reader
+                    .get_mut()
+                    .write_all(b"INFO {\"server_id\":\"synthetic\",\"version\":\"2.10.0\",\"proto\":1,\"host\":\"127.0.0.1\",\"port\":4222,\"headers\":true,\"max_payload\":1048576}\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
-                _ => {}
-            }
+                let mut sid = String::new();
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let fields: Vec<_> = line.split_whitespace().collect();
+                    match fields.first().copied() {
+                        Some("PING") => {
+                            if reader.get_mut().write_all(b"PONG\r\n").await.is_err() {
+                                break;
+                            }
+                        }
+                        Some("SUB") => sid = fields.last().unwrap().to_string(),
+                        Some("HPUB") | Some("PUB") => {
+                            let length: usize = fields.last().unwrap().parse().unwrap();
+                            let mut payload = vec![0; length + 2];
+                            if reader.read_exact(&mut payload).await.is_err() {
+                                break;
+                            }
+                            let ack = r#"{"stream":"ARANCINI_CAUSAL","seq":1}"#;
+                            let response =
+                                format!("MSG {} {} {}\r\n{}\r\n", fields[2], sid, ack.len(), ack);
+                            if reader
+                                .get_mut()
+                                .write_all(response.as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
         }
     });
     let client = async_nats::connect(format!("nats://{address}"))
         .await
         .unwrap();
+    let push_cfg = jetstream_push::PublisherConfig::plain(address);
+    let push = PushClient::connect(vec![push_cfg], None).await.unwrap();
     let mut config = collector_config(GIB, 1);
     config.publish_messages_per_second = 1;
     let config = Arc::new(config);
@@ -57,7 +79,10 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         cert_policy: None,
         config: config.clone(),
         js: jetstream::new(client),
+        push,
         budget: Arc::new(Mutex::new(PublishBudget::default())),
+        msg_id_prefix: *b"0123456789abcdef",
+        msg_id_seq: Arc::new(AtomicU64::new(0)),
     };
     let route = Update {
         peer_type: 0,
@@ -102,7 +127,10 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         cert_policy: None,
         config: Arc::new(byte_config),
         js: publisher.js.clone(),
+        push: publisher.push.clone(),
         budget: Arc::new(Mutex::new(PublishBudget::default())),
+        msg_id_prefix: *b"fedcba9876543210",
+        msg_id_seq: Arc::new(AtomicU64::new(0)),
     };
     bytes_publisher
         .send_route_update(route.clone())

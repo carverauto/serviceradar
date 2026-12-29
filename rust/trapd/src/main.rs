@@ -188,10 +188,29 @@ async fn main() -> Result<()> {
             .await;
     });
 
+    let publish_timeout = Duration::from_millis(cfg.publish_timeout_ms.max(100));
+    let cert_policy = cert_policy.map(Arc::new);
+    let push_configs = publisher::push::resolve_publisher_configs(
+        &cfg.nats_url,
+        creds_path.as_deref(),
+        ca.as_deref(),
+        cert.as_deref(),
+        key.as_deref(),
+        publish_timeout,
+    )
+    .await?;
+    let push_client =
+        publisher::push::PushClient::connect(push_configs, cert_policy.clone()).await?;
+
     let (pub_tx, pub_rx) = tokio::sync::mpsc::channel(1024);
-    let transport: Arc<dyn publisher::BatchTransport> = Arc::new(
-        publisher::JetStreamTransport::new(js, cert_policy.map(Arc::new)),
-    );
+    let transport: Arc<dyn publisher::BatchTransport> =
+        Arc::new(publisher::JetStreamTransport::new(
+            push_client,
+            cfg.nats_stream.clone(),
+            cfg.nats_domain.clone(),
+            publish_timeout,
+            cert_policy,
+        ));
     let (outcome_tx, outcome_rx) = tokio::sync::mpsc::unbounded_channel();
 
     let shutdown = Arc::new(AtomicBool::new(false));

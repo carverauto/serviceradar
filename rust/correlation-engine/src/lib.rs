@@ -27,6 +27,7 @@ pub mod error;
 pub mod god_view;
 pub mod graph;
 pub mod nats;
+pub mod push;
 pub mod reasoner;
 pub mod signal_evidence;
 pub mod snapshot;
