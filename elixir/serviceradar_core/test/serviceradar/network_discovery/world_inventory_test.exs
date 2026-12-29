@@ -35,6 +35,22 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventoryTest do
     end
   end
 
+  test "falls back to stored device_role when type_id and type are unclassified" do
+    for {device, expected} <- [
+          {%{uid: "sr:sw1", type_id: 0, type: nil, device_role: "switch_l2"}, 1},
+          {%{uid: "sr:sw2", type_id: nil, type: "", metadata: %{"device_role" => "switch_l2"}},
+           1},
+          {%{uid: "sr:ap1", type_id: 0, type: nil, device_role: "ap_bridge"}, 1},
+          {%{uid: "sr:hv1", type_id: 99, type: "Other", device_role: "hypervisor"}, 1},
+          {%{uid: "sr:rtr1", type_id: 0, type: nil, device_role: "router"}, 0},
+          {%{uid: "sr:host1", type_id: 0, type: nil, device_role: "host"}, 2},
+          # Explicit classified type_id still takes precedence over device_role
+          {%{uid: "sr:ws1", type_id: 2, type: "Desktop", device_role: "switch_l2"}, 2}
+        ] do
+      assert %{importance: ^expected} = WorldInventory.project(device)
+    end
+  end
+
   test "unnamed devices show a usable address before falling back to the inventory ID" do
     id = "sr:fixture"
     device = %{uid: id, name: "  ", hostname: nil, ip: "192.0.2.81", mac: "021a.2b3c.4d5e"}

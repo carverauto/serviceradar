@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.SRQL.CatalogCompositeTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @moduletag :db_free
@@ -12,6 +13,35 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogCompositeTest do
   end
 
   describe "with_composite_checks/2" do
+    test "caches scoped catalogs per scope key within TTL and refreshes after clear_cache/0" do
+      Catalog.init_cache()
+      Catalog.clear_cache()
+      on_exit(fn -> Catalog.clear_cache() end)
+
+      counter = :counters.new(1, [])
+      scope_a = Scope.for_user(%{id: "user-a", email: "a@example.test", role: :viewer})
+      scope_b = Scope.for_user(%{id: "user-b", email: "b@example.test", role: :admin})
+
+      builder = fn tag ->
+        fn ->
+          :counters.add(counter, 1, 1)
+          %{"version" => "#{tag}-#{:counters.get(counter, 1)}"}
+        end
+      end
+
+      assert %{"version" => "a-1"} = Catalog.fetch_cached_scope_catalog(scope_a, 60_000, builder.("a"))
+      assert %{"version" => "a-1"} = Catalog.fetch_cached_scope_catalog(scope_a, 60_000, builder.("a"))
+      assert :counters.get(counter, 1) == 1
+
+      # Distinct scopes never share a cached catalog entry.
+      assert %{"version" => "b-2"} = Catalog.fetch_cached_scope_catalog(scope_b, 60_000, builder.("b"))
+      assert :counters.get(counter, 1) == 2
+
+      Catalog.clear_cache()
+      assert %{"version" => "a-3"} = Catalog.fetch_cached_scope_catalog(scope_a, 60_000, builder.("a"))
+      assert :counters.get(counter, 1) == 3
+    end
+
     test "is a no-op with no checks" do
       entities = Catalog.entities()
       assert Catalog.with_composite_checks(entities, []) == entities

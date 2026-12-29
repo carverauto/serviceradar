@@ -315,6 +315,8 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
     {"1.3.6.1.4.1.10002", "Ubiquiti"},
     {"1.3.6.1.4.1.9", "Cisco"},
     {"1.3.6.1.4.1.2636", "Juniper"},
+    {"1.3.6.1.4.1.30065", "Arista"},
+    {"1.3.6.1.4.1.6527", "Nokia"},
     {"1.3.6.1.4.1.14988", "MikroTik"},
     {"1.3.6.1.4.1.2011", "Huawei"},
     {"1.3.6.1.4.1.8072", "Net-SNMP"}
@@ -543,6 +545,7 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
 
   defp infer_device_type_from_snmp(metadata) do
     sys_descr = String.downcase(to_string(sys_descr_from_metadata(metadata) || ""))
+    sys_object_id = normalize_sys_object_id(sys_object_id_from_metadata(metadata))
 
     sys_name =
       String.downcase(
@@ -556,7 +559,14 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
       contains_any_token?(sys_descr, sys_name, ["router", "gateway", "udm", "edgerouter"])
 
     has_switch_token? =
-      contains_any_token?(sys_descr, sys_name, ["switch", "usw", "ethernet switch"])
+      contains_any_token?(sys_descr, sys_name, [
+        "switch",
+        "usw",
+        "ethernet switch",
+        "srlinux",
+        "7220 ixr",
+        "7250 ixr"
+      ]) or nokia_srlinux_oid?(sys_object_id)
 
     has_ap_token? =
       contains_any_token?(sys_descr, sys_name, [
@@ -581,6 +591,16 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
         {nil, 0}
     end
   end
+
+  defp normalize_sys_object_id(oid) when is_binary(oid),
+    do: oid |> String.trim() |> String.trim_leading(".")
+
+  defp normalize_sys_object_id(_), do: ""
+
+  defp nokia_srlinux_oid?(oid) when is_binary(oid),
+    do: String.starts_with?(oid, "1.3.6.1.4.1.6527.1.20")
+
+  defp nokia_srlinux_oid?(_), do: false
 
   defp contains_any_token?(sys_descr, sys_name, tokens) do
     Enum.any?(tokens, fn token ->

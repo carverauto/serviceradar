@@ -69,6 +69,8 @@ defmodule ServiceRadar.Inventory.Sync.FieldAliases do
     {"cisco", "Cisco"},
     {"juniper", "Juniper"},
     {"arista", "Arista"},
+    {"nokia", "Nokia"},
+    {"srlinux", "Nokia"},
     {"ubiquiti", "Ubiquiti"},
     {"unifi", "Ubiquiti"},
     {"ubnt", "Ubiquiti"},

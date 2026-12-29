@@ -202,6 +202,44 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
     end
   end
 
+  @redaction_policy_cache_table :serviceradar_telemetry_writer_redaction_cache
+  @redaction_policy_cache_key :redaction_policy
+  @default_redaction_policy_cache_ttl_ms 5_000
+
+  @doc "Initializes the shared ETS cache table for read-time redaction policy lookups."
+  @spec init_cache() :: :ok
+  def init_cache do
+    case :ets.whereis(@redaction_policy_cache_table) do
+      :undefined ->
+        :ets.new(@redaction_policy_cache_table, [
+          :named_table,
+          :public,
+          :set,
+          read_concurrency: true
+        ])
+
+        :ok
+
+      _tid ->
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc "Invalidates any cached read-time redaction policy on this node."
+  @spec invalidate_redaction_policy_cache() :: :ok
+  def invalidate_redaction_policy_cache do
+    case :ets.whereis(@redaction_policy_cache_table) do
+      :undefined -> :ok
+      _tid -> :ets.delete(@redaction_policy_cache_table, @redaction_policy_cache_key)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
   @doc """
   Creates or updates the singleton settings row.
 
@@ -218,7 +256,14 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
       changeset = changeset(current || defaults(), attrs)
 
       if changeset.valid? do
-        upsert_changes(changeset)
+        case upsert_changes(changeset) do
+          {:ok, %__MODULE__{}} = ok ->
+            invalidate_redaction_policy_cache()
+            ok
+
+          other ->
+            other
+        end
       else
         {:error, changeset}
       end
@@ -307,9 +352,90 @@ defmodule ServiceRadar.TelemetryWriter.Settings do
   @doc """
   Returns `{:ok, policy_map}` for the stored redaction policy, or
   `{:error, {:redaction_policy_unavailable, reason}}` when CNPG cannot be read.
+
+  Successful reads are cached in ETS for a short TTL (default 5s) so high-rate
+  SRQL queries do not check out a CNPG connection on every read. Transient read
+  errors are never cached, preserving fail-closed behavior.
   """
   @spec redaction_policy() :: {:ok, map()} | {:error, {:redaction_policy_unavailable, term()}}
-  def redaction_policy, do: fetch_redaction_policy()
+  def redaction_policy,
+    do: cached_redaction_policy(&get_settings/0, redaction_policy_cache_ttl_ms())
+
+  @doc false
+  @spec cached_redaction_policy(
+          (-> {:ok, %__MODULE__{} | nil | :not_found} | {:error, term()}),
+          non_neg_integer()
+        ) :: {:ok, map()} | {:error, {:redaction_policy_unavailable, term()}}
+  def cached_redaction_policy(loader, ttl_ms)
+      when is_function(loader, 0) and is_integer(ttl_ms) and ttl_ms <= 0 do
+    fetch_redaction_policy(loader)
+  end
+
+  def cached_redaction_policy(loader, ttl_ms)
+      when is_function(loader, 0) and is_integer(ttl_ms) and ttl_ms > 0 do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case read_cached_redaction_policy(now_ms) do
+      {:ok, policy} ->
+        {:ok, policy}
+
+      :miss ->
+        case fetch_redaction_policy(loader) do
+          {:ok, policy} ->
+            write_cached_redaction_policy(policy, now_ms + ttl_ms)
+            {:ok, policy}
+
+          {:error, _reason} = error ->
+            error
+        end
+    end
+  end
+
+  defp redaction_policy_cache_ttl_ms do
+    case Application.get_env(
+           :serviceradar_core,
+           :redaction_policy_cache_ttl_ms,
+           @default_redaction_policy_cache_ttl_ms
+         ) do
+      ttl when is_integer(ttl) and ttl >= 0 -> ttl
+      _ -> @default_redaction_policy_cache_ttl_ms
+    end
+  end
+
+  defp read_cached_redaction_policy(now_ms) do
+    case :ets.whereis(@redaction_policy_cache_table) do
+      :undefined ->
+        :miss
+
+      _tid ->
+        case :ets.lookup(@redaction_policy_cache_table, @redaction_policy_cache_key) do
+          [{@redaction_policy_cache_key, policy, expires_at_ms}] when now_ms < expires_at_ms ->
+            {:ok, policy}
+
+          _ ->
+            :miss
+        end
+    end
+  rescue
+    ArgumentError -> :miss
+  end
+
+  defp write_cached_redaction_policy(policy, expires_at_ms) do
+    case :ets.whereis(@redaction_policy_cache_table) do
+      :undefined ->
+        :ok
+
+      _tid ->
+        :ets.insert(
+          @redaction_policy_cache_table,
+          {@redaction_policy_cache_key, policy, expires_at_ms}
+        )
+
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
+  end
 
   @spec redaction_policy(%__MODULE__{} | map()) :: map()
   def redaction_policy(%{} = settings) do

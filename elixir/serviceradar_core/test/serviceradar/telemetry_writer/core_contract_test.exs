@@ -100,6 +100,42 @@ defmodule ServiceRadar.TelemetryWriter.CoreContractTest do
       assert snapshot["pull_batch_size"] == 512
     end
 
+    test "caches successful redaction policy reads within TTL, clears on invalidation, and never caches errors" do
+      Settings.init_cache()
+      Settings.invalidate_redaction_policy_cache()
+      on_exit(fn -> Settings.invalidate_redaction_policy_cache() end)
+
+      counter = :counters.new(1, [])
+
+      loader = fn ->
+        :counters.add(counter, 1, 1)
+        {:ok, %{Settings.defaults() | read_time_redaction_enabled: true}}
+      end
+
+      assert {:ok, %{"enabled" => true}} = Settings.cached_redaction_policy(loader, 60_000)
+      assert {:ok, %{"enabled" => true}} = Settings.cached_redaction_policy(loader, 60_000)
+      assert :counters.get(counter, 1) == 1
+
+      assert :ok = Settings.invalidate_redaction_policy_cache()
+      assert {:ok, %{"enabled" => true}} = Settings.cached_redaction_policy(loader, 60_000)
+      assert :counters.get(counter, 1) == 2
+
+      Settings.invalidate_redaction_policy_cache()
+
+      failing_loader = fn ->
+        :counters.add(counter, 1, 1)
+        {:error, :db_timeout}
+      end
+
+      assert {:error, {:redaction_policy_unavailable, :db_timeout}} =
+               Settings.cached_redaction_policy(failing_loader, 60_000)
+
+      assert {:error, {:redaction_policy_unavailable, :db_timeout}} =
+               Settings.cached_redaction_policy(failing_loader, 60_000)
+
+      assert :counters.get(counter, 1) == 4
+    end
+
     test "rule set snapshot always carries every rule family" do
       decoded =
         %{revision: 3, event_rules: [%{"id" => "r1"}], log_rules: [%{"id" => "r2"}, "bogus"]}

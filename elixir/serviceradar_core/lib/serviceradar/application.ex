@@ -58,6 +58,7 @@ defmodule ServiceRadar.Application do
   def start(_type, _args) do
     {:ok, recovery_gate} = ServiceRadarRecordingControl.RecoveryGate.load(System.get_env(), nil)
     Application.put_env(:serviceradar_core, :nvr_recovery_gate, recovery_gate)
+    ServiceRadar.TelemetryWriter.Settings.init_cache()
 
     ensure_started(:telemetry)
     ensure_started(:ash_state_machine)

@@ -395,7 +395,8 @@ config :serviceradar_core,
   # Oban consumer. Capability checks still reject an unavailable store/pool.
   alert_evaluation_mode: :active,
   control_repo_enabled: false,
-  seeders_enabled: false
+  seeders_enabled: false,
+  redaction_policy_cache_ttl_ms: 0
 
 # Prefix-tag enrichment off by default in tests; enable per-test when needed.
 # Loader stays off so unit tests don't hit CNPG on application start.

@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.CompositeChecks.Catalog do
   alias ServiceRadar.CompositeChecks.CompositeCheck
   alias ServiceRadar.CompositeChecks.CompositeCheckRule
 
+  require Ash.Query
   require Logger
 
   @type check :: %{
@@ -39,8 +40,23 @@ defmodule ServiceRadarWebNGWeb.CompositeChecks.Catalog do
   @spec enabled_with_verdicts(keyword()) :: [check()]
   def enabled_with_verdicts(opts) do
     case CompositeCheck.list_enabled(opts) do
-      {:ok, checks} -> Enum.map(checks, &with_verdicts(&1, opts))
-      {:error, _reason} -> []
+      {:ok, []} ->
+        []
+
+      {:ok, checks} ->
+        verdicts_by_check = verdicts_by_check_id(Enum.map(checks, & &1.id), opts)
+
+        Enum.map(checks, fn check ->
+          %{
+            id: check.id,
+            slug: check.slug,
+            name: check.name,
+            verdicts: Map.get(verdicts_by_check, check.id, [])
+          }
+        end)
+
+      {:error, _reason} ->
+        []
     end
   rescue
     exception ->
@@ -48,14 +64,22 @@ defmodule ServiceRadarWebNGWeb.CompositeChecks.Catalog do
       []
   end
 
-  defp with_verdicts(check, opts) do
-    verdicts =
-      case CompositeCheckRule.list_by_check(check.id, opts) do
-        {:ok, rules} -> rules |> Enum.map(& &1.verdict) |> Enum.uniq() |> Enum.sort()
-        {:error, _reason} -> []
-      end
+  defp verdicts_by_check_id(check_ids, opts) do
+    CompositeCheckRule
+    |> Ash.Query.filter(check_id in ^check_ids)
+    |> Ash.Query.select([:check_id, :verdict])
+    |> Ash.read(opts)
+    |> case do
+      {:ok, rules} ->
+        rules
+        |> Enum.group_by(& &1.check_id, & &1.verdict)
+        |> Map.new(fn {check_id, verdicts} ->
+          {check_id, verdicts |> Enum.uniq() |> Enum.sort()}
+        end)
 
-    %{id: check.id, slug: check.slug, name: check.name, verdicts: verdicts}
+      {:error, _reason} ->
+        %{}
+    end
   end
 
   @doc """
