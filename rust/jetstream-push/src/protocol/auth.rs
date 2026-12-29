@@ -163,7 +163,11 @@ mod tests {
         let invalid_seeds = [
             RFC8032_TEST1_BAD_CRC_SEED.to_owned(),
             format!("{RFC8032_TEST1_USER_SEED}======"),
-            format!("{}={}", &RFC8032_TEST1_USER_SEED[..10], &RFC8032_TEST1_USER_SEED[10..]),
+            format!(
+                "{}={}",
+                &RFC8032_TEST1_USER_SEED[..10],
+                &RFC8032_TEST1_USER_SEED[10..]
+            ),
             format!("{}B", &RFC8032_TEST1_USER_SEED[..57]),
             format!("{RFC8032_TEST1_USER_SEED}A"),
         ];

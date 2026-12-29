@@ -165,10 +165,7 @@ async fn local_set_coalescing_publish_slice_and_owner_handoff() -> Result<()> {
     Ok(())
 }
 
-async fn mock_handshake(
-    sock: &mut tokio::net::TcpStream,
-    max_payload: usize,
-) -> Result<()> {
+async fn mock_handshake(sock: &mut tokio::net::TcpStream, max_payload: usize) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let info = format!("INFO {{\"headers\":true,\"max_payload\":{max_payload}}}\r\n");
     sock.write_all(info.as_bytes()).await?;
@@ -312,12 +309,17 @@ async fn wait_capacity_preserves_single_io_owner_and_wakes_concurrent_waiters() 
         }
     })
     .await?;
-    assert!(timeout(Duration::from_secs(2), publisher.wait_ack(t1)).await??.sequence > 0);
-    assert!(timeout(Duration::from_secs(2), publisher.wait_ack(t2)).await??.sequence > 0);
-    assert!(cap_a_hits.0.load(Ordering::Relaxed) >= 1);
-    assert!(cap_b_hits.0.load(Ordering::Relaxed) >= 1);
-    assert!(matches!(cap_a.as_mut().poll(&mut cap_a_cx), Poll::Ready(Ok(()))));
-    assert!(matches!(cap_b.as_mut().poll(&mut cap_b_cx), Poll::Ready(Ok(()))));
+    let a1 = timeout(Duration::from_secs(2), publisher.wait_ack(t1)).await??;
+    let a2 = timeout(Duration::from_secs(2), publisher.wait_ack(t2)).await??;
+    assert!(a1.sequence > 0 && a2.sequence > 0);
+    assert!(cap_a_hits.0.load(Ordering::Relaxed) >= 1 && cap_b_hits.0.load(Ordering::Relaxed) >= 1);
+    assert!(matches!(
+        (
+            cap_a.as_mut().poll(&mut cap_a_cx),
+            cap_b.as_mut().poll(&mut cap_b_cx)
+        ),
+        (Poll::Ready(Ok(())), Poll::Ready(Ok(())))
+    ));
     let _ = done_tx.send(());
     server.await??;
     assert_eq!(publisher.in_flight(), 0);
