@@ -11,14 +11,14 @@ SNMP polling is an **embedded service inside the ServiceRadar agent** — not a 
 ## Prepare Agents
 
 1. Ensure each agent can reach its monitored devices on UDP 161 (and that devices can reach the trap collector on UDP 162 if you plan to receive traps).
-2. Store SNMP communities or v3 credentials in SNMP Profiles so agents can refresh secrets without redeploys.
+2. [Create and bind an SNMP credential](./credentials.md#snmp) so agents can refresh secrets without redeploys.
 3. Map device targets to the correct SNMP profile. The [sync runtime guide](./sync.md) explains how to seed targets programmatically.
 
 ## Define Credentials
 
 - **SNMPv2c** – use unique read-only community strings per device class; avoid `public` or `private`.
-- **SNMPv3** – prefer `authPriv` with SHA-256 and AES-256 where devices allow. Record usernames, auth passwords, and privacy keys in profiles.
-- Rotate secrets quarterly and update SNMP Profiles via the embedded sync runtime to prevent stale agent configs.
+- **SNMPv3** - prefer `authPriv` with SHA-256 and AES-256 where devices allow.
+- Rotate secrets quarterly in **Credentials**.
 
 ## Build Polling Plans
 
@@ -83,6 +83,11 @@ IF-MIB port counters stay under **Interfaces**. **Refresh** reads the stored
 observations without starting a new walk. A recent reading does not confirm
 that the latest poll succeeded.
 
+The tab groups each page by matching the base OID to a built-in
+[OID template](#oid-templates). Unmatched readings appear under **Other**.
+Even a custom profile can collect a built-in OID. Check the profile shown
+with the reading to identify its source.
+
 A scalar has an empty index. Each table reading shows its full index, so
 drives with indexes `2.1` and `2.10` stay distinct. The tab preserves the
 stored value and shows units and decoded states when known.
@@ -92,8 +97,8 @@ size or usage in bytes uses the row's allocation unit. Both readings must
 be recent, come from the same device, profile and row, and be collected
 less than one polling interval and less than 30 seconds apart.
 
-The profile and timestamp identify the source of the last reading. A value
-is stale after two intervals of the source profile. A disabled profile or
+The timestamp shows when the agent collected the value. A value is stale
+after two intervals of the source profile. A disabled profile or
 an unknown interval is shown separately. If the tab is empty, confirm that
 the agent has received a profile with a matching credential and selected
 OIDs, then wait for a polling interval. An absent reading does not prove that
@@ -118,8 +123,11 @@ An authenticated `GET /api/devices/{uid}/snmp?page=1` returns up to 50
 observations in `data`. The API and both CLIs accept pages 1 through 100000
 and default to page 1. Advance the page while `pagination.has_more` is true.
 Use `oid` for the full instance, `base_oid` for its normalized object and
-`oid_index` for the row. `value` and derived `capacity_bytes` are strings to preserve large
-integers. Treat missing metadata as unknown. The `snmp.read` scope grants
+`oid_index` for the row. When present, `value` and derived `capacity_bytes`
+are strings to preserve large integers. Use `data_type` to distinguish
+numeric readings from text such as `"001"`. Treat missing metadata as
+unknown. If `state` is null, check `value` for an unrecognized code.
+The `snmp.read` scope grants
 access only to this read route and cannot start a walk or change a profile.
 
 ## Embedded Agent SNMP
