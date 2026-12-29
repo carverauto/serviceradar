@@ -219,7 +219,7 @@ queue, or central publisher.
 ### 3.1 Dial-In and Dial-Out (`gnmidialout` over `grpctunnel` mTLS)
 - **Dial-In (`connection_mode: "dial_in"`)**: Collector dials target endpoints
   over portable TCP + verified TLS (`rustls` + AWS-LC, negotiated ALPN `h2`),
-  checks `Capabilities` for `PROTO` and profile models, and opens read-only
+  checks profile models, negotiates an encoding from `Capabilities`, and opens read-only
   gNMI `STREAM` `Subscribe` requests with mixed `SAMPLE` (counters, QoS,
   optics) and `ON_CHANGE` (link `oper-status`, BGP state, WJH drop events).
   Quiet synchronized `ON_CHANGE` subscriptions without heartbeats remain valid.

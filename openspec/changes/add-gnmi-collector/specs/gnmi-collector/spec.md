@@ -46,9 +46,13 @@ Collector ReplicaSets and HA pairs SHALL coordinate target ownership exclusively
 The collector SHALL support both dial-in gNMI `STREAM` subscriptions (`Capabilities` + `Subscribe`) and dial-out `gnmidialout` over OpenConfig `grpctunnel` with mTLS, enforcing `block_for_key(device_uid)` ownership and mixed `SAMPLE` / `ON_CHANGE` semantics.
 
 #### Scenario: Sync, mixed subscriptions, and reconnect
-- **WHEN** a target connects with `PROTO` encoding and mixed `SAMPLE` (counters/QoS/optics) and `ON_CHANGE` (link `oper-status`, hardware drop/WJH, BGP state) paths
+- **WHEN** a target connects with mixed `SAMPLE` (counters/QoS/optics) and `ON_CHANGE` (link `oper-status`, hardware drop/WJH, BGP state) paths
 - **THEN** initial updates process while status remains unsynchronized until a true `sync_response` arrives, quiet synchronized `ON_CHANGE` streams without heartbeat do not spuriously reconnect, and EOF or sync timeout marks a gap and resubscribes after bounded jittered backoff
-- **AND** targets lacking `PROTO` or supplying `JSON`/`JSON_IETF` fail visibly without protocol downgrade
+
+#### Scenario: Compiled profile encoding negotiation
+- **WHEN** the target returns its supported models and encodings
+- **THEN** the collector selects the preferred advertised encoding according to the [gNMI compatibility rules](../../../../../docs/docs/gnmi.md#stage-2-active-unary-capabilities-probe)
+- **AND** subscription setup fails visibly if no compatible encoding is available or a required model is missing
 
 #### Scenario: Dial-out grpctunnel lease enforcement
 - **WHEN** a switch registers a `tunnel_target_id` over mTLS to `--dialout-listen-addr`

@@ -1029,7 +1029,9 @@ Instead, Core attaches only scoped grant metadata (`grant_id`, `secret_ref`,
    daemon redeems `grant_id` into RAM only via NATS request-reply
    (`serviceradar.control.gnmi.credentials.redeem`, authenticated by collector
    `component_id`, `grant_id`, `device_uid`, and `endpoint`) or Core mTLS HTTP
-   (`POST /api/edge/gnmi/credentials/redeem`). Core proactively renews grants
+   (`POST /api/edge/gnmi/credentials/redeem`). When present in the encrypted
+   credential, Core returns `ca_pem`, `client_cert_pem`, and `client_key_pem`
+   in the redemption response. Core proactively renews grants
    at `<= 50%` remaining TTL and publishes updated KV revisions so healthy gNMI
    streams renew without dropping; expiry, revocation, or rotation tears down
    the session and zeroizes in-memory secrets.

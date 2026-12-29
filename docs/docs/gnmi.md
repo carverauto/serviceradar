@@ -64,7 +64,10 @@ Key architectural properties:
   NATS subjects forbid `:` in `device_uid`). On `local-leaf` sites,
   `NatsLeafConfigGenerator` provisions a local JetStream mirror sourced from
   `$JS.hub.API` so edge collectors retain desired target assignments across WAN
-  disconnects.
+  disconnects. The leaf needs `$JS.M.>` for mirror deliveries. Edge collectors
+  need `STREAM.INFO`, `STREAM.CREATE`, and `STREAM.UPDATE` for both `metrics` and
+  `events` under `$JS.API` and `$JS.<domain>.API` because NATS 2.14 checks local
+  stream requests against `$JS.API`.
 - **Zero-ZooKeeper 128-block fenced leases (`gnmi_block_leases`)**: Replicas in
   a pool or HA pair coordinate exclusively through `KV_gnmi_block_leases` in the
   collector's **local** JetStream domain (`$JS.API` on hub,
@@ -207,7 +210,12 @@ without altering DIRE identity resolution and records an OCSF Network Activity
 
 ### Stage 2: Active Unary `Capabilities` Probe
 
-Choose **Test Capabilities** under **Device Details > Interfaces** or call
+Under **Device Details > Interfaces**, the **gNMI Streaming Telemetry** panel
+appears for a gNMI candidate, a device with a profile assignment, or a device
+with capability results or a probe error. Probe permission enables the
+**Test Capabilities** button only when the panel is visible.
+
+Choose **Test Capabilities** or call
 `POST /api/v1/gnmi/capabilities/probe`. Core sends the request to one
 collector on `serviceradar.control.gnmi.probe.<pool_id>` and listens for the
 reply on `serviceradar.control.gnmi.probe_replies.<pool_id>.<token>` with a
@@ -215,9 +223,16 @@ fresh token per request. For a direct probe, run
 `serviceradar-gnmi-collector --probe-capabilities <host:port>`. The CLI
 contacts the device itself and needs NATS to publish the scan.
 
-In both modes the collector checks
-`PROTO` and `openconfig-interfaces`, reports RoCEv2 and transceiver support,
-and returns the latency, supported models and gNMI version.
+Both probes report `supported: true` when the target advertises
+`openconfig-interfaces` (with or without a namespace prefix) and at least one
+supported encoding. Compiled profiles prefer `PROTO`, then `JSON_IETF`, then
+`JSON`. A JSON-only target can therefore
+pass with `has_proto: false`. The report also includes RoCEv2 and transceiver
+support, latency, supported models and gNMI version.
+
+For either JSON encoding, send individual leaves. Metrics accept numbers or
+quoted numbers matching the mapped type. Events accept plain strings, booleans
+and unsigned integers. Objects, arrays, nulls and escaped strings are unsupported.
 
 The collector publishes one Scan Activity (`6007`) for each completed probe,
 including negative results. Core caches valid replies and reports transport
@@ -239,7 +254,8 @@ target or a failed delivery. The request, reply and CLI report remain JSON.
    port (`6030`, `9339`, `57400`, or `50051`).
 3. **Step 3 -- Device Details > Interfaces**:
    Review discovered interfaces with the `:gnmi` source badge (and
-   `gNMI Candidate` badge on unconfigured candidates), run **Test Capabilities**,
+   `gNMI Candidate` badge on unconfigured candidates), run **Test Capabilities**
+   ([capabilities probe](#stage-2-active-unary-capabilities-probe)),
    and inspect the interface charts. With no favorites, the tab previews up to
    four gNMI interfaces automatically. Star interfaces to show your favorites
    instead.
