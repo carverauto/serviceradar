@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! StarRocks-only transforms for protobuf flows on `flows.raw.*`,
-//! `flows.attribution.observations`, and
-//! `events.flow.attribution`.
+//! StarRocks-only transforms for protobuf flows on `flows.raw.*` and JSON
+//! records on `flows.attribution.observations` and `events.flow.attribution`.
 //!
 //! When `!ctx.starrocks_enabled`, every transform returns
 //! [`TransformOutcome::AckUnstored`] immediately with zero CNPG writes.
