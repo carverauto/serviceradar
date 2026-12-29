@@ -147,6 +147,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     assert "$JS.hub.API.CONSUMER.CREATE.KV_serviceradar-zen-rules.>" in perms.publish
     assert "$JS.hub.API.CONSUMER.DELETE.KV_serviceradar-zen-rules.>" in perms.publish
     assert "$JS.S.>" in perms.publish
+    assert "$JS.M.>" in perms.publish
     assert "$JSC.R.>" in perms.publish
     assert "$JS.FC.>" in perms.publish
     assert "$JS.ACK.>" in perms.publish
@@ -155,6 +156,7 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     assert "$JS.#{domain}.API.>" in perms.subscribe
     assert "$JS.hub.API.STREAM.INFO.KV_serviceradar-zen-rules" in perms.subscribe
     assert "$JS.S.>" in perms.subscribe
+    assert "$JS.M.>" in perms.subscribe
     assert "$JSC.R.>" in perms.subscribe
     assert "$JS.FC.>" in perms.subscribe
     assert "$JS.ACK.>" in perms.subscribe

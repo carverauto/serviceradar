@@ -175,6 +175,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
     assert Enum.empty?(LazyHTML.query(readonly_doc, "#test-gnmi-capabilities-button"))
   end
 
+  test "gnmi_telemetry_card omits panel on non-gNMI host even when can_probe_gnmi is true" do
+    html =
+      render_component(&InterfaceComponents.gnmi_telemetry_card/1,
+        device_uid: "sr:synth-host-01",
+        gnmi_context: nil,
+        can_probe_gnmi: true,
+        gnmi_probe_loading: false,
+        gnmi_probe_result: nil,
+        gnmi_probe_error: nil,
+        timezone: "Etc/UTC"
+      )
+
+    doc = LazyHTML.from_fragment(html)
+    assert Enum.empty?(LazyHTML.query(doc, "#device-gnmi-panel"))
+  end
+
   test "InterfaceLive.Show.Data.load_interface loads matching interface on multi-interface gNMI device" do
     {loaded, error} =
       InterfaceShowData.load_interface(GnmiMixedSRQL, "sr:synth-leaf-01", "ifindex:4", %{})

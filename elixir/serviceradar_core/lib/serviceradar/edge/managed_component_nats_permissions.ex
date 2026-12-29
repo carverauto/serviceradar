@@ -41,6 +41,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
           [
             js_api,
             "$JS.S.>",
+            "$JS.M.>",
             "$JSC.R.>",
             "$JS.FC.>",
             "$JS.ACK.>",
@@ -271,6 +272,12 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
     pool_id = gnmi_pool_id(component)
 
+    stream_subjects =
+      for prefix <- api_prefixes,
+          stream <- ["metrics", "events"],
+          action <- ["INFO", "CREATE", "UPDATE"],
+          do: "#{prefix}.STREAM.#{action}.#{stream}"
+
     kv_subjects =
       api_prefixes
       |> Enum.flat_map(fn prefix ->
@@ -290,8 +297,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
           "$JS.ACK.>",
           "_INBOX.>"
         ] ++
-          stream_requests(component, "metrics") ++
-          stream_requests(component, "events") ++
+          stream_subjects ++
           kv_subjects,
       publish_deny: ["$KV.#{@gnmi_desired_bucket}.>"],
       subscribe: [

@@ -645,6 +645,13 @@ impl CompiledProfile {
     }
 
     pub fn build_subscribe_request(&self) -> gnmi::SubscribeRequest {
+        self.build_subscribe_request_with_encoding(gnmi::Encoding::Proto)
+    }
+
+    pub fn build_subscribe_request_with_encoding(
+        &self,
+        encoding: gnmi::Encoding,
+    ) -> gnmi::SubscribeRequest {
         let subscription = self
             .subscriptions
             .iter()
@@ -687,7 +694,7 @@ impl CompiledProfile {
             request: Some(gnmi::subscribe_request::Request::Subscribe(
                 gnmi::SubscriptionList {
                     subscription,
-                    encoding: gnmi::Encoding::Proto as i32,
+                    encoding: encoding as i32,
                     mode: gnmi::subscription_list::Mode::Stream as i32,
                     ..Default::default()
                 },
@@ -697,11 +704,14 @@ impl CompiledProfile {
     }
 
     pub fn validate_capabilities(&self, caps: &gnmi::CapabilityResponse) -> Result<()> {
-        ensure!(
-            caps.supported_encodings
-                .contains(&(gnmi::Encoding::Proto as i32)),
-            "target lacks Encoding::Proto"
-        );
+        self.negotiate_capabilities(caps).map(|_| ())
+    }
+
+    pub fn negotiate_capabilities(
+        &self,
+        caps: &gnmi::CapabilityResponse,
+    ) -> Result<gnmi::Encoding> {
+        let encoding = select_supported_encoding(caps)?;
         let mut need_interfaces = false;
         let mut need_qos = false;
         let mut need_transceiver = false;
@@ -758,13 +768,37 @@ impl CompiledProfile {
             !need_wjh || has_wjh,
             "target lacks required what-just-happened model"
         );
-        Ok(())
+        Ok(encoding)
+    }
+}
+
+pub(crate) fn select_supported_encoding(caps: &gnmi::CapabilityResponse) -> Result<gnmi::Encoding> {
+    if caps
+        .supported_encodings
+        .contains(&(gnmi::Encoding::Proto as i32))
+    {
+        Ok(gnmi::Encoding::Proto)
+    } else if caps
+        .supported_encodings
+        .contains(&(gnmi::Encoding::JsonIetf as i32))
+    {
+        Ok(gnmi::Encoding::JsonIetf)
+    } else if caps
+        .supported_encodings
+        .contains(&(gnmi::Encoding::Json as i32))
+    {
+        Ok(gnmi::Encoding::Json)
+    } else {
+        anyhow::bail!("target lacks supported gNMI encoding (PROTO, JSON_IETF, or JSON)")
     }
 }
 
 #[inline]
 pub(crate) fn model_matches_interfaces(name: &str) -> bool {
-    name.eq_ignore_ascii_case("openconfig-interfaces")
+    name.rsplit(':')
+        .next()
+        .unwrap_or(name)
+        .eq_ignore_ascii_case("openconfig-interfaces")
 }
 
 #[inline]

@@ -148,7 +148,7 @@ impl GNmi for Target {
                 let encodings = if *proto {
                     vec![Encoding::Proto as i32]
                 } else {
-                    vec![Encoding::Json as i32]
+                    vec![Encoding::Ascii as i32]
                 };
                 Ok(Response::new(gnmi::CapabilityResponse {
                     supported_models: models,
