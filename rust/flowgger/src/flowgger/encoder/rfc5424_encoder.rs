@@ -17,7 +17,7 @@ impl RFC5424Encoder {
 }
 
 impl Encoder for RFC5424Encoder {
-    /// Implementation of the RF5424 encoder. Encode a record object into a string
+    /// Implementation of the RFC 5424 encoder. Encode a record object into a string
     ///
     /// # Arguments
     /// * `record` - Record object containing the log info to encode
@@ -53,29 +53,19 @@ impl Encoder for RFC5424Encoder {
         res.push_str(&date);
         res.push(' ');
 
-        // Add hostname + space
-        res.push_str(&record.hostname);
-        res.push(' ');
-
-        // Add appname/procid/msgid if specified
-        if let Some(appname) = record.appname {
-            res.push_str(&appname);
+        // Fixed-position header fields need NILVALUE even when an input
+        // such as RFC 3164 carries no application name.
+        for field in [
+            Some(record.hostname.as_str()),
+            record.appname.as_deref(),
+            record.procid.as_deref(),
+            record.msgid.as_deref(),
+        ] {
+            res.push_str(field.filter(|text| !text.is_empty()).unwrap_or("-"));
             res.push(' ');
         }
-        if let Some(procid) = record.procid {
-            res.push_str(&procid.to_string());
-        } else {
-            res.push('-');
-        }
-        res.push(' ');
-        if let Some(msgid) = record.msgid {
-            res.push_str(&msgid);
-        } else {
-            res.push('-');
-        }
-        res.push(' ');
 
-        if let Some(sd_vec) = record.sd {
+        if let Some(sd_vec) = record.sd.filter(|fields| !fields.is_empty()) {
             for sd in &sd_vec {
                 res.push_str(&sd.to_string());
             }
@@ -101,7 +91,7 @@ use time::Month;
 
 #[test]
 fn test_rfc5424_encode() {
-    let expected_msg = r#"<13>1 2015-08-06T11:15:24.638Z testhostname - - - some test message"#;
+    let expected_msg = r#"<13>1 2015-08-06T11:15:24.638Z testhostname - - - - some test message"#;
     let cfg = Config::from_string("[input]\n[input.ltsv_schema]\nformat = \"rfc5424\"\n").unwrap();
     let ts = ts_from_date_time(2015, Month::August, 6, 11, 15, 24, 638);
 
