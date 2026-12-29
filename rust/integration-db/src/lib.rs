@@ -111,37 +111,34 @@ const REQUIRED_GRAPHS: &[&str] = &["serviceradar_topology", "serviceradar", "pla
 /// drop any other database older than the cutoff: cancelled CI clones are
 /// `sr_core_test_*`, but workstation leftovers use other prefixes and used to
 /// accumulate until Timescale workers exhausted the instance.
+/// Keep these exclusions in sync with `go/pkg/srqlfixture/reaper`.
 const PROTECTED_DATABASES: &[&str] = &["postgres", "template0", "template1", "srql_fixture"];
 
-/// Find disposable databases whose own data-directory marker is older than the cutoff.
+/// Read candidate database metadata so stale selection runs in one place.
 ///
-/// Every integration clone uses pg_default. Restricting the query to that tablespace is safer
-/// than guessing PostgreSQL's versioned external-tablespace path. Most importantly, the path is
-/// derived from each candidate database's OID, and PG_VERSION is written when CREATE DATABASE
-/// creates that directory but is not touched by ordinary relation activity.
-/// `pg_relation_filepath('pg_database')` names one shared catalog file and therefore gives every
-/// database the same all-or-none age.
-#[allow(dead_code)] // retained so the prefix-specific age test still compiles
-const STALE_DATABASE_QUERY: &str = "SELECT d.datname \
+/// Every integration clone uses `pg_default`. The age comes from each candidate
+/// database's OID-derived `PG_VERSION` directory marker, which is written when
+/// `CREATE DATABASE` creates the directory and is not touched by ordinary
+/// relation activity.
+const STALE_CANDIDATE_QUERY: &str = "SELECT d.datname, \
+       d.datistemplate, \
+       t.spcname, \
+       CASE WHEN t.spcname = 'pg_default' \
+            THEN EXTRACT(EPOCH FROM ( \
+                now() - (pg_stat_file(format('base/%s/PG_VERSION', d.oid), true)).modification \
+            ))::double precision \
+            ELSE NULL \
+       END \
      FROM pg_database AS d \
      JOIN pg_tablespace AS t ON t.oid = d.dattablespace \
-     WHERE d.datname LIKE $1 \
-       AND t.spcname = 'pg_default' \
-       AND (pg_stat_file(format('base/%s/PG_VERSION', d.oid), true)).modification \
-           < now() - make_interval(secs => $2::double precision)";
+     ORDER BY d.datname";
 
-/// Same age rule as [`STALE_DATABASE_QUERY`], but for every database that is
-/// not the shared fixture. Keep the NOT IN list identical to
-/// [`PROTECTED_DATABASES`] / `go/pkg/srqlfixture/reaper`.
-const UNPROTECTED_STALE_QUERY: &str = "SELECT d.datname \
-     FROM pg_database AS d \
-     JOIN pg_tablespace AS t ON t.oid = d.dattablespace \
-     WHERE NOT d.datistemplate \
-       AND d.datname NOT IN ('postgres', 'template0', 'template1', 'srql_fixture') \
-       AND left(d.datname, 7) <> 'sr_tpl_' \
-       AND t.spcname = 'pg_default' \
-       AND (pg_stat_file(format('base/%s/PG_VERSION', d.oid), true)).modification \
-           < now() - make_interval(secs => $1::double precision)";
+struct StaleDatabaseCandidate {
+    name: String,
+    is_template: bool,
+    tablespace: String,
+    age_secs: Option<f64>,
+}
 
 /// The per-run database name, read from a declared build input.
 ///
@@ -319,24 +316,23 @@ pub async fn sweep_stale(max_age_secs: i64) -> Result<Vec<String>> {
     validate_stale_age(max_age_secs)?;
     let (admin, _task) = connect_admin(None).await?;
 
-    // pg_database has no creation timestamp, so age comes from each database directory's
-    // PG_VERSION marker. The OID-derived path is per database; using a pg_database relation path
-    // here would age the shared catalog file and classify every disposable database identically.
     let rows = admin
-        .query(UNPROTECTED_STALE_QUERY, &[&(max_age_secs as f64)])
+        .query(STALE_CANDIDATE_QUERY, &[])
         .await
         .context("failed to list stale databases")?;
 
+    let candidates: Vec<StaleDatabaseCandidate> = rows
+        .into_iter()
+        .map(|row| StaleDatabaseCandidate {
+            name: row.get(0),
+            is_template: row.get(1),
+            tablespace: row.get(2),
+            age_secs: row.get(3),
+        })
+        .collect();
+
     let mut dropped = Vec::new();
-    for row in rows {
-        let name: String = row.get(0);
-
-        // Belt and braces: the SQL already excludes these, but the guard is what
-        // makes a mistake in the query non-destructive.
-        if is_protected_database(&name) {
-            continue;
-        }
-
+    for name in select_stale_databases(&candidates, max_age_secs)? {
         match admin.batch_execute(&stale_drop_statement(&name)).await {
             Ok(()) => dropped.push(name),
             // A database another run is actively using is not this sweep's problem.
@@ -345,6 +341,24 @@ pub async fn sweep_stale(max_age_secs: i64) -> Result<Vec<String>> {
     }
 
     Ok(dropped)
+}
+
+fn select_stale_databases(
+    candidates: &[StaleDatabaseCandidate],
+    max_age_secs: i64,
+) -> Result<Vec<String>> {
+    validate_stale_age(max_age_secs)?;
+    let cutoff = max_age_secs as f64;
+    Ok(candidates
+        .iter()
+        .filter(|candidate| {
+            !candidate.is_template
+                && !is_protected_database(&candidate.name)
+                && candidate.tablespace == "pg_default"
+                && candidate.age_secs.is_some_and(|age| age.is_finite() && age > cutoff)
+        })
+        .map(|candidate| candidate.name.clone())
+        .collect())
 }
 
 fn is_protected_database(name: &str) -> bool {

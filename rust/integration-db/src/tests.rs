@@ -24,37 +24,72 @@ fn like_prefix_escapes_the_underscore_wildcard() {
     assert_eq!(like_prefix("a\\b"), "a\\\\b%");
 }
 
-#[test]
-fn stale_database_query_ages_each_candidate_directory() {
-    assert!(STALE_DATABASE_QUERY.contains("format('base/%s/PG_VERSION', d.oid), true"));
-    assert!(STALE_DATABASE_QUERY.contains("t.spcname = 'pg_default'"));
-    assert!(!STALE_DATABASE_QUERY.contains("pg_relation_filepath('pg_database')"));
-    assert!(!stale_drop_statement("sr_core_test_123_1").contains("WITH (FORCE)"));
+fn stale_candidate(
+    name: &str,
+    is_template: bool,
+    tablespace: &str,
+    age_secs: Option<f64>,
+) -> StaleDatabaseCandidate {
+    StaleDatabaseCandidate {
+        name: name.to_string(),
+        is_template,
+        tablespace: tablespace.to_string(),
+        age_secs,
+    }
 }
 
 #[test]
-fn unprotected_stale_query_excludes_the_shared_fixture() {
-    for name in PROTECTED_DATABASES {
-        assert!(
-            UNPROTECTED_STALE_QUERY.contains(&format!("'{name}'")),
-            "unprotected sweep SQL must name {name}"
-        );
-    }
-    assert!(UNPROTECTED_STALE_QUERY.contains("format('base/%s/PG_VERSION', d.oid), true"));
-    assert!(is_protected_database("postgres"));
-    assert!(is_protected_database("srql_fixture"));
-    assert!(is_protected_database("sr_tpl_0123456789abcdef"));
-    assert!(is_protected_database("sr_tpl_build_42"));
-    assert!(UNPROTECTED_STALE_QUERY.contains("left(d.datname, 7) <> 'sr_tpl_'"));
-    assert!(!is_protected_database("codex_mfreeman_1"));
-    assert!(!is_protected_database("sr_core_test_a1b2c3d4"));
+fn stale_drop_statement_is_quoted_and_non_forcing() {
+    assert_eq!(
+        stale_drop_statement("sr_core_test_123_1"),
+        "DROP DATABASE IF EXISTS \"sr_core_test_123_1\";"
+    );
+    assert_eq!(
+        stale_drop_statement("scratch\"db"),
+        "DROP DATABASE IF EXISTS \"scratch\"\"db\";"
+    );
+}
+
+#[test]
+fn stale_database_selection_enforces_age_tablespace_template_and_protection_rules() {
+    let candidates = [
+        // Protected databases must never be selected regardless of age or tablespace.
+        stale_candidate("postgres", false, "pg_default", Some(90_000.0)),
+        stale_candidate("template0", false, "pg_default", Some(90_000.0)),
+        stale_candidate("template1", false, "pg_default", Some(90_000.0)),
+        stale_candidate("srql_fixture", false, "pg_default", Some(90_000.0)),
+        stale_candidate("sr_tpl_0123456789abcdef", false, "pg_default", Some(90_000.0)),
+        stale_candidate("sr_tpl_build_42", false, "pg_default", Some(90_000.0)),
+        // Template databases must never be selected even under an unprotected name.
+        stale_candidate("sandbox_template_1", true, "pg_default", Some(90_000.0)),
+        // Databases outside pg_default or without a valid directory age must be skipped.
+        stale_candidate("sr_core_test_custom_ts", false, "custom_tablespace", Some(90_000.0)),
+        stale_candidate("sr_core_test_missing_age", false, "pg_default", None),
+        stale_candidate("sr_core_test_nan_age", false, "pg_default", Some(f64::NAN)),
+        stale_candidate("sr_core_test_inf_age", false, "pg_default", Some(f64::INFINITY)),
+        // Databases at or younger than the cutoff must be retained.
+        stale_candidate("sr_core_test_at_cutoff", false, "pg_default", Some(86_400.0)),
+        stale_candidate("sr_core_test_fresh", false, "pg_default", Some(86_399.0)),
+        stale_candidate("sr_core_test_future", false, "pg_default", Some(-10.0)),
+        // Stale unprotected databases in pg_default must be selected.
+        stale_candidate("sandbox_scratch_1", false, "pg_default", Some(86_400.5)),
+        stale_candidate("sr_core_test_a1b2c3d4", false, "pg_default", Some(90_000.0)),
+        stale_candidate("sr_tpl", false, "pg_default", Some(90_000.0)),
+    ];
+
+    let selected = select_stale_databases(&candidates, 86_400).unwrap();
+    assert_eq!(selected, ["sandbox_scratch_1", "sr_core_test_a1b2c3d4", "sr_tpl"]);
 }
 
 #[test]
 fn stale_database_sweep_rejects_non_positive_age() {
+    let stale = [stale_candidate("sr_core_test_a1b2c3d4", false, "pg_default", Some(90_000.0))];
+
     assert!(validate_stale_age(86_400).is_ok());
     assert!(validate_stale_age(0).is_err());
     assert!(validate_stale_age(-1).is_err());
+    assert!(select_stale_databases(&stale, 0).is_err());
+    assert!(select_stale_databases(&stale, -1).is_err());
 }
 
 #[test]
