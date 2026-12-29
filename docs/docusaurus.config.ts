@@ -74,6 +74,7 @@ const config: Config = {
   // Client redirects cover renamed/removed docs paths still in Google's crawl graph.
   plugins: [
     './src/plugins/tailwind-config.js',
+    './src/plugins/docs-search.js',
     [
       '@docusaurus/plugin-client-redirects',
       {
@@ -194,6 +195,7 @@ const config: Config = {
           label: 'Cloud',
           position: 'right',
         },
+        {type: 'search', position: 'right', className: 'docs-search'},
         {
           href: 'https://serviceradar.cloud/request-demo',
           label: 'Request a demo',
