@@ -123,8 +123,8 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
         |> Ash.create!(actor: actor)
       end
 
-      profile = save.(cohort, 100)
-      legacy = save.("Legacy " <> cohort, 200)
+      profile = save.(cohort, 50)
+      legacy = save.("Legacy " <> cohort, 100)
       # Simulate a row saved before Host Health rejected time-only selectors.
       assert %{num_rows: 1} =
                Repo.query!(

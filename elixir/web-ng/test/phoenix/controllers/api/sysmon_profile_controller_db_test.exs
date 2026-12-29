@@ -31,20 +31,24 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileControllerDbTest do
       Map.merge(selector, %{
         "name" => name,
         "sample_interval" => "30s",
-        "priority" => 10_000,
+        "priority" => 100,
         "collect_cpu" => true,
         "collect_memory" => true,
         "collect_disk" => true,
         "collect_network" => true,
         "collect_processes" => false,
-        "disk_paths" => ["/", "/volume1"]
+        "disk_paths" => ["/", "/volume1"],
+        "thresholds" => %{"cpu_warning" => "75"}
       })
 
     created = post(request(token), @path, attrs)
+    assert get_resp_header(created, "etag") == []
     assert %{"data" => %{"id" => id}} = json_response(created, 201)
     assert Enum.any?(profiles(token), &(&1["id"] == id))
     path = @path <> "/" <> id
-    assert %{"data" => saved} = token |> request() |> get(path) |> json_response(200)
+    shown = get(request(token), path)
+    assert get_resp_header(shown, "etag") == []
+    assert %{"data" => saved} = json_response(shown, 200)
     assert Map.take(saved, Map.keys(attrs)) == attrs
     assert %{"enabled" => true, "profile_id" => ^id, "collect_network" => true} = compiled(uid)
     assert compiled(other) == original
@@ -101,12 +105,39 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileControllerDbTest do
           %{"collect_disks" => true},
           %{"enabled" => "true"},
           %{"process_limit" => -1},
+          %{"priority" => -1},
+          %{"priority" => 101},
+          %{"priority" => 10_000},
+          %{"thresholds" => %{"cpu_warning" => 80}},
+          %{"thresholds" => %{"cpu_warning" => %{"nested" => "80"}}},
+          %{"thresholds" => %{"cpu_warning" => nil}},
+          %{"thresholds" => %{"" => "80"}},
           %{"disk_paths" => "/"},
           %{"sample_interval" => "invalid"},
           %{"id" => Ash.UUID.generate()}
         ] do
-      assert post(request(token), @path, Map.put(attrs, "name", name)).status == 422
+      assert post(request(token), @path, Map.put(attrs, "name", name)).status == 422, inspect(attrs)
     end
+
+    %{"data" => %{"id" => id}} =
+      token
+      |> request()
+      |> post(@path, %{"name" => name <> "-valid", "priority" => 50, "thresholds" => %{"cpu_warning" => "80"}})
+      |> json_response(201)
+
+    path = @path <> "/" <> id
+
+    for attrs <- [
+          %{"priority" => -1},
+          %{"priority" => 101},
+          %{"thresholds" => %{"cpu_warning" => 80}},
+          %{"thresholds" => %{"cpu_warning" => %{"nested" => "80"}}}
+        ] do
+      assert patch(request(token), path, attrs).status == 422, inspect(attrs)
+    end
+
+    assert %{"data" => %{"priority" => 50, "thresholds" => %{"cpu_warning" => "80"}}} =
+             token |> request() |> get(path) |> json_response(200)
 
     for attrs <- [%{}, %{"target_query" => ""}, %{"target_query" => nil}, %{"target_query" => "in:devices", "x" => 1}] do
       assert post(request(token), @path <> "/preview", attrs).status == 422

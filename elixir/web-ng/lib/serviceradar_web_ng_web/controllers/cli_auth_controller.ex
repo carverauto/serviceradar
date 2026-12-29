@@ -58,6 +58,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   # the migration default so the failure mode mirrors a freshly-installed
   # instance.
   @fallback_allowed_scopes ["dashboard.publish", "plugin.publish", "plugins.manage", "edge.manage"]
+  @explicit_only_scopes ["ansible.operate", "sysmon.manage"]
   @fallback_session_ttl_days 30
 
   # Per-device-row token-poll rate limit: drives the OAuth `slow_down`
@@ -434,10 +435,17 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
     end
   end
 
-  defp grant_allowed?(%CliAuthorizationCode{}, scopes, _settings), do: CliPkce.supports_scopes?(scopes)
+  defp grant_allowed?(%CliAuthorizationCode{}, scopes, settings) do
+    CliPkce.supports_scopes?(scopes) and explicit_scopes_allowed?(scopes, settings)
+  end
 
   defp grant_allowed?(%DeviceAuthorization{}, scopes, settings) do
-    "ansible.operate" not in scopes or "ansible.operate" in (settings[:cli_allowed_scopes] || [])
+    explicit_scopes_allowed?(scopes, settings)
+  end
+
+  defp explicit_scopes_allowed?(scopes, settings) do
+    allowed = settings[:cli_allowed_scopes] || []
+    Enum.all?(@explicit_only_scopes, &(&1 not in scopes or &1 in allowed))
   end
 
   defp grant_check(true), do: :ok
@@ -472,7 +480,9 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   defp default_scope(settings) do
     case settings[:cli_allowed_scopes] || @fallback_allowed_scopes do
       [first | _] ->
-        if "ansible.operate" in parse_scopes(first), do: {:error, :invalid_scope}, else: {:ok, first}
+        if Enum.any?(parse_scopes(first), &(&1 in @explicit_only_scopes)),
+          do: {:error, :invalid_scope},
+          else: {:ok, first}
 
       _ ->
         {:ok, "dashboard.publish"}

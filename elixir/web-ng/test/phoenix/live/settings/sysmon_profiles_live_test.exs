@@ -103,4 +103,63 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
 
     assert has_element?(lv, "button[phx-click='builder_apply']")
   end
+
+  test "unsynchronized builder edits preserve typed selector until explicitly applied", %{conn: conn, scope: scope} do
+    name = "Tagged #{Ash.UUID.generate()}"
+    tag_query = "in:devices tags.role:database"
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/sysmon/new")
+    lv |> element("button[phx-click='builder_toggle']") |> render_click()
+
+    lv
+    |> form("#sysmon-profile-form", form: %{name: name, target_query: "hostname:example"})
+    |> render_change()
+
+    lv
+    |> form("#sysmon-profile-form", form: %{name: name, target_query: tag_query})
+    |> render_change()
+
+    assert has_element?(lv, "button[phx-click='builder_apply']")
+    refute has_element?(lv, "input[name='builder[filters][0][value]'][value='example']")
+
+    lv |> element("button[phx-click='builder_add_filter']") |> render_click()
+
+    lv
+    |> element("#sysmon-builder-form")
+    |> render_change(%{
+      "builder" => %{"filters" => %{"0" => %{"field" => "hostname", "op" => "equals", "value" => "other"}}}
+    })
+
+    lv |> element("button[phx-click='builder_remove_filter'][phx-value-idx='0']") |> render_click()
+
+    assert has_element?(lv, "button[phx-click='builder_apply']")
+    assert has_element?(lv, "input[name='form[target_query]'][value='#{tag_query}']")
+
+    lv
+    |> form("#sysmon-profile-form", form: %{name: name, target_query: tag_query})
+    |> render_submit()
+
+    assert {:ok, profiles} = ServiceRadarWebNG.HostHealth.list(scope)
+    saved = Enum.find(profiles, &(&1.name == name))
+    assert saved.target_query == tag_query
+
+    {:ok, edit_lv, _html} = live(conn, ~p"/settings/sysmon/#{saved.id}/edit")
+    edit_lv |> element("button[phx-click='builder_toggle']") |> render_click()
+    assert has_element?(edit_lv, "button[phx-click='builder_apply']")
+
+    edit_lv |> element("button[phx-click='builder_add_filter']") |> render_click()
+    assert has_element?(edit_lv, "button[phx-click='builder_apply']")
+    assert has_element?(edit_lv, "input[name='form[target_query]'][value='#{tag_query}']")
+
+    edit_lv
+    |> element("#sysmon-builder-form")
+    |> render_change(%{
+      "builder" => %{"filters" => %{"0" => %{"field" => "hostname", "op" => "equals", "value" => "applied-host"}}}
+    })
+
+    edit_lv |> element("button[phx-click='builder_apply']") |> render_click()
+    refute has_element?(edit_lv, "button[phx-click='builder_apply']")
+    assert has_element?(edit_lv, "input[name='form[target_query]'][value='hostname:applied-host']")
+    assert has_element?(edit_lv, "input[name='form[name]'][value='#{name}']")
+  end
 end

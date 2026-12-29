@@ -60,6 +60,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     |> assign(:json_preview, nil)
     |> assign(:builder_open, false)
     |> assign(:builder, default_builder_state())
+    |> assign(:builder_sync, true)
   end
 
   defp apply_action(socket, :new_profile, _params) do
@@ -126,19 +127,20 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     ash_form = Form.validate(socket.assigns.ash_form, params)
     {parsed_builder, builder_sync} = parse_target_query_to_builder(target_query)
 
+    builder =
+      if builder_sync or socket.assigns.builder_sync do
+        parsed_builder
+      else
+        socket.assigns.builder
+      end
+
     socket =
       socket
       |> assign(:ash_form, ash_form)
       |> assign(:form, to_form(ash_form))
       |> assign(:target_device_count, device_count)
       |> assign(:builder_sync, builder_sync)
-
-    socket =
-      if builder_sync do
-        assign(socket, :builder, parsed_builder)
-      else
-        socket
-      end
+      |> assign(:builder, builder)
 
     {:noreply, socket}
   end
@@ -232,11 +234,9 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
 
     socket =
       if builder_open do
-        # When opening, try to parse current target_query into builder
-        form_data =
-          socket.assigns.ash_form |> Form.params() |> Map.new(fn {k, v} -> {to_string(k), v} end)
-
-        target_query = Map.get(form_data, "target_query", "")
+        form_data = current_form_params(socket.assigns.ash_form)
+        fallback_query = socket.assigns.selected_profile && socket.assigns.selected_profile.target_query
+        target_query = Map.get(form_data, "target_query", fallback_query)
         {builder, builder_sync} = parse_target_query_to_builder(target_query)
 
         socket
@@ -256,7 +256,6 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     socket =
       socket
       |> assign(:builder, builder)
-      |> assign(:builder_sync, true)
       |> maybe_sync_builder_to_form()
 
     {:noreply, socket}
@@ -275,7 +274,6 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     socket =
       socket
       |> assign(:builder, updated_builder)
-      |> assign(:builder_sync, true)
       |> maybe_sync_builder_to_form()
 
     {:noreply, socket}
@@ -306,28 +304,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     socket =
       socket
       |> assign(:builder, updated_builder)
-      |> assign(:builder_sync, true)
       |> maybe_sync_builder_to_form()
 
     {:noreply, socket}
   end
 
   def handle_event("builder_apply", _params, socket) do
-    builder = socket.assigns.builder
-    query = build_target_query(builder)
-
-    # Update the form with the new target_query
-    ash_form = Form.validate(socket.assigns.ash_form, %{"target_query" => query})
-
-    scope = socket.assigns.current_scope
-    device_count = count_target_devices(scope, query)
+    query = build_target_query(socket.assigns.builder)
 
     {:noreply,
      socket
-     |> assign(:ash_form, ash_form)
-     |> assign(:form, to_form(ash_form))
      |> assign(:builder_sync, true)
-     |> assign(:target_device_count, device_count)}
+     |> apply_builder_query(query)}
   end
 
   @impl true
@@ -406,21 +394,29 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
 
   defp maybe_sync_builder_to_form(socket) do
     if socket.assigns.builder_sync do
-      builder = socket.assigns.builder
-      query = build_target_query(builder)
-
-      ash_form = Form.validate(socket.assigns.ash_form, %{"target_query" => query})
-
-      scope = socket.assigns.current_scope
-      device_count = count_target_devices(scope, query)
-
-      socket
-      |> assign(:ash_form, ash_form)
-      |> assign(:form, to_form(ash_form))
-      |> assign(:target_device_count, device_count)
+      apply_builder_query(socket, build_target_query(socket.assigns.builder))
     else
       socket
     end
+  end
+
+  defp apply_builder_query(socket, query) do
+    params =
+      socket.assigns.ash_form
+      |> current_form_params()
+      |> Map.put("target_query", query)
+
+    ash_form = Form.validate(socket.assigns.ash_form, params)
+    device_count = count_target_devices(socket.assigns.current_scope, query)
+
+    socket
+    |> assign(:ash_form, ash_form)
+    |> assign(:form, to_form(ash_form))
+    |> assign(:target_device_count, device_count)
+  end
+
+  defp current_form_params(ash_form) do
+    Map.new(Form.params(ash_form) || %{}, fn {k, v} -> {to_string(k), v} end)
   end
 
   # Transform comma-separated string fields to arrays for Ash

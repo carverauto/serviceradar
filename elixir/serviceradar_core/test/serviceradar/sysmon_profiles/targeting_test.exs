@@ -154,8 +154,55 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
     assert create("in:devices tags.role:database").valid?
   end
 
+  test "thresholds require non-empty string keys and string values compatible with protobuf" do
+    valid = %{"cpu_warning" => "75", "memory_critical" => "95"}
+    created = create_attrs(%{thresholds: valid})
+    assert created.valid?
+    assert is_binary(Monitoring.SysmonConfig.encode(%Monitoring.SysmonConfig{thresholds: valid}))
+
+    profile = %SysmonProfile{name: "Test profile", thresholds: valid}
+    assert change(profile, %{thresholds: %{}}).valid?
+    assert change(profile, %{enabled: false}).valid?
+
+    for bad <- [
+          %{"cpu_warning" => 80},
+          %{"cpu_warning" => %{"value" => "80"}},
+          %{"cpu_warning" => nil},
+          %{"cpu_warning" => ["80"]},
+          %{"cpu_warning" => true},
+          %{cpu_warning: "80"},
+          %{"" => "80"},
+          %{"  " => "80"}
+        ] do
+      for changeset <- [create_attrs(%{thresholds: bad}), change(profile, %{thresholds: bad})] do
+        refute changeset.valid?, inspect(bad)
+        assert Enum.any?(changeset.errors, &match?(%{field: :thresholds}, &1)), inspect(bad)
+      end
+    end
+  end
+
+  test "priority enforces the 0..100 range on create and update" do
+    profile = %SysmonProfile{name: "Test profile", priority: 10}
+
+    for valid <- [0, 50, 100] do
+      assert create_attrs(%{priority: valid}).valid?, inspect(valid)
+      assert change(profile, %{priority: valid}).valid?, inspect(valid)
+    end
+
+    for bad <- [-1, 101, 10_000] do
+      for changeset <- [create_attrs(%{priority: bad}), change(profile, %{priority: bad})] do
+        refute changeset.valid?, inspect(bad)
+        assert Enum.any?(changeset.errors, &match?(%{field: :priority}, &1)), inspect(bad)
+      end
+    end
+  end
+
   defp create(query) do
-    Changeset.for_create(SysmonProfile, :create, %{name: "Test profile", target_query: query},
+    create_attrs(%{target_query: query})
+  end
+
+  defp create_attrs(attrs) do
+    Changeset.for_create(SysmonProfile, :create, Map.merge(%{name: "Test profile"}, attrs),
       actor: SystemActor.system(:test)
     )
   end

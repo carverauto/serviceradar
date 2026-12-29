@@ -67,6 +67,7 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
 
   alias ServiceRadar.SysmonProfiles.Changes.ValidateTargeting
   alias ServiceRadar.SysmonProfiles.Validations.ValidateSampleInterval
+  alias ServiceRadar.SysmonProfiles.Validations.ValidateThresholds
 
   postgres do
     table "sysmon_profiles"
@@ -97,6 +98,7 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
       ]
 
       validate ValidateSampleInterval
+      validate ValidateThresholds
       change ValidateTargeting
     end
 
@@ -121,6 +123,7 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
 
       require_atomic? false
       validate ValidateSampleInterval
+      validate ValidateThresholds
       change ValidateTargeting
     end
 
@@ -261,7 +264,8 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
       allow_nil? false
       public? true
       default 0
-      description "Priority for profile resolution (higher = evaluated first)"
+      constraints min: 0, max: 100
+      description "Priority for profile resolution (higher = evaluated first, 0-100)"
     end
 
     create_timestamp :inserted_at

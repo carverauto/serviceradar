@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileController do
   @moduledoc "User-bound Host Health profile management and read-only device counts."
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.ConfigurationRequest
+  alias ServiceRadar.SysmonProfiles.Validations.ValidateThresholds
   alias ServiceRadarWebNG.HostHealth
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
@@ -42,14 +42,7 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileController do
 
     with :ok <- HostHealth.authorize(scope),
          {:ok, attrs} <- attributes(conn.body_params, @fields),
-         {:ok, profile} <-
-           ConfigurationRequest.create(
-             conn,
-             conn.body_params,
-             fn -> HostHealth.create(scope, attrs) end,
-             &HostHealth.get(scope, &1),
-             required: false
-           ) do
+         {:ok, profile} <- HostHealth.create(scope, attrs) do
       conn |> put_status(:created) |> render_profile(profile)
     else
       {:error, message} when is_binary(message) -> invalid(conn, message)
@@ -62,8 +55,7 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileController do
 
     with :ok <- HostHealth.authorize(scope),
          {:ok, attrs} <- attributes(conn.body_params, @fields),
-         {:ok, opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
-         {:ok, profile} <- HostHealth.update(scope, id, attrs, opts) do
+         {:ok, profile} <- HostHealth.update(scope, id, attrs) do
       render_profile(conn, profile)
     else
       {:error, message} when is_binary(message) -> invalid(conn, message)
@@ -72,16 +64,13 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileController do
   end
 
   def delete(conn, %{"id" => id}) do
-    with {:ok, opts} <- ConfigurationRequest.mutation_opts(conn, required: false),
-         :ok <- HostHealth.delete(conn.assigns.current_scope, id, opts) do
+    with :ok <- HostHealth.delete(conn.assigns.current_scope, id) do
       json(conn, %{data: %{id: id, deleted: true}})
     end
   end
 
   defp render_profile(conn, profile) do
-    conn
-    |> ConfigurationRequest.put_etag(profile)
-    |> json(%{data: Map.take(profile, @response_fields)})
+    json(conn, %{data: Map.take(profile, @response_fields)})
   end
 
   # Accept JSON types, not the implicit coercions used by browser forms.
@@ -107,7 +96,7 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileController do
   defp valid_type?(key, value) when key in [:description, :target_query], do: is_nil(value) or is_binary(value)
   defp valid_type?(key, value) when key in [:name, :sample_interval], do: is_binary(value) and String.trim(value) != ""
   defp valid_type?(key, value) when key in [:priority, :process_limit], do: is_integer(value)
-  defp valid_type?(:thresholds, value), do: is_map(value)
+  defp valid_type?(:thresholds, value), do: ValidateThresholds.valid?(value)
 
   defp valid_type?(key, value) when key in [:disk_paths, :disk_exclude_paths],
     do: is_list(value) and Enum.all?(value, &(is_binary(&1) and String.trim(&1) != ""))

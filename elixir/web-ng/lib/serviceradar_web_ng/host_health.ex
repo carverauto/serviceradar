@@ -9,13 +9,12 @@ defmodule ServiceRadarWebNG.HostHealth do
   use Boundary,
     top_level?: true,
     check: [apps: [:serviceradar_core]],
-    deps: [ServiceRadar, ServiceRadarWebNG, ServiceRadarWebNG.Accounts, ServiceRadarWebNG.RBAC],
+    deps: [ServiceRadar, ServiceRadarWebNG.Accounts, ServiceRadarWebNG.RBAC],
     exports: :all
 
   alias ServiceRadar.SysmonProfiles.SysmonProfile
   alias ServiceRadar.SysmonProfiles.Targeting
   alias ServiceRadarWebNG.Accounts.Scope
-  alias ServiceRadarWebNG.ConfigurationRequest
   alias ServiceRadarWebNG.RBAC
 
   def authorize(%Scope{user: user} = scope) when not is_nil(user) do
@@ -35,11 +34,12 @@ defmodule ServiceRadarWebNG.HostHealth do
 
   def get(scope, id) do
     with :ok <- authorize(scope),
-         {:ok, uuid} <- Ecto.UUID.cast(id) do
-      SysmonProfile
-      |> Ash.get(uuid, scope: scope)
-      |> ConfigurationRequest.require_record()
+         {:ok, uuid} <- Ecto.UUID.cast(id),
+         {:ok, %SysmonProfile{} = profile} <-
+           Ash.get(SysmonProfile, uuid, scope: scope, not_found_error?: false) do
+      {:ok, profile}
     else
+      {:ok, nil} -> {:error, :not_found}
       :error -> {:error, :not_found}
       error -> error
     end
@@ -60,23 +60,19 @@ defmodule ServiceRadarWebNG.HostHealth do
     end
   end
 
-  def update(scope, id, attrs, opts \\ []) do
+  def update(scope, id, attrs) do
     with {:ok, profile} <- get(scope, id) do
       profile
       |> Ash.Changeset.for_update(:update, attrs, scope: scope)
-      |> ConfigurationRequest.constrain(opts)
       |> Ash.update(scope: scope)
-      |> ConfigurationRequest.normalize_result()
     end
   end
 
-  def delete(scope, id, opts \\ []) do
+  def delete(scope, id) do
     with {:ok, profile} <- get(scope, id) do
       profile
       |> Ash.Changeset.for_destroy(:destroy, %{}, scope: scope)
-      |> ConfigurationRequest.constrain(opts)
       |> Ash.destroy(scope: scope)
-      |> ConfigurationRequest.normalize_result()
     end
   end
 end
