@@ -15,8 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const localRefreshSource = "local"
+
 func TestSysmonRefreshAfterDisabledBoot(t *testing.T) {
-	for _, source := range []string{"local", "gateway"} {
+	for _, source := range []string{localRefreshSource, "gateway"} {
 		t.Run(source, func(t *testing.T) {
 			dir := t.TempDir()
 			local := filepath.Join(dir, "sysmon.json")
@@ -33,7 +35,7 @@ func TestSysmonRefreshAfterDisabledBoot(t *testing.T) {
 				require.False(t, svc.IsEnabled())
 				synctest.Wait()
 
-				if source == "local" {
+				if source == localRefreshSource {
 					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m"}`), 0600))
 					time.Sleep(defaultRefreshInterval + refreshJitterMax)
 					require.Equal(t, "local:"+local, svc.GetConfigSource())
@@ -94,7 +96,7 @@ func TestSysmonRefreshAfterRestartIntoDisabledConfig(t *testing.T) {
 }
 
 func TestSysmonDisableRefreshIgnoresUnusedSamplingOptions(t *testing.T) {
-	for _, source := range []string{"local", "gateway"} {
+	for _, source := range []string{localRefreshSource, "gateway"} {
 		t.Run(source, func(t *testing.T) {
 			dir := t.TempDir()
 			local := filepath.Join(dir, "sysmon.json")
@@ -109,7 +111,7 @@ func TestSysmonDisableRefreshIgnoresUnusedSamplingOptions(t *testing.T) {
 				require.True(t, svc.IsEnabled())
 				require.NotEmpty(t, svc.DrainMetrics())
 
-				if source == "local" {
+				if source == localRefreshSource {
 					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"sample_interval":"unused","collect_cgroups":true}`), 0600))
 					time.Sleep(defaultRefreshInterval + refreshJitterMax)
 				} else {
@@ -126,7 +128,7 @@ func TestSysmonDisableRefreshIgnoresUnusedSamplingOptions(t *testing.T) {
 				synctest.Wait()
 				require.Empty(t, svc.DrainMetrics())
 
-				if source == "local" {
+				if source == localRefreshSource {
 					require.NoError(t, os.WriteFile(local, []byte(`{"enabled":true,"sample_interval":"1m"}`), 0600))
 					time.Sleep(defaultRefreshInterval + refreshJitterMax + time.Minute)
 				} else {
