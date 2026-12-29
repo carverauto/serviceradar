@@ -27,6 +27,10 @@ const (
 )
 
 var (
+	errExpectedJSONObject          = errors.New("expected JSON object")
+	errExpectedJSONKey             = errors.New("expected JSON object key")
+	errDuplicateJSONKey            = errors.New("duplicate JSON key")
+	errTrailingJSONContent         = errors.New("unexpected trailing JSON content")
 	errCollectorServiceUser        = errors.New("install the collector package to create the serviceradar service user before enrollment")
 	errCollectorDestinationInvalid = errors.New("invalid collector destination")
 )
@@ -128,7 +132,7 @@ func decodeCollectorJSON(data []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return nil, errors.New("expected JSON object")
+		return nil, errExpectedJSONObject
 	}
 	settings := make(map[string]any)
 	for dec.More() {
@@ -138,14 +142,14 @@ func decodeCollectorJSON(data []byte) (map[string]any, error) {
 		}
 		key, ok := keyTok.(string)
 		if !ok {
-			return nil, errors.New("expected JSON object key")
+			return nil, errExpectedJSONKey
 		}
 		var value any
 		if err := dec.Decode(&value); err != nil {
 			return nil, err
 		}
 		if _, exists := settings[key]; exists {
-			return nil, fmt.Errorf("duplicate JSON key %q", key)
+			return nil, fmt.Errorf("%w %q", errDuplicateJSONKey, key)
 		}
 		settings[key] = value
 	}
@@ -153,7 +157,7 @@ func decodeCollectorJSON(data []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("unexpected trailing JSON content")
+		return nil, errTrailingJSONContent
 	}
 	return settings, nil
 }

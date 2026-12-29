@@ -28,6 +28,7 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 		{
 			name: "read-only config dir",
 			setup: func(t *testing.T, root string) (EnrollOptions, string, string) {
+				t.Helper()
 				cfgDir := filepath.Join(root, "config")
 				require.NoError(t, os.Mkdir(cfgDir, 0o700))
 				cfgPath := filepath.Join(cfgDir, "agent.json")
@@ -40,6 +41,7 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 		{
 			name: "read-only cert dir",
 			setup: func(t *testing.T, root string) (EnrollOptions, string, string) {
+				t.Helper()
 				certDir := filepath.Join(root, "certs")
 				require.NoError(t, os.Mkdir(certDir, 0o700))
 				keep := filepath.Join(certDir, "collector.pem")
@@ -52,6 +54,7 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 		{
 			name: "read-only cert snapshot parent",
 			setup: func(t *testing.T, root string) (EnrollOptions, string, string) {
+				t.Helper()
 				parent := filepath.Join(root, "mount")
 				certDir := filepath.Join(parent, "certs")
 				require.NoError(t, os.MkdirAll(certDir, 0o700))
@@ -65,6 +68,7 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 		{
 			name: "unreadable existing cert key",
 			setup: func(t *testing.T, root string) (EnrollOptions, string, string) {
+				t.Helper()
 				certDir := filepath.Join(root, "certs")
 				require.NoError(t, os.Mkdir(certDir, 0o700))
 				key := filepath.Join(certDir, "component-key.pem")
@@ -78,6 +82,7 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 		{
 			name: "read-only legacy creds dir",
 			setup: func(t *testing.T, root string) (EnrollOptions, string, string) {
+				t.Helper()
 				credsDir := filepath.Join(root, "creds")
 				require.NoError(t, os.Mkdir(credsDir, 0o700))
 				credsPath := filepath.Join(credsDir, "nats-agent.creds")
