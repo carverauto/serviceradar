@@ -264,8 +264,8 @@ srctl collector enroll --collector-type gnmi --pool-id pool-east-01 --target-nat
 
 | Subcommand | Purpose |
 |------------|---------|
-| `create` | Provision collector package(s) via `/api/admin/collectors` (requires `--api-key` or `--bearer`), emit `collectorpkg-v2` tokens, and optionally write `gnmi-collector.env` / `gnmi-collector.json` when `--config-dir` is specified. |
-| `render` | Render `gnmi-collector.env` and `gnmi-collector.json` locally (`text`, `json`, or `env` output) without calling Core API. |
+| `create` | Provision collector packages via `/api/admin/collectors` (requires `--api-key` or `--bearer`) and emit `collectorpkg-v2` tokens. |
+| `render` | Print the pool configuration locally (`text`, `json`, or `env` output) without calling the Core API. |
 | `enroll` | Redeem a `collectorpkg-v2` `--token` and install pool configuration (or provision via `--api-key`/`--bearer` when `--token` is omitted). |
 
 | Flag | Description |
@@ -281,7 +281,7 @@ srctl collector enroll --collector-type gnmi --pool-id pool-east-01 --target-nat
 | `--desired-bucket` | NATS KV desired-state bucket name (default `serviceradar-gnmi-desired`). |
 | `--lease-bucket` | NATS KV 128-block lease bucket name (default `gnmi_block_leases`). |
 | `--partition` | ServiceRadar partition identifier (default `default`). |
-| `--config-dir` | Directory to write `gnmi-collector.env` / `gnmi-collector.json` bundles. |
+| `--config-dir` | Destination for `gnmi-collector.env` and `gnmi-collector.json`. Without this flag, token redemption and offline bundle installation use the platform default directory. Other gNMI pool operations, including `create` and `render`, skip file output. |
 | `--output` | Output format: `text`, `json`, or `env` (default `text`). |
 | `--core-url` | Core API base URL. |
 | `--api-key` / `--bearer` | API key or bearer auth for Core API calls. |
