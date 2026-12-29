@@ -124,3 +124,17 @@ test('snippets prefer contiguous and whole-token matches over incidental substri
   assert.deepEqual(singleHits.map((hit) => hit.path), [section.path]);
   assert.match(singleHits[0].snippet, /Hold the kite at-rest before launch\./);
 });
+
+test('after a partial match, a longer phrase starting later can still win', () => {
+  const find = createSearch([
+    {
+      path: '/docs/kites#launch',
+      page: 'Kites',
+      title: 'Launch',
+      body: 'Windy days. '.repeat(20) + 'Attach the line to the flying kite.',
+    },
+  ]);
+
+  const [hit] = find('wind flying kite');
+  assert.match(hit.snippet, /Attach the line to the flying kite/);
+});

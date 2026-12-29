@@ -24,17 +24,26 @@ function snippet(text, match) {
 }
 
 function boundarySpan(padded, words) {
-  for (let len = words.length; len > 0; len--) {
-    let prefix = -1;
-    for (let start = 0; start <= words.length - len; start++) {
-      const span = words.slice(start, start + len).join(' ');
-      const whole = padded.indexOf(` ${span} `);
-      if (whole !== -1) return {len, whole: 1, offset: whole};
-      if (prefix === -1) prefix = padded.indexOf(` ${span}`);
+  // Stop extending a query span as soon as it no longer appears in this passage.
+  let best = {len: 0, whole: 0, offset: -1};
+  for (let start = 0; start < words.length; start++) {
+    let span = ' ';
+    for (let i = start; i < words.length; i++) {
+      span += words[i];
+      const prefix = padded.indexOf(span);
+      if (prefix === -1) break;
+
+      span += ' ';
+      const whole = padded.indexOf(span);
+      const len = i - start + 1;
+      if (len > best.len || (len === best.len && !best.whole && whole !== -1)) {
+        best = {len, whole: Number(whole !== -1), offset: whole === -1 ? prefix : whole};
+      }
+      // A partial word cannot be followed by the next search term.
+      if (whole === -1) break;
     }
-    if (prefix !== -1) return {len, whole: 0, offset: prefix};
   }
-  return {len: 0, whole: 0, offset: -1};
+  return best;
 }
 
 function betterRank(candidate, current) {
