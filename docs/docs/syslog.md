@@ -97,6 +97,7 @@ Use plain TCP only on a trusted network.
 Save this disposable service as `syslog-probe.yaml`.
 
 ```yaml
+name: syslog-probe
 services:
   probe:
     image: busybox:1.37
@@ -109,8 +110,9 @@ services:
         tag: "{{.Name}}"
 ```
 
-Run `docker compose -f syslog-probe.yaml run --rm -T probe` and search in SRQL.
-The `-T` flag keeps stdout and stderr separate.
+Run `docker compose -p syslog-probe -f syslog-probe.yaml run --rm -T probe` and
+search in SRQL. Using `-p syslog-probe` keeps the probe in its own Compose
+project, and `-T` keeps stdout and stderr separate.
 
 ```srql
 in:logs body:%sr-docker-probe-% time:last_1h
@@ -121,10 +123,12 @@ Look for both probe lines from this run. With the built-in mapping, the
 `service_name`. The source IP belongs to the sender the collector sees,
 which can be the Docker host.
 
-Copy the `logging` block to each application service you want to monitor
-and recreate those containers to apply it. Leave the collector's own
-logging unchanged to avoid feeding its output back into itself. If the
-container fails to start, check TCP reachability from the Docker host.
+Keep application services in their own Compose project rather than adding
+them to ServiceRadar's Compose project. Copy the `logging` block to each
+application service you want to monitor and recreate those containers to
+apply it. Leave the collector's own logging unchanged to avoid feeding its
+output back into itself. If the container fails to start, check TCP
+reachability from the Docker host.
 
 ## Configure Devices
 
