@@ -13,9 +13,8 @@ BUILD_INPUT_PATTERNS. Such a change runs no heavy CI:
     workflow against this module, so the two cannot drift.
   * The no-mistakes gates and formatter in .no-mistakes.yaml short-circuit through --check.
 
-LargeIngestionGate is deliberately not short-circuited. It runs on every staging push, on
-its own executor pool, and release qualification (build/ci/large_ingestion_gate.py) reads
-its status on the tagged commit as proof that the suite ran on that tree.
+LargeIngestionGate runs nightly on schedule and on explicit dispatch, on its own executor
+pool, so it is not gated by PR docs-only detection.
 
 Patterns use GitHub Actions path-filter syntax: `*` matches within one path segment, `**`
 matches across segments, and a leading `**/` also matches zero directories.

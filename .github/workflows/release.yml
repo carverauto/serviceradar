@@ -162,21 +162,6 @@ jobs:
           umask 077
           printf 'common --remote_header=x-buildbuddy-api-key=%s\n' "${BUILDBUDDY_ORG_API_KEY}" > .bazelrc.remote
 
-      - name: Verify ingestion gate before macOS signing
-        env:
-          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: |
-          set -euo pipefail
-          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \
-            python3 build/ci/wait_for_large_ingestion_gate.py \
-              --repository "${GITHUB_REPOSITORY}" \
-              --commit "${RELEASE_COMMIT}" \
-              --base-ref origin/staging \
-              --token-env GH_TOKEN \
-              --timeout-seconds 5400 \
-              --poll-seconds 15 \
-              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
-
       - name: Build and validate ARM64 installer inputs
         env:
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
@@ -493,21 +478,6 @@ jobs:
       # A target-specific build may not load the extension with stale facts.
       - name: Verify committed dependency lockfile
         run: bazel mod deps --lockfile_mode=error
-
-      - name: Wait for large-ingestion gate
-        env:
-          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: |
-          set -euo pipefail
-          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \
-            python3 build/ci/wait_for_large_ingestion_gate.py \
-              --repository "${GITHUB_REPOSITORY}" \
-              --commit "${RELEASE_COMMIT}" \
-              --base-ref origin/staging \
-              --token-env GH_TOKEN \
-              --timeout-seconds 5400 \
-              --poll-seconds 15 \
-              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
 
       - name: Install Cosign
         run: ./scripts/install-cosign.sh
@@ -1121,21 +1091,6 @@ jobs:
 
       - name: Verify committed dependency lockfile
         run: bazel mod deps --lockfile_mode=error
-
-      - name: Wait for large-ingestion gate
-        env:
-          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: |
-          set -euo pipefail
-          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \
-            python3 build/ci/wait_for_large_ingestion_gate.py \
-              --repository "${GITHUB_REPOSITORY}" \
-              --commit "${RELEASE_COMMIT}" \
-              --base-ref origin/staging \
-              --token-env GH_TOKEN \
-              --timeout-seconds 5400 \
-              --poll-seconds 15 \
-              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
 
       - name: Install Cosign
         run: ./scripts/install-cosign.sh

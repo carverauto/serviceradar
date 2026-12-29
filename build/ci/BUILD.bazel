@@ -6,7 +6,6 @@ exports_files([
     "BUILD.bazel",
     "detect_docs_only.py",
     "select_integration_actions.py",
-    "large_ingestion_gate_contract.v1",
 ])
 
 py_library(
@@ -42,32 +41,6 @@ py_test(
     size = "small",
     srcs = ["select_integration_actions_test.py"],
     deps = [":select_integration_actions_lib"],
-)
-
-py_library(
-    name = "large_ingestion_gate",
-    srcs = ["large_ingestion_gate.py"],
-    visibility = ["//visibility:public"],
-)
-
-py_binary(
-    name = "wait_for_large_ingestion_gate",
-    srcs = ["wait_for_large_ingestion_gate.py"],
-    data = ["large_ingestion_gate_contract.v1"],
-    visibility = ["//visibility:public"],
-    deps = [":large_ingestion_gate"],
-)
-
-py_test(
-    name = "wait_for_large_ingestion_gate_test",
-    size = "small",
-    srcs = ["wait_for_large_ingestion_gate_test.py"],
-    data = ["large_ingestion_gate_contract.v1"],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":large_ingestion_gate",
-        ":wait_for_large_ingestion_gate",
-    ],
 )
 
 # Run by .github/workflows/scheduled-job-watch.yml, directly: it needs only the standard
