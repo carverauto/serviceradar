@@ -57,12 +57,17 @@ The Rust collector SHALL provide the reference inputs, outputs, transformations 
 - **THEN** the writer persists the exact series in the selected backend and the API, SRQL and interface chart agree on identity, source and freshness
 
 ### Requirement: Disconnected edge delivery
-An enabled edge collector SHALL require a bounded local JetStream stream and the assigned domain's acknowledgement. The hub SHALL source retained messages after reconnection with raw metric forwarding denied and local and central progress reported separately.
+An enabled edge collector SHALL require a bounded local JetStream stream and the assigned domain's acknowledgement. The hub SHALL recover retained edge messages over a single proven path (either independently proven leaf sourcing or a durable per-leaf reader with a persisted cursor and commit-before-ack) with no competing paths, raw metric forwarding denied, independent source identities preserved and local and central progress reported separately.
 
 #### Scenario: Hub outage within retention
 - **WHEN** the link fails after an initial confirmed batch and recovers while incoming samples continue
 - **THEN** the edge keeps confirming local storage and the hub catches up in source order
-- **AND** readback verifies each expected sample exactly once and exposes recovery lag
+- **AND** independent readback verifies each expected sample exactly once by leaf source identity and exposes recovery lag
+
+#### Scenario: Hub restart with empty hub source history
+- **WHEN** previously copied messages have left the hub so hub source history is empty, the leaf disconnects while local publication continues, the hub restarts and a forced reader or writer failure occurs around reconnection
+- **THEN** the edge keeps confirming local storage and the hub recovers the full retained leaf backlog without silently skipping or duplicating samples
+- **AND** independent readback verifies every expected sample exactly once using independent leaf source identities
 
 #### Scenario: Storage exhaustion or wrong domain
 - **WHEN** retention is exhausted or the wrong domain acknowledges the expected stream name

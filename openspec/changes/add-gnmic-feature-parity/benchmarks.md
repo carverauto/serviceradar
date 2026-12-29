@@ -26,6 +26,10 @@ ServiceRadar work, including native projection, separately.
 
 ## Compare at equal guarantees
 
+- Use Linux x86_64 as the primary comparison platform for parity gates,
+  and publish ARM64 results separately without pooling them into x86_64
+  summaries. Use short BuildBuddy runs only for smoke checks, never as
+  parity or capacity evidence.
 - Publish a versioned manifest before measurement with workload generator,
   fixed seeds, platform, CPU set, cores, memory, file system, network,
   broker configuration, TLS settings, workers, limits and timeout policy.
@@ -41,10 +45,11 @@ ServiceRadar work, including native projection, separately.
   after warmup. Publish individual trials, medians and paired confidence
   intervals with a stated multiple-comparison correction. Define speedup
   as baseline time divided by Rust time or Rust rate divided by baseline
-  rate. Proposed decisive margin is a lower simultaneous 95% confidence
-  bound of at least 1.20 for every speedup. Predeclare absolute floors,
-  such as zero allocations, separately from speedups. No weighted average,
-  fastest sample, omitted regression or unmeasured case can pass the suite.
+  rate. The 1.20 decisive margin (a lower simultaneous 95% confidence bound
+  of at least 1.20 for every speedup) is a proposal subject to approval.
+  Predeclare absolute floors, such as zero allocations, separately from
+  speedups. No weighted average, fastest sample, omitted regression or
+  unmeasured case can pass the suite.
 - Require equal semantics, including exact decoded values and target
   identity, ordering where promised, complete accounting, backpressure,
   failover behavior, stream retention and replica policy. Missing,
@@ -64,7 +69,13 @@ ServiceRadar work, including native projection, separately.
    processing, publication and broker-only controls. Vary workers per
    collector, independent collector processes per cluster, file replicas
    and network delay. Repeat with leaf disconnect, backlog replay, slow
-   consumers, storage limits, broker restart and one failed replica.
+   consumers, storage limits, broker restart, one failed replica and
+   forced reader/writer failure. Include the empty-hub-history restart
+   sequence: expire or clear copied messages from the hub stream so hub
+   source history is empty, disconnect the leaf while local publication
+   continues, restart the hub, reconnect the leaf and verify independent
+   readback of every expected sample with no missed or duplicate rows
+   using independent leaf source identities.
 3. Measure timestamped stages through writer commit, fresh SRQL rows,
    concurrent graphs and catch-up against StarRocks and CNPG separately.
    Report bytes per row, retention, queries and rollup costs. Verify
@@ -81,4 +92,5 @@ ServiceRadar work, including native projection, separately.
    Add measured change and snapshot rates. Round up batches separately
    per device and flush window, respecting byte limits. Give separate
    recommendations for devices per collector and collectors per broker
-   cluster. Do not extrapolate from a single short run or unreplicated host.
+   cluster. Do not extrapolate from a single short run, a BuildBuddy smoke
+   check or an unreplicated host.

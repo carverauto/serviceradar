@@ -15,12 +15,13 @@ and review drift before release. No upstream runtime dependency.
    Retain portable TCP with verified TLS and AWS-LC for managed collection.
    Reuse the shared HTTP/JSON API, scope checks and redaction in managed mode.
 2. Preserve flag names, precedence, file schemas, defaults, formats and
-   exit behavior. Provide an offline migration check with actionable field
-   paths. Map credential inputs to encrypted inventory and scoped grants.
-   Never import secrets into profiles, environment variables or manifests.
-   If an upstream workflow cannot meet policy, reject it explicitly and
-   keep the parity item open. No compatibility claim based on silently
-   skipped flags, a plugin placeholder or a wrapper around the upstream CLI.
+   exit behavior. Emit actionable configuration diagnostics with field
+   paths and document migration guidance. Map credential inputs to
+   encrypted inventory and scoped grants. Never import secrets into
+   profiles, environment variables or manifests. If an upstream workflow
+   cannot meet policy, reject it explicitly and keep the parity item open.
+   No compatibility claim based on silently skipped flags, a plugin
+   placeholder or a wrapper around the upstream CLI.
 3. Keep device writes separate. A Set, GetSet or action that can write needs
    its own permission, target scope and credential purpose. Show the resolved
    targets and proposed changes before a bulk operation. Return per-device
@@ -41,15 +42,25 @@ and review drift before release. No upstream runtime dependency.
    StarRocks remains the sole telemetry store when enabled, otherwise CNPG.
    Protect actions, scripts and plugins with explicit policy and bounded
    execution. Preserve transformation order and isolate failure by pipeline.
-6. Extend the existing leaf source reconciliation for metrics. Provision
-   bounded file storage and per-site permissions. A leaf dials the hub.
-   Deny direct raw metrics exports. The hub sources retained edge messages
-   across domains. Check the domain, stream and sequence on PubAck. Display
-   local durability separately from hub ingest, writer commit and query
-   freshness. Size backlog in bytes using measured bytes per message times
-   message rate times outage duration with headroom. Catch-up requires
-   forwarding faster than new arrivals. Report oldest age, drops, duplicates,
-   gaps, stream limits and recovery time. Keep the hub-only default.
+6. Provision bounded local file storage and per-site permissions for
+   enabled edge collectors. A leaf dials the hub, and direct raw metrics
+   exports are denied. Reuse existing `LeafSources` reconciliation only if
+   independently proven on real brokers to recover without silent loss or
+   duplicates after copied messages leave the hub stream (empty hub source
+   history), continued local publication during disconnection, hub restart
+   and reconnection; otherwise require an explicit durable per-leaf reader
+   with a persisted leaf cursor and commit-before-ack following
+   [add-durable-edge-leaf-delivery](../add-durable-edge-leaf-delivery/design.md),
+   or an equally proven mechanism. Never run competing edge-to-hub delivery
+   paths for the same leaf stream. Check the domain, stream and sequence on
+   PubAck, scope message identity by independent leaf domain and stream
+   instance, and verify no missed or duplicate rows under forced failure.
+   Display local durability separately from hub ingest, writer commit and
+   query freshness. Size backlog in bytes using measured bytes per message
+   times message rate times outage duration with headroom. Catch-up
+   requires forwarding faster than new arrivals. Report oldest age, drops,
+   duplicates, gaps, stream limits and recovery time. Keep the hub-only
+   default.
 7. Prioritize protocol correctness, then pipeline compatibility, then
    deployment scale. Run the [comparison protocol](benchmarks.md) at every
    stage. A red benchmark blocks the parity milestone. It never justifies
