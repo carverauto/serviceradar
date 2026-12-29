@@ -199,10 +199,7 @@ func (dest *collectorInstall) rewriteConfig(data []byte) []byte {
 }
 
 func (dest *collectorInstall) checkDestinations() error {
-	if !dest.skipOverwrite {
-		return nil
-	}
-	return checkCollectorDestinations(dest.configDir, dest.credsPath, dest.configs)
+	return checkCollectorDestinations(dest.configDir, dest.certsDir, dest.credsPath, dest.configs, dest.skipOverwrite)
 }
 
 func (dest *collectorInstall) bundlePaths() []string {
@@ -223,8 +220,12 @@ func (dest *collectorInstall) validate(files bundleFiles) (bool, error) {
 		return false, ErrCollectorBundleIncomplete
 	}
 	for _, name := range dest.configs {
-		if len(files["config/"+name]) == 0 {
+		data := files["config/"+name]
+		if len(data) == 0 {
 			return false, fmt.Errorf("%w: missing or empty %s", ErrCollectorBundleIncomplete, name)
+		}
+		if err := validateCollectorConfig(name, data); err != nil {
+			return false, err
 		}
 	}
 	if err := dest.checkDestinations(); err != nil {

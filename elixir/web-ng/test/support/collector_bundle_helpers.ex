@@ -306,7 +306,13 @@ defmodule ServiceRadarWebNG.CollectorBundleHelpers do
     """
   end
 
-  def assert_installed_tls(tls, installed) do
+  def assert_installed_tls(tls, installed, opts \\ []) do
+    if Keyword.get(opts, :cert_dir, false) do
+      dir = Path.join(installed, "certs")
+      assert tls["cert_dir"] == dir
+      assert File.dir?(dir)
+    end
+
     for {field, filename} <- [
           {"cert_file", "collector.pem"},
           {"key_file", "collector-key.pem"},

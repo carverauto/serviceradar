@@ -29,15 +29,19 @@ func TestCollectorPreflightPreservesOneTimeTokenAndPackagedSettings(t *testing.T
 			dir := t.TempDir()
 			config := filepath.Join(dir, tt.installed)
 			require.NoError(t, os.WriteFile(config, []byte("local-settings"), 0o644))
+			configBody := `mode = "mtls"`
+			if filepath.Ext(tt.signed) == ".json" {
+				configBody = `{"listen_addr":"0.0.0.0:162"}`
+			}
 			files := map[string]string{
-				"config/" + tt.signed:     "enrolled-input",
+				"config/" + tt.signed:     configBody,
 				"certs/collector.pem":     "example-cert",
 				"certs/collector-key.pem": "example-key",
 				"certs/ca-chain.pem":      "example-ca",
 				"creds/nats.creds":        "example-creds",
 			}
 			if tt.signed == "flowgger.toml" || tt.signed == "otel.toml" {
-				files["config/log-collector.toml"] = "enrolled-launcher"
+				files["config/log-collector.toml"] = `mode = "launcher"`
 			}
 			bundle := buildCollectorTarball(t, files)
 			var requests atomic.Int32
@@ -155,6 +159,104 @@ func TestCollectorOverrideAcceptsSignedPrimaryOrLauncher(t *testing.T) {
 					data, err := os.ReadFile(filepath.Join(dir, name))
 					require.NoError(t, err)
 					require.Equal(t, want, string(data))
+				}
+			})
+		}
+	}
+}
+
+func TestCollectorRejectsUnusableDestinationsBeforeRedemption(t *testing.T) {
+	setup := func(t *testing.T, kind string) (CollectorEnrollOptions, string) {
+		t.Helper()
+		root := t.TempDir()
+		cfgDir := filepath.Join(root, "config")
+		certsDir := filepath.Join(root, "certs")
+		credsDir := filepath.Join(root, "creds")
+		for _, dir := range []string{cfgDir, certsDir, credsDir} {
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+		}
+		sentinel := filepath.Join(credsDir, defaultCollectorNATSCredsName)
+		switch kind {
+		case "config-dir-file":
+			cfgDir = filepath.Join(root, "config-file")
+			require.NoError(t, os.WriteFile(cfgDir, []byte("keep"), 0o600))
+			require.NoError(t, os.WriteFile(sentinel, []byte("existing-creds"), 0o600))
+		case "config-dir-nested-under-file":
+			blocker := filepath.Join(root, "blocker")
+			require.NoError(t, os.WriteFile(blocker, []byte("keep"), 0o600))
+			cfgDir = filepath.Join(blocker, "nested")
+		case "certs-dir-file":
+			certsDir = filepath.Join(root, "certs-file")
+			require.NoError(t, os.WriteFile(certsDir, []byte("keep"), 0o600))
+		case "creds-dir-file":
+			credsDir = filepath.Join(root, "creds-file")
+			require.NoError(t, os.WriteFile(credsDir, []byte("keep"), 0o600))
+			sentinel = ""
+		case "config-target-dir":
+			require.NoError(t, os.MkdirAll(filepath.Join(cfgDir, "flowgger.toml"), 0o755))
+		case "launcher-target-dir":
+			require.NoError(t, os.MkdirAll(filepath.Join(cfgDir, "log-collector.toml"), 0o755))
+		case "creds-target-dir":
+			require.NoError(t, os.MkdirAll(filepath.Join(credsDir, defaultCollectorNATSCredsName), 0o755))
+			sentinel = ""
+		case "cert-target-dir":
+			require.NoError(t, os.MkdirAll(filepath.Join(certsDir, "collector.pem"), 0o755))
+		}
+		return CollectorEnrollOptions{ConfigDir: cfgDir, CertsDir: certsDir, CredsDir: credsDir}, sentinel
+	}
+
+	source := t.TempDir()
+	for name, data := range map[string]string{
+		"config/flowgger.toml":      flowggerSettings,
+		"config/log-collector.toml": launcherSettings,
+		"creds/nats.creds":          "incoming-creds",
+		"certs/collector.pem":       "incoming-cert",
+		"certs/collector-key.pem":   "incoming-key",
+		"certs/ca-chain.pem":        "incoming-ca",
+	} {
+		target := filepath.Join(source, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+		require.NoError(t, os.WriteFile(target, []byte(data), 0o600))
+	}
+
+	kinds := []string{
+		"config-dir-file", "config-dir-nested-under-file",
+		"certs-dir-file", "creds-dir-file",
+		"config-target-dir", "launcher-target-dir",
+		"creds-target-dir", "cert-target-dir",
+	}
+	for _, kind := range kinds {
+		for _, skip := range []bool{false, true} {
+			mode := "force"
+			if skip {
+				mode = "skip"
+			}
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					w.WriteHeader(http.StatusGone)
+				}))
+				defer server.Close()
+
+				opts, sentinel := setup(t, kind)
+				opts.SkipOverwrite = skip
+				opts.HTTPClient = server.Client()
+				opts.Token = signedInstallToken(t, server.URL, "flowgger.toml")
+				err := EnrollCollectorFromToken(t.Context(), opts)
+				require.ErrorIs(t, err, errCollectorDestinationInvalid)
+				require.Zero(t, requests.Load(), "unusable destination redeemed one-time token")
+
+				opts.Token = ""
+				opts.HTTPClient = nil
+				opts.ConfigFile = "flowgger.toml"
+				err = InstallCollectorBundle(source, opts)
+				require.ErrorIs(t, err, errCollectorDestinationInvalid)
+
+				if kind == "config-dir-file" && sentinel != "" {
+					data, readErr := os.ReadFile(sentinel)
+					require.NoError(t, readErr)
+					require.Equal(t, "existing-creds", string(data))
 				}
 			})
 		}

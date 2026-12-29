@@ -302,6 +302,11 @@ nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"
 [nats.tls]
 cert_file = "/etc/serviceradar/certs/collector.pem"
+key_file = "/etc/serviceradar/certs/collector-key.pem"
+ca_file = "/etc/serviceradar/certs/ca-chain.pem"
+[grpc_tls]
+cert_file = "/etc/serviceradar/certs/collector.pem"
+key_file = "/etc/serviceradar/certs/collector-key.pem"
 ca_file = "/etc/serviceradar/certs/ca-chain.pem"`
 	launcherSettings = `[rules.nats]
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"`

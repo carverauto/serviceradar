@@ -85,11 +85,12 @@ func pruneOldBackups(path string) {
 }
 
 func backupName(path string) string {
-	if strings.TrimSpace(path) == "" {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
 		return ""
 	}
 	ts := time.Now().UTC().Format("20060102-150405")
-	return fmt.Sprintf("%s.bak.%s", path, ts)
+	return fmt.Sprintf("%s.bak.%s", filepath.Clean(trimmed), ts)
 }
 
 func chownAgentAssets(configPath, certDir, overridesPath string, logf func(string, ...interface{})) error {

@@ -86,10 +86,8 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 		return err
 	}
 
-	if opts.SkipOverwrite {
-		if err := backupExistingAgentAssets(opts.ConfigPath, certDir, opts.Logf); err != nil {
-			return err
-		}
+	if err := backupExistingAgentAssets(opts.ConfigPath, certDir, opts.Logf); err != nil {
+		return err
 	}
 
 	if err := installAgentBundle(opts.ConfigPath, certDir, updatedConfig, bundle); err != nil {
