@@ -115,7 +115,12 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 		{"cgroup_exclude", raw.CgroupExclude, &c.CgroupExclude, "an array of strings"},
 		{"cgroup_limit", raw.CgroupLimit, &c.CgroupLimit, "an integer"},
 	} {
-		if len(field.value) == 0 || json.Unmarshal(field.value, field.dst) == nil {
+		// Unmarshal accepts null for both slices and scalars. A malformed
+		// filter must never silently broaden the configured scope.
+		if len(field.value) == 0 {
+			continue
+		}
+		if !bytes.Equal(bytes.TrimSpace(field.value), []byte("null")) && json.Unmarshal(field.value, field.dst) == nil {
 			continue
 		}
 		// JSON type errors may include the input value. Keep only the field

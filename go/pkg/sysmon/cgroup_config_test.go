@@ -172,3 +172,36 @@ func TestCgroupMetricUnmarshalOmitsNullsAndPreservesZeroAndUint64(t *testing.T) 
 		t.Fatal("expected error for negative counter value")
 	}
 }
+
+func TestCgroupSelectorNullIsNotOmission(t *testing.T) {
+	for _, field := range []string{"collect_cgroups", "cgroup_roots", "cgroup_include", "cgroup_exclude", "cgroup_limit"} {
+		t.Run(field, func(t *testing.T) {
+			data := map[string]any{"enabled": true, "collect_memory": true, "collect_cgroups": true,
+				"cgroup_roots": []string{"/sys/fs/cgroup/example.slice"}}
+			data[field] = nil
+			b, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg Config
+			if err := json.Unmarshal(b, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.CgroupDecodeError(); err == nil || !strings.Contains(err.Error(), field) {
+				t.Fatalf("explicit null was not diagnosed for %s: %v", field, err)
+			}
+			parsed, err := cfg.Parse()
+			if err != nil || parsed.CollectCgroups || !parsed.Enabled || !parsed.CollectMemory {
+				t.Fatalf("expected host-only collection after rejecting %s, got %+v, %v", field, parsed, err)
+			}
+		})
+	}
+	var cfg Config
+	if err := json.Unmarshal([]byte(`{"enabled":true,"collect_cgroups":true}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := cfg.Parse()
+	if err != nil || cfg.CgroupDecodeError() != nil || !parsed.CollectCgroups || parsed.CgroupLimit != DefaultCgroupLimit {
+		t.Fatalf("missing optional selectors should retain default scope: %+v, %v", parsed, err)
+	}
+}
