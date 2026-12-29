@@ -50,10 +50,17 @@ These limits apply **per `nats_threads` worker**, including batches waiting for
 retry. Each worker opens two NATS connections. The control connection checks
 the stream and reads its duplicate window. The shared Rust `jetstream-push`
 publisher sends the encoded bytes on a dedicated connection. Each connection
-verifies its own broker when managed certificate policy is active. Configure
-`output.nats_tls_ca_file` for TLS and use a client certificate and key or
-`output.nats_creds_file` for authentication. Inline URL credentials are
-unsupported.
+verifies its own broker when managed certificate policy is active.
+
+TLS requires `output.nats_tls_ca_file`. For authentication, use
+`output.nats_creds_file` or a client certificate and key. Managed certificate
+policy requires the CA file, `output.nats_tls_cert` and `output.nats_tls_key`.
+
+Use 1 to 128 printable ASCII characters without whitespace for
+`output.nats_stream` (default `events`) and, if set, `output.nats_domain`.
+Flowgger rejects violations of these limits and inline credentials in
+`output.nats_url` before connecting or changing the stream, even with
+unlimited connection retries.
 
 Retries retain the original message ID, payload and admission slot. Each worker
 coordinates reconnects and drains pending publishes when the input queue closes.
