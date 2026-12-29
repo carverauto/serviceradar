@@ -191,7 +191,7 @@
 - [x] 10.3 Test that preview and periodic evaluation produce identical results
       for identical inputs.
 - [x] 10.4 End-to-end test with two agents reporting different availability for
-      one device, following `sweep_results_flow_e2e_test.exs`.
+      one device, following the two-agent setup in `sweep_results_reporter_selection_e2e_test.exs`.
 - [x] 10.5 Staleness test: a fact aging past `max_age` flips the verdict on the
       next periodic pass with no triggering event.
 - [x] 10.6 Scope-exit test: a device leaving scope loses its result row and drops
