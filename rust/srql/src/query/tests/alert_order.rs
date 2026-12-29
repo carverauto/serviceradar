@@ -9,6 +9,34 @@ fn order_of(query: &str) -> String {
     order.trim_end().to_string()
 }
 
+#[hegel::test]
+fn alert_rows_project_all_columns_and_keep_uuid_binds_across_pages(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let id = tc.draw(gs::uuids());
+    let event = tc.draw(gs::uuids());
+    let limit = tc.draw(gs::integers::<i64>().min_value(1).max_value(100));
+    let offset = tc.draw(gs::integers::<i64>().min_value(0).max_value(1000));
+    let mut plan = plan_for(&format!(
+        "in:alerts id:{id} event_id:{event} sort:triggered_at:desc,id:desc limit:{limit}"
+    ));
+    plan.offset = offset;
+    let (sql, params) = alerts::to_sql_and_params(&plan).unwrap();
+    let (projection, rest) = sql.split_once(" FROM ").unwrap();
+
+    // Compare to the full schema so a new column cannot silently disappear.
+    let mut expected = diesel_sql(&crate::schema::alerts::all_columns).unwrap();
+    for name in ["id", "event_id", "service_check_id"] {
+        let column = format!(r#""alerts"."{name}""#);
+        expected = expected.replace(&column, &format!("CAST({column} AS text)"));
+    }
+    assert_eq!(projection, format!("SELECT {expected}"));
+    assert!(!rest.contains("CAST("), "{rest}");
+    assert!(matches!(params.as_slice(), [
+        BindParam::Uuid(alert_id), BindParam::Uuid(event_id), BindParam::Int(size), BindParam::Int(start)
+    ] if alert_id.to_string() == id && event_id.to_string() == event && *size == limit && *start == offset));
+}
+
 #[test]
 fn severity_sorts_by_rank_as_first_and_as_later_key() {
     for (direction, sql_direction) in [("", "DESC"), (":desc", "DESC"), (":asc", "ASC")] {

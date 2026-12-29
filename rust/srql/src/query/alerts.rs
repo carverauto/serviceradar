@@ -26,7 +26,7 @@ use diesel::expression::SqlLiteral;
 use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel::query_builder::{AsQuery, BoxedSelectStatement, FromClause};
-use diesel::sql_types::Integer;
+use diesel::sql_types::{Integer, Nullable, Text};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use uuid::Uuid;
 
@@ -83,7 +83,48 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
         return Ok((build_stats_sql(plan, &spec)?, stats_binds(plan)?));
     }
 
-    let query = build_query(plan)?.limit(plan.limit).offset(plan.offset);
+    // Postgrex.Result has no type metadata. A raw UUID can be valid UTF-8,
+    // indistinguishable from a title with the same bytes. Cast only the row
+    // projection so filters, ordering and the native Rust reader keep UUIDs.
+    use crate::schema::alerts as a;
+    let query = build_query(plan)?
+        .select((
+            a::id.cast::<Text>(),
+            a::title,
+            a::description,
+            a::severity,
+            a::status,
+            a::source_type,
+            a::source_id,
+            a::service_check_id.cast::<Nullable<Text>>(),
+            a::device_uid,
+            a::agent_uid,
+            a::event_id.cast::<Nullable<Text>>(),
+            a::event_time,
+            a::metric_name,
+            a::metric_value,
+            a::threshold_value,
+            a::comparison,
+            a::triggered_at,
+            a::acknowledged_at,
+            a::acknowledged_by,
+            a::resolved_at,
+            a::resolved_by,
+            a::resolution_note,
+            a::escalated_at,
+            a::escalation_level,
+            a::escalation_reason,
+            a::notification_count,
+            a::last_notification_at,
+            a::suppressed_until,
+            a::snooze_until,
+            a::metadata,
+            a::tags,
+            a::created_at,
+            a::updated_at,
+        ))
+        .limit(plan.limit)
+        .offset(plan.offset);
     let sql = super::diesel_sql(&query)?;
 
     let mut params = Vec::new();
