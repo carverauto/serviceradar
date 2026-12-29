@@ -8,24 +8,24 @@ py_test(
     size = "small",
     srcs = ["harbor_publish_test.py"],
     data = [
-        "//:github_workflows",
         "//:Makefile",
+        "//:github_workflows",
+        "//build/buildbuddy:release_pipeline.sh",
         "//build/native_addons:publish_addon.sh",
         "//build/wasm_plugins:publish_plugin.sh",
-        "//build/buildbuddy:release_pipeline.sh",
         "//scripts:build-images.sh",
-        "//scripts:push_all_images.sh",
         "//scripts:check-oci-image-tags-exist.sh",
         "//scripts:ci/harbor-publish.py",
         "//scripts:ci/publish-helm-bundle.py",
         "//scripts:cosign_common.sh",
         "//scripts:cosign_receipt.py",
-        "//scripts:sign-oci-publish.sh",
-        "//scripts:sign-native-addon-publish.sh",
-        "//scripts:sign-wasm-plugin-publish.sh",
         "//scripts:oci_registry.sh",
-        "//scripts:verify-oci-publish.sh",
+        "//scripts:push_all_images.sh",
+        "//scripts:sign-native-addon-publish.sh",
+        "//scripts:sign-oci-publish.sh",
+        "//scripts:sign-wasm-plugin-publish.sh",
         "//scripts:verify-native-addon-publish.sh",
+        "//scripts:verify-oci-publish.sh",
         "//scripts:verify-wasm-plugin-publish.sh",
         "//scripts:wasm-plugin-publish-context.sh",
         "@jq_linux_amd64//file",
@@ -61,10 +61,12 @@ py_test(
     ],
 )
 
+_CI_GATE_SRCS = ["ci_heavy_gate_contract_test.py"] + glob(["ci_gate/*.py"])
+
 py_test(
     name = "ci_heavy_gate_contract_test",
     size = "small",
-    srcs = ["ci_heavy_gate_contract_test.py"],
+    srcs = _CI_GATE_SRCS,
     data = [
         "//:.bazelrc",
         "//:.github/workflows/release.yml",
@@ -80,6 +82,8 @@ py_test(
         "//build/ci:BUILD.bazel",
         "//build/ci:detect_docs_only.py",
         "//build/contracts:BUILD.bazel",
+        "//build/docs_bundle:BUILD.bazel",
+        "//build/release:BUILD.bazel",
         "//build/schema_template:BUILD.bazel",
         "//build/schema_template:replay_env.bzl",
         "//config/environments:ci.textproto",
@@ -195,7 +199,7 @@ py_test(
 
 py_binary(
     name = "integration_benchmark_harness_hash",
-    srcs = ["ci_heavy_gate_contract_test.py"],
+    srcs = _CI_GATE_SRCS,
     args = ["--hash-integration-benchmark"],
     data = [
         "//:buildbuddy.yaml",
@@ -208,11 +212,12 @@ py_binary(
     # bytecode output keeps its no-remote execution requirement from claiming the same .pyc.
     precompile = "disabled",
     tags = ["no-remote"],
+    deps = ["@pyyaml//:yaml"],
 )
 
 py_binary(
     name = "integration_cpu_diagnostic_input_hash",
-    srcs = ["ci_heavy_gate_contract_test.py"],
+    srcs = _CI_GATE_SRCS,
     args = ["--hash-integration-cpu-diagnostic-inputs"],
     data = [
         "//:.bazelrc",
@@ -237,6 +242,7 @@ py_binary(
     main = "ci_heavy_gate_contract_test.py",
     precompile = "disabled",
     tags = ["no-remote"],
+    deps = ["@pyyaml//:yaml"],
 )
 
 py_test(
@@ -300,9 +306,9 @@ py_test(
     size = "small",
     srcs = ["legacy_signature_reconciliation_test.py"],
     data = [
+        "//docs:sigstore/rekor.pub",
         "//scripts:cosign_common.sh",
         "//scripts:cosign_receipt.py",
-        "//docs:sigstore/rekor.pub",
         "//scripts:oci_registry.sh",
         "//scripts:reconcile-legacy-signature.py",
         "//scripts:sign-native-addon-publish.sh",
