@@ -273,7 +273,14 @@ py_test(
 py_test(
     name = "runtime_cert_names_test",
     srcs = ["runtime_cert_names_test.py"],
-    data = ["files/generate-certs.sh"],
+    data = [
+        ":chart_files",
+        ":helm_unittest_binary",
+    ],
+    env = {
+        "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
+    },
+    deps = [":chart_render"],
 )
 
 py_test(
