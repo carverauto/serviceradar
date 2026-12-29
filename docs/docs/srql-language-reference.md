@@ -1553,14 +1553,15 @@ Sortable fields: `timestamp`, `gateway_id`, `metric_name`, `metric_type`,
 
 ### Exact SNMP history
 
-For a numeric WALK reading, pass the device ID, the column's base OID and
-the complete row index. For a GET, use the full instance OID and an
-explicitly quoted empty index. Keep the terminal `.0` of a scalar or the
-row suffix of an exact instance GET.
+For a numeric WALK reading, pass the device ID (`device_id` or its `uid`
+alias), the column's base OID (`base_oid`) and the complete row index
+(`oid_index`). For a GET, use the full instance OID and an explicitly quoted
+empty index (`oid_index:""`). Keep the terminal `.0` of a scalar or the row
+suffix of an exact instance GET.
 
 ```text
-in:snmp_metrics device_id:"sr:sample" base_oid:1.3.6.1.4.1.32473.1.7 oid_index:"4.2" time:last_24h
-in:snmp_metrics device_id:"sr:sample" base_oid:1.3.6.1.4.1.32473.2.0 oid_index:"" time:last_24h
+in:snmp_metrics device_id:"sr:sample" base_oid:1.3.6.1.4.1.32473.1.7 oid_index:"4.2" time:[2025-02-01T00:00:00Z,2025-02-02T00:00:00Z]
+in:snmp_metrics uid:"sr:sample" base_oid:1.3.6.1.4.1.32473.2.0 oid_index:"" time:last_24h
 ```
 
 The first query excludes row `4.20` and rows from other columns with the
@@ -1569,11 +1570,19 @@ dot, and returns `base_oid` without that dot. It includes `device_id`,
 `oid_index`, `timestamp`, `metric_name`, `value`, `unit`, `data_type` and
 `snmp_profile_id`. Missing type and profile metadata appear as null.
 
-Use all three selectors with a single exact value each. The query returns
-raw samples for the last hour unless you supply `time:`. It supports
-`sort:timestamp:asc` or `sort:timestamp:desc` (default), `limit:` and cursor
-pagination. For interface queries, keep using `if_index` without these OID
-selectors.
+Use all three selectors with a single exact value each; supplying both
+`device_id` and `uid`, repeating any selector, omitting `oid_index`'s value,
+or adding extra filters is invalid. The query returns raw samples over a
+half-open time window (`[start, end)`), defaulting to the last hour when
+`time:` is omitted. It supports a single `sort:` (or `order:`) clause on
+`timestamp` (`sort:timestamp:asc`, `sort:timestamp:desc`, or `sort:timestamp`,
+defaulting to descending), `limit:` and offset-based cursor pagination with
+deterministic tie-breaking on `gateway_id` and `series_key`. Because cursors
+use row offsets and default or relative `time:` windows resolve against the
+current time on each request, page stability holds only over a fixed,
+unchanged dataset; pass an explicit absolute `time:[start,end]` window when
+paging across multiple requests. For interface queries, keep using `if_index`
+without these OID selectors.
 
 ### gnmi_metrics
 

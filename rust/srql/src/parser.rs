@@ -32,7 +32,7 @@ use crate::{
 use duration::{normalize_optional_string, parse_bucket_seconds, parse_downsample_agg};
 use entity::parse_entity;
 use filters::{MAX_FILTER_LIST_VALUES, build_filter, promote_entity_wildcards};
-use order::parse_order;
+use order::{is_valid_timestamp_order, parse_order};
 use stats::{MAX_STATS_EXPR_LEN, merge_stats_exprs, parse_stats_expr};
 use tokens::{parse_value, split_token, tokenize, unquote};
 
@@ -47,6 +47,7 @@ pub fn parse(input: &str) -> Result<QueryAst> {
     let mut unsupported_history = false;
     let mut filters = Vec::new();
     let mut order = Vec::new();
+    let mut has_order = false;
     let mut limit = None;
     let mut time_filter = None;
     let mut stats = None;
@@ -106,7 +107,10 @@ pub fn parse(input: &str) -> Result<QueryAst> {
                 limit = Some(parsed);
             }
             "sort" | "order" => {
-                order.extend(parse_order(value.as_scalar()?));
+                let raw_order = value.as_scalar()?;
+                unsupported_history |= has_order || !is_valid_timestamp_order(raw_order);
+                has_order = true;
+                order.extend(parse_order(raw_order));
             }
             "time" | "timeframe" => {
                 // `parse_value` treats bracketed ranges like `[start,end]` as a list, but the SRQL

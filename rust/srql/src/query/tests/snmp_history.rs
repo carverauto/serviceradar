@@ -119,9 +119,29 @@ fn invalid_or_ambiguous_history_cannot_become_an_unscoped_read() {
         "device_id:sample base_oid:1.3.6 oid_index:(4.2,4.20)",
         "device_id:sample base_oid:1.3.6 !oid_index:4.2",
         "device_id:sample base_oid:1.3.6 oid_index:4.2 oid_index:4.20",
+        "device_id:sample uid:sample base_oid:1.3.6 oid_index:4.2",
+        "device_id:sample device_id:other base_oid:1.3.6 oid_index:4.2",
+        "device_id:sample base_oid:1.3.6 base_oid:1.3.7 oid_index:4.2",
         "device_id:(a,b) base_oid:1.3.6 oid_index:4.2",
         "device_id:% base_oid:1.3.6 oid_index:4.2",
         "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:value",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 order:value",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 order:",
+        r#"device_id:sample base_oid:1.3.6 oid_index:4.2 sort:"""#,
+        r#"device_id:sample base_oid:1.3.6 oid_index:4.2 order:"""#,
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:timestamp:",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 order:timestamp:",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:timestamp:sideways",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 order:timestamp:sideways",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:timestamp:asc:value",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 order:timestamp:asc:value",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:timestamp:asc,",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:,timestamp:asc",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:timestamp:asc,timestamp:desc",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:timestamp:asc sort:timestamp:desc",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort:timestamp:asc order:timestamp:asc",
+        "device_id:sample base_oid:1.3.6 oid_index:4.2 sort: sort:timestamp:asc",
         "device_id:sample base_oid:1.3.6 oid_index:4.2 stats:count()",
         "device_id:sample base_oid:1.3.6 oid_index:4.2 bucket:1h",
     ] {
@@ -137,4 +157,36 @@ fn invalid_or_ambiguous_history_cannot_become_an_unscoped_read() {
             );
         }
     }
+}
+
+#[test]
+fn valid_timestamp_order_aliases_and_ordinary_snmp_sorting_remain_supported() {
+    for (clause, expected_dir) in [
+        ("sort:timestamp", "DESC"),
+        ("order:timestamp", "DESC"),
+        ("sort:timestamp:desc", "DESC"),
+        ("order:timestamp:desc", "DESC"),
+        ("order:timestamp:asc", "ASC"),
+    ] {
+        let query = format!(
+            "in:snmp_metrics device_id:sr:sample base_oid:1.3.6.1.4.1.32473.1.7 oid_index:4.2 {RANGE} {clause}"
+        );
+        for mode in MODES {
+            let response = page(&query, mode, None);
+            assert!(
+                response.sql.contains(&format!(
+                    " {expected_dir}, gateway_id ASC, series_key ASC LIMIT "
+                )),
+                "{mode:?} {clause}: {}",
+                response.sql
+            );
+        }
+    }
+
+    let ordinary = page(
+        &format!("in:snmp_metrics device_id:sr:sample if_index:7 {RANGE} sort:timestamp:sideways"),
+        None,
+        None,
+    );
+    assert!(ordinary.sql.contains("timeseries_metrics"));
 }
