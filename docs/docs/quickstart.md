@@ -50,11 +50,12 @@ Wait until `cnpg`, `dgraph`, `core-elx`, `agent-gateway`, `agent`, `web-ng`, and
 
 #### 2. Namespace installer deploys ServiceRadar
 
-Use the namespace the administrator prepared. Leave `cnpg.namespace` and `dgraph.namespaceOverride` unset. The following options are off by default and can require privileges outside the release namespace.
+Use the namespace the administrator prepared. Leave `cnpg.namespace` and `dgraph.namespaceOverride` unset. Review these options with the administrator before enabling them. They are off by default and can require or grant access across namespaces or cluster-wide.
 
 | Option | Extra access when enabled |
 | --- | --- |
 | `k8sInventory.enabled`, `trivySidecar.enabled` | Each creates a ClusterRole and ClusterRoleBinding. |
+| `argocdImageUpdater.pullSecretReader.enabled` | A RoleBinding in the release namespace lets the Image Updater ServiceAccount (in `argocd` by default) read the registry pull Secret. |
 | `gatewayApi.enabled` | Managed mode creates a cluster-wide GatewayClass and requires Gateway API and Envoy Gateway. |
 | `dgraph.backups.nfs.enabled` | Full or incremental NFS backups create a PersistentVolume. |
 | `networkPolicy.enabled`, `networkPolicy.calicoLogDenied.enabled` | With `networkPolicy.egress.allowKubeAPIServer=true` (default), Helm reads the `kubernetes` Service and Endpoints in `default`. |
