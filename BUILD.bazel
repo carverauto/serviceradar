@@ -163,3 +163,21 @@ alias(
 )
 
 exports_files(["Makefile"])
+
+genrule(
+    name = "validate_sysmon_profile_api",
+    srcs = glob(["openspec/changes/add-sysmon-profile-api/**/*.md"]),
+    outs = ["sysmon_profile_api.validated"],
+    cmd = """
+        tmpdir="$$(mktemp -d)"
+        export HOME="$$tmpdir" OPENSPEC_TELEMETRY=0
+        trap 'rm -rf "$$tmpdir"' EXIT
+        $(location @bun_linux_amd64//:bun) x --bun @fission-ai/openspec@1.2.0 validate add-sysmon-profile-api --strict
+        touch "$@"
+    """,
+    tags = [
+        "manual",
+        "requires-network",
+    ],
+    tools = ["@bun_linux_amd64//:bun"],
+)
