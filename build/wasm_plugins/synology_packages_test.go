@@ -381,3 +381,61 @@ func (s dsmCase) checkPage(t *testing.T, before time.Time, pages []dsm.Page) {
 		t.Fatalf("incorrect service observation page: %+v", p)
 	}
 }
+
+type assembledMetadata struct {
+	PluginID       string `json:"plugin_id"`
+	RepositoryName string `json:"repository_name"`
+	BundleFile     string `json:"bundle_file"`
+}
+
+func readAssembledMetadata(t *testing.T, path string) assembledMetadata {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta assembledMetadata
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	return meta
+}
+
+func TestSynologyPreviewExcludedFromReleaseDiscovery(t *testing.T) {
+	ws := os.Getenv("TEST_WORKSPACE")
+	releasePath, err := runfiles.Rlocation(filepath.Join(ws, "build/wasm_plugins/hello_wasm_bundle.metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewPath, err := runfiles.Rlocation(filepath.Join(ws, "build/wasm_plugins/synology_packages_bundle.preview.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(releasePath)
+	if filepath.Dir(previewPath) != dir {
+		t.Fatalf("release metadata (%s) and preview metadata (%s) are not in the same directory", releasePath, previewPath)
+	}
+	discovered, err := filepath.Glob(filepath.Join(dir, "*.metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(discovered) != 1 || discovered[0] != releasePath {
+		t.Fatalf("release discovery glob returned %v, want [%s]", discovered, releasePath)
+	}
+	release := readAssembledMetadata(t, discovered[0])
+	if release != (assembledMetadata{
+		PluginID:       "hello-wasm",
+		RepositoryName: "wasm-plugin-hello-wasm",
+		BundleFile:     "hello_wasm_bundle.zip",
+	}) {
+		t.Fatalf("unexpected release metadata: %+v", release)
+	}
+	preview := readAssembledMetadata(t, previewPath)
+	if preview != (assembledMetadata{
+		PluginID:       "synology-packages",
+		RepositoryName: "wasm-plugin-synology-packages",
+		BundleFile:     "synology_packages_bundle.zip",
+	}) {
+		t.Fatalf("unexpected preview metadata: %+v", preview)
+	}
+}

@@ -62,10 +62,10 @@ def declare_wasm_targets(build_targets, plugin_bundles, preview_bundles = []):
         )
         wasm_outputs.append(":{}_wasm".format(build["name"]))
 
-    for bundle in plugin_bundles + preview_bundles:
+    for bundle, preview in [(b, False) for b in plugin_bundles] + [(b, True) for b in preview_bundles]:
         zip_out = "{}.zip".format(bundle["name"])
         sha_out = "{}.sha256".format(bundle["name"])
-        metadata_out = "{}.metadata.json".format(bundle["name"])
+        metadata_out = "{}.preview.json".format(bundle["name"]) if preview else "{}.metadata.json".format(bundle["name"])
 
         srcs = []
         entry_args = []
@@ -121,7 +121,7 @@ def declare_wasm_targets(build_targets, plugin_bundles, preview_bundles = []):
         )
 
         # Previews exercise assembly and verification without a publish target.
-        if bundle in preview_bundles:
+        if preview:
             continue
 
         sh_binary(

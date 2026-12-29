@@ -181,7 +181,11 @@ go_test(
 go_test(
     name = "synology_packages_test",
     srcs = ["synology_packages_test.go"],
-    data = [":synology_packages_bundle_zip"],
+    data = [
+        ":hello_wasm_bundle_metadata",
+        ":synology_packages_bundle_metadata",
+        ":synology_packages_bundle_zip",
+    ],
     embed = [":wasm_plugins_lib"],
     deps = [
         "//go/pkg/addon",
