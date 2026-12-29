@@ -120,11 +120,9 @@ func snmpSeriesTags(result snmpMetricResult) []*metricpb.StringMapEntry {
 	return entries(tags)
 }
 
-// snmpPointMetadata carries the per-point facts that must NOT fork the metric
-// series. Tags and attributes feed TimeseriesSeriesKey (see
-// observability/timeseries_series_key.ex canonical_components/1, which reads
-// tags but never metadata), so a marker placed there would split every existing
-// SNMP series in two.
+// snmpPointMetadata preserves the raw walk suffix for fact consumers even
+// when snmpSeriesTags uses interface identity. TimeseriesSeriesKey ignores
+// metadata, so markers such as non_numeric stay here to avoid splitting series.
 func snmpPointMetadata(result snmpMetricResult, numeric bool) map[string]string {
 	metadata := map[string]string{
 		"oid":       result.OID,
