@@ -91,6 +91,17 @@ var (
 	errAuthDenied               = errors.New("device-code login denied")
 	errAuthExpired              = errors.New("device-code login expired")
 	errAuthDisabled             = errors.New("CLI authentication is disabled on this instance")
+	errCollectorActionRequired  = errors.New("collector command requires an action (enroll, renew)")
+	errCollectorUnknownAction   = errors.New("unknown collector action")
+	errCollectorModeInvalid     = errors.New("invalid --mode")
+	errCollectorTypeRequired    = errors.New("--collector-type is required")
+	errCollectorTypeInvalid     = errors.New("invalid --collector-type")
+	errCollectorInsecureURL     = errors.New("--core-url must use https:// for non-loopback hosts")
+	errCollectorTokenRequired   = errors.New("enrollment token is required (set --token-file or --token)")
+	errCollectorInstanceIDReq   = errors.New("--instance-id (or POD_UID) is required in kubernetes mode")
+	errCollectorCertNameReq     = errors.New("--cert-name or --collector-type is required")
+	errCollectorEmptyCert       = errors.New("core response contained an empty certificate_pem")
+	errCollectorSignalInvalid   = errors.New("unsupported --reload-signal")
 )
 
 // ErrUnknownAdminResource returns a wrapped error for unknown admin resources.
