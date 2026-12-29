@@ -14,39 +14,21 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @list_prefix ~r/\A[ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/
   @leading_ws ~r/\A[ \t]++/
   @tag_start ~r/\A<[A-Za-z][A-Za-z0-9-]*+(?:\s|\/[A-Za-z_:]|\/?>)/
-  @tag_name ~r/\A<[A-Za-z][A-Za-z0-9-]*+/
-  @tag_attrs ~r"""
-  \A(?:(?:[ \t]++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
-    (?:[ \t]*+=[ \t]*+(?:"[^"]*+"|'[^']*+'|[^\s"'=<>`]++)|(?!\s*+=)))*+
-  """x
-  @tag_open_val ~r/\A(?:[ \t]++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+[ \t]*+=[ \t]*+(["'])?/
-  @tag_end ~r/\A[ \t]*+\/?>/
-  @tag_eq ~r/\A[ \t]*+=/
-  @tag_unquoted ~r/\A[^\s"'=<>`]++/
+  @tag_ws ~S"(?:[ \t]++|\r?\n(?![ \t]*+\r?\n))"
   @comment_closer ~r/-->/
   @cdata_closer ~r/\]\]>/
   @pi_closer ~r/\?>/
   @raw_element_name ~r/\A<(script|style|textarea)(?=[\s\/>])/i
-  @raw_closers %{
-    "script" => ~r/<\/script[ \t]*+>/i,
-    "style" => ~r/<\/style[ \t]*+>/i,
-    "textarea" => ~r/<\/textarea[ \t]*+>/i
-  }
   @html_decl ~r/\A<![A-Za-z][^>\r\n]*+>/
   @html_close_tag ~r/\A<\/[A-Za-z][A-Za-z0-9-]*+[ \t\r\n]*+>/
   @html_open_tag ~r"""
-  \A<[A-Za-z][A-Za-z0-9-]*+
-  (?:(?:\s++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
-    (?:\s*+=\s*+(?:"(?:(?!\r?\n\h*+\r?\n)[^"])*+"|'(?:(?!\r?\n\h*+\r?\n)[^'])*+'|[^\s"'=<>`]++))?
-  )*+\s*+\/?+>
+  \A<[A-Za-z][A-Za-z0-9-]*+(?:(?:#{@tag_ws}++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
+    (?:#{@tag_ws}*+=#{@tag_ws}*+(?:"[^"]*+"|'[^']*+'|[^\s"'=<>`]++))?)*+#{@tag_ws}*+\/?+>
   """x
   @uri_autolink ~r/\A<((?:https?:\/\/|mailto:|tel:)[^\x00-\x20<>]++)>/i
   @email_autolink ~r"""
-  \A<(
-    [a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]++
-    @[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?
-    (?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)++
-  )>
+  \A<([a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]++@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?
+    (?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)++)>
   """x
   @plain_chunk ~r/\A[^\n<`\\]++/
   @safe_url_prefixes ["#", "/", "http://", "https://", "mailto:", "tel:"]
@@ -77,22 +59,15 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
 
   defp collect_code_lines(blocks, acc) do
     Enum.reduce(blocks, acc, fn
-      %Block.Code{language: nil, lines: [_ | _] = lines, lnb: lnb}, set ->
-        Enum.reduce(lnb..(lnb + length(lines) - 1), set, &MapSet.put(&2, &1))
-
-      %Block.Code{language: lang, lines: lines, lnb: lnb}, set when is_binary(lang) ->
-        Enum.reduce(lnb..(lnb + length(lines) + 1), set, &MapSet.put(&2, &1))
-
-      %Block.BlockQuote{blocks: inner}, set ->
-        collect_code_lines(inner, set)
-
-      %Block.List{blocks: items}, set ->
-        Enum.reduce(items, set, fn %Block.ListItem{blocks: inner}, s -> collect_code_lines(inner, s) end)
-
-      _, set ->
-        set
+      %Block.Code{language: nil, lines: [_ | _] = l, lnb: n}, s -> put_line_range(s, n..(n + length(l) - 1))
+      %Block.Code{language: lang, lines: l, lnb: n}, s when is_binary(lang) -> put_line_range(s, n..(n + length(l) + 1))
+      %Block.BlockQuote{blocks: inner}, s -> collect_code_lines(inner, s)
+      %Block.List{blocks: items}, s -> Enum.reduce(items, s, &collect_code_lines(&1.blocks, &2))
+      _, s -> s
     end)
   end
+
+  defp put_line_range(set, range), do: Enum.reduce(range, set, &MapSet.put(&2, &1))
 
   defp scan_source("", _lnb, _line_start?, _ctx, state, acc), do: {acc, state}
 
@@ -173,12 +148,15 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   defp maybe_match_raw_element(rest, open_tag, ctx, state) do
     with false <- String.ends_with?(open_tag, "/>"),
          [_, tag] <- Regex.run(@raw_element_name, open_tag) do
-      closer = Map.fetch!(@raw_closers, String.downcase(tag))
-      match_delimited(rest, byte_size(open_tag), closer, open_tag, ctx, state)
+      match_delimited(rest, byte_size(open_tag), raw_closer(String.downcase(tag)), open_tag, ctx, state)
     else
       _ -> {open_tag, {:literal, open_tag}, state}
     end
   end
+
+  defp raw_closer("script"), do: ~r/<\/script[ \t]*+>/i
+  defp raw_closer("style"), do: ~r/<\/style[ \t]*+>/i
+  defp raw_closer("textarea"), do: ~r/<\/textarea[ \t]*+>/i
 
   defp match_delimited(rest, open_len, closer_regex, fallback, {quotes, _} = ctx, state) do
     case find_delimited(rest, open_len, closer_regex, ctx, state) do
@@ -206,10 +184,9 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
 
   defp match_quoted_open_tag(rest, ctx) do
     {first_line, sep, tail} = split_first_line(rest)
-    tag_name = run_match(@tag_name, first_line)
 
-    with state when state != :invalid <- advance_tag_line(drop_prefix(first_line, tag_name), :need_sep),
-         {:ok, segments} <- collect_quote_tag_lines(tail, ctx, state, [{sep, 0}, {first_line, 0}]),
+    with quote when quote not in [:done, :invalid] <- scan_tag_terminator(drop_prefix(first_line, 1), nil),
+         {:ok, segments} <- collect_quote_tag_lines(tail, ctx, quote, [{sep, 0}, {first_line, 0}]),
          stripped = segments |> Enum.map(&elem(&1, 0)) |> IO.iodata_to_binary(),
          match when is_binary(match) <- run_match(@html_open_tag, stripped) do
       binary_part(rest, 0, map_stripped_length(segments, byte_size(match), 0))
@@ -218,131 +195,80 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     end
   end
 
-  defp collect_quote_tag_lines("", _ctx, _state, _acc), do: :none
+  defp collect_quote_tag_lines("", _ctx, _quote, _acc), do: :none
 
-  defp collect_quote_tag_lines(rest, ctx, state, acc) do
+  defp collect_quote_tag_lines(rest, {quotes, _} = ctx, quote, acc) do
     {line, sep, tail} = split_first_line(rest)
-    {prefix, body, _q} = strip_continuation_prefix(line, ctx)
-
-    if String.trim(body) == "" do
-      :none
-    else
-      acc = [{body, byte_size(prefix)} | acc]
-
-      case advance_tag_line(body, state) do
-        :done -> {:ok, Enum.reverse(acc)}
-        :invalid -> :none
-        _ when sep == "" -> :none
-        next_state -> collect_quote_tag_lines(tail, ctx, next_state, [{sep, 0} | acc])
-      end
-    end
-  end
-
-  defp advance_tag_line(bin, {:quote, delim}) do
-    case :binary.match(bin, delim) do
-      {pos, 1} -> advance_tag_line(drop_prefix(bin, pos + 1), :need_sep)
-      :nomatch -> {:quote, delim}
-    end
-  end
-
-  defp advance_tag_line(bin, :after_ws), do: advance_tag_line(" " <> bin, :need_sep)
-
-  defp advance_tag_line(bin, :after_name) do
-    case run_match(@tag_eq, bin) do
-      eq when is_binary(eq) -> advance_tag_line(drop_prefix(bin, eq), :before_val)
-      nil -> advance_tag_line(" " <> bin, :need_sep)
-    end
-  end
-
-  defp advance_tag_line(bin, :before_val) do
-    case drop_prefix(bin, run_match(@leading_ws, bin) || "") do
-      "" -> :before_val
-      <<"\"", tail::binary>> -> advance_tag_line(tail, {:quote, "\""})
-      <<"'", tail::binary>> -> advance_tag_line(tail, {:quote, "'"})
-      trimmed -> advance_unquoted(trimmed)
-    end
-  end
-
-  defp advance_tag_line(bin, :need_sep) do
-    attrs = run_match(@tag_attrs, bin)
-    rem = drop_prefix(bin, attrs)
+    {prefix, body, q_count} = strip_continuation_prefix(line, ctx)
+    blank? = String.trim(body) == ""
 
     cond do
-      Regex.match?(@tag_end, rem) ->
-        :done
-
-      String.trim(rem) == "" ->
-        if attrs == "" or String.ends_with?(attrs, ["\"", "'"]), do: :after_ws, else: :after_name
-
-      true ->
-        advance_open_val(Regex.run(@tag_open_val, rem), rem)
+      blank? and (is_nil(quote) or q_count < quotes) -> :none
+      blank? and sep == "" -> :none
+      blank? -> collect_quote_tag_lines(tail, ctx, quote, [{sep, 0}, {body, byte_size(prefix)} | acc])
+      true -> finish_quote_tag_line(body, sep, tail, ctx, quote, [{body, byte_size(prefix)} | acc])
     end
   end
 
-  defp advance_unquoted(trimmed) do
-    case run_match(@tag_unquoted, trimmed) do
-      val when is_binary(val) -> advance_tag_line(drop_prefix(trimmed, val), :need_sep)
-      nil -> :invalid
+  defp finish_quote_tag_line(body, sep, tail, ctx, quote, acc) do
+    case scan_tag_terminator(body, quote) do
+      :done -> {:ok, Enum.reverse(acc)}
+      :invalid -> :none
+      _ when sep == "" -> :none
+      next_quote -> collect_quote_tag_lines(tail, ctx, next_quote, [{sep, 0} | acc])
     end
   end
 
-  defp advance_open_val([_, delim], _rem), do: {:quote, delim}
-  defp advance_open_val([full], rem) when byte_size(full) == byte_size(rem), do: :before_val
-  defp advance_open_val(_, _rem), do: :invalid
+  defp scan_tag_terminator(bin, delim) when is_binary(delim) do
+    case :binary.match(bin, delim) do
+      {pos, 1} -> scan_tag_terminator(drop_prefix(bin, pos + 1), nil)
+      :nomatch -> delim
+    end
+  end
+
+  defp scan_tag_terminator(bin, nil) do
+    case :binary.match(bin, [">", "<", "\"", "'"]) do
+      {pos, 1} -> scan_tag_char(binary_part(bin, pos, 1), drop_prefix(bin, pos + 1))
+      :nomatch -> nil
+    end
+  end
+
+  defp scan_tag_char(">", _rest), do: :done
+  defp scan_tag_char("<", _rest), do: :invalid
+  defp scan_tag_char(delim, rest), do: scan_tag_terminator(rest, delim)
 
   defp map_stripped_length(_segments, 0, orig_len), do: orig_len
 
-  defp map_stripped_length([{chunk, prefix_len} | rest], remaining, orig_len) do
-    chunk_len = byte_size(chunk)
-
-    if remaining <= chunk_len do
-      orig_len + prefix_len + remaining
-    else
-      map_stripped_length(rest, remaining - chunk_len, orig_len + prefix_len + chunk_len)
-    end
+  defp map_stripped_length([{chunk, p} | rest], rem, orig) do
+    len = byte_size(chunk)
+    if rem <= len, do: orig + p + rem, else: map_stripped_length(rest, rem - len, orig + p + len)
   end
 
-  defp find_delimited(rest, open_len, closer_regex, {quotes, _} = ctx, state) do
-    after_open = binary_part(rest, open_len, byte_size(rest) - open_len)
-    {first_rest, sep, tail} = split_first_line(after_open)
+  defp find_delimited(rest, open_len, closer, {quotes, _} = ctx, state) do
+    {first_rest, sep, tail} = split_first_line(drop_prefix(rest, open_len))
+    skip? = sep == "" or (quotes == 0 and MapSet.member?(state.missing, closer))
 
-    case Regex.run(closer_regex, first_rest, return: :index) do
-      [{start, len} | _] ->
-        {:ok, binary_part(rest, 0, open_len + start + len)}
-
-      nil when sep == "" ->
-        :none
-
-      nil ->
-        if quotes == 0 and MapSet.member?(state.missing, closer_regex) do
-          :none
-        else
-          offset = open_len + byte_size(first_rest) + byte_size(sep)
-          find_delimited_lines(rest, tail, offset, closer_regex, ctx, false)
-        end
+    case Regex.run(closer, first_rest, return: :index) do
+      [{s, l} | _] -> {:ok, binary_part(rest, 0, open_len + s + l)}
+      nil when skip? -> :none
+      nil -> find_delimited_lines(rest, tail, open_len + byte_size(first_rest) + byte_size(sep), closer, ctx, false)
     end
   end
 
   defp find_delimited_lines(_rest, "", _offset, _closer, _ctx, _prev_blank?), do: :none
 
-  defp find_delimited_lines(rest, remaining, offset, closer_regex, {quotes, _} = ctx, prev_blank?) do
+  defp find_delimited_lines(rest, remaining, offset, closer, {quotes, _} = ctx, prev_blank?) do
     {line, sep, tail} = split_first_line(remaining)
-    {line_prefix, body, q_count} = strip_continuation_prefix(line, ctx)
+    {prefix, body, q_count} = strip_continuation_prefix(line, ctx)
     blank? = String.trim(body) == ""
 
     if quotes > 0 and q_count < quotes and (prev_blank? or blank?) do
       :none
     else
-      case Regex.run(closer_regex, body, return: :index) do
-        [{start, len} | _] ->
-          {:ok, binary_part(rest, 0, offset + byte_size(line_prefix) + start + len)}
-
-        nil when sep == "" ->
-          :none
-
-        nil ->
-          next_offset = offset + byte_size(line) + byte_size(sep)
-          find_delimited_lines(rest, tail, next_offset, closer_regex, ctx, blank?)
+      case Regex.run(closer, body, return: :index) do
+        [{s, l} | _] -> {:ok, binary_part(rest, 0, offset + byte_size(prefix) + s + l)}
+        nil when sep == "" -> :none
+        nil -> find_delimited_lines(rest, tail, offset + byte_size(line) + byte_size(sep), closer, ctx, blank?)
       end
     end
   end
@@ -431,11 +357,8 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
 
   defp take_continuation_steps(rest, [:quote | steps], acc, depth) do
     case run_match(@quote_marker, rest) do
-      marker when is_binary(marker) ->
-        take_continuation_steps(drop_prefix(rest, marker), steps, [acc, marker], depth + 1)
-
-      nil ->
-        {acc, rest, depth}
+      m when is_binary(m) -> take_continuation_steps(drop_prefix(rest, m), steps, [acc, m], depth + 1)
+      nil -> {acc, rest, depth}
     end
   end
 
@@ -495,22 +418,17 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   defp render_text(text, tokens, mode) do
     tokens.regex
     |> Regex.split(text, include_captures: true)
-    |> Enum.map(fn part ->
-      case Map.fetch(tokens.entries, part) do
-        {:ok, {:literal, raw}} ->
-          Safe.to_iodata(raw)
-
-        {:ok, {:autolink, _raw, href, label}} when mode == :prose ->
-          ["<a", link_attributes([{"href", href}], "href", "#", tokens), ">", Safe.to_iodata(label), "</a>"]
-
-        {:ok, {:autolink, raw, _href, _label}} ->
-          Safe.to_iodata(raw)
-
-        :error ->
-          Safe.to_iodata(part)
-      end
-    end)
+    |> Enum.map(&render_token(Map.fetch(tokens.entries, &1), &1, tokens, mode))
   end
+
+  defp render_token({:ok, {:literal, raw}}, _part, _tokens, _mode), do: Safe.to_iodata(raw)
+  defp render_token({:ok, {:autolink, raw, _, _}}, _part, _tokens, mode) when mode != :prose, do: Safe.to_iodata(raw)
+
+  defp render_token({:ok, {:autolink, _, href, label}}, _part, tokens, :prose) do
+    ["<a", link_attributes([{"href", href}], "href", "#", tokens), ">", Safe.to_iodata(label), "</a>"]
+  end
+
+  defp render_token(:error, part, _tokens, _mode), do: Safe.to_iodata(part)
 
   defp restore_tokens(text, %{entries: entries}) when map_size(entries) == 0, do: text
 
@@ -535,13 +453,8 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
 
   defp render_list_item([{"p", _, [<<"[", mark, "] ", rest::binary>> | p_tail], _} | tail], tokens, mode)
        when mark in [?x, ?X, ?\s] do
-    [
-      "<p>",
-      task_checkbox(mark),
-      Enum.map([rest | p_tail], &render_node(&1, tokens, mode)),
-      "</p>",
-      Enum.map(tail, &render_node(&1, tokens, mode))
-    ]
+    body = Enum.map([rest | p_tail], &render_node(&1, tokens, mode))
+    ["<p>", task_checkbox(mark), body, "</p>", Enum.map(tail, &render_node(&1, tokens, mode))]
   end
 
   defp render_list_item(children, tokens, mode), do: Enum.map(children, &render_node(&1, tokens, mode))
