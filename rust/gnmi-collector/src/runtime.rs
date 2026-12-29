@@ -2592,6 +2592,7 @@ async fn try_connect_publisher(nats_cfg: &ValidatedNatsEndpoint) -> Result<Publi
             client_cert_pem: nats_cfg.client_cert_pem.clone(),
             client_key_pem: nats_cfg.client_key_pem.clone(),
             tls_first: nats_cfg.tls_first,
+            client_config: None,
         });
     }
     cfg.auth = nats_cfg.push_auth.clone();
