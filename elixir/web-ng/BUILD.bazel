@@ -657,6 +657,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/deleted_devices_live_test.exs",
         "test/phoenix/live/device_live/composite_list_filter_test.exs",
         "test/phoenix/live/device_live_test.exs",
+        "test/phoenix/live/device_live/workload_metrics_db_test.exs",
         "test/phoenix/live/gateway_live_test.exs",
         "test/phoenix/live/interface_live_test.exs",
         "test/phoenix/live/remote_access/application_live_test.exs",
@@ -1025,6 +1026,8 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
             "//elixir/serviceradar_core_elx:recording_browser_fixture",
             "//third_party/membrane:media_test_tools",
         ] if "test/integration/camera_media_upload_db_test.exs" in shard_srcs else []) + ([
+            "//rust/telemetry-writer:telemetry_row_fixture",
+        ] if "test/phoenix/live/device_live/workload_metrics_db_test.exs" in shard_srcs else []) + ([
             "//contracts/mobile:query_texts",
         ] if "test/app_domain/mobile_queries_db_test.exs" in shard_srcs else []),
         elixir_opts = [
