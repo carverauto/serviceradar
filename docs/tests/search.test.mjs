@@ -82,3 +82,26 @@ test('consecutive separators normalize consistently across query, headings, slug
   assert.equal(find('fold paper wing')[0].path, '/docs/paper--wing');
   assert.equal(find('paper wing')[0].path, '/docs/paper--wing');
 });
+
+test('terms can span passages of the same section and keep the most relevant snippet', () => {
+  const section = {path: '/docs/kites#assembly', page: 'Kites', title: 'Assembly'};
+  const find = createSearch([
+    {...section, body: 'Fold at the crease.'},
+    {...section, body: 'Work carefully. '.repeat(15) + 'Attach the line to both wings.'},
+    {...section, path: '/docs/kites#knots', title: 'Knots', body: 'Tighten the knot.'},
+  ]);
+
+  const results = find('crease line wings');
+  assert.deepEqual(results.map((hit) => hit.path), [section.path]);
+  assert.match(results[0].snippet, /Attach the line to both wings/);
+  assert.deepEqual(find('crease knot'), []);
+});
+
+test('a matching guide wins ties with individual sections', () => {
+  const find = createSearch([
+    {path: '/docs/notes#kite', page: 'Notes', title: 'Kite log', body: 'Make a kite.'},
+    {path: '/docs/kite-guide', page: 'Kite guide', title: 'Kite guide', body: 'Fly a kite.'},
+  ]);
+
+  assert.equal(find('kite')[0].path, '/docs/kite-guide');
+});
