@@ -14,10 +14,22 @@ func agentCertNames() []string {
 	return []string{"component.pem", "component-key.pem", "ca-chain.pem"}
 }
 
+func resolveAgentConfigPath(configPath string) (string, error) {
+	trimmed := strings.TrimSpace(configPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: config path is required", errAgentDestinationInvalid)
+	}
+	absPath, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve config path %s: %w", errAgentDestinationInvalid, configPath, err)
+	}
+	return absPath, nil
+}
+
 func preflightAgentDestinations(opts EnrollOptions) error {
-	configPath := strings.TrimSpace(opts.ConfigPath)
-	if configPath == "" {
-		return fmt.Errorf("%w: config path is required", errAgentDestinationInvalid)
+	configPath, err := resolveAgentConfigPath(opts.ConfigPath)
+	if err != nil {
+		return err
 	}
 	configDir := filepath.Dir(configPath)
 	if err := checkAgentTrustDestination(configDir); err != nil {
@@ -208,12 +220,11 @@ func pruneOldBackups(path string) {
 }
 
 func backupName(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
+	if strings.TrimSpace(path) == "" {
 		return ""
 	}
 	ts := time.Now().UTC().Format("20060102-150405")
-	return fmt.Sprintf("%s.bak.%s", filepath.Clean(trimmed), ts)
+	return fmt.Sprintf("%s.bak.%s", filepath.Clean(path), ts)
 }
 
 func chownAgentAssets(configPath, certDir, overridesPath string, logf func(string, ...interface{})) error {

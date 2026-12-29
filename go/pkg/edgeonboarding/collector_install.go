@@ -338,7 +338,7 @@ func (dest *collectorInstall) validateCertificates(files bundleFiles) (bool, err
 
 func (owner fileOwner) readableNonEmptyFile(filePath string) bool {
 	info, err := os.Stat(filePath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || !owner.canReadCert(filePath, info) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || !owner.canReadCert(filePath) {
 		return false
 	}
 	f, err := os.Open(filePath)

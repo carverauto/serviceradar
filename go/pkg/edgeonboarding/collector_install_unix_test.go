@@ -283,6 +283,25 @@ func TestCollectorRequiresCertificateAccessForServiceOwner(t *testing.T) {
 	check(hostCertsPartial)
 	require.NoError(t, os.Chmod(dir, 0o755))
 	check(hostCertsComplete)
+
+	require.NoError(t, os.Mkdir("hop", 0o755))
+	require.NoError(t, os.Chmod("hop", 0o755))
+	require.NoError(t, os.Mkdir("public", 0o755))
+	require.NoError(t, os.Chmod("public", 0o755))
+	for _, name := range collectorCertNames() {
+		pub := filepath.Join("public", name)
+		require.NoError(t, os.WriteFile(pub, []byte("synthetic-tls-material"), 0o600))
+		require.NoError(t, os.Chmod(pub, 0o640))
+		hopLink := filepath.Join("hop", name)
+		require.NoError(t, os.Symlink(filepath.Join("..", pub), hopLink))
+		target := filepath.Join(dir, name)
+		require.NoError(t, os.Remove(target))
+		require.NoError(t, os.Symlink(filepath.Join("..", hopLink), target))
+		require.NoError(t, os.Chmod("hop", 0o700))
+		check(hostCertsPartial)
+		require.NoError(t, os.Chmod("hop", 0o755))
+		check(hostCertsComplete)
+	}
 }
 
 func TestCollectorPreflightRequiresServiceDirectoryTraversal(t *testing.T) {
@@ -290,6 +309,7 @@ func TestCollectorPreflightRequiresServiceDirectoryTraversal(t *testing.T) {
 	require.NoError(t, os.Chmod(".", 0o755))
 	for _, dir := range []string{"config", "creds", "certs"} {
 		require.NoError(t, os.Mkdir(dir, 0o755))
+		require.NoError(t, os.Chmod(dir, 0o755))
 	}
 	info, err := os.Stat("certs")
 	require.NoError(t, err)
@@ -336,6 +356,8 @@ func TestCollectorPreflightRequiresServiceDirectoryTraversal(t *testing.T) {
 	}
 
 	require.NoError(t, os.MkdirAll(filepath.Join("private", "certs"), 0o755))
+	require.NoError(t, os.Chmod("private", 0o755))
+	require.NoError(t, os.Chmod(filepath.Join("private", "certs"), 0o755))
 	require.NoError(t, os.Symlink(filepath.Join("private", "certs"), "certs-link"))
 	require.NoError(t, os.Chmod("private", 0o700))
 	t.Cleanup(func() { require.NoError(t, os.Chmod("private", 0o755)) })
@@ -344,6 +366,39 @@ func TestCollectorPreflightRequiresServiceDirectoryTraversal(t *testing.T) {
 	require.ErrorIs(t, linked.checkDestinations(true), errCollectorDestinationInvalid)
 	require.NoError(t, os.Chmod("private", 0o755))
 	require.NoError(t, linked.checkDestinations(true))
+
+	require.NoError(t, os.Mkdir("hop", 0o755))
+	require.NoError(t, os.Chmod("hop", 0o755))
+	require.NoError(t, os.Mkdir("public", 0o755))
+	require.NoError(t, os.Chmod("public", 0o755))
+	t.Cleanup(func() { require.NoError(t, os.Chmod("hop", 0o755)) })
+	for _, dir := range []string{"config", "creds", "certs"} {
+		pubDir := filepath.Join("public", dir)
+		require.NoError(t, os.Mkdir(pubDir, 0o755))
+		require.NoError(t, os.Chmod(pubDir, 0o755))
+		hopLink := filepath.Join("hop", dir)
+		require.NoError(t, os.Symlink(filepath.Join("..", pubDir), hopLink))
+		topLink := dir + "-chain"
+		require.NoError(t, os.Symlink(hopLink, topLink))
+
+		chained := newDest("config", "creds", "certs")
+		switch dir {
+		case "config":
+			chained.configDir = topLink
+		case "creds":
+			chained.credsPath = filepath.Join(topLink, defaultCollectorNATSCredsName)
+		case "certs":
+			chained.certsDir = topLink
+		}
+		require.NoError(t, os.Chmod("hop", 0o700))
+		for _, probe := range []bool{true, false} {
+			require.ErrorIs(t, chained.checkDestinations(probe), errCollectorDestinationInvalid)
+		}
+		require.NoError(t, os.Chmod("hop", 0o755))
+		for _, probe := range []bool{true, false} {
+			require.NoError(t, chained.checkDestinations(probe))
+		}
+	}
 }
 
 func TestCollectorCreatesTraversablePrivateDirectories(t *testing.T) {

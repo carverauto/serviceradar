@@ -2,10 +2,8 @@
 
 package edgeonboarding
 
-import "os"
-
 // Windows enrollment uses the calling account, checked by opening the file.
-func (owner fileOwner) canReadCert(_ string, _ os.FileInfo) bool {
+func (owner fileOwner) canReadCert(_ string) bool {
 	return !owner.assign
 }
 

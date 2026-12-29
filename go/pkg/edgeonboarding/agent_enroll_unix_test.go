@@ -301,3 +301,78 @@ func TestEnrollAgentIgnoresUnusedReadOnlyOverridesPath(t *testing.T) {
 	require.FileExists(t, configPath)
 	require.FileExists(t, filepath.Join(certDir, "component.pem"))
 }
+
+func TestEnrollAgentResolvesConfigPathConsistentlyAcrossPreflightAndInstall(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory write permissions")
+	}
+	t.Setenv(onboardingTokenPrivateKeyEnv, testOnboardingTokenPrivateKey)
+	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
+
+	root := t.TempDir()
+	roCwd := filepath.Join(root, "ro-cwd")
+	cfgDir := filepath.Join(root, "config")
+	credsDir := filepath.Join(root, "creds")
+	certDir := filepath.Join(root, "certs")
+	for _, dir := range []string{roCwd, cfgDir, credsDir} {
+		require.NoError(t, os.Mkdir(dir, 0o700))
+	}
+	configPath := filepath.Join(cfgDir, "agent.json")
+	credsPath := filepath.Join(credsDir, "nats-agent.creds")
+	require.NoError(t, os.WriteFile(credsPath, []byte("prior-creds"), 0o600))
+	priorCfg, err := json.Marshal(map[string]string{"agent_id": "prior", "nats_creds_file": credsPath})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, priorCfg, 0o600))
+
+	bundle, err := io.ReadAll(testAgentBundleWith(t,
+		withAgentConfig(`{"agent_id":"agent-enrolled","partition":"edge-a","host_ip":"203.0.113.10"}`),
+		withCAChain([]byte("synthetic-ca")),
+	))
+	require.NoError(t, err)
+
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		if _, err := w.Write(bundle); err != nil {
+			t.Errorf("write agent bundle: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	token, err := EncodeToken("pkg-whitespace", "download-token", server.URL)
+	require.NoError(t, err)
+
+	t.Chdir(roCwd)
+	require.NoError(t, os.Chmod(roCwd, 0o555))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(roCwd, 0o700)) })
+
+	opts := EnrollOptions{
+		Token:          token,
+		ConfigPath:     " " + configPath + " ",
+		CertDir:        certDir,
+		HTTPClient:     server.Client(),
+		RestartService: noopRestartService,
+	}
+
+	require.NoError(t, os.Chmod(cfgDir, 0o555))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(cfgDir, 0o700)) })
+	err = EnrollAgentFromToken(t.Context(), opts)
+	require.ErrorIs(t, err, errAgentDestinationInvalid)
+	require.Zero(t, requests.Load())
+
+	require.NoError(t, os.Chmod(cfgDir, 0o700))
+	require.NoError(t, EnrollAgentFromToken(t.Context(), opts))
+	require.EqualValues(t, 1, requests.Load())
+
+	cfgBackups, err := filepath.Glob(configPath + ".bak.*")
+	require.NoError(t, err)
+	require.Len(t, cfgBackups, 1)
+	credsBackups, err := filepath.Glob(credsPath + ".bak.*")
+	require.NoError(t, err)
+	require.Len(t, credsBackups, 1)
+	require.FileExists(t, filepath.Join(cfgDir, "host-trust", "identity.json"))
+	require.FileExists(t, filepath.Join(cfgDir, "host-trust", "ca.pem"))
+	entries, err := os.ReadDir(roCwd)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}

@@ -72,6 +72,12 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 		return err
 	}
 
+	configPath, err := resolveAgentConfigPath(opts.ConfigPath)
+	if err != nil {
+		return err
+	}
+	opts.ConfigPath = configPath
+
 	if err := preflightAgentDestinations(opts); err != nil {
 		return err
 	}
@@ -85,6 +91,12 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 }
 
 func publishAgentBundle(ctx context.Context, opts EnrollOptions, bundle *bundlePayload) error {
+	configPath, err := resolveAgentConfigPath(opts.ConfigPath)
+	if err != nil {
+		return err
+	}
+	opts.ConfigPath = configPath
+
 	updatedConfig, certDir, err := updateAgentConfig(bundle.ConfigJSON, opts.HostIP, opts.CertDir)
 	if err != nil {
 		return err
