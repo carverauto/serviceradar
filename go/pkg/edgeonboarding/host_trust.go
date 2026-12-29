@@ -67,40 +67,53 @@ func prepareHostTrustDir(configDir string) error {
 	return prepareCallerHostTrustDir(configDir)
 }
 
-// prepareCallerHostTrustDir creates a private trust directory for custom
-// enrollment. An existing directory other users can write is left untouched
-// so its contents cannot be published and later treated as host trust.
-func prepareCallerHostTrustDir(configDir string) error {
+// Check the existing paths before redemption without creating or changing
+// them. Privileged enrollment may repair the canonical parent and trust dir,
+// but a custom parent must already be root-controlled.
+func checkHostTrustPaths(configDir string) error {
 	parent, err := os.Lstat(configDir)
 	if err != nil {
 		return fmt.Errorf("stat host trust parent: %w", err)
 	}
-	if parent.Mode()&os.ModeSymlink != 0 || !parent.IsDir() {
+	if !parent.IsDir() {
 		return fmt.Errorf("%w: %s", errHostTrustParentNotDirectory, configDir)
+	}
+	if os.Geteuid() == 0 && filepath.Clean(configDir) != canonicalAgentConfig {
+		if err := checkPrivilegedTrustParent(parent); err != nil {
+			return err
+		}
 	}
 
 	dir := filepath.Join(configDir, hostTrustDirName)
 	info, err := os.Lstat(dir)
-	if os.IsNotExist(err) {
-		if mkErr := os.Mkdir(dir, 0o755); mkErr != nil {
-			if !os.IsExist(mkErr) {
-				return fmt.Errorf("create host trust: %w", mkErr)
-			}
-		} else if chmodErr := os.Chmod(dir, 0o755); chmodErr != nil {
-			return fmt.Errorf("chmod host trust: %w", chmodErr)
-		} else {
-			return nil
-		}
-		info, err = os.Lstat(dir)
-	}
 	if err != nil {
 		return fmt.Errorf("stat host trust: %w", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	if !info.IsDir() {
 		return fmt.Errorf("%w: %s", errHostTrustPathNotDirectory, dir)
 	}
-	if info.Mode().Perm()&0o022 != 0 {
+	if os.Geteuid() != 0 && info.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("%w: %s", errHostTrustWritableByOthers, dir)
+	}
+	return nil
+}
+
+// prepareCallerHostTrustDir creates a private trust directory for custom
+// enrollment. An existing directory other users can write is left untouched
+// so its contents cannot be published and later treated as host trust.
+func prepareCallerHostTrustDir(configDir string) error {
+	if err := checkHostTrustPaths(configDir); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir := filepath.Join(configDir, hostTrustDirName)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		if !os.IsExist(err) {
+			return fmt.Errorf("create host trust: %w", err)
+		}
+		return checkHostTrustPaths(configDir)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return fmt.Errorf("chmod host trust: %w", err)
 	}
 	return nil
 }

@@ -217,3 +217,51 @@ func TestCollectorPreservesReadOnlyHostCertsUnderForceAndRejectsUnreadableKey(t 
 		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
 	})
 }
+
+func TestCollectorRequiresCertificateAccessForServiceOwner(t *testing.T) {
+	// Model the packaged service as another user in the files' group. This
+	// also exercises the case where srctl runs as root and can read anything.
+	t.Chdir(t.TempDir())
+	dir := "certs"
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	for _, name := range collectorCertNames() {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte("synthetic-tls-material"), 0o600))
+		require.NoError(t, os.Chmod(path, 0o640))
+	}
+	key := filepath.Join(dir, "collector-key.pem")
+	info, err := os.Stat(key)
+	require.NoError(t, err)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	require.True(t, ok)
+	owner := fileOwner{uid: int(stat.Uid) + 1, gid: int(stat.Gid), assign: true}
+	require.NoError(t, os.Chmod(".", 0o755))
+	require.NoError(t, os.Chmod(dir, 0o755))
+	dest := collectorInstall{certsDir: dir, owner: owner}
+
+	check := func(expected string) {
+		t.Helper()
+		got, err := dest.hostCertState()
+		require.NoError(t, err)
+		require.Equal(t, expected, got)
+		bundled, err := dest.validateCertificates(nil)
+		require.False(t, bundled)
+		if expected == hostCertsComplete {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+		}
+	}
+
+	check(hostCertsComplete)
+	for _, name := range collectorCertNames() {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.Chmod(path, 0o600))
+		check(hostCertsPartial)
+		require.NoError(t, os.Chmod(path, 0o640))
+	}
+	require.NoError(t, os.Chmod(dir, 0o700))
+	check(hostCertsPartial)
+	require.NoError(t, os.Chmod(dir, 0o755))
+	check(hostCertsComplete)
+}

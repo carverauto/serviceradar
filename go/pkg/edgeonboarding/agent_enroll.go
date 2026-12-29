@@ -24,6 +24,7 @@ var (
 )
 
 const (
+	defaultAgentCertDir       = canonicalAgentConfig + "/certs"
 	defaultAgentOverridesPath = "/etc/serviceradar/kv-overrides.env"
 	bundleAgentOverridesName  = "config/agent-env-overrides.env"
 	releasePublicKeyEnv       = "SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY"
@@ -80,6 +81,10 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 		return err
 	}
 
+	return publishAgentBundle(ctx, opts, bundle)
+}
+
+func publishAgentBundle(ctx context.Context, opts EnrollOptions, bundle *bundlePayload) error {
 	updatedConfig, certDir, err := updateAgentConfig(bundle.ConfigJSON, opts.HostIP, opts.CertDir)
 	if err != nil {
 		return err
@@ -90,7 +95,8 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 		return err
 	}
 
-	if strings.TrimSpace(opts.CertDir) == "" {
+	// Without an override the bundle can select a different directory.
+	if certDir != defaultIfEmpty(opts.CertDir, defaultAgentCertDir) {
 		if err := checkAgentCertDestination(certDir); err != nil {
 			return err
 		}

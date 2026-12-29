@@ -136,12 +136,12 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 	certFreeBundle := buildCollectorTarball(t, map[string]string{
 		"config/otel.toml":          otelSettings,
-		"config/log-collector.toml": launcherSettings,
+		"config/log-collector.toml": otelLauncherSettings,
 		"creds/nats.creds":          "otel-creds",
 	})
 	bundledCertsBundle := buildCollectorTarball(t, map[string]string{
 		"config/otel.toml":          otelSettings,
-		"config/log-collector.toml": launcherSettings,
+		"config/log-collector.toml": otelLauncherSettings,
 		"certs/collector.pem":       "bundled-cert\n",
 		"certs/collector-key.pem":   "bundled-key\n",
 		"certs/ca-chain.pem":        "bundled-ca\n",
@@ -186,7 +186,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
 		assertInstalledSetting(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
 		assertInstalledSetting(t, configDir, "otel.toml", filepath.Join(certsDir, "ca-chain.pem"), "nats", "tls", "ca_file")
-		assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "log-collector.toml", filepath.Join(configDir, "otel.toml"), "otel", "config_file")
 	})
 
 	t.Run("preserves single-use token when bundled certs conflict under skip-overwrite", func(t *testing.T) {
@@ -252,14 +252,14 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 		scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
 		assertInstalledSetting(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
-		assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "log-collector.toml", filepath.Join(configDir, "otel.toml"), "otel", "config_file")
 		assert.FileExists(t, scopedCredsPath)
 	})
 
 	t.Run("rejects partial bundled certs even when host certs exist", func(t *testing.T) {
 		partialBundle := buildCollectorTarball(t, map[string]string{
 			"config/otel.toml":          otelSettings,
-			"config/log-collector.toml": launcherSettings,
+			"config/log-collector.toml": otelLauncherSettings,
 			"certs/collector.pem":       "only-cert\n",
 			"creds/nats.creds":          "otel-creds",
 		})
@@ -308,7 +308,14 @@ ca_file = "/etc/serviceradar/certs/ca-chain.pem"
 cert_file = "/etc/serviceradar/certs/collector.pem"
 key_file = "/etc/serviceradar/certs/collector-key.pem"
 ca_file = "/etc/serviceradar/certs/ca-chain.pem"`
-	launcherSettings = `[rules.nats]
+	syslogLauncher = `[flowgger]
+enabled = true
+config_file = "/etc/serviceradar/flowgger.toml"
+[otel]
+enabled = false
+config_file = "/etc/serviceradar/otel.toml"
+`
+	launcherSettings = syslogLauncher + `[rules.nats]
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 )
 

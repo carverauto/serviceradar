@@ -88,9 +88,9 @@ func (dest *collectorInstall) checkDestinations(probe bool) error {
 	return nil
 }
 
-// Inspect only the NATS identity selected by each native input. Other
+// Inspect the launcher selection and each native input's NATS identity. Other
 // settings and comments stay byte-for-byte intact in the installed file.
-func validateCollectorConfig(primary, name string, data []byte, want string) error {
+func validateCollectorConfig(primaryPath, name string, data []byte, want string) error {
 	// Struct decoders fold case, but the native collectors use exact keys.
 	var settings map[string]any
 	var err error
@@ -110,8 +110,11 @@ func validateCollectorConfig(primary, name string, data []byte, want string) err
 		settings, _ = settings["output"].(map[string]any)
 	case collectorOTELConfig, "log-collector.toml":
 		if name == "log-collector.toml" {
+			if err := validateLogLauncher(settings, primaryPath); err != nil {
+				return err
+			}
 			rules, exists := settings["rules"]
-			if !exists && primary == collectorOTELConfig {
+			if !exists && filepath.Base(primaryPath) == collectorOTELConfig {
 				return nil
 			}
 			settings, _ = rules.(map[string]any)
@@ -121,6 +124,37 @@ func validateCollectorConfig(primary, name string, data []byte, want string) err
 	}
 	if got, _ := settings[key].(string); got != want {
 		return fmt.Errorf("%w: missing or incorrect NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
+	}
+	return nil
+}
+
+// The native launcher defaults both inputs to enabled and resolves omitted
+// paths under /etc/serviceradar, even when srctl installs elsewhere.
+func validateLogLauncher(settings map[string]any, primaryPath string) error {
+	primary := filepath.Base(primaryPath)
+	for _, name := range []string{collectorSyslogConfig, collectorOTELConfig} {
+		input := strings.TrimSuffix(name, ".toml")
+		section, ok := settings[input].(map[string]any)
+		if !ok && settings[input] != nil {
+			return fmt.Errorf("%w: invalid %s launcher settings", ErrCollectorBundleIncomplete, input)
+		}
+		enabled, exists := section["enabled"]
+		if !exists {
+			enabled = true
+		}
+		if enabled != (name == primary) {
+			return fmt.Errorf("%w: launcher must enable only %s", ErrCollectorBundleIncomplete, primary)
+		}
+		if name != primary {
+			continue
+		}
+		path, exists := section["config_file"]
+		if !exists {
+			path = collectorConfigDir + "/" + name
+		}
+		if path != primaryPath {
+			return fmt.Errorf("%w: incorrect %s.config_file in launcher", ErrCollectorBundleIncomplete, input)
+		}
 	}
 	return nil
 }
@@ -148,7 +182,7 @@ func decodeCollectorJSON(data []byte) (map[string]any, error) {
 		if err := dec.Decode(&value); err != nil {
 			return nil, err
 		}
-		if _, exists := settings[key]; exists {
+		if _, exists := settings[key]; exists && key == agentConfigKeyNATSCredsFile {
 			return nil, fmt.Errorf("%w %q", errDuplicateJSONKey, key)
 		}
 		settings[key] = value
@@ -162,12 +196,12 @@ func decodeCollectorJSON(data []byte) (map[string]any, error) {
 	return settings, nil
 }
 
-func collectorHostCertState(certsDir string) (string, error) {
+func (dest *collectorInstall) hostCertState() (string, error) {
 	names := collectorCertNames()
 	present := 0
 	complete := 0
 	for _, name := range names {
-		target := filepath.Join(certsDir, name)
+		target := filepath.Join(dest.certsDir, name)
 		_, err := os.Lstat(target)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("check collector cert %s: %w", target, err)
@@ -175,7 +209,7 @@ func collectorHostCertState(certsDir string) (string, error) {
 		if err == nil {
 			present++
 		}
-		if readableNonEmptyFile(target) {
+		if dest.owner.readableNonEmptyFile(target) {
 			complete++
 		}
 	}
@@ -223,7 +257,7 @@ func collectorOwner(certsDir, credsDir, configDir string) (fileOwner, error) {
 	return fileOwner{uid: uid, gid: gid, assign: found}, nil
 }
 
-func validateCollectorCertificates(files bundleFiles, certsDir string, skipOverwrite bool) (bool, error) {
+func (dest *collectorInstall) validateCertificates(files bundleFiles) (bool, error) {
 	names := collectorCertNames()
 	bundled := 0
 	for _, name := range names {
@@ -237,29 +271,29 @@ func validateCollectorCertificates(files bundleFiles, certsDir string, skipOverw
 	if bundled != 0 && bundled != len(names) {
 		return false, fmt.Errorf("%w: partial bundled certificates", ErrCollectorBundleIncomplete)
 	}
-	state, err := collectorHostCertState(certsDir)
+	state, err := dest.hostCertState()
 	if err != nil {
 		return false, err
 	}
 	if bundled == 0 && state != hostCertsComplete {
-		return false, fmt.Errorf("%w: required host TLS certificates in %s are missing or empty", ErrCollectorBundleIncomplete, certsDir)
+		return false, fmt.Errorf("%w: required host TLS certificates in %s are missing, empty, or unreadable by the collector", ErrCollectorBundleIncomplete, dest.certsDir)
 	}
-	if bundled > 0 && skipOverwrite && state != hostCertsAbsent {
-		return false, fmt.Errorf("%w: %s", ErrCollectorCertsExist, certsDir)
+	if bundled > 0 && dest.skipOverwrite && state != hostCertsAbsent {
+		return false, fmt.Errorf("%w: %s", ErrCollectorCertsExist, dest.certsDir)
 	}
 	return bundled > 0, nil
 }
 
-func readableNonEmptyFile(filePath string) bool {
+func (owner fileOwner) readableNonEmptyFile(filePath string) bool {
+	info, err := os.Stat(filePath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || !owner.canReadCert(filePath, info) {
+		return false
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() || info.Size() == 0 {
-		return false
-	}
 	var buf [1]byte
 	n, err := f.Read(buf[:])
 	return n > 0 && err == nil

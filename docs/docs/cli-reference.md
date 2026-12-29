@@ -255,6 +255,9 @@ nearest existing parent for a missing directory.
 
 If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
 and `ca-chain.pem` first. All three must be nonempty and readable by `srctl`.
+On packaged Unix installations the `serviceradar` account also needs read
+access to each file and search access to its parent directories. A key that
+only root can read will fail this check even when you run `srctl` with sudo.
 They can stay on a read-only mount even when you use `--force` to replace
 configuration. If the bundle includes certificates, the directory must be
 writable. Correct a failed certificate preflight and retry with the same token.
@@ -308,8 +311,10 @@ setting below points to the exact absolute path of `nats-collector.creds`.
 | `otel.toml` | `creds_file` under `[nats]` |
 | `log-collector.toml` | `creds_file` under `[rules.nats]` unless the OTEL launcher omits rules |
 
-Duplicate top-level JSON keys are rejected. If the active setting still
-selects the shared `nats.creds`, generate a new collector package.
+Each JSON file must have a single top-level `nats_creds_file` setting.
+The log launcher must enable only the selected input. Its `config_file`
+must resolve to the installed input file. If a setting still selects the
+shared `nats.creds`, generate a new collector package.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 

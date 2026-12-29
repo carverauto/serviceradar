@@ -15,7 +15,7 @@ func updateAgentConfig(configJSON []byte, hostIPOverride, certDirOverride string
 		return nil, "", fmt.Errorf("parse config.json: %w", err)
 	}
 
-	certDir := "/etc/serviceradar/certs"
+	certDir := defaultAgentCertDir
 	if gatewaySecurity, ok := config["gateway_security"].(map[string]interface{}); ok {
 		if dir, ok := gatewaySecurity["cert_dir"].(string); ok && strings.TrimSpace(dir) != "" {
 			certDir = strings.TrimSpace(dir)

@@ -193,6 +193,18 @@ func TestCollectorOverrideAcceptsSignedPrimaryOrLauncher(t *testing.T) {
 	}
 }
 
+func TestCollectorAcceptsNativeLauncherDefaultsAtCanonicalPaths(t *testing.T) {
+	for _, tc := range []struct{ path, config string }{
+		{"/etc/serviceradar/otel.toml", "[flowgger]\nenabled = false"},
+		{"/etc/serviceradar/flowgger.toml", `[otel]
+enabled = false
+[rules.nats]
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"`},
+	} {
+		require.NoError(t, validateCollectorConfig(tc.path, "log-collector.toml", []byte(tc.config), collectorCredsPath))
+	}
+}
+
 func TestCollectorRejectsUnusableDestinationsBeforeRedemption(t *testing.T) {
 	setup := func(t *testing.T, kind string) (CollectorEnrollOptions, string) {
 		t.Helper()
@@ -295,4 +307,11 @@ func TestTrapdRequiresExactCredentialKey(t *testing.T) {
 	data := []byte(`{"NATS_CREDS_FILE":"/etc/serviceradar/creds/nats-collector.creds"}`)
 	err := validateCollectorConfig("trapd.json", "trapd.json", data, collectorCredsPath)
 	require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+}
+
+func TestCollectorChecksOnlyTheActiveCredentialKey(t *testing.T) {
+	data := []byte(`{"x_note":1,"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds","x_note":2}`)
+	for _, name := range []string{"trapd.json", "flow-collector.json"} {
+		require.NoError(t, validateCollectorConfig(name, name, data, collectorCredsPath))
+	}
 }

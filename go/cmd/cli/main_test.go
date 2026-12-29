@@ -72,12 +72,19 @@ func TestEnrollCollectorBundle(t *testing.T) {
 	creds := filepath.Join(dest, "credentials")
 
 	for name, content := range map[string]string{
-		"config/otel.toml":          "[nats]\ncreds_file = \"/etc/serviceradar/creds/nats-collector.creds\"\n",
-		"config/log-collector.toml": "[rules.nats]\ncreds_file = \"/etc/serviceradar/creds/nats-collector.creds\"\n",
-		"creds/nats.creds":          "synthetic-collector-credentials",
-		"certs/collector.pem":       "synthetic-certificate",
-		"certs/collector-key.pem":   "synthetic-key",
-		"certs/ca-chain.pem":        "synthetic-ca",
+		"config/otel.toml": "[nats]\ncreds_file = \"/etc/serviceradar/creds/nats-collector.creds\"\n",
+		"config/log-collector.toml": `[flowgger]
+enabled = false
+[otel]
+enabled = true
+config_file = "/etc/serviceradar/otel.toml"
+[rules.nats]
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"
+`,
+		"creds/nats.creds":        "synthetic-collector-credentials",
+		"certs/collector.pem":     "synthetic-certificate",
+		"certs/collector-key.pem": "synthetic-key",
+		"certs/ca-chain.pem":      "synthetic-ca",
 	} {
 		path := filepath.Join(source, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -121,12 +128,21 @@ func TestEnrollCollectorBundle(t *testing.T) {
 		CredsFile string `toml:"creds_file"`
 	}
 	var otel struct{ NATS natsSettings }
-	var launcher struct{ Rules struct{ NATS natsSettings } }
+	var launcher struct {
+		OTEL struct {
+			Enabled    bool
+			ConfigFile string `toml:"config_file"`
+		}
+		Rules struct{ NATS natsSettings }
+	}
 	if _, err := toml.DecodeFile(filepath.Join(config, "otel.toml"), &otel); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := toml.DecodeFile(filepath.Join(config, "log-collector.toml"), &launcher); err != nil {
 		t.Fatal(err)
+	}
+	if !launcher.OTEL.Enabled || launcher.OTEL.ConfigFile != filepath.Join(config, "otel.toml") {
+		t.Fatalf("launcher does not select the installed OTEL config: %+v", launcher.OTEL)
 	}
 	if otel.NATS.CredsFile != installedCreds || launcher.Rules.NATS.CredsFile != installedCreds {
 		t.Fatalf("collector and launcher must reference %q, got %q and %q", installedCreds, otel.NATS.CredsFile, launcher.Rules.NATS.CredsFile)

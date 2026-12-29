@@ -19,7 +19,11 @@ func preflightAgentDestinations(opts EnrollOptions) error {
 	if configPath == "" {
 		return fmt.Errorf("%w: config path is required", errAgentDestinationInvalid)
 	}
-	if err := checkDestinationDir(filepath.Dir(configPath), true, errAgentDestinationInvalid); err != nil {
+	configDir := filepath.Dir(configPath)
+	if err := checkAgentTrustDestination(configDir); err != nil {
+		return err
+	}
+	if err := checkDestinationDir(configDir, true, errAgentDestinationInvalid); err != nil {
 		return err
 	}
 	if err := checkDestinationTarget(configPath, nil, errAgentDestinationInvalid, false); err != nil {
@@ -40,10 +44,8 @@ func preflightAgentDestinations(opts EnrollOptions) error {
 		}
 	}
 
-	if certDir := strings.TrimSpace(opts.CertDir); certDir != "" {
-		if err := checkAgentCertDestination(certDir); err != nil {
-			return err
-		}
+	if err := checkAgentCertDestination(defaultIfEmpty(opts.CertDir, defaultAgentCertDir)); err != nil {
+		return err
 	}
 
 	if overridesPath := strings.TrimSpace(opts.OverridesPath); overridesPath != "" {
@@ -55,6 +57,25 @@ func preflightAgentDestinations(opts EnrollOptions) error {
 		}
 	}
 
+	return nil
+}
+
+func checkAgentTrustDestination(configDir string) error {
+	if err := checkHostTrustPaths(configDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // The config directory probe covers creation.
+		}
+		return fmt.Errorf("%w: %w", errAgentDestinationInvalid, err)
+	}
+	dir := filepath.Join(configDir, hostTrustDirName)
+	if err := checkDestinationDir(dir, true, errAgentDestinationInvalid); err != nil {
+		return err
+	}
+	for _, name := range []string{hostTrustCAName, hostTrustIdentityName} {
+		if err := checkDestinationTarget(filepath.Join(dir, name), nil, errAgentDestinationInvalid, false); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

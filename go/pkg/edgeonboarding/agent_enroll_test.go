@@ -198,16 +198,11 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 
 		bundleCfg, err := json.Marshal(map[string]any{"agent_id": "agent-enrolled", "gateway_security": map[string]string{"cert_dir": certs}})
 		require.NoError(t, err)
-		bundleServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, writeErr := testAgentBundleWith(t, withAgentConfig(string(bundleCfg)), withCAChain(ca)).WriteTo(w)
-			assert.NoError(t, writeErr)
-		}))
-		defer bundleServer.Close()
-		bundleToken, err := EncodeToken("pkg-bundle-cert", "download-token", bundleServer.URL)
-		require.NoError(t, err)
-		err = EnrollAgentFromToken(t.Context(), EnrollOptions{
-			Token: bundleToken, ConfigPath: config, NATSCredsPath: creds, HTTPClient: bundleServer.Client(), RestartService: noopRestartService,
-		})
+		// Only the downloaded config reveals this non-default destination.
+		err = publishAgentBundle(t.Context(), EnrollOptions{
+			ConfigPath: config, NATSCredsPath: creds, HostIP: "192.0.2.8", RestartService: noopRestartService,
+		}, &bundlePayload{ConfigJSON: bundleCfg, CAChain: ca})
+		require.ErrorIs(t, err, errAgentDestinationInvalid)
 		require.ErrorContains(t, err, "component-key.pem")
 		require.JSONEq(t, string(priorCfg), readFile(t, config))
 		require.Equal(t, "prior-creds", readFile(t, creds))

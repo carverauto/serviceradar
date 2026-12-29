@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,11 +30,7 @@ ca_file = "/etc/serviceradar/certs/ca-chain.pem"`,
 [rules.nats.tls]
 cert_file = "/etc/serviceradar/certs/collector.pem"
 key_file = "/etc/serviceradar/certs/collector-key.pem"
-ca_file = "/etc/serviceradar/certs/ca-chain.pem"
-[flowgger]
-config_file = "/etc/serviceradar/flowgger.toml"
-[otel]
-config_file = "/etc/serviceradar/otel.toml"`,
+ca_file = "/etc/serviceradar/certs/ca-chain.pem"`,
 		"certs/collector.pem":     "synthetic-cert",
 		"certs/collector-key.pem": "synthetic-key",
 		"certs/ca-chain.pem":      "synthetic-ca",
@@ -309,11 +306,25 @@ func TestInstallCollectorBundleUsesSelectedDirectoriesAcrossCollectors(t *testin
 func TestCollectorRequiresScopedCredentialsAtActiveSetting(t *testing.T) {
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 
-	cases := []struct {
+	type testCase struct {
 		name    string
 		primary string
 		configs map[string]string
-	}{
+	}
+
+	launcher := func(name, primary, config string) testCase {
+		input, _ := nativeLogSettings(primary)
+		return testCase{name, primary, map[string]string{
+			"config/" + primary: input, "config/log-collector.toml": config,
+		}}
+	}
+	cases := []testCase{
+		launcher("otel-other-file", collectorOTELConfig, strings.Replace(otelLauncherSettings, "/otel.toml", "/other.toml", 1)),
+		launcher("syslog-other-file", collectorSyslogConfig, strings.Replace(launcherSettings, "/flowgger.toml", "/other.toml", 1)),
+		launcher("otel-both-enabled", collectorOTELConfig, strings.Replace(otelLauncherSettings, "enabled = false", "", 1)),
+		launcher("syslog-disabled", collectorSyslogConfig, strings.Replace(launcherSettings, "enabled = true", "enabled = false", 1)),
+		launcher("otel-missing-path-custom-dir", collectorOTELConfig, "[flowgger]\nenabled = false"),
+		launcher("otel-wrong-enabled-type", collectorOTELConfig, strings.Replace(otelLauncherSettings, "enabled = false", "enabled = 0", 1)),
 		{
 			name: "flowgger-wrong-case", primary: "flowgger.toml",
 			configs: map[string]string{
@@ -333,9 +344,8 @@ nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
 		{
 			name: "syslog-launcher-missing-rules", primary: "flowgger.toml",
 			configs: map[string]string{
-				"config/flowgger.toml": flowggerSettings,
-				"config/log-collector.toml": `[flowgger]
-enabled = true`,
+				"config/flowgger.toml":      flowggerSettings,
+				"config/log-collector.toml": syslogLauncher,
 			},
 		},
 		{
@@ -343,8 +353,7 @@ enabled = true`,
 			configs: map[string]string{
 				"config/otel.toml": `[server]
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
-				"config/log-collector.toml": `[otel]
-enabled = true`,
+				"config/log-collector.toml": otelLauncherSettings,
 			},
 		},
 		{
@@ -368,7 +377,7 @@ enabled = true`,
 			primary: "flowgger.toml",
 			configs: map[string]string{
 				"config/flowgger.toml":      flowggerSettings,
-				"config/log-collector.toml": "[rules.nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n",
+				"config/log-collector.toml": syslogLauncher + "[rules.nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n",
 			},
 		},
 		{
@@ -376,7 +385,7 @@ enabled = true`,
 			primary: "otel.toml",
 			configs: map[string]string{
 				"config/otel.toml":          "[nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n",
-				"config/log-collector.toml": "[otel]\nconfig_file = \"/etc/serviceradar/otel.toml\"\n",
+				"config/log-collector.toml": otelLauncherSettings,
 			},
 		},
 		{

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,13 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 	t.Setenv(onboardingTokenPrivateKeyEnv, testOnboardingTokenPrivateKey)
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 
+	agentWithConfig := func(t *testing.T, root string) (EnrollOptions, string, string) {
+		t.Helper()
+		config := filepath.Join(root, "agent.json")
+		const prior = `{"agent_id":"prior"}`
+		require.NoError(t, os.WriteFile(config, []byte(prior), 0o600))
+		return EnrollOptions{ConfigPath: config, CertDir: filepath.Join(root, "certs")}, config, prior
+	}
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, root string) (EnrollOptions, string, string)
@@ -36,6 +44,33 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 				require.NoError(t, os.Chmod(cfgDir, 0o555))
 				t.Cleanup(func() { require.NoError(t, os.Chmod(cfgDir, 0o700)) })
 				return EnrollOptions{ConfigPath: cfgPath, CertDir: filepath.Join(root, "certs")}, cfgPath, `{"agent_id":"prior"}`
+			},
+		},
+		{
+			name: "read-only host trust under writable config",
+			setup: func(t *testing.T, root string) (EnrollOptions, string, string) {
+				t.Helper()
+				trust := filepath.Join(root, "host-trust")
+				require.NoError(t, os.Mkdir(trust, 0o555))
+				return agentWithConfig(t, root)
+			},
+		},
+		{
+			name: "omitted cert dir",
+			setup: func(t *testing.T, root string) (EnrollOptions, string, string) {
+				t.Helper()
+				const writeAccess = 2
+				for dir := "/etc/serviceradar/certs"; ; dir = filepath.Dir(dir) {
+					if err := syscall.Access(dir, writeAccess); !os.IsNotExist(err) {
+						if err == nil {
+							t.Skip("requires a protected default certificate directory")
+						}
+						break
+					}
+				}
+				opts, config, prior := agentWithConfig(t, root)
+				opts.CertDir = ""
+				return opts, config, prior
 			},
 		},
 		{
@@ -123,6 +158,40 @@ func TestEnrollAgentRefusesUnwritableDestinationsBeforeSendingToken(t *testing.T
 			got, readErr := os.ReadFile(keepPath)
 			require.NoError(t, readErr)
 			require.Equal(t, keepWant, string(got))
+		})
+	}
+}
+
+func TestEnrollAgentRejectsBlockedHostTrustBeforeRedemption(t *testing.T) {
+	t.Setenv(onboardingTokenPrivateKeyEnv, testOnboardingTokenPrivateKey)
+	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer server.Close()
+	token, err := EncodeToken("pkg-host-trust", "download-token", server.URL)
+	require.NoError(t, err)
+
+	for _, path := range []string{"host-trust", "host-trust/identity.json", "host-trust/ca.pem"} {
+		t.Run(path, func(t *testing.T) {
+			dir := t.TempDir()
+			blocked := filepath.Join(dir, path)
+			if path == "host-trust" {
+				require.NoError(t, os.WriteFile(blocked, []byte("keep"), 0o600))
+			} else {
+				require.NoError(t, os.MkdirAll(blocked, 0o700))
+			}
+			config := filepath.Join(dir, "agent.json")
+			err := EnrollAgentFromToken(t.Context(), EnrollOptions{
+				Token: token, HTTPClient: server.Client(), ConfigPath: config,
+				CertDir: filepath.Join(dir, "certs"), RestartService: noopRestartService,
+			})
+			require.ErrorIs(t, err, errAgentDestinationInvalid)
+			require.Zero(t, requests.Load())
+			require.NoFileExists(t, config)
+			require.NoDirExists(t, filepath.Join(dir, "certs"))
 		})
 	}
 }
