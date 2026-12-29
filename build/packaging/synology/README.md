@@ -84,10 +84,10 @@ stored outside the data directory are unaffected.
 
 ## Optional remote agents
 
-Use a matching release that provisions a persistent enrollment signing key.
-The builder rejects older archives for remote enrollment. They can publish a
-gateway but cannot issue a usable signed agent bundle. Local-only packaging
-does not require the enrollment signer.
+Use a matching Compose release that provisions a persistent enrollment signing
+key through config-updater. For remote enrollment, the builder rejects archives
+that lack this setup or override the key file with an inline setting, even
+an empty one. It stops before writing the SPK. Local-only builds skip this check.
 
 For a site-specific SPK, add both `--agent-host monitor.example.com` and
 `--lan-ip 192.0.2.10` to the build command, substituting the DNS name and
