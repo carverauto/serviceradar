@@ -130,15 +130,43 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: NATS_ENABLED}
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_ENABLED, value: "true"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_URL}
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
           content:
             name: NATS_URL
             value: "tls://serviceradar-nats.serviceradar-test.svc.cluster.local:4222"
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: NATS_TLS}
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: NATS_TLS, value: "true"}
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: NATS_SERVER_NAME}
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: NATS_SERVER_NAME, value: "serviceradar-nats"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_CREDS_FILE}
+          any: true
+          count: 1
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: NATS_CREDS_FILE, value: "/etc/serviceradar/creds/core.creds"}
@@ -153,4 +181,8 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].env
           content: {name: EVENT_WRITER_NATS_TLS}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_WRITER_NATS_SERVER_NAME}
           any: true
