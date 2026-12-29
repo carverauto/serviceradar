@@ -3,10 +3,11 @@
 This website is built using [Docusaurus](https://docusaurus.io/), a modern static website generator.
 
 To search the public guides, select the magnifying glass in the navigation bar
-or press Ctrl+K (Cmd+K on Mac). Type a keyword or command, then use the up and
-down arrow keys to select a result. Press Enter to open the matching section
-or Esc to close search. The browser loads the index when you first open search
-and processes queries locally.
+or press Ctrl+K (Cmd+K on Mac). Type a keyword or command, then select a guide
+or section by clicking or tapping a result. With a keyboard, use the up and
+down arrow keys to highlight a result and press Enter to open it. Press Esc
+to close search. The browser loads the index when you first open search and
+processes queries locally.
 
 ### Installation
 
