@@ -390,6 +390,9 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm do
     """
   end
 
-  def path_text(paths) when is_list(paths), do: Enum.join(paths, ", ")
+  def path_text(paths) when is_list(paths), do: paths |> Enum.join(", ") |> strip_line_breaks()
+  def path_text(text) when is_binary(text), do: strip_line_breaks(text)
   def path_text(text), do: text
+
+  defp strip_line_breaks(text), do: String.replace(text, ["\r", "\n"], "")
 end
