@@ -225,4 +225,35 @@ git add addons/workload-identity/addon.yaml rust/workload-identity/src/main.rs
 git commit -qm "introduce workload-identity add-on"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 
+# Direct JetStream output links both libraries. Start each comparison at the
+# last successful bump so it cannot hide the next missing version change.
+otel_manifest=addons/otel-collector/addon.yaml
+patch=0
+for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats_stream.rs; do
+  publisher_base="$(git rev-parse HEAD)"
+  mkdir -p "$(dirname "${source}")"
+  printf 'pub fn publish() {}\n' >"${source}"
+  git add "${source}"
+  git commit -qm "change OTEL publisher dependency"
+  expect_failure \
+    "otel-collector native add-on payload changed but ${otel_manifest} stayed at 0.1.${patch}" \
+    scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD
+
+  patch=$((patch + 1))
+  printf 'version: 0.1.%s\n' "${patch}" >"${otel_manifest}"
+  git add "${otel_manifest}"
+  git commit -qm "version the updated OTEL collector"
+  scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD >/dev/null
+done
+
+tests_base="$(git rev-parse HEAD)"
+mkdir -p rust/jetstream-push/tests rust/jetstream-push/benches
+for source in rust/jetstream-push/tests/protocol.rs rust/jetstream-push/benches/publish.rs \
+    rust/cert-policy/src/tests.rs rust/cert-policy/src/nats_stream_tests.rs; do
+  printf 'fn check() {}\n' >"${source}"
+  git add "${source}"
+done
+git commit -qm "exercise publisher without changing the runtime"
+scripts/check-native-addon-version-bumps.sh "${tests_base}" HEAD >/dev/null
+
 echo "native add-on version gate tests passed"

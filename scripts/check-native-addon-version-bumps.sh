@@ -76,27 +76,6 @@ version_from_yaml() {
     }' <<<"${content}"
 }
 
-version_from_toml() {
-  local ref="$1" path="$2" content
-  if ! content="$(git_show_optional "${ref}" "${path}")"; then
-    return 1
-  fi
-  if [[ -z "${content}" ]]; then
-    return 0
-  fi
-  awk -F= '
-      /^[[:space:]]*\[package\][[:space:]]*$/ { in_package=1; next }
-      /^[[:space:]]*\[/ && in_package { exit }
-      in_package && /^[[:space:]]*version[[:space:]]*=/ {
-        value=$2
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-        gsub(/^["'\'']|["'\'']$/, "", value)
-        print value
-        exit
-      }
-    ' <<<"${content}"
-}
-
 version_from_bazel_constant() {
   local ref="$1" path="$2" constant="$3" content
   if ! content="$(git_show_optional "${ref}" "${path}")"; then
@@ -147,24 +126,9 @@ manifest_path() {
   esac
 }
 
-# NOTE: there is deliberately no cargo_version_path().
-#
-# This gate used to require each Rust add-on's crate [package] version to mirror
-# addons/<id>/addon.yaml, and to require the vendor snapshot to record the resulting
-# Cargo.lock and Cargo.toml hashes. That coupling was inert and expensive:
-#
-#   * The crate version was decoration. These crates are binaries with no `publish` key
-#     that nothing in the workspace depends on as a library; Cargo only requires the field
-#     to be present. It reaches the generated vendor tree solely as alias labels
-#     (serviceradar-netprobe-<version>) pointing at packages crates_vendor never emits.
-#   * But mirroring it into Cargo.toml edited a manifest, which changed Cargo.lock, which
-#     invalidated the vendored tree's input index, whose documented fix rewrote 625 crate
-#     directories and discarded the Bazel cache
-#     for every Rust target, to restate a version that changed no third-party crate.
-#
-# addons/<id>/addon.yaml is now the single source of truth. bazel_version_path() below
-# still cross-checks the BUILD.bazel version constant, because that one genuinely stamps
-# the built binary and is Bazel-side, so keeping it in step costs nothing.
+# addon.yaml controls the release version. Changing Cargo.toml just to
+# mirror that version would invalidate the workspace vendor index and
+# Bazel cache. Check Bazel constants where they stamp the shipped binary.
 bazel_version_path() {
   case "$1" in
     netprobe) echo "rust/netprobe/BUILD.bazel" ;;
@@ -264,12 +228,12 @@ path_belongs_to_addon() {
       esac
       ;;
     otel-collector)
-      # rust/addon-sdk is compiled INTO this binary, so a change there changes
-      # the shipped artifact exactly as a change to the add-on's own crate does.
-      # Without it the gate has a false negative: SDK code that alters several
-      # add-ons at once, under unchanged versions for all of them.
+      # Direct JetStream output links the publisher and its managed TLS
+      # adapter. Include their runtime sources and build inputs.
       case "${path}" in
         addons/otel-collector/*|rust/otel-addon/*|rust/otel/*|rust/addon-sdk/*) return 0 ;;
+        rust/jetstream-push/src/*.rs|rust/jetstream-push/BUILD.bazel|rust/jetstream-push/Cargo.toml) return 0 ;;
+        rust/cert-policy/src/*.rs|rust/cert-policy/BUILD.bazel|rust/cert-policy/Cargo.toml) return 0 ;;
       esac
       ;;
   esac
@@ -286,6 +250,8 @@ path_is_test_only() {
   # unchanged. Production sources under src/ remain version-gated.
   case "${path}" in
     rust/*/src/tests/*|rust/*/tests/*) return 0 ;;
+    # Standalone #[cfg(test)] modules in the managed TLS adapter.
+    rust/cert-policy/src/tests.rs|rust/cert-policy/src/nats_stream_tests.rs|rust/cert-policy/src/nats_stream_limit_tests.rs) return 0 ;;
   esac
 
   return 1
