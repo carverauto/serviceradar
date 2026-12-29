@@ -322,6 +322,14 @@ impl ServerCertVerifier for PolicyVerifier {
     }
 }
 
+fn map_policy_path_io(error: std::io::Error) -> Box<dyn std::error::Error + Send + Sync> {
+    if error.kind() == std::io::ErrorKind::NotADirectory {
+        Error::InvalidConfig("certificate policy file must be a privileged regular file").into()
+    } else {
+        error.into()
+    }
+}
+
 pub(crate) fn read_privileged_json<T: DeserializeOwned>(
     path: &Path,
 ) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
@@ -340,8 +348,14 @@ pub(crate) fn read_privileged_json<T: DeserializeOwned>(
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        for ancestor in path.ancestors() {
-            let metadata = std::fs::metadata(ancestor)?;
+        for (index, ancestor) in path.ancestors().enumerate() {
+            let metadata = std::fs::metadata(ancestor).map_err(map_policy_path_io)?;
+            if (index == 0 && !metadata.is_file()) || (index > 0 && !metadata.is_dir()) {
+                return Err(Error::InvalidConfig(
+                    "certificate policy file must be a privileged regular file",
+                )
+                .into());
+            }
             if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
                 return Err(Error::InvalidConfig("certificate policy file and parents must be root-owned and not group/world writable").into());
             }
@@ -352,12 +366,12 @@ pub(crate) fn read_privileged_json<T: DeserializeOwned>(
         "managed certificate policy file ownership is unsupported on this platform",
     )
     .into());
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path).map_err(map_policy_path_io)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = file.metadata()?;
-        if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || !metadata.is_file() {
+        if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
             return Err(Error::InvalidConfig(
                 "certificate policy file must be a privileged regular file",
             )

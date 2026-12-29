@@ -362,7 +362,9 @@ async fn peer_tls_authorizes_publishing_peer_independently_of_control_peer() {
 #[test]
 fn managed_policy_rejects_untrusted_paths_without_retrying() {
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
     use std::path::Path;
+    use std::process::Command;
 
     let parent = tempfile::tempdir().unwrap();
     std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
@@ -373,6 +375,7 @@ fn managed_policy_rejects_untrusted_paths_without_retrying() {
         matches!(error.downcast_ref(), Some(crate::Error::InvalidConfig(_))),
         "{error}"
     );
+    assert!(error.to_string().contains("root-owned"), "{error}");
 
     let directory = crate::read_privileged_json::<serde_json::Value>(Path::new("/")).unwrap_err();
     assert!(
@@ -382,6 +385,44 @@ fn managed_policy_rejects_untrusted_paths_without_retrying() {
         ),
         "{directory}"
     );
+    assert!(
+        directory.to_string().contains("regular file"),
+        "{directory}"
+    );
+
+    let not_a_directory = nats::read_local_leaf_binding(&binding.join("child.json")).unwrap_err();
+    assert!(
+        matches!(
+            not_a_directory.downcast_ref(),
+            Some(crate::Error::InvalidConfig(_))
+        ),
+        "{not_a_directory}"
+    );
+    assert!(
+        not_a_directory.to_string().contains("regular file"),
+        "{not_a_directory}"
+    );
+
+    let socket_path = parent.path().join("policy.sock");
+    let _socket = UnixListener::bind(&socket_path).unwrap();
+    std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let socket = crate::read_privileged_json::<serde_json::Value>(&socket_path).unwrap_err();
+    assert!(
+        matches!(socket.downcast_ref(), Some(crate::Error::InvalidConfig(_))),
+        "{socket}"
+    );
+    assert!(socket.to_string().contains("regular file"), "{socket}");
+
+    let fifo_path = parent.path().join("policy.fifo");
+    let status = Command::new("mkfifo").arg(&fifo_path).status().unwrap();
+    assert!(status.success(), "mkfifo failed");
+    std::fs::set_permissions(&fifo_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let fifo = crate::read_privileged_json::<serde_json::Value>(&fifo_path).unwrap_err();
+    assert!(
+        matches!(fifo.downcast_ref(), Some(crate::Error::InvalidConfig(_))),
+        "{fifo}"
+    );
+    assert!(fifo.to_string().contains("regular file"), "{fifo}");
 
     let missing = nats::read_local_leaf_binding(&parent.path().join("missing.json")).unwrap_err();
     assert_eq!(

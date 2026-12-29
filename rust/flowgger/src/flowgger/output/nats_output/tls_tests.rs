@@ -147,6 +147,41 @@ nats_cert_policy_local_leaf_file = {binding:?}"#
             err.to_string().contains("invalid enrolled local leaf binding"),
             "{err}"
         );
+
+        let socket_path = privileged.path().join("policy.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let fifo_path = privileged.path().join("policy.fifo");
+        let fifo_status = Command::new("mkfifo").arg(&fifo_path).status().unwrap();
+        assert!(fifo_status.success(), "mkfifo failed");
+        for path in [&socket_path, &fifo_path] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let mut bad_cfg = unlimited.cfg.clone();
+            bad_cfg.cert_policy_file = Some(path.clone());
+            bad_cfg.cert_policy_local_leaf_file = None;
+            let err = timeout(
+                Duration::from_secs(3),
+                NATSPublisher { cfg: bad_cfg }.connect_with_retry(),
+            )
+            .await
+            .expect("non-regular policy path entered unlimited retry loop")
+            .err()
+            .expect("non-regular policy path must fail startup");
+            assert!(err.to_string().contains("regular file"), "{err}");
+        }
+
+        let mut not_dir_cfg = unlimited.cfg.clone();
+        not_dir_cfg.cert_policy_local_leaf_file = Some(policy.join("binding.json"));
+        let err = timeout(
+            Duration::from_secs(3),
+            NATSPublisher { cfg: not_dir_cfg }.connect_with_retry(),
+        )
+        .await
+        .expect("non-directory binding path entered unlimited retry loop")
+        .err()
+        .expect("non-directory binding path must fail startup");
+        assert!(err.to_string().contains("regular file"), "{err}");
+
         assert!(
             js.get_stream("SYNTHETIC_LOGS").await.is_err(),
             "static managed-policy error must not touch streams"
