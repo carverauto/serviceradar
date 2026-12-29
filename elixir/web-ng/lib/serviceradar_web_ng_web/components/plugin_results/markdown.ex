@@ -14,6 +14,15 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @list_prefix ~r/\A[ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/
   @leading_ws ~r/\A[ \t]++/
   @tag_start ~r/\A<[A-Za-z][A-Za-z0-9-]*+(?:\s|\/[A-Za-z_:]|\/?>)/
+  @tag_name ~r/\A<[A-Za-z][A-Za-z0-9-]*+/
+  @tag_attrs ~r"""
+  \A(?:(?:[ \t]++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
+    (?:[ \t]*+=[ \t]*+(?:"[^"]*+"|'[^']*+'|[^\s"'=<>`]++)|(?!\s*+=)))*+
+  """x
+  @tag_open_val ~r/\A(?:[ \t]++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+[ \t]*+=[ \t]*+(["'])?/
+  @tag_end ~r/\A[ \t]*+\/?>/
+  @tag_eq ~r/\A[ \t]*+=/
+  @tag_unquoted ~r/\A[^\s"'=<>`]++/
   @comment_closer ~r/-->/
   @cdata_closer ~r/\]\]>/
   @pi_closer ~r/\?>/
@@ -57,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   defp protect_source(content, code_lines) do
     prefix = unique_token_prefix(content, 0)
     state = %{code_lines: code_lines, prefix: prefix, tokens: %{}, missing: MapSet.new()}
-    {chunks, state} = scan_source(content, 1, true, {0, 0}, state, [])
+    {chunks, state} = scan_source(content, 1, true, {0, []}, state, [])
     {chunks |> Enum.reverse() |> IO.iodata_to_binary(), %{regex: ~r/#{prefix}\d+X/, entries: state.tokens}}
   end
 
@@ -90,7 +99,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   defp scan_source(rest, lnb, true, _ctx, state, acc) do
     if MapSet.member?(state.code_lines, lnb) do
       {line, sep, tail} = split_first_line(rest)
-      scan_source(tail, if(sep == "", do: lnb, else: lnb + 1), true, {0, 0}, state, [sep, line | acc])
+      scan_source(tail, if(sep == "", do: lnb, else: lnb + 1), true, {0, []}, state, [sep, line | acc])
     else
       {prefix_str, body, ctx} = parse_container_prefix(rest)
       scan_source(body, lnb, false, ctx, state, if(prefix_str == "", do: acc, else: [prefix_str | acc]))
@@ -100,7 +109,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   defp scan_source(<<"\\\\", t::binary>>, l, false, c, s, a), do: scan_source(t, l, false, c, s, ["\\\\" | a])
   defp scan_source(<<"\\`", t::binary>>, l, false, c, s, a), do: scan_source(t, l, false, c, s, ["\\`" | a])
   defp scan_source(<<"\\", t::binary>>, l, false, c, s, a), do: scan_source(t, l, false, c, s, ["\\" | a])
-  defp scan_source(<<"\n", t::binary>>, l, false, _c, s, a), do: scan_source(t, l + 1, true, {0, 0}, s, ["\n" | a])
+  defp scan_source(<<"\n", t::binary>>, l, false, _c, s, a), do: scan_source(t, l + 1, true, {0, []}, s, ["\n" | a])
 
   defp scan_source(<<"`", _::binary>> = rest, lnb, false, ctx, state, acc) do
     chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
@@ -197,28 +206,89 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
 
   defp match_quoted_open_tag(rest, ctx) do
     {first_line, sep, tail} = split_first_line(rest)
-    segments = collect_quote_tag_lines(tail, ctx, [{sep, 0}, {first_line, 0}])
-    stripped = segments |> Enum.map(&elem(&1, 0)) |> IO.iodata_to_binary()
+    tag_name = run_match(@tag_name, first_line)
 
-    case run_match(@html_open_tag, stripped) do
-      nil -> nil
-      match -> binary_part(rest, 0, map_stripped_length(segments, byte_size(match), 0))
+    with state when state != :invalid <- advance_tag_line(drop_prefix(first_line, tag_name), :need_sep),
+         {:ok, segments} <- collect_quote_tag_lines(tail, ctx, state, [{sep, 0}, {first_line, 0}]),
+         stripped = segments |> Enum.map(&elem(&1, 0)) |> IO.iodata_to_binary(),
+         match when is_binary(match) <- run_match(@html_open_tag, stripped) do
+      binary_part(rest, 0, map_stripped_length(segments, byte_size(match), 0))
+    else
+      _ -> nil
     end
   end
 
-  defp collect_quote_tag_lines("", _ctx, acc), do: Enum.reverse(acc)
+  defp collect_quote_tag_lines("", _ctx, _state, _acc), do: :none
 
-  defp collect_quote_tag_lines(rest, ctx, acc) do
+  defp collect_quote_tag_lines(rest, ctx, state, acc) do
     {line, sep, tail} = split_first_line(rest)
     {prefix, body, _q} = strip_continuation_prefix(line, ctx)
 
     if String.trim(body) == "" do
-      Enum.reverse(acc)
+      :none
     else
       acc = [{body, byte_size(prefix)} | acc]
-      if sep == "", do: Enum.reverse(acc), else: collect_quote_tag_lines(tail, ctx, [{sep, 0} | acc])
+
+      case advance_tag_line(body, state) do
+        :done -> {:ok, Enum.reverse(acc)}
+        :invalid -> :none
+        _ when sep == "" -> :none
+        next_state -> collect_quote_tag_lines(tail, ctx, next_state, [{sep, 0} | acc])
+      end
     end
   end
+
+  defp advance_tag_line(bin, {:quote, delim}) do
+    case :binary.match(bin, delim) do
+      {pos, 1} -> advance_tag_line(drop_prefix(bin, pos + 1), :need_sep)
+      :nomatch -> {:quote, delim}
+    end
+  end
+
+  defp advance_tag_line(bin, :after_ws), do: advance_tag_line(" " <> bin, :need_sep)
+
+  defp advance_tag_line(bin, :after_name) do
+    case run_match(@tag_eq, bin) do
+      eq when is_binary(eq) -> advance_tag_line(drop_prefix(bin, eq), :before_val)
+      nil -> advance_tag_line(" " <> bin, :need_sep)
+    end
+  end
+
+  defp advance_tag_line(bin, :before_val) do
+    case drop_prefix(bin, run_match(@leading_ws, bin) || "") do
+      "" -> :before_val
+      <<"\"", tail::binary>> -> advance_tag_line(tail, {:quote, "\""})
+      <<"'", tail::binary>> -> advance_tag_line(tail, {:quote, "'"})
+      trimmed -> advance_unquoted(trimmed)
+    end
+  end
+
+  defp advance_tag_line(bin, :need_sep) do
+    attrs = run_match(@tag_attrs, bin)
+    rem = drop_prefix(bin, attrs)
+
+    cond do
+      Regex.match?(@tag_end, rem) ->
+        :done
+
+      String.trim(rem) == "" ->
+        if attrs == "" or String.ends_with?(attrs, ["\"", "'"]), do: :after_ws, else: :after_name
+
+      true ->
+        advance_open_val(Regex.run(@tag_open_val, rem), rem)
+    end
+  end
+
+  defp advance_unquoted(trimmed) do
+    case run_match(@tag_unquoted, trimmed) do
+      val when is_binary(val) -> advance_tag_line(drop_prefix(trimmed, val), :need_sep)
+      nil -> :invalid
+    end
+  end
+
+  defp advance_open_val([_, delim], _rem), do: {:quote, delim}
+  defp advance_open_val([full], rem) when byte_size(full) == byte_size(rem), do: :before_val
+  defp advance_open_val(_, _rem), do: :invalid
 
   defp map_stripped_length(_segments, 0, orig_len), do: orig_len
 
@@ -300,14 +370,14 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     {acc, state, false}
   end
 
-  defp shield_literal_part({line, _}, {acc, state, prev_blank?}, {_quotes, list_indent} = ctx) do
+  defp shield_literal_part({line, _}, {acc, state, prev_blank?}, ctx) do
     {container_prefix, body, _q} = strip_continuation_prefix(line, ctx)
 
     cond do
       String.trim(body) == "" ->
         {prepend_nonempty(acc, container_prefix), state, true}
 
-      prev_blank? and list_indent == 0 ->
+      prev_blank? ->
         {acc, state} = put_nonempty_literal(body, state, prepend_nonempty(acc, container_prefix))
         {acc, state, false}
 
@@ -331,46 +401,47 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   end
 
   defp parse_container_prefix(rest) do
-    {prefix, body, quotes, indent} = take_container_markers(rest, [], 0, 0)
-    {IO.iodata_to_binary(prefix), body, {quotes, indent}}
+    {prefix, body, quotes, steps} = take_container_markers(rest, [], 0, [])
+    {IO.iodata_to_binary(prefix), body, {quotes, Enum.reverse(steps)}}
   end
 
-  defp take_container_markers(rest, acc, quotes, indent) do
+  defp take_container_markers(rest, acc, quotes, steps) do
     case run_match(@quote_marker, rest) do
       marker when is_binary(marker) ->
-        take_container_markers(drop_prefix(rest, marker), [acc, marker], quotes + 1, indent)
-
-      nil when quotes == 0 ->
-        case run_match(@list_prefix, rest) do
-          marker when is_binary(marker) ->
-            next_indent = indent + byte_size(String.replace(marker, "\t", "    "))
-            take_container_markers(drop_prefix(rest, marker), [acc, marker], 0, next_indent)
-
-          nil ->
-            {acc, rest, 0, indent}
-        end
+        take_container_markers(drop_prefix(rest, marker), [acc, marker], quotes + 1, [:quote | steps])
 
       nil ->
-        {acc, rest, quotes, indent}
+        case run_match(@list_prefix, rest) do
+          marker when is_binary(marker) ->
+            width = byte_size(String.replace(marker, "\t", "    "))
+            take_container_markers(drop_prefix(rest, marker), [acc, marker], quotes, [width | steps])
+
+          nil ->
+            {acc, rest, quotes, steps}
+        end
     end
   end
 
-  defp strip_continuation_prefix(line, {quote_depth, list_indent}) do
-    {indent_io, after_indent} = take_spaces(line, list_indent, [])
-    {quote_io, body, q_count} = take_quote_markers(after_indent, quote_depth, [], 0)
-    {IO.iodata_to_binary([indent_io, quote_io]), body, q_count}
+  defp strip_continuation_prefix(line, {_quote_depth, steps}) do
+    {prefix_io, body, q_count} = take_continuation_steps(line, steps, [], 0)
+    {IO.iodata_to_binary(prefix_io), body, q_count}
   end
 
-  defp take_quote_markers(rest, 0, acc, depth), do: {acc, rest, depth}
+  defp take_continuation_steps(rest, [], acc, depth), do: {acc, rest, depth}
 
-  defp take_quote_markers(rest, max_quotes, acc, depth) do
+  defp take_continuation_steps(rest, [:quote | steps], acc, depth) do
     case run_match(@quote_marker, rest) do
       marker when is_binary(marker) ->
-        take_quote_markers(drop_prefix(rest, marker), max_quotes - 1, [acc, marker], depth + 1)
+        take_continuation_steps(drop_prefix(rest, marker), steps, [acc, marker], depth + 1)
 
       nil ->
         {acc, rest, depth}
     end
+  end
+
+  defp take_continuation_steps(rest, [indent | steps], acc, depth) when is_integer(indent) do
+    {indent_io, after_indent} = take_spaces(rest, indent, [])
+    take_continuation_steps(after_indent, steps, [acc, indent_io], depth)
   end
 
   defp take_spaces(<<" ", tail::binary>>, rem, acc) when rem > 0, do: take_spaces(tail, rem - 1, [acc, " "])

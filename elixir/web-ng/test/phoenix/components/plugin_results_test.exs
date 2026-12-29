@@ -31,26 +31,22 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
 
   test "preserves Markdown structure and literal code text" do
     document =
-      LazyHTML.from_fragment(
-        render_component(&PluginResults.markdown/1, %{
-          content: """
-          # Release notes
+      render_md("""
+      # Release notes
 
-          `a < b && c`
+      `a < b && c`
 
-          ```
-          a > b & d
-          &lt; stays literal
-          ```
+      ```
+      a > b & d
+      &lt; stays literal
+      ```
 
-              a < b && c
+          a < b && c
 
-          > Warning
+      > Warning
 
-          [Details](https://example.com/notes?a=1&b=2)
-          """
-        })
-      )
+      [Details](https://example.com/notes?a=1&b=2)
+      """)
 
     assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Release notes"
     assert document |> LazyHTML.query("p > code") |> LazyHTML.text() == "a < b && c"
@@ -61,29 +57,24 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
            ]
 
     assert document |> LazyHTML.query("blockquote p") |> LazyHTML.text() == "Warning"
-
-    assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
-             "https://example.com/notes?a=1&b=2"
-           ]
+    assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.com/notes?a=1&b=2"]
   end
 
   test "renders release notes without loading a native Markdown library" do
     assert :code.which(MDExNative.Native) == :non_existing
 
-    content = """
-    ~~old~~
-    <https://example.org/notes>
-
-    - [x] ready
-    - [ ] pending
-
-    | Name | State |
-    | ---- | ----- |
-    | Agent | Ready |
-    """
-
     document =
-      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+      render_md("""
+      ~~old~~
+      <https://example.org/notes>
+
+      - [x] ready
+      - [ ] pending
+
+      | Name | State |
+      | ---- | ----- |
+      | Agent | Ready |
+      """)
 
     assert LazyHTML.text(LazyHTML.query(document, "del")) == "old"
     assert LazyHTML.attribute(LazyHTML.query(document, "a"), "href") == ["https://example.org/notes"]
@@ -220,21 +211,19 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   end
 
   test "renders checkboxes for both tight and loose task lists" do
-    content = """
-    - [X] **tight done**
-    - [ ] tight pending
-
-    ---
-
-    - [x] loose ready
-
-      Extra detail.
-
-    - [ ] loose pending
-    """
-
     document =
-      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+      render_md("""
+      - [X] **tight done**
+      - [ ] tight pending
+
+      ---
+
+      - [x] loose ready
+
+        Extra detail.
+
+      - [ ] loose pending
+      """)
 
     assert [_] = Enum.to_list(LazyHTML.query(document, "li > input[type='checkbox'][disabled][checked]"))
     assert [_] = Enum.to_list(LazyHTML.query(document, "li > input[type='checkbox'][disabled]:not([checked])"))
@@ -252,23 +241,21 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   end
 
   test "preserves numeric start attribute on ordered lists while stripping invalid attributes" do
-    content = """
-    3. Restart the agent
-    4. Verify status
-
-    ---
-
-    1. First step
-    2. Second step
-
-    ---
-
-    1. Hardened step
-    {: start="bad" onclick="alert(1)"}
-    """
-
     document =
-      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+      render_md("""
+      3. Restart the agent
+      4. Verify status
+
+      ---
+
+      1. First step
+      2. Second step
+
+      ---
+
+      1. Hardened step
+      {: start="bad" onclick="alert(1)"}
+      """)
 
     lists = Enum.to_list(LazyHTML.query(document, "ol"))
     assert length(lists) == 3
@@ -288,14 +275,12 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   end
 
   test "escapes raw HTML in Markdown content" do
-    content = """
-    <script>alert(1)</script>
-
-    <img src='icon.svg' onerror='fallback()'>
-    """
-
     document =
-      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+      render_md("""
+      <script>alert(1)</script>
+
+      <img src='icon.svg' onerror='fallback()'>
+      """)
 
     assert Enum.empty?(LazyHTML.query(document, "script, img, [onerror]"))
     assert LazyHTML.text(document) =~ "<script>alert(1)</script>"
@@ -308,10 +293,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
           "<a href='javascript:alert(1)' onclick='fallback()'>Example</a>",
           "href='notes' src='icon.svg' onload='ready()'"
         ] do
-      content = "`#{literal}`\n\n```\n#{literal}\n```\n\n    #{literal}\n"
-
-      document =
-        LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+      document = render_md("`#{literal}`\n\n```\n#{literal}\n```\n\n    #{literal}\n")
 
       assert document
              |> LazyHTML.query("code")
@@ -320,26 +302,12 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     end
 
     prose = "Use href='notes' src='icon.svg' onload='ready()' as an example."
-
-    document =
-      LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: prose}))
-
-    assert document |> LazyHTML.query("p") |> LazyHTML.text() == prose
+    assert prose |> render_md() |> LazyHTML.query("p") |> LazyHTML.text() == prose
 
     title = "href='notes' src='icon.svg' onerror='fallback()'"
-
-    document =
-      LazyHTML.from_fragment(
-        render_component(&PluginResults.markdown/1, %{
-          content: "[Details](https://example.com/notes \"#{title}\")"
-        })
-      )
-
+    document = render_md("[Details](https://example.com/notes \"#{title}\")")
     assert document |> LazyHTML.query("a") |> LazyHTML.attribute("title") == [title]
-
-    assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
-             "https://example.com/notes"
-           ]
+    assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.com/notes"]
   end
 
   test "sanitizes javascript links in markdown widget content" do
@@ -457,6 +425,17 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
       - > > <span
         > > title="![nested](/nested.svg)">Deep</span>
 
+    > - > <span
+    > > title="![alt-compact](/alt-compact.svg)">AltCompact</span>
+
+    > 1. > <span
+    >    > title="![alt-ordered](/alt-ordered.svg)">AltOrdered</span>
+
+    > <span
+    > title="a > b">First</span>
+    > <span
+    > title="![pair](/pair.svg)">Second</span>
+
     > <!-- note
     >
     > ![quoted](/quoted.svg)
@@ -494,6 +473,10 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
             ~s{title="![bullet](/bullet.svg)">Bullet</span>},
             ~s{title="[ordered](https://example.org/ordered)">Ordered</span>},
             ~s{title="![nested](/nested.svg)">Deep</span>},
+            ~s{title="![alt-compact](/alt-compact.svg)">AltCompact</span>},
+            ~s{title="![alt-ordered](/alt-ordered.svg)">AltOrdered</span>},
+            ~s{title="a > b">First</span>},
+            ~s{title="![pair](/pair.svg)">Second</span>},
             "![quoted](/quoted.svg)"
           ] do
         assert text =~ expected
@@ -547,13 +530,16 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     end
   end
 
+  defp render_md(content) do
+    LazyHTML.from_fragment(render_component(&PluginResults.markdown/1, %{content: content}))
+  end
+
   defp render_both(content) do
-    Enum.map(
-      [
-        render_component(&PluginResults.markdown/1, %{content: content}),
+    [
+      render_md(content),
+      LazyHTML.from_fragment(
         render_component(&PluginResults.plugin_results/1, %{display: [%{"widget" => "markdown", "content" => content}]})
-      ],
-      &LazyHTML.from_fragment/1
-    )
+      )
+    ]
   end
 end
