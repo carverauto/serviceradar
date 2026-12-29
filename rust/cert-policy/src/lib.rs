@@ -42,6 +42,8 @@ pub enum Error {
     InvalidSnapshot,
     #[error("certificate policy state is poisoned")]
     Poisoned,
+    #[error("{0}")]
+    InvalidConfig(&'static str),
 }
 
 #[derive(Debug, Default)]
@@ -328,7 +330,10 @@ pub(crate) fn read_privileged_json<T: DeserializeOwned>(
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))
     {
-        return Err("certificate policy path must be absolute without parent traversal".into());
+        return Err(Error::InvalidConfig(
+            "certificate policy path must be absolute without parent traversal",
+        )
+        .into());
     }
     // A root-owned file in a writable directory can be replaced. Require the
     // entire installation path to be controlled by the privileged host agent.
@@ -343,7 +348,10 @@ pub(crate) fn read_privileged_json<T: DeserializeOwned>(
         }
     }
     #[cfg(not(unix))]
-    return Err("managed certificate policy file ownership is unsupported on this platform".into());
+    return Err(Error::InvalidConfig(
+        "managed certificate policy file ownership is unsupported on this platform",
+    )
+    .into());
     let file = std::fs::File::open(path)?;
     #[cfg(unix)]
     {

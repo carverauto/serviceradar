@@ -11,14 +11,23 @@ fn validate_token(name: &str, value: &str) -> Result<(), WorkerConfigError> {
     Ok(())
 }
 
-fn validate_metadata(name: &str, value: &str) -> Result<(), WorkerConfigError> {
+fn validate_jetstream_name(name: &str, value: &str) -> Result<(), WorkerConfigError> {
     if value.is_empty() || value.len() > MAX_META_LEN {
         return Err(WorkerConfigError::Invalid(format!(
             "{name} must be 1..={MAX_META_LEN} bytes, got {} bytes",
             value.len()
         )));
     }
-    validate_token(name, value)
+    validate_token(name, value)?;
+    if value
+        .bytes()
+        .any(|byte| matches!(byte, b'.' | b'*' | b'>' | b'/' | b'\\'))
+    {
+        return Err(WorkerConfigError::Invalid(format!(
+            "{name} must not contain '.', '*', '>', '/', or '\\'"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) struct NATSPublisher {
@@ -43,9 +52,9 @@ impl NATSPublisher {
             ));
         }
         validate_token("output.nats_subject", &self.cfg.subject)?;
-        validate_metadata("output.nats_stream", &self.cfg.stream)?;
+        validate_jetstream_name("output.nats_stream", &self.cfg.stream)?;
         if let Some(domain) = &self.cfg.domain {
-            validate_metadata("output.nats_domain", domain)?;
+            validate_jetstream_name("output.nats_domain", domain)?;
         }
         if self.cfg.cert_policy_file.is_none() && self.cfg.cert_policy_local_leaf_file.is_some() {
             return Err(WorkerConfigError::Invalid(
@@ -168,7 +177,12 @@ impl NATSPublisher {
                         return Err(err);
                     }
 
-                    if matches!(err.downcast_ref(), Some(WorkerConfigError::Invalid(_))) {
+                    if matches!(err.downcast_ref(), Some(WorkerConfigError::Invalid(_)))
+                        || matches!(
+                            err.downcast_ref(),
+                            Some(serviceradar_cert_policy::Error::InvalidConfig(_))
+                        )
+                    {
                         return Err(err);
                     }
 

@@ -60,14 +60,26 @@ impl<'a> PushEndpoint<'a> {
             let server = raw
                 .parse::<ServerAddr>()
                 .map_err(|_| invalid("invalid NATS endpoint"))?;
-            if server.is_websocket() {
+            let url = server.clone().into_inner();
+            if !matches!(server.scheme(), "nats" | "tls") {
                 return Err(invalid("unsupported NATS URL scheme"));
             }
-            if server.host().is_empty() {
+            if server.has_user_pass() || !url.username().is_empty() || url.password().is_some() {
+                return Err(invalid(
+                    "NATS URL userinfo is unsupported; use a credentials file",
+                ));
+            }
+            if url.host_str().is_none_or(str::is_empty) {
                 return Err(invalid("empty host in NATS endpoint"));
             }
             if server.port() == 0 {
                 return Err(invalid("NATS destination port must be nonzero"));
+            }
+            if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some()
+            {
+                return Err(invalid(
+                    "NATS endpoint must not contain a path, query, or fragment",
+                ));
             }
             if (server.tls_required() || self.cert_file.is_some()) && self.ca_file.is_none() {
                 return Err(invalid("NATS TLS requested with no CA certificate"));
@@ -104,9 +116,19 @@ impl CheckedEndpoint<'_> {
             }
             _ => return Err(invalid("NATS control and publisher policies differ").into()),
         };
+        let urls = self
+            .servers
+            .iter()
+            .map(|server| {
+                let url = server.clone().into_inner();
+                let host = url.host_str().expect("validated non-empty NATS host");
+                format!("{}://{}:{}", server.scheme(), host, server.port())
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         let cfg = &self.config;
         let endpoints = parse_endpoint_specs(
-            cfg.url,
+            &urls,
             cfg.creds_file,
             false,
             false,
@@ -217,6 +239,14 @@ mod tests {
             (endpoint("tls://127.0.0.1:4222"), false, "no CA certificate"),
             (endpoint("nats://"), false, "empty host"),
             (endpoint("ws://127.0.0.1:4222"), false, "unsupported"),
+            (endpoint("http://127.0.0.1:4222"), false, "invalid NATS endpoint"),
+            (endpoint("nats://127.0.0.1/path"), false, "path, query, or fragment"),
+            (endpoint("nats://127.0.0.1:4222/path"), false, "path, query, or fragment"),
+            (endpoint("nats://127.0.0.1:4222//"), false, "path, query, or fragment"),
+            (endpoint("nats://127.0.0.1?foo=bar"), false, "path, query, or fragment"),
+            (endpoint("nats://127.0.0.1:4222?"), false, "path, query, or fragment"),
+            (endpoint("nats://127.0.0.1#frag"), false, "path, query, or fragment"),
+            (endpoint("127.0.0.1/path"), false, "path, query, or fragment"),
             (
                 PushEndpoint {
                     ca_file: Some(missing),
@@ -241,6 +271,43 @@ mod tests {
                 .expect("invalid settings accepted");
             assert!(matches!(err, WorkerConfigError::Invalid(_)), "{err:?}");
             assert!(err.to_string().contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn control_and_publisher_consume_equivalent_normalized_endpoints() {
+        for (raw, expected) in [
+            ("nats://127.0.0.1:4222/", vec![("127.0.0.1", 4222)]),
+            ("NATS://127.0.0.1:4222", vec![("127.0.0.1", 4222)]),
+            ("127.0.0.1", vec![("127.0.0.1", 4222)]),
+            ("nats://[::1]:4222", vec![("::1", 4222)]),
+            (
+                "nats://127.0.0.1:4222,nats://[::1]:4223",
+                vec![("127.0.0.1", 4222), ("::1", 4223)],
+            ),
+        ] {
+            let checked = endpoint(raw).validate(false).unwrap();
+            let opts = checked
+                .options("test", Duration::from_secs(1), None)
+                .unwrap();
+            let publisher: Vec<_> = opts
+                .endpoints
+                .iter()
+                .map(|ep| (ep.host.as_str(), ep.port))
+                .collect();
+            let control: Vec<_> = checked
+                .servers()
+                .iter()
+                .map(|server| {
+                    let host = server
+                        .host()
+                        .trim_start_matches('[')
+                        .trim_end_matches(']');
+                    (host, server.port())
+                })
+                .collect();
+            assert_eq!(control, expected, "{raw}");
+            assert_eq!(publisher, expected, "{raw}");
         }
     }
 }

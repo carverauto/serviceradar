@@ -165,10 +165,41 @@ authorization {
         cfg.stream = "bad stream".into()
     })
     .await;
+    for bad in [
+        "bad.stream",
+        "bad*stream",
+        "bad>stream",
+        "bad/stream",
+        "bad\\stream",
+    ] {
+        reject_config(url, "must not contain", |cfg| cfg.stream = bad.into()).await;
+    }
     reject_config(url, "1..=128", |cfg| cfg.domain = Some(String::new())).await;
     reject_config(url, "1..=128", |cfg| cfg.domain = Some(over_limit)).await;
     reject_config(url, "printable ASCII", |cfg| {
         cfg.domain = Some("bad domain".into())
+    })
+    .await;
+    for bad in [
+        "bad.domain",
+        "bad*domain",
+        "bad>domain",
+        "bad/domain",
+        "bad\\domain",
+    ] {
+        reject_config(url, "must not contain", |cfg| {
+            cfg.domain = Some(bad.into())
+        })
+        .await;
+    }
+    for suffix in ["/path", "?foo=bar", "#frag"] {
+        reject_config(url, "path, query, or fragment", |cfg| {
+            cfg.url = format!("{url}{suffix}")
+        })
+        .await;
+    }
+    reject_config(url, "invalid NATS endpoint", |cfg| {
+        cfg.url = url.replacen("nats://", "http://", 1)
     })
     .await;
     reject_config(url, "no CA certificate", |cfg| {
@@ -177,6 +208,14 @@ authorization {
     .await;
     reject_config(url, "managed NATS TLS requires a CA file", |cfg| {
         cfg.cert_policy_file = Some(PathBuf::from("/synthetic/absent/nats-policy.json"));
+    })
+    .await;
+    reject_config(url, "absolute without parent traversal", |cfg| {
+        let placeholder = Some(PathBuf::from("/synthetic/absent/file.pem"));
+        cfg.tls_ca = placeholder.clone();
+        cfg.tls_cert = placeholder.clone();
+        cfg.tls_key = placeholder;
+        cfg.cert_policy_file = Some(PathBuf::from("relative/nats-policy.json"));
     })
     .await;
     reject_config(url, "NATS USER JWT", |cfg| {

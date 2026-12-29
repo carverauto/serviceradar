@@ -653,10 +653,53 @@ async fn local_leaf_binding_rejects_another_endpoint_and_another_dns_name() {
     .await
     .err()
     .unwrap();
+    assert!(
+        matches!(error.downcast_ref(), Some(crate::Error::InvalidConfig(_))),
+        "{error:?}"
+    );
     assert_eq!(
         error.to_string(),
         "NATS endpoint differs from enrolled local leaf binding"
     );
+
+    for bad_binding in [
+        super::LocalLeafBinding {
+            version: 2,
+            endpoint: "tls://localhost:4222".into(),
+            server_dns_name: "enrolled-server.default.serviceradar".into(),
+        },
+        super::LocalLeafBinding {
+            version: 1,
+            endpoint: "tls://localhost:0".into(),
+            server_dns_name: "enrolled-server.default.serviceradar".into(),
+        },
+        super::LocalLeafBinding {
+            version: 1,
+            endpoint: "not a url".into(),
+            server_dns_name: "enrolled-server.default.serviceradar".into(),
+        },
+    ] {
+        let error = super::connect_managed(
+            ConnectOptions::new(),
+            "tls://localhost:4222",
+            super::ManagedPolicy {
+                store: Arc::new(Store::default()),
+                file: None,
+                local_leaf: Some(bad_binding),
+            },
+            missing,
+            missing,
+            missing,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            matches!(error.downcast_ref(), Some(crate::Error::InvalidConfig(_))),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), "invalid enrolled local leaf binding");
+    }
 }
 
 #[tokio::test]

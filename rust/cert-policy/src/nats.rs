@@ -153,32 +153,28 @@ pub async fn connect<A: ToServerAddrs>(
 ) -> Result<(Client, Option<Guard>)> {
     let Some(policy_file) = policy_file else {
         if local_leaf_file.is_some() {
-            return Err("local leaf binding requires a managed certificate policy file".into());
+            return Err(crate::Error::InvalidConfig(
+                "local leaf binding requires a managed certificate policy file",
+            )
+            .into());
         }
         return Ok((options.connect(addresses).await?, None));
     };
-    let ca_file = ca_file.ok_or("managed NATS TLS requires a CA file")?;
-    let cert_file = cert_file.ok_or("managed NATS TLS requires a client certificate")?;
-    let key_file = key_file.ok_or("managed NATS TLS requires a private key")?;
-    let local_leaf: Option<LocalLeafBinding> =
-        local_leaf_file.map(read_privileged_json).transpose()?;
-    let store = Arc::new(Store::default());
-    if local_leaf.is_some() {
-        store.restore_local(read_privileged_json(policy_file)?)?;
-    } else {
-        store.apply(read_privileged_json(policy_file)?)?;
-    }
-    connect_managed(
-        options,
+    let loaded = load_managed_policy(
         addresses,
-        ManagedPolicy {
-            store,
-            file: Some(policy_file.to_owned()),
-            local_leaf,
-        },
+        policy_file,
+        local_leaf_file,
         ca_file,
         cert_file,
         key_file,
+    )?;
+    connect_managed(
+        options,
+        loaded.addresses.as_slice(),
+        loaded.policy,
+        loaded.ca_file,
+        loaded.cert_file,
+        loaded.key_file,
     )
     .await
 }
@@ -218,38 +214,34 @@ pub fn managed_peer_tls<A: ToServerAddrs>(
 ) -> Result<Option<(Arc<ClientConfig>, PeerGuard)>> {
     let Some(policy_file) = policy_file else {
         if local_leaf_file.is_some() {
-            return Err("local leaf binding requires a managed certificate policy file".into());
+            return Err(crate::Error::InvalidConfig(
+                "local leaf binding requires a managed certificate policy file",
+            )
+            .into());
         }
         return Ok(None);
     };
-    let ca_file = ca_file.ok_or("managed NATS TLS requires a CA file")?;
-    let cert_file = cert_file.ok_or("managed NATS TLS requires a client certificate")?;
-    let key_file = key_file.ok_or("managed NATS TLS requires a private key")?;
-    let local_leaf: Option<LocalLeafBinding> =
-        local_leaf_file.map(read_privileged_json).transpose()?;
-    let addresses: Vec<_> = addresses.to_server_addrs()?.collect();
-    if let Some(binding) = &local_leaf {
-        binding.validate(&addresses)?;
-    }
-    let store = Arc::new(Store::default());
-    if local_leaf.is_some() {
-        store.restore_local(read_privileged_json(policy_file)?)?;
-    } else {
-        store.apply(read_privileged_json(policy_file)?)?;
-    }
-    let (tls, peer) = build_managed_client_config(
-        store.clone(),
-        local_leaf.as_ref(),
+    let loaded = load_managed_policy(
+        addresses,
+        policy_file,
+        local_leaf_file,
         ca_file,
         cert_file,
         key_file,
     )?;
+    let (tls, peer) = build_managed_client_config(
+        loaded.policy.store.clone(),
+        loaded.policy.local_leaf.as_ref(),
+        loaded.ca_file,
+        loaded.cert_file,
+        loaded.key_file,
+    )?;
     Ok(Some((
         tls,
         PeerGuard {
-            store,
+            store: loaded.policy.store,
             peer,
-            policy_file: Some(policy_file.to_owned()),
+            policy_file: loaded.policy.file,
         },
     )))
 }
@@ -272,6 +264,65 @@ pub fn managed_peer_tls_with_store(
     ))
 }
 
+struct LoadedManagedPolicy<'a> {
+    addresses: Vec<ServerAddr>,
+    policy: ManagedPolicy,
+    ca_file: &'a Path,
+    cert_file: &'a Path,
+    key_file: &'a Path,
+}
+
+fn read_local_leaf_binding(path: &Path) -> Result<LocalLeafBinding> {
+    read_privileged_json(path).map_err(|err| {
+        if err.is::<serde_json::Error>() {
+            crate::Error::InvalidConfig("invalid enrolled local leaf binding").into()
+        } else {
+            err
+        }
+    })
+}
+
+fn load_managed_policy<'a, A: ToServerAddrs>(
+    addresses: A,
+    policy_file: &Path,
+    local_leaf_file: Option<&Path>,
+    ca_file: Option<&'a Path>,
+    cert_file: Option<&'a Path>,
+    key_file: Option<&'a Path>,
+) -> Result<LoadedManagedPolicy<'a>> {
+    let ca_file = ca_file.ok_or(crate::Error::InvalidConfig(
+        "managed NATS TLS requires a CA file",
+    ))?;
+    let cert_file = cert_file.ok_or(crate::Error::InvalidConfig(
+        "managed NATS TLS requires a client certificate",
+    ))?;
+    let key_file = key_file.ok_or(crate::Error::InvalidConfig(
+        "managed NATS TLS requires a private key",
+    ))?;
+    let local_leaf = local_leaf_file.map(read_local_leaf_binding).transpose()?;
+    let addresses: Vec<_> = addresses.to_server_addrs()?.collect();
+    if let Some(binding) = &local_leaf {
+        binding.validate(&addresses)?;
+    }
+    let store = Arc::new(Store::default());
+    if local_leaf.is_some() {
+        store.restore_local(read_privileged_json(policy_file)?)?;
+    } else {
+        store.apply(read_privileged_json(policy_file)?)?;
+    }
+    Ok(LoadedManagedPolicy {
+        addresses,
+        policy: ManagedPolicy {
+            store,
+            file: Some(policy_file.to_owned()),
+            local_leaf,
+        },
+        ca_file,
+        cert_file,
+        key_file,
+    })
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalLeafBinding {
@@ -282,11 +333,15 @@ struct LocalLeafBinding {
 
 impl LocalLeafBinding {
     fn validate(&self, addresses: &[ServerAddr]) -> Result<()> {
-        let expected: ServerAddr = self.endpoint.parse()?;
+        let expected: ServerAddr = self
+            .endpoint
+            .parse()
+            .map_err(|_| crate::Error::InvalidConfig("invalid enrolled local leaf binding"))?;
         let endpoint = expected.clone().into_inner();
         if self.version != 1
             || expected.scheme() != "tls"
             || expected.host().is_empty()
+            || expected.port() == 0
             || expected.has_user_pass()
             || !matches!(endpoint.path(), "" | "/")
             || endpoint.query().is_some()
@@ -294,7 +349,7 @@ impl LocalLeafBinding {
             || !valid_dns_name(&self.server_dns_name)
             || addresses.len() != 1
         {
-            return Err("invalid enrolled local leaf binding".into());
+            return Err(crate::Error::InvalidConfig("invalid enrolled local leaf binding").into());
         }
         let address = &addresses[0];
         let url = address.clone().into_inner();
@@ -306,7 +361,10 @@ impl LocalLeafBinding {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err("NATS endpoint differs from enrolled local leaf binding".into());
+            return Err(crate::Error::InvalidConfig(
+                "NATS endpoint differs from enrolled local leaf binding",
+            )
+            .into());
         }
         Ok(())
     }

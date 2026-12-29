@@ -56,8 +56,9 @@ TLS requires `output.nats_tls_ca_file`. For authentication, use
 `output.nats_creds_file` or a client certificate and key. Managed certificate
 policy requires the CA file, `output.nats_tls_cert` and `output.nats_tls_key`.
 
-Use 1 to 128 printable ASCII characters without whitespace for
-`output.nats_stream` (default `events`) and, if set, `output.nats_domain`.
+Use 1 to 128 printable ASCII characters without whitespace or `.`, `*`, `>`,
+`/`, and `\` for `output.nats_stream` (default `events`) and, if set,
+`output.nats_domain`.
 Set `output.nats_threads` to a positive worker count (default `1`).
 Use nonnegative retry counts and delays. Zero connection attempts means
 unlimited retries. Set `output.nats_timeout` to a positive number of milliseconds (default
