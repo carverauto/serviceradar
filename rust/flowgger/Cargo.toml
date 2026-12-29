@@ -17,6 +17,7 @@ jetstream-push = { path = "../jetstream-push", optional = true }
 serviceradar-cert-policy = { path = "../cert-policy" }
 serviceradar-zen-normalize = { path = "../zen-normalize", optional = true }
 anyhow = { workspace = true }
+futures = { workspace = true, optional = true }
 async-nats = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 chrono = { workspace = true }
@@ -65,7 +66,7 @@ redis-input = ["redis"]
 kafka-output = ["kafka"]
 # Zen expressions operate on in-memory values. Only OTLP crosses NATS.
 nats-output = [
-    "async-nats", "serde_json", "dep:base64", "dep:prost",
+    "async-nats", "serde_json", "dep:base64", "dep:prost", "dep:futures",
     "dep:serviceradar-zen-normalize", "dep:jetstream-push",
     "serviceradar-cert-policy/jetstream-push",
 ]

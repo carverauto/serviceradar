@@ -7040,6 +7040,7 @@ dependencies = [
  "clap",
  "criterion",
  "flate2",
+ "futures",
  "glob",
  "hegeltest",
  "jetstream-push",

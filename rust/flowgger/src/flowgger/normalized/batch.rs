@@ -62,9 +62,12 @@ impl Batcher {
         });
         let closed = if belongs { None } else { self.flush() };
         let (open, _) = self.open.get_or_insert_with(|| {
+            // Reserve at most one burst, bounded by both batch limits.
+            // A larger permitted record is sent by itself.
+            let reserve = request.len().saturating_mul(limits.records.min(16));
             let batch = Batch {
                 ruleset: ruleset.to_owned(),
-                payload: Vec::with_capacity(limits.bytes.min(request.len() * 16)),
+                payload: Vec::with_capacity(reserve.min(limits.bytes).max(request.len())),
                 records: 0,
             };
             (batch, now + limits.age)

@@ -69,6 +69,7 @@ rust_library(
         "//rust/zen-normalize:zen_normalize",
         "@crates//:async-nats",
         "@crates//:base64",
+        "@crates//:futures",
         "@crates//:prost",
     ],
 )

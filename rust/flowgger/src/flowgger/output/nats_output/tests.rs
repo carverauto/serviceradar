@@ -164,3 +164,79 @@ nats_subject = "logs.normalized.trap"
     .unwrap();
     NATSOutput::new(&config);
 }
+
+#[tokio::test]
+async fn buffered_records_do_not_wait_for_thread_handoffs() {
+    let (tx, rx) = sync_channel(32);
+    for n in 0..32 {
+        tx.send(vec![n]).unwrap();
+    }
+    let mut input = receive_records(Arc::new(Mutex::new(rx))).unwrap();
+    for n in 0..32 {
+        tokio::select! {
+            biased;
+            item = input.recv() => assert_eq!(item, Some(Ok(vec![n]))),
+            _ = std::future::ready(()) => panic!("buffered record {n} was not ready"),
+        }
+    }
+    drop(tx);
+    assert_eq!(input.recv().await, None);
+}
+
+#[tokio::test]
+async fn cancelled_idle_read_keeps_the_next_record_in_order() {
+    let (tx, rx) = sync_channel(2);
+    let mut input = receive_records(Arc::new(Mutex::new(rx))).unwrap();
+    // An ACK or the batch age timer can win the select after a read started.
+    for _ in 0..3 {
+        tokio::select! {
+            biased;
+            item = input.recv() => panic!("idle input returned {item:?}"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    tx.send(vec![1]).unwrap();
+    tx.send(vec![2]).unwrap();
+    drop(tx);
+    timeout(Duration::from_secs(2), async {
+        assert_eq!(input.recv().await, Some(Ok(vec![1])));
+        assert_eq!(input.recv().await, Some(Ok(vec![2])));
+        assert_eq!(input.recv().await, None);
+    })
+    .await
+    .expect("input did not drain");
+}
+
+#[tokio::test]
+async fn workers_sharing_a_small_queue_drain_every_record_once() {
+    let (tx, rx) = sync_channel(2);
+    let queue = Arc::new(Mutex::new(rx));
+    let mut workers = tokio::task::JoinSet::new();
+    for _ in 0..3 {
+        let mut input = receive_records(Arc::clone(&queue)).unwrap();
+        workers.spawn(async move {
+            let mut ids = Vec::new();
+            while let Some(item) = input.recv().await {
+                ids.push(u16::from_be_bytes(item.unwrap().try_into().unwrap()));
+            }
+            ids
+        });
+    }
+    drop(queue);
+    let sender = thread::spawn(move || {
+        for id in 0..1024u16 {
+            tx.send(id.to_be_bytes().to_vec()).unwrap();
+        }
+    });
+    let mut ids = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        while let Some(result) = workers.join_next().await {
+            ids.extend(result.unwrap());
+        }
+    })
+    .await
+    .expect("shared input failed to drain when the sender closed");
+    sender.join().unwrap();
+    ids.sort_unstable();
+    assert_eq!(ids, (0..1024u16).collect::<Vec<_>>());
+}

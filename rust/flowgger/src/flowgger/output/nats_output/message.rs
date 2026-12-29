@@ -18,7 +18,10 @@ impl Message {
         prefix.copy_from_slice(PREFIX);
         ids.next_into(suffix.try_into().expect("32-byte ingress ID"));
         Self {
-            payload: batch.payload.into(),
+            // We always share ownership with the I/O thread and retain the
+            // original bytes for retries. Establish that owner once here.
+            // Bytes::from(Vec) defers allocation until first clone for a full Vec.
+            payload: Bytes::from_owner(batch.payload),
             ruleset: batch.ruleset,
             message_id,
         }

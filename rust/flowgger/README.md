@@ -55,8 +55,8 @@ verifies its own broker when managed certificate policy is active. Configure
 `output.nats_creds_file` for authentication. Inline URL credentials are
 unsupported.
 
-Retries retain the original message ID, payload and admission slot. Workers
-coordinate reconnects and drain pending publishes when the input queue closes.
+Retries retain the original message ID, payload and admission slot. Each worker
+coordinates reconnects and drains pending publishes when the input queue closes.
 Acknowledgments can arrive out of order. After a possible write, a retry must
 fit within the stream's duplicate window with time for a full publish timeout.
 Failures before a possible write follow the configured connection retry policy.
@@ -74,11 +74,12 @@ cargo run --release --features nats-output --example publish_window_bench -- \
     --window 1 --records 200000 --bytes 256
 ```
 
-The limits cover pending encoded payloads, not total process memory. Each worker
-also has a one-entry async queue, at most one record held by its blocking bridge,
-and at most one encoded record staged for byte admission. The upstream Flowgger
-record queue and client/TLS buffers have their own memory costs. One persistent
-bridge thread per worker keeps an idle synchronous queue off the Tokio runtime.
+The byte limit covers encoded payloads awaiting acknowledgment. Each worker
+can also hold one staged batch and an open batch. The upstream record queue,
+control connection and TLS buffers have separate memory costs. Workers read
+buffered records directly and poll pending publishes between reads. A dedicated
+thread handles a blocking read when the queue is empty or another worker holds
+it. Each worker can have only one such read outstanding.
 
 ## Normalized batches
 
@@ -87,8 +88,8 @@ The NATS output sends OTLP `ExportLogsServiceRequest` batches on
 message carries `Content-Type: application/x-protobuf`, `Nats-Msg-Id`,
 `Nats-Expected-Stream` and `Sr-Log-Schema: otlp-normalized-v1`. The publisher
 checks the stream and any configured `output.nats_domain` on acknowledgments.
-While the first rule bundle is loading,
-the built-in mapping supplies the columns and `Sr-Ruleset-Id` is absent.
+While the first rule bundle loads, the built-in mapping supplies the columns
+and `Sr-Ruleset-Id` is absent.
 Once rules are active, their digest identifies each batch. Changing the
 digest closes the current batch. `output.fields` supplies constant fields to
 rules. The transport supplies `_remote_addr`.

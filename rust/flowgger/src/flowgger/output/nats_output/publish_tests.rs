@@ -137,3 +137,27 @@ async fn invalid_publisher_settings_fail_before_stream_setup_with_unlimited_retr
     assert!(err.contains("userinfo"), "unexpected error: {err}");
     assert_eq!(js.query_account().await.unwrap().streams, 0);
 }
+
+#[test]
+fn a_single_record_batch_does_not_reserve_space_for_more_records() {
+    let single = batch();
+    assert_eq!(single.payload.capacity(), single.payload.len());
+}
+
+#[test]
+fn full_and_partially_filled_batches_share_one_owner_without_copying() {
+    let mut ids = IngressIdGenerator::new();
+    for spare in [0, 64] {
+        let mut batch = batch();
+        batch.payload.reserve_exact(spare);
+        let data = batch.payload.as_ptr();
+        let before = allocations::count();
+        let message = Message::new(batch, &mut ids);
+        let owned = allocations::count();
+        assert!(owned - before <= 1, "more than one owner allocation");
+        let retry = message.payload.clone();
+        assert_eq!(allocations::count(), owned);
+        assert_eq!(retry.as_ptr(), data);
+        assert_eq!(message.payload.as_ptr(), data);
+    }
+}
