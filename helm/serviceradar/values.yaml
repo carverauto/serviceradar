@@ -207,6 +207,8 @@ kv:
   trustDomain: ""
   certDir: /etc/serviceradar/certs
 natsCreds:
+  # Distinct core and platform identities require different NATS user JWTs
+  # and different user NKEY seeds. Both blocks must be present in each file.
   # Automatic generation bootstraps identities only on a fresh install.
   # Upgrades require a complete serviceradar-nats-creds Secret with distinct
   # core.creds and platform.creds values. Restore the Secret or provision

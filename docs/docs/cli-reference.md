@@ -13,10 +13,10 @@ NATS, and authenticating via device-code flow.
 
 ## Where the binary lives
 
-The CLI ships as the **`serviceradar-cli`** package and installs the binary at
-`/usr/local/bin/srctl`. In Kubernetes deployments it is available in
-the ServiceRadar **tools pod**. On standalone hosts (core, gateway, agent), it
-is installed alongside the service it administers.
+Both `serviceradar-agent` and the standalone `serviceradar-cli` package provide
+`/usr/local/bin/srctl`. Native collectors require a current version. If the
+agent is already installed, update it to get the latest `srctl`. In Kubernetes
+deployments the CLI is available in the ServiceRadar **tools pod**.
 
 > **Rename note:** the binary was renamed from `serviceradar-cli` to `srctl`.
 > The DEB/RPM packages and tools/config-updater images also provide a
@@ -155,13 +155,18 @@ package defaults, and restart the service yourself after enrollment.
 
 ### Enroll with a signed token
 
-The native collector command in Settings uses `srctl enroll` with a
-`collectorpkg-v2` token. Agents use an `edgepkg-v3` token.
+The native collector command in Settings uses the deployment's configured
+onboarding public key and checks for the selected systemd service before
+redeeming a `collectorpkg-v2` token. Copy the token separately and paste it
+at the prompt. The command contains no token and skips the prompt if
+`SERVICERADAR_DOWNLOAD_TOKEN` is nonempty. Agents use an `edgepkg-v3` token.
 
-Obtain the deployment's base64 Ed25519 onboarding public key from its
+To run `srctl` directly, obtain the deployment's base64 Ed25519 onboarding public key from its
 operator or the authenticated package creation response when provided.
 Pass it explicitly through sudo so srctl can verify the signed token.
 Use the HTTPS Core API URL for the deployment that issued the token.
+This example selects syslog. For another collector, substitute the
+[primary input filename](#install-an-extracted-collector-bundle).
 
 ```bash
 (
@@ -169,7 +174,8 @@ Use the HTTPS Core API URL for the deployment that issued the token.
   read -r -p "Trusted onboarding public key (base64) " onboarding_key || exit 1
   read -r -s -p "Single-use enrollment token " token || exit 1
   echo
-  sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY="$onboarding_key" /usr/local/bin/srctl enroll --core-url "$core_url" --token "$token"
+  sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY="$onboarding_key" \
+    /usr/local/bin/srctl enroll --core-url "$core_url" --config-file flowgger.toml --token "$token"
 )
 ```
 
@@ -226,8 +232,10 @@ Both enrollment paths use the same installer. For the log collector, it replaces
 `log-collector.toml` with a launcher that enables only the selected input
 and installs the matching `flowgger.toml` or `otel.toml`.
 
-`srctl` checks for local file conflicts. It installs `nats-collector.creds`
-in the credentials directory and sets mode `0600` on it and any bundled private key.
+`srctl` checks for local file conflicts and installs the bundle's `creds/nats.creds`
+as `nats-collector.creds` in the credentials directory. It updates references
+in the installed configuration, leaving the agent's credentials untouched.
+The collector credentials and any bundled private key have mode `0600`.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 
