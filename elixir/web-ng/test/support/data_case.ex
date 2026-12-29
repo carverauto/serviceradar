@@ -25,6 +25,7 @@ defmodule ServiceRadarWebNG.DataCase do
   use ExUnit.CaseTemplate
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias ServiceRadarWebNG.TestSupport.WebTestEnv
 
   using do
     quote do
@@ -74,6 +75,14 @@ defmodule ServiceRadarWebNG.DataCase do
     on_exit(fn -> Sandbox.stop_owner(pid) end)
 
     if shared? do
+      # Device detail loaders share this single connection. Cancelling a sibling
+      # mid-query at the batch deadline can disconnect the sandbox before the
+      # LiveView makes its next query.
+      WebTestEnv.put_env!(:device_task_max_concurrency, 1)
+
+      # Finish the audit outbox insert before this owner releases the checkout.
+      WebTestEnv.put_env!(:serviceradar_core, :audit_writer_async?, false)
+
       tasks = Code.ensure_loaded!(ServiceRadar.TestSupport.SandboxTasks)
       on_exit(&tasks.drain_dependency_dispatcher_tasks/0)
     end
