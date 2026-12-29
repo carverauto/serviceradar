@@ -50,12 +50,20 @@ the icon font or the Tailwind plugin.
 use ServiceRadarUI
 ```
 
-imports `ServiceRadarUI.Components`, `ServiceRadarUI.Shell`,
-`ServiceRadarUI.Charts` and `ServiceRadarUI.Maps`. Import one module
-when a name collides with your own `CoreComponents`.
+imports the [shared components, shell, charts and maps](lib/serviceradar_ui.ex).
+Import individual modules if names collide with your own `CoreComponents`.
 
-Every component takes a `:global` `rest` attribute. Pass `class` to add
-classes. Branding and navigation in the shell are slots:
+Pass `class` to add CSS classes. Components that declare `attr :rest, :global`
+also accept global HTML attributes.
+
+To draw an availability timeline, pass ordered segments to
+[`ServiceRadarUI.Charts.Uptime.uptime_bar/1`](lib/serviceradar_ui/charts/uptime.ex):
+
+```heex
+<.uptime_bar id="link-uptime" label="Link availability" segments={@segments} />
+```
+
+Branding and navigation in the shell are slots:
 
 ```heex
 <.skip_link />
@@ -132,8 +140,8 @@ LiveView can still patch the figure's data attributes.
 
 ## Example
 
-`example/` is a small Phoenix application that renders every component
-and hook under the strict CSP above. It is not part of the hex package.
+`example/` is a small Phoenix application that demonstrates components
+and hooks under the strict CSP above. It is not part of the hex package.
 
 ```sh
 cd example
