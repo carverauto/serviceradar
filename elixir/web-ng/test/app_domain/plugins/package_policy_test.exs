@@ -2,80 +2,35 @@ defmodule ServiceRadarWebNG.Plugins.PackagePolicyTest do
   use ServiceRadarWebNG.DataCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
-  alias ServiceRadar.Plugins.Plugin
+  import ServiceRadarWebNG.TestSupport.PluginPackageFixtures
+
+  alias ServiceRadar.Observability.StatefulAlertRule
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Observability.ContractRegistry
   alias ServiceRadarWebNG.Plugins
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.Plugins.UploadSignature
+  alias ServiceRadarWebNG.TestSupport.PluginPackageFixtures.GitHubClient
+  alias ServiceRadarWebNG.TestSupport.PublishedMessages
+
+  require Ash.Query
 
   @moduletag :web_ng_shared_fixture_db
 
-  @github_repo_url "https://github.com/example-org/http-check"
-  @github_wasm "github wasm payload"
-
-  defmodule GitHubClient do
-    @moduledoc false
-
-    alias ServiceRadarWebNG.Plugins.PackagePolicyTest
-
-    @sha String.duplicate("b", 40)
-
-    def fetch_body(url, opts), do: get(url, opts)
-
-    def get(url, _opts) do
-      cond do
-        String.contains?(url, "api.github.com/repos/example-org/http-check/commits/") ->
-          verification =
-            if Process.get(:github_commit_unsigned),
-              do: %{"verified" => false, "reason" => "unsigned"},
-              else: %{"verified" => true, "reason" => "valid", "signer" => %{"login" => "trusted-maintainer"}}
-
-          {:ok, %Req.Response{status: 200, body: %{"sha" => @sha, "commit" => %{"verification" => verification}}}}
-
-        String.contains?(url, "api.github.com/repos/example-org/http-check") ->
-          {:ok, %Req.Response{status: 200, body: %{"default_branch" => "main"}}}
-
-        String.ends_with?(url, "/#{@sha}/plugin.yaml") ->
-          {:ok, %Req.Response{status: 200, body: Jason.encode!(PackagePolicyTest.manifest())}}
-
-        String.ends_with?(url, "/#{@sha}/plugin.wasm") ->
-          {:ok, %Req.Response{status: 200, body: Process.get(:github_wasm, PackagePolicyTest.github_wasm())}}
-
-        true ->
-          {:ok, %Req.Response{status: 404, body: ""}}
-      end
-    end
-  end
-
-  @manifest %{
-    "id" => "http-check",
-    "name" => "HTTP Check",
-    "version" => "1.0.0",
-    "entrypoint" => "run_check",
-    "outputs" => "serviceradar.plugin_result.v1",
-    "capabilities" => ["submit_result"],
-    "resources" => %{
-      "requested_cpu_ms" => 1000,
-      "requested_memory_mb" => 64
-    },
-    "permissions" => %{"allowed_domains" => []}
-  }
-
-  def manifest, do: @manifest
-  def github_wasm, do: @github_wasm
+  @github_wasm github_wasm()
+  @manifest manifest()
 
   setup do
-    original_policy = Application.get_env(:serviceradar_web_ng, :plugin_verification)
+    original = Application.get_env(:serviceradar_web_ng, :plugin_verification)
+    on_exit(fn -> restore_env(:plugin_verification, original) end)
 
+    # Package approval and revocation enqueue registry reads. Drain them
+    # before DataCase returns this test's sandbox connection.
     on_exit(fn ->
-      if is_nil(original_policy) do
-        Application.delete_env(:serviceradar_web_ng, :plugin_verification)
-      else
-        Application.put_env(:serviceradar_web_ng, :plugin_verification, original_policy)
-      end
+      if registry = Process.whereis(ContractRegistry), do: :sys.get_state(registry, 30_000)
     end)
 
     :ok
@@ -467,12 +422,45 @@ defmodule ServiceRadarWebNG.Plugins.PackagePolicyTest do
     assert approved.status == :approved
   end
 
-  defp put_trusted_github_policy do
-    Application.put_env(:serviceradar_web_ng, :plugin_verification,
-      require_gpg_for_github: true,
-      allow_unsigned_uploads: true,
-      trusted_github_signers: ["trusted-maintainer"]
-    )
+  test "package approval proposes disabled rules and upgrades transfer ownership without resetting operator tuning" do
+    Application.put_env(:serviceradar_web_ng, :plugin_verification, allow_unsigned_uploads: true)
+    PublishedMessages.capture()
+    actor = admin_user_fixture()
+    scope = Scope.for_user(actor)
+    id = "synthetic-probe-" <> Ecto.UUID.generate()
+    name = "plugin:#{id}:fan-alert"
+
+    rules = fn ->
+      StatefulAlertRule
+      |> Ash.Query.filter(name == ^name)
+      |> Ash.read!(actor: actor)
+    end
+
+    assert {:ok, first} = Packages.create(alert_package(id, "1.0.0", 7), scope: scope)
+    assert [] == rules.()
+    assert {:ok, _} = Packages.approve(first.id, %{}, scope: scope)
+    assert [%{enabled: false, threshold: 7, window_seconds: 540, cooldown_seconds: 120} = rule] = rules.()
+    assert rule.plugin_package_id == first.id
+    assert rule.event["message"] == "Synthetic fan condition"
+    assert rule.match["metric_name"] == "synthetic.fan.trip"
+
+    rule
+    |> Ash.Changeset.for_update(:update, %{enabled: true, threshold: 11, cooldown_seconds: 420}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    assert {:ok, next} = Packages.create(alert_package(id, "1.1.0", 9), scope: scope)
+    assert {:ok, _} = Packages.approve(next.id, %{}, scope: scope)
+
+    assert [%{enabled: true, threshold: 11, cooldown_seconds: 420, description: "Synthetic fan 1.1.0"} = updated] =
+             rules.()
+
+    assert updated.id == rule.id
+    assert updated.plugin_package_id == next.id
+    assert {:ok, _} = Packages.revoke(first.id, %{denied_reason: "superseded"}, scope: scope)
+    assert [%{enabled: true}] = rules.()
+    assert {:ok, _} = Packages.revoke(next.id, %{denied_reason: "withdrawn"}, scope: scope)
+    assert [%{enabled: false, threshold: 11, cooldown_seconds: 420} = disabled] = rules.()
+    assert disabled.id == rule.id
   end
 
   defp verified_github_attrs do
@@ -483,68 +471,6 @@ defmodule ServiceRadarWebNG.Plugins.PackagePolicyTest do
       gpg_key_id: "trusted-maintainer",
       signature: %{"signer" => "trusted-maintainer"}
     }
-  end
-
-  defp github_import_attrs do
-    %{source_type: :github, source_repo_url: @github_repo_url, source_commit: ""}
-  end
-
-  defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
-  defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
-
-  defp use_test_storage do
-    original = Application.get_env(:serviceradar_web_ng, :plugin_storage)
-    store_name = :"sr_package_policy_test_#{System.unique_integer([:positive])}"
-
-    start_supervised!(%{
-      id: store_name,
-      start: {ServiceRadarWebNG.PluginStorageTestClient, :start_link, [store_name]}
-    })
-
-    Application.put_env(:serviceradar_web_ng, :plugin_storage,
-      backend: :jetstream,
-      jetstream_client: ServiceRadarWebNG.PluginStorageTestClient,
-      test_store: store_name
-    )
-
-    on_exit(fn ->
-      if is_nil(original) do
-        Application.delete_env(:serviceradar_web_ng, :plugin_storage)
-      else
-        Application.put_env(:serviceradar_web_ng, :plugin_storage, original)
-      end
-    end)
-  end
-
-  defp create_plugin do
-    Plugin
-    |> Ash.Changeset.for_create(
-      :create,
-      %{
-        plugin_id: "http-check",
-        name: "HTTP Check",
-        description: "Test plugin"
-      },
-      actor: system_actor()
-    )
-    |> Ash.create!()
-  end
-
-  defp create_package(attrs) do
-    defaults = %{
-      plugin_id: "http-check",
-      name: "HTTP Check",
-      version: "1.0.0",
-      entrypoint: "run_check",
-      outputs: "serviceradar.plugin_result.v1",
-      manifest: @manifest,
-      config_schema: %{},
-      signature: %{}
-    }
-
-    PluginPackage
-    |> Ash.Changeset.for_create(:create, Map.merge(defaults, attrs), actor: system_actor())
-    |> Ash.create!()
   end
 
   defp has_error?(%Ash.Error.Invalid{errors: errors}, field) do
