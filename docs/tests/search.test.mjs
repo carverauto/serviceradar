@@ -105,3 +105,22 @@ test('a matching guide wins ties with individual sections', () => {
 
   assert.equal(find('kite')[0].path, '/docs/kite-guide');
 });
+
+test('snippets prefer contiguous and whole-token matches over incidental substrings', () => {
+  const section = {path: '/docs/kites#trim', page: 'Kites', title: 'Trim'};
+  const find = createSearch([
+    {...section, body: 'Check flat seams and forest lines before testing.'},
+    {
+      ...section,
+      body: 'Keep the flat fabric smooth. '.repeat(12) + 'Hold the kite at-rest before launch.',
+    },
+  ]);
+
+  const phraseHits = find('kites at-rest');
+  assert.deepEqual(phraseHits.map((hit) => hit.path), [section.path]);
+  assert.match(phraseHits[0].snippet, /Hold the kite at-rest before launch\./);
+
+  const singleHits = find('at');
+  assert.deepEqual(singleHits.map((hit) => hit.path), [section.path]);
+  assert.match(singleHits[0].snippet, /Hold the kite at-rest before launch\./);
+});

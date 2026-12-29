@@ -23,22 +23,74 @@ function snippet(text, match) {
   return (start ? '…' : '') + excerpt + (text.length > start + 160 ? '…' : '');
 }
 
-function bestSnippet(passages, phrase, terms) {
-  let best = passages[0];
-  let offset = 0;
-  let count = 0;
-  for (const passage of passages) {
-    const exact = passage.body.indexOf(phrase);
-    if (exact !== -1) return snippet(passage.text, originalOffset(passage.text, exact));
+function boundarySpan(padded, words) {
+  for (let len = words.length; len > 0; len--) {
+    let prefix = -1;
+    for (let start = 0; start <= words.length - len; start++) {
+      const span = words.slice(start, start + len).join(' ');
+      const whole = padded.indexOf(` ${span} `);
+      if (whole !== -1) return {len, whole: 1, offset: whole};
+      if (prefix === -1) prefix = padded.indexOf(` ${span}`);
+    }
+    if (prefix !== -1) return {len, whole: 0, offset: prefix};
+  }
+  return {len: 0, whole: 0, offset: -1};
+}
 
-    const hits = terms.filter((term) => passage.body.includes(term));
-    if (hits.length > count) {
+function betterRank(candidate, current) {
+  for (let i = 0; i < candidate.length; i++) {
+    if (candidate[i] !== current[i]) return candidate[i] > current[i];
+  }
+  return false;
+}
+
+function bestSnippet(passages, phrase, terms) {
+  const words = phrase.split(' ');
+  let best = passages[0];
+  let bestOffset = 0;
+  let bestRank = [0, 0, 0, 0, 0];
+
+  for (const passage of passages) {
+    const padded = ` ${passage.body} `;
+    const span = boundarySpan(padded, words);
+    if (span.len === words.length && span.whole) {
+      return snippet(passage.text, originalOffset(passage.text, span.offset));
+    }
+
+    let wholeHits = 0;
+    let prefixHits = 0;
+    let subHits = 0;
+    let fallback = -1;
+    for (const term of terms) {
+      if (padded.includes(` ${term} `)) {
+        wholeHits++;
+        prefixHits++;
+        subHits++;
+      } else if (padded.includes(` ${term}`)) {
+        prefixHits++;
+        subHits++;
+      } else {
+        const hit = passage.body.indexOf(term);
+        if (hit !== -1) {
+          subHits++;
+          if (fallback === -1) fallback = hit;
+        }
+      }
+    }
+
+    const rank = [span.len, span.whole, wholeHits, prefixHits, subHits];
+    if (betterRank(rank, bestRank)) {
       best = passage;
-      count = hits.length;
-      offset = passage.body.indexOf(hits[0]);
+      bestRank = rank;
+      if (span.offset !== -1) {
+        bestOffset = span.offset;
+      } else {
+        const exact = passage.body.indexOf(phrase);
+        bestOffset = exact !== -1 ? exact : fallback;
+      }
     }
   }
-  return snippet(best.text, originalOffset(best.text, offset));
+  return snippet(best.text, originalOffset(best.text, bestOffset));
 }
 
 function sectionScore({title, slug, page, passages}, phrase, terms) {

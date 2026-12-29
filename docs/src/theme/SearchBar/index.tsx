@@ -132,7 +132,6 @@ export default function SearchBar() {
                 id={`docs-hit-${index}`}
                 tabIndex={-1}
                 aria-selected={selected === index}
-                onMouseMove={() => setSelected(index)}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(hit.path)}>
                 {hit.page !== hit.title && <small>{hit.page}</small>}
