@@ -155,7 +155,7 @@ func (p *PushLoop) buildSNMPDrainedResults(
 			if pointOID == "" {
 				pointOID = instanceOID(oidValue, point.OIDIndex)
 			}
-			ifIndex := ifIndexForSNMPPoint(pointOID, point.OIDIndex)
+			ifIndex := ifIndexForSNMPPoint(pointOID)
 
 			result := snmpMetricResult{
 				Target:                     targetName,
@@ -227,7 +227,7 @@ func instanceOID(configOID, index string) string {
 // Only an IF-MIB ifEntry or ifXEntry instance identifies an interface.
 // A walk index on a storage table, or a numeric GET suffix, does not.
 // RFC 2863 defines a single positive Integer32 index for both tables.
-func ifIndexForSNMPPoint(instance, walkIndex string) *int {
+func ifIndexForSNMPPoint(instance string) *int {
 	const (
 		ifEntry  = "1.3.6.1.2.1.2.2.1."
 		ifXEntry = "1.3.6.1.2.1.31.1.1.1."
@@ -243,7 +243,7 @@ func ifIndexForSNMPPoint(instance, walkIndex string) *int {
 		maxColumn = 19
 	}
 	column, index, found := strings.Cut(suffix, ".")
-	if !found || (walkIndex != "" && walkIndex != index) {
+	if !found {
 		return nil
 	}
 	col, err := strconv.ParseUint(column, 10, 8)

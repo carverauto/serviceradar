@@ -14,8 +14,10 @@ import (
 
 func TestSNMPDeviceRowIdentity(t *testing.T) {
 	const column = ".1.3.6.1.4.1.6574.2.1.1.6"
-	const ifIn = ".1.3.6.1.2.1.2.2.1.10"
-	const ifHC = ".1.3.6.1.2.1.31.1.1.1.6"
+	const ifEntry = ".1.3.6.1.2.1.2.2.1"
+	const ifXEntry = ".1.3.6.1.2.1.31.1.1.1"
+	const ifIn = ifEntry + ".10"
+	const ifHC = ifXEntry + ".6"
 	for _, tc := range []struct {
 		name, configured, measured, index, wantInstance, wantRow string
 		ifIndex                                                  int32
@@ -27,10 +29,15 @@ func TestSNMPDeviceRowIdentity(t *testing.T) {
 		{"similar composite", column, column + ".4.20", "4.20", column + ".4.20", "4.20", 0},
 		{"interface get", ifIn + ".7", "", "", ifIn + ".7", "", 7},
 		{"interface walk", ifIn, "", "7", ifIn + ".7", "", 7},
+		{"ifEntry table walk", ifEntry, ifIn + ".7", "10.7", ifIn + ".7", "", 7},
+		{"ifXEntry table walk", ifXEntry, ifHC + ".7", "6.7", ifHC + ".7", "", 7},
+		{"ifTable subtree walk", ".1.3.6.1.2.1.2.2", "", "1.10.7", ifIn + ".7", "", 7},
 		{"upgraded interface", ifIn, ifHC + ".7", "7", ifHC + ".7", "", 7},
 		{"largest index", ifHC, "", "2147483647", ifHC + ".2147483647", "", 2147483647},
 		{"oversized index", ifHC, "", "2147483648", ifHC + ".2147483648", "2147483648", 0},
+		{"zero interface index", ifIn + ".0", "", "", ifIn + ".0", "", 0},
 		{"unknown column", "1.3.6.1.2.1.2.2.1.29.3", "", "", "1.3.6.1.2.1.2.2.1.29.3", "", 0},
+		{"ifXEntry unknown column walk", ifXEntry, ifXEntry + ".20.7", "20.7", ifXEntry + ".20.7", "20.7", 0},
 		{"incomplete interface instance", ifIn, "", "", ifIn, "", 0},
 		{"invalid interface index", ifHC, "", "4.2", ifHC + ".4.2", "4.2", 0},
 	} {
