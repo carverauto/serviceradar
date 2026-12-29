@@ -9,8 +9,14 @@ need a repeatable way to configure one native host without enabling every agent.
 
 ## What Changes
 
-- Share the existing Host Health profile resource, policies, target validation
-  and configuration invalidation across the settings UI and JSON API.
+- Share the Host Health profile resource, policies, configuration invalidation,
+  compiler-parity target preview and enforceable `devices`-only target
+  validation across the settings UI and JSON API.
+- Reject target selectors whose restrictions the Sysmon compiler cannot enforce
+  (including wrong-entity queries, time-filtered or time-only selectors,
+  unsupported filters and empty previews) across preview, creation, selector
+  updates and enabling profiles, while preserving explicit `in:devices` solely
+  for deliberate fleet targeting.
 - Add list, show, create, patch, delete and read-only target preview under
   `/api/admin/sysmon-profiles`. Use the existing profile fields and actor.
 - Offer the same operations as `sysmon profile` in `serviceradar-cli` and
@@ -19,5 +25,7 @@ need a repeatable way to configure one native host without enabling every agent.
 ## Impact
 
 No schema, telemetry, collection default, agent override or enrollment changes.
-The API requires an updated server. Existing credentials and CLI grants retain
-their previous access.
+The API requires an updated server. Stricter `devices`-only target validation
+applies across both the API and settings UI for previews, new profiles,
+selector changes and enabling profiles; existing credentials and CLI grants
+retain their previous access.
