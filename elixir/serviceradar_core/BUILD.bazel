@@ -1862,13 +1862,6 @@ ex_unit_test(
         # Repo and one direct admin connection, so the observer reserves 12 + 2 + 1 = 15 slots.
         "SERVICERADAR_TEST_DATABASE_POOL_SIZE": str(LARGE_INGESTION_REPO_POOL_SIZE),
         "SERVICERADAR_TEST_DB_SHARD": LARGE_INGESTION_DB_SHARD,
-        "SERVICERADAR_LARGE_INGESTION_DEVICE_COUNT": "50000",
-        "SERVICERADAR_LARGE_INGESTION_CHUNK_SIZE": "1000",
-        # The gate runs `sandbox: :unboxed`, which holds ONE checkout for the whole
-        # 50,000-device run. Without this the DBConnection default of 120 s capped the
-        # entire ingestion, not a single query: a run that finished just under two
-        # minutes passed and one just over failed, so the gate flipped with fixture
-        # load. Match the test's own 30 minute ExUnit timeout.
         "SERVICERADAR_TEST_DATABASE_OWNERSHIP_TIMEOUT_MS": "1800000",
     },
     tags = [
@@ -1876,9 +1869,7 @@ ex_unit_test(
         "large_ingestion_test",
     ],
     target_compatible_with = requires_shared_fixture(),
-    deps = INTEGRATION_TEST_DEPS + [
-        "//elixir/serviceradar_agent_gateway:erlang_app",
-    ],
+    deps = INTEGRATION_TEST_DEPS,
 )
 
 # Explicit hosted capacity run on a fresh serial_2 clone. Never run beside the

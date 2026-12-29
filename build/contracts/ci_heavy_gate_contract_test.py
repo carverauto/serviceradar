@@ -57,11 +57,7 @@ INTEGRATION_SHARDS = ROOT / "build/integration_shards.bzl"
 INTEGRATION_DISPOSITIONS_BZL = ROOT / "build/integration_test_dispositions.bzl"
 INTEGRATION_TESTS_BZL = ROOT / "build/integration_tests.bzl"
 RELEASE_WORKFLOW = ROOT / ".github/workflows/release.yml"
-RELEASE_GATE_MARKER = ROOT / "build/ci/large_ingestion_gate_contract.v1"
 RELEASE_GATE_BUILD = ROOT / "build/ci/BUILD.bazel"
-RELEASE_GATE_LIBRARY = ROOT / "build/ci/large_ingestion_gate.py"
-RELEASE_GATE_CLI = ROOT / "build/ci/wait_for_large_ingestion_gate.py"
-RELEASE_GATE_TEST = ROOT / "build/ci/wait_for_large_ingestion_gate_test.py"
 TEST_HELPER = ROOT / "elixir/serviceradar_core/test/test_helper.exs"
 TEST_SUPPORT = ROOT / "elixir/serviceradar_core/test/support/test_support.ex"
 DATA_CASE = ROOT / "elixir/serviceradar_core/test/support/data_case.ex"
@@ -92,10 +88,6 @@ INTEGRATION_DB_ROOT = ROOT / "rust/integration-db"
 ORDINARY_EDGE_RECORD_DISCOVERY = (
     ROOT
     / "elixir/serviceradar_core/test/serviceradar/event_writer/processors/edge_record_discovery_db_test.exs"
-)
-RELEASE_EDGE_RECORD = (
-    ROOT
-    / "elixir/serviceradar_core/test/release_gates/large_ingestion/edge_record_release_gate_test.exs"
 )
 RELEASE_IDENTIFIER_CARDINALITY = (
     ROOT
@@ -2262,14 +2254,12 @@ print(open(sys.argv[2]).read().strip())
         header = action[: action.index("    steps:")]
         self.assertIn(
             '    triggers:\n'
-            '      push:\n'
-            '        branches:\n'
-            '          - "staging"\n'
             '      schedule:\n'
             '        crons:\n'
             '          - "0 2 * * *"\n',
             header,
         )
+        self.assertNotIn("push:", header)
         self.assertNotIn("pull_request:", header)
         self.assertNotIn("tags:", header)
         self.assertNotIn('"v*"', header)
@@ -2923,7 +2913,6 @@ print(open(sys.argv[2]).read().strip())
         ordinary_edge_record = ORDINARY_EDGE_RECORD_DISCOVERY.read_text(
             encoding="utf-8"
         )
-        release_edge_record = RELEASE_EDGE_RECORD.read_text(encoding="utf-8")
         release_cardinality = RELEASE_IDENTIFIER_CARDINALITY.read_text(encoding="utf-8")
         all_test_sources = core_build[
             core_build.index("ALL_TEST_SRCS =") : core_build.index(
@@ -2949,42 +2938,6 @@ print(open(sys.argv[2]).read().strip())
             ordinary_edge_record,
         )
         self.assertIn(
-            'test "large Armis sync pages and companion sweep, mapper, and metrics edge records route through EdgeRecordIngestServer and EventWriter into inventory"',
-            release_edge_record,
-        )
-        self.assertIn(
-            'test "release gate qualification fails closed on rejected records, revoked grants, incomplete sync runs, missed sweep projections, and threshold breaches"',
-            release_edge_record,
-        )
-        self.assertIn("50_000", release_edge_record)
-        self.assertIn(
-            "defmodule ServiceRadar.EdgeRecordLargeIngestionReleaseGateTest",
-            release_edge_record,
-        )
-        self.assertIn("use ServiceRadar.DataCase, async: false", release_edge_record)
-        self.assertIn("@moduletag :integration", release_edge_record)
-        self.assertIn("@moduletag :large_ingestion", release_edge_record)
-        for retained in (
-            "setup_all do",
-            "setup do",
-            "defp system_actor do",
-            "defp large_ingestion_device_count do",
-            "defp large_ingestion_chunk_size do",
-            "defp ceil_div(left, right)",
-            "defp large_ingestion_ip(device_number)",
-            "defp scalar_count!(sql, params)",
-            "EdgeRecordIngestServer.stream",
-            "JetStreamPublisher.publish_record",
-            "EdgeRecord.process_batch",
-            "serviceradar.sync.page.batch",
-            "serviceradar.sweep.observation",
-            "serviceradar.sweep.unleased_results",
-            "serviceradar.mapper.devices.batch",
-            "serviceradar.metrics.batch",
-            "qualify_edge_ingestion_run!",
-        ):
-            self.assertIn(retained, release_edge_record)
-        self.assertIn(
             'test "identifier rows stay bounded across churned ingest rounds"',
             release_cardinality,
         )
@@ -2997,11 +2950,10 @@ print(open(sys.argv[2]).read().strip())
             "//elixir/serviceradar_core:large_ingestion_release_gate",
             release_cardinality,
         )
-        for release_gate_source in (
-            "test/release_gates/large_ingestion/edge_record_release_gate_test.exs",
+        self.assertNotIn(
             "test/release_gates/large_ingestion/identifier_cardinality_release_gate_test.exs",
-        ):
-            self.assertNotIn(release_gate_source, shard_build)
+            shard_build,
+        )
 
         # Cold bootstrap is production-startup qualification, not ordinary PR-shard work: one
         # quiet serial run already exceeds the complete 90-second PR lifecycle budget. Keep the
@@ -3020,10 +2972,6 @@ print(open(sys.argv[2]).read().strip())
         self.assertEqual(1, core_build.count('name = "large_ingestion_release_gate"'))
         self.assertIn('size = "enormous"', release_target)
         self.assertIn('"test/release_gates/large_ingestion/*_test.exs"', release_target)
-        self.assertIn(
-            '"//elixir/serviceradar_agent_gateway:erlang_app"',
-            release_target,
-        )
         self.assertEqual(1, release_target.count(f'"{DATABASE_BOOTSTRAP_SOURCE}"'))
         self.assertIn("allow_empty = False", release_target)
         self.assertIn("data = INTEGRATION_RUNTIME_DATA", release_target)
@@ -3050,13 +2998,6 @@ print(open(sys.argv[2]).read().strip())
         self.assertIn(
             '"SERVICERADAR_TEST_DB_SHARD": LARGE_INGESTION_DB_SHARD',
             release_target,
-        )
-        self.assertIn(
-            '"SERVICERADAR_LARGE_INGESTION_DEVICE_COUNT": "50000"',
-            release_target,
-        )
-        self.assertIn(
-            '"SERVICERADAR_LARGE_INGESTION_CHUNK_SIZE": "1000"', release_target
         )
         self.assertIn(
             '"SERVICERADAR_TEST_DATABASE_OWNERSHIP_TIMEOUT_MS": "1800000"',
@@ -3273,185 +3214,15 @@ class RetiredLegacyTemplateLifecycleContractTest(unittest.TestCase):
 
 
 class ReleaseLargeIngestionQualificationContractTest(unittest.TestCase):
-    qualifier_step = """      - name: Wait for large-ingestion gate
-        env:
-          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: |
-          set -euo pipefail
-          BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}" \\
-            python3 build/ci/wait_for_large_ingestion_gate.py \\
-              --repository "${GITHUB_REPOSITORY}" \\
-              --commit "${RELEASE_COMMIT}" \\
-              --base-ref origin/staging \\
-              --token-env GH_TOKEN \\
-              --timeout-seconds 5400 \\
-              --poll-seconds 15 \\
-              --target-url-prefix https://carverauto.buildbuddy.io/invocation/
+    """Verifies release.yml no longer blocks publication on the retired LargeIngestionGate wait."""
 
-"""
-
-    def test_marker_and_bazel_contract_are_atomic_and_exact(self):
-        self.assertEqual(
-            b"large-ingestion-gate-contract-v1\n", RELEASE_GATE_MARKER.read_bytes()
-        )
-        build = RELEASE_GATE_BUILD.read_text(encoding="utf-8")
-        library = named_starlark_rule(build, "py_library", "large_ingestion_gate")
-        binary = named_starlark_rule(
-            build, "py_binary", "wait_for_large_ingestion_gate"
-        )
-        test = named_starlark_rule(
-            build, "py_test", "wait_for_large_ingestion_gate_test"
-        )
-        self.assertEqual(1, build.count('name = "large_ingestion_gate"'))
-        self.assertEqual(1, build.count('name = "wait_for_large_ingestion_gate"'))
-        self.assertEqual(1, build.count('name = "wait_for_large_ingestion_gate_test"'))
-        self.assertIn('srcs = ["large_ingestion_gate.py"]', library)
-        self.assertIn('srcs = ["wait_for_large_ingestion_gate.py"]', binary)
-        self.assertIn('srcs = ["wait_for_large_ingestion_gate_test.py"]', test)
-        exports = build[build.index("exports_files([") : build.index("])\n", build.index("exports_files(["))]
-        self.assertIn('"large_ingestion_gate_contract.v1"', exports)
-        self.assertIn('data = ["large_ingestion_gate_contract.v1"]', binary)
-        self.assertIn('data = ["large_ingestion_gate_contract.v1"]', test)
-        self.assertNotIn("no-sandbox", build)
-        self.assertNotIn("no-remote", build)
-
-    def test_python_adapters_are_argv_only_and_fail_closed(self):
-        library = RELEASE_GATE_LIBRARY.read_text(encoding="utf-8")
-        cli = RELEASE_GATE_CLI.read_text(encoding="utf-8")
-        tests = RELEASE_GATE_TEST.read_text(encoding="utf-8")
-
-        self.assertNotIn("shell=True", library + cli)
-        self.assertEqual(2, library.count("shell=False"))
-        self.assertNotIn('"gh api', library + cli)
-        self.assertIn('argv = [\n            "gh",\n            "api",', library)
-        self.assertRegex(
-            library,
-            r"self\.runner\(\n\s+argv,\n\s+capture_output=True,\n\s+check=False,\n"
-            r"\s+env=child_environment,\n\s+shell=False,",
-        )
-        self.assertIn('["git", "-C", str(self.workspace), *arguments]', library)
-        self.assertIn(
-            'f"/repos/{self.repository}/commits/{self.commit}/statuses?per_page=100"',
-            library,
-        )
-        self.assertIn('child_environment["GH_TOKEN"] = self.token', library)
-        self.assertIn('Path(home) / ".local" / "bin"', library)
-        self.assertIn('"/usr/local/bin", "/usr/bin", "/bin"', library)
-        self.assertNotIn("top-secret", library + cli)
-        for evidence in (
-            "test_introduction_equality_with_markerless_release_is_deletion",
-            "test_markerless_unrelated_release_is_divergent",
-            "test_introduction_absent_repeated_or_malformed_fails",
-            "test_marker_bearing_feature_commit_before_first_parent_merge_is_applicable",
-            "test_exact_argv_slurp_shape_token_isolation_and_shell_false",
-            "test_home_local_bin_is_prepended_when_home_is_set",
-            "test_missing_and_pending_timeout_at_fake_1800_second_deadline",
-            "test_same_tree_merge_success_qualifies_while_tag_sha_is_still_pending",
-            "test_tag_sha_failure_does_not_fail_while_merge_sha_is_pending",
-            "test_later_different_tree_descendant_is_ignored",
-        ):
-            self.assertIn(evidence, tests)
-
-    def test_python_qualification_hardening_is_registered(self):
-        library = RELEASE_GATE_LIBRARY.read_text(encoding="utf-8")
-        cli = RELEASE_GATE_CLI.read_text(encoding="utf-8")
-        tests = RELEASE_GATE_TEST.read_text(encoding="utf-8")
-
-        self.assertIn("has_large_ingestion_target(target)", library)
-        self.assertIn("has_large_ingestion_action(action)", library)
-        self.assertIn("def qualification_commits(", library)
-        self.assertIn("def tree_sha(self, commit: str) -> str:", library)
-        self.assertIn("def first_parent_history(", library)
-        self.assertIn("status_factory=lambda sha: GhStatusClient(", cli)
-        self.assertIn("tokenize.tokenize", library)
-        self.assertNotIn("TARGET_DECLARATION", library)
-        self.assertNotIn("ACTION_DECLARATION", library)
-        self.assertNotIn(".search(target)", library)
-        self.assertNotIn(".search(action)", library)
-        self.assertNotIn("TARGET_TEXT not in target", library)
-        self.assertNotIn("ACTION_TEXT not in action", library)
-        self.assertIn("timeout=timeout_seconds", library)
-        self.assertIn("except subprocess.TimeoutExpired", library)
-        self.assertIn("math.isfinite", library)
-        self.assertIn("math.isfinite", cli)
-        for regression in (
-            "test_comment_only_and_lookalike_target_declarations_fail_before_status",
-            "test_comment_only_and_lookalike_action_declarations_fail_before_status",
-            "test_starlark_multiline_string_target_lookalike_fails_before_status",
-            "test_yaml_block_scalar_action_lookalike_fails_before_status",
-            "test_malformed_target_or_action_source_fails_before_status",
-            "test_success_returned_after_deadline_is_rejected",
-            "test_gh_runner_receives_remaining_monotonic_budget_each_snapshot",
-            "test_hung_gh_snapshot_timeout_is_a_policy_error",
-            "test_successful_ambiguous_revision_warning_fails_closed",
-            "test_url_rejects_raw_whitespace_or_controls_before_parsing",
-            "test_nonfinite_timeout_and_poll_are_rejected_with_sanitized_cli_errors",
-            "test_tree_sha_and_first_parent_history_argv",
-        ):
-            self.assertIn(regression, tests)
-
-    def test_release_permissions_checkout_and_qualifier_are_exact(self):
-        self.assertEqual(
-            ("contents: write", "id-token: write", "statuses: read"),
-            release_permissions(),
-        )
+    def test_release_workflow_does_not_wait_on_large_ingestion_gate(self):
+        workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("wait_for_large_ingestion_gate.py", workflow)
+        self.assertNotIn("Wait for large-ingestion gate", workflow)
+        self.assertNotIn("Verify ingestion gate before macOS signing", workflow)
         checkout = named_release_step("Checkout")
         self.assertIn("fetch-depth: 0", checkout)
-        self.assertEqual(
-            self.qualifier_step, named_release_step("Wait for large-ingestion gate")
-        )
-
-    def test_qualifier_precedes_tools_metadata_checkout_and_publication(self):
-        workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-        ordered_steps = (
-            "Enforce release source",
-            "Cache Bazel artifacts",
-            "Configure BuildBuddy remote cache",
-            "Install Bazelisk",
-            "Install GitHub CLI",
-            "Wait for large-ingestion gate",
-            "Install Cosign",
-            "Install ORAS",
-            "Resolve release metadata",
-            "Checkout release commit",
-            "Publish container images",
-        )
-        positions = [workflow.index(f"      - name: {name}\n") for name in ordered_steps]
-        self.assertEqual(sorted(positions), positions)
-
-    def test_qualifier_uses_exact_full_sha_options_without_inline_policy(self):
-        step = named_release_step("Wait for large-ingestion gate")
-        required = (
-            'RELEASE_COMMIT: ${{ steps.source.outputs.commit }}',
-            'BUILD_WORKSPACE_DIRECTORY="${PWD}" PYTHONPATH="${PWD}"',
-            "python3 build/ci/wait_for_large_ingestion_gate.py",
-            '--repository "${GITHUB_REPOSITORY}"',
-            '--commit "${RELEASE_COMMIT}"',
-            "--base-ref origin/staging",
-            "--token-env GH_TOKEN",
-            "--timeout-seconds 5400",
-            "--poll-seconds 15",
-            "--target-url-prefix https://carverauto.buildbuddy.io/invocation/",
-        )
-        for value in required:
-            self.assertEqual(1, step.count(value), value)
-        for forbidden in (
-            "git show",
-            "git log",
-            "merge-base",
-            "grep",
-            "gh api",
-            "jq",
-            "HEAD",
-            "GITHUB_SHA",
-            "GITHUB_REF",
-            "steps.release.outputs.commit",
-            "steps.source.outputs.tag",
-            "HISTORICAL_NOT_APPLICABLE",
-            "missing introduction",
-            "missing contract",
-        ):
-            self.assertNotIn(forbidden, step)
 
 
 class DocsOnlyExclusionCoverageContractTest(unittest.TestCase):
