@@ -235,7 +235,11 @@ quoted numbers matching the mapped type. Events accept plain strings, booleans
 and unsigned integers. Objects, arrays, nulls and escaped strings are unsupported.
 
 The collector publishes one Scan Activity (`6007`) for each completed probe,
-including negative results. Core caches valid replies and reports transport
+including negative results. Check `unmapped.supported_encodings` for the
+encodings the device advertised and `unmapped.has_proto` for PROTO support.
+The success message can mention PROTO even for a JSON-only device.
+
+Core caches valid replies and reports transport
 errors separately. A capability report describes the device. It does not
 confirm storage of the scan. Check the collector log for delivery failures.
 The CLI prints the report and returns a nonzero status for an unsupported
