@@ -614,25 +614,11 @@ func prefixesExceed(prefixes []netip.Prefix, limit uint64) bool {
 }
 
 // sweepNetworksForPrefixes writes a range's prefixes as sweeper CIDR entries.
-// The sweeper skips the first and last address of an IPv4 CIDR other than /32
-// as its network and broadcast address. A range lists every address it holds,
-// so each multi-address IPv4 prefix also gets its two ends as /32 entries, and
-// a /31, which the sweeper would expand to nothing, is written as two /32s.
 func sweepNetworksForPrefixes(prefixes []netip.Prefix) []string {
 	networks := make([]string, 0, len(prefixes))
 
 	for _, prefix := range prefixes {
-		if !prefix.Addr().Is4() || prefix.IsSingleIP() {
-			networks = append(networks, prefix.String())
-			continue
-		}
-
-		networks = append(networks, netip.PrefixFrom(prefix.Addr(), 32).String())
-		if prefix.Bits() < 31 {
-			networks = append(networks, prefix.String())
-		}
-
-		networks = append(networks, netip.PrefixFrom(prefixLastAddr(prefix), 32).String())
+		networks = append(networks, prefix.String())
 	}
 
 	return networks

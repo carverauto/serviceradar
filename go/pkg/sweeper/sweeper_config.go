@@ -636,7 +636,7 @@ func countTargetsForHostCount(hostCount int, ipv6 bool, sweepModes []models.Swee
 }
 
 func countCIDRHosts(cidr string) (int, error) {
-	ip, ipNet, err := net.ParseCIDR(cidr)
+	_, ipNet, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return 0, err
 	}
@@ -646,20 +646,7 @@ func countCIDRHosts(cidr string) (int, error) {
 		return 0, nil
 	}
 
-	hostBits := bits - ones
-	count := pow2Saturating(hostBits)
-
-	// Keep parity with scan.ExpandCIDR: for IPv4 CIDRs other than /32, network
-	// and broadcast addresses are skipped. This means /31 currently counts as 0.
-	if ip.To4() != nil && ones != 32 {
-		if count <= 2 {
-			return 0, nil
-		}
-
-		count -= 2
-	}
-
-	return count, nil
+	return pow2Saturating(bits - ones), nil
 }
 
 func pow2Saturating(exp int) int {

@@ -198,44 +198,6 @@ func (e *DiscoveryEngine) collectIPsFromRange(ip net.IP, ipNet *net.IPNet, hostB
 	return targets
 }
 
-// filterNetworkAndBroadcast removes network and broadcast addresses from the targets
-func filterNetworkAndBroadcast(targets []string, ip net.IP, ipNet *net.IPNet) []string {
-	ipv4 := ip.To4()
-	if ipv4 == nil {
-		return targets
-	}
-
-	mask := ipNet.Mask
-	if len(mask) != net.IPv4len {
-		ones, _ := mask.Size()
-		mask = net.CIDRMask(ones, 8*net.IPv4len)
-	}
-
-	// Skip first and last IP if they exist in the targets
-	networkIP := ipv4.Mask(mask).String()
-
-	// Calculate broadcast IP
-	broadcastIP := make(net.IP, net.IPv4len)
-	copy(broadcastIP, ipv4.Mask(mask))
-
-	for i := range broadcastIP {
-		broadcastIP[i] |= ^mask[i]
-	}
-
-	broadcastIPStr := broadcastIP.String()
-
-	// Create a new slice without network and broadcast IPs
-	filteredTargets := make([]string, 0, len(targets))
-
-	for _, target := range targets {
-		if target != networkIP && target != broadcastIPStr {
-			filteredTargets = append(filteredTargets, target)
-		}
-	}
-
-	return filteredTargets
-}
-
 // expandSeeds expands CIDR ranges and individual IPs into a list of IPs
 func (e *DiscoveryEngine) expandSeeds(seeds []string) []string {
 	var targets []string
@@ -258,11 +220,6 @@ func (e *DiscoveryEngine) expandSeeds(seeds []string) []string {
 	return targets
 }
 
-const (
-	// 31 - broadcast
-	defaultBroadCastMask = 31
-)
-
 // expandCIDR expands a CIDR notation into individual IP addresses
 func (e *DiscoveryEngine) expandCIDR(cidr string, seen map[string]bool) []string {
 	var targets []string
@@ -280,11 +237,6 @@ func (e *DiscoveryEngine) expandCIDR(cidr string, seen map[string]bool) []string
 
 	// Collect IPs based on range size
 	targets = e.collectIPsFromRange(ip, ipNet, hostBits, seen)
-
-	// Filter out network and broadcast addresses if needed
-	if ip.To4() != nil && ones < defaultBroadCastMask {
-		targets = filterNetworkAndBroadcast(targets, ip, ipNet)
-	}
 
 	for _, target := range targets {
 		seen[target] = true
