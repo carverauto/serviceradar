@@ -263,13 +263,20 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   end
 
   defp gnmi_collector_permissions(component) do
-    api =
+    api_prefixes =
       case edge_site_id(component) do
-        nil -> "$JS.API"
-        id -> "$JS.#{jetstream_domain(id)}.API"
+        nil -> ["$JS.API"]
+        id -> ["$JS.API", "$JS.#{jetstream_domain(id)}.API"]
       end
 
     pool_id = gnmi_pool_id(component)
+
+    kv_subjects =
+      api_prefixes
+      |> Enum.flat_map(fn prefix ->
+        gnmi_desired_bucket_read_subjects(prefix) ++ gnmi_block_leases_subjects(prefix)
+      end)
+      |> Enum.uniq()
 
     %{
       publish:
@@ -285,8 +292,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
         ] ++
           stream_requests(component, "metrics") ++
           stream_requests(component, "events") ++
-          gnmi_desired_bucket_read_subjects(api) ++
-          gnmi_block_leases_subjects(api),
+          kv_subjects,
       publish_deny: ["$KV.#{@gnmi_desired_bucket}.>"],
       subscribe: [
         "_INBOX.>",
@@ -298,11 +304,12 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   defp gnmi_pool_id(component) do
     candidates = [
-      Map.get(component, :pool_id),
-      Map.get(component, "pool_id"),
-      get_in(component, [:metadata, "pool_id"]),
-      get_in(component, [:config_overrides, "pool_id"]),
-      get_in(component, [:nats_permissions, "pool_id"])
+      safe_map_get(component, :pool_id),
+      safe_map_get(component, "pool_id"),
+      component |> safe_map_get(:metadata) |> safe_map_get("pool_id"),
+      component |> safe_map_get(:config_overrides) |> safe_map_get("pool_id"),
+      component |> safe_map_get(:nats_permissions) |> safe_map_get("pool_id"),
+      component |> safe_map_get(:collector) |> safe_map_get(:config_overrides) |> safe_map_get("pool_id")
     ]
 
     Enum.find_value(candidates, "*", fn
@@ -316,6 +323,11 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
         nil
     end)
   end
+
+  defp safe_map_get(%_{} = struct, key) when is_atom(key), do: Map.get(struct, key)
+  defp safe_map_get(%_{}, _key), do: nil
+  defp safe_map_get(map, key) when is_map(map), do: Map.get(map, key)
+  defp safe_map_get(_, _), do: nil
 
   @doc "Stable JetStream domain for one edge site's independent persistence store."
   def jetstream_domain(edge_site_id) when is_binary(edge_site_id),
