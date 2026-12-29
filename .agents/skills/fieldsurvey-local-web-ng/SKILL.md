@@ -22,12 +22,12 @@ Use this skill when iterating on `elixir/web-ng` FieldSurvey dashboard, spatial 
    - starts a local NATS port-forward for Object Store artifact reads;
    - runs `mix phx.server` in `elixir/web-ng` with `SERVICERADAR_LOCAL_LOG_LEVEL=info`.
 
-2. Open and log in with Playwright:
+2. Open and log in with Playwright (supplying credentials via env vars):
 
    ```bash
    playwright-cli open http://localhost:4000/dashboard
-   playwright-cli fill <email-ref> root@localhost
-   playwright-cli fill <password-ref> 'serviceradar2026!'
+   playwright-cli fill <email-ref> "${SERVICERADAR_SMOKE_EMAIL:-root@localhost}"
+   playwright-cli fill <password-ref> "${SERVICERADAR_SMOKE_PASSWORD:?set SERVICERADAR_SMOKE_PASSWORD}"
    playwright-cli click <sign-in-ref>
    ```
 

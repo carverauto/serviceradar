@@ -30,7 +30,7 @@ To only verify the live DB route without starting Phoenix:
 .agents/skills/demo-cnpg-local-web-ng/scripts/start-local-web-ng.sh --check
 ```
 
-Then use `$playwright-cli` against `http://localhost:4000`.
+Then run `playwright-cli` against `http://localhost:4000`.
 
 ## Known Access Paths
 
@@ -50,7 +50,7 @@ routing/L2 issue, not a web-ng or CNPG issue.
 
 ## Browser Validation
 
-Use the `playwright-cli` skill for screenshots and smoke tests:
+Use the `playwright-cli` CLI for screenshots and smoke tests:
 
 ```bash
 playwright-cli open http://localhost:4000/dashboards

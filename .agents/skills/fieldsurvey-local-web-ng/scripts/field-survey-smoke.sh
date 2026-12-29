@@ -3,7 +3,7 @@ set -euo pipefail
 
 base_url="${BASE_URL:-http://localhost:4000}"
 email="${SERVICERADAR_SMOKE_EMAIL:-root@localhost}"
-password="${SERVICERADAR_SMOKE_PASSWORD:-serviceradar2026!}"
+password="${SERVICERADAR_SMOKE_PASSWORD:?Set SERVICERADAR_SMOKE_PASSWORD before running field-survey-smoke.sh}"
 out_dir="${OUT_DIR:-.playwright-cli}"
 
 require_cmd() {

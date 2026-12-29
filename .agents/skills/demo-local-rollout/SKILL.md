@@ -24,7 +24,7 @@ Do this before Harbor auth, Bazel, signing, or any cluster write.
 
 Keep publication in the verified workflow for both clusters; use the correct deployment path. Never helm-upgrade farm01 thinking it is demo.
 
-If only `elixir/web-ng/**` changed **and** the target is `demo`, consider `$demo-web-ng-fastpath`. That fast path is demo-only.
+If only `elixir/web-ng/**` changed **and** the target is `demo`, use the **Web-NG-only fast path** below (`publish_scope=web-stack-commit-only`) instead of a full build. That fast path is demo-only.
 
 ## Do not build demo images from a workstation
 
@@ -70,13 +70,26 @@ the file, so a branch cut from an older commit still refuses to sign and ends
 red right after the pushes, with
 `OpenBao signing is not allowed for ref 'refs/heads/test/demo-test-<N>'.`
 
-### 2. Dispatch the full publish and wait
+### 2. Dispatch the publish and wait
+
+**Full image graph** (default):
 
 ```bash
 gh workflow run publish-oci.yml --ref "test/demo-test-${NN}" -f publish_scope=full
 gh run list --workflow publish-oci.yml --branch "test/demo-test-${NN}" --limit 1
 gh run watch <run-id> --exit-status
 ```
+
+**Web-NG-only fast path** (`demo` only — first confirm `git diff --name-only <currently-deployed-sha>..<commit>` touches ONLY `elixir/web-ng/**`):
+
+```bash
+gh workflow run publish-oci.yml --ref "test/demo-test-${NN}" \
+  -f publish_scope=web-stack-commit-only -f expected_commit="${COMMIT}"
+gh run list --workflow publish-oci.yml --branch "test/demo-test-${NN}" --limit 1
+gh run watch <run-id> --exit-status
+```
+
+`web-stack-commit-only` builds and promotes only `serviceradar-core-elx:sha-<COMMIT>` and `serviceradar-web-ng:sha-<COMMIT>` (and requires `expected_commit` to match branch HEAD). In Step 4, pin only `image.digests.webNg` and `image.digests.core` from the receipt and preserve every other service digest unchanged.
 
 The run builds on RBE from the in-cluster `serviceradar-signing` ARC runner,
 pushes every publishable image into the disposable build project, signs

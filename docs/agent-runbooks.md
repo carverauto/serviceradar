@@ -50,7 +50,7 @@ Application for this rollout.
 
 ### Fast path for web-ng changes
 
-Use the [web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md)
+Use the [web-ng fast path](../.agents/skills/demo-local-rollout/SKILL.md#2-dispatch-the-publish-and-wait)
 for changes confined to web-ng.
 
 ## Docker Compose Refresh
@@ -593,7 +593,7 @@ for demo rollout checks.
 
 For unpublished test images, use the
 [test image rollout skill](../.agents/skills/demo-local-rollout/SKILL.md), or
-its [web-ng fast path](../.agents/skills/demo-web-ng-fastpath/SKILL.md) when
+its [web-ng fast path](../.agents/skills/demo-local-rollout/SKILL.md#2-dispatch-the-publish-and-wait) when
 only web-ng changed.
 
 ## CNPG Database Access (Kubernetes demo-staging)

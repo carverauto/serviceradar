@@ -300,6 +300,13 @@ Authoring a MODIFIED requirement correctly:
 3) Paste it under `## MODIFIED Requirements` and edit to reflect the new behavior.
 4) Ensure the header text matches exactly (whitespace-insensitive) and keep at least one `#### Scenario:`.
 
+**Editing a requirement in `openspec/specs/` is not enough.** A pending change
+under `openspec/changes/` may carry its own `## MODIFIED Requirements` copy of
+the same `### Requirement:` block, and archiving that change replays its copy
+over `specs/` — silently restoring the wording you just removed. Before
+amending a requirement, run `grep -rn "<the exact bullet>" openspec/` and update
+every pending delta that repeats it. Leave `openspec/changes/archive/` untouched.
+
 Example for RENAMED:
 ```markdown
 ## RENAMED Requirements

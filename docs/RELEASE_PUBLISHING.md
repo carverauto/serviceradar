@@ -402,7 +402,7 @@ the [OCI publish workflow](../.github/workflows/publish-oci.yml) on a fresh
 `test/demo-test-<N>` branch at that commit. Use `publish_scope=full`
 to test core, web-ng and the Kubernetes agent together. If every change since
 the deployed commit is under `elixir/web-ng/`, the
-[web stack procedure](../.agents/skills/demo-web-ng-fastpath/SKILL.md)
+[web-ng fast path](../.agents/skills/demo-local-rollout/SKILL.md#2-dispatch-the-publish-and-wait)
 uses `publish_scope=web-stack-commit-only` with `expected_commit` set to the
 full reviewed SHA and publishes core and web-ng together.
 
