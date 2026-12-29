@@ -1,8 +1,9 @@
 defmodule ServiceRadarWebNG.Topology.WorldSupervisor do
   @moduledoc """
-  Owns the per-web-node native world, bounded tile tasks and publication loader.
+  Owns the per-web-node native world and bounded tile tasks.
 
-  Losing the cache restarts the loader so its remembered generation cannot
+  By default, the publication loader starts after the cache. Losing the
+  cache restarts the loader so its remembered generation cannot
   prevent a cold rebuild. Losing only the loader retains the last good world.
   """
 
