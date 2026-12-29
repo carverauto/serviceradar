@@ -10,8 +10,10 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReadinessTest do
   alias ServiceRadar.Observability.StatefulAlertEngine.RecoveryWorker
   alias ServiceRadar.Observability.StatefulAlertEngine.Rollout
   alias ServiceRadar.Observability.StatefulAlertEngine.RuntimeMetrics, as: AlertRuntimeMetrics
+  alias ServiceRadar.Observability.StatefulAlertEngine.SchemaCapability
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.BusySandbox
 
   @moduletag :integration
 
@@ -84,42 +86,33 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReadinessTest do
       end
     end)
 
-    holder =
-      Task.async(fn ->
-        Repo.checkout(fn ->
-          send(parent, :sandbox_held)
-
-          receive do
-            :release_sandbox -> :ok
-          after
-            15_000 -> :ok
-          end
-        end)
-      end)
-
-    assert_receive :sandbox_held, 1_000
-
     before_store_failures = alert_maintenance_store_failures()
     before_retries = alert_maintenance_retries()
 
     log =
-      capture_log([level: :warning], fn ->
-        # The admission above confirmed the schema; no connection is needed to repeat it.
-        assert {:evaluator, {:ok, capability}} =
-                 :erpc.call(node(), PeerReadiness, :readiness, [], 5_000)
+      BusySandbox.with_held_connection(fn repo, _holder ->
+        capture_log([level: :warning], fn ->
+          # The admission above confirmed the schema; no connection is needed to repeat it.
+          assert {:evaluator, {:ok, capability}} =
+                   :erpc.call(
+                     node(),
+                     fn ->
+                       BusySandbox.with_repo(repo, &PeerReadiness.readiness/0)
+                     end,
+                     5_000
+                   )
 
-        assert capability == Rollout.capability_name()
+          assert capability == Rollout.capability_name()
 
-        assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
-                 AlertRuntimeMetrics.sample_health()
+          assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
+                   AlertRuntimeMetrics.sample_health()
 
-        assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
-                 RecoveryWorker.perform(%Oban.Job{args: %{}})
+          assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
+                   RecoveryWorker.perform(%Oban.Job{args: %{}})
+        end)
       end)
 
-    send(holder.pid, :release_sandbox)
-    assert :ok = Task.await(holder, 5_000)
-
+    refute_received {:repo_query_caller, {SchemaCapability, :present?}, _}
     assert_receive {:repo_query_caller, {AlertRuntimeMetrics, :sample_health}, 1_000}, 1_000
     assert_receive {:repo_query_caller, {RecoveryWorker, :recover_ready_rules}, 2_000}, 1_000
 

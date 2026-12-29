@@ -96,7 +96,7 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
       |> Ash.Changeset.for_update(:disable, %{}, actor: @admin)
       |> Ash.update!(actor: @admin)
 
-    assert {:error, rule_err} = Ash.destroy(disabled_rule, actor: @admin)
+    assert {:error, rule_err} = NetworkCredentialRule.destroy_rule(disabled_rule, actor: @admin)
     assert Exception.message(rule_err) =~ "credential_rule_in_use"
   end
 
