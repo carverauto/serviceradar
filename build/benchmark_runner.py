@@ -16,18 +16,57 @@ least one `Benchmark...` result line came back.
 
 It does not compare against a threshold. A benchmark on a shared CI runner is noisy, and a
 threshold set before that variance is measured produces failures that are not regressions; the
-predictable response is to mute the check, and a muted gate still looks like protection. Results
-are printed for collection, and gating is a later decision made from data.
+predictable response is to mute the check, and a muted gate still looks like protection.
+
+Successful Bazel tests publish benchmark.txt as a test artifact, even when CI only prints
+failures. Go tests also publish benchmark.json with the iteration count and measurements
+keyed by their original units. Keep the raw report for benchstat and custom formats.
 """
 
 import argparse
+import json
+import math
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 # `BenchmarkChecksum_64B-10   	 1000000	      1053 ns/op`
 RESULT = re.compile(r"^Benchmark\S*\s+\d+\s+", re.M)
+
+
+def go_measurements(output):
+    for line in output.splitlines():
+        if not RESULT.match(line):
+            continue
+        name, iterations, *fields = line.split()
+        metrics = {}
+        # Go prints value/unit pairs. Throughput and custom metrics are optional.
+        for value, unit in zip(fields[::2], fields[1::2]):
+            try:
+                number = float(value)
+            except ValueError:
+                continue
+            if math.isfinite(number):
+                metrics[unit] = number
+        yield {"name": name, "iterations": int(iterations), "metrics": metrics}
+
+
+def publish_results(output, *, go):
+    directory = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
+    if not directory:
+        return
+
+    try:
+        root = Path(directory)
+        (root / "benchmark.txt").write_text(output, encoding="utf-8")
+        if go:
+            data = json.dumps(list(go_measurements(output)), indent=2)
+            (root / "benchmark.json").write_text(data + "\n", encoding="utf-8")
+    except OSError as error:
+        # Artifact collection must not change the benchmark's pass/fail criteria.
+        print(f"warning: could not save benchmark results: {error}", file=sys.stderr)
 
 
 def main():
@@ -88,6 +127,7 @@ def main():
         )
         return 1
 
+    publish_results(output, go=True)
     print(f"ran {len(matches)} benchmark(s)")
     return 0
 
@@ -115,6 +155,7 @@ def run_plain(binary):
         )
         return 1
 
+    publish_results(output, go=False)
     return 0
 
 

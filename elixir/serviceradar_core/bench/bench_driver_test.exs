@@ -25,8 +25,6 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
   # test/test_helper.exs does in every branch -- silently skips these and reports green.
   use ExUnit.Case, async: false
 
-  @bench_dir Path.expand("..", __DIR__) |> Path.join("bench")
-
   setup do
     # The bench reads its configuration from the environment and self-executes on require, so
     # the variable is set before the load and cleared afterwards -- a leaked value would
@@ -39,7 +37,7 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
   end
 
   test "the metric fixture profile bench still runs, over a generated corpus" do
-    Code.require_file(Path.join(@bench_dir, "metric_fixture_generator.exs"))
+    Code.require_file(Path.join(__DIR__, "metric_fixture_generator.exs"))
 
     unique = System.unique_integer([:positive])
     dir = Path.join(System.tmp_dir!(), "serviceradar-bench-metric-fixtures-#{unique}")
@@ -67,6 +65,20 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
     # print a well-formed report.
     assert decoded_points(output) > 0,
            "the bench decoded zero metric points, so the fixtures carried no payload:\n#{output}"
+
+    # CaptureIO keeps this report out of test.log. Publish the validated
+    # synthetic run alongside the Go and Rust benchmark artifacts.
+    report = String.replace(output, "fixture_dir=#{dir}", "fixture_dir=generated")
+    publish_report(System.get_env("TEST_UNDECLARED_OUTPUTS_DIR"), report)
+  end
+
+  defp publish_report(path, _report) when path in [nil, ""], do: :ok
+
+  defp publish_report(path, report) do
+    case File.write(Path.join(path, "benchmark.txt"), report) do
+      :ok -> :ok
+      {:error, reason} -> IO.warn("Could not publish benchmark report: #{inspect(reason)}")
+    end
   end
 
   # Returns 0 when the line is absent, so a bench that never printed it fails the assertion
@@ -82,7 +94,7 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
   # time because Code.require_file/1 is a no-op for a path already loaded, and a second bench in
   # the same VM would then silently not run.
   defp capture_bench(script) do
-    path = Path.join(@bench_dir, script)
+    path = Path.join(__DIR__, script)
     Code.unrequire_files([path])
 
     ExUnit.CaptureIO.capture_io(fn -> Code.require_file(path) end)
