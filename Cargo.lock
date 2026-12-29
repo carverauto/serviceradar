@@ -3447,6 +3447,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "jetstream-push"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-nats",
+ "base64 0.23.1",
+ "bytes",
+ "ed25519-dalek 3.0.0",
+ "hegeltest",
+ "rand 0.10.5",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "jiff"
 version = "0.2.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
