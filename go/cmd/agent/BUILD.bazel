@@ -81,6 +81,7 @@ go_test(
         "//go/pkg/logger",
         "//go/pkg/models",
         "//proto:proto",
+        "//proto/agent/addon/v1:addonpb",
         "//proto/edge/v1:edgev1",
         "@com_github_google_uuid//:uuid",
         "@com_github_rs_zerolog//:zerolog",

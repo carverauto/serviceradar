@@ -71,7 +71,7 @@ Status: implemented in PR #6692 except where a task says otherwise.
       relocated durably before the live resolution is persisted, and never
       copied into the evicting quarantine. `late_pending_gateway_support`,
       the handoff status and the readiness copy are reported.
-- [ ] 1.8 Write fail-first tests. Done:
+- [x] 1.8 Write fail-first tests. Done:
   - a days-old flat-spool record, refused by live admission, handed off and
     delivered PRIMARY on a late session to the Go gateway oracle;
   - a compromise-revoked key record that is security-quarantined and never
@@ -83,9 +83,7 @@ Status: implemented in PR #6692 except where a task says otherwise.
   - concurrent admits of two scopes;
   - the relocation credit-window bound;
   - a LATE lane open refused by the phase 1 gateway;
-  - the oracle's absent-fence, ahead-of-fence and terminal-interval cases.
-
-  Remaining:
+  - the oracle's absent-fence, ahead-of-fence and terminal-interval cases;
   - an `INVALID` key record written to rejection evidence;
   - a refused evidence write that leaves the legacy record unresolved;
   - a foreign-principal record routed to its hold;
@@ -214,8 +212,9 @@ Status: implemented in PR #6692 except where a task says otherwise.
   - [ ] 2.7c The three agent tests from 1.8 that the advertisement turns on (a
         foreign-principal record routed to its hold, a hold frame without a
         grant not stalling the agent's own late records, and the live-session
-        `LATE_ADMISSION_REQUIRED` version gating), the switch of
-        `edge_late_admission_protocol_version` to 1, and task 2.8.
+        `LATE_ADMISSION_REQUIRED` version gating) and the switch of
+        `edge_late_admission_protocol_version` to 1 are done. Remaining: task
+        2.8 (database tests on srql-fixtures) and verifying after 2.7b merges.
 - [ ] 2.8 Write database tests on srql-fixtures: a raw upsert records history,
       a delete closes the interval without opening a successor, history rows
       are immutable, a same-principal record naming a `certificate_revoked`
