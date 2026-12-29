@@ -126,9 +126,9 @@ manifest_path() {
   esac
 }
 
-# addon.yaml controls the release version. Changing Cargo.toml just to
-# mirror that version would invalidate the workspace vendor index and
-# Bazel cache. Check Bazel constants where they stamp the shipped binary.
+# NOTE: there is deliberately no cargo_version_path().
+# addon.yaml controls the release version. Cross-check Bazel constants
+# where they stamp the shipped binary.
 bazel_version_path() {
   case "$1" in
     netprobe) echo "rust/netprobe/BUILD.bazel" ;;
