@@ -314,7 +314,8 @@ decoder. It handles the direct route, `events.v1.bNNN.ocsf.gnmi` and that
 route's internal normalized name `events.ocsf.gnmi`. The last name does
 not grant a new publish permission. Project typed fields in the existing
 single pass and keep rule evaluation and storage semantics unchanged.
-Probe request/reply and other control messages keep their existing format.
+Probe requests and replies remain JSON. Other control messages keep their
+existing format.
 
 - Required OCSF fields (`rust/telemetry-writer/src/transforms/events/ocsf.rs`):
   UUIDv7 `id`, `time`, non-zero `class_uid`, `category_uid`, `activity_id`,
@@ -436,13 +437,15 @@ backend (StarRocks when enabled, CNPG otherwise).
 
 ## 9. Rollout and rollback
 
-Stop gNMI publishers, drain their pending event deliveries at the hub and
-on leaves, then switch the writer and roll Core's probe-ownership update
-(stopping duplicate scan publication on valid probe replies while retaining
-Core transport-error reporting) before restarting the matching collector.
-Roll back the writer, collector, and Core probe-ownership change together
-after stopping publishers and draining pending gNMI event deliveries. There
-is no JSON decoder on the gNMI event routes. Enroll one pool (`hub` or `local-leaf`), verify `serviceradar-gnmi-desired`
+Stop gNMI event publishers and keep the current writer running until no
+gNMI event deliveries remain pending or unacknowledged on the leaves or
+at the hub. The new writer cannot decode legacy JSON on these routes.
+Switch the writer and deploy Core's probe-ownership update before restarting
+the matching collector. For rollback, repeat the drain with the binary
+writer before reverting the writer, collector and Core together.
+
+Verify OCSF ingestion and the scoped NATS KV and leaf permissions before
+enrollment. Enroll one pool (`hub` or `local-leaf`), verify `serviceradar-gnmi-desired`
 projection and `gnmi_block_leases` acquisition, confirm fresh target-specific
 rows and OCSF events through SRQL and the active store, then expand. Disable
 assignments, drain confirmed work, release block leases, revoke grants, and
