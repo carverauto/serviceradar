@@ -1133,7 +1133,7 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
     )
     unit_suite = (
         "scripts/ci/unless_docs_only.sh bazel test -c opt --config=ci --//build:enable_integration_tests "
-        "//... --test_tag_filters=-integration_test,-acceptance_test,-benchmark"
+        "--test_output=errors //... --test_tag_filters=-integration_test,-acceptance_test"
     )
     # One invocation, so every web-ng database owner runs concurrently on its own clone
     # (//build/contracts:web_ng_db_runner_contract_test checks the clones are distinct).
@@ -1667,6 +1667,10 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
         self.assert_pull_request_fleet_action("BazelCI")
         action = named_action("BazelCI")
         self.assertIn("python3 build/ci/detect_docs_only.py", action)
+        self.assertIn(
+            "scripts/ci/unless_docs_only.sh python3 build/ci/select_integration_actions.py --action go_race",
+            action,
+        )
         self.assertIn('echo "docs-only change: BazelCI Go race tests skipped"', action)
         self.assertEqual(1, run_step_shell_lines(action).count(self.unit_suite))
         # Manual targets the wildcard skips stay compiled on every pull request.
@@ -1677,6 +1681,20 @@ class WorkflowIntegrationLifecycleContractTest(unittest.TestCase):
         self.assertEqual(1, run_step_shell_lines(action).count(compile_only))
         self.assertNotIn("cleanup() {", action)
         self.assertNotIn("//rust/integration-db:", action)
+
+    def test_pull_request_actions_preserve_analysis_cache_configuration(self):
+        """Every default-server bazel run/build/test in workflows-pr actions keeps --//build:enable_integration_tests."""
+        for name in ("BazelCI", "BazelCI Core Integration", "BazelCI Web-NG DB"):
+            for line in run_step_shell_lines(named_action(name)):
+                if (
+                    ("bazel run " in line or "bazel build " in line or "bazel test " in line)
+                    and "--output_base=" not in line
+                ):
+                    with self.subTest(action=name, line=line):
+                        self.assertTrue(
+                            "--//build:enable_integration_tests" in line or " $FLAGS " in line,
+                            f"missing --//build:enable_integration_tests in {line!r}",
+                        )
 
     def test_bazel_ci_database_actions_skip_only_on_their_own_marker(self):
         for name, selector_action, marker in (
@@ -2205,10 +2223,16 @@ print(open(sys.argv[2]).read().strip())
             '[ -e "${DOCS_ONLY_MARKER:-/tmp/serviceradar-docs-only-marker}" ] && '
             '{ echo "docs-only change: BazelCI Go race tests skipped"; exit 0; }'
         )
+        go_race_guard = (
+            '[ -e "${GO_RACE_SKIP_MARKER:-/tmp/serviceradar-skip-go-race}" ] && '
+            '{ cat "${GO_RACE_SKIP_MARKER:-/tmp/serviceradar-skip-go-race}"; '
+            'echo "no Go race target is affected: BazelCI Go race tests skipped"; exit 0; }'
+        )
         self.assertEqual(
             (
                 "set -euo pipefail",
                 guard,
+                go_race_guard,
                 f"{variable}={output_base}",
                 "set +e",
                 race_test,
