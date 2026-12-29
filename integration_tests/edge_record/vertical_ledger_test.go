@@ -31,6 +31,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 )
@@ -236,30 +238,78 @@ func (h *harness) sendUntilAccepted(t *testing.T, tlsCfg *tls.Config, spoolID []
 	}
 }
 
+var (
+	errConsumerInfoNil             = errors.New("consumer info is nil")
+	errConsumerDeliveryMismatch    = errors.New("consumer delivered sequence does not match held message")
+	errConsumerDeliveryTimeMissing = errors.New("consumer delivery timestamp is missing")
+	errConsumerAckWaitInvalid      = errors.New("consumer retry wait must be positive")
+)
+
+type ledgerPoll struct {
+	count    int
+	attempts int
+	elapsed  time.Duration
+}
+
+func firstRetryEligibility(info *jetstream.ConsumerInfo, storedSeq uint64) (time.Time, time.Time, error) {
+	if info == nil {
+		return time.Time{}, time.Time{}, errConsumerInfoNil
+	}
+	if info.Delivered.Stream != storedSeq {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: delivered=%d want=%d", errConsumerDeliveryMismatch, info.Delivered.Stream, storedSeq)
+	}
+	if info.Delivered.Last == nil || info.Delivered.Last.IsZero() {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: sequence %d", errConsumerDeliveryTimeMissing, storedSeq)
+	}
+	wait := info.Config.AckWait
+	if len(info.Config.BackOff) > 0 {
+		wait = info.Config.BackOff[0]
+	}
+	if wait <= 0 {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: %s", errConsumerAckWaitInvalid, wait)
+	}
+	deliveredAt := *info.Delivered.Last
+	return deliveredAt, deliveredAt.Add(wait), nil
+}
+
 // awaitSingleLedgerRow waits for fx's event_ledger row and reports its count.
 func (h *harness) awaitSingleLedgerRow(t *testing.T, fx *FixtureRecord) int {
 	t.Helper()
 	sql := eventLedgerExistsSQL(fx.NetworkScopeID, fx.EventID)
-	n, attempts := pollLedgerRow(time.Time{}, func() int { return h.rpcQueryCount(t, sql) })
-	if n != 1 {
-		t.Logf("ledger count %d for event %x after %d queries:\n%s",
-			n, fx.EventID, attempts, h.pipelineDiagnostics(t))
-	}
-	return n
+	var obs ledgerPoll
+	defer func() {
+		if obs.count != 1 {
+			t.Logf("ledger count %d for event %x after %d queries (%s):\n%s",
+				obs.count, fx.EventID, obs.attempts, obs.elapsed, h.pipelineDiagnostics(t))
+		}
+	}()
+	pollLedgerRow(time.Time{}, &obs, func() int { return h.rpcQueryCount(t, sql) })
+	return obs.count
 }
 
 // Always query immediately. A fast restart can still be waiting for JetStream's
 // first retry. A slow restart must not consume the time for observing the row.
-func pollLedgerRow(retryAt time.Time, count func() int) (int, int) {
-	deadline := time.Now().Add(pollTimeout)
-	if retryDeadline := retryAt.Add(pollTimeout); retryDeadline.After(deadline) {
-		deadline = retryDeadline
-	}
-	for attempts := 1; ; attempts++ {
-		n := count()
-		if n != 0 || time.Until(deadline) <= pollInterval {
-			return n, attempts
+func pollLedgerRow(retryAt time.Time, res *ledgerPoll, count func() int) {
+	start := time.Now()
+	defer func() {
+		res.elapsed = time.Since(start)
+	}()
+	deadline := start.Add(pollTimeout)
+	if !retryAt.IsZero() {
+		if retryDeadline := retryAt.Add(pollTimeout); retryDeadline.After(deadline) {
+			deadline = retryDeadline
 		}
-		time.Sleep(pollInterval)
+	}
+	for {
+		res.attempts++
+		res.count = count()
+		if res.count != 0 {
+			return
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return
+		}
+		time.Sleep(min(pollInterval, remaining))
 	}
 }

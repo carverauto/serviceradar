@@ -272,6 +272,10 @@ func (h *harness) testRedeliveryAfterCoreKill(t *testing.T) {
 	if floor := before.AckFloor.Stream; floor >= storedSeq {
 		t.Fatalf("durable ack floor %d reached stream sequence %d while its only delivery is held before commit", floor, storedSeq)
 	}
+	deliveredAt, retryAt, err := firstRetryEligibility(before, storedSeq)
+	if err != nil {
+		t.Fatalf("first retry eligibility for sequence %d: %v", storedSeq, err)
+	}
 	core := h.coreProc
 	if core == nil || core.cmd == nil || core.cmd.Process == nil {
 		t.Fatal("core release has no OS process to SIGKILL")
@@ -306,17 +310,22 @@ func (h *harness) testRedeliveryAfterCoreKill(t *testing.T) {
 	h.coreProc = restarted
 	readyAt := time.Now()
 	sql := eventLedgerExistsSQL(fx4.NetworkScopeID, fx4.EventID)
-	n, attempts := pollLedgerRow(killedAt.Add(before.Config.AckWait), func() int {
-		return h.rpcQueryCount(t, sql)
-	})
-	observed := time.Since(readyAt)
+	var obs ledgerPoll
 	// Later groups use the gateway and probe. This redelivery already lives in
 	// STATE_V1 and needs neither, so observe it before doing either setup RPC.
-	h.connectTrustCore(t)
-	h.installIngestProbe(t)
-	if n != 1 {
-		t.Fatalf("sequence %d after Core restart: ledger rows=%d, queries=%d, restart=%s, observation=%s, ack wait=%s\n%s",
-			storedSeq, n, attempts, readyAt.Sub(killedAt), observed, before.Config.AckWait, h.pipelineDiagnostics(t))
+	defer h.installIngestProbe(t)
+	defer h.connectTrustCore(t)
+	defer func() {
+		if obs.count != 1 {
+			t.Errorf("sequence %d after Core restart: ledger rows=%d, queries=%d, held=%s, restart=%s, observation=%s, ack wait=%s\n%s",
+				storedSeq, obs.count, obs.attempts, killedAt.Sub(deliveredAt), readyAt.Sub(killedAt), obs.elapsed, retryAt.Sub(deliveredAt), h.pipelineDiagnostics(t))
+		}
+	}()
+	pollLedgerRow(retryAt, &obs, func() int {
+		return h.rpcQueryCount(t, sql)
+	})
+	if obs.count != 1 {
+		return
 	}
 	h.assertSweepDomain(t, fx4)
 	h.requireConsumedWithoutRepublish(t, storedSeq)
