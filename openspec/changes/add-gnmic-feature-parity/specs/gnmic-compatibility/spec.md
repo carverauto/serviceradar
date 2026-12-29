@@ -65,9 +65,9 @@ An enabled edge collector SHALL require a bounded local JetStream stream and the
 - **AND** independent readback verifies each expected sample exactly once by leaf source identity and exposes recovery lag
 
 #### Scenario: Hub restart with empty hub source history
-- **WHEN** previously copied messages have left the hub so hub source history is empty, the leaf disconnects while local publication continues, the hub restarts and a forced reader or writer failure occurs around reconnection
-- **THEN** the edge keeps confirming local storage and the hub recovers the full retained leaf backlog without silently skipping or duplicating samples
-- **AND** independent readback verifies every expected sample exactly once using independent leaf source identities
+- **WHEN** previously copied messages have left the hub so hub source history is empty, the leaf disconnects while local publication continues, the hub restarts, reconnection begins and a deterministic interruption occurs after successful writer commit and before acknowledgement
+- **THEN** the edge keeps confirming local storage, the unacknowledged batch is provably redelivered and the hub recovers the full retained leaf backlog without silently skipping or duplicating samples
+- **AND** independent store readback verifies exactly one row per expected sample and leaf source identity in each active telemetry store mode (StarRocks and CNPG) tested independently
 
 #### Scenario: Storage exhaustion or wrong domain
 - **WHEN** retention is exhausted or the wrong domain acknowledges the expected stream name

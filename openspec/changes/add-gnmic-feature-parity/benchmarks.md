@@ -69,13 +69,17 @@ ServiceRadar work, including native projection, separately.
    processing, publication and broker-only controls. Vary workers per
    collector, independent collector processes per cluster, file replicas
    and network delay. Repeat with leaf disconnect, backlog replay, slow
-   consumers, storage limits, broker restart, one failed replica and
-   forced reader/writer failure. Include the empty-hub-history restart
-   sequence: expire or clear copied messages from the hub stream so hub
-   source history is empty, disconnect the leaf while local publication
-   continues, restart the hub, reconnect the leaf and verify independent
-   readback of every expected sample with no missed or duplicate rows
-   using independent leaf source identities.
+   consumers, storage limits, broker restart, one failed replica and a
+   deterministic commit-to-ack interruption (failing after successful
+   writer commit and before acknowledgement, proving redelivery and
+   verifying independent store readback of exactly one row per expected
+   source identity in StarRocks and CNPG tested independently). Include
+   the empty-hub-history restart sequence: expire or clear copied messages
+   from the hub stream so hub source history is empty, disconnect the leaf
+   while local publication continues, restart the hub, reconnect the leaf,
+   trigger the post-commit pre-ack interruption and redelivery, and verify
+   independent readback of exactly one row per expected sample and source
+   identity in each active store mode tested independently.
 3. Measure timestamped stages through writer commit, fresh SRQL rows,
    concurrent graphs and catch-up against StarRocks and CNPG separately.
    Report bytes per row, retention, queries and rollup costs. Verify

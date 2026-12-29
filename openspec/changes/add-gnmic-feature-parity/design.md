@@ -54,7 +54,11 @@ and review drift before release. No upstream runtime dependency.
    or an equally proven mechanism. Never run competing edge-to-hub delivery
    paths for the same leaf stream. Check the domain, stream and sequence on
    PubAck, scope message identity by independent leaf domain and stream
-   instance, and verify no missed or duplicate rows under forced failure.
+   instance, and verify idempotent persistence by deterministically
+   interrupting delivery after successful writer commit and before
+   acknowledgement, proving redelivery and confirming via independent store
+   readback exactly one row per expected source identity in each active
+   telemetry store mode (StarRocks and CNPG) tested independently.
    Display local durability separately from hub ingest, writer commit and
    query freshness. Size backlog in bytes using measured bytes per message
    times message rate times outage duration with headroom. Catch-up
