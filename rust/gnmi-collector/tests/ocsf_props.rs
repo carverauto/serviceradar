@@ -322,7 +322,11 @@ fn uuidv7_generator_is_rfc9562_valid_and_strictly_monotonic(tc: TestCase) {
     for i in 0..steps.min(32) {
         match tc.draw(gs::integers::<u8>().max_value(3)) {
             0 => {}
-            1 => pb_ms = pb_ms.saturating_sub(tc.draw(gs::integers::<u64>().max_value(50))).max(1),
+            1 => {
+                pb_ms = pb_ms
+                    .saturating_sub(tc.draw(gs::integers::<u64>().max_value(50)))
+                    .max(1)
+            }
             _ => pb_ms = pb_ms.saturating_add(tc.draw(gs::integers::<u64>().max_value(5))),
         }
         pb_out.clear();
@@ -342,7 +346,10 @@ fn uuidv7_generator_is_rfc9562_valid_and_strictly_monotonic(tc: TestCase) {
         let id_str = id.to_string();
         assert_rfc9562_uuidv7(&id_str);
         if i > 0 {
-            assert!(id > prev_pb, "protobuf UUIDv7 regressed at {i}: {id} <= {prev_pb}");
+            assert!(
+                id > prev_pb,
+                "protobuf UUIDv7 regressed at {i}: {id} <= {prev_pb}"
+            );
         }
         prev_pb = id;
     }

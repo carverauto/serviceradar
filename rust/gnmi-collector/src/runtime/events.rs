@@ -406,7 +406,12 @@ mod tests {
             .is_err()
         );
         assert!(enqueue(&tx, &buffers, &id_gen, |_, _| Ok(Uuid::nil())).is_err());
-        assert!(enqueue(&tx, &buffers, &id_gen, |_, _| anyhow::bail!("encoder failed")).is_err());
+        assert!(
+            enqueue(&tx, &buffers, &id_gen, |_, _| {
+                anyhow::bail!("encoder failed")
+            })
+            .is_err()
+        );
         assert_eq!(tx.capacity(), 1);
         enqueue(&tx, &buffers, &id_gen, |out, _| {
             assert!(out.capacity() >= 1024);
