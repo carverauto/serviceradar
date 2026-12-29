@@ -302,7 +302,11 @@ fn corrupted_gnmi_protobuf_contracts_are_strictly_rejected(tc: TestCase) {
             // Wrong wire type on metric tag 1..=8 or repeated tags 20, 30..=32.
             let mut m = valid_mtu_batch().metrics.remove(0).encode_to_vec();
             let tags = [1u32, 2, 3, 4, 5, 6, 7, 8, 20, 30, 31, 32];
-            let tag = tags[tc.draw(gs::integers::<usize>().min_value(0).max_value(tags.len() - 1))];
+            let tag = tags[tc.draw(
+                gs::integers::<usize>()
+                    .min_value(0)
+                    .max_value(tags.len() - 1),
+            )];
             let wt = match tag {
                 1 | 2 | 6 | 7 | 20 | 30 | 31 | 32 => WireType::Varint,
                 _ => WireType::LengthDelimited,
@@ -321,7 +325,11 @@ fn corrupted_gnmi_protobuf_contracts_are_strictly_rejected(tc: TestCase) {
             // Wrong wire type on point tag 1..=4 or map tags 20..=21.
             let mut pt = valid_mtu_batch().metrics[0].points[0].encode_to_vec();
             let tags = [1u32, 2, 3, 4, 20, 21];
-            let tag = tags[tc.draw(gs::integers::<usize>().min_value(0).max_value(tags.len() - 1))];
+            let tag = tags[tc.draw(
+                gs::integers::<usize>()
+                    .min_value(0)
+                    .max_value(tags.len() - 1),
+            )];
             let wt = match tag {
                 1 | 3 | 4 => WireType::LengthDelimited,
                 _ => WireType::Varint,
@@ -346,7 +354,11 @@ fn corrupted_gnmi_protobuf_contracts_are_strictly_rejected(tc: TestCase) {
             // Wrong wire type on batch fields 4..=6 or 20.
             let mut b = valid_mtu_batch().encode_to_vec();
             let tags = [4u32, 5, 6, 20];
-            let tag = tags[tc.draw(gs::integers::<usize>().min_value(0).max_value(tags.len() - 1))];
+            let tag = tags[tc.draw(
+                gs::integers::<usize>()
+                    .min_value(0)
+                    .max_value(tags.len() - 1),
+            )];
             let wt = match tag {
                 4 | 20 => WireType::Varint,
                 _ => WireType::LengthDelimited,

@@ -325,9 +325,7 @@ impl GNmi for Target {
             Scenario::PushOnly(rx_slot) => {
                 if let Some(rx) = rx_slot.lock().unwrap().take() {
                     let tail = UnboundedReceiverStream::new(rx).map(wrap);
-                    Ok(Response::new(Box::pin(
-                        tail.chain(tokio_stream::pending()),
-                    )))
+                    Ok(Response::new(Box::pin(tail.chain(tokio_stream::pending()))))
                 } else {
                     Ok(Response::new(Box::pin(tokio_stream::pending())))
                 }

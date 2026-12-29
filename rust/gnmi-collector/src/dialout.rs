@@ -1184,14 +1184,14 @@ mod tests {
         let (blocked_tx, blocked_rx) = tokio::sync::oneshot::channel::<()>();
         let done_slot = Arc::new(Mutex::new(Some(done_tx)));
         let blocked_slot = Arc::new(Mutex::new(Some(blocked_tx)));
-        let held_rx_slot: Arc<Mutex<Option<mpsc::Receiver<Result<Data, Status>>>>> =
-            Arc::new(Mutex::new(None));
+        type HeldReceiver = Arc<Mutex<Option<mpsc::Receiver<Result<Data, Status>>>>>;
+        let held_rx_slot: HeldReceiver = Arc::new(Mutex::new(None));
 
         struct FullOutTunnel {
             cancel_rx: tokio::sync::watch::Receiver<bool>,
             done_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
             blocked_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
-            held_rx_slot: Arc<Mutex<Option<mpsc::Receiver<Result<Data, Status>>>>>,
+            held_rx_slot: HeldReceiver,
         }
         #[tonic::async_trait]
         impl Tunnel for FullOutTunnel {
