@@ -247,7 +247,21 @@ fn is_reserved_key(key: &str) -> bool {
 }
 
 fn check_map_entry(bytes: &[u8]) -> Result<(&str, &str), GnmiError> {
-    let (k, v) = wire::read_string_map_entry(bytes)?;
+    let mut r = wire::WireReader::new(bytes);
+    let (mut k, mut v) = ("", "");
+    while let Some((tag, wt)) = r.next_tag()? {
+        match (tag, wt) {
+            (1, wire::WIRE_LEN_DELIM) => k = r.read_str()?,
+            (2, wire::WIRE_LEN_DELIM) => v = r.read_str()?,
+            (1 | 2, _) => {
+                return Err(err(
+                    "invalid_metric_batch_protobuf",
+                    "wrong wire type for StringMapEntry field",
+                ));
+            }
+            _ => r.skip(wt)?,
+        }
+    }
     if is_reserved_key(k) {
         return Err(err("gnmi_reserved_tag", "reserved key in gNMI map"));
     }
@@ -261,17 +275,32 @@ fn validate_payload(payload: &[u8], route: GnmiRoute<'_>) -> Result<(), GnmiErro
         if matches!(tag, 1..=3) && (wt != wire::WIRE_LEN_DELIM || is_dup(&mut seen, tag)) {
             return Err(err("invalid_gnmi_envelope", "duplicate envelope field"));
         }
+        if matches!(tag, 4..=6) && is_dup(&mut seen, tag) {
+            return Err(err("invalid_gnmi_envelope", "duplicate envelope field"));
+        }
         match (tag, wt) {
             (1, wire::WIRE_LEN_DELIM) if batch.read_str()? != SCHEMA_V1 => {
                 return Err(err("invalid_gnmi_envelope", "invalid schema"));
             }
             (2, wire::WIRE_LEN_DELIM) => validate_resource(batch.read_len_delimited()?, route)?,
             (3, wire::WIRE_LEN_DELIM) => validate_identity(batch.read_len_delimited()?, route)?,
+            (4, wire::WIRE_LEN_DELIM) => {
+                let _ = batch.read_str()?;
+            }
+            (5 | 6, wire::WIRE_VARINT) => {
+                let _ = batch.read_varint()?;
+            }
             (20, wire::WIRE_LEN_DELIM) => {
                 validate_metric(batch.read_len_delimited()?)?;
                 metrics += 1;
             }
             (1, wire::WIRE_LEN_DELIM) => {}
+            (4..=6 | 20, _) => {
+                return Err(err(
+                    "invalid_gnmi_envelope",
+                    "wrong wire type for batch field",
+                ));
+            }
             _ => batch.skip(wt)?,
         }
     }
@@ -299,6 +328,12 @@ fn validate_resource(bytes: &[u8], route: GnmiRoute<'_>) -> Result<(), GnmiError
             (20, wire::WIRE_LEN_DELIM) => {
                 check_map_entry(r.read_len_delimited()?)?;
             }
+            (20, _) => {
+                return Err(err(
+                    "gnmi_resource_conflict",
+                    "wrong wire type for resource attributes",
+                ));
+            }
             _ => r.skip(wt)?,
         }
     }
@@ -323,6 +358,12 @@ fn validate_identity(bytes: &[u8], route: GnmiRoute<'_>) -> Result<(), GnmiError
             (1..=5, wire::WIRE_LEN_DELIM) => fields[tag as usize - 1] = r.read_str()?,
             (20, wire::WIRE_LEN_DELIM) => {
                 check_map_entry(r.read_len_delimited()?)?;
+            }
+            (20, _) => {
+                return Err(err(
+                    "gnmi_identity_conflict",
+                    "wrong wire type for identity attributes",
+                ));
             }
             _ => r.skip(wt)?,
         }
@@ -476,7 +517,10 @@ fn validate_metric(bytes: &[u8]) -> Result<(), GnmiError> {
                     ));
                 }
             }
-            (1..=8, _) => {
+            (32, wire::WIRE_LEN_DELIM) => {
+                check_map_entry(r.read_len_delimited()?)?;
+            }
+            (1..=8 | 20 | 30..=32, _) => {
                 return Err(err(
                     "invalid_gnmi_profile",
                     "wrong wire type for metric field",
@@ -594,6 +638,12 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
                         "gNMI dimension keys must be point attributes",
                     ));
                 }
+            }
+            (20 | 21, _) => {
+                return Err(err(
+                    "invalid_gnmi_interface",
+                    "wrong wire type for point map field",
+                ));
             }
             _ => r.skip(wt)?,
         }

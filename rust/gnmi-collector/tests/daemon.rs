@@ -1014,10 +1014,29 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
         })
         .await??;
 
+        // Changing server_name while keeping tunnel_target_id must close the live tunnel
+        // instead of reusing the channel for the replacement target identity.
+        desired.revision = 4;
+        desired.server_name = Some("replacement-leaf.tunnel".into());
+        desired_kv
+            .put(
+                "pool.pool-d.target.dialout-worker-01",
+                serde_json::to_vec(&desired)?.into(),
+            )
+            .await?;
+
+        timeout(Duration::from_secs(5), bridge_handle)
+            .await
+            .context("changing server_name must close the existing dial-out tunnel")??;
+        assert_eq!(
+            sub_calls.load(Ordering::SeqCst),
+            3,
+            "old dial-out peer must not receive replacement Subscribe after server_name change"
+        );
+
         let _ = shutdown_ctrl.send(true);
         let _ = tokio::task::spawn_blocking(move || daemon_handle.join()).await?;
         gnmi_srv_task.abort();
-        bridge_handle.abort();
         redeem_task.abort();
         Ok(())
     })
@@ -1099,10 +1118,16 @@ async fn lease_manager_renew_refreshes_self_owned_stale_revision_and_preserves_p
 
 #[tokio::test]
 async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Result<()> {
+    use prost::Message;
+    use serviceradar_gnmi_collector::batch::Route;
+    use serviceradar_metric_proto::MetricBatch;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+
     install_aws_lc();
     timeout(Duration::from_secs(30), async {
         let broker = Broker::start().await?;
-        let mut metrics_stream = broker
+        let metrics_stream = broker
             .js
             .create_stream(stream::Config {
                 name: "metrics".into(),
@@ -1125,6 +1150,180 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
             })
             .await?;
 
+        let subject_a = Route::new("default", "rep-s", "sr:stall-a")
+            .map_err(anyhow::Error::msg)?
+            .subject()
+            .to_owned();
+        let subject_b = Route::new("default", "rep-s", "sr:stall-b")
+            .map_err(anyhow::Error::msg)?
+            .subject()
+            .to_owned();
+
+        let proxy_listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let proxy_addr = proxy_listener.local_addr()?;
+        let broker_addr = broker.addr;
+        let a_in_flight = Arc::new(tokio::sync::Notify::new());
+        let a_in_flight_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let release_a_ack = Arc::new(tokio::sync::Notify::new());
+        let a_ack_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let proxy_task = {
+            let subject_a = subject_a.clone();
+            let a_in_flight = Arc::clone(&a_in_flight);
+            let a_in_flight_flag = Arc::clone(&a_in_flight_flag);
+            let release_a_ack = Arc::clone(&release_a_ack);
+            let a_ack_released = Arc::clone(&a_ack_released);
+            tokio::spawn(async move {
+                loop {
+                    let Ok((cli, _)) = proxy_listener.accept().await else {
+                        break;
+                    };
+                    let Ok(srv) = TcpStream::connect(broker_addr).await else {
+                        break;
+                    };
+                    let (cli_rd, cli_wr) = cli.into_split();
+                    let (srv_rd, srv_wr) = srv.into_split();
+                    let subject_a = subject_a.clone();
+                    let a_in_flight = Arc::clone(&a_in_flight);
+                    let a_in_flight_flag = Arc::clone(&a_in_flight_flag);
+                    let release_a_ack = Arc::clone(&release_a_ack);
+                    let a_ack_released = Arc::clone(&a_ack_released);
+                    let held_reply = Arc::new(tokio::sync::Mutex::new(None::<String>));
+                    let held_reply_c2s = Arc::clone(&held_reply);
+                    let held_reply_s2c = Arc::clone(&held_reply);
+
+                    tokio::spawn(async move {
+                        let mut reader = BufReader::new(cli_rd);
+                        let mut wr = srv_wr;
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {}
+                            }
+                            if let Some(rest) = line.strip_prefix("HPUB ") {
+                                let parts: Vec<&str> = rest.split_whitespace().collect();
+                                let subj = parts[0];
+                                let reply = parts[1];
+                                let total_len: usize = parts[3].parse().unwrap_or(0);
+                                let mut payload = vec![0u8; total_len + 2];
+                                if reader.read_exact(&mut payload).await.is_err() {
+                                    break;
+                                }
+                                if subj == subject_a
+                                    && !a_in_flight_flag.swap(true, Ordering::SeqCst)
+                                {
+                                    *held_reply_c2s.lock().await = Some(reply.to_owned());
+                                    a_in_flight.notify_waiters();
+                                }
+                                if wr.write_all(line.as_bytes()).await.is_err()
+                                    || wr.write_all(&payload).await.is_err()
+                                {
+                                    break;
+                                }
+                            } else if let Some(rest) = line.strip_prefix("PUB ") {
+                                let parts: Vec<&str> = rest.split_whitespace().collect();
+                                let len: usize = parts.last().and_then(|s| s.parse().ok()).unwrap_or(0);
+                                let mut payload = vec![0u8; len + 2];
+                                if reader.read_exact(&mut payload).await.is_err() {
+                                    break;
+                                }
+                                if wr.write_all(line.as_bytes()).await.is_err()
+                                    || wr.write_all(&payload).await.is_err()
+                                {
+                                    break;
+                                }
+                            } else if wr.write_all(line.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    tokio::spawn(async move {
+                        let mut reader = BufReader::new(srv_rd);
+                        let mut wr = cli_wr;
+                        let mut held_frame: Option<Vec<u8>> = None;
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            let release_fut = release_a_ack.notified();
+                            tokio::pin!(release_fut);
+                            let n = if held_frame.is_some() {
+                                tokio::select! {
+                                    biased;
+                                    () = &mut release_fut => {
+                                        if let Some(frame) = held_frame.take() {
+                                            a_ack_released.store(true, Ordering::SeqCst);
+                                            if wr.write_all(&frame).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    r = reader.read_line(&mut line) => match r {
+                                        Ok(n) => n,
+                                        Err(_) => break,
+                                    }
+                                }
+                            } else {
+                                match reader.read_line(&mut line).await {
+                                    Ok(n) => n,
+                                    Err(_) => break,
+                                }
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            if let Some(rest) = line.strip_prefix("MSG ") {
+                                let parts: Vec<&str> = rest.split_whitespace().collect();
+                                let subj = parts[0];
+                                let len: usize =
+                                    parts.last().and_then(|s| s.parse().ok()).unwrap_or(0);
+                                let mut payload = vec![0u8; len + 2];
+                                if reader.read_exact(&mut payload).await.is_err() {
+                                    break;
+                                }
+                                let is_held_a = held_reply_s2c
+                                    .lock()
+                                    .await
+                                    .as_deref()
+                                    .is_some_and(|r| r == subj);
+                                if is_held_a && !a_ack_released.load(Ordering::SeqCst) {
+                                    let mut frame =
+                                        Vec::with_capacity(line.len() + payload.len());
+                                    frame.extend_from_slice(line.as_bytes());
+                                    frame.extend_from_slice(&payload);
+                                    held_frame = Some(frame);
+                                    continue;
+                                }
+                                if wr.write_all(line.as_bytes()).await.is_err()
+                                    || wr.write_all(&payload).await.is_err()
+                                {
+                                    break;
+                                }
+                            } else if let Some(rest) = line.strip_prefix("HMSG ") {
+                                let parts: Vec<&str> = rest.split_whitespace().collect();
+                                let len: usize =
+                                    parts.last().and_then(|s| s.parse().ok()).unwrap_or(0);
+                                let mut payload = vec![0u8; len + 2];
+                                if reader.read_exact(&mut payload).await.is_err() {
+                                    break;
+                                }
+                                if wr.write_all(line.as_bytes()).await.is_err()
+                                    || wr.write_all(&payload).await.is_err()
+                                {
+                                    break;
+                                }
+                            } else if wr.write_all(line.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            })
+        };
+
         let (tx_a, rx_a) = mpsc::unbounded_channel();
         let (tx_b, rx_b) = mpsc::unbounded_channel();
         let peer_a = peer::start_scenario(peer::Scenario::AiFabricPush(Arc::new(
@@ -1137,8 +1336,10 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
         .await?;
 
         let stall_started = Arc::new(tokio::sync::Notify::new());
+        let release_redeem = Arc::new(tokio::sync::Notify::new());
         let stall_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stall_started_srv = Arc::clone(&stall_started);
+        let release_redeem_srv = Arc::clone(&release_redeem);
         let stall_done_srv = Arc::clone(&stall_done);
         let grant_a_hits = Arc::new(AtomicUsize::new(0));
         let hits_srv = Arc::clone(&grant_a_hits);
@@ -1155,10 +1356,10 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                     let hit = hits_srv.fetch_add(1, Ordering::SeqCst);
                     if hit == 1 {
                         stall_started_srv.notify_waiters();
-                        sleep(Duration::from_millis(600)).await;
+                        release_redeem_srv.notified().await;
                         stall_done_srv.store(true, Ordering::SeqCst);
                     }
-                    800u64
+                    2_000u64
                 } else {
                     30_000u64
                 };
@@ -1216,6 +1417,7 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                 max_points: Some(1),
                 max_bytes: Some(4096),
                 max_age_ms: Some(50),
+                max_in_flight: Some(1),
                 ..DesiredProfile::default()
             },
             block_id: None,
@@ -1257,7 +1459,7 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
         let cfg = DaemonConfig {
             pool_id: "pool-s".into(),
             replica_id: "rep-s".into(),
-            nats_url: format!("nats://{}", broker.addr),
+            nats_url: format!("nats://{proxy_addr}"),
             workers: 1,
             lease_ttl: Duration::from_secs(10),
             lease_renew_interval: Duration::from_secs(2),
@@ -1312,7 +1514,6 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
             })
         };
 
-        // Wait until both targets have subscribed.
         timeout(Duration::from_secs(10), async {
             loop {
                 if peer_a.subscribe_calls.load(Ordering::SeqCst) >= 1
@@ -1325,20 +1526,36 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
         })
         .await??;
 
-        // Wait until target A enters its 600ms mid-stream renewal stall.
+        // Place target A in-flight with its PubAck held by the proxy so A holds
+        // Publisher::io_owner when mid-stream credential renewal begins.
         let _ = tx_a.send(make_update("eth0", 1));
-        stall_started.notified().await;
-        let baseline_msgs = metrics_stream.info().await?.state.messages;
+        timeout(Duration::from_secs(5), a_in_flight.notified())
+            .await
+            .context("target A never flushed HPUB before renewal")?;
+        timeout(Duration::from_secs(5), stall_started.notified())
+            .await
+            .context("target A never entered credential renewal")?;
+        assert!(a_in_flight_flag.load(Ordering::SeqCst));
+        assert!(!a_ack_released.load(Ordering::SeqCst));
         assert!(!stall_done.load(Ordering::SeqCst));
 
-        // While target A's renewal is stalled, sibling target B must publish and receive PubAcks promptly.
-        for seq in 1..=3u64 {
+        // Target B has max_in_flight=1 and max_points=1, so reaching batch #4 on
+        // subject_b proves B consumed PubAcks 1..=3 while A's ticket and renewal remained stalled.
+        for seq in 1..=4u64 {
             let _ = tx_b.send(make_update("eth1", seq));
         }
-        timeout(Duration::from_millis(400), async {
+        timeout(Duration::from_millis(750), async {
             loop {
-                let msgs = metrics_stream.info().await?.state.messages;
-                if msgs >= baseline_msgs + 3 {
+                if let Ok(raw) = metrics_stream
+                    .get_last_raw_message_by_subject(&subject_b)
+                    .await
+                    && let Ok(batch) = MetricBatch::decode(raw.payload.as_ref())
+                    && batch
+                        .metrics
+                        .first()
+                        .and_then(|m| m.points.first())
+                        .is_some_and(|p| p.raw_value == "4")
+                {
                     break Ok::<_, anyhow::Error>(());
                 }
                 sleep(Duration::from_millis(15)).await;
@@ -1348,12 +1565,19 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
         .context("sibling target B stalled behind target A credential renewal")??;
         assert!(
             !stall_done.load(Ordering::SeqCst),
-            "target B PubAcks must complete BEFORE target A's 600ms renewal stall ends"
+            "target B acknowledged publishes must complete before target A renewal is released"
+        );
+        assert!(
+            !a_ack_released.load(Ordering::SeqCst),
+            "target A ticket must still be unacknowledged while B completes acknowledged publishes"
         );
 
+        release_redeem.notify_waiters();
+        release_a_ack.notify_waiters();
         let _ = shutdown_ctrl.send(true);
         let _ = tokio::task::spawn_blocking(move || daemon_handle.join()).await?;
         redeem_task.abort();
+        proxy_task.abort();
         Ok(())
     })
     .await?

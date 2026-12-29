@@ -195,12 +195,7 @@ impl PeerIdentity {
     }
 
     fn authorizes_target(&self, desired: &DesiredTarget) -> bool {
-        let expected = desired
-            .server_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| desired.dialout_lookup_key());
+        let expected = desired.dialout_peer_identity();
         if expected.is_empty() || expected.contains('*') {
             return false;
         }
@@ -810,9 +805,6 @@ pub async fn run_dialout_listener(
 
     info!(%addr, "starting gnmidialout grpctunnel mTLS listener");
     Server::builder()
-        .http2_adaptive_window(Some(false))
-        .initial_connection_window_size(1024 * 1024)
-        .initial_stream_window_size(256 * 1024)
         .tls_config(tls)
         .context("configure dial-out mTLS")?
         .add_service(TunnelServer::new(svc))
@@ -1188,15 +1180,18 @@ mod tests {
             CertificateParams::new(vec!["localhost".into()])?.signed_by(&srv_key, &issuer)?;
 
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+        let (blocked_tx, blocked_rx) = tokio::sync::oneshot::channel::<()>();
         let done_slot = Arc::new(Mutex::new(Some(done_tx)));
-        let ready_slot = Arc::new(Mutex::new(Some(ready_tx)));
+        let blocked_slot = Arc::new(Mutex::new(Some(blocked_tx)));
+        let held_rx_slot: Arc<Mutex<Option<mpsc::Receiver<Result<Data, Status>>>>> =
+            Arc::new(Mutex::new(None));
 
         struct FullOutTunnel {
             cancel_rx: tokio::sync::watch::Receiver<bool>,
             done_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
-            ready_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+            blocked_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+            held_rx_slot: Arc<Mutex<Option<mpsc::Receiver<Result<Data, Status>>>>>,
         }
         #[tonic::async_trait]
         impl Tunnel for FullOutTunnel {
@@ -1215,9 +1210,8 @@ mod tests {
                 let mut inbound = req.into_inner();
                 let first =
                     receive_first_tunnel_frame(&mut inbound, Duration::from_secs(2)).await?;
-                let (mut client_io, bridge_io) = tokio::io::duplex(1024);
+                let (mut client_io, bridge_io) = tokio::io::duplex(64);
                 let (out_tx, out_rx) = mpsc::channel::<Result<Data, Status>>(1);
-                // Pre-fill out_tx so any blocking send or close.await would hang forever.
                 out_tx
                     .try_send(Ok(Data {
                         tag: 1,
@@ -1225,25 +1219,29 @@ mod tests {
                         close: false,
                     }))
                     .expect("channel cap 1");
-                // Also fill the duplex from the peer side so out_fut blocks on out_tx.send.
+                *self.held_rx_slot.lock().await = Some(out_rx);
+
+                let blocked = self.blocked_slot.lock().await.take();
+                let out_tx_probe = out_tx.clone();
                 tokio::spawn(async move {
-                    let _ = client_io.write_all(&[0x42u8; 256]).await;
+                    let _ = client_io.write_all(&[0x42u8; 64]).await;
+                    let _ = client_io.write_all(&[0x43u8; 64]).await;
                     let _ = client_io.flush().await;
+                    assert_eq!(out_tx_probe.capacity(), 0);
+                    if let Some(b) = blocked {
+                        let _ = b.send(());
+                    }
                     std::future::pending::<()>().await;
                 });
                 let mut rx = self.cancel_rx.clone();
                 let done = self.done_slot.lock().await.take();
-                let ready = self.ready_slot.lock().await.take();
                 tokio::spawn(async move {
-                    if let Some(r) = ready {
-                        let _ = r.send(());
-                    }
                     bridge_tunnel_io(1, first, inbound, out_tx, bridge_io, &mut rx).await;
                     if let Some(d) = done {
                         let _ = d.send(());
                     }
                 });
-                Ok(Response::new(Box::pin(ReceiverStream::new(out_rx))))
+                Ok(Response::new(Box::pin(futures::stream::pending())))
             }
         }
 
@@ -1251,6 +1249,7 @@ mod tests {
         let addr = listener.local_addr()?;
         let tls = ServerTlsConfig::new()
             .identity(Identity::from_pem(srv_cert.pem(), srv_key.serialize_pem()));
+        let held_rx_for_srv = Arc::clone(&held_rx_slot);
         let srv = tokio::spawn(async move {
             let _ = Server::builder()
                 .tls_config(tls)
@@ -1258,7 +1257,8 @@ mod tests {
                 .add_service(TunnelServer::new(FullOutTunnel {
                     cancel_rx,
                     done_slot,
-                    ready_slot,
+                    blocked_slot,
+                    held_rx_slot: held_rx_for_srv,
                 }))
                 .serve_with_incoming(TcpListenerStream::new(listener))
                 .await;
@@ -1279,14 +1279,20 @@ mod tests {
             close: false,
         })
         .await?;
-        // Deliberately never poll the returned response stream so out_tx stays full.
         let _resp_stream = client.tunnel(ReceiverStream::new(rx)).await?;
-        ready_rx.await?;
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(2), blocked_rx)
+            .await
+            .context("bridge_tunnel_io never read duplex to block on full out_tx")??;
+        tokio::task::yield_now().await;
+        assert!(
+            done_rx.try_recv().is_err(),
+            "bridge_tunnel_io must remain blocked while out_rx is unpolled"
+        );
         let _ = cancel_tx.send(true);
-        tokio::time::timeout(Duration::from_millis(200), done_rx)
+        tokio::time::timeout(Duration::from_millis(200), &mut done_rx)
             .await
             .context("bridge_tunnel_io hung on full out_tx after cancel")??;
+        let _keep_rx_alive = held_rx_slot.lock().await.take();
         srv.abort();
         Ok(())
     }

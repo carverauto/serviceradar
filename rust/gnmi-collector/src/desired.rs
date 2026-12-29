@@ -223,6 +223,14 @@ impl DesiredTarget {
             .unwrap_or(&self.device_uid)
     }
 
+    pub fn dialout_peer_identity(&self) -> &str {
+        self.server_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.dialout_lookup_key())
+    }
+
     pub fn compile_profile(&self, default_batch: BatchConfig) -> Result<CompiledProfile> {
         ensure!(
             default_batch.max_bytes > 0,

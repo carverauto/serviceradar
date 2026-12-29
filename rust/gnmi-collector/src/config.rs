@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use bytes::{Bytes, BytesMut};
-use jetstream_push::{PublishTicket, Publisher};
+use jetstream_push::{ConfirmedAck, PublishTicket, Publisher};
 use serde::{Deserialize, Serialize};
 use tokio::time::Sleep;
 
@@ -1376,6 +1376,7 @@ pub(crate) fn unix_nanos() -> Result<u64> {
 
 pub(crate) struct PendingBatch {
     pub(crate) ticket: Option<PublishTicket>,
+    pub(crate) confirmed: Option<ConfirmedAck>,
     pub(crate) points: usize,
     pub(crate) body: Bytes,
     pub(crate) msg_id: [u8; 32],
@@ -1387,6 +1388,7 @@ pub(crate) struct PendingBatch {
 
 pub(crate) struct FailGuard<'a> {
     pub(crate) pending: &'a mut VecDeque<PendingBatch>,
+    pub(crate) completed_events: &'a mut VecDeque<Event>,
     pub(crate) builder: &'a mut BatchBuilder,
     pub(crate) stats: &'a mut SessionStats,
     pub(crate) buf_pool: &'a mut Vec<BytesMut>,
@@ -1403,8 +1405,11 @@ impl Drop for FailGuard<'_> {
         }
         let mut unconfirmed = self.builder.len();
         self.builder.clear();
+        self.completed_events.clear();
         while let Some(item) = self.pending.pop_front() {
-            unconfirmed = unconfirmed.saturating_add(item.points);
+            if item.confirmed.is_none() {
+                unconfirmed = unconfirmed.saturating_add(item.points);
+            }
             if let Some(ticket) = item.ticket {
                 self.publisher.cancel(ticket);
             }

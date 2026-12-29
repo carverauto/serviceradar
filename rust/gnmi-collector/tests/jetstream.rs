@@ -547,13 +547,16 @@ async fn stale_generation_disconnect_does_not_reconnect_storm_fresh_generation()
         let broker_addr = listener.local_addr()?;
 
         let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let conn1_vals = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
         let accepts_srv = std::sync::Arc::clone(&accepts);
+        let c1_srv = std::sync::Arc::clone(&conn1_vals);
         let srv = tokio::spawn(async move {
             loop {
                 let Ok((sock, _)) = listener.accept().await else {
                     break;
                 };
                 let conn_idx = accepts_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let c1 = std::sync::Arc::clone(&c1_srv);
                 tokio::spawn(async move {
                     let (rd, mut wr) = sock.into_split();
                     let mut reader = BufReader::new(rd);
@@ -563,6 +566,7 @@ async fn stale_generation_disconnect_does_not_reconnect_storm_fresh_generation()
                         )
                         .await;
                     let mut line = String::new();
+                    let mut seq = 0u64;
                     loop {
                         line.clear();
                         let Ok(n) = reader.read_line(&mut line).await else {
@@ -576,17 +580,25 @@ async fn stale_generation_disconnect_does_not_reconnect_storm_fresh_generation()
                         } else if let Some(rest) = line.strip_prefix("HPUB ") {
                             let parts: Vec<&str> = rest.split_whitespace().collect();
                             let reply = parts[1].to_owned();
+                            let hdr_len: usize = parts[2].parse().unwrap();
                             let total_len: usize = parts[3].parse().unwrap();
                             let mut buf = vec![0u8; total_len + 2];
-                            let _ = reader.read_exact(&mut buf).await;
-                            // First connection drops right after receiving HPUB; second ACKs cleanly.
+                            if reader.read_exact(&mut buf).await.is_err() {
+                                break;
+                            }
                             if conn_idx == 0 {
                                 break;
                             }
-                            let ack = b"{\"stream\":\"metrics\",\"seq\":1}";
+                            let payload = &buf[hdr_len..total_len];
+                            let batch = MetricBatch::decode(payload).expect("valid MetricBatch");
+                            c1.lock()
+                                .await
+                                .push(batch.metrics[0].points[0].raw_value.clone());
+                            seq += 1;
+                            let ack = format!("{{\"stream\":\"metrics\",\"seq\":{seq}}}");
                             let msg = format!("MSG {reply} 1 {}\r\n", ack.len());
                             let _ = wr.write_all(msg.as_bytes()).await;
-                            let _ = wr.write_all(ack).await;
+                            let _ = wr.write_all(ack.as_bytes()).await;
                             let _ = wr.write_all(b"\r\n").await;
                         }
                     }
@@ -604,19 +616,39 @@ async fn stale_generation_disconnect_does_not_reconnect_storm_fresh_generation()
         let mut sub_a = open_with(&target, "localhost", single_point_config()).await?;
         let mut sub_b = open_with(&target, "localhost", single_point_config()).await?;
         let local = tokio::task::LocalSet::new();
-        local
+        let (ev_a, ev_b) = local
             .run_until(async {
                 let pa = publisher.clone();
                 let pb = publisher.clone();
                 let ha = tokio::task::spawn_local(async move { sub_a.step(&pa, "metrics").await });
                 let hb = tokio::task::spawn_local(async move { sub_b.step(&pb, "metrics").await });
                 let (ra, rb) = tokio::join!(ha, hb);
-                // At least one reconnect happens when conn 0 drops, and stale gen-1 ticket must not storm.
-                let _ = ra?;
-                let _ = rb?;
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, anyhow::Error>((ra??, rb??))
             })
             .await?;
+        let seq_a = match ev_a {
+            Event::Stored {
+                sequence,
+                points: 1,
+            } => sequence,
+            other => anyhow::bail!("expected Stored(points=1) for sub_a, got {other:?}"),
+        };
+        let seq_b = match ev_b {
+            Event::Stored {
+                sequence,
+                points: 1,
+            } => sequence,
+            other => anyhow::bail!("expected Stored(points=1) for sub_b, got {other:?}"),
+        };
+        let mut seqs = [seq_a, seq_b];
+        seqs.sort_unstable();
+        assert_eq!(seqs, [1, 2]);
+        let acked = conn1_vals.lock().await.clone();
+        assert_eq!(acked.len(), 2);
+        assert!(
+            acked.iter().all(|v| v == "9007199254740993"),
+            "unexpected acked values: {acked:?}"
+        );
         assert_eq!(
             accepts.load(std::sync::atomic::Ordering::SeqCst),
             2,
@@ -908,6 +940,354 @@ async fn shared_publisher_sibling_reconnect_preserves_fifo_with_deferred_frame()
         );
         assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 2);
         srv.abort();
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn shared_slot_table_capacity_wait_drains_oldest_ack_in_fifo_order() -> Result<()> {
+    use serviceradar_gnmi_collector::gnmi::{
+        Notification, Path, PathElem, TypedValue, Update, subscribe_response::Response as Body,
+        typed_value::Value,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener as TokioTcpListener;
+
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let (tx_a, rx_a) = tokio::sync::mpsc::unbounded_channel();
+        let (tx_b, rx_b) = tokio::sync::mpsc::unbounded_channel();
+        let target_a = peer::start_scenario(peer::Scenario::PushOnly(std::sync::Arc::new(
+            std::sync::Mutex::new(Some(rx_a)),
+        )))
+        .await?;
+        let target_b = peer::start_scenario(peer::Scenario::PushOnly(std::sync::Arc::new(
+            std::sync::Mutex::new(Some(rx_b)),
+        )))
+        .await?;
+        let listener = TokioTcpListener::bind(("127.0.0.1", 0)).await?;
+        let broker_addr = listener.local_addr()?;
+
+        let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let received_by_dev = std::sync::Arc::new(tokio::sync::Mutex::new(
+            std::collections::HashMap::<String, Vec<String>>::new(),
+        ));
+        let four_in_flight = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_acks = std::sync::Arc::new(tokio::sync::Notify::new());
+        let accepts_srv = std::sync::Arc::clone(&accepts);
+        let recv_srv = std::sync::Arc::clone(&received_by_dev);
+        let four_srv = std::sync::Arc::clone(&four_in_flight);
+        let rel_srv = std::sync::Arc::clone(&release_acks);
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let recv = std::sync::Arc::clone(&recv_srv);
+                let four = std::sync::Arc::clone(&four_srv);
+                let rel = std::sync::Arc::clone(&rel_srv);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = BufReader::new(rd);
+                    let _ = wr
+                        .write_all(
+                            b"INFO {\"server_id\":\"S1\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                        )
+                        .await;
+                    let mut line = String::new();
+                    let mut buffered_replies = Vec::<String>::new();
+                    let mut seq = 0u64;
+                    let mut released_initial = false;
+                    loop {
+                        line.clear();
+                        let Ok(n) = reader.read_line(&mut line).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        if line.starts_with("PING") {
+                            let _ = wr.write_all(b"PONG\r\n").await;
+                        } else if let Some(rest) = line.strip_prefix("HPUB ") {
+                            let parts: Vec<&str> = rest.split_whitespace().collect();
+                            let reply = parts[1].to_owned();
+                            let hdr_len: usize = parts[2].parse().unwrap();
+                            let total_len: usize = parts[3].parse().unwrap();
+                            let mut buf = vec![0u8; total_len + 2];
+                            if reader.read_exact(&mut buf).await.is_err() {
+                                break;
+                            }
+                            let payload = &buf[hdr_len..total_len];
+                            let batch = MetricBatch::decode(payload).expect("valid MetricBatch");
+                            let dev = batch.resource.unwrap().device_id;
+                            let val = batch.metrics[0].points[0].raw_value.clone();
+                            recv.lock().await.entry(dev).or_default().push(val);
+                            if !released_initial {
+                                buffered_replies.push(reply);
+                                if buffered_replies.len() == 4 {
+                                    four.notify_waiters();
+                                    rel.notified().await;
+                                    released_initial = true;
+                                    for r in buffered_replies.drain(..) {
+                                        seq += 1;
+                                        let ack =
+                                            format!("{{\"stream\":\"metrics\",\"seq\":{seq}}}");
+                                        let msg = format!("MSG {r} 1 {}\r\n", ack.len());
+                                        let _ = wr.write_all(msg.as_bytes()).await;
+                                        let _ = wr.write_all(ack.as_bytes()).await;
+                                        let _ = wr.write_all(b"\r\n").await;
+                                    }
+                                }
+                            } else {
+                                seq += 1;
+                                let ack = format!("{{\"stream\":\"metrics\",\"seq\":{seq}}}");
+                                let msg = format!("MSG {reply} 1 {}\r\n", ack.len());
+                                let _ = wr.write_all(msg.as_bytes()).await;
+                                let _ = wr.write_all(ack.as_bytes()).await;
+                                let _ = wr.write_all(b"\r\n").await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut pcfg = PublisherConfig::plain(broker_addr);
+        pcfg.max_in_flight = 4;
+        pcfg.ack_timeout = Duration::from_secs(2);
+        let publisher = Publisher::connect(pcfg)
+            .await
+            .map_err(anyhow::Error::msg)?;
+
+        let make_cfg = || SessionConfig {
+            profile: Profile {
+                batch: BatchConfig {
+                    max_points: 1,
+                    max_bytes: 4096,
+                    max_age: Duration::from_millis(100),
+                },
+                max_in_flight: 4,
+                ..Profile::in_octets_only()
+            },
+            ..SessionConfig::default()
+        };
+        let open_dev = |p: &peer::Peer, dev: &str| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(p.ca.clone().into()).unwrap();
+            let addr = p.addr;
+            let route = Route::new("rack.a", "reader+1", dev).unwrap();
+            Subscription::open_with_config(
+                addr,
+                "localhost",
+                roots,
+                Duration::from_secs(1),
+                route,
+                make_cfg(),
+            )
+        };
+        let mut sub_a = open_dev(&target_a, "device/a").await?;
+        let mut sub_b = open_dev(&target_b, "device/b").await?;
+
+        let make_update = |val: u64| {
+            Body::Update(Notification {
+                timestamp: (1_800_000_000_000_000_000u64 + val * 1_000_000) as i64,
+                update: vec![Update {
+                    path: Some(Path {
+                        origin: "openconfig".into(),
+                        elem: vec![
+                            PathElem {
+                                name: "interfaces".into(),
+                                ..Default::default()
+                            },
+                            PathElem {
+                                name: "interface".into(),
+                                key: [("name".into(), "eth0".into())].into_iter().collect(),
+                            },
+                            PathElem {
+                                name: "state".into(),
+                                ..Default::default()
+                            },
+                            PathElem {
+                                name: "counters".into(),
+                                ..Default::default()
+                            },
+                            PathElem {
+                                name: "in-octets".into(),
+                                ..Default::default()
+                            },
+                        ],
+                        ..Default::default()
+                    }),
+                    val: Some(TypedValue {
+                        value: Some(Value::UintVal(val)),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+
+        tx_a.send(make_update(10)).unwrap();
+        tx_a.send(make_update(20)).unwrap();
+        tx_b.send(make_update(100)).unwrap();
+        tx_b.send(make_update(200)).unwrap();
+
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let pa = publisher.clone();
+                let pb = publisher.clone();
+                let ha = tokio::task::spawn_local(async move {
+                    let mut stored = 0usize;
+                    while stored < 4 {
+                        if let Event::Stored { .. } = sub_a.step(&pa, "metrics").await? {
+                            stored += 1;
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(sub_a.stats().dropped_points)
+                });
+                let hb = tokio::task::spawn_local(async move {
+                    let mut stored = 0usize;
+                    while stored < 4 {
+                        if let Event::Stored { .. } = sub_b.step(&pb, "metrics").await? {
+                            stored += 1;
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(sub_b.stats().dropped_points)
+                });
+
+                four_in_flight.notified().await;
+                assert_eq!(publisher.in_flight(), 4);
+                tx_a.send(make_update(30)).unwrap();
+                tx_a.send(make_update(40)).unwrap();
+                tx_b.send(make_update(300)).unwrap();
+                tx_b.send(make_update(400)).unwrap();
+                sleep(Duration::from_millis(30)).await;
+                release_acks.notify_waiters();
+
+                let (ra, rb) = tokio::join!(ha, hb);
+                assert_eq!(ra??, 0);
+                assert_eq!(rb??, 0);
+                Ok::<_, anyhow::Error>(())
+            })
+            .await?;
+
+        let map = received_by_dev.lock().await;
+        assert_eq!(
+            map.get("device/a"),
+            Some(&vec!["10".into(), "20".into(), "30".into(), "40".into()])
+        );
+        assert_eq!(
+            map.get("device/b"),
+            Some(&vec!["100".into(), "200".into(), "300".into(), "400".into()])
+        );
+        assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        srv.abort();
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn notification_with_over_256_on_change_events_delivers_all_without_drop() -> Result<()> {
+    use serviceradar_gnmi_collector::{
+        config::{CompiledProfile, ProfilePreset},
+        gnmi::{
+            Notification, Path, PathElem, TypedValue, Update,
+            subscribe_response::Response as Body, typed_value::Value,
+        },
+    };
+
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let target = peer::start_scenario(peer::Scenario::PushOnly(std::sync::Arc::new(
+            std::sync::Mutex::new(Some(rx)),
+        )))
+        .await?;
+        let (_broker, publisher, _stream) = Broker::start().await?;
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(target.ca.clone().into())?;
+        let profile = CompiledProfile::compile(
+            Some(ProfilePreset::AiFabricFull),
+            &[],
+            &[],
+            &[],
+            Duration::from_secs(1),
+            BatchConfig::default(),
+            1,
+            256 * 1024,
+            1024 * 1024,
+        )?;
+        let route = Route::new("rack.a", "reader+1", "device/events").map_err(anyhow::Error::msg)?;
+        let mut sub = Subscription::open_with_profile(
+            target.addr,
+            "localhost",
+            roots,
+            None,
+            None,
+            route,
+            profile,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await?;
+
+        let total = 260usize;
+        let updates: Vec<Update> = (0..total)
+            .map(|i| Update {
+                path: Some(Path {
+                    origin: "openconfig".into(),
+                    elem: vec![
+                        PathElem {
+                            name: "interfaces".into(),
+                            ..Default::default()
+                        },
+                        PathElem {
+                            name: "interface".into(),
+                            key: [("name".into(), format!("eth{i}"))].into_iter().collect(),
+                        },
+                        PathElem {
+                            name: "state".into(),
+                            ..Default::default()
+                        },
+                        PathElem {
+                            name: "oper-status".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal(format!("UP-{i}"))),
+                }),
+                ..Default::default()
+            })
+            .collect();
+        tx.send(Body::Update(Notification {
+            timestamp: 1_800_000_000_000_000_000,
+            update: updates,
+            ..Default::default()
+        }))
+        .unwrap();
+        tx.send(Body::SyncResponse(true)).unwrap();
+
+        let mut seen = Vec::with_capacity(total);
+        loop {
+            match sub.step(&publisher, "metrics").await? {
+                Event::NotificationEvent { value, .. } => seen.push(value.as_str().to_owned()),
+                Event::Synchronized => break,
+                Event::Stored { .. } | Event::Gap { .. } => {}
+            }
+        }
+        assert_eq!(seen.len(), total);
+        assert_eq!(seen[0], "UP-0");
+        assert_eq!(seen[256], "UP-256");
+        assert_eq!(seen[total - 1], format!("UP-{}", total - 1));
         Ok(())
     })
     .await?

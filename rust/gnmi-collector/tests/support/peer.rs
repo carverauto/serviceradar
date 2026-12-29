@@ -67,6 +67,7 @@ pub enum Scenario {
     },
     AiFabricFull,
     AiFabricPush(Arc<Mutex<Option<mpsc::UnboundedReceiver<Event>>>>),
+    PushOnly(Arc<Mutex<Option<mpsc::UnboundedReceiver<Event>>>>),
 }
 
 #[allow(dead_code)]
@@ -156,7 +157,7 @@ impl GNmi for Target {
                     ..Default::default()
                 }))
             }
-            Scenario::AiFabricFull | Scenario::AiFabricPush(_) => {
+            Scenario::AiFabricFull | Scenario::AiFabricPush(_) | Scenario::PushOnly(_) => {
                 Ok(Response::new(gnmi::CapabilityResponse {
                     supported_models: vec![
                         gnmi::ModelData {
@@ -320,6 +321,16 @@ impl GNmi for Target {
                 Ok(Response::new(Box::pin(
                     tokio_stream::iter(events).chain(tokio_stream::pending()),
                 )))
+            }
+            Scenario::PushOnly(rx_slot) => {
+                if let Some(rx) = rx_slot.lock().unwrap().take() {
+                    let tail = UnboundedReceiverStream::new(rx).map(wrap);
+                    Ok(Response::new(Box::pin(
+                        tail.chain(tokio_stream::pending()),
+                    )))
+                } else {
+                    Ok(Response::new(Box::pin(tokio_stream::pending())))
+                }
             }
             Scenario::AiFabricPush(rx_slot) => {
                 let initial = [
