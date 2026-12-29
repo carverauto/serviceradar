@@ -14,7 +14,6 @@ defmodule ServiceRadar.TestSupport.ManagedCertificateBroker do
   @connz_request_budget_ms 4_000
   @connz_max_retries 1
   @account "EDGE"
-  @sensitive_keys [:nkey_seed, :jwt, :password, :token, :user, :key, :keyfile, :ssl_opts]
 
   def account, do: @account
 
@@ -435,41 +434,25 @@ defmodule ServiceRadar.TestSupport.ManagedCertificateBroker do
     format_startup_reason(reason)
   end
 
-  defp format_startup_reason({reason, [{mod, fun, _, loc} | _]})
-       when is_atom(mod) and is_atom(fun) and is_list(loc) do
-    format_startup_reason(reason)
-  end
+  # Keep only the failure class. Child arguments, TLS options and stack
+  # frames can contain the connection settings.
+  defp format_startup_reason({exception, _stack}) when is_exception(exception),
+    do: "startup exception"
 
-  defp format_startup_reason(reason) when is_binary(reason), do: reason
-  defp format_startup_reason(reason), do: reason |> sanitize_reason() |> inspect()
+  defp format_startup_reason({:tls_alert, _}), do: "TLS alert"
+  defp format_startup_reason({:options, _}), do: "invalid TLS options"
+  defp format_startup_reason("timed out waiting for info"), do: "timed out waiting for info"
 
-  defp sanitize_reason({reason, [{mod, fun, _, loc} | _]})
-       when is_atom(mod) and is_atom(fun) and is_list(loc) do
-    sanitize_reason(reason)
-  end
+  defp format_startup_reason("NATS Server does not support headers" <> _),
+    do: "unsupported NATS headers"
 
-  defp sanitize_reason({key, _value}) when key in @sensitive_keys, do: {key, :"[redacted]"}
-  defp sanitize_reason(term) when is_atom(term) or is_binary(term) or is_number(term), do: term
-
-  defp sanitize_reason(term) when is_tuple(term) do
-    if tuple_size(term) > 0 and elem(term, 0) == :child do
-      :"[child_spec]"
-    else
-      term |> Tuple.to_list() |> Enum.map(&sanitize_reason/1) |> List.to_tuple()
-    end
-  end
-
-  defp sanitize_reason(%mod{}), do: mod
-  defp sanitize_reason(term) when is_map(term), do: :"[redacted]"
-  defp sanitize_reason([]), do: []
-
-  defp sanitize_reason([head | tail] = list) do
-    if List.ascii_printable?(list),
-      do: list,
-      else: [sanitize_reason(head) | sanitize_reason(tail)]
-  end
-
-  defp sanitize_reason(_term), do: :"[redacted]"
+  defp format_startup_reason(:econnrefused), do: "econnrefused"
+  defp format_startup_reason(:econnreset), do: "econnreset"
+  defp format_startup_reason(:closed), do: "closed"
+  defp format_startup_reason(:timeout), do: "timeout"
+  defp format_startup_reason(:etimedout), do: "etimedout"
+  defp format_startup_reason(:nxdomain), do: "nxdomain"
+  defp format_startup_reason(_reason), do: "connection failed"
 
   defp log_tail(path) do
     case File.read(path) do

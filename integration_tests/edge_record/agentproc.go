@@ -64,23 +64,22 @@ type edgeRecordSenderDocument struct {
 	PollInterval string                 `json:"poll_interval,omitempty"`
 }
 
-// AgentProcess is one running go/cmd/agent process, started in the real
-// production push-mode entry point (go/cmd/agent/main.go's run() always
-// calls runPushMode; there is no separate "test mode").
+// AgentProcess manages go/cmd/agent across offline spool access and live
+// delivery. Each start uses the production push-mode entry point.
 type AgentProcess struct {
 	SpoolDir   string
 	ConfigPath string
 
 	cmd        *exec.Cmd
+	started    bool
 	binaryPath string
 	workDir    string
 	stdoutPath string
 	stderrPath string
 }
 
-// StartAgent writes a JSON config file for go/cmd/agent under workDir with
-// EdgeRecordSender enabled, then execs agentBinaryPath --config <path> as a
-// background process. gatewayGRPCAddr is "host:port" for the gateway's real
+// PrepareAgent configures the sender and leaves it stopped until the first
+// offline spool write. gatewayGRPCAddr is "host:port" for the gateway's real
 // gRPC listener; gatewayServerName is the TLS ServerName to verify against
 // (must match a SAN on the gateway's server certificate); caCertPath/
 // agentCertPath/agentKeyPath identify the agent's mTLS client identity
@@ -88,10 +87,9 @@ type AgentProcess struct {
 // sends in its Hello; the gateway refuses a Hello whose agent_id differs from
 // the certificate's component id, so pass CertSet.AgentComponentID.
 //
-// Fixture writes stop and reap this process, append through agent.RecordSpool,
-// then restart it. The sender inventories the durable generations at startup;
-// a second writer must never race its in-memory generation/allocator owners.
-func StartAgent(
+// Later fixture writes stop and reap the sender before opening agent.RecordSpool.
+// The sender inventories durable generations on each start.
+func PrepareAgent(
 	agentBinaryPath, workDir, gatewayGRPCAddr, gatewayServerName string,
 	agentID, caCertPath, agentCertPath, agentKeyPath string,
 	pollInterval time.Duration,
@@ -141,17 +139,13 @@ func StartAgent(
 
 	stdoutPath := filepath.Join(workDir, "agent.stdout.log")
 	stderrPath := filepath.Join(workDir, "agent.stderr.log")
-	p := &AgentProcess{SpoolDir: spoolDir, ConfigPath: configPath, binaryPath: agentBinaryPath,
-		workDir: workDir, stdoutPath: stdoutPath, stderrPath: stderrPath}
-	if err := p.Restart(); err != nil {
-		return nil, err
-	}
-	return p, nil
+	return &AgentProcess{SpoolDir: spoolDir, ConfigPath: configPath, binaryPath: agentBinaryPath,
+		workDir: workDir, stdoutPath: stdoutPath, stderrPath: stderrPath}, nil
 }
 
-// Restart reuses the original config and appends to the same logs, preserving
+// Start uses the prepared config and appends to the same logs, preserving
 // the outage probes' byte offsets across offline fixture writes and readbacks.
-func (p *AgentProcess) Restart() error {
+func (p *AgentProcess) Start() error {
 	if p.cmd != nil {
 		return fmt.Errorf("verticalslice: agent must be stopped before restart")
 	}
@@ -177,6 +171,7 @@ func (p *AgentProcess) Restart() error {
 		return fmt.Errorf("verticalslice: start agent: %w", startErr)
 	}
 	p.cmd = cmd
+	p.started = true
 	return nil
 }
 
