@@ -166,8 +166,14 @@ configured `_remote_addr` field, cannot replace it, and the collector omits the 
 when it has no transport address. If a Kubernetes
 load balancer or Gateway performs source NAT, the observed value may be the
 load balancer or Gateway address rather than the device address. Preserve the
-source address at the load balancer and Gateway layer when device-level
-attribution is required.
+source address at the load balancer and Gateway layer when you need to
+identify devices by IP.
+
+Syslog normalization keeps the sender hostname in `resource_attributes["host.name"]`
+even when the RFC 5424 application name supplies `service_name`. It preserves
+an existing nonblank `host.name`. Otherwise it tries `host` first, then
+`hostname`, skipping blank values, `-`, and `unknown`. This lets the
+[SRQL device filter](./srql-language-reference.md#logs) find a sender behind NAT.
 
 ## Event Pipeline
 

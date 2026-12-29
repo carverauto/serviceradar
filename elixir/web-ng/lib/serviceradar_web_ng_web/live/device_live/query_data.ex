@@ -63,12 +63,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.QueryData do
     end
   end
 
-  def load_logs(srql_module, device_uid, scope, cursor, limit, identities \\ []) do
+  def load_logs(srql_module, device_uid, scope, cursor, limit, identities \\ [], hostnames \\ []) do
     opts = %{scope: scope, limit: limit, cursor: cursor}
 
     {results, pagination, error} =
       device_uid
-      |> logs_queries(identities)
+      |> logs_queries(identities, hostnames)
       |> Enum.reduce({[], %{}, nil}, fn query, {acc, page, err} ->
         case query_log_page(srql_module, query, opts) do
           {:ok, rows, pagination} -> {acc ++ rows, merge_logs_pagination(page, pagination), err}
@@ -129,24 +129,47 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.QueryData do
     "in:logs device_id:\"#{escape_value(device_uid)}\" time:last_24h sort:timestamp:desc"
   end
 
-  def logs_queries(device_uid, identities) when is_list(identities) do
+  def device_hostnames(device_row) when is_map(device_row) do
+    [Map.get(device_row, "hostname") || Map.get(device_row, :hostname)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&to_string/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == "" or ip_identity?(&1)))
+    |> Enum.uniq()
+  end
+
+  def device_hostnames(_), do: []
+
+  def logs_queries(device_uid, identities, hostnames \\ []) when is_list(identities) and is_list(hostnames) do
     identity_queries =
       identities
+      |> Enum.reject(&is_nil/1)
       |> Enum.map(&to_string/1)
       |> Enum.map(&String.trim/1)
       |> Enum.reject(&(&1 == ""))
       |> Enum.uniq()
-      |> Enum.flat_map(fn value ->
+      |> Enum.map(fn value ->
         escaped = escape_value(value)
 
         if ip_identity?(value) do
-          ["in:logs source_ip:\"#{escaped}\" time:last_24h sort:timestamp:desc"]
+          "in:logs source_ip:\"#{escaped}\" time:last_24h sort:timestamp:desc"
         else
-          ["in:logs source:\"#{escaped}\" time:last_24h sort:timestamp:desc"]
+          "in:logs source:\"#{escaped}\" time:last_24h sort:timestamp:desc"
         end
       end)
 
-    [default_logs_query(device_uid) | identity_queries]
+    service_name_queries =
+      hostnames
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(&to_string/1)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == "" or ip_identity?(&1)))
+      |> Enum.uniq()
+      |> Enum.map(fn hostname ->
+        "in:logs service_name:\"#{escape_value(hostname)}\" time:last_24h sort:timestamp:desc"
+      end)
+
+    [default_logs_query(device_uid) | identity_queries ++ service_name_queries]
   end
 
   defp query_log_page(srql_module, query, opts) do

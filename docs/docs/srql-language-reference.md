@@ -892,7 +892,8 @@ count or loads the whole event set.
 | Field | Aliases | Description |
 |-------|---------|-------------|
 | `id` | | Log record identifier |
-| `device_id` | `uid`, `source_device_uid` | Associated device. Matches inventory uid/hostname/IP against log attributes and `source_ip` (syslog emitter IP). |
+| `device_id` | `uid` | Resolves a device UID through inventory and matches the log fields described below. |
+| `source_device_uid` | | Matches device identity values in log or resource attributes without consulting inventory. |
 | `gateway_id` | | Associated gateway ID |
 | `agent_id` | | Associated agent ID |
 | `trace_id` | | OpenTelemetry trace ID |
@@ -907,6 +908,14 @@ count or loads the whole event set.
 | `severity_text` | `severity`, `level` | Severity text (e.g. `error`, `warn`) |
 | `severity_number` | | Numeric severity |
 | `body` | `message` | Log message body |
+
+On both CNPG and StarRocks, `in:logs device_id:"..."` checks `source` and
+`source_ip` against inventory, including interface addresses for `source_ip`.
+It also matches the device hostname and registered hostname identifiers
+against `service_name` and `resource_attributes["host.name"]`. Display names
+and IP identifiers do not participate in these two hostname checks.
+With `!device_id`, a missing hostname or service name does not exclude an
+otherwise unrelated log.
 
 Sortable fields: `timestamp`, `severity_number`.
 

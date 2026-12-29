@@ -80,6 +80,14 @@ pub(in crate::flowgger::normalized) fn unruled(
     if let Some(fallback) = fallback {
         attributes.push(entry("_syslog_parse_fallback", Field::Bool(fallback)));
     }
+    let resource = preserved_host(&record.hostname).map(|host| Resource {
+        attributes: vec![KeyValue {
+            key: "host.name".to_owned(),
+            value: Some(AnyValue {
+                value: Some(Field::String(clean(host.to_owned()))),
+            }),
+        }],
+    });
     let service = record.appname.unwrap_or_else(|| {
         if record.hostname.is_empty() {
             "unknown".into()
@@ -110,7 +118,7 @@ pub(in crate::flowgger::normalized) fn unruled(
         ..Default::default()
     };
     ResourceLogs {
-        resource: None,
+        resource,
         scope_logs: vec![ScopeLogs {
             scope: None,
             log_records: vec![log],
