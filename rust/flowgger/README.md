@@ -80,15 +80,16 @@ binding mismatches and violations of these limits before connecting or
 changing the stream, even with unlimited connection retries.
 
 Retries retain the original message ID, payload, ruleset header (if present)
-and admission slot. Each worker
-coordinates reconnects and drains pending publishes when the input queue closes.
-Acknowledgments can arrive out of order. After a possible write, a retry must
-fit within the stream's duplicate window with time for a full publish timeout.
+and admission slot. Each worker coordinates reconnects and drains pending
+publishes when the input queue closes. Acknowledgments can arrive out of order.
+After the first possible write, the worker allows up to 90 seconds for retries,
+reserving a full publish timeout within the stream's duplicate window.
 Failures before a possible write follow the configured connection retry policy.
 
-A fatal output error still stops the collector. Records already admitted get one
-`output.nats_timeout` to be acknowledged first; the error then reports how many
-were abandoned. Records still in the input queue are not published.
+A fatal output error stops the collector. The worker stops reading the input
+queue and allows one `output.nats_timeout` to drain admitted batches, including
+the open batch. If the deadline expires, the error reports the number of pending
+and staged batches, even though the message labels them as records.
 
 To compare windows on a workstation, run the synthetic benchmark once per
 window. It needs `nats-server` on `PATH` or in `NATS_SERVER_BIN`, and reports
@@ -122,9 +123,7 @@ rules. The transport supplies `_remote_addr`.
 A batch closes at `output.nats_batch_max_records` records (default
 `256`), `output.nats_batch_max_bytes` bytes (default `262144`, capped at
 `output.nats_max_inflight_bytes`) or `output.nats_batch_max_age_ms` after its
-first record (default `100`). All three must be positive integers. If the
-output fails, the worker includes the open batch in the same drain as other
-admitted records.
+first record (default `100`). All three must be positive integers.
 
 ## Support
 This fork is maintained for ServiceRadar. We welcome contributions aligned with this use case but cannot support other applications.
