@@ -58,6 +58,7 @@ members = [
     "rust/protoc-plugins",
     "rust/telemetry-proto",
     "rust/jetstream-pull",
+    "rust/jetstream-push",
     "rust/starrocks-load",
     "rust/cnpg-copy",
     "rust/rule-index",
