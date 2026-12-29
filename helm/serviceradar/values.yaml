@@ -247,7 +247,7 @@ natsCreds:
 #     runtime side (elixir/serviceradar_core/config/runtime.exs) stays
 #     consistent with what the NATS ACL was rendered against.
 #
-# Precedence (resolved in nats.yaml / core.yaml via `coalesce`):
+# Partition precedence in _nats_static_users.tpl and _core_runtime_env.tpl:
 #   1. .Values.partitionId (this field)
 #   2. .Values.agent.partitionId
 #   3. literal "default"
