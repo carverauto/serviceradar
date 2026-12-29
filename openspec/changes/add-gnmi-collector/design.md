@@ -249,12 +249,16 @@ queue, or central publisher.
 2. **Stage 2 -- Targeted Unary `Capabilities` Probe**:
    `rust/gnmi-collector` exposes `pub async fn probe_capabilities(...) -> Result<CapabilitiesReport>`,
    `--probe-capabilities <host:port>`, and NATS request-reply handler
-   `serviceradar.control.gnmi.probe.<pool_id>`. Core/Web-NG exposes RBAC
-   `POST /api/v1/gnmi/capabilities/probe`, returning
+   `serviceradar.control.gnmi.probe.<pool_id>`, emitting the single binary
+   OCSF v1.7.0 Scan Activity event strictly under Application Activity
+   (`category_uid: 6`, `class_uid: 6007`, `activity_id: 1|2|6`,
+   `log_provider: "gnmi-capabilities"`) on `events.ocsf.gnmi.v1` for each
+   completed probe result. Core/Web-NG exposes RBAC
+   `POST /api/v1/gnmi/capabilities/probe`, caching and returning
    `{supported, has_proto, openconfig_interfaces_supported, supported_models, gnmi_version, latency_ms, error_code, error_detail}`
-   and emitting an OCSF v1.7.0 Scan Activity event strictly under Application
-   Activity (`category_uid: 6`, `class_uid: 6007`, `activity_id: 1|2|6`,
-   `log_provider: "gnmi-capabilities"`).
+   for valid collector replies without emitting a second scan event while
+   retaining its own Scan Activity error reporting for probe transport
+   failures.
 
 ## 4. Profile-Driven Metrics, AI Fabric Presets, and OCSF v1.7.0 Alignment
 
@@ -433,9 +437,12 @@ backend (StarRocks when enabled, CNPG otherwise).
 ## 9. Rollout and rollback
 
 Stop gNMI publishers, drain their pending event deliveries at the hub and
-on leaves, then switch the writer before restarting the matching collector.
-Roll back both endpoints together after draining. There is no JSON decoder
-on the gNMI event routes. Enroll one pool (`hub` or `local-leaf`), verify `serviceradar-gnmi-desired`
+on leaves, then switch the writer and roll Core's probe-ownership update
+(stopping duplicate scan publication on valid probe replies while retaining
+Core transport-error reporting) before restarting the matching collector.
+Roll back the writer, collector, and Core probe-ownership change together
+after stopping publishers and draining pending gNMI event deliveries. There
+is no JSON decoder on the gNMI event routes. Enroll one pool (`hub` or `local-leaf`), verify `serviceradar-gnmi-desired`
 projection and `gnmi_block_leases` acquisition, confirm fresh target-specific
 rows and OCSF events through SRQL and the active store, then expand. Disable
 assignments, drain confirmed work, release block leases, revoke grants, and

@@ -51,10 +51,12 @@ hub-connected collectors.
   (`4001`/`1008`), and unary `Capabilities` probes (`6007` category `6`)
   publish OCSF v1.7.0 events as OTLP `KeyValueList` protobuf.
 - **BREAKING** Switch the collector and Rust writer together on
-  `events.ocsf.gnmi.v1` and its partitioned route. Reject JSON there. Require
+  `events.ocsf.gnmi.v1` and its partitioned route, coordinated with the Core
+  probe-ownership update. Reject JSON on those gNMI event routes. Require
   JetStream acknowledgement and a stable event ID for retries. Core records
   passive DPI `gnmi.candidate` (`4001` activity `99`) and probe transport
-  failures. The collector owns each completed probe's scan event.
+  failures, and caches valid probe replies without emitting a second scan.
+  The collector owns each completed probe's scan event.
 - Deliver an API-first 3-step gNMI Profile UI (Credentials -> gNMI Profile with
   SRQL/tag selector, AI Fabric presets, metric checkboxes, and interval/port ->
   Device Details > Interfaces live gNMI badge/charts and `Test Capabilities`).

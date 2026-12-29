@@ -65,7 +65,8 @@ The platform SHALL provide two-stage zero-touch discovery combining passive DPI 
 
 #### Scenario: Stage 2 targeted unary Capabilities probe
 - **WHEN** an operator triggers `POST /api/v1/gnmi/capabilities/probe` (or `--probe-capabilities` via `serviceradar.control.gnmi.probe.<pool_id>`)
-- **THEN** the collector executes a unary gNMI `Capabilities` RPC over verified TLS, emits an OCSF v1.7.0 Scan Activity event (`category_uid: 6`, `class_uid: 6007`, `activity_id: 1|2|6`), and returns `{supported, has_proto, openconfig_interfaces_supported, supported_models, gnmi_version, latency_ms, error_code, error_detail}`
+- **THEN** the collector executes a unary gNMI `Capabilities` RPC over verified TLS, emits the single binary OCSF v1.7.0 Scan Activity event (`category_uid: 6`, `class_uid: 6007`, `activity_id: 1|2|6`), and returns `{supported, has_proto, openconfig_interfaces_supported, supported_models, gnmi_version, latency_ms, error_code, error_detail}`
+- **AND** Core caches and returns valid collector replies without emitting a second scan event while retaining its transport-error reporting
 
 ### Requirement: Profile-driven OpenConfig, RoCEv2 QoS, and Optics DOM projection
 The collector SHALL resolve prefix and relative paths using compiled profile `metric_mappings` (including AI Fabric / GPU Cluster presets for Spectrum-X, Cumulus, NVOS, Arista, and SONiC) into pooled `serviceradar.metric.v1.MetricBatch` buffers without per-leaf heap allocation in the warmed mapping loop.
