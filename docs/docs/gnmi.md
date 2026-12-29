@@ -302,10 +302,10 @@ JSON OCSF events emitted by the collector publish to **`events.ocsf.gnmi.v1`**
 
 | Event Domain | OCSF Category & Class | `activity_id` / `type_uid` | `log_provider` |
 |---|---|---|---|
-| **Collector lifecycle, faults, and gaps** | System / Event Log Activity (`category_uid: 1`, `class_uid: 1008`) | `1` Create (`100801`), `3` Update (`100803`) | `gnmi-collector` |
-| **WJH drops & `ON_CHANGE` link/BGP transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `2` Close / `3` Reset / `4` Fail / `6` Traffic (`400102`..`400106`) | `gnmi-collector` |
+| **Collector lifecycle, faults, gaps, and WJH drops** | System / Event Log Activity (`category_uid: 1`, `class_uid: 1008`) | `1` Synchronized (`100801`), `2` Fault, gap, or hardware drop (`100802`) | `gnmi-collector` |
+| **`ON_CHANGE` link/BGP transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `3` BGP session not established (`400103`), `4` Link down or absent (`400104`), `6` Other link state or established BGP session (`400106`) | `gnmi-collector` |
 | **Passive DPI `gnmi.candidate` detections** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `99` Scan (`400199`) with IP + Port observables | `netprobe-dpi` |
-| **Unary `Capabilities` discovery probes** | Application Activity / Scan Activity (`category_uid: 6`, `class_uid: 6007`) | `1` Started (`600701`), `2` Completed (`600702`), `6` Error (`600706`) | `gnmi-capabilities` |
+| **Collector `Capabilities` probe results** | Application Activity / Scan Activity (`category_uid: 6`, `class_uid: 6007`) | `2` Supported (`600702`), `6` Unsupported or failed (`600706`) | `gnmi-capabilities` |
 
 Every OCSF event carries an RFC 9562 UUIDv7 `id`, `time`, `metadata.version: "1.7.0"`,
 `device`, typed `observables`, and `log_name` / `log_provider`.
