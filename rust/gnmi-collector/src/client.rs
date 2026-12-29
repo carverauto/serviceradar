@@ -1423,9 +1423,10 @@ async fn enqueue_frozen(
     lease_guard: &Option<(Arc<LeaseOwnershipMask>, u16)>,
 ) -> Result<PublishTicket> {
     check_lease_authority(lease_guard, Instant::now())?;
-    let hdr_bound = guard
-        .publisher
-        .header_overhead_bound(subject.len(), stream.len(), msg_id.len());
+    let hdr_bound =
+        guard
+            .publisher
+            .header_overhead_bound(subject.len(), stream.len(), msg_id.len());
     if body.len() <= INLINE_PAYLOAD_LIMIT {
         let needed = body.len().saturating_add(hdr_bound);
         loop {

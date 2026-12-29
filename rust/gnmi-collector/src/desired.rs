@@ -329,6 +329,7 @@ pub struct DesiredWatcher {
 }
 
 impl DesiredWatcher {
+    /// Deliver existing targets through `next_event`, followed by live changes.
     pub async fn bind(
         js: &async_nats::jetstream::Context,
         bucket: &str,
@@ -349,6 +350,9 @@ impl DesiredWatcher {
         })
     }
 
+    /// Return existing targets separately from the live stream. The watch starts
+    /// before the snapshot scan, so callers must use KV revisions to ignore
+    /// overlapping updates.
     pub async fn bind_with_snapshot(
         js: &async_nats::jetstream::Context,
         bucket: &str,
