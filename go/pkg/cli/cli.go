@@ -396,6 +396,7 @@ func ParseFlags() (*CmdConfig, error) {
 		"generate-tls":          GenerateTLSHandler{},
 		"generate-jwt-keys":     GenerateJWTKeysHandler{},
 		"enroll":                EnrollHandler{},
+		"collector":             CollectorHandler{},
 		"edge-package-download": EdgePackageDownloadHandler{},
 		"edge-package-revoke":   EdgePackageRevokeHandler{},
 		"edge-package-token":    EdgePackageTokenHandler{},

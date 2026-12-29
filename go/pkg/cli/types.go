@@ -78,6 +78,7 @@ type CmdConfig struct {
 	EnrollCredsDir             string
 	EnrollForce                bool
 	EnrollCAFile               string
+	Collector                  *CollectorConfig
 	// NATS bootstrap configuration
 	NATSBootstrapToken   string
 	NATSOutputDir        string
