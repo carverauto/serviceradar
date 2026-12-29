@@ -77,7 +77,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
   test "renders email and tel autolinks across both callers while escaping raw HTML and disallowed schemes" do
     content = """
     Contact <support@example.org>, <o'brien@example.org>, <ops+alerts@sub.example.org>,
-    <mailto:alerts@example.org>, or <tel:+15550100>.
+    <ops@localhost>, <mailto:alerts@example.org>, or <tel:+15550100>.
 
     Literal code `<o'brien@example.org>` and `<tel:+15550100>`.
 
@@ -100,6 +100,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
                "mailto:support@example.org",
                "mailto:o'brien@example.org",
                "mailto:ops+alerts@sub.example.org",
+               "mailto:ops@localhost",
                "mailto:alerts@example.org",
                "tel:+15550100"
              ]
@@ -108,6 +109,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
                "support@example.org",
                "o'brien@example.org",
                "ops+alerts@sub.example.org",
+               "ops@localhost",
                "mailto:alerts@example.org",
                "tel:+15550100"
              ]
@@ -146,6 +148,8 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
 
     <script>const img = "![script](/script.svg)";</script>
 
+    <pre>![pre](/pre.svg) [pre-link](https://example.org/pre)</pre>
+
     <span title="first
 
     ![blank-prose](/blank-prose.svg) [blank-link](https://example.org/blank)">BlankProse</span>
@@ -154,7 +158,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     """
 
     for document <- render_both(content) do
-      assert Enum.empty?(LazyHTML.query(document, "img, script, em, del, code"))
+      assert Enum.empty?(LazyHTML.query(document, "img, script, pre, em, del, code"))
       assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/docs"]
       assert document |> LazyHTML.query("strong") |> Enum.map(&LazyHTML.text/1) == ["real"]
       text = LazyHTML.text(document)
@@ -166,6 +170,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
             "<div title=![unquoted](/unquoted.svg)>",
             "<!-- ![comment](/comment.svg) [hidden](https://example.org/comment) **bold** -->",
             ~s{<script>const img = "![script](/script.svg)";</script>},
+            "<pre>![pre](/pre.svg) [pre-link](https://example.org/pre)</pre>",
             ~s{<span title="first},
             ~s{![blank-prose](/blank-prose.svg) [blank-link](https://example.org/blank)">BlankProse</span>},
             ~s{<div title="![inline](/inline.svg)">}
@@ -406,20 +411,24 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     > <https://example.org/notes>
     > <o'brien@example.org>
     > <tel:+15550100>
+
+    > <span title="draft
+    >
+    # AfterQuote
+    - [x] outside
+    Use `">`
     """
 
     for document <- render_both(content) do
       assert Enum.empty?(LazyHTML.query(document, "img"))
 
-      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
-               "https://example.org/ref",
-               "https://example.org/notes",
-               "mailto:o'brien@example.org",
-               "tel:+15550100"
-             ]
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") ==
+               ["https://example.org/ref", "https://example.org/notes", "mailto:o'brien@example.org", "tel:+15550100"]
 
       assert document |> LazyHTML.query("blockquote h1") |> LazyHTML.text() == "Quoted"
+      assert document |> LazyHTML.query("h1") |> Enum.map(&LazyHTML.text/1) == ["Quoted", "AfterQuote"]
       assert [_] = Enum.to_list(LazyHTML.query(document, "blockquote li input[disabled][checked]"))
+      assert [_, _] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
 
       text = LazyHTML.text(document)
 
@@ -452,16 +461,9 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     """
 
     for document <- render_both(content) do
-      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
-               "/notes",
-               "#changes",
-               "mailto:support@example.org",
-               "tel:+15550100",
-               "#",
-               "#",
-               "#",
-               "mailto:support@example.org"
-             ]
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") ==
+               ["/notes", "#changes", "mailto:support@example.org", "tel:+15550100"] ++
+                 ["#", "#", "#", "mailto:support@example.org"]
 
       assert document |> LazyHTML.query("a[title]") |> LazyHTML.attribute("title") == ["Open notes"]
       assert document |> LazyHTML.query("img") |> LazyHTML.attribute("src") == ["/status.svg", "", ""]

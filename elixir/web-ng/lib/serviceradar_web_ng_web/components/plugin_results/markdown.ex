@@ -18,7 +18,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @comment_closer ~r/-->/
   @cdata_closer ~r/\]\]>/
   @pi_closer ~r/\?>/
-  @raw_element_name ~r/\A<(script|style|textarea)(?=[\s\/>])/i
+  @raw_element_name ~r/\A<(pre|script|style|textarea)(?=[\s\/>])/i
   @html_decl ~r/\A<![A-Za-z][^>\r\n]*+>/
   @html_close_tag ~r/\A<\/[A-Za-z][A-Za-z0-9-]*+[ \t\r\n]*+>/
   @html_open_tag ~r"""
@@ -28,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @uri_autolink ~r/\A<((?:https?:\/\/|mailto:|tel:)[^\x00-\x20<>]++)>/i
   @email_autolink ~r"""
   \A<([a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]++@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?
-    (?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)++)>
+    (?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*+)>
   """x
   @plain_chunk ~r/\A[^\n<`\\]++/
   @safe_url_prefixes ["#", "/", "http://", "https://", "mailto:", "tel:"]
@@ -154,6 +154,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     end
   end
 
+  defp raw_closer("pre"), do: ~r/<\/pre[ \t]*+>/i
   defp raw_closer("script"), do: ~r/<\/script[ \t]*+>/i
   defp raw_closer("style"), do: ~r/<\/style[ \t]*+>/i
   defp raw_closer("textarea"), do: ~r/<\/textarea[ \t]*+>/i
@@ -186,7 +187,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     {first_line, sep, tail} = split_first_line(rest)
 
     with quote when quote not in [:done, :invalid] <- scan_tag_terminator(drop_prefix(first_line, 1), nil),
-         {:ok, segments} <- collect_quote_tag_lines(tail, ctx, quote, [{sep, 0}, {first_line, 0}]),
+         {:ok, segments} <- collect_quote_tag_lines(tail, ctx, quote, false, [{sep, 0}, {first_line, 0}]),
          stripped = segments |> Enum.map(&elem(&1, 0)) |> IO.iodata_to_binary(),
          match when is_binary(match) <- run_match(@html_open_tag, stripped) do
       binary_part(rest, 0, map_stripped_length(segments, byte_size(match), 0))
@@ -195,17 +196,17 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     end
   end
 
-  defp collect_quote_tag_lines("", _ctx, _quote, _acc), do: :none
+  defp collect_quote_tag_lines("", _ctx, _quote, _prev_blank?, _acc), do: :none
 
-  defp collect_quote_tag_lines(rest, {quotes, _} = ctx, quote, acc) do
+  defp collect_quote_tag_lines(rest, {quotes, _} = ctx, quote, prev_blank?, acc) do
     {line, sep, tail} = split_first_line(rest)
     {prefix, body, q_count} = strip_continuation_prefix(line, ctx)
     blank? = String.trim(body) == ""
 
     cond do
-      blank? and (is_nil(quote) or q_count < quotes) -> :none
+      (blank? and is_nil(quote)) or (q_count < quotes and (prev_blank? or blank?)) -> :none
       blank? and sep == "" -> :none
-      blank? -> collect_quote_tag_lines(tail, ctx, quote, [{sep, 0}, {body, byte_size(prefix)} | acc])
+      blank? -> collect_quote_tag_lines(tail, ctx, quote, true, [{sep, 0}, {body, byte_size(prefix)} | acc])
       true -> finish_quote_tag_line(body, sep, tail, ctx, quote, [{body, byte_size(prefix)} | acc])
     end
   end
@@ -215,7 +216,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
       :done -> {:ok, Enum.reverse(acc)}
       :invalid -> :none
       _ when sep == "" -> :none
-      next_quote -> collect_quote_tag_lines(tail, ctx, next_quote, [{sep, 0} | acc])
+      next_quote -> collect_quote_tag_lines(tail, ctx, next_quote, false, [{sep, 0} | acc])
     end
   end
 
