@@ -316,10 +316,10 @@ subjects and grants. Agent and plugin events use `events.ocsf.collector.v1`.
 
 | Event Domain | OCSF Category & Class | `activity_id` / `type_uid` | `log_provider` |
 |---|---|---|---|
-| **Collector lifecycle, faults and gaps** | Event Log Activity (`1`, `1008`) | Synchronization `100801`, fault or gap `100802` | `gnmi-collector` |
-| **Hardware drops (WJH)** | Event Log Activity (`1`, `1008`) | `2` / `100802` | `gnmi-collector` |
-| **Link and BGP transitions** | Network Activity (`4`, `4001`) | BGP reset `400103`, link failure `400104`, traffic `400106` | `gnmi-collector` |
-| **Unary Capabilities probes** | Scan Activity (`6`, `6007`) | Completed `600702`, error `600706` | `gnmi-capabilities` |
+| **Collector lifecycle, faults, gaps, and WJH drops** | System / Event Log Activity (`category_uid: 1`, `class_uid: 1008`) | `1` Synchronized (`100801`), `2` Fault, gap, or hardware drop (`100802`) | `gnmi-collector` |
+| **`ON_CHANGE` link/BGP transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `3` BGP session not established (`400103`), `4` Link down or absent (`400104`), `6` Other link state or established BGP session (`400106`) | `gnmi-collector` |
+| **Passive DPI `gnmi.candidate` detections** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `99` Scan (`400199`) with IP + Port observables | `netprobe-dpi` |
+| **Collector `Capabilities` probe results** | Application Activity / Scan Activity (`category_uid: 6`, `class_uid: 6007`) | `2` Supported (`600702`), `6` Unsupported or failed (`600706`) | `gnmi-capabilities` |
 
 Each event includes a UUIDv7 `id`, millisecond `time`, `metadata.version`
 (`1.7.0`), `device`, ordered `observables`, `log_name` and `log_provider`.

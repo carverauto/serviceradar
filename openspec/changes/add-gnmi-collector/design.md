@@ -321,13 +321,9 @@ existing format.
   `type_uid = class_uid * 100 + activity_id`, `severity_id`, `severity`,
   `status_id`, `status`, `metadata.version = "1.7.0"`, `device`, `observables`,
   `log_name`, `log_provider`.
-- **Event Mapping**:
-  - See the [collector event mapping](../../../docs/docs/gnmi.md#ocsf-v170-events)
-    for classes, activity types and providers. WJH and `ON_CHANGE` events
-    carry typed observables and preserve state and attributes in `unmapped`.
-  - Passive DPI `gnmi.candidate` detections: **Network Activity**
-    (`category_uid: 4`, `class_uid: 4001`, `activity_id: 99`, `type_uid: 400199`,
-    `log_provider: "netprobe-dpi"`).
+- See the [gNMI event table](../../../docs/docs/gnmi.md#ocsf-v170-events)
+  for class, activity, type and provider mappings. Preserve interface, device,
+  IP and port observables and `unmapped` drop and state details.
 
 ## 5. Publish with Bounded Credit (`jetstream-push`) and Writer Validation
 
