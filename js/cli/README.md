@@ -22,6 +22,7 @@ serviceradar-cli edge      hub status
 serviceradar-cli edge      install <agent|leaf|collector>
 serviceradar-cli collector <create|list|show|revoke|download>
 serviceradar-cli nats      account status
+serviceradar-cli sysmon    profile <list|show|preview|create|update|delete>
 ```
 
 Help for any group:

@@ -67,6 +67,14 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     "gnmi.probe" => [
       {"POST", ~r{\A/api/v1/gnmi/capabilities/probe\z}}
     ],
+    "sysmon.manage" => [
+      {"GET", ~r{\A/api/admin/sysmon-profiles\z}},
+      {"POST", ~r{\A/api/admin/sysmon-profiles\z}},
+      {"POST", ~r{\A/api/admin/sysmon-profiles/preview\z}},
+      {"GET", ~r{\A/api/admin/sysmon-profiles/#{@uuid_segment}\z}},
+      {"PATCH", ~r{\A/api/admin/sysmon-profiles/#{@uuid_segment}\z}},
+      {"DELETE", ~r{\A/api/admin/sysmon-profiles/#{@uuid_segment}\z}}
+    ],
     "gnmi.manage" => [
       {"GET", ~r{\A/api/admin/gnmi-profiles\z}},
       {"POST", ~r{\A/api/admin/gnmi-profiles\z}},

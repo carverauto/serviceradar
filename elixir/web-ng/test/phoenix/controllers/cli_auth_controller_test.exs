@@ -111,6 +111,34 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
                CliSession.list_active_by_user(user.id, actor: SystemActor.system(:test))
     end
 
+    test "sysmon.manage requires both opt-in and an explicit request", %{conn: conn} do
+      params = %{"client_id" => @client_id, "scope" => "sysmon.manage"}
+      path = ~p"/api/v1/cli/auth/device"
+
+      allow_scopes!(["dashboard.publish"])
+      assert json_response(post_with_ip(conn, path, params), 400)["error"] == "invalid_scope"
+
+      for scopes <- [["sysmon.manage"], ["sysmon.manage", "dashboard.publish"]] do
+        allow_scopes!(scopes)
+        assert json_response(post_with_ip(conn, path, Map.delete(params, "scope")), 400)["error"] == "invalid_scope"
+        assert json_response(post_with_ip(conn, path, Map.put(params, "scope", "")), 400)["error"] == "invalid_scope"
+      end
+
+      user = AccountsFixtures.user_fixture(%{role: :admin})
+      {device_code, user_code} = mint_pending(conn, "sysmon.manage")
+      approve_by_user_code!(user_code, user.id)
+
+      body = json_response(poll_token(conn, device_code), 200)
+      assert body["token_type"] == "Bearer"
+      assert body["scope"] == "sysmon.manage"
+
+      assert {:ok, %{"scopes" => ["sysmon.manage"], "jti" => jti}} =
+               Guardian.decode_and_verify(body["access_token"], %{}, token_type: "api")
+
+      assert {:ok, [%{jti: ^jti, scope: "sysmon.manage"}]} =
+               CliSession.list_active_by_user(user.id, actor: SystemActor.system(:test))
+    end
+
     test "rejects scope outside cli_allowed_scopes with 400 invalid_scope", %{conn: conn} do
       # Default cli_allowed_scopes is ["dashboard.publish"].
       conn =
@@ -222,6 +250,17 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
       user = AccountsFixtures.user_fixture(%{role: :operator})
       allow_scopes!(["dashboard.publish", "ansible.operate"])
       {device_code, user_code} = mint_pending(conn, "dashboard.publish ansible.operate")
+
+      allow_scopes!(["dashboard.publish"])
+      approve_by_user_code!(user_code, user.id)
+
+      assert_no_grant(poll_token(conn, device_code), user)
+    end
+
+    test "withdrawing sysmon.manage while a device request is pending prevents issuance", %{conn: conn} do
+      user = AccountsFixtures.user_fixture(%{role: :admin})
+      allow_scopes!(["dashboard.publish", "sysmon.manage"])
+      {device_code, user_code} = mint_pending(conn, "sysmon.manage")
 
       allow_scopes!(["dashboard.publish"])
       approve_by_user_code!(user_code, user.id)

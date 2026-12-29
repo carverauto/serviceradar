@@ -33,8 +33,8 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
 
   Example queries:
   - `in:devices tags.role:database` - Match devices with role=database tag
-  - `in:devices hostname:prod-*` - Match devices with hostname prefix "prod-"
-  - `in:devices type:Server` - Match devices of type Server
+  - `in:devices hostname:%edge%` - Match hostnames containing "edge"
+  - `in:devices type:3` - Match devices with OCSF type ID 3
 
   ## Usage
 
@@ -65,8 +65,9 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
     notifiers: [ServiceRadar.AgentConfig.DependencyNotifier],
     authorizers: [Ash.Policy.Authorizer]
 
-  alias ServiceRadar.SysmonProfiles.Changes.ValidateSrqlQuery
+  alias ServiceRadar.SysmonProfiles.Changes.ValidateTargeting
   alias ServiceRadar.SysmonProfiles.Validations.ValidateSampleInterval
+  alias ServiceRadar.SysmonProfiles.Validations.ValidateThresholds
 
   postgres do
     table "sysmon_profiles"
@@ -97,7 +98,8 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
       ]
 
       validate ValidateSampleInterval
-      change ValidateSrqlQuery
+      validate ValidateThresholds
+      change ValidateTargeting
     end
 
     update :update do
@@ -121,7 +123,8 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
 
       require_atomic? false
       validate ValidateSampleInterval
-      change ValidateSrqlQuery
+      validate ValidateThresholds
+      change ValidateTargeting
     end
 
     read :list_available do
@@ -261,7 +264,8 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
       allow_nil? false
       public? true
       default 0
-      description "Priority for profile resolution (higher = evaluated first)"
+      constraints min: 0, max: 100
+      description "Priority for profile resolution (higher = evaluated first, 0-100)"
     end
 
     create_timestamp :inserted_at

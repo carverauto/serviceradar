@@ -15,19 +15,13 @@ defmodule ServiceRadar.SysmonProfiles.SrqlTargetResolver do
   3. For each profile, execute the SRQL query with a device UID filter
   4. Return the first profile where the query matches the device
 
-  ## Query Execution
-
-  For a profile with `target_query: "in:devices tags.role:database"`, we execute:
-
-      in:devices tags.role:database uid:{device_uid}
-
-  If this query returns results, the profile matches the device.
+  The compiler applies the same filters as the Host Health preview,
+  intersecting the result with the device UID in the inventory query.
   """
 
-  alias ServiceRadar.SRQLAst
-  alias ServiceRadar.SRQLDeviceMatcher
   alias ServiceRadar.SRQLProfileResolver
   alias ServiceRadar.SysmonProfiles.SysmonProfile
+  alias ServiceRadar.SysmonProfiles.Targeting
 
   @doc """
   Resolves the matching sysmon profile for a device using SRQL targeting.
@@ -68,36 +62,7 @@ defmodule ServiceRadar.SysmonProfiles.SrqlTargetResolver do
     end
   end
 
-  # Check if a profile's target_query matches a device
   defp matches_device?(profile, device_uid, actor) do
-    target_query = profile.target_query
-
-    if is_nil(target_query) or target_query == "" do
-      {:ok, false}
-    else
-      # Build the combined query: original query + device UID filter
-      combined_query = "#{target_query} uid:\"#{device_uid}\""
-
-      case execute_srql_match(combined_query, actor) do
-        {:ok, matched} -> {:ok, matched}
-        {:error, reason} -> {:error, reason}
-      end
-    end
-  end
-
-  # Execute an SRQL query and check if it returns results
-  defp execute_srql_match(query_string, actor) do
-    case SRQLAst.parse(query_string) do
-      {:ok, ast} ->
-        check_device_exists(ast, actor)
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  # Check if any devices match the parsed SRQL filters
-  defp check_device_exists(ast, actor) do
-    SRQLDeviceMatcher.match_ast(ast, actor, log_prefix: "SrqlTargetResolver")
+    Targeting.matches_device?(profile.target_query, device_uid, actor)
   end
 end

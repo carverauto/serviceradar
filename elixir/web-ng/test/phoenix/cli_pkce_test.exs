@@ -26,14 +26,20 @@ defmodule ServiceRadarWebNGWeb.CliPkceTest do
     assert CliPkce.challenge_matches?(request.code_challenge, verifier)
   end
 
-  test "the notifications scope is requestable only once an administrator allows it" do
+  test "opt-in management scopes are requestable only once an administrator allows them" do
     {_verifier, challenge} = pkce_pair()
-    request = params(challenge, %{"scope" => "notifications.manage"})
 
-    assert {:error, :invalid_scope} = CliPkce.validate_authorize(request, @allowed)
+    for scope <- ["notifications.manage", "sysmon.manage"] do
+      request = params(challenge, %{"scope" => scope})
 
-    assert {:ok, %{scope: "notifications.manage"}} =
-             CliPkce.validate_authorize(request, @allowed ++ ["notifications.manage"])
+      assert {:error, :invalid_scope} = CliPkce.validate_authorize(request, @allowed)
+
+      assert {:ok, %{scope: ^scope}} =
+               CliPkce.validate_authorize(request, @allowed ++ [scope])
+    end
+
+    assert {:error, :invalid_request} =
+             CliPkce.validate_authorize(Map.delete(params(challenge), "scope"), ["sysmon.manage"])
   end
 
   test "rejects a redirect that can leave the CLI's loopback listener" do

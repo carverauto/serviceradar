@@ -505,8 +505,11 @@ in. `stats:"sum(bytes_total) as bytes by time:1m"` is spread the same way.
 
 ## Target queries
 
+For Host Health, use the [Sysmon targeting rules](./sysmon-profiles.md#profile-targeting-srql).
+The general rules below apply to features that page through query results.
+
 A target query is SRQL that says which records a feature acts on: the devices a
-credential rule, SNMP or sysmon profile, visibility profile, sweep group,
+credential rule, SNMP profile, visibility profile, sweep group,
 composite check, availability source profile, reverse-DNS cohort, ephemeral
 expiry exclusion or MTR policy covers, the agents an add-on profile assigns,
 and the inputs of a plugin target policy or producer schedule. The control

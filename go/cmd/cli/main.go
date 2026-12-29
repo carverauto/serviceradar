@@ -17,16 +17,11 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 
 	"github.com/carverauto/serviceradar/go/pkg/cli"
 )
-
-var errCompanionIsSrctl = errors.New("serviceradar-cli resolves to srctl. Please install @carverauto/serviceradar-cli and put its bin directory first on PATH")
 
 // main is the entry point for the ServiceRadar CLI.
 func main() {
@@ -38,27 +33,10 @@ func main() {
 
 // run handles the core logic of the CLI, parsing flags and dispatching subcommands.
 func run() error {
-	// Keep one implementation of the target review and confirmation protocol.
-	if len(os.Args) > 1 && os.Args[1] == "ansible" {
-		path, err := ansibleCompanion()
-		if err != nil {
-			return err
-		}
-
-		cmd := exec.CommandContext(context.Background(), path, os.Args[1:]...)
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("cannot start the companion serviceradar-cli on PATH: %w", err)
-		}
-
-		err = cmd.Wait()
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() > 0 {
-			os.Exit(exit.ExitCode())
-		}
-
-		return err
+	if usesCompanion(os.Args[1:]) {
+		return runCompanion(os.Args[1:])
 	}
+
 	// Parse command-line flags
 	cfg, err := cli.ParseFlags()
 	if err != nil {
@@ -74,34 +52,6 @@ func run() error {
 
 	// Dispatch to appropriate subcommand or mode
 	return dispatchCommand(cfg)
-}
-
-func ansibleCompanion() (string, error) {
-	path, err := exec.LookPath("serviceradar-cli")
-	if err != nil {
-		return "", fmt.Errorf("install the companion serviceradar-cli on PATH: %w", err)
-	}
-
-	executable, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locate srctl: %w", err)
-	}
-
-	self, err := os.Stat(executable)
-	if err != nil {
-		return "", fmt.Errorf("inspect srctl: %w", err)
-	}
-
-	companion, err := os.Stat(path)
-	if err != nil {
-		return "", fmt.Errorf("inspect serviceradar-cli on PATH: %w", err)
-	}
-
-	if os.SameFile(self, companion) {
-		return "", errCompanionIsSrctl
-	}
-
-	return path, nil
 }
 
 // dispatchCommand routes the CLI to the appropriate subcommand or mode.

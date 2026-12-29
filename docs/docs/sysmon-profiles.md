@@ -57,7 +57,7 @@ Navigate to **Settings → Host Health** (`/settings/sysmon`) in the web UI
 
 ### Creating a Profile
 
-1. Click **Create Profile**
+1. Click **New Profile**
 2. Fill in the profile settings:
    - **Name**: A descriptive name (e.g., "Production Servers", "Database Hosts")
    - **Sample Interval**: How often to collect metrics (e.g., "10s", "30s", "1m")
@@ -68,17 +68,16 @@ Navigate to **Settings → Host Health** (`/settings/sysmon`) in the web UI
      - Network metrics
      - Process list
    - **Disk Paths**: Specify which mount points to monitor (e.g., `/`, `/var`, `/data`)
-   - **Thresholds**: Set warning and critical thresholds for alerts
-
-3. Review the JSON preview to see the compiled configuration
-4. Click **Save**
+3. Enter a [Target Query](#profile-targeting-srql) and check the matching device count.
+4. Click **Create Profile**.
 
 ### Editing a Profile
 
-1. Click on a profile name or the edit icon
-2. Modify the settings
-3. Review changes in the JSON preview
-4. Click **Save**
+1. Click the edit icon. **Compiled Config Preview** shows the saved profile.
+2. Modify the settings and review the target query. If the builder shows
+   **Not applied**, it preserves the typed query until you click **Apply to query**
+   to replace it with the builder filters.
+3. Click **Save Changes**.
 
 ### Deleting a Profile
 
@@ -91,10 +90,47 @@ If a deleted profile was the only match for a device, that device becomes unassi
 
 Profiles apply to devices based on their SRQL target query. When multiple profiles match, higher priority values win.
 
-Example targeting queries:
-- `in:devices tags.role:database` - Match devices with role=database tag
-- `in:devices hostname:prod-*` - Match devices with hostname prefix "prod-"
-- `in:devices type:Server` - Match devices of type Server
+Use a device filter that Host Health can apply on each configuration refresh.
+
+- `in:devices uid:"sr:00000000-0000-4000-8000-000000000001"` selects one device.
+- `in:devices tags.role:database` matches a device tag.
+- `in:devices hostname:%example%` matches a hostname containing `example`.
+- `in:devices type:3` matches a numeric device type.
+
+An empty target leaves the profile unassigned. Use `in:devices` alone only
+when you intend to include every eligible device. The inclusion options
+`include_inactive` and `include_retired` require a device filter. For example,
+`in:devices agent_id:example-agent include_inactive:true` restricts the
+selection to that agent. Time ranges, limits and unsupported filters fail
+validation. Existing unsupported selectors are
+skipped during assignment. Correct them before re-enabling the profile.
+
+### API and CLI
+
+Every request requires an active user with `settings.sysmon_profiles.manage`.
+Creating, updating and deleting profiles also require the `admin` role.
+
+For CLI access, an administrator must append `sysmon.manage` to the allowed
+scopes at `/settings/cli-auth`. Keep the default scope first. Request
+`sysmon.manage` explicitly at login as shown in the
+[CLI walkthrough](./cli-reference.md#sysmon-profile). It grants access only
+to the profile routes below and must still be allowed at token exchange.
+
+Send a bearer token to `/api/admin/sysmon-profiles`. Responses wrap the result
+in `data`. For create and update, send a nonempty JSON object containing only
+[writable settings](#profile-settings-reference). Omit response fields such
+as `id`, `inserted_at` and `updated_at`.
+Preview with `POST /preview` and a body containing only a nonblank `target_query`.
+The returned `match_count` counts matching devices before priority or local
+overrides. Check the intended device for fresh readings after deployment.
+
+| Method | Relative path | Operation |
+| --- | --- | --- |
+| GET | collection | List profiles in priority order |
+| POST | collection | Create a profile with a name and the desired fields |
+| GET | `/:id` | Read a profile |
+| PATCH | `/:id` | Change only the supplied fields, including `enabled` |
+| DELETE | `/:id` | Remove the profile |
 
 ## Device Integration
 
@@ -145,7 +181,11 @@ from the cache.
 
 | Setting | Description | Example |
 |---------|-------------|---------|
-| `enabled` | Whether sysmon collection is active | `true` |
+| `name` | Unique profile name, required on creation | `"Host health"` |
+| `description` | Optional description | `"Storage host"` |
+| `target_query` | [Device selector](#profile-targeting-srql), or `null` to unassign | `"in:devices hostname:example"` |
+| `priority` | Integer from 0 to 100, highest evaluated first | `10` |
+| `enabled` | Whether the profile participates in selection | `true` |
 | `sample_interval` | How often to collect metrics | `"10s"`, `"1m"` |
 | `collect_cpu` | Collect CPU metrics | `true` |
 | `collect_memory` | Collect memory metrics | `true` |
@@ -154,6 +194,8 @@ from the cache.
 | `collect_processes` | Collect process list | `false` |
 | `process_limit` | Maximum processes retained per sample; `0` means all processes | `25` |
 | `disk_paths` | Mount points to monitor | `["/", "/var", "/data"]` |
+| `disk_exclude_paths` | Mount points to omit | `["/mnt/archive"]` |
+| `thresholds` | JSON object with nonblank keys and string values. Dotted entries below represent keys inside this object. | `{"cpu_warning":"75"}` |
 | `thresholds.cpu_warning` | CPU warning threshold (%) | `"75"` |
 | `thresholds.cpu_critical` | CPU critical threshold (%) | `"90"` |
 | `thresholds.memory_warning` | Memory warning threshold (%) | `"80"` |

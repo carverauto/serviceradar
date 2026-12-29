@@ -6,8 +6,8 @@ import "fmt"
 func ShowHelp() {
 	fmt.Print(`srctl: ServiceRadar command-line tool
 
-Note: serviceradar-cli is a deprecated alias for srctl and will be removed
-in a future release. Use srctl in new scripts and automation.
+The packaged serviceradar-cli symlink is a deprecated alias for srctl.
+Put the JavaScript CLI ahead of that alias on PATH for companion commands.
 
 Usage:
   srctl [options] [password]
@@ -17,6 +17,7 @@ Usage:
   srctl generate-jwt-keys [options]
   srctl enroll [options]
   srctl collector <enroll|renew|render|create> [options]
+  srctl sysmon profile <list|show|preview|create|update|delete> --instance <url> [options]
   srctl auth login [options]
   srctl auth status [options]
   srctl auth logout [options]
@@ -33,6 +34,7 @@ Commands:
   collector renew  Renew an enrolled collector certificate before expiry via mTLS
   collector render Render gNMI collector pool bundles (hub or local-leaf, HA pair)
   collector create Create and render gNMI collector pool bundles via Core API
+  sysmon profile   Manage Host Health profiles via the companion serviceradar-cli on PATH
   auth login       Authenticate via device-code flow (RFC 8628) and store the JWT
   auth status      Show stored logins without revealing tokens
   auth logout      Remove a stored login

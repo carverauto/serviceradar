@@ -12,9 +12,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compilers.SysmonCompiler
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Repo
   alias ServiceRadar.SysmonProfiles.SysmonProfile
-
-  require Ash.Query
+  alias ServiceRadar.SysmonProfiles.Targeting
 
   describe "module structure" do
     test "module is loaded and defined" do
@@ -87,6 +87,63 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
       assert config["enabled"] == false
       assert config["sample_interval"] == "10s"
       assert config["config_source"] == "unassigned"
+    end
+
+    @tag :integration
+    test "preview and application agree on device filters and restrict the host independently" do
+      actor = SystemActor.system(:test)
+      cohort = "host group " <> Ecto.UUID.generate()
+
+      [native, bundled] =
+        for ip <- ["192.0.2.142", "192.0.2.143"] do
+          attrs = %{
+            uid: "sr:" <> Ecto.UUID.generate(),
+            ip: ip,
+            tags: %{"Group" => cohort},
+            modified_time: DateTime.utc_now()
+          }
+
+          Device
+          |> Ash.Changeset.for_create(:create, attrs, actor: actor)
+          |> Ash.create!(actor: actor)
+        end
+
+      group = ~s|in:devices tags.Group:"#{cohort}"|
+      target = ~s|uid:"#{native.uid}"|
+      assert {:ok, 2} = Targeting.preview(group, actor)
+      assert {:ok, 1} = Targeting.preview(group <> " ip:" <> native.ip, actor)
+      assert {:ok, 0} = Targeting.preview(target <> " ip:" <> bundled.ip, actor)
+      assert {:ok, 1} = Targeting.preview(target, actor)
+
+      save = fn name, priority ->
+        attrs = %{name: name, target_query: target, priority: priority}
+
+        SysmonProfile
+        |> Ash.Changeset.for_create(:create, attrs, actor: actor)
+        |> Ash.create!(actor: actor)
+      end
+
+      profile = save.(cohort, 50)
+      legacy = save.("Legacy " <> cohort, 100)
+      # Simulate a row saved before Host Health rejected time-only selectors.
+      assert %{num_rows: 1} =
+               Repo.query!(
+                 "UPDATE platform.sysmon_profiles SET target_query = $1 WHERE id = $2",
+                 ["in:devices time:last_24h", Ecto.UUID.dump!(legacy.id)]
+               )
+
+      compile = fn device ->
+        {:ok, config} =
+          SysmonCompiler.compile("default", "test", actor: actor, device_uid: device.uid)
+
+        config["profile_id"]
+      end
+
+      assert compile.(native) == profile.id
+      refute compile.(bundled) in [profile.id, legacy.id]
+      Device.mark_inactive!(native, actor: actor)
+      assert {:ok, 0} = Targeting.preview(target, actor)
+      refute compile.(native) == profile.id
     end
 
     @tag :integration

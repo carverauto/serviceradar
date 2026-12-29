@@ -167,3 +167,23 @@ func TestEnrollCollectorBundle(t *testing.T) {
 		t.Fatal("rejected agent token modified existing agent config")
 	}
 }
+
+// Sysmon target queries contain quotes and spaces. Keep the exact argv and
+// propagate a permission failure to automation calling the Go launcher.
+func TestSysmonProfileCompanion(t *testing.T) {
+	binary := srctlBinary(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 17\n"
+	if err := os.WriteFile(filepath.Join(dir, "serviceradar-cli"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"sysmon", "profile", "preview", "--instance", "https://monitor.example.org",
+		"--target-query", `in:devices hostname:"host.example.org"`, "--json"}
+	cmd := exec.CommandContext(t.Context(), binary, args...)
+	output, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 17 || string(output) != strings.Join(args, "\n")+"\n" {
+		t.Fatalf("expected companion status 17 with original arguments, got %v with %q", err, output)
+	}
+}

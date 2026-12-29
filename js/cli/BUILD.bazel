@@ -90,6 +90,18 @@ js_test(
 )
 
 js_test(
+    name = "sysmon_test",
+    size = "small",
+    data = [
+        "bin/serviceradar-cli.js",
+        "package.json",
+        "tests/cli-exec.mjs",
+        ":edge_cli_dist",
+    ],
+    entry_point = "tests/sysmon.test.mjs",
+)
+
+js_test(
     name = "pack_test",
     size = "medium",
     entry_point = "tests/pack.test.mjs",

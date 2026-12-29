@@ -26,7 +26,8 @@ deployments the CLI is available in the ServiceRadar **tools pod**.
 Examples in this page use `srctl` as the command name. The separate
 [JavaScript CLI](https://github.com/carverauto/serviceradar/blob/staging/js/cli/README.md)
 (`serviceradar-cli`, and `srcloud` on edge hosts) covers dashboards, plugins,
-hosted-tenant edge onboarding and [Ansible maintenance](#ansible). The `capture` subcommand is not included; it
+hosted-tenant edge onboarding, [Host Health profiles](#sysmon-profile) and
+[Ansible maintenance](#ansible). The `capture` subcommand is not included; it
 depends on the remote packet-capture session, RBAC, and audit support.
 
 Run with no subcommand and no arguments to launch an interactive TUI; run with
@@ -38,17 +39,63 @@ from the shared certificate directory into the auth and admin directories,
 including when the directories are on separate volumes. It validates the
 restored admin credentials before replacing `core.json` atomically.
 
-## `ansible`
+## JavaScript companion
 
-`srctl ansible` forwards its arguments to the first `serviceradar-cli` on
-`PATH`. Put the JavaScript CLI's bin directory ahead of the packaged
+`srctl ansible` and `srctl sysmon profile` forward their arguments to the
+first `serviceradar-cli` on `PATH`. Put the bin directory of the
+`@carverauto/serviceradar-cli` npm package ahead of the packaged
 compatibility symlink. If the first match points back to `srctl`, the
 command exits with installation instructions.
 Check the path with `command -v serviceradar-cli` and inspect any symlink
 before running the command.
 
+## `ansible`
+
 See the [Ansible CLI walkthrough](https://github.com/carverauto/serviceradar/blob/staging/js/cli/README.md#review-and-run-ansible-maintenance)
 for authentication, target previews, launches and weekly group delegations.
+
+## `sysmon profile`
+
+Manage [Host Health profiles](./sysmon-profiles.md) with `srctl` or
+`serviceradar-cli`. Both share a login. Check the
+[API and CLI access requirements](./sysmon-profiles.md#api-and-cli)
+before signing in. For `srctl`, set up the [JavaScript companion](#javascript-companion).
+
+Replace the example URL and UID with the instance and device to monitor.
+For a native agent alongside a bundled agent, use the native host's device UID.
+Preview the selection before saving.
+
+```bash
+instance=https://monitor.example.org
+target='in:devices uid:"sr:00000000-0000-4000-8000-000000000001"'
+srctl auth login --instance "$instance" --scope sysmon.manage
+srctl sysmon profile list --instance "$instance"
+srctl sysmon profile preview --instance "$instance" --target-query "$target"
+```
+
+Continue only if the preview matches one device. The count measures matching
+devices. Profile priority and local agent settings still apply. The following
+example uses `jq` to save a 30-second profile and read it back.
+
+```bash
+jq -n --arg query "$target" '{
+  name:"Host health", target_query:$query, enabled:true, sample_interval:"30s",
+  collect_cpu:true, collect_memory:true, collect_disk:true,
+  collect_network:true, collect_processes:false
+}' > host.json
+id=$(srctl sysmon profile create --instance "$instance" --file host.json --json | jq -er .data.id)
+srctl sysmon profile show --instance "$instance" --id "$id"
+```
+
+Verify fresh samples on that device after configuration delivery. To disable
+collection through this profile, submit only the changed fields. Set
+`enabled` to `true` in the same file to re-enable it. Deletion requires
+explicit confirmation with `srctl sysmon profile delete --instance "$instance" --id "$id" --yes`.
+
+```bash
+echo '{"enabled":false}' > changes.json
+srctl sysmon profile update --instance "$instance" --id "$id" --file changes.json
+```
 
 ## Default mode: bcrypt password hashing
 
