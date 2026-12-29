@@ -71,18 +71,26 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         .await
         .unwrap();
     let push_cfg = jetstream_push::PublisherConfig::plain(address);
-    let push = PushClient::connect(vec![push_cfg], None).await.unwrap();
+    let push = PushClient::connect(
+        PushClientOptions::from_publisher_configs("bmp-test-push", vec![push_cfg]).unwrap(),
+    )
+    .await
+    .unwrap();
     let mut config = collector_config(GIB, 1);
     config.publish_messages_per_second = 1;
     let config = Arc::new(config);
     let publisher = Publisher {
-        cert_policy: None,
         config: config.clone(),
         js: jetstream::new(client),
-        push,
-        budget: Arc::new(Mutex::new(PublishBudget::default())),
-        msg_id_prefix: *b"0123456789abcdef",
-        msg_id_seq: Arc::new(AtomicU64::new(0)),
+        dispatch: PublishDispatcher::new(
+            None,
+            push.clone(),
+            config.stream_name.as_str(),
+            config.nats_domain.as_deref().map(Arc::from),
+            Duration::from_millis(config.publish_timeout_ms),
+            config.publish_messages_per_second,
+            config.publish_bytes_per_second,
+        ),
     };
     let route = Update {
         peer_type: 0,
@@ -104,7 +112,7 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         path_id: None,
     };
     publisher.send_route_update(route.clone()).await.unwrap();
-    publisher.budget.lock().unwrap().since = Instant::now();
+    publisher.dispatch.budget.lock().unwrap().since = Instant::now();
     assert!(
         tokio::time::timeout(
             Duration::from_millis(20),
@@ -114,7 +122,7 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         .is_err(),
         "clone bypassed the message budget"
     );
-    publisher.budget.lock().unwrap().since -= Duration::from_secs(1);
+    publisher.dispatch.budget.lock().unwrap().since -= Duration::from_secs(1);
     publisher
         .clone()
         .send_route_update(route.clone())
@@ -124,19 +132,23 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
     byte_config.publish_messages_per_second = 10;
     byte_config.publish_bytes_per_second = encoding::encode(&route).unwrap().len() as u64;
     let bytes_publisher = Publisher {
-        cert_policy: None,
-        config: Arc::new(byte_config),
+        config: Arc::new(byte_config.clone()),
         js: publisher.js.clone(),
-        push: publisher.push.clone(),
-        budget: Arc::new(Mutex::new(PublishBudget::default())),
-        msg_id_prefix: *b"fedcba9876543210",
-        msg_id_seq: Arc::new(AtomicU64::new(0)),
+        dispatch: PublishDispatcher::new(
+            None,
+            publisher.dispatch.push.clone(),
+            byte_config.stream_name.as_str(),
+            byte_config.nats_domain.as_deref().map(Arc::from),
+            Duration::from_millis(byte_config.publish_timeout_ms),
+            byte_config.publish_messages_per_second,
+            byte_config.publish_bytes_per_second,
+        ),
     };
     bytes_publisher
         .send_route_update(route.clone())
         .await
         .unwrap();
-    bytes_publisher.budget.lock().unwrap().since = Instant::now();
+    bytes_publisher.dispatch.budget.lock().unwrap().since = Instant::now();
     assert!(
         tokio::time::timeout(
             Duration::from_millis(20),
@@ -146,7 +158,7 @@ async fn publisher_clones_share_message_and_serialized_byte_budgets() {
         .is_err(),
         "clone bypassed the byte budget"
     );
-    bytes_publisher.budget.lock().unwrap().since -= Duration::from_secs(1);
+    bytes_publisher.dispatch.budget.lock().unwrap().since -= Duration::from_secs(1);
     bytes_publisher
         .clone()
         .send_route_update(route)
@@ -264,9 +276,11 @@ async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
     cfg.write_buf_capacity = 512;
     cfg.ack_timeout = Duration::from_secs(10);
 
-    let push = push::PushClient::connect(vec![cfg], None)
-        .await
-        .expect("connect stalled server");
+    let push = PushClient::connect(
+        PushClientOptions::from_publisher_configs("bmp-test-stalled", vec![cfg]).unwrap(),
+    )
+    .await
+    .expect("connect stalled server");
 
     let large = bytes::Bytes::from(vec![b'x'; 256 * 1024]);
     let mut handles = Vec::new();
@@ -301,7 +315,7 @@ async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
     assert!(
         results
             .iter()
-            .all(|r| matches!(r, Err(push::PushError::Timeout))),
+            .all(|r| matches!(r, Err(err) if err.kind == jetstream_push::PushErrorKind::Timeout)),
         "expected all stalled publishes to fail with Timeout, got {results:?}"
     );
 }

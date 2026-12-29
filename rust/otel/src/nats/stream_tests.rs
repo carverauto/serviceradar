@@ -2,7 +2,10 @@
 //! reconciliation helpers in [`super`] (included via `#[path]` so the
 //! source file stays lean).
 
-use super::*;
+use crate::nats::NATSConfig;
+use crate::nats::stream::*;
+use async_nats::jetstream::{self, stream::StorageType};
+use std::collections::HashMap;
 
 #[test]
 fn subject_matching_respects_nats_wildcards() {
@@ -110,17 +113,40 @@ fn creation_and_reconciliation_cover_default_and_explicit_log_subjects() {
             ..NATSConfig::default()
         };
         let created = create_stream_config(&config);
-        assert_eq!(created.subjects, ["events.otlp.traces.>", "events.otlp.metrics.>", "rum.beacons.>"]);
-        assert!(plan_reconcile(&created, 0, &config).missing_subjects.is_empty());
+        assert_eq!(
+            created.subjects,
+            [
+                "events.otlp.traces.>",
+                "events.otlp.metrics.>",
+                "rum.beacons.>"
+            ]
+        );
+        assert!(
+            plan_reconcile(&created, 0, &config)
+                .missing_subjects
+                .is_empty()
+        );
     }
     for (subject, logs_subject, expected) in [
-        ("events.otlp", Some("events.otlp.traces".to_owned()), "events.otlp.traces"),
+        (
+            "events.otlp",
+            Some("events.otlp.traces".to_owned()),
+            "events.otlp.traces",
+        ),
         ("otel", None, "logs.otel"),
         ("events.otlp", None, "events.otlp.logs"),
-        ("events.otlp", Some("events.otlp.metrics".to_owned()), "events.otlp.metrics"),
+        (
+            "events.otlp",
+            Some("events.otlp.metrics".to_owned()),
+            "events.otlp.metrics",
+        ),
         ("events.otlp", Some("logs.custom".to_owned()), "logs.custom"),
     ] {
-        let config = NATSConfig { subject: subject.into(), logs_subject, ..NATSConfig::default() };
+        let config = NATSConfig {
+            subject: subject.into(),
+            logs_subject,
+            ..NATSConfig::default()
+        };
         let created = create_stream_config(&config);
         assert!(created.subjects.iter().any(|s| s == expected));
         let mut existing = created;
@@ -219,10 +245,7 @@ fn subjects_other_writers_added_are_kept_while_claiming() {
     // EventWriter created `events` and added its own subjects; the
     // collector's traces and metrics wildcards are missing.
     let mut existing = existing_events(Some("event-writer"), 2 * GIB, 3);
-    existing.subjects = vec![
-        "events.ocsf.>".to_string(),
-        "logs.>".to_string(),
-    ];
+    existing.subjects = vec!["events.ocsf.>".to_string(), "logs.>".to_string()];
 
     let plan = plan_reconcile(&existing, 0, &events_config());
 

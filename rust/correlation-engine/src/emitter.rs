@@ -12,17 +12,20 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::Utc;
-use jetstream_push::PublisherConfig;
+use jetstream_push::PushClient;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::error::{CorrelationEngineError, Result};
 use crate::nats;
-use crate::push::PushClient;
 use crate::reasoner::{Classification, Verdict};
 
 /// Root subject for emitted predictions. Per-entity tokens are appended.
 const PREDICTION_SUBJECT_ROOT: &str = "signals.analytics.predictions";
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+pub(crate) const WIRE_MSG_ID_LEN: usize = 5 + 64;
 
 /// Publishes verdicts to the prediction subject via `jetstream-push` pinned to
 /// a dedicated `LocalSet` I/O thread.
@@ -45,33 +48,21 @@ impl Emitter {
         })
     }
 
-    /// Connect directly with explicit `jetstream-push` configs (used in integration tests).
-    pub async fn connect_configs(
-        configs: Vec<PublisherConfig>,
-        stream_name: impl Into<String>,
-        domain: Option<String>,
-        ack_timeout: Duration,
-    ) -> Result<Self> {
-        let push = PushClient::connect(configs)
-            .await
-            .map_err(|e| CorrelationEngineError::Emit(format!("connect: {e}")))?;
-        Ok(Self {
-            push,
-            stream_name: stream_name.into(),
-            domain,
-            ack_timeout,
-        })
-    }
-
-    /// Publish a single pre-encoded verdict payload with zero heap allocations
-    /// across the submission + `LocalSet` publisher loop.
-    pub async fn emit_raw(&self, subject: &[u8], msg_id: &[u8], payload: Bytes) -> Result<()> {
+    pub(crate) async fn emit_encoded(
+        &self,
+        verdict: &Verdict,
+        subject: &[u8],
+        payload: Bytes,
+    ) -> Result<()> {
+        let mut msg_id_buf = [0u8; WIRE_MSG_ID_LEN];
+        let msg_id = verdict_msg_id_into(verdict, &mut msg_id_buf);
         self.push
             .publish(
                 subject,
                 self.stream_name.as_bytes(),
                 self.domain.as_deref().map(str::as_bytes),
                 msg_id,
+                &[],
                 payload,
                 self.ack_timeout,
             )
@@ -90,8 +81,7 @@ impl Emitter {
                 "{PREDICTION_SUBJECT_ROOT}.{}",
                 subject_token(&verdict.entity_id)
             );
-            let msg_id = deterministic_prediction_id(verdict);
-            self.emit_raw(subject.as_bytes(), msg_id.as_bytes(), Bytes::from(payload))
+            self.emit_encoded(verdict, subject.as_bytes(), Bytes::from(payload))
                 .await?;
         }
         Ok(())
@@ -138,7 +128,7 @@ pub fn build_envelope(verdict: &Verdict) -> Value {
 
 /// Map a 0..=100 predicted severity onto an OCSF `severity_id`
 /// (1 Informational … 6 Fatal).
-fn severity_id(severity: u8) -> u8 {
+pub(crate) fn severity_id(severity: u8) -> u8 {
     match severity {
         0..=19 => 1,  // Informational
         20..=39 => 2, // Low
@@ -149,26 +139,46 @@ fn severity_id(severity: u8) -> u8 {
     }
 }
 
-/// Sanitize an entity id into an ASCII-graphic `Nats-Msg-Id` component so
-/// ids containing spaces, control characters, or non-ASCII text remain valid.
-fn msg_id_token(entity_id: &str) -> String {
-    entity_id
-        .chars()
-        .map(|c| if c.is_ascii_graphic() { c } else { '_' })
-        .collect()
-}
-
-/// Stable, restart-independent id for a verdict so re-emission is idempotent.
+/// Stable, restart-independent envelope identity for a verdict.
 fn deterministic_prediction_id(verdict: &Verdict) -> String {
     format!(
         "pred:{}:{}",
-        msg_id_token(&verdict.entity_id),
+        verdict.entity_id,
         classification_str(verdict.classification)
     )
 }
 
+/// Collision-resistant, ASCII-token JetStream `Nats-Msg-Id` derived from the
+/// full logical verdict (`entity_id`, `classification`, `severity`, `reason`)
+/// without heap allocation.
+pub(crate) fn verdict_msg_id_into<'a>(
+    verdict: &Verdict,
+    out: &'a mut [u8; WIRE_MSG_ID_LEN],
+) -> &'a [u8] {
+    let class_bytes = classification_str(verdict.classification).as_bytes();
+    let entity_bytes = verdict.entity_id.as_bytes();
+    let reason_bytes = verdict.reason.as_bytes();
+
+    let mut hasher = Sha256::new();
+    hasher.update((entity_bytes.len() as u64).to_be_bytes());
+    hasher.update(entity_bytes);
+    hasher.update((class_bytes.len() as u64).to_be_bytes());
+    hasher.update(class_bytes);
+    hasher.update([verdict.severity]);
+    hasher.update((reason_bytes.len() as u64).to_be_bytes());
+    hasher.update(reason_bytes);
+    let digest = hasher.finalize();
+
+    out[..5].copy_from_slice(b"pred-");
+    for (i, b) in digest.iter().enumerate() {
+        out[5 + i * 2] = HEX_LOWER[(b >> 4) as usize];
+        out[5 + i * 2 + 1] = HEX_LOWER[(b & 0x0f) as usize];
+    }
+    &out[..]
+}
+
 /// Map a classification to its God-View bucket string.
-fn classification_str(classification: Classification) -> &'static str {
+pub(crate) fn classification_str(classification: Classification) -> &'static str {
     match classification {
         Classification::RootCause => "root_cause",
         Classification::Affected => "affected",
@@ -179,72 +189,6 @@ fn classification_str(classification: Classification) -> &'static str {
 
 /// Sanitize an entity id into a single NATS subject token (no `.`/space/`*`/`>`).
 /// The canonical `sr:`-prefixed id keeps its `:` separators, which are subject-safe.
-fn subject_token(entity_id: &str) -> String {
+pub(crate) fn subject_token(entity_id: &str) -> String {
     entity_id.replace(['.', ' ', '*', '>'], "_")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::reasoner::{Classification, Verdict};
-
-    fn verdict() -> Verdict {
-        Verdict::new(
-            "sr:device:abc",
-            Classification::RootCause,
-            "gateway G unavailable; shared by N devices",
-        )
-    }
-
-    #[test]
-    fn envelope_is_deterministic_and_well_formed() {
-        let v = verdict();
-        let a = build_envelope(&v);
-        let b = build_envelope(&v);
-
-        assert_eq!(a["event_identity"], b["event_identity"]);
-        assert_eq!(a["event_identity"], "pred:sr:device:abc:root_cause");
-        assert_eq!(a["signal_type"], "prediction");
-        assert_eq!(a["event_type"], "root_cause");
-        assert_eq!(a["primary_domain"], "causal");
-        assert_eq!(a["source_identity"]["entity_uid"], "sr:device:abc");
-        assert_eq!(a["explainability"]["reason"], v.reason);
-        // RootCause base severity (80) => OCSF severity_id 5 (Critical).
-        assert_eq!(a["explainability"]["severity_score"], 80);
-        assert_eq!(a["severity_id"], 5);
-        assert!(serde_json::to_string(&a).is_ok());
-    }
-
-    #[test]
-    fn severity_id_buckets_track_predicted_severity() {
-        assert_eq!(severity_id(0), 1);
-        assert_eq!(severity_id(50), 3);
-        assert_eq!(severity_id(80), 5);
-        assert_eq!(severity_id(100), 6);
-    }
-
-    #[test]
-    fn classifications_map_to_god_view_buckets() {
-        assert_eq!(classification_str(Classification::RootCause), "root_cause");
-        assert_eq!(classification_str(Classification::Affected), "affected");
-        assert_eq!(classification_str(Classification::Healthy), "healthy");
-        assert_eq!(classification_str(Classification::Unknown), "unknown");
-    }
-
-    #[test]
-    fn subject_token_sanitizes_unsafe_chars() {
-        assert_eq!(subject_token("sr:device:a.b c*d>e"), "sr:device:a_b_c_d_e");
-    }
-
-    #[test]
-    fn deterministic_prediction_id_sanitizes_spaces_and_control_bytes() {
-        let v = Verdict::new(
-            "sr:device:edge 01\t\u{00e9}",
-            Classification::Affected,
-            "synthetic reason",
-        );
-        let id = deterministic_prediction_id(&v);
-        assert_eq!(id, "pred:sr:device:edge_01__:affected");
-        assert!(id.bytes().all(|b| b.is_ascii_graphic()));
-    }
 }

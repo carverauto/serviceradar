@@ -7,6 +7,16 @@
 #[path = "support/allocations.rs"]
 mod allocations;
 
+use correlation_engine::{config, error, reasoner};
+
+#[allow(dead_code)]
+#[path = "../src/nats.rs"]
+mod nats;
+
+#[allow(dead_code)]
+#[path = "../src/emitter.rs"]
+mod emitter;
+
 use std::{
     net::{SocketAddr, TcpListener},
     process::{Child, Command, Stdio},
@@ -16,8 +26,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, stream};
 use bytes::Bytes;
-use correlation_engine::{Classification, Verdict, emitter::Emitter};
-use jetstream_push::{IngressIdGenerator, PublisherConfig};
+use config::Config;
+use emitter::{Emitter, build_envelope};
+use reasoner::{Classification, Verdict};
 use tokio::time::{sleep, timeout};
 
 struct Broker {
@@ -73,7 +84,7 @@ impl Broker {
         let js = jetstream::new(client);
         let st = js
             .create_stream(stream::Config {
-                name: "ANALYTICS_PREDICTIONS".into(),
+                name: "analytics_predictions".into(),
                 subjects: vec!["signals.analytics.predictions.>".into()],
                 duplicate_window: Duration::from_secs(60),
                 ..Default::default()
@@ -83,18 +94,21 @@ impl Broker {
     }
 }
 
+fn test_config(addr: SocketAddr) -> Config {
+    serde_json::from_value(serde_json::json!({
+        "nats_url": format!("nats://{addr}"),
+    }))
+    .expect("default correlation-engine config")
+}
+
 #[tokio::test]
 async fn emitter_dedups_verdicts_and_performs_zero_steady_state_allocations() -> Result<()> {
     let (_broker, mut st) = Broker::start().await?;
-    let emitter = Emitter::connect_configs(
-        vec![PublisherConfig::plain(_broker.addr)],
-        "ANALYTICS_PREDICTIONS",
-        None,
-        Duration::from_secs(5),
-    )
-    .await?;
+    let cfg = test_config(_broker.addr);
+    assert_eq!(cfg.nats_stream, "analytics_predictions");
+    let emitter = Emitter::connect(&cfg).await?;
 
-    // Deterministic verdict emission deduplicates on Nats-Msg-Id.
+    // 1. Repeated identical verdict deduplicates on Nats-Msg-Id.
     let verdict = Verdict::new(
         "sr:synthetic-01",
         Classification::RootCause,
@@ -109,43 +123,97 @@ async fn emitter_dedups_verdicts_and_performs_zero_steady_state_allocations() ->
         stored.subject.as_str(),
         "signals.analytics.predictions.sr:synthetic-01"
     );
+    let stored_json: serde_json::Value = serde_json::from_slice(&stored.payload)?;
     assert_eq!(
-        stored.headers.get("Nats-Msg-Id").unwrap().as_str(),
+        stored_json["event_identity"],
         "pred:sr:synthetic-01:root_cause"
     );
+    let first_msg_id = stored
+        .headers
+        .get("Nats-Msg-Id")
+        .context("expected Nats-Msg-Id header")?
+        .as_str()
+        .to_owned();
+    assert!(first_msg_id.starts_with("pred-"));
 
-    // Entity IDs with spaces must be sanitized so Nats-Msg-Id stays valid.
-    let spaced_verdict = Verdict::new(
+    // 2. Two distinct same-class verdicts for the same entity (e.g., two saturated
+    //    outgoing links) must both be stored with distinct wire message IDs.
+    let sat_a = Verdict::new(
+        "sr:synthetic-router-01",
+        Classification::Affected,
+        "link sr:synthetic-router-01 -> sr:peer-a projected saturation: 88%",
+    )
+    .raise_severity_to(88);
+    let sat_b = Verdict::new(
+        "sr:synthetic-router-01",
+        Classification::Affected,
+        "link sr:synthetic-router-01 -> sr:peer-b projected saturation: 94%",
+    )
+    .raise_severity_to(94);
+    emitter.emit(&[sat_a, sat_b]).await?;
+    assert_eq!(st.info().await?.state.messages, 3);
+    let msg2 = st.get_raw_message(2).await?;
+    let msg3 = st.get_raw_message(3).await?;
+    assert_ne!(
+        msg2.headers.get("Nats-Msg-Id").unwrap().as_str(),
+        msg3.headers.get("Nats-Msg-Id").unwrap().as_str()
+    );
+
+    // 3. Entity IDs differing only in space vs underscore must not collide and
+    //    must preserve their exact envelope event_identity.
+    let spaced = Verdict::new(
         "sr:synthetic spaced 01",
         Classification::Affected,
         "synthetic spaced id",
     );
-    emitter.emit(std::slice::from_ref(&spaced_verdict)).await?;
-    assert_eq!(st.info().await?.state.messages, 2);
+    let underscored = Verdict::new(
+        "sr:synthetic_spaced_01",
+        Classification::Affected,
+        "synthetic spaced id",
+    );
+    emitter.emit(&[spaced, underscored]).await?;
+    assert_eq!(st.info().await?.state.messages, 5);
+    let msg4: serde_json::Value = serde_json::from_slice(&st.get_raw_message(4).await?.payload)?;
+    let msg5: serde_json::Value = serde_json::from_slice(&st.get_raw_message(5).await?.payload)?;
+    assert_eq!(
+        msg4["event_identity"],
+        "pred:sr:synthetic spaced 01:affected"
+    );
+    assert_eq!(
+        msg5["event_identity"],
+        "pred:sr:synthetic_spaced_01:affected"
+    );
 
-    // Steady-state zero-alloc check on the LocalSet submission + I/O loop.
+    // 4. Steady-state zero-alloc check over the real pre-encoded submission path
+    //    with representative owned Bytes payloads and live SHA-256 wire IDs.
     let sanity = allocations::count();
     let _probe = std::hint::black_box(vec![1u8; 64]);
     assert!(allocations::count() > sanity);
 
-    let mut id_gen =
-        IngressIdGenerator::from_seed([0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28]);
-    let mut id_buf = [0u8; 32];
-    let subject = b"signals.analytics.predictions.sr:synthetic-02";
-    let payload = Bytes::from_static(br#"{"signal_type":"prediction","event_type":"healthy"}"#);
+    let prepared: Vec<(Verdict, String, Bytes)> = (0..72u32)
+        .map(|i| {
+            let v = Verdict::new(
+                format!("sr:synthetic-node-{i:03}"),
+                Classification::Healthy,
+                format!("synthetic steady reason {i}"),
+            );
+            let env = build_envelope(&v);
+            let payload = Bytes::from(serde_json::to_vec(&env).expect("encode envelope"));
+            let subject = format!("signals.analytics.predictions.sr:synthetic-node-{i:03}");
+            (v, subject, payload)
+        })
+        .collect();
 
-    for _ in 0..8 {
-        let id = id_gen.next_into(&mut id_buf);
+    for (v, subject, payload) in &prepared[..8] {
         emitter
-            .emit_raw(subject, id.as_bytes(), payload.clone())
+            .emit_encoded(v, subject.as_bytes(), payload.clone())
             .await?;
     }
 
     let before = allocations::count();
-    for _ in 0..64 {
-        let id = id_gen.next_into(&mut id_buf);
+    for (v, subject, payload) in &prepared[8..] {
         emitter
-            .emit_raw(subject, id.as_bytes(), payload.clone())
+            .emit_encoded(v, subject.as_bytes(), payload.clone())
             .await?;
     }
     let after = allocations::count();
@@ -155,6 +223,6 @@ async fn emitter_dedups_verdicts_and_performs_zero_steady_state_allocations() ->
         before, after
     );
 
-    assert_eq!(st.info().await?.state.messages, 2 + 8 + 64);
+    assert_eq!(st.info().await?.state.messages, 5 + 72);
     Ok(())
 }

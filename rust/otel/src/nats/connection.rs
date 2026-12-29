@@ -1,20 +1,38 @@
 //! NATS connection management: connect options, access to the current
 //! JetStream context, and generation-counted recovery behind a narrow lock.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use std::sync::Arc;
+
+use async_nats::{Client, ConnectOptions, jetstream};
+use jetstream_push::{PeerAuthorizer, PushClient, PushClientOptions, worker::parse_endpoint_specs};
+use log::{debug, error, info, warn};
+use serviceradar_cert_policy::nats::PeerGuard;
+
+use super::stream::ensure_stream;
+use super::{NATSConfig, NATSOutput};
 
 type ConnectionLease = (
     PushClient,
     u64,
     Option<Arc<serviceradar_cert_policy::nats::Guard>>,
 );
-use async_nats::{Client, ConnectOptions, jetstream};
-use log::{debug, error, info, warn};
 
-use super::push::{PushClient, resolve_publisher_configs};
-use super::stream::ensure_stream;
-use super::{NATSConfig, NATSOutput};
+struct CertPolicyPeer(PeerGuard);
+
+impl PeerAuthorizer for CertPolicyPeer {
+    fn ensure_authorized(&self) -> std::result::Result<(), String> {
+        self.0.ensure_authorized().map_err(|e| e.to_string())
+    }
+
+    fn on_disconnect(&self) {
+        self.0.clear_peer();
+    }
+
+    fn refresh_policy(&self) {
+        self.0.refresh_policy();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ConnectionState {
@@ -78,18 +96,43 @@ impl NATSOutput {
 
     pub(crate) async fn connect_push(
         config: &NATSConfig,
-        cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
+        cert_policy: Option<&serviceradar_cert_policy::nats::Guard>,
     ) -> Result<PushClient> {
-        let push_configs = resolve_publisher_configs(
+        let (managed_tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) =
+            if let Some(guard) = cert_policy {
+                let ca = config
+                    .tls_ca
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a CA file"))?;
+                let cert = config
+                    .tls_cert
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a client certificate"))?;
+                let key = config
+                    .tls_key
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("managed NATS TLS requires a private key"))?;
+                let (tls, peer_guard) = guard
+                    .peer_tls(&config.url, ca, cert, key)
+                    .map_err(anyhow::Error::from_boxed)?;
+                (Some(tls), Some(Arc::new(CertPolicyPeer(peer_guard))))
+            } else {
+                (None, None)
+            };
+
+        let endpoints = parse_endpoint_specs(
             &config.url,
             config.creds_file.as_deref(),
+            false,
+            false,
             config.tls_ca.as_deref(),
             config.tls_cert.as_deref(),
             config.tls_key.as_deref(),
-            config.timeout,
-        )
-        .await?;
-        PushClient::connect(push_configs, cert_policy).await
+            managed_tls,
+        )?;
+        let opts = PushClientOptions::new("otel-js-push", endpoints, config.timeout)
+            .with_authorizer(authorizer);
+        Ok(PushClient::connect(opts).await?)
     }
 
     /// Returns the current `LocalSet` `jetstream-push` client, reconnecting
@@ -103,6 +146,8 @@ impl NATSOutput {
                     .map_err(anyhow::Error::from_boxed)?;
             }
             if let Some(push) = &state.push {
+                push.ensure_authorized()
+                    .map_err(|reason| anyhow!("NATS cert policy unauthorized: {reason}"))?;
                 return Ok((push.clone(), state.generation, state.cert_policy.clone()));
             }
             state.generation
@@ -143,7 +188,7 @@ impl NATSOutput {
             Ok((_client, jetstream, cert_policy)) => {
                 ensure_stream(&jetstream, &self.config).await?;
                 let cert_policy = cert_policy.map(Arc::new);
-                let push = Self::connect_push(&self.config, cert_policy.clone()).await?;
+                let push = Self::connect_push(&self.config, cert_policy.as_deref()).await?;
                 let mut state = self.state.write().await;
                 state.jetstream = Some(jetstream);
                 state.push = Some(push.clone());
@@ -186,12 +231,5 @@ impl NATSOutput {
                 self.config.stream
             );
         }
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn publish_error_indicates_missing_stream(err: &dyn std::fmt::Display) -> bool {
-        err.to_string()
-            .to_ascii_lowercase()
-            .contains("no stream found")
     }
 }

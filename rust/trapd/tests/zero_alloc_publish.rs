@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Steady-state zero-allocation proof and JetStream contract test for
-//! `trapd`'s `LocalSet` `jetstream-push` transport against a real `nats-server`.
+//! `trapd`'s production `JetStreamTransport` against a real `nats-server`.
 
 #[path = "support/allocations.rs"]
 mod allocations;
 
 #[allow(dead_code)]
-#[path = "../src/publisher/push.rs"]
-mod push;
+#[path = "../src/publisher/transport.rs"]
+mod transport;
 
 use std::{
     net::{SocketAddr, TcpListener},
@@ -21,9 +21,9 @@ use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, stream};
 use bytes::Bytes;
 use futures::StreamExt;
-use jetstream_push::PublisherConfig;
-use push::PushClient;
+use jetstream_push::{PublisherConfig, PushClient, PushClientOptions};
 use tokio::time::{sleep, timeout};
+use transport::JetStreamTransport;
 
 struct Broker {
     child: Child,
@@ -96,27 +96,27 @@ impl Broker {
 }
 
 #[tokio::test]
-async fn trapd_push_client_preserves_headers_dedup_and_zero_allocs_steady_state() -> Result<()> {
+async fn trapd_transport_preserves_headers_dedup_and_zero_allocs_steady_state() -> Result<()> {
     let (_broker, client, mut st, mut sub) = Broker::start().await?;
-    let push = PushClient::connect(vec![PublisherConfig::plain(_broker.addr)], None).await?;
-
-    let extra_headers: [(&[u8], &[u8]); 1] = [(b"Sr-Log-Schema", b"otlp-normalized-v1")];
-    let payload = Bytes::from_static(b"synthetic-zstd-otlp-trap-batch");
+    let opts = PushClientOptions::from_publisher_configs(
+        "trapd-zero-alloc",
+        vec![PublisherConfig::plain(_broker.addr)],
+    )?;
+    let push = PushClient::connect(opts).await?;
     let publish_timeout = Duration::from_secs(5);
+    let transport = JetStreamTransport::new(push, "SNMP_TRAPS", None, publish_timeout, None);
 
-    // 1. Verify Sr-Log-Schema, Nats-Msg-Id, and Nats-Msg-Id deduplication.
-    let first_ack = push
-        .publish(
+    let initial_payload = Bytes::from(b"synthetic-zstd-otlp-trap-batch".to_vec());
+
+    // 1. Verify production JetStreamTransport stamps Sr-Log-Schema and Nats-Msg-Id
+    //    and JetStream deduplicates repeated msg_id.
+    transport
+        .publish_slices(
             b"traps.snmp.v1.default.b000",
-            b"SNMP_TRAPS",
-            None,
             b"trapd-synthetic-0001",
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
+            initial_payload.clone(),
         )
         .await?;
-    assert!(!first_ack.duplicate);
 
     let msg = timeout(Duration::from_secs(5), sub.next())
         .await?
@@ -131,56 +131,36 @@ async fn trapd_push_client_preserves_headers_dedup_and_zero_allocs_steady_state(
         Some("trapd-synthetic-0001")
     );
 
-    let dup_ack = push
-        .publish(
+    transport
+        .publish_slices(
             b"traps.snmp.v1.default.b000",
-            b"SNMP_TRAPS",
-            None,
             b"trapd-synthetic-0001",
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
+            initial_payload.clone(),
         )
         .await?;
-    assert!(dup_ack.duplicate);
+    assert_eq!(st.info().await?.state.messages, 1);
 
-    // 2. Concurrent multi-block publishes succeed simultaneously.
+    // 2. Concurrent multi-block publishes succeed simultaneously through JetStreamTransport.
     let (r0, r1, r2, r3) = tokio::join!(
-        push.publish(
+        transport.publish_slices(
             b"traps.snmp.v1.default.b000",
-            b"SNMP_TRAPS",
-            None,
             b"trapd-concurrent-0",
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
+            initial_payload.clone(),
         ),
-        push.publish(
+        transport.publish_slices(
             b"traps.snmp.v1.default.b001",
-            b"SNMP_TRAPS",
-            None,
             b"trapd-concurrent-1",
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
+            initial_payload.clone(),
         ),
-        push.publish(
+        transport.publish_slices(
             b"traps.snmp.v1.default.b002",
-            b"SNMP_TRAPS",
-            None,
             b"trapd-concurrent-2",
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
+            initial_payload.clone(),
         ),
-        push.publish(
+        transport.publish_slices(
             b"traps.snmp.v1.default.b003",
-            b"SNMP_TRAPS",
-            None,
             b"trapd-concurrent-3",
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
+            initial_payload.clone(),
         ),
     );
     r0?;
@@ -189,50 +169,43 @@ async fn trapd_push_client_preserves_headers_dedup_and_zero_allocs_steady_state(
     r3?;
     assert_eq!(st.info().await?.state.messages, 5);
 
-    // Drop the async_nats subscriber and client so background reader tasks do
-    // not allocate while sampling the steady-state hot path.
     drop(sub);
     drop(st);
     drop(client);
     tokio::task::yield_now().await;
 
-    // 3. Steady-state zero-alloc proof.
-    for i in 0..32u32 {
+    // 3. Steady-state zero-alloc proof exercising JetStreamTransport::publish_slices
+    //    with representative owned Bytes payloads and production header construction.
+    let sanity = allocations::count();
+    let _probe = std::hint::black_box(vec![1u8; 64]);
+    assert!(allocations::count() > sanity);
+
+    let payloads: Vec<Bytes> = (0..96u32)
+        .map(|i| Bytes::from(format!("synthetic-zstd-otlp-trap-batch-{i:04}").into_bytes()))
+        .collect();
+
+    for (i, payload) in payloads[..32].iter().enumerate() {
         let mut id_buf = [0u8; 32];
-        let msg_id = format_msg_id(&mut id_buf, i);
-        push.publish(
-            b"traps.snmp.v1.default.b007",
-            b"SNMP_TRAPS",
-            None,
-            msg_id,
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
-        )
-        .await?;
+        let msg_id = format_msg_id(&mut id_buf, i as u32);
+        transport
+            .publish_slices(b"traps.snmp.v1.default.b007", msg_id, payload.clone())
+            .await?;
     }
 
     let before = allocations::count();
-    for i in 32..96u32 {
+    for (i, payload) in payloads[32..].iter().enumerate() {
         let mut id_buf = [0u8; 32];
-        let msg_id = format_msg_id(&mut id_buf, i);
-        push.publish(
-            b"traps.snmp.v1.default.b007",
-            b"SNMP_TRAPS",
-            None,
-            msg_id,
-            &extra_headers,
-            payload.clone(),
-            publish_timeout,
-        )
-        .await?;
+        let msg_id = format_msg_id(&mut id_buf, (i + 32) as u32);
+        transport
+            .publish_slices(b"traps.snmp.v1.default.b007", msg_id, payload.clone())
+            .await?;
     }
     let after = allocations::count();
 
     assert_eq!(
         after - before,
         0,
-        "steady-state trapd publish performed {} heap allocations across 64 iterations",
+        "steady-state trapd JetStreamTransport performed {} heap allocations across 64 iterations",
         after - before
     );
 

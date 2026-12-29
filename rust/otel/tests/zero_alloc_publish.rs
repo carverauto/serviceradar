@@ -1,11 +1,17 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Steady-state zero-allocation proof and header contract test for
+//! Steady-state zero-allocation proof and header/stream contract test for
 //! `otel::nats::NATSOutput` against a real `nats-server`.
 
 #[path = "support/allocations.rs"]
 mod allocations;
+
+use otel::{metrics, opentelemetry, output, rum_proto};
+
+#[allow(dead_code, unused_imports)]
+#[path = "../src/nats/mod.rs"]
+mod nats;
 
 use std::{
     net::{SocketAddr, TcpListener},
@@ -14,15 +20,20 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use async_nats::Subscriber;
+use async_nats::{
+    Subscriber,
+    jetstream::{self, stream},
+};
 use bytes::Bytes;
 use futures::StreamExt;
-use otel::nats::{NATSConfig, NATSOutput};
-use otel::opentelemetry::proto::collector::logs::v1::ExportLogsServiceRequest;
-use otel::opentelemetry::proto::common::v1::{AnyValue, KeyValue, any_value};
-use otel::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
-use otel::output::{IngestContext, TelemetryOutput};
-use otel::rum_proto::RumBeaconV1;
+use nats::{NATSConfig, NATSOutput};
+use opentelemetry::proto::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry::proto::common::v1::{AnyValue, KeyValue, any_value};
+use opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+use output::{IngestContext, TelemetryOutput};
+use prost::Message;
+use rum_proto::RumBeaconV1;
+use serviceradar_metric_proto::pb::MetricBatch;
 use tokio::time::{sleep, timeout};
 
 struct Broker {
@@ -39,7 +50,14 @@ impl Drop for Broker {
 }
 
 impl Broker {
-    async fn start() -> Result<(Self, async_nats::Client, Subscriber, Subscriber)> {
+    async fn start() -> Result<(
+        Self,
+        async_nats::Client,
+        stream::Stream,
+        Subscriber,
+        Subscriber,
+        Subscriber,
+    )> {
         let dir = tempfile::tempdir()?;
         let addr = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
         let bin = std::env::var_os("NATS_SERVER_BIN").unwrap_or_else(|| "nats-server".into());
@@ -75,22 +93,37 @@ impl Broker {
             }
         })
         .await??;
+        let js = jetstream::new(client.clone());
+        let metrics_stream = js
+            .create_stream(stream::Config {
+                name: "metrics".into(),
+                subjects: vec!["metrics.>".into()],
+                duplicate_window: Duration::from_secs(60),
+                ..Default::default()
+            })
+            .await?;
         let sub = client.subscribe("otel.>").await?;
         let rum_sub = client.subscribe("rum.beacons.>").await?;
+        let rum_metrics_sub = client.subscribe("metrics.rum.>").await?;
         client.flush().await?;
-        Ok((broker, client, sub, rum_sub))
+        Ok((
+            broker,
+            client,
+            metrics_stream,
+            sub,
+            rum_sub,
+            rum_metrics_sub,
+        ))
     }
 }
 
-fn synthetic_logs_request() -> ExportLogsServiceRequest {
+fn synthetic_logs_request(entry: &str) -> ExportLogsServiceRequest {
     ExportLogsServiceRequest {
         resource_logs: vec![ResourceLogs {
             scope_logs: vec![ScopeLogs {
                 log_records: vec![LogRecord {
                     body: Some(AnyValue {
-                        value: Some(any_value::Value::StringValue(
-                            "synthetic-log-entry".to_string(),
-                        )),
+                        value: Some(any_value::Value::StringValue(entry.to_string())),
                     }),
                     attributes: vec![
                         KeyValue {
@@ -121,7 +154,8 @@ fn synthetic_logs_request() -> ExportLogsServiceRequest {
 
 #[tokio::test]
 async fn otel_nats_output_emits_headers_and_zero_allocs_steady_state() -> Result<()> {
-    let (_broker, client, mut sub, mut rum_sub) = Broker::start().await?;
+    let (_broker, client, mut metrics_stream, mut sub, mut rum_sub, mut rum_metrics_sub) =
+        Broker::start().await?;
     let config = NATSConfig {
         url: format!("nats://{}", _broker.addr),
         subject: "otel".to_string(),
@@ -137,7 +171,9 @@ async fn otel_nats_output_emits_headers_and_zero_allocs_steady_state() -> Result
     let ctx = IngestContext {
         identity: Some("sr:synthetic-ingestor".to_string()),
     };
-    let outcome = output.publish_logs(&synthetic_logs_request(), &ctx).await?;
+    let outcome = output
+        .publish_logs(&synthetic_logs_request("synthetic-log-entry"), &ctx)
+        .await?;
     assert_eq!(outcome.published, 1);
 
     let msg = timeout(Duration::from_secs(5), sub.next())
@@ -167,7 +203,7 @@ async fn otel_nats_output_emits_headers_and_zero_allocs_steady_state() -> Result
     );
     assert!(headers.get("Nats-Msg-Id").is_some());
 
-    // 2. RUM beacon publish preserves Sr-Web-Property-Id and Nats-Msg-Id.
+    // 2. RUM beacon publishes to the configured `events` stream with headers.
     output
         .publish_rum_beacon("prop-synthetic-01", &RumBeaconV1::default())
         .await?;
@@ -181,37 +217,90 @@ async fn otel_nats_output_emits_headers_and_zero_allocs_steady_state() -> Result
     );
     assert!(rum_headers.get("Nats-Msg-Id").is_some());
 
-    // Drop the async_nats subscriber and client so no background reader
-    // tasks allocate while sampling the steady-state hot path.
+    // 3. Derived RUM metrics publish to the `metrics` stream (not `events`)
+    //    and preserve Sr-Web-Property-Id and Nats-Msg-Id.
+    let rum_batch = MetricBatch {
+        schema_version: "serviceradar.metric.v1".to_string(),
+        ..Default::default()
+    };
+    output
+        .publish_rum_metrics("prop-synthetic-01", &rum_batch)
+        .await?;
+    let rum_metric_msg = timeout(Duration::from_secs(5), rum_metrics_sub.next())
+        .await?
+        .context("expected RUM metrics message")?;
+    assert_eq!(
+        rum_metric_msg.subject.as_str(),
+        "metrics.rum.prop-synthetic-01"
+    );
+    let rum_metric_headers = rum_metric_msg
+        .headers
+        .as_ref()
+        .context("expected RUM metric headers")?;
+    assert_eq!(
+        rum_metric_headers
+            .get("Sr-Web-Property-Id")
+            .map(|v| v.as_str()),
+        Some("prop-synthetic-01")
+    );
+    assert!(rum_metric_headers.get("Nats-Msg-Id").is_some());
+    assert_eq!(metrics_stream.info().await?.state.messages, 1);
+
+    // Drop subscribers and test client so background reader tasks do not
+    // allocate while sampling the steady-state hot path.
     drop(sub);
     drop(rum_sub);
+    drop(rum_metrics_sub);
+    drop(metrics_stream);
     drop(client);
     tokio::task::yield_now().await;
 
-    // 3. Steady-state raw publish with pre-sliced headers allocates zero bytes.
-    let extra_headers: [(&[u8], &[u8]); 5] = [
-        (b"Content-Type", b"application/x-protobuf"),
-        (b"Sr-Otlp-Signal", b"logs"),
-        (b"Sr-Ingest-Identity", b"sr:synthetic-ingestor"),
-        (b"Sr-Device-Id", b"sr:synthetic-dev-01"),
-        (b"Sr-Device-Id", b"sr:synthetic-dev-02"),
-    ];
-    let payload = Bytes::from_static(b"synthetic-otlp-protobuf-payload");
+    // 4. Steady-state zero-alloc proof over the real internal pre-encoded
+    //    submission path (`publish_chunk_with_otlp_headers`) with representative
+    //    owned Bytes payloads and production header + msg-id construction.
+    let sanity = allocations::count();
+    let _probe = std::hint::black_box(vec![1u8; 64]);
+    assert!(allocations::count() > sanity);
 
-    for i in 0..32u32 {
-        let mut id_buf = [0u8; 32];
-        let id = format_msg_id(&mut id_buf, i);
+    let device_ids = vec![
+        "sr:synthetic-dev-01".to_string(),
+        "sr:synthetic-dev-02".to_string(),
+    ];
+    let mut payloads: Vec<Bytes> = (0..96u32)
+        .map(|i| {
+            let req = synthetic_logs_request(&format!("synthetic-log-{i:04}"));
+            let mut buf = Vec::with_capacity(req.encoded_len());
+            req.encode(&mut buf).expect("encode log request");
+            Bytes::from(buf)
+        })
+        .collect();
+
+    for (idx, payload) in payloads.drain(..32).enumerate() {
         output
-            .publish_raw_with_headers("otel.logs", id, &extra_headers, payload.clone())
+            .publish_chunk_with_otlp_headers(
+                "otel.logs",
+                payload,
+                "logs",
+                "logs",
+                Some("sr:synthetic-ingestor"),
+                &device_ids,
+                idx,
+            )
             .await?;
     }
 
     let before = allocations::count();
-    for i in 32..96u32 {
-        let mut id_buf = [0u8; 32];
-        let id = format_msg_id(&mut id_buf, i);
+    for (idx, payload) in payloads.drain(..).enumerate() {
         output
-            .publish_raw_with_headers("otel.logs", id, &extra_headers, payload.clone())
+            .publish_chunk_with_otlp_headers(
+                "otel.logs",
+                payload,
+                "logs",
+                "logs",
+                Some("sr:synthetic-ingestor"),
+                &device_ids,
+                idx + 32,
+            )
             .await?;
     }
     let after = allocations::count();
@@ -224,12 +313,4 @@ async fn otel_nats_output_emits_headers_and_zero_allocs_steady_state() -> Result
     );
 
     Ok(())
-}
-
-fn format_msg_id(buf: &mut [u8; 32], seq: u32) -> &[u8] {
-    use std::io::Write;
-    let mut cur = std::io::Cursor::new(&mut buf[..]);
-    let _ = write!(cur, "otlp-steady-{seq:04}");
-    let len = cur.position() as usize;
-    &buf[..len]
 }

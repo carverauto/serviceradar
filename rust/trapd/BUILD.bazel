@@ -68,7 +68,7 @@ rust_test(
     name = "trapd_zero_alloc_publish_test",
     size = "small",
     srcs = [
-        "src/publisher/push.rs",
+        "src/publisher/transport.rs",
         "tests/support/allocations.rs",
         "tests/zero_alloc_publish.rs",
     ],
@@ -84,6 +84,7 @@ rust_test(
     deps = [
         "//rust/cert-policy:cert_policy",
         "//rust/jetstream-push:jetstream_push",
+        "//rust/snmp-trap:snmp_trap",
     ] + all_crate_deps(
         cargo_only = True,
         normal = True,

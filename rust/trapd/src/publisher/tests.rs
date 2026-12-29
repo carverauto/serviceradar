@@ -279,9 +279,12 @@ async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
     cfg.write_buf_capacity = 512;
     cfg.ack_timeout = Duration::from_secs(10);
 
-    let push = push::PushClient::connect(vec![cfg], None)
-        .await
-        .expect("connect stalled server");
+    let push = jetstream_push::PushClient::connect(
+        jetstream_push::PushClientOptions::from_publisher_configs("trapd-test-stalled", vec![cfg])
+            .unwrap(),
+    )
+    .await
+    .expect("connect stalled server");
 
     let large = Bytes::from(vec![b'x'; 256 * 1024]);
     let mut handles = Vec::new();
@@ -316,7 +319,7 @@ async fn pending_cmd_expires_promptly_when_active_drains_after_queue_full() {
     assert!(
         results
             .iter()
-            .all(|r| matches!(r, Err(push::PushError::Timeout))),
+            .all(|r| matches!(r, Err(err) if err.kind == jetstream_push::PushErrorKind::Timeout)),
         "expected all stalled publishes to fail with Timeout, got {results:?}"
     );
 }

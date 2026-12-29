@@ -95,6 +95,12 @@ rust_test(
     name = "otel_zero_alloc_publish_test",
     size = "small",
     srcs = [
+        "src/nats/chunker.rs",
+        "src/nats/connection.rs",
+        "src/nats/mod.rs",
+        "src/nats/msg_id.rs",
+        "src/nats/publish.rs",
+        "src/nats/stream.rs",
         "tests/support/allocations.rs",
         "tests/zero_alloc_publish.rs",
     ],
@@ -109,13 +115,18 @@ rust_test(
     ],
     deps = [
         ":otel_lib",
+        "//rust/cert-policy:cert_policy",
         "//rust/jetstream-push:jetstream_push",
+        "//rust/metric-proto:serviceradar_metric_proto",
         "@crates//:anyhow",
         "@crates//:async-nats",
         "@crates//:bytes",
         "@crates//:futures",
+        "@crates//:log",
+        "@crates//:prost",
         "@crates//:tempfile",
         "@crates//:tokio",
+        "@crates//:tonic",
     ],
 )
 

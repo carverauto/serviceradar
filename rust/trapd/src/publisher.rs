@@ -9,14 +9,14 @@
 //! - Workers receive [`BatchOutcome::Stored`] ONLY after durable JetStream ack
 //!   or a synced persistent volume, ensuring inform responses follow durability.
 
-pub mod push;
+mod transport;
+pub use transport::{BatchTransport, JetStreamTransport};
 
 use crate::metrics::Metrics;
 use crate::spool::{DiskSpool, SpooledBatch};
 use anyhow::Result;
 use futures::stream::{FuturesUnordered, StreamExt};
 use prost::bytes::Bytes;
-use serviceradar_cert_policy::nats::Guard as CertPolicyGuard;
 use snmp_trap::{BatchId, Block};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
@@ -48,89 +48,6 @@ pub enum BatchOutcome {
     Stored(BatchId),
     /// Neither acknowledged nor spooled; informs in this batch must stay unanswered.
     Lost(BatchId),
-}
-
-/// Transport abstraction so unit tests can drive retries, ordering, and outages.
-pub trait BatchTransport: Send + Sync + 'static {
-    fn publish(
-        &self,
-        subject: String,
-        msg_id: String,
-        payload: Bytes,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
-}
-
-/// Production JetStream transport respecting optional mTLS certificate policy,
-/// backed by `jetstream-push` on a dedicated `LocalSet` I/O worker.
-pub struct JetStreamTransport {
-    push: push::PushClient,
-    stream: String,
-    domain: Option<String>,
-    timeout: Duration,
-    cert_policy: Option<Arc<CertPolicyGuard>>,
-}
-
-impl JetStreamTransport {
-    pub fn new(
-        push: push::PushClient,
-        stream: impl Into<String>,
-        domain: Option<String>,
-        timeout: Duration,
-        cert_policy: Option<Arc<CertPolicyGuard>>,
-    ) -> Self {
-        Self {
-            push,
-            stream: stream.into(),
-            domain,
-            timeout,
-            cert_policy,
-        }
-    }
-
-    pub async fn publish_slices(
-        &self,
-        subject: &[u8],
-        msg_id: &[u8],
-        payload: Bytes,
-    ) -> Result<()> {
-        anyhow::ensure!(
-            self.cert_policy
-                .as_ref()
-                .is_none_or(|guard| guard.ensure_authorized().is_ok()),
-            "NATS peer certificate policy unavailable; trap delivery blocked"
-        );
-        let extra_headers = [(
-            snmp_trap::LOG_SCHEMA_HEADER.as_bytes(),
-            snmp_trap::OTLP_NORMALIZED_SCHEMA.as_bytes(),
-        )];
-        self.push
-            .publish(
-                subject,
-                self.stream.as_bytes(),
-                self.domain.as_deref().map(str::as_bytes),
-                msg_id,
-                &extra_headers,
-                payload,
-                self.timeout,
-            )
-            .await
-            .map_err(anyhow::Error::from)?;
-        Ok(())
-    }
-}
-
-impl BatchTransport for JetStreamTransport {
-    fn publish(
-        &self,
-        subject: String,
-        msg_id: String,
-        payload: Bytes,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
-        Box::pin(async move {
-            self.publish_slices(subject.as_bytes(), msg_id.as_bytes(), payload)
-                .await
-        })
-    }
 }
 
 #[derive(Clone, Copy)]

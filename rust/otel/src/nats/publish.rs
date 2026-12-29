@@ -3,6 +3,7 @@
 
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
+use jetstream_push::MAX_INLINE_HEADERS;
 use log::{debug, error, info};
 use prost::Message;
 
@@ -21,33 +22,15 @@ use super::chunker::{
     MAX_PROTO_PUBLISH_BYTES, metric_request_data_points, split_logs_request, split_metrics_request,
     split_traces_request,
 };
-#[cfg(test)]
-use super::msg_id::ensure_msg_id_header;
-use super::msg_id::{chunk_msg_id, chunk_msg_id_into};
-use super::push::MAX_INLINE_HEADERS;
+use super::msg_id::{MSG_ID_BUF_LEN, format_chunk_msg_id};
 
-#[cfg(test)]
-fn build_headers(
-    signal: &'static str,
-    identity: Option<&str>,
-    device_ids: &[String],
-) -> async_nats::HeaderMap {
-    let mut headers = async_nats::HeaderMap::new();
-    headers.insert("Content-Type", "application/x-protobuf");
-    headers.insert("Sr-Otlp-Signal", signal);
-    if let Some(id) = identity {
-        headers.insert(INGEST_IDENTITY_HEADER, id);
-    }
-    for device_id in device_ids {
-        headers.append(SR_DEVICE_ID_HEADER, device_id.as_str());
-    }
-    headers
-}
+/// JetStream stream owning `metrics.>` (including derived `metrics.rum.*` rollups).
+const RUM_METRICS_STREAM: &str = "metrics";
 
 /// Extracts the unique `serviceradar.device_id` string values from every log
 /// record attribute in `chunk`. Deduplicates in insertion order; skips blank
 /// values. Returns an empty `Vec` when no records carry the attribute.
-fn log_chunk_device_ids(chunk: &ExportLogsServiceRequest) -> Vec<String> {
+pub(crate) fn log_chunk_device_ids(chunk: &ExportLogsServiceRequest) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for rl in &chunk.resource_logs {
         for sl in &rl.scope_logs {
@@ -71,17 +54,18 @@ fn log_chunk_device_ids(chunk: &ExportLogsServiceRequest) -> Vec<String> {
 }
 
 impl NATSOutput {
-    /// Zero-allocation raw publish helper using `jetstream-push` over the
-    /// `LocalSet` publisher worker. Used directly by the telemetry handlers and
-    /// steady-state zero-allocation integration tests.
-    #[doc(hidden)]
-    pub async fn publish_raw_with_headers(
+    async fn publish_to_stream(
         &self,
         subject: &str,
+        expected_stream: &str,
         msg_id: &[u8],
         extra_headers: &[(&[u8], &[u8])],
         payload: Bytes,
     ) -> Result<()> {
+        if self.disabled {
+            return Ok(());
+        }
+
         let _permit = self
             .publish_permits
             .acquire()
@@ -94,11 +78,13 @@ impl NATSOutput {
                 .ensure_authorized()
                 .map_err(anyhow::Error::from_boxed)?;
         }
+        push.ensure_authorized()
+            .map_err(|reason| anyhow!("NATS cert policy unauthorized: {reason}"))?;
 
         let ack_result = push
             .publish(
                 subject.as_bytes(),
-                self.config.stream.as_bytes(),
+                expected_stream.as_bytes(),
                 self.config.domain.as_deref().map(str::as_bytes),
                 msg_id,
                 extra_headers,
@@ -111,13 +97,13 @@ impl NATSOutput {
             Ok(ack) => {
                 debug!(
                     "NATS publish acknowledged: stream={}, sequence={}",
-                    self.config.stream, ack.sequence
+                    expected_stream, ack.sequence
                 );
                 Ok(())
             }
             Err(err) => {
                 error!("Failed to publish to NATS ({subject}): {err}");
-                if err.is_stream_missing() {
+                if err.is_stream_missing() && expected_stream == self.config.stream {
                     self.try_recover_after_error(generation, subject).await;
                 }
                 Err(err.into())
@@ -125,26 +111,20 @@ impl NATSOutput {
         }
     }
 
-    async fn publish_chunk_with_otlp_headers(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn publish_chunk_with_otlp_headers(
         &self,
         subject: &str,
-        payload: Vec<u8>,
+        payload: Bytes,
         signal: &str,
         otlp_signal: &'static str,
         identity: Option<&str>,
         device_ids: &[String],
         index: usize,
     ) -> Result<()> {
-        let mut msg_id_buf = [0u8; 96];
-        let fallback_id;
-        let msg_id_bytes: &[u8] = if let Some(len) =
-            chunk_msg_id_into(signal, subject, identity, &payload, index, &mut msg_id_buf)
-        {
-            &msg_id_buf[..len]
-        } else {
-            fallback_id = chunk_msg_id(signal, subject, identity, &payload, index);
-            fallback_id.as_bytes()
-        };
+        let mut msg_id_buf = [0u8; MSG_ID_BUF_LEN];
+        let msg_id_bytes =
+            format_chunk_msg_id(signal, subject, identity, &payload, index, &mut msg_id_buf);
 
         let fixed_count = 2 + usize::from(identity.is_some());
         if fixed_count + device_ids.len() <= MAX_INLINE_HEADERS {
@@ -160,8 +140,14 @@ impl NATSOutput {
                 hdrs[pos] = (SR_DEVICE_ID_HEADER.as_bytes(), device_id.as_bytes());
                 pos += 1;
             }
-            self.publish_raw_with_headers(subject, msg_id_bytes, &hdrs[..pos], Bytes::from(payload))
-                .await
+            self.publish_to_stream(
+                subject,
+                &self.config.stream,
+                msg_id_bytes,
+                &hdrs[..pos],
+                payload,
+            )
+            .await
         } else {
             let mut hdrs = Vec::with_capacity(fixed_count + device_ids.len());
             hdrs.push((
@@ -175,33 +161,26 @@ impl NATSOutput {
             for device_id in device_ids {
                 hdrs.push((SR_DEVICE_ID_HEADER.as_bytes(), device_id.as_bytes()));
             }
-            self.publish_raw_with_headers(subject, msg_id_bytes, &hdrs, Bytes::from(payload))
+            self.publish_to_stream(subject, &self.config.stream, msg_id_bytes, &hdrs, payload)
                 .await
         }
     }
 
-    async fn publish_chunk_with_rum_headers(
+    pub(crate) async fn publish_chunk_with_rum_headers(
         &self,
         subject: &str,
-        payload: Vec<u8>,
+        expected_stream: &str,
+        payload: Bytes,
         signal: &str,
         web_property_id: &str,
     ) -> Result<()> {
-        let mut msg_id_buf = [0u8; 96];
-        let fallback_id;
-        let msg_id_bytes: &[u8] = if let Some(len) =
-            chunk_msg_id_into(signal, subject, None, &payload, 0, &mut msg_id_buf)
-        {
-            &msg_id_buf[..len]
-        } else {
-            fallback_id = chunk_msg_id(signal, subject, None, &payload, 0);
-            fallback_id.as_bytes()
-        };
+        let mut msg_id_buf = [0u8; MSG_ID_BUF_LEN];
+        let msg_id_bytes = format_chunk_msg_id(signal, subject, None, &payload, 0, &mut msg_id_buf);
         let hdrs: [(&[u8], &[u8]); 1] = [(
             SR_WEB_PROPERTY_ID_HEADER.as_bytes(),
             web_property_id.as_bytes(),
         )];
-        self.publish_raw_with_headers(subject, msg_id_bytes, &hdrs, Bytes::from(payload))
+        self.publish_to_stream(subject, expected_stream, msg_id_bytes, &hdrs, payload)
             .await
     }
 }
@@ -263,7 +242,7 @@ impl TelemetryOutput for NATSOutput {
             );
             self.publish_chunk_with_otlp_headers(
                 &traces_subject,
-                payload,
+                Bytes::from(payload),
                 "traces",
                 "traces",
                 ctx.identity.as_deref(),
@@ -341,7 +320,7 @@ impl TelemetryOutput for NATSOutput {
             );
             self.publish_chunk_with_otlp_headers(
                 logs_subject.as_ref(),
-                payload,
+                Bytes::from(payload),
                 "logs",
                 "logs",
                 ctx.identity.as_deref(),
@@ -393,7 +372,7 @@ impl TelemetryOutput for NATSOutput {
 
         self.publish_chunk_with_otlp_headers(
             &otel_metrics_subject,
-            payload,
+            Bytes::from(payload),
             "derived_metrics",
             "metrics_derived",
             ctx.identity.as_deref(),
@@ -456,7 +435,7 @@ impl TelemetryOutput for NATSOutput {
             );
             self.publish_chunk_with_otlp_headers(
                 &raw_subject,
-                payload,
+                Bytes::from(payload),
                 "raw_metrics",
                 "metrics_raw",
                 ctx.identity.as_deref(),
@@ -493,8 +472,14 @@ impl TelemetryOutput for NATSOutput {
         beacon.encode(&mut payload)?;
         let subject = format!("rum.beacons.{web_property_id}");
 
-        self.publish_chunk_with_rum_headers(&subject, payload, "rum_beacon", web_property_id)
-            .await?;
+        self.publish_chunk_with_rum_headers(
+            &subject,
+            &self.config.stream,
+            Bytes::from(payload),
+            "rum_beacon",
+            web_property_id,
+        )
+        .await?;
 
         Ok(PublishOutcome {
             published: 1,
@@ -519,8 +504,14 @@ impl TelemetryOutput for NATSOutput {
         metrics.encode(&mut payload)?;
         let subject = format!("metrics.rum.{web_property_id}");
 
-        self.publish_chunk_with_rum_headers(&subject, payload, "rum_metrics", web_property_id)
-            .await?;
+        self.publish_chunk_with_rum_headers(
+            &subject,
+            RUM_METRICS_STREAM,
+            Bytes::from(payload),
+            "rum_metrics",
+            web_property_id,
+        )
+        .await?;
 
         Ok(PublishOutcome {
             published: 1,
@@ -528,7 +519,3 @@ impl TelemetryOutput for NATSOutput {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "publish_tests.rs"]
-mod tests;

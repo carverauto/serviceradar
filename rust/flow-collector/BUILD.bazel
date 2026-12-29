@@ -77,7 +77,7 @@ rust_test(
     name = "flow_collector_zero_alloc_publish_test",
     size = "small",
     srcs = [
-        "src/publisher_push.rs",
+        "src/publisher_batch.rs",
         "tests/support/allocations.rs",
         "tests/zero_alloc_publish.rs",
     ],

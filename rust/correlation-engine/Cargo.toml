@@ -17,7 +17,9 @@ futures = { workspace = true }
 jetstream-push = { path = "../jetstream-push" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+serviceradar-cert-policy = { path = "../cert-policy" }
 serviceradar-metric-proto = { path = "../metric-proto" }
+sha2 = { workspace = true }
 srql = { path = "../srql" }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }

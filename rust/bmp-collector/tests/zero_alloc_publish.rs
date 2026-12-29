@@ -1,15 +1,15 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Steady-state zero-allocation proof for `bmp-collector`'s `LocalSet`
-//! `jetstream-push` publisher worker against a real `nats-server`.
+//! Steady-state zero-allocation proof for `bmp-collector`'s production
+//! pre-encoded submission path (`PublishDispatcher`) against a real `nats-server`.
 
 #[path = "support/allocations.rs"]
 mod allocations;
 
 #[allow(dead_code)]
-#[path = "../src/publisher/push.rs"]
-mod push;
+#[path = "../src/publisher/dispatch.rs"]
+mod dispatch;
 
 use std::{
     net::{SocketAddr, TcpListener},
@@ -20,8 +20,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, stream};
 use bytes::Bytes;
-use jetstream_push::{IngressIdGenerator, PublisherConfig};
-use push::PushClient;
+use dispatch::PublishDispatcher;
+use jetstream_push::{PublisherConfig, PushClient, PushClientOptions};
 use tokio::time::{sleep, timeout};
 
 struct TempDir(std::path::PathBuf);
@@ -117,56 +117,55 @@ impl Broker {
 #[tokio::test]
 async fn steady_state_bmp_push_worker_performs_zero_heap_allocations() -> Result<()> {
     let (_broker, mut st) = Broker::start().await?;
-    let push = PushClient::connect(vec![PublisherConfig::plain(_broker.addr)], None).await?;
-    let mut id_gen =
-        IngressIdGenerator::from_seed([0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80]);
-    let mut id_buf = [0u8; 32];
-    let payload = Bytes::from_static(&[0x5au8; 512]);
-    let subject = b"arancini.updates.v4_192_0_2_1.64512.1_1";
+    let opts = PushClientOptions::from_publisher_configs(
+        "bmp-zero-alloc",
+        vec![PublisherConfig::plain(_broker.addr)],
+    )?;
+    let push = PushClient::connect(opts).await?;
+    let dispatcher = PublishDispatcher::new(
+        None,
+        push,
+        "ARANCINI_CAUSAL",
+        None,
+        Duration::from_secs(5),
+        100_000,
+        64 * 1024 * 1024,
+    );
+    let subject = "arancini.updates.v4_192_0_2_1.64512.1_1";
 
-    // Sanity check: the counting allocator observes real heap allocations.
     let sanity = allocations::count();
     let _probe = std::hint::black_box(vec![1u8; 64]);
     assert!(allocations::count() > sanity);
 
-    // Warm up socket, slot ring, and broker stream state.
-    for _ in 0..8 {
-        let id = id_gen.next_into(&mut id_buf);
-        push.publish(
-            subject,
-            b"ARANCINI_CAUSAL",
-            None,
-            id.as_bytes(),
-            &[],
-            payload.clone(),
-            Duration::from_secs(5),
-        )
-        .await?;
+    // Representative owned pre-encoded payloads prepared before measuring.
+    let mut payloads: Vec<Bytes> = (0..72u8)
+        .map(|i| Bytes::from(vec![0x5au8 ^ i; 512]))
+        .collect();
+
+    let mut msg_id = [0u8; 32];
+    for payload in payloads.drain(..8) {
+        dispatcher.next_msg_id(&mut msg_id);
+        dispatcher
+            .publish_bytes_once(subject, &msg_id, payload, || {}, || {})
+            .await?;
     }
 
     let before = allocations::count();
-    for _ in 0..64 {
-        let id = id_gen.next_into(&mut id_buf);
-        let ack = push
-            .publish(
-                subject,
-                b"ARANCINI_CAUSAL",
-                None,
-                id.as_bytes(),
-                &[],
-                payload.clone(),
-                Duration::from_secs(5),
-            )
+    for payload in payloads.drain(..) {
+        dispatcher.next_msg_id(&mut msg_id);
+        dispatcher
+            .publish_bytes_once(subject, &msg_id, payload, || {}, || {})
             .await?;
-        assert!(ack.sequence > 0);
     }
     let after = allocations::count();
     assert_eq!(
         after, before,
-        "steady-state bmp-collector PushClient + LocalSet worker allocated ({} -> {})",
+        "steady-state bmp-collector PublishDispatcher allocated ({} -> {})",
         before, after
     );
 
-    assert_eq!(st.info().await?.state.messages, 8 + 64);
+    assert_eq!(st.info().await?.state.messages, 72);
+    let stored = st.get_raw_message(72).await?;
+    assert!(stored.headers.get("Nats-Msg-Id").is_some());
     Ok(())
 }

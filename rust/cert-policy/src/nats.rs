@@ -33,8 +33,42 @@ pub enum EnforcementStatus {
 pub struct Guard {
     store: Arc<Store>,
     peer: Arc<Mutex<Option<VerifiedPeer>>>,
+    local_leaf: Option<LocalLeafBinding>,
+    policy_file: Option<PathBuf>,
     status: watch::Receiver<EnforcementStatus>,
     task: JoinHandle<()>,
+}
+
+/// Active-connection certificate policy guard for an independent TLS peer
+/// (such as a dedicated `jetstream-push` publishing socket).
+pub struct PeerGuard {
+    store: Arc<Store>,
+    peer: Arc<Mutex<Option<VerifiedPeer>>>,
+    policy_file: Option<PathBuf>,
+}
+
+impl PeerGuard {
+    pub fn ensure_authorized(&self) -> Result<()> {
+        let peer = self.peer.lock().map_err(|_| crate::Error::Poisoned)?;
+        self.store
+            .authorize_peer(peer.as_ref().ok_or(crate::Error::Unavailable)?)?;
+        Ok(())
+    }
+
+    pub fn clear_peer(&self) {
+        if let Ok(mut peer) = self.peer.lock() {
+            *peer = None;
+        }
+    }
+
+    pub fn refresh_policy(&self) {
+        if let Some(path) = &self.policy_file
+            && let Err(error) = read_privileged_json(path)
+                .and_then(|snapshot| self.store.apply(snapshot).map_err(Into::into))
+        {
+            tracing::debug!(%error, "managed certificate policy update rejected");
+        }
+    }
 }
 
 impl Guard {
@@ -53,6 +87,34 @@ impl Guard {
 
     pub fn status(&self) -> EnforcementStatus {
         *self.status.borrow()
+    }
+
+    pub fn peer_tls<A: ToServerAddrs>(
+        &self,
+        addresses: A,
+        ca_file: &Path,
+        cert_file: &Path,
+        key_file: &Path,
+    ) -> Result<(Arc<ClientConfig>, PeerGuard)> {
+        let addresses: Vec<_> = addresses.to_server_addrs()?.collect();
+        if let Some(binding) = &self.local_leaf {
+            binding.validate(&addresses)?;
+        }
+        let (tls, peer) = build_managed_client_config(
+            self.store.clone(),
+            self.local_leaf.as_ref(),
+            ca_file,
+            cert_file,
+            key_file,
+        )?;
+        Ok((
+            tls,
+            PeerGuard {
+                store: self.store.clone(),
+                peer,
+                policy_file: self.policy_file.clone(),
+            },
+        ))
     }
 }
 
@@ -146,7 +208,71 @@ pub async fn connect_with_store<A: ToServerAddrs>(
     .await
 }
 
-#[derive(Debug, Deserialize)]
+pub fn managed_peer_tls<A: ToServerAddrs>(
+    addresses: A,
+    policy_file: Option<&Path>,
+    local_leaf_file: Option<&Path>,
+    ca_file: Option<&Path>,
+    cert_file: Option<&Path>,
+    key_file: Option<&Path>,
+) -> Result<Option<(Arc<ClientConfig>, PeerGuard)>> {
+    let Some(policy_file) = policy_file else {
+        if local_leaf_file.is_some() {
+            return Err("local leaf binding requires a managed certificate policy file".into());
+        }
+        return Ok(None);
+    };
+    let ca_file = ca_file.ok_or("managed NATS TLS requires a CA file")?;
+    let cert_file = cert_file.ok_or("managed NATS TLS requires a client certificate")?;
+    let key_file = key_file.ok_or("managed NATS TLS requires a private key")?;
+    let local_leaf: Option<LocalLeafBinding> =
+        local_leaf_file.map(read_privileged_json).transpose()?;
+    let addresses: Vec<_> = addresses.to_server_addrs()?.collect();
+    if let Some(binding) = &local_leaf {
+        binding.validate(&addresses)?;
+    }
+    let store = Arc::new(Store::default());
+    if local_leaf.is_some() {
+        store.restore_local(read_privileged_json(policy_file)?)?;
+    } else {
+        store.apply(read_privileged_json(policy_file)?)?;
+    }
+    let (tls, peer) = build_managed_client_config(
+        store.clone(),
+        local_leaf.as_ref(),
+        ca_file,
+        cert_file,
+        key_file,
+    )?;
+    Ok(Some((
+        tls,
+        PeerGuard {
+            store,
+            peer,
+            policy_file: Some(policy_file.to_owned()),
+        },
+    )))
+}
+
+pub fn managed_peer_tls_with_store(
+    store: Arc<Store>,
+    ca_file: &Path,
+    cert_file: &Path,
+    key_file: &Path,
+) -> Result<(Arc<ClientConfig>, PeerGuard)> {
+    let (tls, peer) =
+        build_managed_client_config(store.clone(), None, ca_file, cert_file, key_file)?;
+    Ok((
+        tls,
+        PeerGuard {
+            store,
+            peer,
+            policy_file: None,
+        },
+    ))
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalLeafBinding {
     version: u32,
@@ -204,6 +330,38 @@ struct ManagedPolicy {
     local_leaf: Option<LocalLeafBinding>,
 }
 
+fn build_managed_client_config(
+    store: Arc<Store>,
+    local_leaf: Option<&LocalLeafBinding>,
+    ca_file: &Path,
+    cert_file: &Path,
+    key_file: &Path,
+) -> Result<(Arc<ClientConfig>, Arc<Mutex<Option<VerifiedPeer>>>)> {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(ca_file)? {
+        roots.add(cert?)?;
+    }
+    let provider = hybrid_provider();
+    let base =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
+    let verifier = PolicyVerifier::new(base, store);
+    let verifier = match local_leaf {
+        Some(binding) => verifier.for_local_leaf(binding.server_dns_name.clone()),
+        None => verifier,
+    };
+    let peer = verifier.peer();
+    let certificates =
+        CertificateDer::pem_file_iter(cert_file)?.collect::<std::result::Result<Vec<_>, _>>()?;
+    let key = PrivateKeyDer::from_pem_file(key_file)?;
+    let mut tls = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_client_auth_cert(certificates, key)?;
+    tls.resumption = Resumption::disabled();
+    Ok((Arc::new(tls), peer))
+}
+
 async fn connect_managed<A: ToServerAddrs>(
     mut options: ConnectOptions,
     addresses: A,
@@ -222,28 +380,14 @@ async fn connect_managed<A: ToServerAddrs>(
         binding.validate(&addresses)?;
         options = options.ignore_discovered_servers();
     }
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_file_iter(ca_file)? {
-        roots.add(cert?)?;
-    }
-    let provider = hybrid_provider();
-    let base =
-        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
-    let verifier = PolicyVerifier::new(base, store.clone());
-    let verifier = match local_leaf {
-        Some(binding) => verifier.for_local_leaf(binding.server_dns_name),
-        None => verifier,
-    };
-    let peer = verifier.peer();
-    let certificates =
-        CertificateDer::pem_file_iter(cert_file)?.collect::<std::result::Result<Vec<_>, _>>()?;
-    let key = PrivateKeyDer::from_pem_file(key_file)?;
-    let mut tls = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_client_auth_cert(certificates, key)?;
-    tls.resumption = Resumption::disabled();
+    let (tls, peer) = build_managed_client_config(
+        store.clone(),
+        local_leaf.as_ref(),
+        ca_file,
+        cert_file,
+        key_file,
+    )?;
+    let tls = Arc::try_unwrap(tls).unwrap_or_else(|arc| (*arc).clone());
     let (status_tx, status) = watch::channel(EnforcementStatus::Disconnected);
     let event_tx = status_tx.clone();
     let (disconnects_tx, disconnects) = watch::channel(0_u64);
@@ -274,7 +418,7 @@ async fn connect_managed<A: ToServerAddrs>(
         client.clone(),
         store.clone(),
         peer.clone(),
-        policy_file,
+        policy_file.clone(),
         status_tx,
         disconnects,
     ));
@@ -283,6 +427,8 @@ async fn connect_managed<A: ToServerAddrs>(
         Some(Guard {
             store,
             peer,
+            local_leaf,
+            policy_file,
             status,
             task,
         }),

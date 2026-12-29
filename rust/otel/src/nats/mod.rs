@@ -11,12 +11,9 @@
 
 pub mod chunker;
 mod connection;
-mod msg_id;
-#[cfg(test)]
-pub(crate) use msg_id::ensure_msg_id_header;
-mod publish;
-mod push;
-mod stream;
+pub(crate) mod msg_id;
+pub(crate) mod publish;
+pub(crate) mod stream;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -194,7 +191,7 @@ impl NATSOutput {
         let (_client, jetstream, cert_policy) = Self::connect(&config).await?;
         stream::ensure_stream(&jetstream, &config).await?;
         let cert_policy = cert_policy.map(Arc::new);
-        let push = Self::connect_push(&config, cert_policy.clone()).await?;
+        let push = Self::connect_push(&config, cert_policy.as_deref()).await?;
 
         info!("NATS output initialized successfully");
         Ok(Self::from_parts(
@@ -214,7 +211,7 @@ impl NATSOutput {
     fn from_parts(
         config: NATSConfig,
         jetstream: Option<jetstream::Context>,
-        push: Option<push::PushClient>,
+        push: Option<jetstream_push::PushClient>,
         cert_policy: Option<Arc<serviceradar_cert_policy::nats::Guard>>,
         disabled: bool,
     ) -> Self {

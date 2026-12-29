@@ -76,7 +76,7 @@ rust_test(
     name = "bmp_zero_alloc_publish_test",
     size = "small",
     srcs = [
-        "src/publisher/push.rs",
+        "src/publisher/dispatch.rs",
         "tests/support/allocations.rs",
         "tests/zero_alloc_publish.rs",
     ],

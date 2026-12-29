@@ -36,6 +36,12 @@ pub struct Config {
     /// Optional NATS mTLS client key path.
     #[serde(default)]
     pub nats_key_file: Option<String>,
+    /// Optional managed certificate policy file path for NATS connections.
+    #[serde(default)]
+    pub nats_cert_policy_file: Option<String>,
+    /// Optional managed local-leaf binding file path for NATS connections.
+    #[serde(default)]
+    pub nats_cert_policy_local_leaf_file: Option<String>,
     /// JetStream publish acknowledgement timeout in milliseconds.
     #[serde(default = "default_publish_timeout_ms")]
     pub publish_timeout_ms: u64,
@@ -67,7 +73,7 @@ fn default_nats_url() -> String {
 }
 
 fn default_nats_stream() -> String {
-    "ANALYTICS_PREDICTIONS".to_string()
+    "analytics_predictions".to_string()
 }
 
 fn default_publish_timeout_ms() -> u64 {

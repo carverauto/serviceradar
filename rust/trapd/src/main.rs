@@ -35,7 +35,38 @@ mod spool;
 mod udp;
 #[cfg(test)]
 mod wire;
-use config::{Config, SecurityMode};
+use config::{Config, SecurityConfig, SecurityMode};
+use jetstream_push::{PeerAuthorizer, PushClient, PushClientOptions, worker::parse_endpoint_specs};
+use serviceradar_cert_policy::nats::PeerGuard;
+
+struct CertPolicyPeer(PeerGuard);
+
+impl PeerAuthorizer for CertPolicyPeer {
+    fn ensure_authorized(&self) -> std::result::Result<(), String> {
+        self.0.ensure_authorized().map_err(|e| e.to_string())
+    }
+
+    fn on_disconnect(&self) {
+        self.0.clear_peer();
+    }
+
+    fn refresh_policy(&self) {
+        self.0.refresh_policy();
+    }
+}
+
+fn resolved_nats_tls_paths(
+    security: Option<&SecurityConfig>,
+) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+    let Some(sec) = security.filter(|sec| matches!(sec.mode, SecurityMode::Mtls)) else {
+        return (None, None, None);
+    };
+    (
+        sec.ca_file.as_ref().map(|path| sec.resolve_path(path)),
+        sec.cert_file.as_ref().map(|path| sec.resolve_path(path)),
+        sec.key_file.as_ref().map(|path| sec.resolve_path(path)),
+    )
+}
 
 pub mod serviceradar {
     pub mod edge {
@@ -122,16 +153,12 @@ async fn main() -> Result<()> {
         options = options.credentials_file(creds_path).await?;
     }
     let security = cfg.nats_security.as_ref();
-    let ca = security.and_then(|sec| sec.ca_file.as_ref().map(|path| sec.resolve_path(path)));
-    let cert = security.and_then(|sec| sec.cert_file.as_ref().map(|path| sec.resolve_path(path)));
-    let key = security.and_then(|sec| sec.key_file.as_ref().map(|path| sec.resolve_path(path)));
-    if security.is_some_and(|sec| matches!(sec.mode, SecurityMode::Mtls)) {
-        if let Some(ca) = &ca {
-            options = options.add_root_certificates(ca.clone());
-        }
-        if let (Some(cert), Some(key)) = (&cert, &key) {
-            options = options.add_client_certificate(cert.clone(), key.clone());
-        }
+    let (ca, cert, key) = resolved_nats_tls_paths(security);
+    if let Some(ca) = &ca {
+        options = options.add_root_certificates(ca.clone());
+    }
+    if let (Some(cert), Some(key)) = (&cert, &key) {
+        options = options.add_client_certificate(cert.clone(), key.clone());
     }
     anyhow::ensure!(
         security.is_none_or(|sec| (sec.cert_policy_file.is_none()
@@ -190,17 +217,37 @@ async fn main() -> Result<()> {
 
     let publish_timeout = Duration::from_millis(cfg.publish_timeout_ms.max(100));
     let cert_policy = cert_policy.map(Arc::new);
-    let push_configs = publisher::push::resolve_publisher_configs(
+    let (managed_tls, authorizer): (_, Option<Arc<dyn PeerAuthorizer>>) =
+        if let Some(guard) = cert_policy.as_deref() {
+            let ca_path = ca
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("managed NATS TLS requires a CA file"))?;
+            let cert_path = cert
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("managed NATS TLS requires a client certificate"))?;
+            let key_path = key
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("managed NATS TLS requires a private key"))?;
+            let (tls, peer_guard) = guard
+                .peer_tls(&cfg.nats_url, ca_path, cert_path, key_path)
+                .map_err(anyhow::Error::from_boxed)?;
+            (Some(tls), Some(Arc::new(CertPolicyPeer(peer_guard))))
+        } else {
+            (None, None)
+        };
+    let endpoints = parse_endpoint_specs(
         &cfg.nats_url,
         creds_path.as_deref(),
+        false,
+        false,
         ca.as_deref(),
         cert.as_deref(),
         key.as_deref(),
-        publish_timeout,
-    )
-    .await?;
-    let push_client =
-        publisher::push::PushClient::connect(push_configs, cert_policy.clone()).await?;
+        managed_tls,
+    )?;
+    let push_opts = PushClientOptions::new("trapd-js-push", endpoints, publish_timeout)
+        .with_authorizer(authorizer);
+    let push_client = PushClient::connect(push_opts).await?;
 
     let (pub_tx, pub_rx) = tokio::sync::mpsc::channel(1024);
     let transport: Arc<dyn publisher::BatchTransport> =
@@ -288,7 +335,7 @@ fn resolve_config_path(cli_config: Option<&str>, env_config: Option<&str>) -> St
 
 #[cfg(test)]
 mod config_path_tests {
-    use super::resolve_config_path;
+    use super::{SecurityConfig, SecurityMode, resolve_config_path, resolved_nats_tls_paths};
 
     #[test]
     fn resolves_config_path() {
@@ -304,5 +351,18 @@ mod config_path_tests {
             resolve_config_path(None, None),
             "/etc/serviceradar/trapd.json"
         );
+    }
+
+    #[test]
+    fn security_mode_none_ignores_retained_tls_paths() {
+        let sec = SecurityConfig {
+            mode: SecurityMode::None,
+            cert_dir: Some("/etc/serviceradar/certs".into()),
+            ca_file: Some("root.pem".into()),
+            cert_file: Some("trapd.pem".into()),
+            key_file: Some("trapd-key.pem".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolved_nats_tls_paths(Some(&sec)), (None, None, None));
     }
 }

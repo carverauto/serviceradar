@@ -2,31 +2,33 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Steady-state zero-allocation proof and `FlowBatch` Content-Type header
-//! contract test for `flow-collector`'s `LocalSet` `jetstream-push` worker.
+//! contract test exercising `flow-collector`'s concurrent `submit_and_drain_group`
+//! submission path and reusable `PublishScratch` against a real `nats-server`.
 
 #[path = "support/allocations.rs"]
 mod allocations;
 
 #[allow(dead_code)]
-#[path = "../src/publisher_push.rs"]
-mod push;
+#[path = "../src/publisher_batch.rs"]
+mod publisher_batch;
 
 use std::{
     net::{SocketAddr, TcpListener},
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, stream};
-use bytes::Bytes;
-use jetstream_push::{IngressIdGenerator, PublisherConfig};
-use push::PushClient;
+use jetstream_push::{PublisherConfig, PushClient, PushClientOptions};
+use publisher_batch::{
+    FLOW_BATCH_CONTENT_TYPE, GroupEvent, PUBLISH_CONCURRENCY, PendingPublish, PublishScratch,
+    submit_and_drain_group,
+};
 use tokio::time::{sleep, timeout};
-
-const FLOW_BATCH_CONTENT_TYPE: &[u8] = b"application/x-serviceradar-flow-batch-v1";
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -116,65 +118,111 @@ impl Broker {
     }
 }
 
+fn make_pending_batch(subject: Arc<str>, seq: u64) -> PendingPublish {
+    let mut buf = bytes::BytesMut::with_capacity(64);
+    buf.extend_from_slice(&[0x0au8, 0x04, 0x01, 0x02, (seq >> 8) as u8, seq as u8]);
+    PendingPublish {
+        subject,
+        payload: buf.freeze(),
+        msg_id: format!("fcb-synthetic-{seq:016x}"),
+        flow_count: 1,
+        content_type: Some(FLOW_BATCH_CONTENT_TYPE),
+        ingress_at: Instant::now(),
+        first_attempt_at: None,
+        ever_ambiguous: false,
+    }
+}
+
 #[tokio::test]
 async fn flow_batch_content_type_and_steady_state_zero_allocs() -> Result<()> {
     let (_broker, mut st) = Broker::start().await?;
-    let push = PushClient::connect(vec![PublisherConfig::plain(_broker.addr)], None).await?;
-    let mut id_gen =
-        IngressIdGenerator::from_seed([0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48]);
-    let mut id_buf = [0u8; 32];
-    let subject = b"flows.raw.netflow";
-    let payload = Bytes::from_static(&[0x0au8, 0x04, 0x01, 0x02, 0x03, 0x04]);
-    let headers: [(&[u8], &[u8]); 1] = [(b"Content-Type", FLOW_BATCH_CONTENT_TYPE)];
+    let opts = PushClientOptions::from_publisher_configs(
+        "flow-zero-alloc",
+        vec![PublisherConfig::plain(_broker.addr)],
+    )?;
+    let push = PushClient::connect(opts).await?;
 
     let sanity = allocations::count();
     let _probe = std::hint::black_box(vec![1u8; 64]);
     assert!(allocations::count() > sanity);
 
-    for _ in 0..8 {
-        let id = id_gen.next_into(&mut id_buf);
-        push.publish(
-            subject,
+    let subject: Arc<str> = Arc::from("flows.raw.netflow");
+    let mut warmup: Vec<PendingPublish> = (0..PUBLISH_CONCURRENCY as u64)
+        .map(|i| make_pending_batch(Arc::clone(&subject), i))
+        .collect();
+    let mut measured: Vec<PendingPublish> = (PUBLISH_CONCURRENCY as u64
+        ..(PUBLISH_CONCURRENCY as u64 * 3))
+        .map(|i| make_pending_batch(Arc::clone(&subject), i))
+        .collect();
+    let mut scratch = PublishScratch::new();
+    let ack_timeout = Duration::from_secs(5);
+    let max_retry_age = Duration::from_secs(60);
+
+    // Warm up socket, slot ring, reusable in-flight scratch, and broker stream.
+    let mut warm_acked = 0usize;
+    let mut warm_iter = warmup.drain(..).peekable();
+    while warm_iter.peek().is_some() {
+        submit_and_drain_group(
+            &push,
             b"flows",
             None,
-            id.as_bytes(),
-            &headers,
-            payload.clone(),
-            Duration::from_secs(5),
+            ack_timeout,
+            max_retry_age,
+            &mut scratch,
+            || true,
+            || warm_iter.next(),
+            |event| match event {
+                GroupEvent::Ack(_, _) => warm_acked += 1,
+                GroupEvent::Expired(_) => panic!("unexpected expired warmup item"),
+                GroupEvent::NotReady(_) => panic!("unexpected not-ready warmup item"),
+                GroupEvent::SubmitErr(_, err) => panic!("unexpected warmup submit error: {err}"),
+                GroupEvent::AckErr(_, err) => panic!("unexpected warmup ack error: {err}"),
+            },
         )
-        .await?;
+        .await;
     }
+    assert_eq!(warm_acked, PUBLISH_CONCURRENCY);
 
+    // Measure 2 full concurrent PUBLISH_CONCURRENCY groups (64 batches) through
+    // the production submission path and reused in-flight storage.
+    let mut measured_acked = 0usize;
+    let mut measured_iter = measured.drain(..).peekable();
     let before = allocations::count();
-    let mut last_seq = 0;
-    for _ in 0..64 {
-        let id = id_gen.next_into(&mut id_buf);
-        let ack = push
-            .publish(
-                subject,
-                b"flows",
-                None,
-                id.as_bytes(),
-                &headers,
-                payload.clone(),
-                Duration::from_secs(5),
-            )
-            .await?;
-        assert!(ack.sequence > 0);
-        last_seq = ack.sequence;
+    while measured_iter.peek().is_some() {
+        submit_and_drain_group(
+            &push,
+            b"flows",
+            None,
+            ack_timeout,
+            max_retry_age,
+            &mut scratch,
+            || true,
+            || measured_iter.next(),
+            |event| match event {
+                GroupEvent::Ack(_, _) => measured_acked += 1,
+                GroupEvent::Expired(_) => panic!("unexpected expired item"),
+                GroupEvent::NotReady(_) => panic!("unexpected not-ready item"),
+                GroupEvent::SubmitErr(_, err) => panic!("unexpected submit error: {err}"),
+                GroupEvent::AckErr(_, err) => panic!("unexpected ack error: {err}"),
+            },
+        )
+        .await;
     }
     let after = allocations::count();
+    assert_eq!(measured_acked, PUBLISH_CONCURRENCY * 2);
     assert_eq!(
         after, before,
-        "steady-state flow-collector PushClient + LocalSet worker allocated ({} -> {})",
+        "steady-state flow-collector submit_and_drain_group allocated ({} -> {})",
         before, after
     );
 
-    let stored = st.get_raw_message(last_seq).await?;
+    let total = (PUBLISH_CONCURRENCY * 3) as u64;
+    assert_eq!(st.info().await?.state.messages, total);
+    let stored = st.get_raw_message(total).await?;
     assert_eq!(
         stored.headers.get("Content-Type").unwrap().as_str(),
-        "application/x-serviceradar-flow-batch-v1"
+        FLOW_BATCH_CONTENT_TYPE
     );
-    assert_eq!(st.info().await?.state.messages, 8 + 64);
+    assert!(stored.headers.get("Nats-Msg-Id").is_some());
     Ok(())
 }

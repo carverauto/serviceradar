@@ -580,6 +580,7 @@ mod tests {
                 client_cert_pem: Some(b"client-cert-bytes".to_vec()),
                 client_key_pem: Some(b"PRIVATE-KEY-SECRET-MATERIAL".to_vec()),
                 tls_first: false,
+                client_config: None,
             }
         );
         assert!(!tls_dbg.contains("PRIVATE-KEY-SECRET-MATERIAL"));

@@ -26,7 +26,7 @@ pub(crate) use serviceradar_cert_policy::nats_stream_limit::OWNER_METADATA_KEY;
 
 use super::NATSConfig;
 
-fn subject_matches(pattern: &str, subject: &str) -> bool {
+pub(crate) fn subject_matches(pattern: &str, subject: &str) -> bool {
     let pattern_tokens: Vec<&str> = pattern.split('.').collect();
     let subject_tokens: Vec<&str> = subject.split('.').collect();
 
@@ -53,7 +53,10 @@ fn subject_matches(pattern: &str, subject: &str) -> bool {
     subject_index == subject_tokens.len()
 }
 
-fn missing_subjects(existing_subjects: &[String], required_subjects: &[String]) -> Vec<String> {
+pub(crate) fn missing_subjects(
+    existing_subjects: &[String],
+    required_subjects: &[String],
+) -> Vec<String> {
     required_subjects
         .iter()
         .filter(|required| {
@@ -69,7 +72,10 @@ fn subject_is_wildcard(subject: &str) -> bool {
     subject.split('.').any(|token| matches!(token, "*" | ">"))
 }
 
-fn reconcile_subjects(existing_subjects: &[String], required_subjects: &[String]) -> Vec<String> {
+pub(crate) fn reconcile_subjects(
+    existing_subjects: &[String],
+    required_subjects: &[String],
+) -> Vec<String> {
     let mut reconciled = existing_subjects.to_vec();
 
     for required in required_subjects {
@@ -104,7 +110,7 @@ fn required_subjects(config: &NATSConfig) -> Vec<String> {
 
 /// Config used when the stream is absent: created already claimed and at the
 /// configured shape, so claim and shape land together.
-fn create_stream_config(config: &NATSConfig) -> jetstream::stream::Config {
+pub(crate) fn create_stream_config(config: &NATSConfig) -> jetstream::stream::Config {
     jetstream::stream::Config {
         name: config.stream.clone(),
         subjects: reconcile_subjects(&[], &required_subjects(config)),
@@ -122,40 +128,40 @@ fn create_stream_config(config: &NATSConfig) -> jetstream::stream::Config {
 
 /// One field the reconcile changes, with its value before and after.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ShapeChange {
-    field: &'static str,
-    before: String,
-    after: String,
+pub(crate) struct ShapeChange {
+    pub(crate) field: &'static str,
+    pub(crate) before: String,
+    pub(crate) after: String,
 }
 
 /// The update the collector applies to an existing stream.
 #[derive(Debug, Clone)]
-struct ReconcilePlan {
+pub(crate) struct ReconcilePlan {
     /// The full stream config to send; equals the existing config when
     /// nothing changes.
-    config: jetstream::stream::Config,
+    pub(crate) config: jetstream::stream::Config,
     /// Every changed field, in application order.
-    changes: Vec<ShapeChange>,
+    pub(crate) changes: Vec<ShapeChange>,
     /// Subjects required by the collector that the stream did not cover.
-    missing_subjects: Vec<String>,
+    pub(crate) missing_subjects: Vec<String>,
     /// Legacy subjects replaced by a required wildcard that covers them.
-    removed_subjects: Vec<String>,
+    pub(crate) removed_subjects: Vec<String>,
     /// Bytes stored when the plan was made.
-    stored_bytes: u64,
+    pub(crate) stored_bytes: u64,
 }
 
 impl ReconcilePlan {
-    fn needs_update(&self) -> bool {
+    pub(crate) fn needs_update(&self) -> bool {
         !self.changes.is_empty()
     }
 
-    fn change(&self, field: &str) -> Option<&ShapeChange> {
+    pub(crate) fn change(&self, field: &str) -> Option<&ShapeChange> {
         self.changes.iter().find(|change| change.field == field)
     }
 
     /// True when the new `max_bytes` is below what the stream holds, so
     /// applying it makes NATS evict the oldest messages (discard-old).
-    fn evicts_oldest(&self) -> bool {
+    pub(crate) fn evicts_oldest(&self) -> bool {
         self.change("max_bytes").is_some()
             && self.config.max_bytes > 0
             && self.stored_bytes > self.config.max_bytes.unsigned_abs()
@@ -188,7 +194,7 @@ fn record_change<T: std::fmt::Debug + PartialEq>(
 /// - Reconciles `max_bytes`, `max_age` and `num_replicas` to the configured
 ///   values under the discard-old rule: the configured `max_bytes` is applied
 ///   even when it is below `stored_bytes`.
-fn plan_reconcile(
+pub(crate) fn plan_reconcile(
     existing: &jetstream::stream::Config,
     stored_bytes: u64,
     config: &NATSConfig,
@@ -281,7 +287,7 @@ fn log_plan(stream: &str, plan: &ReconcilePlan) {
     }
 }
 
-pub(super) async fn ensure_stream(
+pub(crate) async fn ensure_stream(
     jetstream: &jetstream::Context,
     config: &NATSConfig,
 ) -> Result<()> {
@@ -380,11 +386,3 @@ pub(super) async fn ensure_stream(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "stream_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "stream_permission_tests.rs"]
-mod permission_tests;

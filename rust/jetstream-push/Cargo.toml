@@ -14,7 +14,7 @@ rand = { workspace = true }
 rustls = { workspace = true, features = ["aws_lc_rs", "ring", "std", "tls12"] }
 rustls-pemfile = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync"] }
 tokio-rustls = { workspace = true }
 
 [dev-dependencies]

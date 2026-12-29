@@ -22,7 +22,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     info!(?config, "starting correlation-engine");
 
-    let (nats_client, _jetstream) = nats::connect(&config).await?;
+    let (nats_client, _jetstream, _cert_policy) = nats::connect(&config).await?;
     let hydrator = ContextHydrator::connect(&config.snapshot_path).await?;
     let reasoner = Reasoner::new();
     let emitter = Emitter::connect(&config).await?;

@@ -1,5 +1,3 @@
-#[cfg(test)]
-use snmp_trap::{LOG_SCHEMA_HEADER, OTLP_NORMALIZED_SCHEMA};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::OnceLock;
@@ -8,9 +6,6 @@ use std::sync::atomic::AtomicU64;
 #[cfg(test)]
 mod loom_model;
 mod sequence;
-
-#[cfg(test)]
-pub(crate) const NATS_MSG_ID_HEADER: &str = "Nats-Msg-Id";
 
 static MSG_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static INSTANCE_ID: OnceLock<String> = OnceLock::new();
@@ -52,14 +47,6 @@ pub(crate) fn next_msg_id() -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn build_trap_headers(msg_id: &str) -> async_nats::HeaderMap {
-    let mut headers = async_nats::HeaderMap::new();
-    headers.insert(NATS_MSG_ID_HEADER, msg_id);
-    headers.insert(LOG_SCHEMA_HEADER, OTLP_NORMALIZED_SCHEMA);
-    headers
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -92,18 +79,5 @@ mod tests {
             b'8' | b'9' | b'a' | b'b'
         ));
         assert!(seq_b > seq_a);
-    }
-
-    #[test]
-    fn build_trap_headers_sets_schema_header() {
-        let headers = build_trap_headers("trapd-0123456789abcdef0123456789abcdef-2");
-        assert_eq!(
-            headers.get(NATS_MSG_ID_HEADER).map(|v| v.as_str()),
-            Some("trapd-0123456789abcdef0123456789abcdef-2")
-        );
-        assert_eq!(
-            headers.get(LOG_SCHEMA_HEADER).map(|v| v.as_str()),
-            Some(OTLP_NORMALIZED_SCHEMA)
-        );
     }
 }
