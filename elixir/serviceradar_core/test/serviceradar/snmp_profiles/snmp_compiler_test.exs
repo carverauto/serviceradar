@@ -319,10 +319,27 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerTest do
 
       [_first, second] = SNMPCompiler.sanitize_target_names(targets)
 
-      [_first_again, second_with_extra] =
+      [_first_again, second_again] =
         SNMPCompiler.sanitize_target_names(targets)
 
+      assert second["name"] == second_again["name"]
+
+      [_unrelated, _first_with_extra, second_with_extra] =
+        SNMPCompiler.sanitize_target_names([
+          %{"id" => "sr:device:0", "name" => "other-node"} | targets
+        ])
+
       assert second["name"] == second_with_extra["name"]
+
+      [_first_three, extra_collision, second_after_collision] =
+        SNMPCompiler.sanitize_target_names([
+          %{"id" => "sr:device:1", "name" => "node.one"},
+          %{"id" => "sr:device:3", "name" => "node:one"},
+          %{"id" => "sr:device:2", "name" => "node_one"}
+        ])
+
+      assert second["name"] == second_after_collision["name"]
+      assert extra_collision["name"] != second["name"]
     end
 
     test "never exceeds the length the agent accepts" do
