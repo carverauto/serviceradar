@@ -10,22 +10,41 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
-  alias ServiceRadar.Edge.EdgeSite
-  alias ServiceRadar.Edge.ManagedCertificateLifecycle, as: Lifecycle
-  alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.NATS.CertificateAuthorizationToken, as: Token
   alias ServiceRadar.NATS.Connection
   alias ServiceRadar.NATS.ManagedCertificateAuthorization, as: Authorizer
   alias ServiceRadar.NATS.ManagedCertificateConfiguration, as: Configuration
   alias ServiceRadar.NATS.ManagedCertificateSupervisor
+  alias ServiceRadar.TestSupport.ManagedCertificateBroker, as: Broker
 
   @moduletag :integration
   @auth_subject "$SYS.REQ.USER.AUTH"
-  @connz_subject "$SYS.REQ.SERVER.PING.CONNZ"
-  @connz_attempt_timeout_ms 2_000
-  @connz_request_budget_ms 4_000
-  @connz_max_retries 1
-  @account "EDGE"
+  @account Broker.account()
+
+  test "a late broker greeting restarts only the initial client handshake" do
+    {:ok, _} = Application.ensure_all_started(:gnat)
+
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, packet: :line])
+
+    {:ok, port} = :inet.port(listener)
+
+    peer =
+      Task.async(fn ->
+        # Withhold the greeting until Gnat abandons this connection.
+        {:ok, first} = :gen_tcp.accept(listener, 5_000)
+        {:error, :closed} = :gen_tcp.recv(first, 0, 5_000)
+        {:ok, second} = :gen_tcp.accept(listener, 5_000)
+        :ok = :gen_tcp.send(second, "INFO {}\r\n")
+        {:ok, "CONNECT " <> _} = :gen_tcp.recv(second, 0, 5_000)
+        {:ok, "SUB " <> _} = :gen_tcp.recv(second, 0, 5_000)
+        :gen_tcp.close(second)
+      end)
+
+    assert is_pid(Broker.connect!(port))
+    assert :ok = Task.await(peer)
+    :ok = :gen_tcp.close(listener)
+  end
 
   @tag timeout: 120_000
   test "signed grants follow stored permissions and deny a certificate without them" do
@@ -35,17 +54,17 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     on_exit(fn -> restore_account(previous_account) end)
     Application.put_env(:serviceradar, :nats_account_name, @account)
 
-    listen_port = free_port()
+    listen_port = Broker.free_port()
     assert listen_port != 4222
     log_path = Path.join(System.tmp_dir!(), "managed-cert-auth-#{listen_port}.log")
     args = ["-a", "127.0.0.1", "-p", Integer.to_string(listen_port), "-l", log_path]
     refute Enum.any?(args, &String.contains?(&1, "auth_callout"))
 
-    executable = nats_server!()
-    broker = open_broker(executable, args)
+    executable = Broker.nats_server!()
+    broker = Broker.open_broker(executable, args)
     {:os_pid, os_pid} = Port.info(broker, :os_pid)
-    on_exit(fn -> stop_broker(broker, executable, os_pid) end)
-    await_broker(listen_port)
+    on_exit(fn -> Broker.stop_broker(broker, executable, os_pid) end)
+    Broker.await_broker(listen_port)
 
     actor =
       :component_certificate_test
@@ -69,7 +88,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
                id,
                %{
                  fingerprint: leaf.fingerprint,
-                 issuer_fingerprint: fingerprint("invented-issuer"),
+                 issuer_fingerprint: Broker.fingerprint("invented-issuer"),
                  serial_number: "41",
                  role: "client",
                  expected_generation: 1,
@@ -100,8 +119,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     %{public_key: user_nkey} = Token.new_key(:user)
     server = server_keypair()
     request = authorization_request(server, issuer_nkey, user_nkey, leaf.pem)
-    {:ok, client} = Gnat.start_link(%{host: "127.0.0.1", port: listen_port})
-    on_exit(fn -> stop_client(client) end)
+    client = Broker.connect!(listen_port)
 
     assert {:ok, denied} = request_decision(client, request, issuer_nkey)
     assert denied["nats"]["type"] == "authorization_response"
@@ -181,10 +199,10 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     dir = Path.join(System.tmp_dir!(), "managed-leaf-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf(dir) end)
-    ca = issue_material!(dir, "ca", nil, nil)
+    ca = Broker.issue_material!(dir, "ca", nil, nil)
 
     hub =
-      issue_material!(
+      Broker.issue_material!(
         dir,
         "hub",
         ca,
@@ -192,7 +210,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
       )
 
     left =
-      issue_material!(
+      Broker.issue_material!(
         dir,
         "left",
         ca,
@@ -200,33 +218,36 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
       )
 
     right =
-      issue_material!(
+      Broker.issue_material!(
         dir,
         "right",
         ca,
         "subjectAltName=DNS:right.synthetic.example\nextendedKeyUsage=clientAuth\n"
       )
 
-    client_port = free_port()
-    leaf_port = free_port()
+    client_port = Broker.free_port()
+    leaf_port = Broker.free_port()
     log_path = Path.join(dir, "hub.log")
     hub_config = Path.join(dir, "hub.conf")
 
-    File.write!(hub_config, hub_config(client_port, leaf_port, issuer, auth, system, hub, ca))
+    File.write!(
+      hub_config,
+      Broker.hub_config(client_port, leaf_port, issuer, auth, system, hub, ca)
+    )
 
-    executable = nats_server!()
-    broker = open_broker(executable, ["-c", hub_config, "-l", log_path])
+    executable = Broker.nats_server!()
+    broker = Broker.open_broker(executable, ["-c", hub_config, "-l", log_path])
     {:os_pid, os_pid} = Port.info(broker, :os_pid)
-    on_exit(fn -> stop_broker(broker, executable, os_pid) end)
-    await_broker(client_port)
+    on_exit(fn -> Broker.stop_broker(broker, executable, os_pid) end)
+    Broker.await_broker(client_port)
 
-    left_component = enroll_leaf!("left", opts)
-    right_component = enroll_leaf!("right", opts)
-    left_issuance = leaf_issuance(left_component, left)
-    right_issuance = leaf_issuance(right_component, right)
-    record_leaf!(left_component, left_issuance, opts)
-    record_leaf!(right_component, right_issuance, opts)
-    activate_upstream!(left_component, left.fingerprint, opts)
+    left_component = Broker.enroll_leaf!("left", opts)
+    right_component = Broker.enroll_leaf!("right", opts)
+    left_issuance = Broker.leaf_issuance(left_component, left)
+    right_issuance = Broker.leaf_issuance(right_component, right)
+    Broker.record_leaf!(left_component, left_issuance, opts)
+    Broker.record_leaf!(right_component, right_issuance, opts)
+    Broker.activate_upstream!(left_component, left.fingerprint, opts)
 
     Application.put_env(:serviceradar_core, Connection,
       host: "127.0.0.1",
@@ -237,28 +258,18 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     start_supervised_authorizer!()
     assert %{ready: true, reason: nil, account_name: @account} = await_ready()
 
-    {:ok, sys} =
-      Gnat.start_link(%{
-        host: "127.0.0.1",
-        port: client_port,
-        nkey_seed: fn -> system_seed end,
-        auth_required: true
-      })
+    sys = Broker.connect!(client_port, %{nkey_seed: fn -> system_seed end, auth_required: true})
 
-    on_exit(fn -> stop_client(sys) end)
+    left_spoke = Broker.start_spoke!(executable, dir, "spoke-left", leaf_port, left, ca)
+    right_spoke = Broker.start_spoke!(executable, dir, "spoke-right", leaf_port, right, ca)
+    on_exit(fn -> Broker.stop_broker(left_spoke.broker, executable, left_spoke.os_pid) end)
+    on_exit(fn -> Broker.stop_broker(right_spoke.broker, executable, right_spoke.os_pid) end)
 
-    left_spoke = start_spoke!(executable, dir, "spoke-left", leaf_port, left, ca)
-    right_spoke = start_spoke!(executable, dir, "spoke-right", leaf_port, right, ca)
-    on_exit(fn -> stop_broker(left_spoke.broker, executable, left_spoke.os_pid) end)
-    on_exit(fn -> stop_broker(right_spoke.broker, executable, right_spoke.os_pid) end)
+    assert Broker.await_leaf_members(sys, [left.fingerprint, right.fingerprint], log_path)
+    assert Broker.await_upstream_observation(left_component.component_id, opts)
 
-    assert await_leaf_members(sys, [left.fingerprint, right.fingerprint], log_path)
-    assert await_upstream_observation(left_component.component_id, opts)
-
-    {:ok, bridge_left} = Gnat.start_link(%{host: "127.0.0.1", port: left_spoke.port})
-    {:ok, bridge_right} = Gnat.start_link(%{host: "127.0.0.1", port: right_spoke.port})
-    on_exit(fn -> stop_client(bridge_left) end)
-    on_exit(fn -> stop_client(bridge_right) end)
+    bridge_left = Broker.connect!(left_spoke.port)
+    bridge_right = Broker.connect!(right_spoke.port)
     subject = "serviceradar.control.example.managed.leaf"
     {:ok, _sid} = Gnat.sub(bridge_right, self(), subject)
     Process.sleep(300)
@@ -277,11 +288,11 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
                opts
              )
 
-    assert await_leaf_members(sys, [right.fingerprint], log_path, [left.fingerprint])
+    assert Broker.await_leaf_members(sys, [right.fingerprint], log_path, [left.fingerprint])
     assert System.monotonic_time(:millisecond) - revoked_at < 5_000
     :ok = Gnat.pub(bridge_left, subject, "after")
     refute_receive {:msg, %{body: "after", topic: ^subject}}, 1_000
-    assert stable_leaf_split(sys, left.fingerprint, right.fingerprint, log_path)
+    assert Broker.stable_leaf_split(sys, left.fingerprint, right.fingerprint, log_path)
   end
 
   defp start_supervised_authorizer! do
@@ -405,84 +416,15 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
     der = Keyword.fetch!(data.client_config, :cert)
 
     %{
-      fingerprint: fingerprint(der),
+      fingerprint: Broker.fingerprint(der),
       pem: :public_key.pem_encode([{:Certificate, der, :not_encrypted}])
     }
-  end
-
-  defp fingerprint(value), do: :sha256 |> :crypto.hash(value) |> Base.encode16(case: :lower)
-
-  defp nats_server! do
-    staged =
-      case System.fetch_env("TEST_TMPDIR") do
-        {:ok, dir} -> Path.wildcard(Path.join(dir, "external/*/nats-server"))
-        :error -> []
-      end
-
-    case staged do
-      [path | _] ->
-        path
-
-      [] ->
-        System.find_executable("nats-server") ||
-          flunk("nats-server is not staged and not on PATH")
-    end
-  end
-
-  defp free_port do
-    {:ok, socket} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, reuseaddr: true])
-    {:ok, {_address, port}} = :inet.sockname(socket)
-    :ok = :gen_tcp.close(socket)
-    if port == 4222, do: free_port(), else: port
-  end
-
-  defp open_broker(executable, args) do
-    Port.open({:spawn_executable, executable}, [
-      :binary,
-      :exit_status,
-      :stderr_to_stdout,
-      args: args
-    ])
-  end
-
-  defp await_broker(port, attempts \\ 50) do
-    case :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false], 200) do
-      {:ok, socket} ->
-        :gen_tcp.close(socket)
-
-      {:error, _reason} when attempts > 0 ->
-        Process.sleep(100)
-        await_broker(port, attempts - 1)
-
-      other ->
-        flunk("local broker did not accept connections: #{inspect(other)}")
-    end
-  end
-
-  defp stop_client(pid) do
-    if is_pid(pid) and Process.alive?(pid), do: Gnat.stop(pid)
-  catch
-    :exit, _ -> :ok
   end
 
   defp stop_supervisor(pid) do
     if is_pid(pid) and Process.alive?(pid), do: Supervisor.stop(pid, :normal, 5_000)
   catch
     :exit, _ -> :ok
-  end
-
-  defp stop_broker(broker, executable, os_pid) do
-    if is_integer(os_pid) and is_binary(executable) do
-      _ = System.cmd(executable, ["--signal", "quit=#{os_pid}"], stderr_to_stdout: true)
-    end
-
-    if is_port(broker) and Port.info(broker) do
-      receive do
-        {^broker, {:exit_status, _status}} -> :ok
-      after
-        5_000 -> Port.close(broker)
-      end
-    end
   end
 
   defp restore_connection(nil), do: Application.delete_env(:serviceradar_core, Connection)
@@ -492,336 +434,4 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorizationIntegrationTest do
   defp restore_account(nil), do: Application.delete_env(:serviceradar, :nats_account_name)
 
   defp restore_account(value), do: Application.put_env(:serviceradar, :nats_account_name, value)
-
-  defp issue_material!(dir, name, nil, _extension) do
-    openssl!(
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "ec",
-        "-pkeyopt",
-        "ec_paramgen_curve:prime256v1",
-        "-nodes",
-        "-keyout",
-        "#{name}.key",
-        "-out",
-        "#{name}.pem",
-        "-days",
-        "2",
-        "-subj",
-        "/CN=synthetic-managed-ca"
-      ],
-      dir
-    )
-
-    pem = File.read!(Path.join(dir, "#{name}.pem"))
-    [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(pem)
-
-    %{
-      pem: pem,
-      der: der,
-      key: Path.join(dir, "#{name}.key"),
-      cert: Path.join(dir, "#{name}.pem"),
-      fingerprint: fingerprint(der)
-    }
-  end
-
-  defp issue_material!(dir, name, ca, extension) do
-    openssl!(
-      [
-        "req",
-        "-newkey",
-        "ec",
-        "-pkeyopt",
-        "ec_paramgen_curve:prime256v1",
-        "-nodes",
-        "-keyout",
-        "#{name}.key",
-        "-out",
-        "#{name}.csr",
-        "-subj",
-        "/CN=#{name}.synthetic.example"
-      ],
-      dir
-    )
-
-    File.write!(Path.join(dir, "#{name}.ext"), "basicConstraints=CA:FALSE\n#{extension}")
-
-    openssl!(
-      [
-        "x509",
-        "-req",
-        "-in",
-        "#{name}.csr",
-        "-CA",
-        ca.cert,
-        "-CAkey",
-        ca.key,
-        "-CAserial",
-        "ca.srl",
-        "-CAcreateserial",
-        "-out",
-        "#{name}.pem",
-        "-days",
-        "2",
-        "-extfile",
-        "#{name}.ext"
-      ],
-      dir
-    )
-
-    pem = File.read!(Path.join(dir, "#{name}.pem"))
-    [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(pem)
-
-    %{
-      pem: pem,
-      der: der,
-      key: Path.join(dir, "#{name}.key"),
-      cert: Path.join(dir, "#{name}.pem"),
-      fingerprint: fingerprint(der)
-    }
-  end
-
-  defp openssl!(args, dir) do
-    executable = System.find_executable("openssl") || flunk("openssl is not on PATH")
-
-    case System.cmd(executable, args, cd: dir, stderr_to_stdout: true) do
-      {_output, 0} -> :ok
-      {output, status} -> flunk("openssl failed (#{status}): #{output}")
-    end
-  end
-
-  defp hub_config(client_port, leaf_port, issuer, auth, system, hub, ca) do
-    """
-    server_name: hub-synthetic
-    listen: 127.0.0.1:#{client_port}
-    accounts {
-      SYS: {
-        users: [
-          {nkey: #{Jason.encode!(system)}, permissions: {publish: {allow: ["$SYS.REQ.SERVER.*.CONNZ", "$SYS.REQ.SERVER.*.KICK"]}, subscribe: {allow: ["_INBOX.>"]}}}
-        ]
-      }
-      AUTH: {
-        users: [
-          {nkey: #{Jason.encode!(auth)}, permissions: {subscribe: ["$SYS.REQ.USER.AUTH"], publish: ["$SYS._INBOX.>"]}}
-        ]
-      }
-      EDGE: {}
-    }
-    system_account: SYS
-    authorization: {auth_callout: {issuer: #{Jason.encode!(issuer)}, account: AUTH, auth_users: [#{Jason.encode!(auth)}, #{Jason.encode!(system)}]}}
-    leafnodes {
-      listen: 127.0.0.1:#{leaf_port}
-      tls {
-        cert_file: #{Jason.encode!(hub.cert)}
-        key_file: #{Jason.encode!(hub.key)}
-        ca_file: #{Jason.encode!(ca.cert)}
-        verify: true
-        timeout: 5
-      }
-    }
-    """
-  end
-
-  defp enroll_leaf!(name, opts) do
-    unique = System.unique_integer([:positive])
-    host = "host-#{name}-#{unique}"
-
-    Agent
-    |> Ash.Changeset.for_create(:register_connected, %{uid: host, name: host}, opts)
-    |> Ash.create!(opts)
-
-    site =
-      EdgeSite
-      |> Ash.Changeset.for_create(
-        :create,
-        %{name: "Example #{name} site #{unique}", slug: "example-#{name}-#{unique}"},
-        opts
-      )
-      |> Ash.create!(opts)
-
-    assert {:ok, component} =
-             Authority.enroll_component(
-               %{
-                 component_id: "#{name}-#{unique}",
-                 component_type: "nats-leaf",
-                 partition_id: "example-partition",
-                 host_agent_id: host,
-                 edge_site_id: site.id
-               },
-               opts
-             )
-
-    component
-  end
-
-  defp record_leaf!(component, issuance, opts) do
-    assert {:ok, _} =
-             Authority.record_issuance(
-               component.component_id,
-               issuance,
-               opts
-             )
-  end
-
-  defp leaf_issuance(component, material) do
-    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
-
-    %{
-      fingerprint: material.fingerprint,
-      issuer_fingerprint: fingerprint("synthetic-issuer"),
-      serial_number: "71",
-      role: "upstream_client",
-      expected_generation: 1,
-      host_agent_id: component.host_agent_id,
-      not_before: DateTime.shift(now, minute: -1),
-      not_after: DateTime.shift(now, hour: 2)
-    }
-  end
-
-  defp activate_upstream!(component, fingerprint, opts) do
-    {:ok, preparing} = Lifecycle.rotate(component.component_id, opts)
-
-    preparing
-    |> Ash.Changeset.for_update(
-      :progress,
-      %{
-        status: :installing,
-        fingerprints: %{"upstream_client" => fingerprint},
-        renew_after: DateTime.shift(DateTime.utc_now(), hour: 1)
-      },
-      opts
-    )
-    |> Ash.update!(opts)
-    |> Ash.Changeset.for_update(:progress, %{status: :activated}, opts)
-    |> Ash.update!(opts)
-  end
-
-  defp start_spoke!(executable, dir, name, leaf_port, material, ca) do
-    port = free_port()
-    config = Path.join(dir, "#{name}.conf")
-
-    File.write!(config, """
-    server_name: #{name}
-    listen: 127.0.0.1:#{port}
-    leafnodes {
-      remotes: [
-        {
-          url: "tls://127.0.0.1:#{leaf_port}"
-          tls {
-            cert_file: #{Jason.encode!(material.cert)}
-            key_file: #{Jason.encode!(material.key)}
-            ca_file: #{Jason.encode!(ca.cert)}
-          }
-        }
-      ]
-    }
-    """)
-
-    broker = open_broker(executable, ["-c", config, "-l", Path.join(dir, "#{name}.log")])
-    {:os_pid, os_pid} = Port.info(broker, :os_pid)
-    await_broker(port)
-    %{broker: broker, os_pid: os_pid, port: port}
-  end
-
-  defp await_leaf_members(client, required, log_path, absent \\ [], attempts \\ 40) do
-    present =
-      case leaf_fingerprints(client) do
-        {:ok, found} -> found
-        {:error, reason} -> flunk("CONNZ failed: #{inspect(reason)}\n#{log_tail(log_path)}")
-      end
-
-    cond do
-      Enum.all?(required, &(&1 in present)) and Enum.all?(absent, &(&1 not in present)) ->
-        true
-
-      attempts == 0 ->
-        flunk(
-          "leaf certificates were #{inspect(present)}, wanted #{inspect(required)} without #{inspect(absent)}\n#{log_tail(log_path)}"
-        )
-
-      true ->
-        Process.sleep(500)
-        await_leaf_members(client, required, log_path, absent, attempts - 1)
-    end
-  end
-
-  defp stable_leaf_split(client, revoked, peer, log_path) do
-    Enum.each(1..6, fn _ ->
-      assert {:ok, present} = leaf_fingerprints(client)
-      refute revoked in present, log_tail(log_path)
-      assert peer in present
-      Process.sleep(500)
-    end)
-  end
-
-  defp await_upstream_observation(component_id, opts, attempts \\ 40) do
-    {:ok, operation} = Lifecycle.current(component_id, opts)
-    receiver = get_in(operation.observed_roles, ["upstream_client", "receiver_id"])
-
-    cond do
-      is_binary(receiver) and String.starts_with?(receiver, "nats:") and
-          receiver != "nats:hub-synthetic" ->
-        true
-
-      attempts == 0 ->
-        flunk(
-          "upstream certificate was not observed by a hub server: #{inspect(operation && operation.observed_roles)}"
-        )
-
-      true ->
-        Process.sleep(500)
-        await_upstream_observation(component_id, opts, attempts - 1)
-    end
-  end
-
-  defp leaf_fingerprints(client) do
-    body = Jason.encode!(%{auth: true, acc: @account, offset: 0, limit: 256})
-
-    case request_connz(client, body) do
-      {:ok, %{body: response}} ->
-        decoded = Jason.decode!(response)
-
-        found =
-          for %{"kind" => "Leafnode", "tls_peer_certs" => [%{"cert_sha256" => fingerprint} | _]} <-
-                get_in(decoded, ["data", "connections"]) || [],
-              do: String.downcase(fingerprint)
-
-        {:ok, found}
-
-      other ->
-        {:error, other}
-    end
-  end
-
-  defp request_connz(client, body) do
-    deadline_ms = System.monotonic_time(:millisecond) + @connz_request_budget_ms
-    do_request_connz(client, body, @connz_max_retries, deadline_ms)
-  end
-
-  defp do_request_connz(client, body, retries_left, deadline_ms) do
-    remaining_ms = deadline_ms - System.monotonic_time(:millisecond)
-
-    if remaining_ms <= 0 do
-      {:error, :timeout}
-    else
-      timeout_ms = min(@connz_attempt_timeout_ms, remaining_ms)
-
-      case Gnat.request(client, @connz_subject, body, receive_timeout: timeout_ms) do
-        {:error, :timeout} when retries_left > 0 ->
-          do_request_connz(client, body, retries_left - 1, deadline_ms)
-
-        other ->
-          other
-      end
-    end
-  end
-
-  defp log_tail(path) do
-    case File.read(path) do
-      {:ok, body} -> String.slice(body, -4_000, 4_000)
-      _ -> ""
-    end
-  end
 end
