@@ -264,6 +264,21 @@ defmodule ServiceRadar.TestSupport.AlertInbox do
       ids
     ])
 
+    # AshEvents has no rule foreign key. Its create and update events
+    # survive the rule deletion and contaminate later audit-history tests.
+    params = [Atom.to_string(StatefulAlertRule), Enum.map(ids, &Ecto.UUID.dump!/1)]
+
+    Repo.query!(
+      "DELETE FROM platform.api_events WHERE resource = $1 AND record_id = ANY($2::uuid[])",
+      params
+    )
+
+    assert %{rows: []} =
+             Repo.query!(
+               "SELECT id FROM platform.api_events WHERE resource = $1 AND record_id = ANY($2::uuid[])",
+               params
+             )
+
     assert Repo.query!(
              "SELECT count(*) FROM platform.alert_evaluation_work WHERE rule_id::text = ANY($1::text[])",
              [ids]

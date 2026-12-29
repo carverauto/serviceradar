@@ -87,6 +87,7 @@ def _integration_shards_topology_test_impl(ctx):
         "SERVICERADAR_INTEGRATION_MAX_CASES",
         "SERVICERADAR_ONLY_INTEGRATION",
         "SERVICERADAR_TEST_DATABASE_POOL_SIZE",
+        "SERVICERADAR_TEST_DATABASE_QUEUE_TARGET_MS",
         "SERVICERADAR_TEST_DB_SHARD",
         "SERVICERADAR_TEST_LANE",
         "SERVICERADAR_TEST_TOPOLOGY",
@@ -229,6 +230,7 @@ def _integration_shards_topology_test_impl(ctx):
         asserts.equals(env, expected_cap, integration_env["SERVICERADAR_INTEGRATION_MAX_CASES"])
         asserts.equals(env, "1", integration_env["SERVICERADAR_ONLY_INTEGRATION"])
         asserts.equals(env, "12", integration_env["SERVICERADAR_TEST_DATABASE_POOL_SIZE"])
+        asserts.equals(env, "3000", integration_env.get("SERVICERADAR_TEST_DATABASE_QUEUE_TARGET_MS"))
         asserts.equals(env, lane, integration_env["SERVICERADAR_TEST_DB_SHARD"])
         asserts.equals(env, lane, integration_env["SERVICERADAR_TEST_LANE"])
         asserts.equals(env, "async_serial", integration_env["SERVICERADAR_TEST_TOPOLOGY"])

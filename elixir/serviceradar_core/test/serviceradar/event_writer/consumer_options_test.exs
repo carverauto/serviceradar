@@ -230,6 +230,18 @@ defmodule ServiceRadar.EventWriter.ConsumerOptionsTest do
       assert Config.default_ack_wait_ns() == 120_000_000_000
     end
 
+    test "lag polling still accepts the millisecond suffix independently of acknowledgement limits" do
+      key = "EVENT_WRITER_CONSUMER_LAG_POLL_INTERVAL_MS"
+      previous = System.get_env(key)
+
+      on_exit(fn ->
+        if previous, do: System.put_env(key, previous), else: System.delete_env(key)
+      end)
+
+      System.put_env(key, "60000ms")
+      assert Config.load().consumer_lag_poll_interval_ms == 60_000
+    end
+
     test "max_ack_pending is tunable from the environment without a rebuild" do
       System.put_env("EVENT_WRITER_MAX_ACK_PENDING", "512")
       on_exit(fn -> System.delete_env("EVENT_WRITER_MAX_ACK_PENDING") end)

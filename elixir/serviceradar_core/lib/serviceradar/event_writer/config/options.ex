@@ -40,7 +40,7 @@ defmodule ServiceRadar.EventWriter.Config.Options do
   def default_ownership_reconcile_interval_ms, do: @default_ownership_reconcile_interval_ms
 
   def load_ownership_reconcile_interval_ms(config) do
-    load_positive_int(
+    load_interval_ms(
       "EVENT_WRITER_OWNERSHIP_RECONCILE_INTERVAL_MS",
       Keyword.get(
         config,
@@ -54,7 +54,7 @@ defmodule ServiceRadar.EventWriter.Config.Options do
   def load_ownership_grace_period_ms(config) do
     default = StreamOwnership.default_grace_period_ms()
 
-    load_positive_int(
+    load_interval_ms(
       "EVENT_WRITER_OWNERSHIP_GRACE_PERIOD_MS",
       Keyword.get(config, :ownership_grace_period_ms, default),
       default
@@ -123,7 +123,7 @@ defmodule ServiceRadar.EventWriter.Config.Options do
   end
 
   def load_consumer_lag_poll_interval_ms(config) do
-    load_positive_int(
+    load_interval_ms(
       "EVENT_WRITER_CONSUMER_LAG_POLL_INTERVAL_MS",
       Keyword.get(
         config,
@@ -147,6 +147,19 @@ defmodule ServiceRadar.EventWriter.Config.Options do
         case parse_positive_int(value) do
           {:ok, seconds} -> seconds * 1_000_000_000
           :error -> @default_ack_wait_ns
+        end
+    end
+  end
+
+  defp load_interval_ms(env_name, configured, default) do
+    case System.get_env(env_name) do
+      nil ->
+        sanitize_positive_int(configured, default)
+
+      value ->
+        case Integer.parse(value) do
+          {milliseconds, _suffix} when milliseconds > 0 -> milliseconds
+          _ -> default
         end
     end
   end
