@@ -25,6 +25,13 @@
 Each Go result line contributes one object. The `metrics` map includes only
 finite numeric values. Use the text report for the complete output.
 
+The Elixir driver ignores operator profile settings. Its `observed_*` rates
+and projections use synthetic model inputs. When running
+`metric_fixture_profile.exs` standalone, you can select the corpus with
+`METRIC_FIXTURE_PROFILE_DIR` and override the model with
+`OBSERVED_METRIC_MESSAGES_PER_SECOND`, `CURRENT_AGENT_COUNT`,
+`TARGET_AGENT_COUNT`, and `DURABLE_CONSUMER_COUNT`.
+
 With minimal remote downloads, a cached invocation can list only `test.log`.
 For the exact sample, use the original execution's invocation ID. To expose
 the reports on a cache hit, use the same revision and build settings as
