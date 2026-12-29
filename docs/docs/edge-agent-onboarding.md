@@ -120,6 +120,10 @@ Notes:
   Helm deployment. Correct that deployment value and issue a new package if the
   agent is dialing the web hostname on `50052` or another unreachable endpoint.
 - If you need to re-enroll, generate a new agent package to get a fresh token.
+  Even with `--force`, `srctl` makes timestamped backups of the existing agent
+  configuration, `component.pem`, `component-key.pem` and `ca-chain.pem`.
+  The CA chain stays in place until replacement. Collector certificates and
+  credentials stay in their original locations.
   Re-enrollment is also how an existing packaged Linux host publishes host-trust
   for managed installation. The layout is in
   [Managed component certificates](https://github.com/carverauto/serviceradar/blob/staging/docs/managed-component-certificates.md).

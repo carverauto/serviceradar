@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func srctlBinary(t *testing.T) string {
@@ -115,10 +117,19 @@ func TestEnrollCollectorBundle(t *testing.T) {
 	}
 
 	installedCreds := filepath.Join(creds, "nats-collector.creds")
-	for _, name := range []string{"otel.toml", "log-collector.toml"} {
-		if got := read(filepath.Join(config, name)); !strings.Contains(got, installedCreds) {
-			t.Fatalf("%s does not reference the installed credentials", name)
-		}
+	type natsSettings struct {
+		CredsFile string `toml:"creds_file"`
+	}
+	var otel struct{ NATS natsSettings }
+	var launcher struct{ Rules struct{ NATS natsSettings } }
+	if _, err := toml.DecodeFile(filepath.Join(config, "otel.toml"), &otel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := toml.DecodeFile(filepath.Join(config, "log-collector.toml"), &launcher); err != nil {
+		t.Fatal(err)
+	}
+	if otel.NATS.CredsFile != installedCreds || launcher.Rules.NATS.CredsFile != installedCreds {
+		t.Fatalf("collector and launcher must reference %q, got %q and %q", installedCreds, otel.NATS.CredsFile, launcher.Rules.NATS.CredsFile)
 	}
 	if read(installedCreds) != "synthetic-collector-credentials" || read(filepath.Join(certs, "collector-key.pem")) != "synthetic-key" {
 		t.Fatal("missing or incorrect collector identity")
