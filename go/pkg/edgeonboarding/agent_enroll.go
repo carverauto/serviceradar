@@ -1,8 +1,6 @@
 package edgeonboarding
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -26,13 +24,8 @@ var (
 
 const (
 	defaultAgentOverridesPath = "/etc/serviceradar/kv-overrides.env"
-	bundleAgentOverridesName  = "/config/agent-env-overrides.env"
+	bundleAgentOverridesName  = "config/agent-env-overrides.env"
 	releasePublicKeyEnv       = "SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY"
-
-	// bundleAgentNATSCredsName identifies the legacy tar entry accepted by
-	// older onboarding bundles. Agent enrollment reads it only to preserve
-	// parser compatibility; it is never installed or activated.
-	bundleAgentNATSCredsName = "/creds/nats.creds"
 
 	// defaultAgentNATSCredsPath is the legacy agent credential location that
 	// re-enrollment may move aside during migration. It is not written by the
@@ -75,9 +68,6 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 	bundle, err := downloadAgentBundle(ctx, opts)
 	if err != nil {
 		return err
-	}
-	if len(bundle.NATSCreds) > 0 && opts.Logf != nil {
-		opts.Logf("Ignoring legacy agent NATS credentials in onboarding bundle")
 	}
 
 	updatedConfig, certDir, err := updateAgentConfig(bundle.ConfigJSON, opts.HostIP, opts.CertDir)
@@ -238,54 +228,22 @@ type bundlePayload struct {
 	ComponentKey  []byte
 	CAChain       []byte
 	EnvOverrides  []byte
-	// NATSCreds is retained only so older bundles can be parsed and tested.
-	// Enrollment deliberately ignores it and never grants the agent NATS
-	// publish authority.
-	NATSCreds []byte
 }
 
 func extractBundle(reader io.Reader) (*bundlePayload, error) {
-	gzr, err := gzip.NewReader(reader)
+	files, err := readBundleArchive(reader, []string{
+		"config/config.json", "certs/component.pem", "certs/component-key.pem", "certs/ca-chain.pem",
+		bundleAgentOverridesName,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("open bundle gzip: %w", err)
+		return nil, err
 	}
-	defer func() { _ = gzr.Close() }()
-
-	tr := tar.NewReader(gzr)
-	payload := &bundlePayload{}
-
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read bundle tar: %w", err)
-		}
-		if hdr == nil || hdr.FileInfo().IsDir() {
-			continue
-		}
-
-		name := filepath.ToSlash(hdr.Name)
-		switch {
-		case strings.HasSuffix(name, "/config/config.json"):
-			payload.ConfigJSON, err = io.ReadAll(tr)
-		case strings.HasSuffix(name, "/certs/component.pem"):
-			payload.ComponentCert, err = io.ReadAll(tr)
-		case strings.HasSuffix(name, "/certs/component-key.pem"):
-			payload.ComponentKey, err = io.ReadAll(tr)
-		case strings.HasSuffix(name, "/certs/ca-chain.pem"):
-			payload.CAChain, err = io.ReadAll(tr)
-		case strings.HasSuffix(name, bundleAgentOverridesName):
-			payload.EnvOverrides, err = io.ReadAll(tr)
-		case strings.HasSuffix(name, bundleAgentNATSCredsName):
-			payload.NATSCreds, err = io.ReadAll(tr)
-		default:
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read bundle file %s: %w", name, err)
-		}
+	payload := &bundlePayload{
+		ConfigJSON:    files["config/config.json"],
+		ComponentCert: files["certs/component.pem"],
+		ComponentKey:  files["certs/component-key.pem"],
+		CAChain:       files["certs/ca-chain.pem"],
+		EnvOverrides:  files[bundleAgentOverridesName],
 	}
 
 	if len(payload.ConfigJSON) == 0 {

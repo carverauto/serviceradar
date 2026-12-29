@@ -15,6 +15,22 @@ from pathlib import Path
 from chart_render import render_document
 
 
+def fake_credentials(user, *, seed=None):
+    return (
+        "-----BEGIN NATS USER JWT-----\n"
+        f"synthetic-{user}-jwt\n"
+        "------END NATS USER JWT------\n\n"
+        "Synthetic warning text\n\n"
+        "-----BEGIN USER NKEY SEED-----\n"
+        f"synthetic-{seed or user}-seed\n"
+        "------END USER NKEY SEED------"
+    )
+
+
+def encoded_credentials(text):
+    return base64.b64encode(text.encode()).decode()
+
+
 def render_log_collector_config(values=None, *, namespace="serviceradar-test"):
     doc = render_document(
         "templates/log-collector.yaml",
@@ -237,8 +253,8 @@ class NatsCredsDistributionTest(unittest.TestCase):
         decoded = {
             k: base64.b64decode(v).decode() for k, v in posted["body"]["data"].items()
         }
-        self.assertEqual(decoded["core.creds"], "synthetic-core-creds")
-        self.assertEqual(decoded["platform.creds"], "synthetic-platform-creds")
+        self.assertEqual(decoded["core.creds"], fake_credentials("core"))
+        self.assertEqual(decoded["platform.creds"], fake_credentials("platform"))
         self.assertEqual(decoded["system.creds"], "synthetic-system-creds")
 
         installed = posted["body"]["data"]
@@ -302,6 +318,26 @@ class NatsCredsDistributionTest(unittest.TestCase):
                     run_nats_creds_generator(
                         script, existing_secret={"data": data}, rejection=f"missing {key}"
                     )
+        platform = fake_credentials("platform")
+        crlf = platform.replace("Synthetic warning text", "Other banner").replace("\n", "\r\n")
+        valid = {**installed, "platform.creds": encoded_credentials(crlf)}
+        self.assertIsNone(run_nats_creds_generator(script, existing_secret={"data": valid}))
+        for label, value in (
+            ("different-format", crlf),
+            ("same-seed", fake_credentials("core", seed="platform")),
+            ("same-token", fake_credentials("platform", seed="core")),
+            ("missing-block", fake_credentials("core").split("-----BEGIN USER")[0]),
+            ("empty-seed", fake_credentials("core").replace("synthetic-core-seed", " \t")),
+            ("bad-jwt", fake_credentials("core").replace("synthetic-core-jwt", "two words")),
+            ("missing-end", fake_credentials("core").split("------END USER")[0]),
+        ):
+            with self.subTest(phase=phase, case=label):
+                data = {**installed, "core.creds": encoded_credentials(value)}
+                run_nats_creds_generator(
+                    script,
+                    existing_secret={"data": data},
+                    rejection="distinct core.creds and platform.creds",
+                )
         padded_platform = base64.b64encode(
             b" " + base64.b64decode(installed["platform.creds"]) + b"\n"
         ).decode()
@@ -323,23 +359,37 @@ class NatsCredsDistributionTest(unittest.TestCase):
                 )
 
     def test_manual_credentials_are_separate_for_core_and_platform(self):
-        manual = render_document(
-            "templates/nats-creds.yaml",
-            {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"},
-            namespace="serviceradar-test",
-            kind="Secret",
-            name="serviceradar-nats-creds",
-        )
-        self.assertEqual(manual["stringData"]["platform.creds"], "plat-manual")
-        self.assertEqual(manual["stringData"]["core.creds"], "core-manual")
+        platform = fake_credentials("platform")
+        core = fake_credentials("core")
+        crlf_platform = platform.replace("Synthetic warning text", "Other banner").replace("\n", "\r\n")
 
-        for values in (
-            {"natsCreds.platform": "platform-only"},
-            {"natsCreds.core": "core-only"},
-            {"natsCreds.platform": "same", "natsCreds.core": "same"},
-            {"natsCreds.platform": "same", "natsCreds.core": " same "},
+        for label, plat_val in (("lf", platform), ("crlf-banner", crlf_platform)):
+            with self.subTest(valid=label):
+                manual = render_document(
+                    "templates/nats-creds.yaml",
+                    {"natsCreds.platform": plat_val, "natsCreds.core": core},
+                    namespace="serviceradar-test",
+                    kind="Secret",
+                    name="serviceradar-nats-creds",
+                )
+                self.assertEqual(manual["stringData"]["platform.creds"], plat_val.replace("\r\n", "\n"))
+                self.assertEqual(manual["stringData"]["core.creds"], core)
+
+        for label, values in (
+            ("platform-only", {"natsCreds.platform": platform}),
+            ("core-only", {"natsCreds.core": core}),
+            ("identical", {"natsCreds.platform": platform, "natsCreds.core": platform}),
+            ("padded", {"natsCreds.platform": platform, "natsCreds.core": f" {platform}\n"}),
+            ("different-format", {"natsCreds.platform": platform, "natsCreds.core": crlf_platform}),
+            ("same-seed", {"natsCreds.platform": platform, "natsCreds.core": fake_credentials("core", seed="platform")}),
+            ("same-token", {"natsCreds.platform": platform, "natsCreds.core": fake_credentials("platform", seed="core")}),
+            ("missing-block", {"natsCreds.platform": platform, "natsCreds.core": core.split("-----BEGIN USER")[0]}),
+            ("empty-seed", {"natsCreds.platform": platform, "natsCreds.core": core.replace("synthetic-core-seed", " \t")}),
+            ("bad-jwt", {"natsCreds.platform": platform, "natsCreds.core": core.replace("synthetic-core-jwt", "two words")}),
+            ("missing-end", {"natsCreds.platform": platform, "natsCreds.core": core.split("------END USER")[0]}),
+            ("plain-strings", {"natsCreds.platform": "plat-manual", "natsCreds.core": "core-manual"}),
         ):
-            with self.subTest(values=values), self.assertRaisesRegex(AssertionError, "distinct"):
+            with self.subTest(case=label), self.assertRaisesRegex(AssertionError, "distinct"):
                 render_document(
                     "templates/nats-creds.yaml",
                     values,
@@ -372,7 +422,11 @@ def run_nats_creds_generator(script, *, existing_secret, status=None, rejection=
             "import pathlib, sys\n"
             f"pathlib.Path({str(issued)!r}).touch()\n"
             "out = pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
-            "for name, val in [('operator.seed', 'synthetic-op-seed'), ('system.creds', 'synthetic-system-creds'), ('platform.creds', 'synthetic-platform-creds'), ('core.creds', 'synthetic-core-creds'), ('system_account.pub', 'synthetic-sys-pub')]:\n"
+            "for name, val in ["
+            "('operator.seed', 'synthetic-op-seed'), ('system.creds', 'synthetic-system-creds'), "
+            f"('platform.creds', {fake_credentials('platform')!r}), "
+            f"('core.creds', {fake_credentials('core')!r}), "
+            "('system_account.pub', 'synthetic-sys-pub')]:\n"
             "    (out / name).write_text(val)\n"
         )
         cli_stub.chmod(0o755)

@@ -263,7 +263,7 @@
     "deb": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "serviceradar-cli | serviceradar-agent"
       ]
     },
     "description": "ServiceRadar Unified Log Collector (syslog + OpenTelemetry)",
@@ -280,7 +280,7 @@
     "rpm": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "/usr/local/bin/srctl"
       ],
       "release": "1"
     },
@@ -312,7 +312,7 @@
     "deb": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "serviceradar-cli | serviceradar-agent"
       ],
       "dockerfile": "rust/flow-collector/Dockerfile"
     },
@@ -330,7 +330,7 @@
     "rpm": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "/usr/local/bin/srctl"
       ],
       "dockerfile": "rust/flow-collector/Dockerfile",
       "release": "1"
@@ -363,7 +363,7 @@
     "deb": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "serviceradar-cli | serviceradar-agent"
       ],
       "dockerfile": "rust/trapd/Dockerfile"
     },
@@ -381,7 +381,7 @@
     "rpm": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "/usr/local/bin/srctl"
       ],
       "dockerfile": "docker/rpm/Dockerfile.rpm.rust.trapd",
       "release": "1"
@@ -440,7 +440,7 @@
     "deb": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "serviceradar-cli | serviceradar-agent"
       ],
       "dockerfile": "rust/bmp-collector/Dockerfile"
     },
@@ -458,7 +458,7 @@
     "rpm": {
       "depends": [
         "systemd",
-        "serviceradar-cli"
+        "/usr/local/bin/srctl"
       ],
       "dockerfile": "docker/rpm/Dockerfile.rpm.rust.bmp-collector",
       "release": "1"

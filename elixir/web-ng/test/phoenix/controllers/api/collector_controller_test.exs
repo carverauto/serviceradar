@@ -337,7 +337,11 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       unique = System.unique_integer([:positive])
       site_marker = Path.join(System.tmp_dir!(), "site-pwned-#{unique}")
       host_marker = Path.join(System.tmp_dir!(), "host-pwned-#{unique}")
-      on_exit(fn -> File.rm_rf(site_marker) && File.rm_rf(host_marker) end)
+
+      on_exit(fn ->
+        File.rm_rf!(site_marker)
+        File.rm_rf!(host_marker)
+      end)
 
       {package, token} =
         create_ready_collector_package(:flowgger, %{
@@ -364,8 +368,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       assert launcher["otel"]["enabled"] == false
 
       log = File.read!(Path.join(installed, "systemctl.log"))
-      assert log =~ "stop serviceradar-log-collector"
-      assert log =~ "start serviceradar-log-collector"
+      assert log == "list-unit-files\nrestart serviceradar-log-collector\n"
     end
 
     for {type, filename} <- [
@@ -379,7 +382,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
       test "delivers the complete #{type} bundle once", %{conn: conn} do
         type = unquote(type)
         name = unquote(filename)
-        falco? = type == :falcosidekick
+        falco? = unquote(type == :falcosidekick)
         {package, token} = create_ready_collector_package(type, %{tls: not falco?})
         route = ~p"/api/admin/collectors/#{package.id}/download"
         response = post(conn, route, %{"download_token" => token})

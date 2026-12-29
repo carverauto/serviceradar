@@ -598,6 +598,8 @@ ex_unit_tests(
         # CosignVerifierTest runs the cosign release the web-ng image ships against
         # synthetic signatures and a loopback registry.
         "//docker/images:web_ng_cosign",
+        # Collector bundle tests run the same installer shipped for Linux hosts.
+        "//go/cmd/cli:srctl",
     ],
     # web-ng already defines a database-free tier: with ALLOW_DB_FREE_TESTS set and neither
     # CI nor REQUIRE_DB_TESTS, test_helper.exs skips Application.ensure_all_started and runs
@@ -1026,7 +1028,9 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
             "//third_party/membrane:media_test_tools",
         ] if "test/integration/camera_media_upload_db_test.exs" in shard_srcs else []) + ([
             "//contracts/mobile:query_texts",
-        ] if "test/app_domain/mobile_queries_db_test.exs" in shard_srcs else []),
+        ] if "test/app_domain/mobile_queries_db_test.exs" in shard_srcs else []) + ([
+            "//go/cmd/cli:srctl",
+        ] if "test/phoenix/controllers/api/collector_controller_test.exs" in shard_srcs else []),
         elixir_opts = [
             "-r",
             "../serviceradar_core/test/db/integration_env.exs",

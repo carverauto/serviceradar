@@ -158,14 +158,15 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 	defaults := platformEnrollDefaults()
 	token := fs.String("token", "", "Enrollment token (edgepkg-v3 or collectorpkg-v2)")
+	bundle := fs.String("collector-bundle", "", "Extracted collector bundle directory (requires --config-file, excludes --token)")
 	coreURL := fs.String("core-url", "", "HTTPS Core API base URL override (otherwise uses the signed token URL)")
 	hostIP := fs.String("host-ip", "", "Override detected host IP (agent enrollment only)")
 	configPath := fs.String("config", defaults.ConfigPath, "Agent config path")
 	configDir := fs.String("config-dir", defaults.ConfigDir, "Collector config directory")
-	configFile := fs.String("config-file", "", "Collector config filename override")
+	configFile := fs.String("config-file", "", "Expected collector config filename (primary file for --collector-bundle)")
 	certDir := fs.String("cert-dir", defaults.CertDir, "Certificate directory")
 	credsDir := fs.String("creds-dir", defaults.CredsDir, "Collector credentials directory")
-	force := fs.Bool("force", false, "Overwrite existing config/certs instead of backing them up")
+	force := fs.Bool("force", false, "Replace existing configuration, certificates and credentials")
 	caFile := fs.String("ca-file", "", "CA bundle path for verifying the core API TLS cert")
 
 	if err := fs.Parse(args); err != nil {
@@ -173,6 +174,7 @@ func (EnrollHandler) Parse(args []string, cfg *CmdConfig) error {
 	}
 
 	cfg.EnrollToken = *token
+	cfg.EnrollCollectorBundle = *bundle
 	cfg.EnrollCoreURL = *coreURL
 	cfg.EnrollHostIP = *hostIP
 	cfg.EnrollConfigPath = *configPath

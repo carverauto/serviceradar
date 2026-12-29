@@ -118,7 +118,18 @@ spec:
                   exit 1
                 fi
               done
-              if ! jq -e '(.data["core.creds"] | @base64d | gsub("\\A\\s+|\\s+\\z"; "")) != (.data["platform.creds"] | @base64d | gsub("\\A\\s+|\\s+\\z"; ""))' "$existing_secret" >/dev/null; then
+              # Ignore banners and line endings. Both the user token and signing
+              # seed must be present and distinct, even after a Secret restore.
+              if ! jq -e '
+                def block($label):
+                  capture("-+BEGIN \($label)-+\\s*(?<body>.*?)\\s*-+END \($label)-+"; "m").body
+                  | select(length > 0 and (test("\\s") | not));
+                def credentials:
+                  @base64d | {jwt: block("NATS USER JWT"), seed: block("USER NKEY SEED")};
+                (.data["core.creds"] | credentials) as $core |
+                (.data["platform.creds"] | credentials) as $platform |
+                $core.jwt != $platform.jwt and $core.seed != $platform.seed
+              ' "$existing_secret" >/dev/null; then
                 echo "Secret $SECRET_NAME must contain distinct core.creds and platform.creds values. Provision distinct NATS identities before upgrading. No credentials were changed." >&2
                 exit 1
               fi

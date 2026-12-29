@@ -59,17 +59,6 @@ func (owner fileOwner) writeFile(path string, data []byte, mode os.FileMode) err
 	return nil
 }
 
-func (owner fileOwner) copyFile(src, dest string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", src, err)
-	}
-	if err := owner.writeFile(dest, data, mode); err != nil {
-		return fmt.Errorf("write %s: %w", dest, err)
-	}
-	return nil
-}
-
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil

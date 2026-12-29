@@ -256,7 +256,6 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
         collector_types={@collector_types}
         edge_sites={@edge_sites}
         created_package={@created_package}
-        download_token={@created_download_token}
         created_install_command={@created_install_command}
       />
 

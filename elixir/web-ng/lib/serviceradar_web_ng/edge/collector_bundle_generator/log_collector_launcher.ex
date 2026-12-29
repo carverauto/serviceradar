@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.LogCollectorLauncher d
   @moduledoc false
 
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
+  alias ServiceRadarWebNG.Edge.CollectorBundleGenerator.NatsConnection
 
   @certs %{
     cert_file: "/etc/serviceradar/certs/collector.pem",
@@ -30,7 +31,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGenerator.LogCollectorLauncher d
     tls = opts[:managed_tls] || @certs
     # A leaf stores syslog in its own domain. The rules bucket lives at the hub.
     domain = if opts[:jetstream_domain], do: ManagedComponentNatsPermissions.hub_jetstream_domain()
-    creds = if is_nil(opts[:managed_tls]), do: "/etc/serviceradar/creds/nats.creds"
+    creds = if is_nil(opts[:managed_tls]), do: NatsConnection.credentials_path()
 
     """
 

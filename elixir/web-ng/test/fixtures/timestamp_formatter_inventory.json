@@ -419,14 +419,6 @@
     "path": "lib/serviceradar_web_ng/edge/collector_bundle_generator/bundle_files.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 2,
-    "fingerprint": "3fd7403778c2b939ed41d05ee2ea7f0340ff8180a8cfa85bae52083c052bc5d1",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng/edge/collector_bundle_generator/bundle_files.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 3,
     "fingerprint": "1bf09e4a9583ae040749d58a08ba21cbce3d9f506967e024a8e46efad639f1d1",
     "classification": "canonical_machine",
     "reason": null
@@ -434,7 +426,7 @@
   {
     "path": "lib/serviceradar_web_ng/edge/collector_bundle_generator/bundle_files.ex",
     "matcher": "datetime_iso8601",
-    "occurrence": 4,
+    "occurrence": 3,
     "fingerprint": "2478601be4daa7c06f3a736c638029bef7325b7643ecd4cbed5f6b1ecd77297a",
     "classification": "canonical_machine",
     "reason": null

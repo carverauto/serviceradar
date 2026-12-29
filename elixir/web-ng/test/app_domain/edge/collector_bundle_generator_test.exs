@@ -1,5 +1,5 @@
 defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import ServiceRadarWebNG.CollectorBundleHelpers
 
@@ -32,6 +32,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
 
       bound_json = bound_tarball |> extract_files() |> find_file("trapd.json") |> Jason.decode!()
       assert bound_json["nats_domain"] == "edge_00000000000040008000000000000321"
+      assert bound_json["nats_creds_file"] == "/etc/serviceradar/creds/nats-collector.creds"
 
       assert Map.take(bound_json, ["subject", "stream_name", "stream_replicas", "output_format"]) == %{}
 
@@ -140,6 +141,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       files = extract_files(tarball)
       otel = files |> find_file("otel.toml") |> parse_toml!()
 
+      assert otel["nats"]["creds_file"] == "/etc/serviceradar/creds/nats-collector.creds"
       assert otel["server"]["port"] == 4317
       refute Map.has_key?(otel["server"], "malicious")
     end
@@ -204,11 +206,10 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
         assert {:error, {status, output, installed}} = install_bundle(tarball, service: service)
         assert status != 0
         assert output =~ "missing or empty"
-        refute File.exists?(Path.join(installed, "creds/nats.creds"))
+        refute File.exists?(Path.join(installed, "creds/nats-collector.creds"))
         refute File.exists?(Path.join(installed, config_file))
         log = File.read!(Path.join(installed, "systemctl.log"))
-        refute log =~ "stop #{service}"
-        refute log =~ "start #{service}"
+        assert log == "list-unit-files\n"
       end
     end
 
@@ -221,9 +222,11 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
           nats_url: "tls://serviceradar-nats:4222"
         )
 
+      assert_enrollment_examples(tarball)
       assert {:ok, installed} = install_bundle(tarball, host_certs: true)
 
-      assert File.read!(Path.join(installed, "creds/nats.creds")) == sample_nats_creds()
+      assert File.read!(Path.join(installed, "creds/nats-collector.creds")) == sample_nats_creds()
+      refute File.exists?(Path.join(installed, "creds/nats.creds"))
       assert File.read!(Path.join(installed, "certs/collector.pem")) == "host-cert-pem\n"
       assert File.read!(Path.join(installed, "certs/collector-key.pem")) == "host-key-pem\n"
       assert File.read!(Path.join(installed, "certs/ca-chain.pem")) == "host-ca-pem\n"
@@ -232,11 +235,11 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       launcher = installed |> Path.join("log-collector.toml") |> File.read!() |> parse_toml!()
 
       assert flowgger["output"]["nats_subject"] == "logs.normalized.syslog"
-      assert flowgger["output"]["nats_creds_file"] == "/etc/serviceradar/creds/nats.creds"
+      assert flowgger["output"]["nats_creds_file"] == Path.join(installed, "creds/nats-collector.creds")
       assert flowgger["grpc"]["mode"] == "mtls"
       assert launcher["flowgger"]["enabled"] == true
       assert launcher["otel"]["enabled"] == false
-      assert launcher["rules"]["nats"]["creds_file"] == "/etc/serviceradar/creds/nats.creds"
+      assert launcher["rules"]["nats"]["creds_file"] == Path.join(installed, "creds/nats-collector.creds")
       refute Map.has_key?(launcher["rules"]["nats"], "domain")
 
       for path <- [
@@ -254,8 +257,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       end
 
       log = File.read!(Path.join(installed, "systemctl.log"))
-      assert log =~ "stop serviceradar-log-collector"
-      assert log =~ "start serviceradar-log-collector"
+      assert log == "list-unit-files\nrestart serviceradar-log-collector\n"
     end
 
     test "installs certificate files when the bundle includes them" do
@@ -281,7 +283,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       assert mode(Path.join(installed, "certs/collector.pem")) == 0o644
       assert mode(Path.join(installed, "certs/ca-chain.pem")) == 0o644
       assert mode(Path.join(installed, "certs/collector-key.pem")) == 0o600
-      assert mode(Path.join(installed, "creds/nats.creds")) == 0o600
+      assert mode(Path.join(installed, "creds/nats-collector.creds")) == 0o600
 
       flowgger = installed |> Path.join("flowgger.toml") |> File.read!() |> parse_toml!()
       launcher = installed |> Path.join("log-collector.toml") |> File.read!() |> parse_toml!()
@@ -301,8 +303,7 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
       end
 
       log = File.read!(Path.join(installed, "systemctl.log"))
-      assert log =~ "stop serviceradar-log-collector"
-      assert log =~ "start serviceradar-log-collector"
+      assert log == "list-unit-files\nrestart serviceradar-log-collector\n"
     end
 
     test "defaults syslog input to auto detection and UTC" do
@@ -376,8 +377,71 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
     end
   end
 
-  describe "update_command/3" do
-    defp run_download(package, command, files \\ []) do
+  describe "update_command/2" do
+    setup do
+      previous_key = Application.get_env(:serviceradar_web_ng, :onboarding_token_public_key)
+      Application.delete_env(:serviceradar_web_ng, :onboarding_token_public_key)
+
+      on_exit(fn ->
+        if previous_key do
+          Application.put_env(:serviceradar_web_ng, :onboarding_token_public_key, previous_key)
+        else
+          Application.delete_env(:serviceradar_web_ng, :onboarding_token_public_key)
+        end
+      end)
+    end
+
+    test "reports missing deployment public key instead of accepting an environment key" do
+      assert {:error, :missing_signing_key} =
+               CollectorBundleGenerator.update_command(sample_flowgger_package(),
+                 base_url: "https://core.example.org"
+               )
+    end
+
+    test "uses the deployment key, binds config-file, checks unit readiness, and restarts only on success" do
+      Application.put_env(:serviceradar_web_ng, :onboarding_token_public_key, "deployment-key")
+      url = "https://example.org/core' literal $(echo expanded)"
+      token = "runtime-token"
+
+      for {type, service, config_file} <- [
+            {:flowgger, "serviceradar-log-collector", "flowgger.toml"},
+            {:otel, "serviceradar-log-collector", "otel.toml"},
+            {:trapd, "serviceradar-trapd", "trapd.json"},
+            {:netflow, "serviceradar-flow-collector", "flow-collector.json"},
+            {:sflow, "serviceradar-flow-collector", "flow-collector.json"}
+          ] do
+        package = %{sample_flowgger_package() | collector_type: type}
+        assert {:ok, command} = CollectorBundleGenerator.update_command(package, base_url: url)
+
+        assert {1, ["Install the " <> _ = message]} =
+                 run_enrollment_command(command,
+                   token: token,
+                   public_key: "other-key",
+                   units: ["serviceradar-agent.service"]
+                 )
+
+        assert message == "Install the #{service} package first."
+
+        assert {7, args} =
+                 run_enrollment_command(command,
+                   token: token,
+                   public_key: "other-key",
+                   units: ["#{service}.service"],
+                   exit_status: 7
+                 )
+
+        assert "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=deployment-key" in args
+        assert Enum.take(args, -6) == ["--core-url", url, "--config-file", config_file, "--token", token]
+
+        assert {0, success} = run_enrollment_command(command, token: token, units: ["#{service}.service"])
+        assert success == args ++ ["systemctl", "restart", service]
+      end
+    end
+
+    test "uses deploy.sh for falcosidekick bundles" do
+      package = sample_falcosidekick_package()
+      assert {:ok, command} = CollectorBundleGenerator.update_command(package, base_url: "https://core.example.org")
+
       {:ok, tarball} =
         CollectorBundleGenerator.create_tarball(package, sample_nats_creds(), nil,
           nats_url: "nats://nats.example.org:4222"
@@ -389,105 +453,19 @@ defmodule ServiceRadarWebNG.Edge.CollectorBundleGeneratorTest do
                String.ends_with?(to_string(name), "/creds/nats.creds") and Bitwise.band(mode, 0o777) == 0o600
              end)
 
-      run_update_command(command, tarball, token: "runtime-signed-token", certificate_files: files)
-    end
-
-    defp assert_updater_started(status, output, exec_lines) do
-      assert ["sudo sh -c " <> _, "sudo ./update.sh"] = exec_lines
-      assert output =~ "ServiceRadar Collector Update"
-      assert output =~ "Collector Type: log-collector"
-      assert status == 1, output
-      assert output =~ "must be run as root" or output =~ "Service serviceradar-log-collector not found"
-    end
-
-    test "reports host certificate state before requesting a one-use bundle" do
-      package = sample_flowgger_package()
-      command = CollectorBundleGenerator.update_command(package, "", base_url: "https://collector.example.org")
-      certs = [{"collector.pem", "cert"}, {"ca-chain.pem", "ca"}]
-      empty = [{"collector-key.pem", ""} | certs]
-      complete = [{"collector-key.pem", "key"} | certs]
-
-      for {files, state} <- [{[], "absent"}, {certs, "partial"}, {empty, "partial"}, {complete, "complete"}] do
-        {_, _, args, _} = run_download(package, command, files)
-        assert "x-serviceradar-host-certs: #{state}" in args
-        refute Enum.any?(args, &String.starts_with?(&1, "x-serviceradar-skip-overwrite"))
-      end
-    end
-
-    test "uses the public collector bundle path for standard collectors" do
-      package = sample_flowgger_package()
-
-      command =
-        CollectorBundleGenerator.update_command(
-          package,
-          "sentinel-token-value",
-          base_url: "https://demo.serviceradar.cloud"
-        )
-
-      refute command =~ "sentinel-token-value"
-
-      {status, output, curl_args, exec_lines} =
-        run_download(package, command)
+      {status, output, curl_args, exec_lines} = run_update_command(command, tarball, token: "runtime-signed-token")
 
       assert "POST" in curl_args
       assert "x-serviceradar-download-token: runtime-signed-token" in curl_args
 
       assert List.last(curl_args) ==
-               "https://demo.serviceradar.cloud/api/collectors/#{package.id}/bundle"
-
-      assert_updater_started(status, output, exec_lines)
-    end
-
-    test "uses deploy.sh for falcosidekick bundles" do
-      package = sample_falcosidekick_package()
-
-      command =
-        CollectorBundleGenerator.update_command(
-          package,
-          "sentinel-token-value",
-          base_url: "https://demo.serviceradar.cloud"
-        )
-
-      refute command =~ "sentinel-token-value"
-
-      {status, output, curl_args, exec_lines} =
-        run_download(package, command)
-
-      assert "POST" in curl_args
-      assert "x-serviceradar-download-token: runtime-signed-token" in curl_args
-
-      assert List.last(curl_args) ==
-               "https://demo.serviceradar.cloud/api/collectors/#{package.id}/bundle"
+               "https://core.example.org/api/collectors/#{package.id}/bundle"
 
       refute Enum.any?(curl_args, &String.starts_with?(&1, "x-serviceradar-host-certs"))
       assert status == 0, output
       assert output =~ "ServiceRadar Falcosidekick Deploy"
       assert Enum.any?(exec_lines, &String.starts_with?(&1, "helm upgrade --install "))
       refute Enum.any?(exec_lines, &String.starts_with?(&1, "sudo "))
-    end
-
-    test "quotes bundle URLs as shell literals" do
-      marker = Path.join(System.tmp_dir!(), "update-cmd-injection-#{System.unique_integer([:positive])}")
-      on_exit(fn -> File.rm_rf(marker) end)
-
-      package = sample_flowgger_package()
-
-      command =
-        CollectorBundleGenerator.update_command(
-          package,
-          "download-token",
-          base_url: "https://demo.serviceradar.cloud/$(touch #{marker})"
-        )
-
-      {status, output, curl_args, exec_lines} =
-        run_download(package, command)
-
-      refute File.exists?(marker)
-
-      assert List.last(curl_args) ==
-               "https://demo.serviceradar.cloud/$(touch #{marker})/api/collectors/#{package.id}/bundle"
-
-      assert_updater_started(status, output, exec_lines)
     end
   end
 end

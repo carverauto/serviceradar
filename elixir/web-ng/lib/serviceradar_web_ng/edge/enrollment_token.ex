@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNG.Edge.EnrollmentToken do
   Tokens are always signed and fail closed when the signing key is unavailable.
   """
 
+  alias ServiceRadarWebNG.Shell
   alias ServiceRadarWebNG.Web.EndpointConfig
 
   @default_expiry_hours 24
@@ -107,22 +108,23 @@ defmodule ServiceRadarWebNG.Edge.EnrollmentToken do
   end
 
   @doc """
-  Generates a CLI command for the given token.
+  Generates a native enrollment command. The caller reads SR_TOKEN at runtime.
+  The downloaded README prompts for its own trusted Core URL and key.
   """
-  @spec cli_command(String.t()) :: String.t()
-  def cli_command(token), do: cli_command(token, "<your-serviceradar-url>")
+  @spec cli_command(String.t() | :prompt, String.t()) :: {:ok, String.t()} | {:error, :missing_signing_key}
+  def cli_command(:prompt, config_file) when is_binary(config_file) do
+    {:ok, enrollment_command(~S("$core_url"), ~S("$onboarding_key"), config_file)}
+  end
 
-  @spec cli_command(String.t(), String.t()) :: String.t()
-  def cli_command(token, core_url) do
-    command = "/usr/local/bin/srctl enroll --core-url #{core_url} --token #{token}"
-
-    case Application.get_env(:serviceradar_web_ng, :onboarding_token_public_key) do
-      public_key when is_binary(public_key) and public_key != "" ->
-        "SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=#{public_key} #{command}"
-
-      _ ->
-        command
+  def cli_command(core_url, config_file) when is_binary(core_url) and is_binary(config_file) do
+    with {:ok, value} <- fetch_key([], :public_key, :onboarding_token_public_key) do
+      {:ok, enrollment_command(Shell.literal(core_url), Shell.literal(value), config_file)}
     end
+  end
+
+  defp enrollment_command(url, key, config_file) do
+    "sudo env SERVICERADAR_ONBOARDING_TOKEN_PUBLIC_KEY=#{key} " <>
+      ~s(/usr/local/bin/srctl enroll --force --core-url #{url} --config-file #{Shell.literal(config_file)} --token "$SR_TOKEN")
   end
 
   @doc """
