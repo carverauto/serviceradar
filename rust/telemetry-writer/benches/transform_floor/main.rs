@@ -27,6 +27,8 @@
 
 #[path = "../../fixtures/bmp.rs"]
 mod bmp_fixture;
+#[path = "../../fixtures/gnmi.rs"]
+mod gnmi_fixture;
 mod payloads;
 #[allow(dead_code)]
 #[path = "../../../telemetry-proto/schemas/update_capnp.rs"]
@@ -258,6 +260,28 @@ bazel_transform_bench!(
     "run with //rust/telemetry-writer:pdns_transform_bench"
 );
 
+bazel_transform_bench!(
+    bench_gnmi_transform,
+    gnmi_case,
+    "run with //rust/telemetry-writer:gnmi_transform_bench"
+);
+
+fn gnmi_case(c: &mut Option<&mut Criterion>, snapshots: &SnapshotRegistry) {
+    let mut event = gnmi_fixture::event(4001, 4, 4, "gnmi-collector");
+    let bytes = addon_sdk::ocsf::encode(std::mem::take(event.as_object_mut().unwrap()));
+    bench_case(
+        c,
+        "gnmi_ocsf_protobuf",
+        1,
+        DatasetId::Events,
+        gnmi_fixture::SUBJECT,
+        "EVENTS",
+        None,
+        &bytes,
+        snapshots,
+    );
+}
+
 fn run_cases(c: &mut Option<&mut Criterion>) {
     let snapshots = build_snapshots();
 
@@ -281,6 +305,7 @@ fn run_cases(c: &mut Option<&mut Criterion>) {
 
     if c.is_some() {
         bmp_case(c, &snapshots);
+        gnmi_case(c, &snapshots);
     }
 
     bench_case(

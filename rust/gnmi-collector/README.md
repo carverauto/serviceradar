@@ -7,7 +7,7 @@ batch settings. The collector has no database client.
 ## Run a collector pool
 
 Provision the desired-state and lease KV buckets, the metrics stream and
-the credential redemption service before starting the daemon. Set
+the events stream, and make the credential redemption service available. Set
 `NATS_URL` and the broker credentials for the collector, select the
 assignment pool with `GNMI_POOL_ID` and give each replica a unique
 `GNMI_REPLICA_ID` (defaults to `HOSTNAME`).
@@ -25,11 +25,17 @@ The mTLS grpctunnel listener requires local ownership of the target block.
 The client checks Capabilities before opening STREAM subscriptions.
 [Profiles](src/config.rs) cover interface counters and MTU, AI Fabric
 RoCEv2 QoS and optics DOM. ON_CHANGE mappings include BGP state and WJH
-hardware drops. Events go to `events.ocsf.gnmi.v1`. Device metrics and
+hardware drops. Each event is one OCSF v1.7.0 OTLP `KeyValueList` protobuf
+on `events.ocsf.gnmi.v1`. Device metrics and
 collector self-telemetry use binary MetricBatch messages. The shared
 [JetStream publisher](../jetstream-push/src/lib.rs) tracks outstanding
 PubAcks. The [writer](../telemetry-writer/src/transforms/metrics/gnmi.rs)
 checks the gNMI route and metric profile before emitting rows.
+
+Use the [event delivery guide](../../docs/docs/gnmi.md#confirm-event-delivery)
+to configure the expected stream and domain. Before switching versions,
+follow the
+[upgrade and rollback procedure](../../docs/docs/gnmi.md#upgrade-or-roll-back-a-gnmi-pool).
 
 ## Probe a device
 
@@ -43,8 +49,9 @@ serviceradar-gnmi-collector --probe-capabilities host01.example.com:57400 \
 
 For authenticated probes, supply `--probe-device-uid` and
 `--probe-credential-grant-id`. The CLI prints a JSON report and exits
-with status 1 if the report says the target is unsupported. A running
-pool also accepts requests on `serviceradar.control.gnmi.probe.<pool_id>`.
+with a nonzero status if the target is unsupported or event delivery fails.
+For pool requests and how to interpret the report, see the
+[Capabilities probe guide](../../docs/docs/gnmi.md#stage-2-active-unary-capabilities-probe).
 
 ## Transport
 
@@ -77,6 +84,8 @@ benchmark smoke target) or use Cargo with protoc and nats-server on PATH.
 
 ```sh
 bazel test --config=remote //rust/gnmi-collector:all --test_output=errors
+bazel test --config=remote -c opt --nocache_test_results --test_output=all \
+  //rust/gnmi-collector:ocsf_bench //rust/telemetry-writer:gnmi_transform_bench
 cargo test --locked -p serviceradar-gnmi-collector
 cargo bench --locked -p serviceradar-gnmi-collector
 ```

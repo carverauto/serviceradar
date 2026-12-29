@@ -7,10 +7,24 @@ use crate::tables::DatasetId;
 use crate::transforms::{TransformOutcome, logs::wire};
 use crate::worker::routing::partition;
 
-pub(crate) fn binary_event(dataset: DatasetId, subject: &str) -> bool {
-    dataset == DatasetId::PowerDns
-        || subject == "events.ocsf.collector.v1"
-        || matches!(partition(subject), Some(("events", "ocsf.collector.v1")))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EventCodec {
+    Json,
+    Collector,
+    Gnmi,
+}
+
+pub(crate) fn event_codec(dataset: DatasetId, subject: &str) -> EventCodec {
+    match subject {
+        _ if dataset == DatasetId::PowerDns => EventCodec::Collector,
+        "events.ocsf.collector.v1" => EventCodec::Collector,
+        "events.ocsf.gnmi.v1" | "events.ocsf.gnmi" => EventCodec::Gnmi,
+        _ => match partition(subject) {
+            Some(("events", "ocsf.collector.v1")) => EventCodec::Collector,
+            Some(("events", "ocsf.gnmi")) => EventCodec::Gnmi,
+            _ => EventCodec::Json,
+        },
+    }
 }
 
 pub(crate) fn binary_log(subject: &str) -> bool {

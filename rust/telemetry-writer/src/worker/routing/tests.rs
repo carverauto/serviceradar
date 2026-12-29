@@ -150,3 +150,30 @@ fn explicit_extensions_get_one_durable_per_concrete_subject(tc: hegel::TestCase)
     assert!(flow_durables("example-writer", &disallowed).is_empty());
     assert_eq!(flow_durables("example-writer", &configured), expected);
 }
+
+#[test]
+fn gnmi_selects_the_event_codec_before_export_headers() {
+    use crate::transforms::logs::wire::StackStr;
+    use DatasetId::Events;
+
+    for (raw, expected) in [
+        ("events.v1.b000.ocsf.gnmi", "events.ocsf.gnmi"),
+        ("events.v1.b127.ocsf.gnmi", "events.ocsf.gnmi"),
+        ("events.ocsf.gnmi.v1", "events.ocsf.gnmi.v1"),
+    ] {
+        let mut scratch = StackStr::new();
+        let subject = logical_subject(raw, &mut scratch);
+        assert_eq!(subject, expected);
+        for (content, signal) in [
+            (None, None),
+            (Some("application/x-protobuf"), None),
+            (None, Some("logs")),
+            (Some("application/x-protobuf"), Some("logs")),
+        ] {
+            assert_eq!(
+                delivery_dataset(Events, raw, &subject, content, signal, 0, None),
+                Ok(Events)
+            );
+        }
+    }
+}

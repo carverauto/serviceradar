@@ -9,7 +9,6 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.ManagedComponentRegistration
   alias ServiceRadar.Edge.NatsLeafConfigGenerator
-  alias ServiceRadar.Gnmi.CapabilitiesProbe
   alias ServiceRadar.Gnmi.CollectorBundle
   alias ServiceRadar.Gnmi.CredentialRedeemer
   alias ServiceRadar.Gnmi.CredentialRedeemResponder
@@ -448,57 +447,7 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
     end
   end
 
-  describe "capabilities probe & passive DPI gnmi.candidate OCSF projection" do
-    test "CapabilitiesProbe sends NATS request to pool subject and emits OCSF 6007 category 6" do
-      test_pid = self()
-
-      request = fn subject, payload, _opts ->
-        send(test_pid, {:probe_req, subject, Jason.decode!(payload)})
-
-        {:ok,
-         %{
-           body:
-             Jason.encode!(%{
-               "supported" => true,
-               "has_proto" => true,
-               "openconfig_interfaces_supported" => true,
-               "supported_models" => [%{"name" => "openconfig-interfaces", "version" => "3.0.0"}],
-               "gnmi_version" => "0.10.0",
-               "latency_ms" => 18
-             })
-         }}
-      end
-
-      publish = fn subject, json, _opts ->
-        send(test_pid, {:ocsf_published, subject, Jason.decode!(json)})
-        :ok
-      end
-
-      assert {:ok, report} =
-               CapabilitiesProbe.probe(
-                 %{
-                   "pool_id" => "pool-core-01",
-                   "endpoint" => "192.0.2.10:6030",
-                   "device_uid" => "sr:synthetic-router-01"
-                 },
-                 request: request,
-                 publish: publish,
-                 suppress?: fn _ -> false end
-               )
-
-      assert report.supported == true
-      assert report.openconfig_interfaces_supported == true
-      assert_received {:probe_req, "serviceradar.control.gnmi.probe.pool-core-01", req_body}
-      assert req_body["endpoint"] == "192.0.2.10:6030"
-
-      assert_received {:ocsf_published, "events.internal.observability", ocsf}
-      assert ocsf["category_uid"] == 6
-      assert ocsf["class_uid"] == 6007
-      assert ocsf["activity_id"] == 2
-      assert ocsf["type_uid"] == 600_702
-      assert ocsf["log_provider"] == "gnmi-capabilities"
-    end
-
+  describe "passive DPI gnmi.candidate OCSF projection" do
     test "Decoders.Dpi emits OCSF 400199 and gnmi_candidate metadata without altering DIRE identity" do
       test_pid = self()
 

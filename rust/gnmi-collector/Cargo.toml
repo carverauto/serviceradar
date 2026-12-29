@@ -48,6 +48,7 @@ zeroize = { workspace = true, features = ["alloc", "derive"] }
 tonic-prost-build = { workspace = true }
 
 [dev-dependencies]
+addon-sdk = { path = "../addon-sdk" }
 criterion = { workspace = true }
 hegeltest = { workspace = true }
 rcgen = { workspace = true }
@@ -57,4 +58,8 @@ tempfile = { workspace = true }
 
 [[bench]]
 name = "projection"
+harness = false
+
+[[bench]]
+name = "ocsf"
 harness = false

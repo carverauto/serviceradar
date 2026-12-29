@@ -26,6 +26,7 @@ use crate::transforms::{
 };
 
 use super::axis_rule;
+use super::collector::{EventCodec, event_codec};
 use super::helpers::{
     EventRowFields, non_empty_trimmed, parse_uuid_v7_bytes, severity_name, sink_for,
     write_event_row,
@@ -34,6 +35,13 @@ use super::horizon::project_horizon_event;
 use super::match_row;
 
 const OCSF_CLASS_DNS_ACTIVITY: i32 = 4003;
+
+fn invalid_gnmi() -> TransformOutcome {
+    TransformOutcome::DeadLetter {
+        reason: "invalid_gnmi_ocsf".into(),
+        detail: "expected a typed OCSF 1.7.0 gNMI event with UUIDv7 identity".into(),
+    }
+}
 
 /// Transforms `events.>` and `pdns.ocsf` payloads into `TableId::Events`,
 /// fail-open Horizon projections, and stateful alert `Candidate`s.
@@ -45,10 +53,11 @@ pub fn transform_events(
     sinks: &mut [TableRowSink],
     outputs: &mut TransformOutputs,
 ) -> Result<TransformOutcome, TransformError> {
+    let codec = event_codec(dataset, msg.subject);
     let (payload, json) = match OcsfEventPayload::read(
         msg.payload,
         msg.subject,
-        super::collector::binary_event(dataset, msg.subject),
+        codec,
         &mut arena.collector_fields,
         &mut arena.event_record,
     ) {
@@ -97,9 +106,11 @@ pub fn transform_events(
     }
 
     let time_us = payload.time.unwrap_or(msg.received_at_us);
-    let id_bytes = parse_uuid_v7_bytes(raw_id).unwrap_or_else(|| {
-        deterministic_uuid_v7_bytes(timestamp_ms_from_micros(time_us), raw_id.as_bytes())
-    });
+    let id_bytes = match parse_uuid_v7_bytes(raw_id) {
+        Some(id) => id,
+        None if codec == EventCodec::Gnmi => return Ok(invalid_gnmi()),
+        None => deterministic_uuid_v7_bytes(timestamp_ms_from_micros(time_us), raw_id.as_bytes()),
+    };
     let mut id_buf = [0u8; 36];
     crate::transforms::ids::format_uuid_bytes_lower(&id_bytes, &mut id_buf);
     let id_str = std::str::from_utf8(&id_buf).unwrap_or("");
