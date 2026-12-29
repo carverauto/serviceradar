@@ -25,12 +25,26 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
   # test/test_helper.exs does in every branch -- silently skips these and reports green.
   use ExUnit.Case, async: false
 
+  @synthetic_model_env [
+    {"OBSERVED_METRIC_MESSAGES_PER_SECOND", "1.0"},
+    {"CURRENT_AGENT_COUNT", "10"},
+    {"TARGET_AGENT_COUNT", "100"},
+    {"DURABLE_CONSUMER_COUNT", "2"}
+  ]
+
+  @profile_env_vars ["METRIC_FIXTURE_PROFILE_DIR" | Enum.map(@synthetic_model_env, &elem(&1, 0))]
+
   setup do
     # The bench reads its configuration from the environment and self-executes on require, so
     # the variable is set before the load and cleared afterwards -- a leaked value would
     # silently change the next run's workload.
+    previous = Map.new(@profile_env_vars, &{&1, System.get_env(&1)})
+
     on_exit(fn ->
-      System.delete_env("METRIC_FIXTURE_PROFILE_DIR")
+      Enum.each(previous, fn
+        {key, nil} -> System.delete_env(key)
+        {key, value} -> System.put_env(key, value)
+      end)
     end)
 
     :ok
@@ -49,7 +63,7 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
     # report zeroes, and pass -- measuring nothing while looking healthy.
     assert length(paths) > 0, "the generator produced no fixtures"
 
-    System.put_env("METRIC_FIXTURE_PROFILE_DIR", dir)
+    System.put_env([{"METRIC_FIXTURE_PROFILE_DIR", dir} | @synthetic_model_env])
 
     output = capture_bench("metric_fixture_profile.exs")
 
@@ -69,6 +83,14 @@ defmodule ServiceRadar.Bench.BenchDriverTest do
     # CaptureIO keeps this report out of test.log. Publish the validated
     # synthetic run alongside the Go and Rust benchmark artifacts.
     report = String.replace(output, "fixture_dir=#{dir}", "fixture_dir=generated")
+
+    assert report =~ "fixture_dir=generated"
+    refute report =~ dir
+    assert report =~ "assumed_current_agents=10"
+    assert report =~ "observed_messages_per_second=1.000"
+    assert report =~ "durable_consumers=2"
+    assert report =~ "100-agent linear projection"
+
     publish_report(System.get_env("TEST_UNDECLARED_OUTPUTS_DIR"), report)
   end
 
