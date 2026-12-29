@@ -499,3 +499,253 @@ async fn uncertain_publish_retries_original_msg_id_and_accounts_on_exhaustion() 
     })
     .await?
 }
+
+#[tokio::test]
+async fn lease_sleep_sub_ms_expiry_does_not_busy_spin() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(5), async {
+        let target = peer::start(1).await?;
+        let (_broker, publisher, _stream) = Broker::start().await?;
+        let mut sub = open_with(&target, "localhost", single_point_config()).await?;
+        let mask =
+            std::sync::Arc::new(serviceradar_gnmi_collector::leases::LeaseOwnershipMask::new());
+        let block = serviceradar_gnmi_collector::leases::block_for_device("device/7");
+        // Sub-millisecond remaining TTL exercises the jitter guard path.
+        mask.set_deadline(
+            block,
+            std::time::Instant::now() + Duration::from_micros(500),
+        );
+        sub.set_lease_guard(mask, block);
+        let started = std::time::Instant::now();
+        let err = sub
+            .step(&publisher, "metrics")
+            .await
+            .expect_err("sub-ms lease must expire cleanly");
+        assert!(
+            err.to_string().contains("lease expired"),
+            "unexpected err: {err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "lease expiry took too long: {:?}",
+            started.elapsed()
+        );
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn stale_generation_disconnect_does_not_reconnect_storm_fresh_generation() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener as TokioTcpListener;
+
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let target = peer::start(2).await?;
+        let listener = TokioTcpListener::bind(("127.0.0.1", 0)).await?;
+        let broker_addr = listener.local_addr()?;
+
+        let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepts_srv = std::sync::Arc::clone(&accepts);
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_idx = accepts_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = BufReader::new(rd);
+                    let _ = wr
+                        .write_all(
+                            b"INFO {\"server_id\":\"S1\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                        )
+                        .await;
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        let Ok(n) = reader.read_line(&mut line).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        if line.starts_with("PING") {
+                            let _ = wr.write_all(b"PONG\r\n").await;
+                        } else if let Some(rest) = line.strip_prefix("HPUB ") {
+                            let parts: Vec<&str> = rest.split_whitespace().collect();
+                            let reply = parts[1].to_owned();
+                            let total_len: usize = parts[3].parse().unwrap();
+                            let mut buf = vec![0u8; total_len + 2];
+                            let _ = reader.read_exact(&mut buf).await;
+                            // First connection drops right after receiving HPUB; second ACKs cleanly.
+                            if conn_idx == 0 {
+                                break;
+                            }
+                            let ack = b"{\"stream\":\"metrics\",\"seq\":1}";
+                            let msg = format!("MSG {reply} 1 {}\r\n", ack.len());
+                            let _ = wr.write_all(msg.as_bytes()).await;
+                            let _ = wr.write_all(ack).await;
+                            let _ = wr.write_all(b"\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut cfg = PublisherConfig::plain(broker_addr);
+        cfg.ack_timeout = Duration::from_secs(2);
+        let publisher = Publisher::connect(cfg)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let mut sub_a = open_with(&target, "localhost", single_point_config()).await?;
+        let mut sub_b = open_with(&target, "localhost", single_point_config()).await?;
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let pa = publisher.clone();
+                let pb = publisher.clone();
+                let ha = tokio::task::spawn_local(async move { sub_a.step(&pa, "metrics").await });
+                let hb = tokio::task::spawn_local(async move { sub_b.step(&pb, "metrics").await });
+                let (ra, rb) = tokio::join!(ha, hb);
+                // At least one reconnect happens when conn 0 drops, and stale gen-1 ticket must not storm.
+                let _ = ra?;
+                let _ = rb?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await?;
+        assert_eq!(
+            accepts.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "expected exactly 1 reconnect (conn 0 -> conn 1) without stale-gen storm"
+        );
+        srv.abort();
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn pipelined_reconnect_preserves_fifo_order_without_slot_deadlock() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener as TokioTcpListener;
+
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let target = peer::start_scenario(peer::Scenario::MultiUpdateNonAtomic { count: 5 }).await?;
+        let listener = TokioTcpListener::bind(("127.0.0.1", 0)).await?;
+        let broker_addr = listener.local_addr()?;
+
+        let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let conn0_ids = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let conn1_ids = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let accepts_srv = std::sync::Arc::clone(&accepts);
+        let c0_srv = std::sync::Arc::clone(&conn0_ids);
+        let c1_srv = std::sync::Arc::clone(&conn1_ids);
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_idx = accepts_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let c0 = std::sync::Arc::clone(&c0_srv);
+                let c1 = std::sync::Arc::clone(&c1_srv);
+                tokio::spawn(async move {
+                    let (rd, mut wr) = sock.into_split();
+                    let mut reader = BufReader::new(rd);
+                    let _ = wr
+                        .write_all(
+                            b"INFO {\"server_id\":\"S1\",\"max_payload\":1048576,\"headers\":true}\r\n",
+                        )
+                        .await;
+                    let mut line = String::new();
+                    let mut received = 0usize;
+                    loop {
+                        line.clear();
+                        let Ok(n) = reader.read_line(&mut line).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        if line.starts_with("PING") {
+                            let _ = wr.write_all(b"PONG\r\n").await;
+                        } else if let Some(rest) = line.strip_prefix("HPUB ") {
+                            let parts: Vec<&str> = rest.split_whitespace().collect();
+                            let reply = parts[1].to_owned();
+                            let hdr_len: usize = parts[2].parse().unwrap();
+                            let total_len: usize = parts[3].parse().unwrap();
+                            let mut buf = vec![0u8; total_len + 2];
+                            if reader.read_exact(&mut buf).await.is_err() {
+                                break;
+                            }
+                            let payload = &buf[hdr_len..total_len];
+                            let batch = MetricBatch::decode(payload).expect("valid MetricBatch");
+                            let raw_val = batch.metrics[0].points[0].raw_value.clone();
+                            received += 1;
+                            if conn_idx == 0 {
+                                c0.lock().await.push(raw_val);
+                                // Fill all 4 slots with zero PubAcks, then drop TCP socket.
+                                if received == 4 {
+                                    break;
+                                }
+                            } else {
+                                c1.lock().await.push(raw_val);
+                                let ack = format!("{{\"stream\":\"metrics\",\"seq\":{received}}}");
+                                let msg = format!("MSG {reply} 1 {}\r\n", ack.len());
+                                let _ = wr.write_all(msg.as_bytes()).await;
+                                let _ = wr.write_all(ack.as_bytes()).await;
+                                let _ = wr.write_all(b"\r\n").await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut pcfg = PublisherConfig::plain(broker_addr);
+        pcfg.max_in_flight = 4;
+        pcfg.ack_timeout = Duration::from_secs(2);
+        let publisher = Publisher::connect(pcfg)
+            .await
+            .map_err(anyhow::Error::msg)?;
+
+        let cfg = SessionConfig {
+            profile: Profile {
+                batch: BatchConfig {
+                    max_points: 1,
+                    max_bytes: 4096,
+                    max_age: Duration::from_millis(100),
+                },
+                max_in_flight: 4,
+                ..Profile::standard_interface()
+            },
+            ..SessionConfig::default()
+        };
+        let mut sub = open_with(&target, "localhost", cfg).await?;
+        let mut stored = 0usize;
+        while stored < 5 {
+            if let Event::Stored { .. } = sub.step(&publisher, "metrics").await? {
+                stored += 1;
+            }
+        }
+        let expected: Vec<String> = ["1000", "2001", "1500", "1003", "2004"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(*conn0_ids.lock().await, expected[..4]);
+        assert_eq!(
+            *conn1_ids.lock().await,
+            expected,
+            "re-enqueued batches after reconnect must arrive in strict FIFO order ahead of B5"
+        );
+        assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        srv.abort();
+        Ok(())
+    })
+    .await?
+}

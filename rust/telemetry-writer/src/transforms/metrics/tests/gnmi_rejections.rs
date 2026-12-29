@@ -215,7 +215,15 @@ fn rejects_duplicate_fields() {
     let mut dup_metric_name = valid_mtu_metric();
     pb::str(1, "gnmi.interface.mtu", &mut dup_metric_name);
 
+    let mut bad_id_wt = valid_identity();
+    pb::uint(5, 0, &mut bad_id_wt);
     for (res, id, m, label) in [
+        (
+            valid_resource(),
+            bad_id_wt,
+            valid_mtu_metric(),
+            "wrong wire type identity tag 5",
+        ),
         (
             dup_device,
             valid_identity(),
@@ -569,6 +577,10 @@ fn rejects_dimension_placement_trim_and_uniqueness_violations_across_all_maps() 
             vec![("interface", "port/1"), ("priority", "*")],
             "wildcard priority point attr",
         ),
+        (
+            vec![("interface", "port/1"), ("custom_attr", "*")],
+            "wildcard custom fallback point attr",
+        ),
     ] {
         assert_rejected(
             VALID_SUBJECT,
@@ -581,4 +593,25 @@ fn rejects_dimension_placement_trim_and_uniqueness_violations_across_all_maps() 
             label,
         );
     }
+}
+
+#[test]
+fn rejects_wrong_wire_type_on_metric_and_point_fields() {
+    // Inject varint field 7 (scale expects fixed64; unset on valid_mtu_metric) into Metric header.
+    let mut bad_metric = valid_mtu_metric();
+    pb::uint(7, 1, &mut bad_metric);
+    let batch = encode_raw_batch(&valid_resource(), &valid_identity(), &bad_metric);
+    assert_rejected(VALID_SUBJECT, &batch, "wrong wire type on metric field 7");
+
+    // Inject length-delimited field 1 (value expects fixed64; omitted when 0) into MetricPoint.
+    let mut bad_point = encode_point(&PointSpec::valid("port/1", 0), "0");
+    pb::bytes(1, b"nope", &mut bad_point);
+    let mut bad_m = Vec::new();
+    pb::str(1, "gnmi.interface.mtu", &mut bad_m);
+    pb::str(2, "gnmi", &mut bad_m);
+    pb::uint(3, 1, &mut bad_m);
+    pb::str(6, "By", &mut bad_m);
+    pb::bytes(20, &bad_point, &mut bad_m);
+    let p_batch = encode_raw_batch(&valid_resource(), &valid_identity(), &bad_m);
+    assert_rejected(VALID_SUBJECT, &p_batch, "wrong wire type on point field 1");
 }

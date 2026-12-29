@@ -150,6 +150,10 @@ impl Publisher {
         self.inner.borrow().slots.generation()
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.inner.borrow().is_connected()
+    }
+
     pub fn in_flight(&self) -> usize {
         self.inner.borrow().slots.in_flight()
     }

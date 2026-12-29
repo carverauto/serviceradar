@@ -341,7 +341,7 @@ impl DesiredWatcher {
             .with_context(|| format!("bind desired KV bucket '{bucket}'"))?;
         let pattern = target_watch_pattern(pool_id);
         let watch = store
-            .watch_with_history(&pattern)
+            .watch(&pattern)
             .await
             .with_context(|| format!("watch desired KV pattern '{pattern}'"))?;
 

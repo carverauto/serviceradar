@@ -16,6 +16,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use async_nats::jetstream::{self, kv, stream};
+use bytes::Bytes;
 use futures::StreamExt;
 use jetstream_push::{Publisher, PublisherConfig};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
@@ -27,7 +28,10 @@ use serviceradar_gnmi_collector::{
         CredentialGrantRef, DESIRED_SCHEMA_V1, DesiredProfile, DesiredTarget, TargetConnectMode,
         TlsSpec,
     },
-    dialout::{DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, run_dialout_listener},
+    dialout::{
+        DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, attach_dialout_channel,
+        run_dialout_listener,
+    },
     grpctunnel::{
         Data, RegisterOp, Target, register_op::Registration, target::TargetOp,
         tunnel_client::TunnelClient,
@@ -990,7 +994,7 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         let (stx, srx) = mpsc::channel::<Data>(4);
         stx.send(Data {
             tag: stale_tag,
-            data: Vec::new(),
+            data: Bytes::new(),
             close: false,
         })
         .await?;
@@ -1028,7 +1032,7 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         data_tx
             .send(Data {
                 tag,
-                data: Vec::new(),
+                data: Bytes::new(),
                 close: false,
             })
             .await?;
@@ -1057,11 +1061,11 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
                     },
                     n = reader.read(&mut buf) => match n {
                         Ok(0) | Err(_) => {
-                            let _ = data_tx.send(Data { tag, data: Vec::new(), close: true }).await;
+                            let _ = data_tx.send(Data { tag, data: Bytes::new(), close: true }).await;
                             break;
                         }
                         Ok(n) => {
-                            if data_tx.send(Data { tag, data: buf[..n].to_vec(), close: false }).await.is_err() {
+                            if data_tx.send(Data { tag, data: Bytes::copy_from_slice(&buf[..n]), close: false }).await.is_err() {
                                 break;
                             }
                         }
@@ -1121,8 +1125,14 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         let route =
             serviceradar_gnmi_collector::batch::Route::new("rack.a", "collector-1", dev_uid)
                 .map_err(anyhow::Error::msg)?;
+        let channel = attach_dialout_channel(
+            arrival.tunnel_io,
+            compiled.stream_window_bytes,
+            compiled.connection_window_bytes,
+        )
+        .await?;
         let mut sub = Subscription::open_on_channel(
-            arrival.channel,
+            channel,
             None,
             route,
             compiled,
@@ -1374,7 +1384,7 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
         data_tx
             .send(Data {
                 tag,
-                data: Vec::new(),
+                data: Bytes::new(),
                 close: false,
             })
             .await?;
@@ -1403,11 +1413,11 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
                     },
                     n = reader.read(&mut buf) => match n {
                         Ok(0) | Err(_) => {
-                            let _ = data_tx.send(Data { tag, data: Vec::new(), close: true }).await;
+                            let _ = data_tx.send(Data { tag, data: Bytes::new(), close: true }).await;
                             break;
                         }
                         Ok(n) => {
-                            if data_tx.send(Data { tag, data: buf[..n].to_vec(), close: false }).await.is_err() {
+                            if data_tx.send(Data { tag, data: Bytes::copy_from_slice(&buf[..n]), close: false }).await.is_err() {
                                 break;
                             }
                         }
@@ -1477,14 +1487,10 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
         })
         .await??;
 
-        // Rotate credential material via KV -> dial-out worker reopens Subscribe on the live tunnel.
+        // Profile update (sample interval) on the live dial-out target restarts Subscribe
+        // while keeping the underlying mTLS HTTP/2 tunnel open (TunnelCloseGuard disarmed).
         desired.revision = 2;
-        desired.credential_grant = Some(CredentialGrantRef {
-            grant_id: "grant-do-2".into(),
-            secret_ref: Some("cred:do-2".into()),
-            purpose: Some("gnmi_subscribe".into()),
-            expires_at: None,
-        });
+        desired.profile.sample_interval_ms = Some(200);
         desired_kv
             .put(
                 "pool.pool-d.target.dialout-worker-01",
@@ -1501,11 +1507,375 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
             }
         })
         .await??;
+        assert!(
+            !bridge_handle.is_finished(),
+            "live dial-out tunnel must stay open across profile update"
+        );
+
+        // Rotate credential material via KV -> dial-out worker reopens Subscribe on the live tunnel.
+        desired.revision = 3;
+        desired.credential_grant = Some(CredentialGrantRef {
+            grant_id: "grant-do-2".into(),
+            secret_ref: Some("cred:do-2".into()),
+            purpose: Some("gnmi_subscribe".into()),
+            expires_at: None,
+        });
+        desired_kv
+            .put(
+                "pool.pool-d.target.dialout-worker-01",
+                serde_json::to_vec(&desired)?.into(),
+            )
+            .await?;
+
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if sub_calls.load(Ordering::SeqCst) >= 3 {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
 
         let _ = shutdown_ctrl.send(true);
         let _ = tokio::task::spawn_blocking(move || daemon_handle.join()).await?;
         gnmi_srv_task.abort();
         bridge_handle.abort();
+        redeem_task.abort();
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn lease_manager_renew_refreshes_self_owned_stale_revision_and_preserves_pending()
+-> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(20), async {
+        let broker = Broker::start().await?;
+        broker
+            .js
+            .create_key_value(kv::Config {
+                bucket: "gnmi_block_leases".into(),
+                ..Default::default()
+            })
+            .await?;
+
+        let mask = LeaseOwnershipMask::new();
+        let mut mgr = PoolLeaseManager::new(
+            0,
+            1,
+            "pool-r",
+            "rep-r",
+            "gnmi_block_leases",
+            Duration::from_secs(10),
+            Duration::from_secs(2),
+        );
+        let (acq, lost) = mgr.reconcile(&broker.js, &mask).await;
+        assert!(lost.is_empty());
+        assert!(!acq.is_empty());
+        let block_id = block_for_device("device/refresh");
+        let original = mgr.held.get(&block_id).cloned().expect("block held");
+
+        // Simulate a prior renew committing on NATS KV before a client timeout dropped the future.
+        let external = PoolKvLeaseClient::bind(
+            &broker.js,
+            PoolLeaseConfig {
+                bucket: "gnmi_block_leases".into(),
+                pool_id: "pool-r".into(),
+                owner_id: "rep-r:core-0".into(),
+                ttl: Duration::from_secs(10),
+                renew_interval: Duration::from_secs(2),
+            },
+        )
+        .await?;
+        let committed = external.renew(&original).await?;
+        assert!(committed.revision > original.revision);
+
+        // Held revision is stale, but entry is still owned by us with the same fencing token.
+        mgr.reset_renew_timer_for_test();
+        let renew_lost = mgr.renew_due(&mask).await;
+        assert!(
+            renew_lost.is_empty(),
+            "self-owned stale revision must refresh instead of self-revoking"
+        );
+        assert!(mgr.holds_block(block_id));
+        assert!(mask.holds(block_id));
+        let updated = mgr.held.get(&block_id).expect("still held");
+        assert!(
+            updated.revision > committed.revision,
+            "expected revision {} > committed {}",
+            updated.revision,
+            committed.revision
+        );
+        let mut extra_acq = Vec::new();
+        let mut extra_lost = Vec::new();
+        mgr.take_pending(&mut extra_acq, &mut extra_lost);
+        assert!(extra_acq.is_empty() && extra_lost.is_empty());
+
+        mgr.release_all_with_deadline(Instant::now() + Duration::from_secs(5), &mask)
+            .await;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Result<()> {
+    install_aws_lc();
+    timeout(Duration::from_secs(30), async {
+        let broker = Broker::start().await?;
+        let mut metrics_stream = broker
+            .js
+            .create_stream(stream::Config {
+                name: "metrics".into(),
+                subjects: vec!["metrics.v1.*.gnmi.>".into()],
+                ..Default::default()
+            })
+            .await?;
+        let desired_kv = broker
+            .js
+            .create_key_value(kv::Config {
+                bucket: "serviceradar-gnmi-desired".into(),
+                ..Default::default()
+            })
+            .await?;
+        broker
+            .js
+            .create_key_value(kv::Config {
+                bucket: "gnmi_block_leases".into(),
+                ..Default::default()
+            })
+            .await?;
+
+        let (tx_a, rx_a) = mpsc::unbounded_channel();
+        let (tx_b, rx_b) = mpsc::unbounded_channel();
+        let peer_a = peer::start_scenario(peer::Scenario::AiFabricPush(Arc::new(
+            std::sync::Mutex::new(Some(rx_a)),
+        )))
+        .await?;
+        let peer_b = peer::start_scenario(peer::Scenario::AiFabricPush(Arc::new(
+            std::sync::Mutex::new(Some(rx_b)),
+        )))
+        .await?;
+
+        let stall_started = Arc::new(tokio::sync::Notify::new());
+        let stall_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stall_started_srv = Arc::clone(&stall_started);
+        let stall_done_srv = Arc::clone(&stall_done);
+        let grant_a_hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&grant_a_hits);
+        let responder_client = broker.client.clone();
+        let mut redeem_sub = responder_client
+            .subscribe(CREDENTIAL_REDEEM_SUBJECT)
+            .await?;
+        let redeem_task = tokio::spawn(async move {
+            while let Some(msg) = redeem_sub.next().await {
+                let req: serde_json::Value =
+                    serde_json::from_slice(&msg.payload).unwrap_or_default();
+                let grant_id = req["grant_id"].as_str().unwrap_or_default().to_owned();
+                let ttl_ms = if grant_id == "grant-stall-a" {
+                    let hit = hits_srv.fetch_add(1, Ordering::SeqCst);
+                    if hit == 1 {
+                        stall_started_srv.notify_waiters();
+                        sleep(Duration::from_millis(600)).await;
+                        stall_done_srv.store(true, Ordering::SeqCst);
+                    }
+                    800u64
+                } else {
+                    30_000u64
+                };
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64;
+                let resp = RedeemedCredential {
+                    ok: Some(true),
+                    schema: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+                    grant_id: Some(grant_id),
+                    device_uid: req["device_uid"].as_str().map(str::to_owned),
+                    endpoint: req["endpoint"].as_str().map(str::to_owned),
+                    expires_at: None,
+                    username: Some("synth".into()),
+                    password: Some("synth".into()),
+                    token: None,
+                    client_cert_ref: None,
+                    tls_server_name: Some("localhost".into()),
+                    verify_tls: Some(true),
+                    client_cert_pem: None,
+                    client_key_pem: None,
+                    ca_pem: None,
+                    expires_at_unix_ms: now_ms + ttl_ms,
+                    ttl_ms: Some(ttl_ms),
+                    revoked: false,
+                    error: None,
+                };
+                if let Some(reply) = msg.reply {
+                    let _ = responder_client
+                        .publish(reply, serde_json::to_vec(&resp).unwrap().into())
+                        .await;
+                }
+            }
+        });
+
+        let make_target = |dev: &str, ep: &str, ca: &str, grant: &str| DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
+            revision: 1,
+            pool_id: "pool-s".into(),
+            partition_id: "default".into(),
+            device_uid: dev.into(),
+            connection_mode: TargetConnectMode::DialIn,
+            endpoint: ep.into(),
+            server_name: Some("localhost".into()),
+            tunnel_target_id: None,
+            tls: Some(TlsSpec {
+                mode: "verify_ca".into(),
+                ca_pem: Some(ca.into()),
+                ca_pem_ref: None,
+                require_alpn_h2: true,
+            }),
+            ca_pem: None,
+            profile: DesiredProfile {
+                max_points: Some(1),
+                max_bytes: Some(4096),
+                max_age_ms: Some(50),
+                ..DesiredProfile::default()
+            },
+            block_id: None,
+            enabled: true,
+            credential_grant: Some(CredentialGrantRef {
+                grant_id: grant.into(),
+                secret_ref: Some("cred:s".into()),
+                purpose: Some("gnmi_subscribe".into()),
+                expires_at: None,
+            }),
+        };
+        desired_kv
+            .put(
+                "pool.pool-s.target.a",
+                serde_json::to_vec(&make_target(
+                    "sr:stall-a",
+                    &peer_a.addr.to_string(),
+                    &peer_a.ca_pem,
+                    "grant-stall-a",
+                ))?
+                .into(),
+            )
+            .await?;
+        desired_kv
+            .put(
+                "pool.pool-s.target.b",
+                serde_json::to_vec(&make_target(
+                    "sr:stall-b",
+                    &peer_b.addr.to_string(),
+                    &peer_b.ca_pem,
+                    "grant-stall-b",
+                ))?
+                .into(),
+            )
+            .await?;
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let shutdown_ctrl = shutdown_tx.clone();
+        let cfg = DaemonConfig {
+            pool_id: "pool-s".into(),
+            replica_id: "rep-s".into(),
+            nats_url: format!("nats://{}", broker.addr),
+            workers: 1,
+            lease_ttl: Duration::from_secs(10),
+            lease_renew_interval: Duration::from_secs(2),
+            shutdown_drain_timeout: Duration::from_secs(3),
+            self_telemetry_interval: Duration::from_secs(60),
+            ..DaemonConfig::default()
+        };
+        let daemon_handle = std::thread::spawn(move || {
+            CollectorDaemon::run_with_shutdown(cfg, shutdown_tx, shutdown_rx)
+        });
+
+        let make_update = |iface: &str, val: u64| {
+            use serviceradar_gnmi_collector::gnmi::{
+                Notification, Path, PathElem, TypedValue, Update,
+                subscribe_response::Response as Body, typed_value::Value,
+            };
+            Body::Update(Notification {
+                timestamp: (1_800_000_000_000_000_000u64 + val * 1_000_000) as i64,
+                update: vec![Update {
+                    path: Some(Path {
+                        origin: "openconfig".into(),
+                        elem: vec![
+                            PathElem {
+                                name: "interfaces".into(),
+                                ..Default::default()
+                            },
+                            PathElem {
+                                name: "interface".into(),
+                                key: [("name".into(), iface.into())].into_iter().collect(),
+                            },
+                            PathElem {
+                                name: "state".into(),
+                                ..Default::default()
+                            },
+                            PathElem {
+                                name: "counters".into(),
+                                ..Default::default()
+                            },
+                            PathElem {
+                                name: "in-octets".into(),
+                                ..Default::default()
+                            },
+                        ],
+                        ..Default::default()
+                    }),
+                    val: Some(TypedValue {
+                        value: Some(Value::UintVal(val)),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+
+        // Wait until both targets have subscribed.
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if peer_a.subscribe_calls.load(Ordering::SeqCst) >= 1
+                    && peer_b.subscribe_calls.load(Ordering::SeqCst) >= 1
+                {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await??;
+
+        // Wait until target A enters its 600ms mid-stream renewal stall.
+        let _ = tx_a.send(make_update("eth0", 1));
+        stall_started.notified().await;
+        let baseline_msgs = metrics_stream.info().await?.state.messages;
+        assert!(!stall_done.load(Ordering::SeqCst));
+
+        // While target A's renewal is stalled, sibling target B must publish and receive PubAcks promptly.
+        for seq in 1..=3u64 {
+            let _ = tx_b.send(make_update("eth1", seq));
+        }
+        timeout(Duration::from_millis(400), async {
+            loop {
+                let msgs = metrics_stream.info().await?.state.messages;
+                if msgs >= baseline_msgs + 3 {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .context("sibling target B stalled behind target A credential renewal")??;
+        assert!(
+            !stall_done.load(Ordering::SeqCst),
+            "target B PubAcks must complete BEFORE target A's 600ms renewal stall ends"
+        );
+
+        let _ = shutdown_ctrl.send(true);
+        let _ = tokio::task::spawn_blocking(move || daemon_handle.join()).await?;
         redeem_task.abort();
         Ok(())
     })

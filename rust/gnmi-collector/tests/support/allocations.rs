@@ -10,15 +10,26 @@ use std::{
 
 thread_local! {
     static REQUESTS: Cell<u64> = const { Cell::new(0) };
+    static DEALLOCS: Cell<u64> = const { Cell::new(0) };
+    static BYTES_ALLOCATED: Cell<usize> = const { Cell::new(0) };
 }
 
 pub fn count() -> u64 {
     REQUESTS.get()
 }
 
-fn record() {
+pub fn dealloc_count() -> u64 {
+    DEALLOCS.get()
+}
+
+pub fn bytes_allocated() -> usize {
+    BYTES_ALLOCATED.get()
+}
+
+fn record(size: usize) {
     // Allocator callbacks cannot unwind, even during thread teardown.
     let _ = REQUESTS.try_with(|n| n.set(n.get().wrapping_add(1)));
+    let _ = BYTES_ALLOCATED.try_with(|b| b.set(b.get().wrapping_add(size)));
 }
 
 #[global_allocator]
@@ -30,24 +41,25 @@ struct Counting;
 // const-initialized, destructor-free thread local storage and never allocates.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record();
+        record(layout.size());
         // SAFETY: The caller supplies a valid nonzero allocation layout.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record();
+        record(layout.size());
         // SAFETY: Same layout contract as alloc, with zeroing provided by System.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        record();
+        record(size);
         // SAFETY: System owns the original block and the caller supplies a valid size.
         unsafe { System.realloc(ptr, layout, size) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = DEALLOCS.try_with(|n| n.set(n.get().wrapping_add(1)));
         // SAFETY: System allocated the block with this layout.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -286,4 +298,60 @@ fn warmed_compiled_ai_fabric_and_optics_need_no_heap_allocations() {
 
     let batch = MetricBatch::decode(&out[..]).unwrap();
     assert_eq!(batch.metrics.len(), 2);
+}
+
+#[test]
+fn ai_fabric_full_batch_builder_ram_is_bounded_to_max_bytes() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, ProfilePreset,
+        batch::{BatchBuilder, BatchConfig, Route},
+    };
+    use std::time::Duration;
+
+    let compiled =
+        CompiledProfile::from_preset(ProfilePreset::AiFabricFull, Duration::from_secs(10)).unwrap();
+    let route = Route::new("rack.a", "reader+1", "device/7").unwrap();
+    let cfg = BatchConfig {
+        max_points: 256,
+        max_bytes: 256 * 1024,
+        max_age: Duration::from_millis(100),
+    };
+    let before = bytes_allocated();
+    let builder = BatchBuilder::for_compiled_profile(&route, cfg, compiled.active_mask);
+    let used = bytes_allocated().saturating_sub(before);
+    drop(builder);
+    assert!(
+        used <= cfg.max_bytes + 16 * 1024,
+        "AiFabricFull BatchBuilder allocated {used} bytes (expected <= {})",
+        cfg.max_bytes + 16 * 1024
+    );
+}
+
+#[test]
+fn promoted_buffer_freeze_recycle_performs_zero_allocs_and_frees() {
+    use bytes::BufMut;
+    use serviceradar_gnmi_collector::config::alloc_promoted_buf;
+
+    let mut buf = alloc_promoted_buf(4096);
+    let before_allocs = count();
+    let before_deallocs = dealloc_count();
+    for i in 0..100u8 {
+        buf.put_slice(&[i; 128]);
+        let frozen = buf.freeze();
+        assert_eq!(frozen.len(), 128);
+        buf = frozen
+            .try_into_mut()
+            .expect("promoted buffer must stay uniquely owned");
+        buf.clear();
+    }
+    assert_eq!(
+        count(),
+        before_allocs,
+        "freeze -> try_into_mut cycle allocated heap memory"
+    );
+    assert_eq!(
+        dealloc_count(),
+        before_deallocs,
+        "freeze -> try_into_mut cycle freed heap memory"
+    );
 }
