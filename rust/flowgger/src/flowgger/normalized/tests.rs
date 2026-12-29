@@ -239,10 +239,9 @@ fn syslog_hostname_is_preserved_in_resource_attributes_unless_missing_or_set() {
         );
     }
 
-    // Ruled path preserves existing resource_attributes host.name / host_name without overwriting.
-    for (existing_key, existing_val) in [
-        ("host.name", "core01.example.com"),
-        ("host_name", "core02.example.com"),
+    for (existing_key, existing_val, expected_host_dot) in [
+        ("host.name", "core01.example.com", "core01.example.com"),
+        ("host_name", "core02.example.com", "host01.example.com"),
     ] {
         let rule = active(&[(
             "res".to_owned(),
@@ -261,9 +260,12 @@ fn syslog_hostname_is_preserved_in_resource_attributes_unless_missing_or_set() {
             resource_attribute(&req, existing_key),
             Some(&otlp::any_value::Value::String(existing_val.to_owned()))
         );
-        if existing_key != "host.name" {
-            assert_eq!(resource_attribute(&req, "host.name"), None);
-        }
+        assert_eq!(
+            resource_attribute(&req, "host.name"),
+            Some(&otlp::any_value::Value::String(
+                expected_host_dot.to_owned()
+            ))
+        );
     }
 }
 

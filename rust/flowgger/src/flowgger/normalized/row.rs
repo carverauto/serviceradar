@@ -202,12 +202,10 @@ fn fallback_resource_host<'a>(
     resource_attributes: Option<&Json>,
 ) -> Option<&'a str> {
     let has_resource_host = resource_attributes.is_some_and(|attributes| {
-        ["host.name", "host_name"].into_iter().any(|key| {
-            attributes
-                .get(key)
-                .and_then(text)
-                .is_some_and(|value| !value.trim().is_empty())
-        })
+        attributes
+            .get("host.name")
+            .and_then(text)
+            .is_some_and(|value| !value.trim().is_empty())
     });
     if has_resource_host {
         return None;

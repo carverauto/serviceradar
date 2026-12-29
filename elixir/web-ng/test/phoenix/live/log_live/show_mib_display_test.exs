@@ -256,21 +256,30 @@ defmodule ServiceRadarWebNGWeb.LogLive.ShowMibDisplayTest do
     assert is_map(row["attributes"]["snmp"]["catalog"])
   end
 
-  test "DeviceLive.QueryData.logs_queries emits source and service_name queries for hostnames" do
+  test "DeviceLive.QueryData.logs_queries emits service_name only for non-IP hostnames" do
+    device_row = %{
+      "ip" => "192.0.2.10",
+      "hostname" => "switch01.example.com",
+      "name" => "dns"
+    }
+
+    hostnames = QueryData.device_hostnames(device_row)
+
     queries =
-      QueryData.logs_queries("dev-synth-01", [
-        "192.0.2.10",
-        "switch01.example.com",
-        "switch01.example.com",
-        "   ",
-        ""
-      ])
+      QueryData.logs_queries(
+        "dev-synth-01",
+        ["192.0.2.10", "switch01.example.com", "dns", "switch01.example.com", "   ", ""],
+        hostnames ++ ["192.0.2.10", "switch01.example.com", "   ", ""]
+      )
 
     assert queries == [
              ~s(in:logs device_id:"dev-synth-01" time:last_24h sort:timestamp:desc),
              ~s(in:logs source_ip:"192.0.2.10" time:last_24h sort:timestamp:desc),
              ~s(in:logs source:"switch01.example.com" time:last_24h sort:timestamp:desc),
+             ~s(in:logs source:"dns" time:last_24h sort:timestamp:desc),
              ~s(in:logs service_name:"switch01.example.com" time:last_24h sort:timestamp:desc)
            ]
+
+    assert QueryData.device_hostnames(%{"hostname" => "192.0.2.10", "name" => "dns"}) == []
   end
 end

@@ -507,7 +507,7 @@ fn json_log_preserves_host_in_resource_attributes_without_changing_service_prece
             None,
         ),
         (
-            "existing resource_attributes host_name prevents overwriting with host.name",
+            "existing resource_attributes host_name is retained while populating host.name",
             serde_json::json!({
                 "source": "syslog",
                 "source_ip": "192.0.2.10",
@@ -519,8 +519,103 @@ fn json_log_preserves_host_in_resource_attributes_without_changing_service_prece
                 "body": "keep existing host_name"
             }),
             "net-daemon",
-            None,
+            Some("switch01.example.com"),
             Some("core02.example.com"),
+        ),
+        (
+            "empty host falls back to valid hostname",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "",
+                "hostname": "switch01.example.com",
+                "application_name": "net-daemon",
+                "body": "empty host fallback"
+            }),
+            "net-daemon",
+            Some("switch01.example.com"),
+            None,
+        ),
+        (
+            "sentinel host '-' falls back to valid hostname",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "-",
+                "hostname": "switch01.example.com",
+                "application_name": "net-daemon",
+                "body": "dash sentinel fallback"
+            }),
+            "net-daemon",
+            Some("switch01.example.com"),
+            None,
+        ),
+        (
+            "sentinel host 'unknown' falls back to valid hostname",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "unknown",
+                "hostname": "switch02.example.com",
+                "application_name": "net-daemon",
+                "body": "unknown sentinel fallback"
+            }),
+            "net-daemon",
+            Some("switch02.example.com"),
+            None,
+        ),
+        (
+            "empty host and hostname omit resource_attributes host.name",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "",
+                "hostname": "",
+                "application_name": "net-daemon",
+                "body": "empty hostname"
+            }),
+            "net-daemon",
+            None,
+            None,
+        ),
+        (
+            "whitespace-only hostname omits resource_attributes host.name",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "hostname": "   ",
+                "application_name": "net-daemon",
+                "body": "whitespace hostname"
+            }),
+            "net-daemon",
+            None,
+            None,
+        ),
+        (
+            "sentinel '-' hostname omits resource_attributes host.name",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "host": "-",
+                "application_name": "net-daemon",
+                "body": "dash sentinel hostname"
+            }),
+            "net-daemon",
+            None,
+            None,
+        ),
+        (
+            "sentinel 'unknown' hostname omits resource_attributes host.name",
+            serde_json::json!({
+                "source": "syslog",
+                "source_ip": "192.0.2.10",
+                "hostname": "unknown",
+                "application_name": "net-daemon",
+                "body": "unknown sentinel hostname"
+            }),
+            "net-daemon",
+            None,
+            None,
         ),
     ];
 

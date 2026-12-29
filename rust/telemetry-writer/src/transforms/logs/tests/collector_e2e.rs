@@ -215,4 +215,38 @@ listen_addr = "127.0.0.1:0"
         assert_eq!(row["attributes"]["_syslog_timestamp_fallback"], true);
         assert_eq!(row["attributes"]["_remote_addr"], "site-east:127.0.0.1");
     }
+
+    let mut next_seq = 2u64;
+    let blank_row = timeout(Duration::from_secs(12), async {
+        loop {
+            if let Some(status) = receiver.0.try_wait().unwrap() {
+                panic!("log collector exited before publishing blank-host record: {status}");
+            }
+            sender
+                .send_to(
+                    b"<134>1 2001-01-01T00:00:00Z - net-test 12 - - blank host syslog record",
+                    address,
+                )
+                .unwrap();
+            sleep(Duration::from_millis(80)).await;
+            while let Ok(raw) = stream.get_raw_message(next_seq).await {
+                next_seq += 1;
+                let mut m = msg(raw.subject.as_str(), &raw.payload);
+                m.log_schema = raw.headers.get("Sr-Log-Schema").map(|v| v.as_str());
+                let mut sinks = ndjson_sinks();
+                assert_eq!(run(&m, &mut sinks), TransformOutcome::Stored);
+                if let Some(row) = rows(&sinks, TableId::Logs)
+                    .into_iter()
+                    .find(|r| r["body"] == "blank host syslog record")
+                {
+                    return row;
+                }
+            }
+        }
+    })
+    .await
+    .expect("no blank-host syslog batch arrived in events");
+    assert_eq!(blank_row["source_ip"], "127.0.0.1");
+    assert_eq!(blank_row["service_name"], "net-test");
+    assert_eq!(blank_row["resource_attributes"].get("host.name"), None);
 }

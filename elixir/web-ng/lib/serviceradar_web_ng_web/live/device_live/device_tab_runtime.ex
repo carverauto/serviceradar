@@ -325,9 +325,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
       logs_limit = Keyword.fetch!(opts, :logs_limit)
 
       identities = device_log_identities(socket)
+      hostnames = device_log_hostnames(socket)
 
       start_async(socket, {:device_logs, uid, request_ref}, fn ->
-        QueryData.load_logs(srql_module, uid, scope, cursor, logs_limit, identities)
+        QueryData.load_logs(srql_module, uid, scope, cursor, logs_limit, identities, hostnames)
       end)
     else
       socket
@@ -518,9 +519,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     end
   end
 
+  defp device_log_row(socket) do
+    results = socket.assigns[:results] || []
+    Map.get(socket.assigns, :device_row) || List.first(results)
+  end
+
   defp device_log_identities(socket) do
     results = socket.assigns[:results] || []
-    row = Map.get(socket.assigns, :device_row) || List.first(results)
-    SnmpTrapData.device_identities(get_device_ip(results), row)
+    SnmpTrapData.device_identities(get_device_ip(results), device_log_row(socket))
+  end
+
+  defp device_log_hostnames(socket) do
+    socket |> device_log_row() |> QueryData.device_hostnames()
   end
 end

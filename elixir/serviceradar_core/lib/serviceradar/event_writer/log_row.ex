@@ -317,12 +317,10 @@ defmodule ServiceRadar.EventWriter.LogRow do
   defp maybe_put_host_name(resource_attributes, record) do
     has_host =
       is_map(resource_attributes) and
-        Enum.any?(["host.name", "host_name"], fn key ->
-          case text(resource_attributes[key]) do
-            value when is_binary(value) -> String.trim(value) != ""
-            _ -> false
-          end
-        end)
+        case text(resource_attributes["host.name"]) do
+          value when is_binary(value) -> String.trim(value) != ""
+          _ -> false
+        end
 
     if has_host do
       resource_attributes

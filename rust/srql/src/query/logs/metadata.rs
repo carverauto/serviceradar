@@ -67,7 +67,7 @@ pub(super) fn apply_metadata_identity_filter<'a>(
 
     let clause = clauses.join(" OR ");
     let sql_clause = if negate {
-        format!("NOT ({clause})")
+        format!("NOT COALESCE(({clause}), FALSE)")
     } else {
         format!("({clause})")
     };
@@ -131,6 +131,13 @@ fn device_inventory_identity_clause(value: &str) -> String {
            AND di.identifier_type IN ('ip', 'hostname') \
            AND di.identifier_value IS NOT NULL"
     );
+    let hostname_identifiers = format!(
+        "SELECT di.identifier_value \
+         FROM platform.device_identifiers AS di \
+         WHERE di.device_id = {device_value} \
+           AND di.identifier_type = 'hostname' \
+           AND di.identifier_value IS NOT NULL"
+    );
     let host_name = "CASE WHEN left(btrim(COALESCE(logs.resource_attributes, '')), 1) = '{' \
                      THEN (logs.resource_attributes::jsonb)->>'host.name' END";
 
@@ -145,12 +152,10 @@ fn device_inventory_identity_clause(value: &str) -> String {
          OR logs.service_name IN ({hostname_sub}) \
          OR {host_name} IN ({hostname_sub}) \
          OR logs.source IN ({name_sub}) \
-         OR logs.service_name IN ({name_sub}) \
-         OR {host_name} IN ({name_sub}) \
          OR logs.source_ip IN ({identifiers}) \
          OR logs.source IN ({identifiers}) \
-         OR logs.service_name IN ({identifiers}) \
-         OR {host_name} IN ({identifiers}) \
+         OR logs.service_name IN ({hostname_identifiers}) \
+         OR {host_name} IN ({hostname_identifiers}) \
          OR logs.source_ip IN (\
            SELECT unnest(di_if.ip_addresses) \
            FROM platform.discovered_interfaces AS di_if \
@@ -192,15 +197,33 @@ mod tests {
 
         let (sql, _params) = to_sql_and_params(&plan).expect("sql should generate");
 
+        let host_name = "CASE WHEN left(btrim(COALESCE(logs.resource_attributes, '')), 1) = '{' THEN (logs.resource_attributes::jsonb)->>'host.name' END";
         assert!(sql.contains("logs.source_ip IN ("), "{sql}");
-        assert!(sql.contains("logs.source IN ("), "{sql}");
-        assert!(sql.contains("logs.service_name IN ("), "{sql}");
+        assert!(sql.contains("logs.source IN (SELECT d.name FROM"), "{sql}");
+        assert!(sql.contains("logs.service_name IN (SELECT d.hostname FROM"), "{sql}");
         assert!(
-            sql.contains(
-                "CASE WHEN left(btrim(COALESCE(logs.resource_attributes, '')), 1) = '{' THEN (logs.resource_attributes::jsonb)->>'host.name' END IN ("
-            ),
+            sql.contains(&format!("{host_name} IN (SELECT d.hostname FROM")),
             "{sql}"
         );
+        assert!(!sql.contains("logs.service_name IN (SELECT d.name FROM"), "{sql}");
+        assert!(
+            !sql.contains(&format!("{host_name} IN (SELECT d.name FROM")),
+            "{sql}"
+        );
+        for column in ["logs.service_name", host_name] {
+            assert!(
+                sql.contains(&format!(
+                    "{column} IN (SELECT di.identifier_value FROM platform.device_identifiers AS di WHERE di.device_id = 'sr:test-uid' AND di.identifier_type = 'hostname' AND di.identifier_value IS NOT NULL)"
+                )),
+                "{column}: {sql}"
+            );
+            assert!(
+                !sql.contains(&format!(
+                    "{column} IN (SELECT di.identifier_value FROM platform.device_identifiers AS di WHERE di.device_id = 'sr:test-uid' AND di.identifier_type IN ('ip', 'hostname')"
+                )),
+                "{column}: {sql}"
+            );
+        }
         assert!(sql.contains("platform.ocsf_devices"), "{sql}");
         assert!(sql.contains("platform.device_identifiers"), "{sql}");
         assert!(sql.contains("platform.discovered_interfaces"), "{sql}");
@@ -208,6 +231,20 @@ mod tests {
         // time window and timed out; the replacements must stay uncorrelated.
         assert!(!sql.contains("EXISTS ("), "{sql}");
         assert!(!sql.contains("CROSS JOIN LATERAL"), "{sql}");
+    }
+
+    #[test]
+    fn device_id_not_eq_coalesces_nullable_arms_to_false_before_negation() {
+        let plan = data_plan(vec![scalar_filter(
+            "device_id",
+            FilterOp::NotEq,
+            "sr:test-uid",
+        )]);
+
+        let (sql, _params) = to_sql_and_params(&plan).expect("sql should generate");
+
+        assert!(sql.contains("NOT COALESCE((logs.source_ip IN ("), "{sql}");
+        assert!(sql.contains("), FALSE)"), "{sql}");
     }
 
     #[test]

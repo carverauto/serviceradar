@@ -150,17 +150,15 @@ pub(super) fn transform_json_log(
             .and_then(json_scalar_text)
     })
     .filter(|s| !s.is_empty());
-    let has_resource_host = ["host.name", "host_name"].into_iter().any(|key| {
-        resource_attrs
-            .get(key)
-            .and_then(json_scalar_text)
-            .is_some_and(|s| !s.trim().is_empty())
-    });
+    let has_resource_host = resource_attrs
+        .get("host.name")
+        .and_then(json_scalar_text)
+        .is_some_and(|s| !s.trim().is_empty());
     if !has_resource_host
         && let Some(host) = ["host", "hostname"].into_iter().find_map(|key| {
             obj.get(key)
                 .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
+                .filter(|s| !matches!(s.trim(), "" | "-" | "unknown"))
         })
     {
         resource_attrs.insert("host.name".to_owned(), Value::String(host.to_owned()));

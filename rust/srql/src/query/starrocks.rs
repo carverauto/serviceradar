@@ -1341,6 +1341,9 @@ fn logs_device_identity_filter_sql(filter: &Filter) -> Result<String> {
             let identifiers = format!(
                 "SELECT di.identifier_value FROM {CNPG_CATALOG}.device_identifiers di WHERE di.device_id = {uid} AND di.identifier_type IN ('ip', 'hostname') AND di.identifier_value IS NOT NULL"
             );
+            let hostname_identifiers = format!(
+                "SELECT di.identifier_value FROM {CNPG_CATALOG}.device_identifiers di WHERE di.device_id = {uid} AND di.identifier_type = 'hostname' AND di.identifier_value IS NOT NULL"
+            );
             let interface_addresses = format!(
                 "SELECT ia.ip FROM {CNPG_CATALOG}.device_interface_addresses_catalog ia WHERE ia.device_id = {uid}"
             );
@@ -1349,14 +1352,19 @@ fn logs_device_identity_filter_sql(filter: &Filter) -> Result<String> {
             );
             let host_name = "get_json_string(resource_attributes, '$.\"host.name\"')";
             format!(
-                "source_ip IN ({ip}) OR source IN ({ip}) OR source IN ({hostname}) OR service_name IN ({hostname}) OR {host_name} IN ({hostname}) OR source IN ({name}) OR service_name IN ({name}) OR {host_name} IN ({name}) OR source_ip IN ({identifiers}) OR source IN ({identifiers}) OR service_name IN ({identifiers}) OR {host_name} IN ({identifiers}) OR source_ip IN ({interface_addresses}) OR source_ip IN ({interface_device_ip})",
+                "source_ip IN ({ip}) OR source IN ({ip}) OR source IN ({hostname}) OR service_name IN ({hostname}) OR {host_name} IN ({hostname}) OR source IN ({name}) OR source_ip IN ({identifiers}) OR source IN ({identifiers}) OR service_name IN ({hostname_identifiers}) OR {host_name} IN ({hostname_identifiers}) OR source_ip IN ({interface_addresses}) OR source_ip IN ({interface_device_ip})",
                 ip = device("ip"),
                 hostname = device("hostname"),
                 name = device("name"),
             )
         })
         .collect();
-    Ok(any_of(clauses, negate))
+    let clause = any_of(clauses, false);
+    Ok(if negate {
+        format!("NOT COALESCE({clause}, FALSE)")
+    } else {
+        clause
+    })
 }
 
 /// `source_device_uid:`, `gateway_id:` and `agent_id:` on logs name an identity
@@ -6883,15 +6891,29 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "{sql}"
         );
         assert!(sql.contains("source IN (SELECT d.name FROM"), "{sql}");
-        assert!(sql.contains("service_name IN (SELECT d.name FROM"), "{sql}");
+        assert!(!sql.contains("service_name IN (SELECT d.name FROM"), "{sql}");
         assert!(
-            sql.contains(&format!("{host_name} IN (SELECT d.name FROM")),
+            !sql.contains(&format!("{host_name} IN (SELECT d.name FROM")),
             "{sql}"
         );
-        for column in ["source_ip", "source", "service_name", host_name] {
+        for column in ["source_ip", "source"] {
             assert!(
                 sql.contains(&format!(
                     "{column} IN (SELECT di.identifier_value FROM cnpg_platform.platform.device_identifiers di WHERE di.device_id = 'sr:device-0001' AND di.identifier_type IN ('ip', 'hostname') AND di.identifier_value IS NOT NULL)"
+                )),
+                "{column}: {sql}"
+            );
+        }
+        for column in ["service_name", host_name] {
+            assert!(
+                sql.contains(&format!(
+                    "{column} IN (SELECT di.identifier_value FROM cnpg_platform.platform.device_identifiers di WHERE di.device_id = 'sr:device-0001' AND di.identifier_type = 'hostname' AND di.identifier_value IS NOT NULL)"
+                )),
+                "{column}: {sql}"
+            );
+            assert!(
+                !sql.contains(&format!(
+                    "{column} IN (SELECT di.identifier_value FROM cnpg_platform.platform.device_identifiers di WHERE di.device_id = 'sr:device-0001' AND di.identifier_type IN ('ip', 'hostname')"
                 )),
                 "{column}: {sql}"
             );
@@ -6921,10 +6943,11 @@ AND milliseconds_diff({home}, start_time) > 0)"
         )
         .expect("negated");
         assert!(
-            negated.sql.contains("AND NOT ((source_ip IN ("),
+            negated.sql.contains("AND NOT COALESCE(((source_ip IN ("),
             "{}",
             negated.sql
         );
+        assert!(negated.sql.contains(")), FALSE)"), "{}", negated.sql);
     }
 
     // CNPG finds these identities in the attribute text (query/logs/metadata.rs);
