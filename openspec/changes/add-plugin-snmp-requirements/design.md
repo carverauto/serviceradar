@@ -121,10 +121,9 @@ therefore ship collection on the path that already works without foreclosing B.
 
 - **Table/index correlation.** Two walked columns of one MIB table are declared
   independently; nothing states they join on index suffix. That is the
-  consumer plugin's open item 7.1.2 (`oid_index` currently rides through as
-  `interface_uid`, semantically wrong for a non-interface table). A plugin can
-  declare the walks now; downstream still re-derives the join, exactly as
-  today.
+  consumer plugin's open item 7.1.2. A plugin can declare the walks now.
+  Downstream consumers still derive the join from the
+  [agent's walk metadata](../../../go/pkg/agent/snmp/README.md#walk-mode).
 - **Derivation rules** (`port > 0 => running`, `used/total => pct`, Timeticks
   / 100). Genuinely valuable, but needs a new evaluation surface in the
   compiler *and* a datapoint shape to hold the result.

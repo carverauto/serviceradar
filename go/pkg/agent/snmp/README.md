@@ -87,9 +87,9 @@ buffers grow with the points actually held and are released on each drain
 
 ### Walk Mode
 
-An OID entry defaults to a single SNMP GET of one scalar instance. Tables cannot be
-collected that way - their row indices are not known ahead of time and shift between
-polls - so an entry can instead walk the subtree rooted at its OID:
+An OID entry defaults to a single SNMP GET of a scalar or a known table
+instance. If row indices are unknown or change between polls, walk the
+subtree rooted at the configured OID.
 
 ```json
 {
@@ -115,17 +115,22 @@ reported, with a warning naming the bound - a runaway table cannot stall the pol
 loop.
 
 The poller buffers each row as `<name>::index:<oid-suffix>`. The metric
-envelope keeps the full instance OID and raw walk suffix in point metadata.
-Join columns by device, table and complete suffix. Drive 3 and pool 3 belong
-to different tables, and sensor rows 4.2 and 4.20 are distinct.
+envelope keeps the full instance OID in `metadata.oid` and the complete
+suffix below the walk root in `metadata.oid_index`. GETs have no walk suffix.
+Join parallel column walks by device, table and complete suffix. Drive 3
+and pool 3 belong to different tables, and sensor rows 4.2 and 4.20 are distinct.
 
-For [IF-MIB](https://www.rfc-editor.org/rfc/rfc2863) ifTable and ifXTable
-instances the agent sets `if_index` and `interface_uid`. Other walked rows
-use the `oid_index` series tag. GETs have no walk suffix. Older agents put
-`index:<suffix>` in `interface_uid` for non-interface walks and could assign
-an interface number from an unrelated GET. Upgrading starts new series for
-affected metrics. Use the OID and index in metadata to find older readings.
-Existing interface counters keep their series.
+The agent sets `if_index` and `interface_uid` only when the full instance OID
+identifies a known [IF-MIB](https://www.rfc-editor.org/rfc/rfc2863) ifTable
+or ifXTable column with a single positive interface index. For example,
+walking ifEntry preserves the suffix `10.7` for ifInOctets.7 while keeping
+the series for interface 7. Other walked rows use the complete suffix
+as the `oid_index` series tag.
+
+Older agents put `index:<suffix>` in `interface_uid` for non-interface walks
+and could assign an interface number from an unrelated GET. Upgrading starts
+new series for affected metrics. Existing interface counters keep their series.
+Use the OID and index in metadata to find older readings.
 
 ### Logger Configuration
 
