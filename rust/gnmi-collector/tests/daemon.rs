@@ -23,8 +23,11 @@ use serviceradar_gnmi_collector::{
     CapabilitiesReport, CompiledProfile, Event, ProfilePreset, Subscription,
     client::probe_capabilities,
     credentials::{CREDENTIAL_REDEEM_SCHEMA_V1, CREDENTIAL_REDEEM_SUBJECT, RedeemedCredential},
-    desired::{DESIRED_SCHEMA_V1, DesiredProfile, DesiredTarget, TargetConnectMode},
-    dialout::{DialOutArrival, DialOutTlsConfig, run_dialout_listener},
+    desired::{
+        CredentialGrantRef, DESIRED_SCHEMA_V1, DesiredProfile, DesiredTarget, TargetConnectMode,
+        TlsSpec,
+    },
+    dialout::{DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, run_dialout_listener},
     grpctunnel::{
         Data, RegisterOp, Target, register_op::Registration, target::TargetOp,
         tunnel_client::TunnelClient,
@@ -34,7 +37,10 @@ use serviceradar_gnmi_collector::{
         block_for_device, block_lease_key,
     },
     ocsf::OCSF_EVENT_SUBJECT,
-    runtime::{CollectorDaemon, DaemonConfig, ProbeRequest, handle_probe_message, probe_subject},
+    runtime::{
+        CollectorDaemon, DaemonConfig, PROBE_REQUEST_SCHEMA_V1, ProbeRequest, handle_probe_message,
+        probe_subject,
+    },
 };
 use serviceradar_telemetry_writer::{
     DatasetId, MessageView, ScratchArena, SinkFormat, TableId, TableRowSink, TransformOutcome,
@@ -242,25 +248,44 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
 
         let target = peer::start_scenario(peer::Scenario::AiFabricFull).await?;
 
-        // Mock credential redemption responder with 400ms TTL (renews <= 200ms), revoking on 3rd call.
+        // Mock credential redemption responder validating Core C1 request shape and revoking on 4th call.
         let redeem_calls = Arc::new(AtomicUsize::new(0));
         let redeem_calls_srv = Arc::clone(&redeem_calls);
+        let saw_grant_2 = Arc::new(AtomicUsize::new(0));
+        let saw_grant_2_srv = Arc::clone(&saw_grant_2);
         let mut redeem_sub = broker.client.subscribe(CREDENTIAL_REDEEM_SUBJECT).await?;
         let nats_srv = broker.client.clone();
         let redeem_task = tokio::spawn(async move {
             while let Some(msg) = redeem_sub.next().await {
+                let req_json: serde_json::Value =
+                    serde_json::from_slice(&msg.payload).expect("valid redeem request JSON");
+                assert_eq!(req_json["component_id"], "collector-1");
+                assert_eq!(req_json["pool_id"], "pool-a");
+                assert_eq!(req_json["device_uid"], "device/ai-1");
+                if req_json["grant_id"] == "grant-ai-2" {
+                    saw_grant_2_srv.fetch_add(1, Ordering::SeqCst);
+                }
                 let count = redeem_calls_srv.fetch_add(1, Ordering::SeqCst) + 1;
                 let resp = RedeemedCredential {
-                    schema_version: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+                    ok: Some(count < 4),
+                    schema: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+                    grant_id: req_json["grant_id"].as_str().map(str::to_owned),
+                    device_uid: Some("device/ai-1".into()),
+                    endpoint: Some(req_json["endpoint"].as_str().unwrap_or_default().into()),
+                    expires_at: None,
                     username: Some("netops".into()),
                     password: Some("synthetic-secret-pw".into()),
                     token: None,
+                    client_cert_ref: None,
+                    tls_server_name: Some("localhost".into()),
+                    verify_tls: Some(true),
                     client_cert_pem: None,
                     client_key_pem: None,
                     ca_pem: None,
                     expires_at_unix_ms: 0,
                     ttl_ms: Some(400),
-                    revoked: count >= 3,
+                    revoked: count >= 4,
+                    error: None,
                 };
                 if let Some(reply) = msg.reply {
                     let _ = nats_srv
@@ -271,19 +296,26 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
         });
 
         let ca_pem = target.ca_pem.clone();
-        let desired = DesiredTarget {
-            schema_version: DESIRED_SCHEMA_V1.into(),
+        let mut desired = DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
             revision: 1,
             pool_id: "pool-a".into(),
-            partition: "rack.a".into(),
+            partition_id: "rack.a".into(),
             device_uid: "device/ai-1".into(),
+            connection_mode: TargetConnectMode::DialIn,
             endpoint: target.addr.to_string(),
-            tls_server_name: Some("localhost".into()),
-            ca_pem: Some(ca_pem),
-            mode: TargetConnectMode::DialIn,
-            enabled: true,
-            credential_grant: Some("grant-ai-1".into()),
+            server_name: Some("localhost".into()),
+            tunnel_target_id: None,
+            tls: Some(TlsSpec {
+                mode: "verified_tls".into(),
+                ca_pem_ref: Some("platform-trust-roots".into()),
+                ca_pem: Some(ca_pem),
+                require_alpn_h2: true,
+            }),
+            ca_pem: None,
             profile: DesiredProfile {
+                profile_id: Some("prof-1".into()),
+                name: Some("ai-fabric-full".into()),
                 preset: Some(ProfilePreset::AiFabricFull),
                 sample_interval_ms: Some(500),
                 max_points: Some(16),
@@ -291,6 +323,15 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
                 max_age_ms: Some(50),
                 ..Default::default()
             },
+            block_id: Some(block_for_device("device/ai-1")),
+            enabled: true,
+            credential_grant: Some(CredentialGrantRef {
+                grant_id: "grant-ai-1".into(),
+                secret_ref: Some("cred:synthetic-1".into()),
+                purpose: Some("gnmi_subscribe".into()),
+                expires_at: Some("2026-12-29T04:30:00Z".into()),
+                redeem_subject: Some(CREDENTIAL_REDEEM_SUBJECT.into()),
+            }),
         };
         desired_kv
             .put(
@@ -320,13 +361,43 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
             CollectorDaemon::run_with_shutdown(cfg, shutdown_tx, shutdown_rx)
         });
 
-        // Wait until metrics + proactive credential renewal + revocation event all complete.
+        // Wait for initial redemption + batch publication, then push a proactive KV grant renewal
+        // revision and ensure it is redeemed in memory without dropping the stream.
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if metrics_stream.info().await?.state.messages >= 1
+                    && redeem_calls.load(Ordering::SeqCst) >= 1
+                {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+
+        desired.revision = 2;
+        desired.credential_grant = Some(CredentialGrantRef {
+            grant_id: "grant-ai-2".into(),
+            secret_ref: Some("cred:synthetic-1".into()),
+            purpose: Some("gnmi_subscribe".into()),
+            expires_at: Some("2026-12-29T04:45:00Z".into()),
+            redeem_subject: Some(CREDENTIAL_REDEEM_SUBJECT.into()),
+        });
+        desired_kv
+            .put(
+                "pool.pool-a.target.device-ai-1",
+                serde_json::to_vec(&desired)?.into(),
+            )
+            .await?;
+
+        // Wait until metrics + proactive KV grant renewal + TTL revocation event all complete.
         timeout(Duration::from_secs(15), async {
             loop {
                 let m_count = metrics_stream.info().await?.state.messages;
                 let e_count = events_stream.info().await?.state.messages;
                 let redeems = redeem_calls.load(Ordering::SeqCst);
-                if m_count >= 1 && e_count >= 2 && redeems >= 3 {
+                let g2 = saw_grant_2.load(Ordering::SeqCst);
+                if m_count >= 1 && e_count >= 2 && redeems >= 4 && g2 >= 1 {
                     break Ok::<_, anyhow::Error>(());
                 }
                 sleep(Duration::from_millis(50)).await;
@@ -387,6 +458,14 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
             if let Ok(raw) = events_stream.get_raw_message(seq).await {
                 assert_eq!(raw.subject.as_str(), OCSF_EVENT_SUBJECT);
                 let val: serde_json::Value = serde_json::from_slice(&raw.payload)?;
+                let parsed_id = uuid::Uuid::parse_str(val["id"].as_str().unwrap())?;
+                assert_eq!(parsed_id.get_version_num(), 7, "OCSF id must be UUIDv7");
+                assert_eq!(val["log_provider"], "gnmi-collector");
+                assert!(val["severity"].as_str().is_some_and(|s| !s.is_empty()));
+                assert!(
+                    val["observables"].as_array().is_some_and(|a| !a.is_empty()),
+                    "OCSF event must include observables"
+                );
                 if val["class_uid"] == 4001 {
                     saw_4001 = true;
                 }
@@ -482,9 +561,9 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
             Duration::from_secs(5),
         )
         .await?;
-        assert!(report.compatible);
-        assert!(report.proto_supported);
-        assert!(report.openconfig_interfaces);
+        assert!(report.supported);
+        assert!(report.has_proto);
+        assert!(report.openconfig_interfaces_supported);
         assert!(report.openconfig_qos);
         assert!(report.openconfig_platform_transceiver);
         assert!(report.wjh_supported);
@@ -500,8 +579,12 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
             Duration::from_secs(5),
         )
         .await?;
-        assert!(!bad_report.compatible);
-        assert!(!bad_report.proto_supported);
+        assert!(!bad_report.supported);
+        assert!(!bad_report.has_proto);
+        assert_eq!(
+            bad_report.error_code.as_deref(),
+            Some("incompatible_capabilities")
+        );
 
         // NATS responder on serviceradar.control.gnmi.probe.<pool_id>.
         let cfg = DaemonConfig {
@@ -512,19 +595,24 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
         let mut sub = broker.client.subscribe(probe_subject("pool-p")).await?;
         let srv_client = broker.client.clone();
         let srv = tokio::spawn(async move {
-            if let Some(msg) = sub.next().await {
-                handle_probe_message(&cfg, &srv_client, &msg.payload, msg.reply).await;
+            for _ in 0..2 {
+                if let Some(msg) = sub.next().await {
+                    handle_probe_message(&cfg, &srv_client, &msg.payload, msg.reply).await;
+                }
             }
         });
 
-        let ca_pem = good.ca_pem.clone();
         let req = ProbeRequest {
-            target_addr: good.addr.to_string(),
+            schema: Some(PROBE_REQUEST_SCHEMA_V1.into()),
+            pool_id: Some("pool-p".into()),
+            endpoint: good.addr.to_string(),
+            device_uid: Some("switch/probe-1".into()),
+            tls_mode: Some("verified_tls".into()),
             server_name: Some("localhost".into()),
-            ca_pem: Some(ca_pem),
+            credential_grant_id: None,
+            ca_pem: Some(good.ca_pem.clone()),
             client_cert_pem: None,
             client_key_pem: None,
-            device_uid: Some("switch/probe-1".into()),
             timeout_ms: Some(5000),
         };
         let reply = broker
@@ -532,16 +620,57 @@ async fn unary_capabilities_probe_and_nats_responder_emits_ocsf_6007() -> Result
             .request(probe_subject("pool-p"), serde_json::to_vec(&req)?.into())
             .await?;
         let decoded: CapabilitiesReport = serde_json::from_slice(&reply.payload)?;
-        assert!(decoded.compatible);
+        assert!(decoded.supported);
         assert!(decoded.wjh_supported);
+
+        let bad_req = ProbeRequest {
+            schema: Some(PROBE_REQUEST_SCHEMA_V1.into()),
+            pool_id: Some("pool-p".into()),
+            endpoint: bad.addr.to_string(),
+            device_uid: Some("switch/probe-bad".into()),
+            tls_mode: Some("verified_tls".into()),
+            server_name: Some("localhost".into()),
+            credential_grant_id: None,
+            ca_pem: Some(bad.ca_pem.clone()),
+            client_cert_pem: None,
+            client_key_pem: None,
+            timeout_ms: Some(5000),
+        };
+        let bad_reply = broker
+            .client
+            .request(
+                probe_subject("pool-p"),
+                serde_json::to_vec(&bad_req)?.into(),
+            )
+            .await?;
+        let bad_decoded: CapabilitiesReport = serde_json::from_slice(&bad_reply.payload)?;
+        assert!(!bad_decoded.supported);
         srv.await?;
 
-        // Verify OCSF 6007 event was published to events.ocsf.gnmi.v1 and accepted by telemetry-writer.
+        // Verify OCSF 600702 (Completed) & 600706 (Error) events with UUIDv7, observables, and gnmi-capabilities log_provider.
         let raw = events_stream.get_raw_message(1).await?;
         assert_eq!(raw.subject.as_str(), OCSF_EVENT_SUBJECT);
         let ev: serde_json::Value = serde_json::from_slice(&raw.payload)?;
         assert_eq!(ev["class_uid"], 6007);
         assert_eq!(ev["category_uid"], 6);
+        assert_eq!(ev["activity_id"], 2);
+        assert_eq!(ev["type_uid"], 600702);
+        assert_eq!(ev["log_provider"], "gnmi-capabilities");
+        assert_eq!(ev["severity"], "Informational");
+        assert_eq!(
+            uuid::Uuid::parse_str(ev["id"].as_str().unwrap())?.get_version_num(),
+            7
+        );
+        assert!(ev["observables"].as_array().is_some_and(|a| !a.is_empty()));
+
+        let raw2 = events_stream.get_raw_message(2).await?;
+        let ev2: serde_json::Value = serde_json::from_slice(&raw2.payload)?;
+        assert_eq!(ev2["class_uid"], 6007);
+        assert_eq!(ev2["category_uid"], 6);
+        assert_eq!(ev2["activity_id"], 6);
+        assert_eq!(ev2["type_uid"], 600706);
+        assert_eq!(ev2["log_provider"], "gnmi-capabilities");
+        assert_eq!(ev2["severity"], "Medium");
         let reg = SnapshotRegistry::new();
         let ctx = serviceradar_telemetry_writer::transforms::TransformContext {
             snapshots: &reg,
@@ -621,13 +750,41 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
 
         let listener_addr = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
         let lease_mask = Arc::new(LeaseOwnershipMask::new());
+        let target_index = Arc::new(DialOutTargetIndex::new());
         let (worker_tx, mut worker_rx) = mpsc::channel::<DialOutArrival>(16);
         let (stop_tx, stop_rx) = watch::channel(false);
+
+        let dev_uid = "sr:synthetic-dialout-01";
+        let tunnel_target_id = "leaf01.tunnel.example.com";
+        let block = block_for_device(dev_uid);
+
+        let dialout_desired = DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
+            revision: 1,
+            pool_id: "pool-a".into(),
+            partition_id: "rack.a".into(),
+            device_uid: dev_uid.into(),
+            connection_mode: TargetConnectMode::DialOutGrpctunnel,
+            endpoint: String::new(),
+            server_name: None,
+            tunnel_target_id: Some(tunnel_target_id.into()),
+            tls: None,
+            ca_pem: None,
+            profile: DesiredProfile {
+                preset: Some(ProfilePreset::AiFabricFull),
+                ..Default::default()
+            },
+            block_id: Some(block),
+            enabled: true,
+            credential_grant: None,
+        };
+        target_index.upsert("pool.pool-a.target.dialout-01", &dialout_desired);
 
         let server_task = tokio::spawn(run_dialout_listener(
             listener_addr,
             dialout_tls,
             Arc::clone(&lease_mask),
+            Arc::clone(&target_index),
             vec![worker_tx],
             stop_rx,
         ));
@@ -649,8 +806,23 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
             .await?
             .into_inner();
 
-        let dev_uid = "device/dialout-1";
-        let block = block_for_device(dev_uid);
+        // 0. Unknown tunnel_target_id MUST be rejected even if local lease exists.
+        reg_tx
+            .send(RegisterOp {
+                registration: Some(Registration::Target(Target {
+                    op: TargetOp::Add as i32,
+                    accept: false,
+                    target: "unknown-tunnel-id".into(),
+                    target_type: "GNMI_GNOI".into(),
+                    error: String::new(),
+                })),
+            })
+            .await?;
+        let resp0 = reg_stream.message().await?.expect("unknown response");
+        match resp0.registration {
+            Some(Registration::Target(t)) => assert!(!t.accept, "unknown tunnel_target_id must be rejected"),
+            other => panic!("unexpected registration {other:?}"),
+        }
 
         // 1. Without local lease ownership -> Target Add MUST be rejected (accept=false) & NO arrival!
         reg_tx
@@ -658,7 +830,7 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
                 registration: Some(Registration::Target(Target {
                     op: TargetOp::Add as i32,
                     accept: false,
-                    target: dev_uid.into(),
+                    target: tunnel_target_id.into(),
                     target_type: "GNMI_GNOI".into(),
                     error: String::new(),
                 })),
@@ -671,14 +843,41 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         }
         assert!(worker_rx.try_recv().is_err());
 
-        // 2. Grant local lease ownership -> Target Add accepted + Session tag issued + reverse Subscribe!
+        // 2. Grant local lease ownership -> Add + Remove cleans pending session without leaking!
         lease_mask.set(block);
         reg_tx
             .send(RegisterOp {
                 registration: Some(Registration::Target(Target {
                     op: TargetOp::Add as i32,
                     accept: false,
-                    target: dev_uid.into(),
+                    target: tunnel_target_id.into(),
+                    target_type: "GNMI_GNOI".into(),
+                    error: String::new(),
+                })),
+            })
+            .await?;
+        let _ = reg_stream.message().await?.expect("target accept");
+        let _ = reg_stream.message().await?.expect("session request");
+        reg_tx
+            .send(RegisterOp {
+                registration: Some(Registration::Target(Target {
+                    op: TargetOp::Remove as i32,
+                    accept: false,
+                    target: tunnel_target_id.into(),
+                    target_type: "GNMI_GNOI".into(),
+                    error: String::new(),
+                })),
+            })
+            .await?;
+        sleep(Duration::from_millis(30)).await;
+
+        // 3. Re-add on lease owner -> Session tag issued -> open Tunnel -> resolved device_uid + reverse Subscribe!
+        reg_tx
+            .send(RegisterOp {
+                registration: Some(Registration::Target(Target {
+                    op: TargetOp::Add as i32,
+                    accept: false,
+                    target: tunnel_target_id.into(),
                     target_type: "GNMI_GNOI".into(),
                     error: String::new(),
                 })),

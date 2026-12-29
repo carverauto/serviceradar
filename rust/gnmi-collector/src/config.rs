@@ -360,9 +360,13 @@ pub enum ProfilePreset {
     InOctetsOnly,
     StandardInterface,
     InterfaceExtended,
+    #[serde(alias = "spectrum_x_roce")]
     AiFabricRocev2,
     OpticsDom,
+    #[serde(alias = "spectrum_x_full")]
     AiFabricFull,
+    #[serde(other)]
+    Custom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -374,13 +378,17 @@ pub enum SubscriptionModeSpec {
     TargetDefined,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SubscriptionSpec {
     pub path: String,
     #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]
     pub mode: SubscriptionModeSpec,
+    #[serde(default)]
+    pub sample_interval_ns: Option<u64>,
+    #[serde(default)]
+    pub heartbeat_interval_ns: Option<u64>,
     #[serde(default)]
     pub sample_interval_ms: Option<u64>,
     #[serde(default)]
@@ -389,10 +397,20 @@ pub struct SubscriptionSpec {
     pub suppress_redundant: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MetricMappingSpec {
-    pub path: String,
-    pub metric_name: String,
+    #[serde(alias = "path")]
+    pub gnmi_path_pattern: String,
+    #[serde(default)]
+    pub metric_name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub signal: Option<String>,
+    #[serde(default)]
+    pub event_kind: Option<OnChangeEventKind>,
     #[serde(default)]
     pub origin: Option<String>,
 }
@@ -499,7 +517,8 @@ impl CompiledProfile {
             "max_in_flight out of range"
         );
 
-        let default_ms = u64::try_from(default_interval.as_millis())?.max(1);
+        let default_ns = u64::try_from(default_interval.as_nanos())?.max(1);
+        let default_ms = (default_ns / 1_000_000).max(1);
         let mut raw_subs = Vec::new();
         let mut raw_maps = Vec::new();
         let mut raw_events = Vec::new();
@@ -520,28 +539,29 @@ impl CompiledProfile {
         let mut has_heartbeat = false;
         for sub in raw_subs {
             let (origin, segments) = parse_compiled_path(&sub.path, sub.origin.as_deref())?;
+            let resolved_sample_ns = sub.sample_interval_ns.or_else(|| {
+                sub.sample_interval_ms
+                    .map(|ms| ms.saturating_mul(1_000_000))
+            });
             let sample_interval_ns = match sub.mode {
                 SubscriptionModeSpec::Sample => {
-                    let ms = sub.sample_interval_ms.unwrap_or(default_ms);
-                    ensure!(
-                        ms > 0,
-                        "SAMPLE subscription requires sample_interval_ms > 0"
-                    );
-                    ms.saturating_mul(1_000_000)
+                    let ns = resolved_sample_ns.unwrap_or(default_ns);
+                    ensure!(ns > 0, "SAMPLE subscription requires sample_interval > 0");
+                    ns
                 }
                 SubscriptionModeSpec::OnChange => {
                     has_on_change = true;
                     0
                 }
-                SubscriptionModeSpec::TargetDefined => sub
-                    .sample_interval_ms
-                    .unwrap_or(default_ms)
-                    .saturating_mul(1_000_000),
+                SubscriptionModeSpec::TargetDefined => resolved_sample_ns.unwrap_or(default_ns),
             };
             let heartbeat_interval_ns = sub
-                .heartbeat_interval_ms
-                .unwrap_or(0)
-                .saturating_mul(1_000_000);
+                .heartbeat_interval_ns
+                .or_else(|| {
+                    sub.heartbeat_interval_ms
+                        .map(|ms| ms.saturating_mul(1_000_000))
+                })
+                .unwrap_or(0);
             if heartbeat_interval_ns > 0 {
                 has_heartbeat = true;
             }
@@ -557,11 +577,37 @@ impl CompiledProfile {
 
         let mut active_mask = [false; MetricId::COUNT];
         let mut mappings = Vec::with_capacity(raw_maps.len());
+        let mut event_mappings = Vec::with_capacity(raw_events.len());
         for m in raw_maps {
-            let metric = MetricId::from_name(&m.metric_name).ok_or_else(|| {
-                anyhow::anyhow!("unsupported gNMI metric mapping '{}'", m.metric_name)
+            if m.signal.as_deref() == Some("ocsf_event")
+                || (m.event_kind.is_some() && m.metric_name.is_none())
+            {
+                let kind = m.event_kind.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "ocsf_event mapping '{}' missing event_kind",
+                        m.gnmi_path_pattern
+                    )
+                })?;
+                let (origin, segments) =
+                    parse_compiled_path(&m.gnmi_path_pattern, m.origin.as_deref())?;
+                event_mappings.push(CompiledEventMapping {
+                    origin,
+                    segments,
+                    kind,
+                });
+                continue;
+            }
+            let metric_name = m.metric_name.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "metric mapping '{}' missing metric_name",
+                    m.gnmi_path_pattern
+                )
             })?;
-            let (origin, segments) = parse_compiled_path(&m.path, m.origin.as_deref())?;
+            let metric = MetricId::from_name(metric_name).ok_or_else(|| {
+                anyhow::anyhow!("unsupported gNMI metric mapping '{metric_name}'")
+            })?;
+            let (origin, segments) =
+                parse_compiled_path(&m.gnmi_path_pattern, m.origin.as_deref())?;
             active_mask[metric.index()] = true;
             mappings.push(CompiledMapping {
                 origin,
@@ -570,7 +616,6 @@ impl CompiledProfile {
             });
         }
 
-        let mut event_mappings = Vec::with_capacity(raw_events.len());
         for ev in raw_events {
             let (origin, segments) = parse_compiled_path(&ev.path, ev.origin.as_deref())?;
             event_mappings.push(CompiledEventMapping {
@@ -657,7 +702,7 @@ impl CompiledProfile {
     }
 }
 
-fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
+pub(crate) fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
     match (elem_name, key_name) {
         ("interface", "name" | "interface-id") => "interface",
         ("component", "name") => "component",
@@ -766,13 +811,19 @@ fn extend_preset(
             path: path.to_owned(),
             origin: Some("openconfig".to_owned()),
             mode: SubscriptionModeSpec::Sample,
+            sample_interval_ns: Some(interval_ms.saturating_mul(1_000_000)),
+            heartbeat_interval_ns: None,
             sample_interval_ms: Some(interval_ms),
             heartbeat_interval_ms: None,
             suppress_redundant: false,
         });
         maps.push(MetricMappingSpec {
-            path: path.to_owned(),
-            metric_name: metric.to_owned(),
+            gnmi_path_pattern: path.to_owned(),
+            metric_name: Some(metric.to_owned()),
+            kind: None,
+            unit: None,
+            signal: Some("metric".to_owned()),
+            event_kind: None,
             origin: None,
         });
     };
@@ -833,9 +884,7 @@ fn extend_preset(
                 path: oper_path.to_owned(),
                 origin: Some("openconfig".to_owned()),
                 mode: SubscriptionModeSpec::OnChange,
-                sample_interval_ms: None,
-                heartbeat_interval_ms: None,
-                suppress_redundant: true,
+                ..Default::default()
             });
             events.push(EventMappingSpec {
                 path: oper_path.to_owned(),
@@ -897,9 +946,8 @@ fn extend_preset(
                     path: path.to_owned(),
                     origin: Some("openconfig".to_owned()),
                     mode: SubscriptionModeSpec::OnChange,
-                    sample_interval_ms: None,
-                    heartbeat_interval_ms: None,
                     suppress_redundant: true,
+                    ..Default::default()
                 });
                 events.push(EventMappingSpec {
                     path: path.to_owned(),
@@ -948,6 +996,7 @@ fn extend_preset(
             );
             extend_preset(ProfilePreset::OpticsDom, interval_ms, subs, maps, events);
         }
+        ProfilePreset::Custom => {}
     }
 }
 
@@ -960,17 +1009,19 @@ pub struct CapabilitiesModel {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilitiesReport {
-    pub target: String,
-    pub gnmi_version: String,
-    pub proto_supported: bool,
-    pub openconfig_interfaces: bool,
+    pub endpoint: String,
+    pub supported: bool,
+    pub has_proto: bool,
+    pub openconfig_interfaces_supported: bool,
     pub openconfig_qos: bool,
     pub openconfig_platform_transceiver: bool,
     pub wjh_supported: bool,
     pub supported_encodings: Vec<String>,
     pub supported_models: Vec<CapabilitiesModel>,
-    pub compatible: bool,
-    pub error: Option<String>,
+    pub gnmi_version: String,
+    pub latency_ms: u64,
+    pub error_code: Option<String>,
+    pub error_detail: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

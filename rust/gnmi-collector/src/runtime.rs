@@ -40,13 +40,13 @@ use crate::{
     client::{Subscription, probe_capabilities},
     config::{CapabilitiesReport, Event, MetricId},
     credentials::{
-        CREDENTIAL_REDEEM_SCHEMA_V1, CREDENTIAL_REDEEM_SUBJECT, CredentialLease,
-        RedeemCredentialRequest, redeem_credential,
+        CREDENTIAL_REDEEM_SUBJECT, CredentialLease, RedeemCredentialRequest, redeem_credential,
     },
     desired::{
-        DEFAULT_DESIRED_BUCKET, DesiredEvent, DesiredTarget, DesiredWatcher, TargetConnectMode,
+        CredentialGrantRef, DEFAULT_DESIRED_BUCKET, DesiredEvent, DesiredTarget, DesiredWatcher,
+        TargetConnectMode,
     },
-    dialout::{DialOutArrival, DialOutTlsConfig, run_dialout_listener},
+    dialout::{DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, run_dialout_listener},
     leases::{DEFAULT_LEASE_BUCKET, LeaseOwnershipMask, PoolLeaseManager, validate_pool_id},
     ocsf::{
         build_capabilities_probe_event, build_lifecycle_gap_event, build_notification_ocsf_event,
@@ -56,6 +56,7 @@ use crate::{
 };
 
 pub const PROBE_SUBJECT_PREFIX: &str = "serviceradar.control.gnmi.probe";
+pub const PROBE_REQUEST_SCHEMA_V1: &str = "serviceradar.gnmi.capabilities_probe_request.v1";
 
 #[derive(Clone, Debug)]
 pub struct DaemonConfig {
@@ -81,7 +82,6 @@ pub struct DaemonConfig {
     pub shutdown_drain_timeout: Duration,
     pub self_telemetry_interval: Duration,
     pub batch: BatchConfig,
-    pub pin_cores: bool,
 }
 
 impl Default for DaemonConfig {
@@ -109,7 +109,6 @@ impl Default for DaemonConfig {
             shutdown_drain_timeout: Duration::from_secs(10),
             self_telemetry_interval: Duration::from_secs(15),
             batch: BatchConfig::default(),
-            pin_cores: true,
         }
     }
 }
@@ -132,11 +131,22 @@ pub fn probe_subject(pool_id: &str) -> String {
     format!("{PROBE_SUBJECT_PREFIX}.{pool_id}")
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 pub struct ProbeRequest {
-    pub target_addr: String,
+    #[serde(default)]
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub pool_id: Option<String>,
+    #[serde(alias = "target_addr")]
+    pub endpoint: String,
+    #[serde(default)]
+    pub device_uid: Option<String>,
+    #[serde(default)]
+    pub tls_mode: Option<String>,
     #[serde(default)]
     pub server_name: Option<String>,
+    #[serde(default)]
+    pub credential_grant_id: Option<String>,
     #[serde(default)]
     pub ca_pem: Option<String>,
     #[serde(default)]
@@ -144,15 +154,19 @@ pub struct ProbeRequest {
     #[serde(default)]
     pub client_key_pem: Option<String>,
     #[serde(default)]
-    pub device_uid: Option<String>,
-    #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
 struct ProbeErrorResponse {
-    compatible: bool,
-    error: String,
+    supported: bool,
+    has_proto: bool,
+    openconfig_interfaces_supported: bool,
+    supported_models: Vec<crate::config::CapabilitiesModel>,
+    gnmi_version: String,
+    latency_ms: u64,
+    error_code: String,
+    error_detail: String,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -164,16 +178,23 @@ struct WorkerCounters {
     last_puback_latency_ns: u64,
 }
 
+struct DialOutTunnelHandle {
+    channel: tonic::transport::Channel,
+    tunnel_cancel: watch::Sender<bool>,
+}
+
 struct ActiveTarget {
     desired: DesiredTarget,
     cancel_tx: watch::Sender<bool>,
+    grant_tx: watch::Sender<Option<CredentialGrantRef>>,
+    dialout: Option<DialOutTunnelHandle>,
     task: JoinHandle<()>,
 }
 
 enum TargetControl {
     Upsert(Box<DesiredTarget>),
     RemoveByKey(String),
-    DialOut(DialOutArrival),
+    DialOut(Box<DialOutArrival>),
 }
 
 pub struct CollectorDaemon;
@@ -194,6 +215,7 @@ impl CollectorDaemon {
 
         let worker_count = config.workers;
         let lease_mask = Arc::new(LeaseOwnershipMask::new());
+        let dialout_index = Arc::new(DialOutTargetIndex::new());
 
         let mut worker_txs = Vec::with_capacity(worker_count);
         let mut worker_rxs = Vec::with_capacity(worker_count);
@@ -228,6 +250,7 @@ impl CollectorDaemon {
         {
             let ctrl_cfg = config.clone();
             let ctrl_mask = Arc::clone(&lease_mask);
+            let ctrl_index = Arc::clone(&dialout_index);
             let ctrl_stop = shutdown_rx.clone();
             let ctrl_shutdown_tx = shutdown_tx.clone();
             let ctrl_exit = exit_tx.clone();
@@ -244,6 +267,7 @@ impl CollectorDaemon {
                         ctrl_cfg,
                         dialout_tls,
                         ctrl_mask,
+                        ctrl_index,
                         worker_txs,
                         ctrl_shutdown_tx,
                         ctrl_stop,
@@ -257,6 +281,7 @@ impl CollectorDaemon {
         for (worker_id, dialout_rx) in worker_rxs.into_iter().enumerate() {
             let w_cfg = config.clone();
             let w_mask = Arc::clone(&lease_mask);
+            let w_index = Arc::clone(&dialout_index);
             let w_stop = shutdown_rx.clone();
             let w_exit = exit_tx.clone();
             let name = format!("gnmi-core-{worker_id}");
@@ -270,9 +295,9 @@ impl CollectorDaemon {
                         .build()
                         .with_context(|| format!("build {tname} current_thread runtime"))?;
                     let local = LocalSet::new();
-                    rt.block_on(
-                        local.run_until(run_worker(worker_id, w_cfg, w_mask, dialout_rx, w_stop)),
-                    )
+                    rt.block_on(local.run_until(run_worker(
+                        worker_id, w_cfg, w_mask, w_index, dialout_rx, w_stop,
+                    )))
                 })
                 .with_context(|| format!("spawn {name} thread"))?;
             handles.push((name, handle));
@@ -317,6 +342,7 @@ async fn run_control_plane(
     config: DaemonConfig,
     dialout_tls: Option<DialOutTlsConfig>,
     lease_mask: Arc<LeaseOwnershipMask>,
+    dialout_index: Arc<DialOutTargetIndex>,
     worker_txs: Vec<mpsc::Sender<DialOutArrival>>,
     shutdown_tx: watch::Sender<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -334,7 +360,8 @@ async fn run_control_plane(
             let stop = shutdown_rx.clone();
             Some(tokio::task::spawn_local(async move {
                 if let Err(err) =
-                    run_dialout_listener(addr, tls, lease_mask, worker_txs, stop).await
+                    run_dialout_listener(addr, tls, lease_mask, dialout_index, worker_txs, stop)
+                        .await
                 {
                     error!(error = %format!("{err:#}"), "dialout listener exited");
                 }
@@ -406,8 +433,14 @@ pub async fn handle_probe_message(
         Err(err) => {
             if let Some(reply) = reply_to {
                 let body = serde_json::to_vec(&ProbeErrorResponse {
-                    compatible: false,
-                    error: format!("invalid probe request JSON: {err}"),
+                    supported: false,
+                    has_proto: false,
+                    openconfig_interfaces_supported: false,
+                    supported_models: Vec::new(),
+                    gnmi_version: String::new(),
+                    latency_ms: 0,
+                    error_code: "invalid_probe_request".to_owned(),
+                    error_detail: format!("invalid probe request JSON: {err}"),
                 })
                 .unwrap_or_default();
                 let _ = nats_client.publish(reply, body.into()).await;
@@ -417,20 +450,23 @@ pub async fn handle_probe_message(
     };
 
     let timeout_dur = Duration::from_millis(req.timeout_ms.unwrap_or(5_000).max(100));
-    let report = match execute_probe_request(&req, timeout_dur).await {
+    let started = Instant::now();
+    let report = match execute_probe_request(config, nats_client, &req, timeout_dur).await {
         Ok(r) => r,
         Err(err) => CapabilitiesReport {
-            target: req.target_addr.clone(),
-            gnmi_version: String::new(),
-            proto_supported: false,
-            openconfig_interfaces: false,
+            endpoint: req.endpoint.clone(),
+            supported: false,
+            has_proto: false,
+            openconfig_interfaces_supported: false,
             openconfig_qos: false,
             openconfig_platform_transceiver: false,
             wjh_supported: false,
             supported_encodings: Vec::new(),
             supported_models: Vec::new(),
-            compatible: false,
-            error: Some(err.to_string()),
+            gnmi_version: String::new(),
+            latency_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+            error_code: Some("probe_failed".to_owned()),
+            error_detail: Some(err.to_string()),
         },
     };
 
@@ -450,35 +486,90 @@ pub async fn handle_probe_message(
 }
 
 async fn execute_probe_request(
+    config: &DaemonConfig,
+    nats_client: &async_nats::Client,
     req: &ProbeRequest,
     timeout_dur: Duration,
 ) -> Result<CapabilitiesReport> {
-    let addr = tokio::net::lookup_host(&req.target_addr)
+    if let Some(schema) = req.schema.as_deref() {
+        ensure!(
+            schema == PROBE_REQUEST_SCHEMA_V1,
+            "unexpected capabilities probe request schema '{schema}'"
+        );
+    }
+    let redeemed = if let Some(grant_id) = req
+        .credential_grant_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let redeem_req = RedeemCredentialRequest {
+            component_id: &config.replica_id,
+            grant_id,
+            device_uid: req.device_uid.as_deref().unwrap_or(&req.endpoint),
+            endpoint: &req.endpoint,
+            pool_id: req.pool_id.as_deref().unwrap_or(&config.pool_id),
+        };
+        Some(
+            redeem_credential(
+                nats_client,
+                CREDENTIAL_REDEEM_SUBJECT,
+                &redeem_req,
+                timeout_dur,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let addr = tokio::net::lookup_host(&req.endpoint)
         .await
-        .with_context(|| format!("resolve probe target '{}'", req.target_addr))?
+        .with_context(|| format!("resolve probe target '{}'", req.endpoint))?
         .next()
-        .with_context(|| format!("no address resolved for '{}'", req.target_addr))?;
+        .with_context(|| format!("no address resolved for '{}'", req.endpoint))?;
     let server_name = req
         .server_name
         .as_deref()
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            redeemed
+                .as_ref()
+                .and_then(|r| r.tls_server_name.as_deref())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| {
-            req.target_addr
+            req.endpoint
                 .rsplit_once(':')
-                .map_or(req.target_addr.as_str(), |(h, _)| h)
+                .map_or(req.endpoint.as_str(), |(h, _)| h)
         });
-    let roots = load_root_store(req.ca_pem.as_deref().map(str::as_bytes), None)?;
+    let inline_ca = req
+        .ca_pem
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| redeemed.as_ref().and_then(|r| r.ca_pem.as_deref()))
+        .map(str::as_bytes);
+    let roots = load_root_store(inline_ca, config.nats_ca_file.as_deref())?;
     let identity = match (&req.client_cert_pem, &req.client_key_pem) {
         (Some(c), Some(k)) => Some((c.as_bytes().to_vec(), k.as_bytes().to_vec())),
-        _ => None,
+        _ => redeemed.as_ref().and_then(|r| r.client_identity_pem()),
     };
-    probe_capabilities(addr, server_name, roots, identity, None, timeout_dur).await
+    let auth = redeemed.as_ref().and_then(|r| r.grpc_auth());
+    probe_capabilities(
+        addr,
+        server_name,
+        roots,
+        identity,
+        auth.as_ref(),
+        timeout_dur,
+    )
+    .await
 }
 
 async fn run_worker(
     worker_id: usize,
     mut config: DaemonConfig,
     lease_mask: Arc<LeaseOwnershipMask>,
+    dialout_index: Arc<DialOutTargetIndex>,
     mut dialout_rx: mpsc::Receiver<DialOutArrival>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
@@ -555,7 +646,7 @@ async fn run_worker(
                 break;
             }
             Some(arrival) = dialout_rx.recv() => {
-                let _ = ctrl_tx.try_send(TargetControl::DialOut(arrival));
+                let _ = ctrl_tx.try_send(TargetControl::DialOut(Box::new(arrival)));
             }
             ev = async {
                 match watcher.as_mut() {
@@ -565,6 +656,9 @@ async fn run_worker(
             } => {
                 match ev {
                     Some(DesiredEvent::Upsert { key, target }) => {
+                        if worker_id == 0 {
+                            dialout_index.upsert(&key, &target);
+                        }
                         let block = target.block_id();
                         if usize::from(block) % config.workers == worker_id {
                             desired_by_key.insert(key.clone(), (*target).clone());
@@ -573,6 +667,9 @@ async fn run_worker(
                         }
                     }
                     Some(DesiredEvent::Delete { key }) => {
+                        if worker_id == 0 {
+                            dialout_index.remove_by_key(&key);
+                        }
                         if let Some(old) = desired_by_key.remove(&key) {
                             key_by_device.remove(&old.device_uid);
                             let _ = ctrl_tx.try_send(TargetControl::RemoveByKey(old.device_uid));
@@ -615,20 +712,7 @@ async fn run_worker(
                             .get(&arrival.device_uid)
                             .and_then(|k| desired_by_key.get(k))
                             .cloned()
-                            .unwrap_or_else(|| DesiredTarget {
-                                schema_version: crate::desired::DESIRED_SCHEMA_V1.to_owned(),
-                                revision: 1,
-                                pool_id: config.pool_id.clone(),
-                                partition: config.partition.clone(),
-                                device_uid: arrival.device_uid.clone(),
-                                endpoint: format!("dialout://{}", arrival.device_uid),
-                                tls_server_name: None,
-                                ca_pem: None,
-                                mode: TargetConnectMode::DialOut,
-                                enabled: true,
-                                credential_grant: None,
-                                profile: Default::default(),
-                            });
+                            .unwrap_or(arrival.desired.clone());
                         if !desired.enabled {
                             let _ = arrival.cancel_tx.send(true);
                             continue;
@@ -641,7 +725,8 @@ async fn run_worker(
                             &counters,
                             &mut active_targets,
                             desired,
-                            arrival,
+                            arrival.channel,
+                            arrival.cancel_tx,
                         );
                     }
                 }
@@ -763,15 +848,44 @@ async fn reconcile_single_target(
         stop_active_target(active_targets, &device_uid, counters).await;
         return;
     }
-    if desired.mode == TargetConnectMode::DialOut {
-        // DialOut targets wait for inbound switch registration; disable tears down existing.
-        return;
-    }
-    if let Some(existing) = active_targets.get(&device_uid)
-        && existing.desired == desired
+
+    if let Some(existing) = active_targets.get_mut(&device_uid)
+        && existing.desired.stream_config_eq(&desired)
     {
+        if existing.desired.credential_grant != desired.credential_grant {
+            let _ = existing.grant_tx.send(desired.credential_grant.clone());
+        }
+        existing.desired = desired;
         return;
     }
+
+    if desired.connection_mode == TargetConnectMode::DialOutGrpctunnel {
+        if let Some(mut entry) = active_targets.remove(&device_uid) {
+            let dialout = entry.dialout.take();
+            let _ = entry.cancel_tx.send(true);
+            let _ = tokio::time::timeout(Duration::from_secs(2), entry.task).await;
+            if let Some(tunnel) = dialout
+                && !*tunnel.tunnel_cancel.borrow()
+            {
+                debug!(worker_id, device_uid = %device_uid, "restarting dial-out gNMI Subscribe on live tunnel with updated profile");
+                spawn_dialout_target_task(
+                    config,
+                    publisher,
+                    nats_client,
+                    counters,
+                    active_targets,
+                    desired,
+                    tunnel.channel,
+                    tunnel.tunnel_cancel,
+                );
+                return;
+            }
+            counters.borrow_mut().active_sessions = active_targets.len() as u64;
+        }
+        // No live tunnel yet: wait for inbound switch registration on gnmidialout listener.
+        return;
+    }
+
     stop_active_target(active_targets, &device_uid, counters).await;
     debug!(worker_id, device_uid = %device_uid, "starting dial-in gNMI target task");
     spawn_dialin_target_task(
@@ -791,6 +905,9 @@ async fn stop_active_target(
 ) {
     if let Some(entry) = active_targets.remove(device_uid) {
         let _ = entry.cancel_tx.send(true);
+        if let Some(dialout) = entry.dialout {
+            let _ = dialout.tunnel_cancel.send(true);
+        }
         let _ = tokio::time::timeout(Duration::from_secs(2), entry.task).await;
         counters.borrow_mut().active_sessions = active_targets.len() as u64;
     }
@@ -805,6 +922,7 @@ fn spawn_dialin_target_task(
     desired: DesiredTarget,
 ) {
     let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (grant_tx, grant_rx) = watch::channel(desired.credential_grant.clone());
     let device_uid = desired.device_uid.clone();
     let cfg = config.clone();
     let pub_handle = publisher.clone();
@@ -813,7 +931,16 @@ fn spawn_dialin_target_task(
     let desired_clone = desired.clone();
 
     let task = tokio::task::spawn_local(async move {
-        run_dialin_target_loop(cfg, desired_clone, pub_handle, nats, ctrs, cancel_rx).await;
+        run_dialin_target_loop(
+            cfg,
+            desired_clone,
+            pub_handle,
+            nats,
+            ctrs,
+            cancel_rx,
+            grant_rx,
+        )
+        .await;
     });
 
     active_targets.insert(
@@ -821,12 +948,15 @@ fn spawn_dialin_target_task(
         ActiveTarget {
             desired,
             cancel_tx,
+            grant_tx,
+            dialout: None,
             task,
         },
     );
     counters.borrow_mut().active_sessions = active_targets.len() as u64;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_dialout_target_task(
     config: &DaemonConfig,
     publisher: &Publisher,
@@ -834,18 +964,21 @@ fn spawn_dialout_target_task(
     counters: &Rc<RefCell<WorkerCounters>>,
     active_targets: &mut HashMap<String, ActiveTarget>,
     desired: DesiredTarget,
-    arrival: DialOutArrival,
+    channel: tonic::transport::Channel,
+    tunnel_cancel: watch::Sender<bool>,
 ) {
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    let (grant_tx, grant_rx) = watch::channel(desired.credential_grant.clone());
     let device_uid = desired.device_uid.clone();
     let cfg = config.clone();
     let pub_handle = publisher.clone();
     let nats = nats_client.clone();
     let ctrs = Rc::clone(counters);
     let desired_clone = desired.clone();
+    let session_channel = channel.clone();
+    let mut arrival_cancel = tunnel_cancel.subscribe();
 
     let task = tokio::task::spawn_local(async move {
-        let mut arrival_cancel = arrival.cancel_tx.subscribe();
         let (merged_tx, merged_rx) = watch::channel(false);
         let merger = tokio::task::spawn_local(async move {
             tokio::select! {
@@ -857,11 +990,12 @@ fn spawn_dialout_target_task(
         run_dialout_session(
             cfg,
             desired_clone,
-            arrival.channel,
+            session_channel,
             pub_handle,
             nats,
             ctrs,
             merged_rx,
+            grant_rx,
         )
         .await;
         merger.abort();
@@ -872,63 +1006,58 @@ fn spawn_dialout_target_task(
         ActiveTarget {
             desired,
             cancel_tx,
+            grant_tx,
+            dialout: Some(DialOutTunnelHandle {
+                channel,
+                tunnel_cancel,
+            }),
             task,
         },
     );
     counters.borrow_mut().active_sessions = active_targets.len() as u64;
 }
 
+async fn redeem_grant_into_lease(
+    config: &DaemonConfig,
+    desired: &DesiredTarget,
+    grant: &CredentialGrantRef,
+    nats: &async_nats::Client,
+) -> Result<CredentialLease> {
+    let subject = grant
+        .redeem_subject
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(CREDENTIAL_REDEEM_SUBJECT);
+    let req = RedeemCredentialRequest {
+        component_id: &config.replica_id,
+        grant_id: &grant.grant_id,
+        device_uid: &desired.device_uid,
+        endpoint: &desired.endpoint,
+        pool_id: &config.pool_id,
+    };
+    let cred = redeem_credential(nats, subject, &req, Duration::from_secs(5)).await?;
+    CredentialLease::from_redeemed(grant.grant_id.clone(), cred, Instant::now())
+}
+
 async fn redeem_initial_or_wait(
     config: &DaemonConfig,
     desired: &DesiredTarget,
+    grant_opt: Option<&CredentialGrantRef>,
     nats: &async_nats::Client,
     cancel: &mut watch::Receiver<bool>,
 ) -> Option<Option<CredentialLease>> {
-    let Some(grant) = desired.credential_grant.as_deref() else {
+    let Some(grant) = grant_opt else {
         return Some(None);
     };
-    let req = RedeemCredentialRequest {
-        schema_version: CREDENTIAL_REDEEM_SCHEMA_V1,
-        pool_id: &config.pool_id,
-        replica_id: &config.replica_id,
-        device_uid: &desired.device_uid,
-        partition: &desired.partition,
-        endpoint: &desired.endpoint,
-        grant,
-    };
-    match redeem_credential(
-        nats,
-        CREDENTIAL_REDEEM_SUBJECT,
-        &req,
-        Duration::from_secs(5),
-    )
-    .await
-    {
-        Ok(cred) => match CredentialLease::from_redeemed(grant.to_owned(), cred, Instant::now()) {
-            Ok(lease) => Some(Some(lease)),
-            Err(err) => {
-                warn!(device_uid = %desired.device_uid, error = %err, "credential lease invalid");
-                let ev = build_lifecycle_gap_event(
-                    &config.pool_id,
-                    &config.replica_id,
-                    &desired.device_uid,
-                    2,
-                    4,
-                    2,
-                    "gNMI credential lease rejected or expired",
-                    "credential_invalid",
-                    0,
-                );
-                publish_ocsf_event(nats, &ev).await;
-                None
-            }
-        },
+    match redeem_grant_into_lease(config, desired, grant, nats).await {
+        Ok(lease) => Some(Some(lease)),
         Err(err) => {
-            warn!(device_uid = %desired.device_uid, error = %err, "credential redemption failed");
+            warn!(device_uid = %desired.device_uid, error = %err, "credential grant redemption failed");
             let ev = build_lifecycle_gap_event(
                 &config.pool_id,
                 &config.replica_id,
                 &desired.device_uid,
+                Some(&desired.endpoint),
                 2,
                 4,
                 2,
@@ -950,8 +1079,13 @@ async fn run_dialin_target_loop(
     nats: async_nats::Client,
     counters: Rc<RefCell<WorkerCounters>>,
     mut cancel: watch::Receiver<bool>,
+    mut grant_rx: watch::Receiver<Option<CredentialGrantRef>>,
 ) {
-    let route = match Route::new(&desired.partition, &config.replica_id, &desired.device_uid) {
+    let route = match Route::new(
+        &desired.partition_id,
+        &config.replica_id,
+        &desired.device_uid,
+    ) {
         Ok(r) => r,
         Err(err) => {
             warn!(device_uid = %desired.device_uid, error = %err, "invalid gNMI route");
@@ -973,21 +1107,29 @@ async fn run_dialin_target_loop(
         if *cancel.borrow() {
             return;
         }
-        let mut cred_lease =
-            match redeem_initial_or_wait(&config, &desired, &nats, &mut cancel).await {
-                Some(c) => c,
-                None => {
-                    if *cancel.borrow() {
-                        return;
-                    }
-                    tokio::select! {
-                        _ = cancel.wait_for(|&c| c) => return,
-                        _ = tokio::time::sleep(backoff) => {}
-                    }
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
-                    continue;
+        let current_grant = grant_rx.borrow_and_update().clone();
+        let mut cred_lease = match redeem_initial_or_wait(
+            &config,
+            &desired,
+            current_grant.as_ref(),
+            &nats,
+            &mut cancel,
+        )
+        .await
+        {
+            Some(c) => c,
+            None => {
+                if *cancel.borrow() {
+                    return;
                 }
-            };
+                tokio::select! {
+                    _ = cancel.wait_for(|&c| c) => return,
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+                continue;
+            }
+        };
 
         let addr = match tokio::net::lookup_host(&desired.endpoint).await {
             Ok(mut addrs) => match addrs.next() {
@@ -1013,9 +1155,15 @@ async fn run_dialin_target_loop(
             }
         };
         let server_name = desired
-            .tls_server_name
+            .server_name
             .as_deref()
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                cred_lease
+                    .as_ref()
+                    .and_then(|c| c.cred.tls_server_name.as_deref())
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| {
                 desired
                     .endpoint
@@ -1025,7 +1173,7 @@ async fn run_dialin_target_loop(
         let ca_bytes = cred_lease
             .as_ref()
             .and_then(|c| c.cred.ca_pem.as_deref().map(str::as_bytes))
-            .or(desired.ca_pem.as_deref().map(str::as_bytes));
+            .or_else(|| desired.effective_ca_pem().map(str::as_bytes));
         let roots = match load_root_store(ca_bytes, config.nats_ca_file.as_deref()) {
             Ok(r) => r,
             Err(err) => {
@@ -1037,8 +1185,12 @@ async fn run_dialin_target_loop(
             .as_ref()
             .and_then(|c| c.cred.client_identity_pem());
         let auth = cred_lease.as_ref().and_then(|c| c.cred.grpc_auth());
-        let route_clone = Route::new(&desired.partition, &config.replica_id, &desired.device_uid)
-            .expect("already validated");
+        let route_clone = Route::new(
+            &desired.partition_id,
+            &config.replica_id,
+            &desired.device_uid,
+        )
+        .expect("already validated");
 
         let sub = match Subscription::open_with_profile(
             addr,
@@ -1061,6 +1213,7 @@ async fn run_dialin_target_loop(
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
+                    Some(&desired.endpoint),
                     2,
                     3,
                     2,
@@ -1090,6 +1243,8 @@ async fn run_dialin_target_loop(
             &nats,
             &counters,
             &mut cred_lease,
+            current_grant,
+            &mut grant_rx,
             &mut cancel,
         )
         .await;
@@ -1102,6 +1257,7 @@ async fn run_dialin_target_loop(
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
+                    Some(&desired.endpoint),
                     2,
                     4,
                     2,
@@ -1129,6 +1285,7 @@ async fn run_dialin_target_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_dialout_session(
     config: DaemonConfig,
     desired: DesiredTarget,
@@ -1137,14 +1294,27 @@ async fn run_dialout_session(
     nats: async_nats::Client,
     counters: Rc<RefCell<WorkerCounters>>,
     mut cancel: watch::Receiver<bool>,
+    mut grant_rx: watch::Receiver<Option<CredentialGrantRef>>,
 ) {
-    let Ok(route) = Route::new(&desired.partition, &config.replica_id, &desired.device_uid) else {
+    let Ok(route) = Route::new(
+        &desired.partition_id,
+        &config.replica_id,
+        &desired.device_uid,
+    ) else {
         return;
     };
     let Ok(compiled) = desired.compile_profile(config.batch) else {
         return;
     };
-    let Some(mut cred_lease) = redeem_initial_or_wait(&config, &desired, &nats, &mut cancel).await
+    let current_grant = grant_rx.borrow_and_update().clone();
+    let Some(mut cred_lease) = redeem_initial_or_wait(
+        &config,
+        &desired,
+        current_grant.as_ref(),
+        &nats,
+        &mut cancel,
+    )
+    .await
     else {
         return;
     };
@@ -1167,6 +1337,8 @@ async fn run_dialout_session(
                 &nats,
                 &counters,
                 &mut cred_lease,
+                current_grant,
+                &mut grant_rx,
                 &mut cancel,
             )
             .await;
@@ -1192,6 +1364,8 @@ async fn drive_subscription_with_credentials(
     nats: &async_nats::Client,
     counters: &Rc<RefCell<WorkerCounters>>,
     cred_lease: &mut Option<CredentialLease>,
+    mut active_grant: Option<CredentialGrantRef>,
+    grant_rx: &mut watch::Receiver<Option<CredentialGrantRef>>,
     cancel: &mut watch::Receiver<bool>,
 ) -> SessionLoopOutcome {
     let mut prev_dropped = 0u64;
@@ -1214,35 +1388,58 @@ async fn drive_subscription_with_credentials(
                 sub.close(publisher);
                 return SessionLoopOutcome::Cancelled;
             }
+            res = grant_rx.changed() => {
+                if res.is_ok() {
+                    let next_grant = grant_rx.borrow_and_update().clone();
+                    if next_grant != active_grant {
+                        active_grant = next_grant.clone();
+                        match next_grant {
+                            Some(new_grant) => {
+                                let old_fp = cred_lease.as_ref().map(|l| l.fingerprint);
+                                match redeem_grant_into_lease(config, desired, &new_grant, nats).await {
+                                    Ok(new_lease) => {
+                                        let changed = old_fp.is_some() && old_fp != Some(new_lease.fingerprint);
+                                        *cred_lease = Some(new_lease);
+                                        if changed {
+                                            info!(device_uid = %desired.device_uid, "gNMI KV credential rotated; replacing session");
+                                            sub.close(publisher);
+                                            return SessionLoopOutcome::ReconnectRequested;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        warn!(device_uid = %desired.device_uid, error = %err, "proactive KV grant re-redemption failed; tearing down session");
+                                        sub.close(publisher);
+                                        return SessionLoopOutcome::CredentialRevokedOrExpired;
+                                    }
+                                }
+                            }
+                            None => {
+                                if cred_lease.is_some() {
+                                    sub.close(publisher);
+                                    return SessionLoopOutcome::CredentialRevokedOrExpired;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             _ = cred_timer.tick(), if cred_lease.is_some() => {
                 let now = Instant::now();
                 let should_renew = cred_lease.as_ref().is_some_and(|l| l.needs_renewal(now));
                 if should_renew {
-                    let grant = cred_lease.as_ref().map(|l| l.grant.clone()).unwrap_or_default();
-                    let old_fp = cred_lease.as_ref().map(|l| l.fingerprint);
-                    let req = RedeemCredentialRequest {
-                        schema_version: CREDENTIAL_REDEEM_SCHEMA_V1,
-                        pool_id: &config.pool_id,
-                        replica_id: &config.replica_id,
-                        device_uid: &desired.device_uid,
-                        partition: &desired.partition,
-                        endpoint: &desired.endpoint,
-                        grant: &grant,
+                    let Some(grant) = active_grant.as_ref() else {
+                        sub.close(publisher);
+                        return SessionLoopOutcome::CredentialRevokedOrExpired;
                     };
-                    match redeem_credential(nats, CREDENTIAL_REDEEM_SUBJECT, &req, Duration::from_secs(5)).await {
-                        Ok(new_cred) => match CredentialLease::from_redeemed(grant, new_cred, Instant::now()) {
-                            Ok(new_lease) => {
-                                let changed = old_fp != Some(new_lease.fingerprint);
-                                *cred_lease = Some(new_lease);
-                                if changed {
-                                    info!(device_uid = %desired.device_uid, "gNMI credential rotated; replacing session");
-                                    sub.close(publisher);
-                                    return SessionLoopOutcome::ReconnectRequested;
-                                }
-                            }
-                            Err(_) => {
+                    let old_fp = cred_lease.as_ref().map(|l| l.fingerprint);
+                    match redeem_grant_into_lease(config, desired, grant, nats).await {
+                        Ok(new_lease) => {
+                            let changed = old_fp != Some(new_lease.fingerprint);
+                            *cred_lease = Some(new_lease);
+                            if changed {
+                                info!(device_uid = %desired.device_uid, "gNMI credential rotated; replacing session");
                                 sub.close(publisher);
-                                return SessionLoopOutcome::CredentialRevokedOrExpired;
+                                return SessionLoopOutcome::ReconnectRequested;
                             }
                         }
                         Err(err) => {
@@ -1274,6 +1471,7 @@ async fn drive_subscription_with_credentials(
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
+                            Some(&desired.endpoint),
                             1,
                             1,
                             1,
@@ -1289,6 +1487,7 @@ async fn drive_subscription_with_credentials(
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
+                            Some(&desired.endpoint),
                             2,
                             3,
                             2,
@@ -1303,6 +1502,7 @@ async fn drive_subscription_with_credentials(
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
+                            Some(&desired.endpoint),
                             kind,
                             timestamp_ns,
                             &value,
@@ -1317,6 +1517,7 @@ async fn drive_subscription_with_credentials(
                             &config.pool_id,
                             &config.replica_id,
                             &desired.device_uid,
+                            Some(&desired.endpoint),
                             2,
                             3,
                             2,
@@ -1407,7 +1608,13 @@ pub fn load_root_store(
     } else if let Some(path) = fallback_ca_file.filter(|p| !p.trim().is_empty()) {
         Some(std::fs::read(path).with_context(|| format!("read CA file {path}"))?)
     } else {
-        None
+        [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/cert.pem",
+        ]
+        .into_iter()
+        .find_map(|p| std::fs::read(p).ok().filter(|b| !b.is_empty()))
     };
     if let Some(bytes) = pem_bytes {
         let mut cursor = std::io::Cursor::new(bytes);

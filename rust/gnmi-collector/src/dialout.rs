@@ -13,7 +13,7 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicI32, Ordering},
     },
     time::Duration,
@@ -33,9 +33,10 @@ use tonic::{
     transport::{Certificate, Channel, Endpoint, Identity, Server, ServerTlsConfig},
 };
 use tower::service_fn;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{
+    desired::{DesiredTarget, TargetConnectMode},
     grpctunnel::{
         self, Data, RegisterOp, Session, Target,
         register_op::Registration,
@@ -52,9 +53,65 @@ const TUNNEL_READ_CHUNK: usize = 16 * 1024;
 #[derive(Debug)]
 pub struct DialOutArrival {
     pub device_uid: String,
+    pub tunnel_target_id: String,
+    pub desired: DesiredTarget,
     pub target_type: String,
     pub channel: Channel,
     pub cancel_tx: tokio::sync::watch::Sender<bool>,
+}
+
+/// Thread-safe desired-state lookup table mapping `tunnel_target_id` -> `DesiredTarget`.
+#[derive(Default)]
+pub struct DialOutTargetIndex {
+    by_tunnel_id: RwLock<HashMap<String, DesiredTarget>>,
+    by_key: RwLock<HashMap<String, String>>,
+}
+
+impl DialOutTargetIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn upsert(&self, key: &str, target: &DesiredTarget) {
+        let mut by_key = self
+            .by_key
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut by_tunnel = self
+            .by_tunnel_id
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(old_id) = by_key.remove(key) {
+            by_tunnel.remove(&old_id);
+        }
+        if target.connection_mode == TargetConnectMode::DialOutGrpctunnel && target.enabled {
+            let tunnel_id = target.dialout_lookup_key().to_owned();
+            by_tunnel.insert(tunnel_id.clone(), target.clone());
+            by_key.insert(key.to_owned(), tunnel_id);
+        }
+    }
+
+    pub fn remove_by_key(&self, key: &str) {
+        let mut by_key = self
+            .by_key
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut by_tunnel = self
+            .by_tunnel_id
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(old_id) = by_key.remove(key) {
+            by_tunnel.remove(&old_id);
+        }
+    }
+
+    pub fn resolve(&self, tunnel_target_id: &str) -> Option<DesiredTarget> {
+        let by_tunnel = self
+            .by_tunnel_id
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        by_tunnel.get(tunnel_target_id).cloned()
+    }
 }
 
 #[derive(Clone)]
@@ -84,13 +141,15 @@ impl DialOutTlsConfig {
 }
 
 struct PendingSession {
-    device_uid: String,
+    tunnel_target_id: String,
+    desired: DesiredTarget,
     target_type: String,
     cancel_tx: tokio::sync::watch::Sender<bool>,
 }
 
 struct TunnelState {
     lease_mask: Arc<LeaseOwnershipMask>,
+    target_index: Arc<DialOutTargetIndex>,
     worker_txs: Vec<mpsc::Sender<DialOutArrival>>,
     next_tag: AtomicI32,
     pending_sessions: Mutex<HashMap<i32, PendingSession>>,
@@ -104,16 +163,22 @@ pub struct GnmiDialOutService {
 impl GnmiDialOutService {
     pub fn new(
         lease_mask: Arc<LeaseOwnershipMask>,
+        target_index: Arc<DialOutTargetIndex>,
         worker_txs: Vec<mpsc::Sender<DialOutArrival>>,
     ) -> Self {
         Self {
             state: Arc::new(TunnelState {
                 lease_mask,
+                target_index,
                 worker_txs,
                 next_tag: AtomicI32::new(1),
                 pending_sessions: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    pub async fn pending_session_count(&self) -> usize {
+        self.state.pending_sessions.lock().await.len()
     }
 
     fn worker_for(&self, device_uid: &str) -> Option<&mpsc::Sender<DialOutArrival>> {
@@ -138,7 +203,7 @@ impl Tunnel for GnmiDialOutService {
         let service = self.clone();
 
         tokio::spawn(async move {
-            let mut active_targets: HashMap<String, Vec<tokio::sync::watch::Sender<bool>>> =
+            let mut active_targets: HashMap<String, Vec<(i32, tokio::sync::watch::Sender<bool>)>> =
                 HashMap::new();
             while let Ok(Some(op)) = inbound.message().await {
                 match op.registration {
@@ -146,29 +211,46 @@ impl Tunnel for GnmiDialOutService {
                         let op_kind = TargetOp::try_from(target.op).unwrap_or(TargetOp::Unknown);
                         match op_kind {
                             TargetOp::Add => {
-                                let device_uid = target.target.clone();
+                                let tunnel_target_id = target.target.clone();
                                 let target_type = target.target_type.clone();
-                                if !valid_attr_value(&device_uid) {
+                                if !valid_attr_value(&tunnel_target_id) {
                                     let _ = tx
                                         .send(Ok(RegisterOp {
                                             registration: Some(Registration::Target(Target {
                                                 op: TargetOp::Add as i32,
                                                 accept: false,
-                                                target: device_uid,
+                                                target: tunnel_target_id,
                                                 target_type,
-                                                error: "invalid target device_uid".into(),
+                                                error: "invalid tunnel_target_id".into(),
                                             })),
                                         }))
                                         .await;
                                     continue;
                                 }
+                                let Some(desired) =
+                                    service.state.target_index.resolve(&tunnel_target_id)
+                                else {
+                                    let _ = tx
+                                        .send(Ok(RegisterOp {
+                                            registration: Some(Registration::Target(Target {
+                                                op: TargetOp::Add as i32,
+                                                accept: false,
+                                                target: tunnel_target_id,
+                                                target_type,
+                                                error: "unknown or disabled dial-out target".into(),
+                                            })),
+                                        }))
+                                        .await;
+                                    continue;
+                                };
+                                let device_uid = desired.device_uid.clone();
                                 if !service.state.lease_mask.holds_device(&device_uid) {
                                     let _ = tx
                                         .send(Ok(RegisterOp {
                                             registration: Some(Registration::Target(Target {
                                                 op: TargetOp::Add as i32,
                                                 accept: false,
-                                                target: device_uid,
+                                                target: tunnel_target_id,
                                                 target_type,
                                                 error: "block lease not held locally".into(),
                                             })),
@@ -182,7 +264,7 @@ impl Tunnel for GnmiDialOutService {
                                         registration: Some(Registration::Target(Target {
                                             op: TargetOp::Add as i32,
                                             accept: true,
-                                            target: device_uid.clone(),
+                                            target: tunnel_target_id.clone(),
                                             target_type: target_type.clone(),
                                             error: String::new(),
                                         })),
@@ -192,15 +274,16 @@ impl Tunnel for GnmiDialOutService {
                                 let tag = service.state.next_tag.fetch_add(2, Ordering::Relaxed);
                                 let (cancel_tx, _) = tokio::sync::watch::channel(false);
                                 active_targets
-                                    .entry(device_uid.clone())
+                                    .entry(tunnel_target_id.clone())
                                     .or_default()
-                                    .push(cancel_tx.clone());
+                                    .push((tag, cancel_tx.clone()));
                                 {
                                     let mut guard = service.state.pending_sessions.lock().await;
                                     guard.insert(
                                         tag,
                                         PendingSession {
-                                            device_uid: device_uid.clone(),
+                                            tunnel_target_id: tunnel_target_id.clone(),
+                                            desired,
                                             target_type: target_type.clone(),
                                             cancel_tx,
                                         },
@@ -211,7 +294,7 @@ impl Tunnel for GnmiDialOutService {
                                         registration: Some(Registration::Session(Session {
                                             tag,
                                             accept: false,
-                                            target: device_uid,
+                                            target: tunnel_target_id,
                                             target_type,
                                             error: String::new(),
                                         })),
@@ -223,9 +306,11 @@ impl Tunnel for GnmiDialOutService {
                                 }
                             }
                             TargetOp::Remove => {
-                                if let Some(cancels) = active_targets.remove(&target.target) {
-                                    for c in cancels {
-                                        let _ = c.send(true);
+                                if let Some(entries) = active_targets.remove(&target.target) {
+                                    let mut guard = service.state.pending_sessions.lock().await;
+                                    for (tag, cancel_tx) in entries {
+                                        guard.remove(&tag);
+                                        let _ = cancel_tx.send(true);
                                     }
                                 }
                             }
@@ -241,9 +326,11 @@ impl Tunnel for GnmiDialOutService {
                     _ => {}
                 }
             }
-            for (_, cancels) in active_targets {
-                for c in cancels {
-                    let _ = c.send(true);
+            let mut guard = service.state.pending_sessions.lock().await;
+            for (_, entries) in active_targets {
+                for (tag, cancel_tx) in entries {
+                    guard.remove(&tag);
+                    let _ = cancel_tx.send(true);
                 }
             }
         });
@@ -270,14 +357,24 @@ impl Tunnel for GnmiDialOutService {
         }
         .ok_or_else(|| Status::not_found(format!("unknown tunnel session tag {tag}")))?;
 
-        // Re-verify local lease ownership before establishing reverse Subscribe channel.
-        if !self.state.lease_mask.holds_device(&pending.device_uid) {
+        // Re-verify target existence and local lease ownership before opening reverse Subscribe.
+        let latest_desired = self
+            .state
+            .target_index
+            .resolve(&pending.tunnel_target_id)
+            .unwrap_or(pending.desired);
+        if !latest_desired.enabled
+            || !self
+                .state
+                .lease_mask
+                .holds_device(&latest_desired.device_uid)
+        {
             return Err(Status::failed_precondition(
-                "block lease not held locally for dial-out target",
+                "block lease not held locally or target disabled for dial-out target",
             ));
         }
 
-        let Some(worker_tx) = self.worker_for(&pending.device_uid).cloned() else {
+        let Some(worker_tx) = self.worker_for(&latest_desired.device_uid).cloned() else {
             return Err(Status::unavailable("no collector workers available"));
         };
 
@@ -309,7 +406,9 @@ impl Tunnel for GnmiDialOutService {
             .map_err(|e| Status::unavailable(format!("tunnel HTTP/2 attach failed: {e}")))?;
 
         let arrival = DialOutArrival {
-            device_uid: pending.device_uid,
+            device_uid: latest_desired.device_uid.clone(),
+            tunnel_target_id: pending.tunnel_target_id,
+            desired: latest_desired,
             target_type: pending.target_type,
             channel,
             cancel_tx: pending.cancel_tx,
@@ -393,6 +492,7 @@ pub async fn run_dialout_listener(
     addr: SocketAddr,
     tls_cfg: DialOutTlsConfig,
     lease_mask: Arc<LeaseOwnershipMask>,
+    target_index: Arc<DialOutTargetIndex>,
     worker_txs: Vec<mpsc::Sender<DialOutArrival>>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
@@ -405,7 +505,7 @@ pub async fn run_dialout_listener(
             tls_cfg.server_key_pem,
         ))
         .client_ca_root(Certificate::from_pem(tls_cfg.client_ca_pem));
-    let svc = GnmiDialOutService::new(lease_mask, worker_txs);
+    let svc = GnmiDialOutService::new(lease_mask, target_index, worker_txs);
 
     info!(%addr, "starting gnmidialout grpctunnel mTLS listener");
     Server::builder()
@@ -422,9 +522,14 @@ pub async fn run_dialout_listener(
 
 pub fn build_grpctunnel_server(
     lease_mask: Arc<LeaseOwnershipMask>,
+    target_index: Arc<DialOutTargetIndex>,
     worker_txs: Vec<mpsc::Sender<DialOutArrival>>,
 ) -> TunnelServer<GnmiDialOutService> {
-    TunnelServer::new(GnmiDialOutService::new(lease_mask, worker_txs))
+    TunnelServer::new(GnmiDialOutService::new(
+        lease_mask,
+        target_index,
+        worker_txs,
+    ))
 }
 
 pub fn grpctunnel_package_name() -> &'static str {
@@ -432,6 +537,109 @@ pub fn grpctunnel_package_name() -> &'static str {
     "grpctunnel"
 }
 
-pub fn parse_dialout_warn_unused() {
-    warn!("dialout helper");
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desired::{DESIRED_SCHEMA_V1, DesiredProfile};
+    use crate::grpctunnel::tunnel_client::TunnelClient;
+
+    #[tokio::test]
+    async fn pending_sessions_purged_on_remove_and_register_stream_drop() -> Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let lease_mask = Arc::new(LeaseOwnershipMask::new());
+        let target_index = Arc::new(DialOutTargetIndex::new());
+        let (worker_tx, _worker_rx) = mpsc::channel(8);
+
+        let dev_uid = "sr:synthetic-purge-01";
+        let tunnel_id = "purge-leaf.tunnel";
+        lease_mask.set(block_for_device(dev_uid));
+        target_index.upsert(
+            "pool.p.target.purge",
+            &DesiredTarget {
+                schema: DESIRED_SCHEMA_V1.into(),
+                revision: 1,
+                pool_id: "p".into(),
+                partition_id: "default".into(),
+                device_uid: dev_uid.into(),
+                connection_mode: TargetConnectMode::DialOutGrpctunnel,
+                endpoint: String::new(),
+                server_name: None,
+                tunnel_target_id: Some(tunnel_id.into()),
+                tls: None,
+                ca_pem: None,
+                profile: DesiredProfile::default(),
+                block_id: None,
+                enabled: true,
+                credential_grant: None,
+            },
+        );
+
+        let svc = GnmiDialOutService::new(lease_mask, target_index, vec![worker_tx]);
+        let svc_probe = svc.clone();
+        let srv = tokio::spawn(async move {
+            let _ = Server::builder()
+                .add_service(TunnelServer::new(svc))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await;
+        });
+
+        let ch = Endpoint::from_shared(format!("http://{addr}"))?
+            .connect()
+            .await?;
+        let mut client = TunnelClient::new(ch);
+
+        // 1. Add then Remove purges unconsumed PendingSession.
+        let (tx, rx) = mpsc::channel::<RegisterOp>(8);
+        let mut stream = client.register(ReceiverStream::new(rx)).await?.into_inner();
+        tx.send(RegisterOp {
+            registration: Some(Registration::Target(Target {
+                op: TargetOp::Add as i32,
+                accept: false,
+                target: tunnel_id.into(),
+                target_type: "GNMI_GNOI".into(),
+                error: String::new(),
+            })),
+        })
+        .await?;
+        let _ = stream.message().await?;
+        let _ = stream.message().await?;
+        assert_eq!(svc_probe.pending_session_count().await, 1);
+
+        tx.send(RegisterOp {
+            registration: Some(Registration::Target(Target {
+                op: TargetOp::Remove as i32,
+                accept: false,
+                target: tunnel_id.into(),
+                target_type: "GNMI_GNOI".into(),
+                error: String::new(),
+            })),
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(svc_probe.pending_session_count().await, 0);
+
+        // 2. Add then drop Register stream without Tunnel purges unconsumed PendingSession.
+        tx.send(RegisterOp {
+            registration: Some(Registration::Target(Target {
+                op: TargetOp::Add as i32,
+                accept: false,
+                target: tunnel_id.into(),
+                target_type: "GNMI_GNOI".into(),
+                error: String::new(),
+            })),
+        })
+        .await?;
+        let _ = stream.message().await?;
+        let _ = stream.message().await?;
+        assert_eq!(svc_probe.pending_session_count().await, 1);
+
+        drop(tx);
+        drop(stream);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(svc_probe.pending_session_count().await, 0);
+
+        srv.abort();
+        Ok(())
+    }
 }

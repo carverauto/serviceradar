@@ -498,17 +498,17 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
     };
 
     let custom_mapping = MetricMappingSpec {
-        path: "nvidia:/vendor/roce/interface[name=*]/ecn-marked".into(),
-        metric_name: "gnmi.qos.ecn_marked".into(),
+        gnmi_path_pattern: "nvidia:/vendor/roce/interface[name=*]/ecn-marked".into(),
+        metric_name: Some("gnmi.qos.ecn_marked".into()),
         origin: Some("nvidia".into()),
+        ..Default::default()
     };
     let custom_sub = SubscriptionSpec {
         path: "nvidia:/vendor/roce/interface[name=*]/ecn-marked".into(),
         origin: Some("nvidia".into()),
         mode: SubscriptionModeSpec::Sample,
-        sample_interval_ms: Some(1_000),
-        heartbeat_interval_ms: None,
-        suppress_redundant: false,
+        sample_interval_ns: Some(1_000_000_000),
+        ..Default::default()
     };
     let compiled = CompiledProfile::compile(
         Some(ProfilePreset::AiFabricFull),
@@ -744,4 +744,141 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
     );
     let self_decoded = MetricBatch::decode(&self_out[..]).unwrap();
     assert_eq!(self_decoded.metrics.len(), 2);
+
+    // Extreme subnormal/tiny float (e.g. pre_fec_ber = 1e-70) encodes via scientific notation without truncation.
+    let mut ber_mask = [false; MetricId::COUNT];
+    ber_mask[MetricId::TransceiverPreFecBer.index()] = true;
+    let mut ber_builder =
+        BatchBuilder::for_compiled_profile(&route, BatchConfig::default(), ber_mask);
+    ber_builder
+        .push_mapped(
+            &MappedSample {
+                metric: MetricId::TransceiverPreFecBer,
+                value: SampleValue::Double(1e-70),
+                timestamp_ns: 1_800_000_000_000_000_000,
+                attrs: [("component", "Ethernet1/1"), ("", ""), ("", ""), ("", "")],
+                attr_len: 1,
+            },
+            1_800_000_000_000_000_001,
+        )
+        .unwrap();
+    let mut ber_out = BytesMut::with_capacity(4096);
+    assert_eq!(
+        ber_builder
+            .finish(&route, "ber-1", 1_800_000_000_000_000_002, &mut ber_out)
+            .unwrap(),
+        1
+    );
+    let ber_decoded = MetricBatch::decode(&ber_out[..]).unwrap();
+    assert_eq!(ber_decoded.metrics[0].points[0].raw_value, "1e-70");
+    assert_eq!(ber_decoded.metrics[0].points[0].value, 1e-70);
+
+    // Core C1 unkeyed gnmi_path_pattern + ocsf_event in metric_mappings + spectrum_x_roce alias.
+    let c1_profile_json = serde_json::json!({
+        "preset": "spectrum_x_roce",
+        "subscriptions": [{
+            "path": "/interfaces/interface[name=*]/state/counters/in-octets",
+            "mode": "SAMPLE",
+            "sample_interval_ns": 10_000_000_000u64,
+            "heartbeat_interval_ns": 60_000_000_000u64
+        }],
+        "metric_mappings": [
+            {
+                "gnmi_path_pattern": "/interfaces/interface/state/counters/in-octets",
+                "metric_name": "gnmi.interface.in_octets",
+                "kind": "sum_cumulative",
+                "unit": "By",
+                "signal": "metric"
+            },
+            {
+                "gnmi_path_pattern": "/interfaces/interface/state/oper-status",
+                "event_kind": "interface_oper_status",
+                "signal": "ocsf_event"
+            }
+        ],
+        "max_in_flight": 4
+    });
+    let dp: serviceradar_gnmi_collector::desired::DesiredProfile =
+        serde_json::from_value(c1_profile_json).unwrap();
+    assert_eq!(dp.preset, Some(ProfilePreset::AiFabricRocev2));
+    let c1_compiled = CompiledProfile::compile(
+        dp.preset,
+        &dp.subscriptions,
+        &dp.metric_mappings,
+        &dp.event_mappings,
+        Duration::from_secs(10),
+        BatchConfig::default(),
+        dp.max_in_flight.unwrap_or(4),
+        256 * 1024,
+        1024 * 1024,
+    )
+    .unwrap();
+    assert!(c1_compiled.active_mask[MetricId::InterfaceInOctets.index()]);
+    #[allow(deprecated)]
+    let c1_wire = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![
+            Update {
+                path: Some(make_path(
+                    "",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("counters", &[]),
+                        ("in-octets", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::UintVal(999)),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(make_path(
+                    "",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("oper-status", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("DOWN".into())),
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }));
+    let mut c1_samples = Vec::new();
+    let mut c1_events = Vec::new();
+    let _ = visit_compiled(
+        &c1_wire,
+        &c1_compiled,
+        &mut |s| {
+            c1_samples.push((
+                s.metric,
+                s.attrs[..s.attr_len]
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
+            Ok(())
+        },
+        &mut |ev| {
+            c1_events.push((ev.kind, ev.value));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(
+        c1_samples
+            .iter()
+            .any(|(m, a)| *m == MetricId::InterfaceInOctets
+                && a == &[("interface".to_owned(), "Ethernet1/1".to_owned())])
+    );
+    assert_eq!(c1_events.len(), 1);
+    assert_eq!(c1_events[0].0, OnChangeEventKind::InterfaceOperStatus);
 }

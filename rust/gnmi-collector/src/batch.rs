@@ -414,7 +414,9 @@ impl BatchBuilder {
         let mut float_buf = [0u8; 64];
         let raw_bytes = match sample.value {
             SampleValue::Uint64(v) => format_u64(v, &mut decimal_buf),
-            SampleValue::Double(v) => format_f64(v, &mut float_buf),
+            SampleValue::Double(v) => {
+                format_f64(v, &mut float_buf).map_err(BatchPushError::Invalid)?
+            }
         };
         let point_len = mapped_point_size(sample, raw_bytes.len());
         let entry_len = 2 + varint_len(point_len as u64) + point_len;

@@ -88,12 +88,20 @@ impl fmt::Write for StackWrite<'_> {
 }
 
 #[inline]
-pub(crate) fn format_f64(value: f64, out: &mut [u8; 64]) -> &[u8] {
+pub(crate) fn format_f64(value: f64, out: &mut [u8; 64]) -> Result<&[u8], &'static str> {
+    if !value.is_finite() {
+        return Err("non-finite f64");
+    }
     let norm = if value == 0.0 { 0.0 } else { value };
     let mut w = StackWrite { buf: out, len: 0 };
-    let _ = write!(w, "{norm}");
+    if write!(w, "{norm}").is_ok() {
+        let len = w.len;
+        return Ok(&out[..len]);
+    }
+    w.len = 0;
+    write!(w, "{norm:e}").map_err(|_| "f64 formatted output exceeds 64 bytes")?;
     let len = w.len;
-    &out[..len]
+    Ok(&out[..len])
 }
 
 #[inline]

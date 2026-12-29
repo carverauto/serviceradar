@@ -605,6 +605,29 @@ fn match_segments<'a>(
         if raw_elem.name != seg.name.as_bytes() {
             return Ok(None);
         }
+        if seg.keys.is_empty() {
+            for &(k_bytes, raw_val) in &raw_elem.keys[..usize::from(raw_elem.key_len)] {
+                let key_str = std::str::from_utf8(k_bytes).map_err(|_| "invalid UTF-8")?;
+                let val_str = std::str::from_utf8(raw_val).map_err(|_| "invalid UTF-8")?;
+                if !valid_attr_value(val_str) {
+                    return Err("invalid path attribute key");
+                }
+                let attr_name = crate::config::map_attr_name(&seg.name, key_str);
+                if let Some(existing) = attrs[..attr_len].iter_mut().find(|(k, _)| *k == attr_name)
+                {
+                    if existing.1 != val_str {
+                        return Err("duplicate conflicting attribute key");
+                    }
+                } else {
+                    if attr_len >= MAX_POINT_ATTRS {
+                        return Err("too many point attributes");
+                    }
+                    attrs[attr_len] = (attr_name, val_str);
+                    attr_len += 1;
+                }
+            }
+            continue;
+        }
         if usize::from(raw_elem.key_len) != seg.keys.len() {
             return Ok(None);
         }

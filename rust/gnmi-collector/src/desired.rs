@@ -29,11 +29,41 @@ pub const DESIRED_SCHEMA_V1: &str = "serviceradar.gnmi.desired_target.v1";
 pub enum TargetConnectMode {
     #[default]
     DialIn,
-    DialOut,
+    #[serde(alias = "dial_out")]
+    DialOutGrpctunnel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TlsSpec {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub ca_pem_ref: Option<String>,
+    #[serde(default)]
+    pub ca_pem: Option<String>,
+    #[serde(default)]
+    pub require_alpn_h2: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialGrantRef {
+    pub grant_id: String,
+    #[serde(default)]
+    pub secret_ref: Option<String>,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub redeem_subject: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DesiredProfile {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub preset: Option<ProfilePreset>,
     #[serde(default)]
@@ -68,39 +98,51 @@ const fn default_true() -> bool {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesiredTarget {
-    pub schema_version: String,
+    #[serde(alias = "schema_version")]
+    pub schema: String,
     #[serde(default)]
     pub revision: u64,
     pub pool_id: String,
-    pub partition: String,
+    #[serde(alias = "partition")]
+    pub partition_id: String,
     pub device_uid: String,
-    pub endpoint: String,
+    #[serde(default, alias = "mode")]
+    pub connection_mode: TargetConnectMode,
     #[serde(default)]
-    pub tls_server_name: Option<String>,
+    pub endpoint: String,
+    #[serde(default, alias = "tls_server_name")]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub tunnel_target_id: Option<String>,
+    #[serde(default)]
+    pub tls: Option<TlsSpec>,
     #[serde(default)]
     pub ca_pem: Option<String>,
     #[serde(default)]
-    pub mode: TargetConnectMode,
+    pub profile: DesiredProfile,
+    #[serde(default)]
+    pub block_id: Option<u16>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
-    pub credential_grant: Option<String>,
-    #[serde(default)]
-    pub profile: DesiredProfile,
+    pub credential_grant: Option<CredentialGrantRef>,
 }
 
 impl fmt::Debug for DesiredTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DesiredTarget")
-            .field("schema_version", &self.schema_version)
+            .field("schema", &self.schema)
             .field("revision", &self.revision)
             .field("pool_id", &self.pool_id)
-            .field("partition", &self.partition)
+            .field("partition_id", &self.partition_id)
             .field("device_uid", &self.device_uid)
+            .field("connection_mode", &self.connection_mode)
             .field("endpoint", &self.endpoint)
-            .field("tls_server_name", &self.tls_server_name)
-            .field("has_ca_pem", &self.ca_pem.is_some())
-            .field("mode", &self.mode)
+            .field("server_name", &self.server_name)
+            .field("tunnel_target_id", &self.tunnel_target_id)
+            .field("has_tls", &self.tls.is_some())
+            .field("has_ca_pem", &self.effective_ca_pem().is_some())
+            .field("block_id", &self.block_id)
             .field("enabled", &self.enabled)
             .field("has_credential_grant", &self.credential_grant.is_some())
             .field("profile", &self.profile)
@@ -111,9 +153,9 @@ impl fmt::Debug for DesiredTarget {
 impl DesiredTarget {
     pub fn validate(&self, expected_pool_id: &str) -> Result<()> {
         ensure!(
-            self.schema_version == DESIRED_SCHEMA_V1,
-            "unexpected desired_target schema_version '{}'",
-            self.schema_version
+            self.schema == DESIRED_SCHEMA_V1,
+            "unexpected desired_target schema '{}'",
+            self.schema
         );
         ensure!(
             self.pool_id == expected_pool_id,
@@ -122,22 +164,68 @@ impl DesiredTarget {
             expected_pool_id
         );
         ensure!(
-            valid_attr_value(&self.partition),
-            "invalid desired_target partition"
+            valid_attr_value(&self.partition_id),
+            "invalid desired_target partition_id"
         );
         ensure!(
             valid_attr_value(&self.device_uid),
             "invalid desired_target device_uid"
         );
-        ensure!(
-            !self.endpoint.trim().is_empty(),
-            "empty desired_target endpoint"
-        );
+        if self.connection_mode == TargetConnectMode::DialIn {
+            ensure!(
+                !self.endpoint.trim().is_empty(),
+                "empty desired_target endpoint"
+            );
+        }
+        if let Some(block) = self.block_id {
+            let expected = block_for_device(&self.device_uid);
+            ensure!(
+                block == expected,
+                "desired_target block_id {block} does not match hash {expected}"
+            );
+        }
         Ok(())
     }
 
     pub fn block_id(&self) -> u16 {
         block_for_device(&self.device_uid)
+    }
+
+    /// True if all stream/target configuration fields match, ignoring `revision`
+    /// and proactive `credential_grant` renewals.
+    pub fn stream_config_eq(&self, other: &Self) -> bool {
+        self.schema == other.schema
+            && self.pool_id == other.pool_id
+            && self.partition_id == other.partition_id
+            && self.device_uid == other.device_uid
+            && self.connection_mode == other.connection_mode
+            && self.endpoint == other.endpoint
+            && self.server_name == other.server_name
+            && self.tunnel_target_id == other.tunnel_target_id
+            && self.tls == other.tls
+            && self.ca_pem == other.ca_pem
+            && self.profile == other.profile
+            && self.block_id == other.block_id
+            && self.enabled == other.enabled
+    }
+
+    pub fn effective_ca_pem(&self) -> Option<&str> {
+        self.ca_pem
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.tls
+                    .as_ref()
+                    .and_then(|t| t.ca_pem.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
+
+    pub fn dialout_lookup_key(&self) -> &str {
+        self.tunnel_target_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.device_uid)
     }
 
     pub fn compile_profile(&self, default_batch: BatchConfig) -> Result<CompiledProfile> {

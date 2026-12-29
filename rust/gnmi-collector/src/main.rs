@@ -232,7 +232,7 @@ async fn run_cli_probe(
     let report =
         probe_capabilities(addr, sni, roots, identity, None, Duration::from_secs(10)).await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
-    if !report.compatible {
+    if !report.supported {
         std::process::exit(1);
     }
     Ok(())

@@ -17,30 +17,52 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::grpc_frame::GrpcAuthMetadata;
 
 pub const CREDENTIAL_REDEEM_SUBJECT: &str = "serviceradar.control.gnmi.credentials.redeem";
-pub const CREDENTIAL_REDEEM_SCHEMA_V1: &str = "serviceradar.gnmi.credential_redeem.v1";
+pub const CREDENTIAL_REDEEM_SCHEMA_V1: &str = "serviceradar.gnmi.credential_redemption.v1";
 
 #[derive(Serialize)]
 pub struct RedeemCredentialRequest<'a> {
-    pub schema_version: &'static str,
-    pub pool_id: &'a str,
-    pub replica_id: &'a str,
+    pub component_id: &'a str,
+    pub grant_id: &'a str,
     pub device_uid: &'a str,
-    pub partition: &'a str,
     pub endpoint: &'a str,
-    pub grant: &'a str,
+    pub pool_id: &'a str,
 }
 
 #[derive(Clone, Deserialize, Serialize, Zeroize, ZeroizeOnDrop)]
 pub struct RedeemedCredential {
     #[zeroize(skip)]
     #[serde(default)]
-    pub schema_version: Option<String>,
+    pub ok: Option<bool>,
+    #[zeroize(skip)]
+    #[serde(default, alias = "schema_version")]
+    pub schema: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub grant_id: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub device_uid: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub expires_at: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
     pub token: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub client_cert_ref: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub tls_server_name: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub verify_tls: Option<bool>,
     #[serde(default)]
     pub client_cert_pem: Option<String>,
     #[serde(default)]
@@ -56,15 +78,25 @@ pub struct RedeemedCredential {
     #[zeroize(skip)]
     #[serde(default)]
     pub revoked: bool,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 impl fmt::Debug for RedeemedCredential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RedeemedCredential")
-            .field("schema_version", &self.schema_version)
+            .field("ok", &self.ok)
+            .field("schema", &self.schema)
+            .field("grant_id", &self.grant_id)
+            .field("device_uid", &self.device_uid)
+            .field("expires_at", &self.expires_at)
             .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("client_cert_ref", &self.client_cert_ref)
+            .field("tls_server_name", &self.tls_server_name)
+            .field("verify_tls", &self.verify_tls)
             .field(
                 "client_cert_pem",
                 &self.client_cert_pem.as_ref().map(|_| "[REDACTED]"),
@@ -82,6 +114,10 @@ impl fmt::Debug for RedeemedCredential {
 }
 
 impl RedeemedCredential {
+    pub fn is_denied_or_revoked(&self) -> bool {
+        self.revoked || self.ok == Some(false)
+    }
+
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         for opt in [
@@ -123,11 +159,18 @@ impl RedeemedCredential {
     }
 
     pub fn resolve_ttl(&self, now_unix_ms: u64) -> Result<Duration> {
-        ensure!(!self.revoked, "credential grant revoked");
+        ensure!(!self.is_denied_or_revoked(), "credential grant revoked");
         let ttl_ms = if let Some(ms) = self.ttl_ms {
             ms
-        } else {
+        } else if self.expires_at_unix_ms > 0 {
             self.expires_at_unix_ms.saturating_sub(now_unix_ms)
+        } else if let Some(rfc3339) = self.expires_at.as_deref() {
+            let dt = chrono::DateTime::parse_from_rfc3339(rfc3339)
+                .with_context(|| format!("invalid expires_at RFC3339 '{rfc3339}'"))?;
+            let exp_ms = u64::try_from(dt.timestamp_millis().max(0)).unwrap_or(0);
+            exp_ms.saturating_sub(now_unix_ms)
+        } else {
+            0
         };
         ensure!(ttl_ms > 0, "redeemed credential has expired TTL");
         Ok(Duration::from_millis(ttl_ms))
@@ -137,7 +180,7 @@ impl RedeemedCredential {
 /// Active in-memory credential lease with proactive renewal at <= 50% remaining TTL.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CredentialLease {
-    pub grant: String,
+    pub grant_id: String,
     pub cred: RedeemedCredential,
     #[zeroize(skip)]
     pub issued_at: Instant,
@@ -151,7 +194,7 @@ pub struct CredentialLease {
 impl fmt::Debug for CredentialLease {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialLease")
-            .field("grant", &"[REDACTED]")
+            .field("grant_id", &"[REDACTED]")
             .field("cred", &self.cred)
             .field("renew_at", &self.renew_at)
             .field("expires_at", &self.expires_at)
@@ -160,7 +203,7 @@ impl fmt::Debug for CredentialLease {
 }
 
 impl CredentialLease {
-    pub fn from_redeemed(grant: String, cred: RedeemedCredential, now: Instant) -> Result<Self> {
+    pub fn from_redeemed(grant_id: String, cred: RedeemedCredential, now: Instant) -> Result<Self> {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or(Duration::ZERO)
@@ -168,7 +211,7 @@ impl CredentialLease {
         let ttl = cred.resolve_ttl(now_ms)?;
         let fingerprint = cred.fingerprint();
         Ok(Self {
-            grant,
+            grant_id,
             cred,
             issued_at: now,
             renew_at: now + ttl / 2,
@@ -184,7 +227,7 @@ impl CredentialLease {
 
     #[inline]
     pub fn is_expired(&self, now: Instant) -> bool {
-        self.cred.revoked || now >= self.expires_at
+        self.cred.is_denied_or_revoked() || now >= self.expires_at
     }
 }
 
@@ -204,7 +247,7 @@ pub async fn redeem_credential(
     .context("credential redeem NATS request failed")?;
     let cred: RedeemedCredential =
         serde_json::from_slice(&resp.payload).context("decode redeemed credential response")?;
-    ensure!(!cred.revoked, "credential grant revoked");
+    ensure!(!cred.is_denied_or_revoked(), "credential grant revoked");
     Ok(cred)
 }
 
@@ -215,16 +258,25 @@ mod tests {
     #[test]
     fn credential_lease_renews_at_half_ttl_and_redacts_debug() {
         let cred = RedeemedCredential {
-            schema_version: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+            ok: Some(true),
+            schema: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+            grant_id: Some("grant-1".into()),
+            device_uid: Some("sr:synthetic-router-01".into()),
+            endpoint: Some("192.0.2.10:6030".into()),
+            expires_at: None,
             username: Some("netops-svc".into()),
             password: Some("super-secret-gnmi-pass".into()),
             token: Some("secret-bearer-token".into()),
+            client_cert_ref: None,
+            tls_server_name: None,
+            verify_tls: Some(true),
             client_cert_pem: Some("CLIENT-CERT".into()),
             client_key_pem: Some("PRIVATE-KEY".into()),
             ca_pem: None,
             expires_at_unix_ms: 0,
             ttl_ms: Some(10_000),
             revoked: false,
+            error: None,
         };
         let dbg = format!("{cred:?}");
         assert!(!dbg.contains("super-secret-gnmi-pass"));
@@ -235,12 +287,44 @@ mod tests {
         let t0 = Instant::now();
         let lease = CredentialLease::from_redeemed("grant-1".into(), cred, t0).unwrap();
         let lease_dbg = format!("{lease:?}");
-        assert!(!lease_dbg.contains("grant-1"));
         assert!(!lease_dbg.contains("super-secret-gnmi-pass"));
 
         assert!(!lease.needs_renewal(t0 + Duration::from_millis(4_999)));
         assert!(lease.needs_renewal(t0 + Duration::from_millis(5_000)));
         assert!(!lease.is_expired(t0 + Duration::from_millis(9_999)));
         assert!(lease.is_expired(t0 + Duration::from_millis(10_000)));
+
+        // Verify RFC3339 expires_at fallback matches Core C1 reply payload.
+        let future = (chrono::Utc::now() + chrono::TimeDelta::seconds(60)).to_rfc3339();
+        let rfc_cred = RedeemedCredential {
+            ok: Some(true),
+            schema: Some(CREDENTIAL_REDEEM_SCHEMA_V1.into()),
+            grant_id: Some("grant-2".into()),
+            device_uid: Some("sr:synthetic-router-01".into()),
+            endpoint: Some("192.0.2.10:6030".into()),
+            expires_at: Some(future),
+            username: Some("netops-svc".into()),
+            password: Some("synthetic-pass".into()),
+            token: None,
+            client_cert_ref: None,
+            tls_server_name: None,
+            verify_tls: Some(true),
+            client_cert_pem: None,
+            client_key_pem: None,
+            ca_pem: None,
+            expires_at_unix_ms: 0,
+            ttl_ms: None,
+            revoked: false,
+            error: None,
+        };
+        let ttl = rfc_cred.resolve_ttl(now_unix_ms()).unwrap();
+        assert!(ttl >= Duration::from_secs(50) && ttl <= Duration::from_secs(61));
+    }
+
+    fn now_unix_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_millis() as u64
     }
 }

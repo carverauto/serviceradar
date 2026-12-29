@@ -59,7 +59,8 @@ pub async fn probe_capabilities(
         .tls_config(tls)?
         .connect_timeout(timeout_dur);
 
-    let target = format!("{addr}");
+    let endpoint_label = format!("{addr}");
+    let started = Instant::now();
     let res = timeout(timeout_dur, async {
         let channel = endpoint.connect().await?;
         let mut req = tonic::Request::new(gnmi::CapabilityRequest::default());
@@ -73,32 +74,50 @@ pub async fn probe_capabilities(
             .into_inner();
         Ok::<_, anyhow::Error>(resp)
     })
-    .await
-    .context("gNMI Capabilities timed out")?;
+    .await;
+    let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
 
     match res {
-        Ok(caps) => Ok(build_capabilities_report(target, caps)),
-        Err(err) => Ok(CapabilitiesReport {
-            target,
-            gnmi_version: String::new(),
-            proto_supported: false,
-            openconfig_interfaces: false,
+        Ok(Ok(caps)) => Ok(build_capabilities_report(endpoint_label, caps, latency_ms)),
+        Ok(Err(err)) => Ok(CapabilitiesReport {
+            endpoint: endpoint_label,
+            supported: false,
+            has_proto: false,
+            openconfig_interfaces_supported: false,
             openconfig_qos: false,
             openconfig_platform_transceiver: false,
             wjh_supported: false,
             supported_encodings: Vec::new(),
             supported_models: Vec::new(),
-            compatible: false,
-            error: Some(err.to_string()),
+            gnmi_version: String::new(),
+            latency_ms,
+            error_code: Some("probe_failed".to_owned()),
+            error_detail: Some(err.to_string()),
+        }),
+        Err(_) => Ok(CapabilitiesReport {
+            endpoint: endpoint_label,
+            supported: false,
+            has_proto: false,
+            openconfig_interfaces_supported: false,
+            openconfig_qos: false,
+            openconfig_platform_transceiver: false,
+            wjh_supported: false,
+            supported_encodings: Vec::new(),
+            supported_models: Vec::new(),
+            gnmi_version: String::new(),
+            latency_ms,
+            error_code: Some("timeout".to_owned()),
+            error_detail: Some("gNMI Capabilities timed out".to_owned()),
         }),
     }
 }
 
 pub fn build_capabilities_report(
-    target: String,
+    endpoint: String,
     caps: gnmi::CapabilityResponse,
+    latency_ms: u64,
 ) -> CapabilitiesReport {
-    let proto_supported = caps
+    let has_proto = caps
         .supported_encodings
         .contains(&(gnmi::Encoding::Proto as i32));
     let supported_encodings = caps
@@ -113,7 +132,7 @@ pub fn build_capabilities_report(
             Err(_) => format!("UNKNOWN({code})"),
         })
         .collect();
-    let mut openconfig_interfaces = false;
+    let mut openconfig_interfaces_supported = false;
     let mut openconfig_qos = false;
     let mut openconfig_platform_transceiver = false;
     let mut wjh_supported = false;
@@ -123,7 +142,7 @@ pub fn build_capabilities_report(
         .map(|m| {
             let lower = m.name.to_ascii_lowercase();
             if lower == "openconfig-interfaces" {
-                openconfig_interfaces = true;
+                openconfig_interfaces_supported = true;
             }
             if lower == "openconfig-qos" || lower.contains("openconfig-qos") {
                 openconfig_qos = true;
@@ -142,19 +161,21 @@ pub fn build_capabilities_report(
             }
         })
         .collect();
-    let compatible = proto_supported && openconfig_interfaces;
+    let supported = has_proto && openconfig_interfaces_supported;
     CapabilitiesReport {
-        target,
-        gnmi_version: caps.g_nmi_version,
-        proto_supported,
-        openconfig_interfaces,
+        endpoint,
+        supported,
+        has_proto,
+        openconfig_interfaces_supported,
         openconfig_qos,
         openconfig_platform_transceiver,
         wjh_supported,
         supported_encodings,
         supported_models,
-        compatible,
-        error: (!compatible)
+        gnmi_version: caps.g_nmi_version,
+        latency_ms,
+        error_code: (!supported).then(|| "incompatible_capabilities".to_owned()),
+        error_detail: (!supported)
             .then(|| "target lacks Encoding::Proto or openconfig-interfaces".to_owned()),
     }
 }
