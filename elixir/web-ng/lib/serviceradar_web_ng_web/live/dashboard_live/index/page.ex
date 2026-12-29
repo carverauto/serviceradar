@@ -31,6 +31,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.Page do
         limit={@limit}
         current_page={@pagination_page}
         timezone={@current_scope.user.timezone || "Etc/UTC"}
+        selected_result={Map.get(assigns, :selected_query_result)}
+        series_rows={Map.get(assigns, :query_result_series, [])}
+        series_loading={Map.get(assigns, :query_result_series_loading, false)}
+        series_error={Map.get(assigns, :query_result_series_error)}
+        chart_mode={Map.get(assigns, :query_result_chart_mode, "auto")}
       />
       <div
         :if={is_nil(@query_results)}
