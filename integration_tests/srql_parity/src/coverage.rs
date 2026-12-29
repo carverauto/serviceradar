@@ -53,6 +53,7 @@ pub fn warehouse_entity(entity: &str) -> Option<&'static str> {
         "disk_metrics" | "disk" => "disk_metrics",
         "process_metrics" | "processes" => "process_metrics",
         "snmp_metrics" | "snmp" => "snmp_metrics",
+        "gnmi_metrics" | "gnmi_metric" | "gnmi" => "gnmi_metrics",
         "netperf_metrics" | "netperf" => "netperf_metrics",
         "logs" => "logs",
         "events" | "activity" => "events",

@@ -16,8 +16,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonProfileData
+  alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
 
   require Logger
+
+  @gnmi_live_refresh_ms 10_000
 
   @valid_tabs ~w(
     details
@@ -384,6 +387,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
 
       true ->
         socket
+        |> cancel_gnmi_live_refresh()
         |> cancel_interface_metrics_refresh(uid, pending_ref)
         |> start_interface_metrics_refresh(uid, srql_module)
     end
@@ -396,8 +400,45 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
       |> assign(:interface_metrics, metrics)
       |> assign(:interface_metrics_loading, false)
       |> assign(:interface_metrics_request_ref, nil)
+      |> schedule_gnmi_live_refresh()
     else
       socket
+    end
+  end
+
+  def gnmi_streaming_active?(interfaces) when is_list(interfaces) do
+    Enum.any?(interfaces, &MetricsQuery.gnmi?/1)
+  end
+
+  def gnmi_streaming_active?(_), do: false
+
+  def schedule_gnmi_live_refresh(socket) do
+    socket = cancel_gnmi_live_refresh(socket)
+
+    if connected?(socket) and
+         socket.assigns[:active_tab] == "interfaces" and
+         gnmi_streaming_active?(socket.assigns[:network_interfaces]) do
+      timer =
+        Process.send_after(
+          self(),
+          {:refresh_gnmi_interface_metrics, socket.assigns.device_uid},
+          @gnmi_live_refresh_ms
+        )
+
+      assign(socket, :gnmi_metrics_refresh_timer, timer)
+    else
+      socket
+    end
+  end
+
+  def cancel_gnmi_live_refresh(socket) do
+    case Map.get(socket.assigns, :gnmi_metrics_refresh_timer) do
+      timer when is_reference(timer) ->
+        Process.cancel_timer(timer)
+        assign(socket, :gnmi_metrics_refresh_timer, nil)
+
+      _ ->
+        socket
     end
   end
 
@@ -413,6 +454,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     favorited = socket.assigns.favorited_interfaces
     metrics_enabled = socket.assigns.metrics_enabled_interfaces
     interfaces = socket.assigns.network_interfaces
+    time_range = Map.get(socket.assigns, :interface_metrics_time_range)
 
     # Keep already-rendered favorited metrics visible during background refresh.
     metrics_loading? = is_nil(socket.assigns.interface_metrics)
@@ -427,7 +469,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
         favorited,
         metrics_enabled,
         interfaces,
-        scope
+        scope,
+        time_range: time_range
       )
     end)
   end

@@ -3,8 +3,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics, as: TimeseriesMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsSection
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceTable
   alias ServiceRadarWebNGWeb.InterfaceLive.Show.Data, as: InterfaceShowData
 
@@ -193,5 +195,169 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
     assert loaded["if_name"] == "Ethernet1/1"
     assert loaded["gnmi_available"] == true
     assert "gnmi.interface.in_octets" in loaded["gnmi_metrics_available"]
+  end
+
+  defmodule StarRocksJsonTagsGnmiSRQL do
+    @moduledoc false
+    @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+    @impl true
+    def query("in:gnmi_metrics" <> _ = query, _opts) do
+      cond do
+        String.contains?(query, "agg:rate") and String.contains?(query, "in_errors") ->
+          {:ok,
+           %{
+             "results" => [
+               %{
+                 "timestamp" => "2026-01-01T00:05:00Z",
+                 "series" => "gnmi.interface.in_discards",
+                 "value" => 0.2
+               }
+             ]
+           }}
+
+        String.contains?(query, "agg:rate") ->
+          {:ok,
+           %{
+             "results" => [
+               %{
+                 "timestamp" => "2026-01-01T00:05:00Z",
+                 "series" => "gnmi.interface.in_octets",
+                 "value" => 500_000_000.0
+               },
+               %{
+                 "timestamp" => "2026-01-01T00:05:00Z",
+                 "series" => "gnmi.interface.out_octets",
+                 "value" => 250_000_000.0
+               }
+             ]
+           }}
+
+        String.contains?(query, "agg:avg") ->
+          {:ok,
+           %{
+             "results" => [
+               %{
+                 "timestamp" => "2026-01-01T00:05:00Z",
+                 "series" => "gnmi.interface.mtu",
+                 "value" => 9216.0
+               }
+             ]
+           }}
+
+        true ->
+          {:ok,
+           %{
+             "results" => [
+               %{
+                 "metric_name" => "gnmi.interface.in_octets",
+                 "timestamp" => "2026-01-01T00:05:00Z",
+                 "tags" => ~s({"source":"gnmi","interface":"ethernet-1/1"}),
+                 "value" => 10_000
+               },
+               %{
+                 "metric_name" => "gnmi.interface.in_discards",
+                 "timestamp" => "2026-01-01T00:05:00Z",
+                 "tags" => ~s({"source":"gnmi","interface":"ethernet-1/1"}),
+                 "value" => 4
+               },
+               %{
+                 "metric_name" => "gnmi.interface.mtu",
+                 "timestamp" => "2026-01-01T00:05:00Z",
+                 "tags" => ~s({"source":"gnmi","interface":"ethernet-1/1"}),
+                 "value" => 9216
+               }
+             ]
+           }}
+      end
+    end
+
+    def query(_query, _opts), do: {:ok, %{"results" => []}}
+
+    @impl true
+    def query_request(%{"query" => query}), do: query(query, %{})
+  end
+
+  test "StarRocks JSON-string tags merge into gNMI interfaces, auto-preview charts, and compute accurate utilization" do
+    inventory = [
+      %{
+        "interface_uid" => "ifindex:32768",
+        "if_index" => 32_768,
+        "if_name" => "ethernet-1/1",
+        "speed_bps" => 1_000_000_000
+      }
+    ]
+
+    merged =
+      InterfaceData.merge_gnmi_interfaces(inventory, StarRocksJsonTagsGnmiSRQL, "sr:synth-srl-01", %{})
+
+    assert [iface] = merged
+    assert iface["gnmi_available"] == true
+    assert iface["telemetry_source"] == "gnmi"
+    assert "gnmi.interface.mtu" in iface["gnmi_metrics_available"]
+
+    # With 0 favorited interfaces, active gNMI interfaces auto-preview live charts and MTU/utilization gauges.
+    metrics =
+      InterfaceData.load_interface_metrics(
+        StarRocksJsonTagsGnmiSRQL,
+        "sr:synth-srl-01",
+        MapSet.new(),
+        MapSet.new(),
+        merged,
+        %{}
+      )
+
+    assert metrics.gnmi_auto_preview == true
+    assert metrics.gnmi_interface_count == 1
+    assert length(metrics.panels) == 1
+    assert length(metrics.gnmi_extra_panels) == 1
+    # 500_000_000 bps on a 1 Gbps link is 50.0% (must not double-multiply by 8).
+    assert [%{interface: "ethernet-1/1", mtu: 9216, utilization_pct: 50.0}] = metrics.gnmi_gauges
+
+    # Timeseries plugin formats gNMI octets as bits/sec and humanizes legends.
+    assert TimeseriesMetrics.traffic_series?("gnmi.interface.in_octets")
+    assert TimeseriesMetrics.unit_for_series("gnmi.interface.in_octets", %{}, :rate) == :bits_per_sec
+    assert TimeseriesMetrics.unit_for_series("gnmi.interface.in_errors", %{}, :rate) == :errors_per_sec
+    assert TimeseriesMetrics.unit_for_series("gnmi.interface.in_discards", %{}, :rate) == :count_per_sec
+    assert TimeseriesMetrics.unit_for_series("gnmi.interface.mtu", %{}, :none) == :bytes
+    assert TimeseriesMetrics.humanize_series_name("gnmi.interface.in_octets") == "Inbound Traffic"
+    assert TimeseriesMetrics.humanize_series_name("gnmi.interface.fcs_errors") == "FCS Errors"
+
+    # Enabling metrics for a gNMI interface succeeds instead of raising CaseClauseError.
+    assert {:ok, %{metrics_enabled: true, metrics_selected: ["gnmi.interface.in_octets", "gnmi.interface.out_octets"]}} =
+             InterfaceData.enabled_attrs({:ok, nil}, :gnmi)
+
+    # gNMI telemetry card renders live streaming badge when active gNMI interfaces exist.
+    card_html =
+      render_component(&InterfaceComponents.gnmi_telemetry_card/1,
+        device_uid: "sr:synth-srl-01",
+        interfaces: merged,
+        gnmi_context: %{candidate: nil, assignment: nil, capabilities: nil, assignments: []},
+        can_probe_gnmi: false,
+        timezone: "Etc/UTC"
+      )
+
+    assert card_html
+           |> LazyHTML.from_fragment()
+           |> LazyHTML.query("#gnmi-streaming-live-badge")
+           |> LazyHTML.text() =~ "Streaming · 1 interface(s) · 3 metric(s)"
+
+    # Metrics section renders auto-preview heading and MTU/utilization gauge without showing empty favorite state.
+    section_html =
+      render_component(&InterfaceMetricsSection.interface_metrics_section/1,
+        metrics: %{metrics | panels: [], gnmi_extra_panels: []},
+        device_uid: "sr:synth-srl-01",
+        timezone: "Etc/UTC",
+        can_edit: true
+      )
+
+    section_doc = LazyHTML.from_fragment(section_html)
+    section_text = LazyHTML.text(section_doc)
+    assert section_text =~ "Live gNMI Streaming Metrics"
+    assert section_text =~ "MTU 9216 B"
+    assert section_text =~ "Utilization 50.0%"
+    assert section_doc |> LazyHTML.query("#gnmi-live-stream-indicator") |> LazyHTML.text() =~ "Live"
+    assert section_doc |> LazyHTML.query("#interface-metrics-window-selector") |> Enum.any?()
+    refute section_text =~ "No favorited interfaces yet"
   end
 end

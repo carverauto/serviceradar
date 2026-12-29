@@ -105,6 +105,38 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
     end
   end
 
+  test "gNMI SRQL reads StarRocks with the warehouse enabled and CNPG without it" do
+    prev = Application.get_env(:serviceradar_core, StarRocks, [])
+    spellings = ["gnmi_metrics", "gnmi_metric", "gnmi", "GNMI_METRICS"]
+
+    try do
+      Application.put_env(
+        :serviceradar_core,
+        StarRocks,
+        Keyword.put(prev, :enabled, true)
+      )
+
+      for entity <- spellings do
+        assert Readers.mode_for(entity) == "starrocks"
+        assert Readers.backend(entity) == :starrocks
+      end
+
+      query =
+        ~s(in:gnmi_metrics device_id:"sr:synth-leaf-01" interface:"Ethernet1/1" time:last_1h)
+
+      assert query |> Readers.entity_for_query() |> Readers.mode_for() == "starrocks"
+
+      Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev, :enabled, false))
+
+      for entity <- spellings do
+        assert Readers.mode_for(entity) == nil
+        assert Readers.backend(entity) == :cnpg
+      end
+    after
+      Application.put_env(:serviceradar_core, StarRocks, prev)
+    end
+  end
+
   # With the warehouse enabled the CNPG MTR tables stop receiving rows, so MTR
   # SRQL must read StarRocks then, and only CNPG when it is off -- never both.
   test "MTR SRQL reads StarRocks with the warehouse enabled and CNPG without it" do

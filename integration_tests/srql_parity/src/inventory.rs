@@ -327,6 +327,7 @@ mod tests {
             "flows",
             "timeseries_metrics",
             "snmp_metrics",
+            "gnmi_metrics",
             "netperf_metrics",
             "logs",
             "events",
