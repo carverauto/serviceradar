@@ -11,7 +11,7 @@ Core (Elixir) <-- serviceradar.control.gnmi.credentials.redeem (RAM only) <-- Co
 Collector HA  <-- KV gnmi_block_leases (local JS domain, 000..127 CAS)  --> Collector HA
 Device (dial-in TLS/h2 OR dial-out grpctunnel mTLS)
        --> worker-local borrowed view --> compiled metric_mappings
-       --> MetricBatch (metrics.v1.bNNN.gnmi.*) / OCSF JSON (events.ocsf.gnmi.v1)
+       --> MetricBatch (metrics.v1.bNNN.gnmi.*) / OCSF KeyValueList (events.ocsf.gnmi.v1)
        --> rust/jetstream-push --> rust/telemetry-writer --> StarRocks / CNPG --> SRQL / API / UI
 ```
 
@@ -286,10 +286,32 @@ writing zeros, and reject invalid atomic groups as a whole.
 
 ### 4.2 OCSF v1.7.0 Event Alignment
 High-frequency counters and gauges stay in binary `serviceradar.metric.v1.MetricBatch`.
-Structured events publish as OCSF v1.7.0 JSON on **`events.ocsf.gnmi.v1`** (or
-sharded **`events.v1.bNNN.ocsf.gnmi`**) -- never `events.ocsf.collector.v1`
-(which is reserved for binary OTLP `KeyValueList`) -- or via Core
-`OcsfEventPublisher`:
+
+Publish one OCSF v1.7.0 event per message on `events.ocsf.gnmi.v1`. Use the
+same OTLP `common.v1.KeyValueList` protobuf as other binary collector events
+while keeping gNMI's existing subjects and grants. Write typed values into
+a reusable buffer. Sort keys by UTF-8 bytes at every map level, reject
+duplicate or empty keys, preserve array order and keep unsigned counters
+above the signed 64-bit range as exact decimal strings. Omit OTLP export
+headers so the router selects the field-list decoder.
+
+Use the event's UUIDv7 as `Nats-Msg-Id` and set `Nats-Expected-Stream`.
+A NATS flush can complete before the store accepts the record. Count
+delivery only on a matching JetStream PubAck, including the configured
+domain when present. Bound outstanding bytes, messages and wait time.
+Keep lease renewal and the metrics path responsive while awaiting acks.
+Retry transient failures within a bound using the same bytes and ID.
+Surface refusal or exhaustion and keep the probe result distinct from
+event delivery. Core caches valid replies without emitting a second scan.
+It retains its own transport failure and passive DPI events.
+
+The Rust writer selects the binary projection by subject before any JSON
+decoder. It handles the direct route, `events.v1.bNNN.ocsf.gnmi` and that
+route's internal normalized name `events.ocsf.gnmi`. The last name does
+not grant a new publish permission. Project typed fields in the existing
+single pass and keep rule evaluation and storage semantics unchanged.
+Probe request/reply and other control messages keep their existing format.
+
 - Required OCSF fields (`rust/telemetry-writer/src/transforms/events/ocsf.rs`):
   UUIDv7 `id`, `time`, non-zero `class_uid`, `category_uid`, `activity_id`,
   `type_uid = class_uid * 100 + activity_id`, `severity_id`, `severity`,
@@ -410,8 +432,10 @@ backend (StarRocks when enabled, CNPG otherwise).
 
 ## 9. Rollout and rollback
 
-Deploy the compatible writer, OCSF ingestion, and NATS KV/leaf permissions
-first. Enroll one pool (`hub` or `local-leaf`), verify `serviceradar-gnmi-desired`
+Stop gNMI publishers, drain their pending event deliveries at the hub and
+on leaves, then switch the writer before restarting the matching collector.
+Roll back both endpoints together after draining. There is no JSON decoder
+on the gNMI event routes. Enroll one pool (`hub` or `local-leaf`), verify `serviceradar-gnmi-desired`
 projection and `gnmi_block_leases` acquisition, confirm fresh target-specific
 rows and OCSF events through SRQL and the active store, then expand. Disable
 assignments, drain confirmed work, release block leases, revoke grants, and

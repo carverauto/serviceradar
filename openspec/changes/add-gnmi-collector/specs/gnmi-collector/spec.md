@@ -79,11 +79,21 @@ The collector SHALL resolve prefix and relative paths using compiled profile `me
 - **THEN** invalid inputs are rejected without trimming, truncating, or collapsing keys, deletes invalidate cached state without writing zero, and batch flushing respects configurable count/byte/age limits up to broker ceilings
 
 ### Requirement: OCSF v1.7.0 event publication and collector self-telemetry
-The collector SHALL publish structured OCSF v1.7.0 JSON events to `events.ocsf.gnmi.v1` (or sharded `events.v1.bNNN.ocsf.gnmi`) alongside binary `MetricBatch` collector internal self-telemetry.
+The collector SHALL publish each OCSF v1.7.0 event as one OTLP `common.v1.KeyValueList` protobuf message to `events.ocsf.gnmi.v1` (or sharded `events.v1.bNNN.ocsf.gnmi`) alongside binary `MetricBatch` collector internal self-telemetry.
 
 #### Scenario: Hardware drop WJH, ON_CHANGE transition, and lifecycle events
 - **WHEN** a target emits an `ON_CHANGE` link `oper-status` flap, BGP state transition, or hardware drop / What Just Happened (WJH) notification, or the collector experiences a session lifecycle transition, fault, or telemetry gap
-- **THEN** the collector emits an OCSF v1.7.0 JSON event (`1008` Event Log Activity for lifecycle/fault/gap; `4001` Network Activity or `1008` for WJH/link/BGP transitions) with UUIDv7 `id`, `time`, `metadata.version = "1.7.0"`, `device`, and `observables` on `events.ocsf.gnmi.v1` (never on `events.ocsf.collector.v1`)
+- **THEN** the collector emits a binary OCSF v1.7.0 event (`1008` Event Log Activity for lifecycle/fault/gap; `4001` Network Activity or `1008` for WJH/link/BGP transitions) with UUIDv7 `id`, `time`, `metadata.version = "1.7.0"`, `device`, and `observables` on `events.ocsf.gnmi.v1` (never on `events.ocsf.collector.v1`)
+
+#### Scenario: Probe result has one scan event
+- **WHEN** a CLI or request/reply probe completes with a positive or negative capability result
+- **THEN** the collector publishes one binary scan event of class `6007` and exposes delivery failures separately from capability support
+- **AND** Core caches a valid reply without publishing another scan and retains its transport-error handling
+
+#### Scenario: Broker acceptance and refusal
+- **WHEN** an event is ready to publish
+- **THEN** the collector sends the event UUIDv7 as `Nats-Msg-Id`, sets `Nats-Expected-Stream`, and counts delivery only on a matching JetStream acknowledgement
+- **AND** refusal, timeout or stream/domain mismatch cannot count as delivery, transient retries reuse the identical bytes and ID, and bounded outstanding work permits lease renewal and metrics progress
 
 #### Scenario: Collector internal self-telemetry
 - **WHEN** the collector runs active gNMI sessions

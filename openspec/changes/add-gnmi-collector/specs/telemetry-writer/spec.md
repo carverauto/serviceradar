@@ -27,12 +27,16 @@ The writer SHALL store gNMI points in timeseries_metrics on StarRocks when enabl
 - **AND** the writer acknowledges only after all required writes and downstream publications succeed
 
 ### Requirement: OCSF v1.7.0 gNMI event ingestion through the Rust events transform
-The Rust telemetry writer SHALL ingest collector-emitted gNMI JSON OCSF v1.7.0 events arriving on `events.ocsf.gnmi.v1` or `events.v1.bNNN.ocsf.gnmi` through the sharded EVENTS binding into the native OCSF events table without accepting JSON payloads on binary OTLP collector subjects.
+The Rust telemetry writer SHALL ingest collector-emitted gNMI OCSF v1.7.0 events encoded as OTLP `common.v1.KeyValueList` protobuf arriving on `events.ocsf.gnmi.v1` or `events.v1.bNNN.ocsf.gnmi` through the sharded EVENTS binding into the native OCSF events table without accepting JSON payloads on binary OTLP collector subjects.
 
 #### Scenario: Valid gNMI OCSF lifecycle, WJH/link-flap, and scan events
-- **WHEN** a valid OCSF v1.7.0 JSON event arrives on `events.ocsf.gnmi.v1` or `events.v1.bNNN.ocsf.gnmi` for collector lifecycle/fault/gap (`class_uid = 1008`), hardware drop / WJH or `ON_CHANGE` state transition (`class_uid = 4001` or `1008`), or unary `Capabilities` probe (`class_uid = 6007`, `category_uid = 6`) with non-zero `id`, `class_uid`, `category_uid`, `activity_id`, and `type_uid = class_uid * 100 + activity_id`
+- **WHEN** a valid binary OCSF v1.7.0 event arrives on `events.ocsf.gnmi.v1` or `events.v1.bNNN.ocsf.gnmi` for collector lifecycle/fault/gap (`class_uid = 1008`), hardware drop / WJH or `ON_CHANGE` state transition (`class_uid = 4001` or `1008`), or unary `Capabilities` probe (`class_uid = 6007`, `category_uid = 6`) with non-zero `id`, `class_uid`, `category_uid`, `activity_id`, and `type_uid = class_uid * 100 + activity_id`
 - **THEN** the writer persists the OCSF event into `TableId::Events` on the active telemetry backend and evaluates downstream rules and projections
 
+#### Scenario: Partition normalization preserves typed fields
+- **WHEN** the writer receives the direct route, a valid partitioned route, or its internal normalized name `events.ocsf.gnmi`
+- **THEN** it uses the same binary projection, preserving typed values, nested device metadata, observables in array order, and event identity for storage and rules
+
 #### Scenario: Invalid or misrouted OCSF event
-- **WHEN** an event arrives missing required OCSF identifiers, claiming metric schema on the events stream, or sending JSON to `events.ocsf.collector.v1`
+- **WHEN** a gNMI event has malformed protobuf, empty, duplicate or out-of-order map keys, missing required OCSF identifiers, or a metric payload, or JSON arrives on a binary gNMI or `events.ocsf.collector.v1` subject
 - **THEN** the writer routes the message to dead-letter without persisting malformed event rows
