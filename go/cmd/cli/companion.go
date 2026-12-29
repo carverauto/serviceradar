@@ -30,7 +30,8 @@ var errCompanionIsSrctl = errors.New("serviceradar-cli resolves to srctl. Please
 // binaries use the same device-code login and credential store.
 func usesCompanion(args []string) bool {
 	return (len(args) > 0 && args[0] == "ansible") ||
-		(len(args) > 1 && args[0] == "sysmon" && args[1] == "profile")
+		(len(args) > 1 && args[0] == "sysmon" && args[1] == "profile") ||
+		(len(args) > 1 && args[0] == "devices" && args[1] == "snmp")
 }
 
 func runCompanion(args []string) error {

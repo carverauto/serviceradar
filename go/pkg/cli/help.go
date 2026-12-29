@@ -15,6 +15,7 @@ Usage:
   srctl update-gateway [options]
   srctl generate-tls [options]
   srctl generate-jwt-keys [options]
+  srctl devices snmp --instance <url> --uid <device UID> [--page N] [--json]
   srctl enroll [options]
   srctl collector <enroll|renew|render|create> [options]
   srctl sysmon profile <list|show|preview|create|update|delete> --instance <url> [options]
@@ -29,6 +30,7 @@ Commands:
   update-gateway    Manage service checks in gateway.json
   generate-tls     Generate mTLS certificates for ServiceRadar services
   generate-jwt-keys Generate RS256 keypair and update core.json
+  devices snmp     Read stored device sensors via @carverauto/serviceradar-cli on PATH
   enroll           Enroll an agent or collector by token, extracted collector bundle, or gNMI pool options
   collector enroll Enroll a Kubernetes/Docker Compose collector via attested CSR, or render/enroll gNMI pool options
   collector renew  Renew an enrolled collector certificate before expiry via mTLS

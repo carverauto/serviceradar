@@ -107,6 +107,10 @@ serviceradar-cli auth login --instance https://monitor.example.org --scope snmp.
 serviceradar-cli devices snmp --instance https://monitor.example.org --uid sr:example --page 1 --json
 ```
 
+You can also run `srctl devices snmp` with the same flags and saved login.
+This command requires the `@carverauto/serviceradar-cli` executable on
+`PATH`, ahead of any legacy alias for `srctl`.
+
 `GET /api/devices/{uid}/snmp?page=1` returns up to 50 observations in
 `data`. Advance the page while `pagination.has_more` is true. Use `oid` for
 the full instance, `base_oid` for its normalized object and `oid_index` for
