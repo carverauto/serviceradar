@@ -215,6 +215,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
   @containers ~w(p h1 h2 h3 h4 h5 h6 blockquote ul em strong del table thead tbody tr th td)
   @fenced_backtick_block ~r/\A[ ]{0,3}(`{3,})[^`\r\n]*\r?\n[\s\S]*?(?:^[ ]{0,3}\1`*[ \t]*(?:\r?\n|\z)|\z)/m
   @fenced_tilde_block ~r/\A[ ]{0,3}(~{3,})[^\r\n]*\r?\n[\s\S]*?(?:^[ ]{0,3}\1~*[ \t]*(?:\r?\n|\z)|\z)/m
+  @indented_block ~r/\A(?:[ ]{4}|[ ]{0,3}\t)[^\n]*(?:\n(?:[ ]{4}|[ ]{0,3}\t)[^\n]*)*/
   @code_span ~r/\A(`++)(?:(?!\r?\n[ \t]*+\r?\n)[\s\S])+?(?<!`)\1(?!`)/
   @backtick_run ~r/\A`++/
   @html_comment ~r/\A<!--[\s\S]*?(?:-->|\z)/
@@ -249,7 +250,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
 
   defp protect_markdown(content) do
     prefix = unique_token_prefix(content, 0)
-    {chunks, tokens} = scan_markdown(content, true, prefix, [], %{})
+    {chunks, tokens} = scan_markdown(content, true, %{prefix: prefix, indented?: false}, [], %{})
     {chunks |> Enum.reverse() |> IO.iodata_to_binary(), %{regex: ~r/#{prefix}\d+X/, entries: tokens}}
   end
 
@@ -258,37 +259,45 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
     if String.contains?(content, prefix), do: unique_token_prefix(content, n + 1), else: prefix
   end
 
-  defp scan_markdown("", _line_start?, _prefix, acc, tokens), do: {acc, tokens}
+  defp scan_markdown("", _line_start?, _context, acc, tokens), do: {acc, tokens}
 
-  defp scan_markdown(rest, true, prefix, acc, tokens) do
-    case match_fenced_code(rest) do
-      nil -> scan_markdown_inline(rest, prefix, acc, tokens)
-      block -> scan_markdown(drop_prefix(rest, block), true, prefix, [block | acc], tokens)
+  defp scan_markdown(rest, true, %{indented?: false} = context, acc, tokens) do
+    cond do
+      block = match_fenced_code(rest) ->
+        scan_markdown(drop_prefix(rest, block), true, context, [block | acc], tokens)
+
+      # Keep multiline HTML literal in list prose, but never consume the next block after an indented code sample.
+      chunk = run_match(@indented_block, rest) ->
+        {acc, tokens} = scan_markdown_inline(chunk, %{context | indented?: true}, acc, tokens)
+        scan_markdown(drop_prefix(rest, chunk), false, context, acc, tokens)
+
+      true ->
+        scan_markdown_inline(rest, context, acc, tokens)
     end
   end
 
-  defp scan_markdown(rest, false, prefix, acc, tokens), do: scan_markdown_inline(rest, prefix, acc, tokens)
+  defp scan_markdown(rest, _line_start?, context, acc, tokens), do: scan_markdown_inline(rest, context, acc, tokens)
 
   defp scan_markdown_inline(<<"\\\\", tail::binary>>, p, acc, t), do: scan_markdown(tail, false, p, ["\\\\" | acc], t)
   defp scan_markdown_inline(<<"\\`", tail::binary>>, p, acc, t), do: scan_markdown(tail, false, p, ["\\`" | acc], t)
   defp scan_markdown_inline(<<"\\", tail::binary>>, p, acc, t), do: scan_markdown(tail, false, p, ["\\" | acc], t)
   defp scan_markdown_inline(<<"\n", tail::binary>>, p, acc, t), do: scan_markdown(tail, true, p, ["\n" | acc], t)
 
-  defp scan_markdown_inline(<<"`", _::binary>> = rest, prefix, acc, tokens) do
+  defp scan_markdown_inline(<<"`", _::binary>> = rest, context, acc, tokens) do
     chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
-    scan_markdown(drop_prefix(rest, chunk), String.ends_with?(chunk, "\n"), prefix, [chunk | acc], tokens)
+    scan_markdown(drop_prefix(rest, chunk), String.ends_with?(chunk, "\n"), context, [chunk | acc], tokens)
   end
 
-  defp scan_markdown_inline(<<"<", _::binary>> = rest, prefix, acc, tokens) do
+  defp scan_markdown_inline(<<"<", _::binary>> = rest, context, acc, tokens) do
     {raw, entry} = match_angle_token(rest)
-    key = "#{prefix}#{map_size(tokens)}X"
+    key = "#{context.prefix}#{map_size(tokens)}X"
     tokens = Map.put(tokens, key, entry)
-    scan_markdown(drop_prefix(rest, raw), String.ends_with?(raw, "\n"), prefix, [key | acc], tokens)
+    scan_markdown(drop_prefix(rest, raw), String.ends_with?(raw, "\n"), context, [key | acc], tokens)
   end
 
-  defp scan_markdown_inline(rest, prefix, acc, tokens) do
+  defp scan_markdown_inline(rest, context, acc, tokens) do
     chunk = run_match(@plain_chunk, rest)
-    scan_markdown(drop_prefix(rest, chunk), false, prefix, [chunk | acc], tokens)
+    scan_markdown(drop_prefix(rest, chunk), false, context, [chunk | acc], tokens)
   end
 
   defp match_fenced_code(<<first, _::binary>> = rest) when first in [?\s, ?`, ?~] do
@@ -322,12 +331,7 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
     binary_part(binary, size, byte_size(binary) - size)
   end
 
-  defp run_match(regex, binary) do
-    case Regex.run(regex, binary) do
-      [match | _] -> match
-      nil -> nil
-    end
-  end
+  defp run_match(regex, binary), do: List.first(Regex.run(regex, binary) || [])
 
   defp render_node(text, tokens, mode) when is_binary(text), do: render_text(text, tokens, mode)
 
@@ -396,9 +400,11 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
   end
 
   defp restore_url_tokens(text, tokens) do
-    case Map.fetch(tokens.entries, String.trim(text)) do
+    text = String.trim(text)
+
+    case Map.fetch(tokens.entries, text) do
       {:ok, {:autolink, _raw, href, _label}} -> href
-      _ -> restore_tokens(text, tokens)
+      _ -> Regex.replace(~r/\A<([^<>\r\n]+)>\z/, restore_tokens(text, tokens), "\\1")
     end
   end
 

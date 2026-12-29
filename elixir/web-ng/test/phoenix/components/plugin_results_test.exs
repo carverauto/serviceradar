@@ -115,14 +115,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     <img/src=x@y.z>
     """
 
-    for html <- [
-          render_component(&PluginResults.markdown/1, %{content: content}),
-          render_component(&PluginResults.plugin_results/1, %{
-            display: [%{"widget" => "markdown", "content" => content}]
-          })
-        ] do
-      document = LazyHTML.from_fragment(html)
-
+    for document <- render_both(content) do
       assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == [
                "mailto:support@example.org",
                "mailto:o'brien@example.org",
@@ -175,14 +168,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
     Inline <div title="![inline](/inline.svg)"> with **real** [docs](https://example.org/docs).
     """
 
-    for html <- [
-          render_component(&PluginResults.markdown/1, %{content: content}),
-          render_component(&PluginResults.plugin_results/1, %{
-            display: [%{"widget" => "markdown", "content" => content}]
-          })
-        ] do
-      document = LazyHTML.from_fragment(html)
-
+    for document <- render_both(content) do
       assert Enum.empty?(LazyHTML.query(document, "img, script, em, del, code"))
       assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/docs"]
       assert document |> LazyHTML.query("strong") |> Enum.map(&LazyHTML.text/1) == ["real"]
@@ -339,5 +325,45 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
 
     refute html =~ "javascript:alert(1)"
     assert html =~ ~s(src="")
+  end
+
+  test "indented examples cannot swallow later Markdown" do
+    for code <- ["<!-- example", "<![CDATA[", "<?xml", "<script>"],
+        document <- render_both("    #{code}\n\n# Upgrade\n\n- [x] ready\n\n</script>") do
+      assert document |> LazyHTML.query("pre > code") |> LazyHTML.text() == code <> "\n"
+      assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Upgrade"
+      assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
+    end
+  end
+
+  test "angle-delimited Markdown destinations retain their URLs and pass through the URL policy" do
+    content = """
+    [Notes](</notes> "Open notes") ![Status](</status.svg>) [Details]( <#changes> )
+    [Blocked](<javascript:alert(1)>) ![Blocked](<javascript:alert(2)>)
+    """
+
+    for document <- render_both(content) do
+      assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["/notes", "#changes", "#"]
+      assert document |> LazyHTML.query("a[title]") |> LazyHTML.attribute("title") == ["Open notes"]
+      assert document |> LazyHTML.query("img") |> LazyHTML.attribute("src") == ["/status.svg", ""]
+    end
+  end
+
+  test "indented list prose keeps raw attributes literal" do
+    for space <- [" ", "\n    "],
+        document <- render_both("- Item\n\n    <span#{space}title=\"![hidden](/hidden.svg)\">Label</span>") do
+      assert Enum.empty?(LazyHTML.query(document, "img"))
+      assert LazyHTML.text(document) =~ ~s{title="![hidden](/hidden.svg)">Label</span>}
+    end
+  end
+
+  defp render_both(content) do
+    Enum.map(
+      [
+        render_component(&PluginResults.markdown/1, %{content: content}),
+        render_component(&PluginResults.plugin_results/1, %{display: [%{"widget" => "markdown", "content" => content}]})
+      ],
+      &LazyHTML.from_fragment/1
+    )
   end
 end
