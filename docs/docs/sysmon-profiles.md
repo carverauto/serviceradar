@@ -57,7 +57,7 @@ Navigate to **Settings → Host Health** (`/settings/sysmon`) in the web UI
 
 ### Creating a Profile
 
-1. Click **Create Profile**
+1. Click **New Profile**
 2. Fill in the profile settings:
    - **Name**: A descriptive name (e.g., "Production Servers", "Database Hosts")
    - **Sample Interval**: How often to collect metrics (e.g., "10s", "30s", "1m")
@@ -68,17 +68,16 @@ Navigate to **Settings → Host Health** (`/settings/sysmon`) in the web UI
      - Network metrics
      - Process list
    - **Disk Paths**: Specify which mount points to monitor (e.g., `/`, `/var`, `/data`)
-   - **Thresholds**: Set warning and critical thresholds for alerts
-
-3. Review the JSON preview to see the compiled configuration
-4. Click **Save**
+3. Enter a [Target Query](#profile-targeting-srql) and check the matching device count.
+4. Click **Create Profile**.
 
 ### Editing a Profile
 
-1. Click on a profile name or the edit icon
-2. Modify the settings
-3. Review changes in the JSON preview
-4. Click **Save**
+1. Click the edit icon. **Compiled Config Preview** shows the saved profile.
+2. Modify the settings and review the target query. If the builder shows
+   **Not applied**, it preserves the typed query until you click **Apply to query**
+   to replace it with the builder filters.
+3. Click **Save Changes**.
 
 ### Deleting a Profile
 
@@ -108,14 +107,20 @@ skipped during assignment. Correct them before re-enabling the profile.
 
 ### API and CLI
 
-The [CLI walkthrough](./cli-reference.md#sysmon-profile) uses the same
-permissions and profile fields as Settings > Host Health. An administrator
-can allow the optional `sysmon.manage` grant in CLI authorization settings.
-A scoped token still requires an active user with profile management
-permission and the applicable resource policies.
+Every request requires an active user with `settings.sysmon_profiles.manage`.
+Creating, updating and deleting profiles also require the `admin` role.
 
-Use JSON at `/api/admin/sysmon-profiles`. The response is wrapped in `data`.
-Preview with `POST /preview` and a body containing only `target_query`.
+For CLI access, an administrator must append `sysmon.manage` to the allowed
+scopes at `/settings/cli-auth`. Keep the default scope first. Request
+`sysmon.manage` explicitly at login as shown in the
+[CLI walkthrough](./cli-reference.md#sysmon-profile). It grants access only
+to the profile routes below and must still be allowed at token exchange.
+
+Send a bearer token to `/api/admin/sysmon-profiles`. Responses wrap the result
+in `data`. For create and update, send a nonempty JSON object containing only
+[writable settings](#profile-settings-reference). Omit response fields such
+as `id`, `inserted_at` and `updated_at`.
+Preview with `POST /preview` and a body containing only a nonblank `target_query`.
 The returned `match_count` counts matching devices before priority or local
 overrides. Check the intended device for fresh readings after deployment.
 
@@ -176,7 +181,11 @@ from the cache.
 
 | Setting | Description | Example |
 |---------|-------------|---------|
-| `enabled` | Whether sysmon collection is active | `true` |
+| `name` | Unique profile name, required on creation | `"Host health"` |
+| `description` | Optional description | `"Storage host"` |
+| `target_query` | [Device selector](#profile-targeting-srql), or `null` to unassign | `"in:devices hostname:example"` |
+| `priority` | Integer from 0 to 100, highest evaluated first | `10` |
+| `enabled` | Whether the profile participates in selection | `true` |
 | `sample_interval` | How often to collect metrics | `"10s"`, `"1m"` |
 | `collect_cpu` | Collect CPU metrics | `true` |
 | `collect_memory` | Collect memory metrics | `true` |
@@ -185,6 +194,8 @@ from the cache.
 | `collect_processes` | Collect process list | `false` |
 | `process_limit` | Maximum processes retained per sample; `0` means all processes | `25` |
 | `disk_paths` | Mount points to monitor | `["/", "/var", "/data"]` |
+| `disk_exclude_paths` | Mount points to omit | `["/mnt/archive"]` |
+| `thresholds` | JSON object with nonblank keys and string values. Dotted entries below represent keys inside this object. | `{"cpu_warning":"75"}` |
 | `thresholds.cpu_warning` | CPU warning threshold (%) | `"75"` |
 | `thresholds.cpu_critical` | CPU critical threshold (%) | `"90"` |
 | `thresholds.memory_warning` | Memory warning threshold (%) | `"80"` |

@@ -39,14 +39,17 @@ from the shared certificate directory into the auth and admin directories,
 including when the directories are on separate volumes. It validates the
 restored admin credentials before replacing `core.json` atomically.
 
-## `ansible`
+## JavaScript companion
 
-`srctl ansible` forwards its arguments to the first `serviceradar-cli` on
-`PATH`. Put the JavaScript CLI's bin directory ahead of the packaged
+`srctl ansible` and `srctl sysmon profile` forward their arguments to the
+first `serviceradar-cli` on `PATH`. Put the bin directory of the
+`@carverauto/serviceradar-cli` npm package ahead of the packaged
 compatibility symlink. If the first match points back to `srctl`, the
 command exits with installation instructions.
 Check the path with `command -v serviceradar-cli` and inspect any symlink
 before running the command.
+
+## `ansible`
 
 See the [Ansible CLI walkthrough](https://github.com/carverauto/serviceradar/blob/staging/js/cli/README.md#review-and-run-ansible-maintenance)
 for authentication, target previews, launches and weekly group delegations.
@@ -54,11 +57,9 @@ for authentication, target previews, launches and weekly group delegations.
 ## `sysmon profile`
 
 Manage [Host Health profiles](./sysmon-profiles.md) with `srctl` or
-`serviceradar-cli`. Both use the same login and require a server with
-`/api/admin/sysmon-profiles`, the Host Health management permission and
-the applicable profile permissions. Put the bin directory of the
-`@carverauto/serviceradar-cli` npm package before the packaged compatibility
-symlink on `PATH` so `srctl` can run its companion.
+`serviceradar-cli`. Both share a login. Check the
+[API and CLI access requirements](./sysmon-profiles.md#api-and-cli)
+before signing in. For `srctl`, set up the [JavaScript companion](#javascript-companion).
 
 Replace the example URL and UID with the instance and device to monitor.
 For a native agent alongside a bundled agent, use the native host's device UID.

@@ -159,7 +159,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
 
     edit_lv |> element("button[phx-click='builder_apply']") |> render_click()
     refute has_element?(edit_lv, "button[phx-click='builder_apply']")
-    assert has_element?(edit_lv, "input[name='form[target_query]'][value='hostname:applied-host']")
+    assert has_element?(edit_lv, "input[name='form[target_query]'][value='in:devices hostname:applied-host']")
     assert has_element?(edit_lv, "input[name='form[name]'][value='#{name}']")
   end
 end
