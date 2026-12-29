@@ -60,8 +60,8 @@ locks or SQL.
 
 ## The three environments
 
-The CA is delivered as PEM *content* in an environment variable
-after being fetched from a live source (the cert-manager Secret or
+Elixir consumers receive the CA as PEM *content* in an environment variable
+after setup fetches it from a live source (the cert-manager Secret or
 `https://srql-fixture-ca.carverauto.dev/ca.crt`). Anything that swaps the delivery
 mechanism has to satisfy every row of the tables below, or it will break one environment
 while leaving the other two green — which is exactly how earlier failures reached `staging`.
@@ -153,6 +153,8 @@ specified. Defaulting to plaintext in that case caused two of the failures below
 For the guarded Rust lifecycle, `SERVICERADAR_ENV=ci` selects the
 [typed fixture configuration](src/config/mod.rs). The legacy URL and TLS
 environment overrides above do not select the lifecycle endpoint or TLS policy.
+[`Fixture::ca_pem`](src/config/mod.rs) fetches the configured CA bundle when a URL
+is present. Otherwise it requests the declared CA certificate from SecretManager.
 
 The per-run database name is NOT an environment variable. It is read from the declared input
 `//build:run_id_file` (staged at `build/run_id_file.txt` in runfiles), written from
@@ -220,8 +222,8 @@ hostssl all all 0.0.0.0/0 scram-sha-256
 hostssl all all ::0/0     scram-sha-256
 ```
 
-The checked-in BuildBuddy and Forgejo setup now normalizes both DSNs to `verify-full` and supplies
-the certificate server name. To reproduce the older, unnormalized fallback regression instead,
+Both [fixture setup paths](#what-each-setup-exports) normalize the Elixir DSNs to
+`verify-full` and supply the certificate server name. To exercise the Elixir fallback,
 use a content CA with **no** `sslmode` and **no** path variables:
 
 ```
@@ -284,10 +286,8 @@ Check all of it:
    placement changes.
 3. Every new variable is added to the opt-in `//.bazelrc` `test:database_env --test_env=` profile.
    Exported is not enough, and global forwarding is a credential leak.
-4. All three consumers are updated: this crate, `config/test.exs`, and
-   the bootstrap test's connection helper (including `subprocess_env/4`).
-   The two Elixir ones each decide independently whether TLS is on; they have diverged before.
+4. Check both [Elixir consumers](#who-reads-what), including `subprocess_env/4`.
+   They decide independently whether TLS is on.
 5. Exercised against a **TLS-only** fixture, per the recipe above. A plaintext fixture passes
    through every bug listed here.
-6. Verified on BuildBuddy, not only Forgejo. The two setup paths intentionally deliver different
-   CA forms and have diverged before.
+6. Verify both [setup paths](#the-three-environments), including BuildBuddy's PEM-only delivery.
