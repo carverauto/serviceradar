@@ -8,169 +8,13 @@ defmodule ServiceRadar.TestSupport do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias ServiceRadar.Edge.AgentCommandBus
-  alias ServiceRadar.Inventory.DeviceCleanupWorker
   alias ServiceRadar.ProcessRegistry
-
-  @database_guard_path Path.expand("../../config/test_database_guard.exs", __DIR__)
-  @external_resource @database_guard_path
-  Code.require_file(@database_guard_path)
-
-  @doc "Purges synthetic inventory payloads through retention while preserving permanent identities."
-  def purge_devices!(uids) when is_list(uids) do
-    uids
-    |> Enum.uniq()
-    |> Enum.chunk_every(100)
-    |> Enum.each(fn batch ->
-      %{rows: rows} =
-        ServiceRadar.Repo.query!(
-          "UPDATE platform.ocsf_devices SET deleted_at = COALESCE(deleted_at, now()), " <>
-            "deleted_reason = COALESCE(deleted_reason, 'test_cleanup'), " <>
-            "identity_revision = identity_revision + 1 " <>
-            "WHERE uid = ANY($1::text[]) AND identity_purged_at IS NULL RETURNING uid",
-          [batch]
-        )
-
-      records = Enum.map(rows, fn [uid] -> %{uid: uid} end)
-
-      case DeviceCleanupWorker.hard_delete_records(
-             %{deleted: 0, errors: 0},
-             records
-           ) do
-        {%{errors: 0}, count} when count == length(records) -> :ok
-        result -> raise "synthetic device payload cleanup failed: #{inspect(result)}"
-      end
-    end)
-
-    :ok
-  end
-
-  @doc """
-  Removes exact test-owned device identities from a disposable fixture database.
-
-  Only serial committing tests need this teardown; boxed tests roll back. Stop the
-  test's writers first. Production retention remains `purge_devices!/1`. The named
-  delete guard is suspended only inside this locked transaction, then restored before
-  commit; an error rolls back both the DDL and deletes. Ordinals are never reset/reused.
-  """
-  def delete_device_fixtures!([]), do: :ok
-
-  def delete_device_fixtures!(uids, fun \\ fn -> :ok end)
-      when is_list(uids) and is_function(fun, 0) do
-    validate_fixture_database!()
-    uids = Enum.uniq(uids)
-
-    {:ok, :ok} =
-      ServiceRadar.Repo.transaction(fn ->
-        ServiceRadar.Repo.query!("SET LOCAL lock_timeout = '1s'")
-        ServiceRadar.Repo.query!("SET LOCAL statement_timeout = '10s'")
-
-        ServiceRadar.Repo.query!(
-          "LOCK TABLE platform.ocsf_devices, platform.device_fleet_ordinals IN ACCESS EXCLUSIVE MODE"
-        )
-
-        assert_identity_delete_guard!()
-        fun.()
-        purge_devices!(uids)
-        ServiceRadar.TestSupport.ExposureTransitionCleanup.delete_for_devices!(uids)
-        delete_availability_work!(uids)
-
-        ServiceRadar.Repo.query!(
-          "ALTER TABLE platform.device_fleet_ordinals DISABLE TRIGGER trg_protect_fleet_identity_delete"
-        )
-
-        Enum.each(Enum.chunk_every(uids, 100), fn batch ->
-          ServiceRadar.Repo.query!(
-            "DELETE FROM platform.device_fleet_ordinals WHERE uid = ANY($1::text[])",
-            [batch]
-          )
-
-          ServiceRadar.Repo.query!(
-            "DELETE FROM platform.ocsf_devices WHERE uid = ANY($1::text[])",
-            [batch]
-          )
-        end)
-
-        ServiceRadar.Repo.query!(
-          "ALTER TABLE platform.device_fleet_ordinals ENABLE TRIGGER trg_protect_fleet_identity_delete"
-        )
-
-        assert_identity_delete_guard!()
-
-        %{rows: [[0]]} =
-          ServiceRadar.Repo.query!(
-            "SELECT (SELECT count(*) FROM platform.ocsf_devices WHERE uid = ANY($1::text[])) + " <>
-              "(SELECT count(*) FROM platform.device_fleet_ordinals WHERE uid = ANY($1::text[]))",
-            [uids]
-          )
-
-        :ok
-      end)
-
-    :ok
-  end
-
-  # Merged availability resolves every device a committing test writes: its transition
-  # outbox jobs and invalidation log rows are keyed by device uid, not by foreign key.
-  defp delete_availability_work!(uids) do
-    ServiceRadar.Repo.query!(
-      """
-      DELETE FROM platform.oban_jobs
-      WHERE worker = 'ServiceRadar.Inventory.Availability.Transitions'
-        AND (args -> 'invalidated') ?| $1::text[]
-      """,
-      [uids]
-    )
-
-    ServiceRadar.Repo.query!(
-      "DELETE FROM platform.availability_invalidations WHERE device_uid = ANY($1::text[])",
-      [uids]
-    )
-  end
-
-  defp validate_fixture_database! do
-    options = ServiceRadar.Repo.config()
-    database = Keyword.get(options, :database)
-    hostname = Keyword.get(options, :hostname)
-
-    if !(is_binary(database) and is_binary(hostname)),
-      do: raise("resolved fixture database destination is required")
-
-    ssl = Keyword.get(options, :ssl, [])
-    true = is_list(ssl) and Keyword.get(ssl, :verify) == :verify_peer
-
-    # Ecto consumes :url during configuration. Validate the resolved destination without
-    # reconstructing credentials, then check the actual checked-out connection as well.
-    url = URI.to_string(%URI{scheme: "postgresql", host: hostname, path: "/" <> database})
-
-    ServiceRadar.DB.TestDatabaseGuard.validate!(url,
-      tls_server_name: Keyword.get(ssl, :server_name_indication),
-      ssl_mode: "verify-full",
-      ca_configured?: Keyword.has_key?(ssl, :cacerts) or Keyword.has_key?(ssl, :cacertfile)
-    )
-
-    case ServiceRadar.Repo.query!("SELECT current_database()") do
-      %{rows: [[^database]]} -> :ok
-      _ -> raise "fixture connection database differs from validated configuration"
-    end
-  end
-
-  defp assert_identity_delete_guard! do
-    %{rows: [["O"]]} =
-      ServiceRadar.Repo.query!(
-        "SELECT tgenabled::text FROM pg_trigger WHERE tgrelid = 'platform.device_fleet_ordinals'::regclass " <>
-          "AND tgname = 'trg_protect_fleet_identity_delete' AND NOT tgisinternal"
-      )
-
-    :ok
-  end
+  alias ServiceRadar.TestSupport.DeviceFixtures
+  alias ServiceRadar.TestSupport.SandboxTasks
 
   @sandbox_teardown_margin_ms 60_000
   @sandbox_owner_attempts 3
   @sandbox_owner_retry_ms 100
-  @dependency_dispatcher_drain_timeout_ms 30_000
-  @dependency_dispatcher_registry_poll_ms 10
-  @result_coordination_drain_timeout_ms 70_000
-  @result_coordination_registry_poll_ms 10
   @integration_runner_max_cases Map.new(
                                   [
                                     {{"async_serial", "async"}, 8},
@@ -184,6 +28,12 @@ defmodule ServiceRadar.TestSupport do
   @integration_runner_pool_sizes Map.new(@integration_runner_max_cases, fn
                                    {runner, _max_cases} -> {runner, 12}
                                  end)
+
+  defdelegate purge_devices!(uids), to: DeviceFixtures
+  defdelegate delete_device_fixtures!(uids), to: DeviceFixtures
+  defdelegate delete_device_fixtures!(uids, fun), to: DeviceFixtures
+  defdelegate drain_dependency_dispatcher_tasks(), to: SandboxTasks
+  defdelegate drain_result_coordination_tasks(), to: SandboxTasks
 
   @doc "Starts the real bounded ingestion owners and reply leases under the test supervisor."
   def start_ingestion_topology! do
@@ -505,101 +355,6 @@ defmodule ServiceRadar.TestSupport do
       lane=#{inspect(lane)} pool_size=#{inspect(pool_size)} expected=#{inspect(expected_pool_size)}
       """
     end
-  end
-
-  @doc false
-  def drain_dependency_dispatcher_tasks do
-    supervisor = ServiceRadar.AgentConfig.DependencyDispatcher.TaskSupervisor
-
-    if Process.whereis(supervisor) do
-      deadline =
-        System.monotonic_time(:millisecond) + @dependency_dispatcher_drain_timeout_ms
-
-      await_empty_dependency_dispatcher(supervisor, deadline)
-    else
-      :ok
-    end
-  end
-
-  defp await_empty_dependency_dispatcher(supervisor, deadline) do
-    case supervisor_children(supervisor) do
-      :supervisor_gone ->
-        :ok
-
-      [] ->
-        :ok
-
-      children ->
-        if remaining_timeout(deadline) == 0 do
-          raise "agent config dependency dispatcher did not drain: #{inspect(children)}"
-        end
-
-        receive do
-        after
-          min(@dependency_dispatcher_registry_poll_ms, remaining_timeout(deadline)) -> :ok
-        end
-
-        await_empty_dependency_dispatcher(supervisor, deadline)
-    end
-  end
-
-  @doc false
-  def drain_result_coordination_tasks do
-    supervisor = ServiceRadar.AgentCommands.ResultCoordinationTaskSupervisor
-
-    if Process.whereis(supervisor) do
-      deadline = System.monotonic_time(:millisecond) + @result_coordination_drain_timeout_ms
-      await_empty_result_coordination(supervisor, deadline)
-    else
-      :ok
-    end
-  end
-
-  # Both drains above check `Process.whereis/1` ONCE, then poll for up to a
-  # minute with a sleep between iterations. `Task.Supervisor.children/1` is a
-  # `GenServer.call`, so a supervisor that goes away inside that window exits the
-  # caller with `:noproc` -- and these run from `on_exit`, so the exit lands on
-  # the test rather than on the drain. That is what made
-  # ServiceRadar.Edge.AgentCommandBusTest fail intermittently in the serial_5
-  # integration lane:
-  #
-  #     ** (exit) exited in: GenServer.call(...ResultCoordinationTaskSupervisor,
-  #                                         :which_children, :infinity)
-  #         ** (EXIT) no process
-  #
-  # A supervisor that no longer exists has nothing left to drain, which is the
-  # success condition -- so report it as one. Matching the `{GenServer, :call, _}`
-  # shape keeps this to a failed call and lets any other exit through.
-  defp supervisor_children(supervisor) do
-    Task.Supervisor.children(supervisor)
-  catch
-    :exit, {_reason, {GenServer, :call, _args}} -> :supervisor_gone
-  end
-
-  defp await_empty_result_coordination(supervisor, deadline) do
-    case supervisor_children(supervisor) do
-      :supervisor_gone ->
-        :ok
-
-      [] ->
-        :ok
-
-      children ->
-        if remaining_timeout(deadline) == 0 do
-          raise "agent command result coordination did not drain: #{inspect(children)}"
-        end
-
-        receive do
-        after
-          min(@result_coordination_registry_poll_ms, remaining_timeout(deadline)) -> :ok
-        end
-
-        await_empty_result_coordination(supervisor, deadline)
-    end
-  end
-
-  defp remaining_timeout(deadline) do
-    max(deadline - System.monotonic_time(:millisecond), 0)
   end
 
   defp sandbox_owner_opts(context) do
