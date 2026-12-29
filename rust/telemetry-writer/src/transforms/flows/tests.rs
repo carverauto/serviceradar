@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod attribution;
+mod batch;
+
 use serde_json::Value;
 use snapshot_client::SnapshotRegistry;
 
@@ -19,6 +22,17 @@ use super::*;
 use crate::arena::SinkFormat;
 use crate::tables::TableId;
 use crate::transforms::events::sink_for;
+use crate::transforms::logs::tests::pb;
+
+fn netflow(fields: &[(u32, u64)]) -> Vec<u8> {
+    let mut flow = Vec::new();
+    pb::uint(1, 3, &mut flow); // NetFlow v9
+    pb::uint(110, 1_750_000_000_000_000_000, &mut flow);
+    for &(field, value) in fields {
+        pb::uint(field, value, &mut flow);
+    }
+    flow
+}
 
 fn make_sinks() -> Vec<TableRowSink> {
     TableId::ALL
@@ -55,21 +69,6 @@ fn run_with_outputs(
     outputs: &mut TransformOutputs,
 ) -> (TransformOutcome, Vec<TableRowSink>) {
     run_with_store(transform, subject, payload, outputs, true)
-}
-
-#[test]
-fn disabled_observations_count_rows_without_writes() {
-    let mut out = TransformOutputs::default();
-    let (result, sinks) = run_with_store(
-        transform_attribution_observations,
-        "flows.attribution.observations",
-        br#"{"rows":[{}, {}, {}]}"#,
-        &mut out,
-        false,
-    );
-    assert_eq!(result, TransformOutcome::AckUnstored);
-    assert_eq!(out.unstored_records, 3);
-    assert!(sinks.iter().all(TableRowSink::is_empty));
 }
 
 fn run_with_store(
@@ -129,7 +128,6 @@ fn reason(res: &TransformOutcome) -> &str {
 
 #[test]
 fn raw_flow_uses_partition_and_agent_from_attributed_envelope() {
-    use crate::transforms::logs::tests::pb;
     let mut flow = Vec::new();
     pb::uint(1, 3, &mut flow);
     pb::bytes(6, &[192, 0, 2, 10], &mut flow);
@@ -151,10 +149,7 @@ fn raw_flow_uses_partition_and_agent_from_attributed_envelope() {
 #[test]
 fn baseline_classification_does_not_require_addresses_or_wrap_ports() {
     for (port, expected) in [(443, "https"), (65979, "unknown")] {
-        let data = serde_json::to_vec(&serde_json::json!({
-            "timestamp":1750000000,"protocol":6,"dst_port":port
-        }))
-        .unwrap();
+        let data = netflow(&[(20, 6), (22, port)]);
         let (_, mut sinks) = run(transform_flows, "flows.raw.netflow", &data);
         assert_eq!(
             only_row(&mut sinks, TableId::OcsfNetworkActivity)["app"],
@@ -164,12 +159,14 @@ fn baseline_classification_does_not_require_addresses_or_wrap_ports() {
 }
 
 #[test]
-fn json_flow_uuidv7_is_preserved_by_attribution() {
-    let payload = br#"{"timestamp":1750000000,"src_addr":"192.0.2.10","src_port":443,"dst_addr":"198.51.100.20","dst_port":51000,"protocol":6,"bytes":1000,"packets":10}"#;
-    let (res, mut sinks) = run(transform_flows, "flows.raw.netflow", payload);
+fn flow_uuidv7_is_preserved_by_attribution() {
+    let mut flow = netflow(&[(9, 1000), (10, 10), (20, 6), (21, 443), (22, 51000)]);
+    pb::bytes(6, &[192, 0, 2, 10], &mut flow);
+    pb::bytes(7, &[198, 51, 100, 20], &mut flow);
+    let (res, mut sinks) = run(transform_flows, "flows.raw.netflow", &flow);
     assert_eq!(res, TransformOutcome::Stored);
     let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
-    assert_eq!(row["id"], "01977420-dc00-79eb-a188-63679c999570");
+    assert_eq!(row["id"], "01977420-dc00-7ac8-b53a-0836898ff25b");
     let update = serde_json::to_vec(&serde_json::json!({
         "id": row["id"], "time": "2025-06-15T15:06:40Z", "attribution_version": 1, "pid": 42
     }))
@@ -191,7 +188,6 @@ fn json_flow_uuidv7_is_preserved_by_attribution() {
 
 #[test]
 fn ipfix_initiator_and_responder_both_count_toward_totals_and_identity() {
-    use crate::transforms::logs::tests::pb;
     let sample = |inbound, packets| {
         let mut flow = Vec::new();
         for (field, value) in [
@@ -218,13 +214,9 @@ fn ipfix_initiator_and_responder_both_count_toward_totals_and_identity() {
 }
 
 #[test]
-fn json_directional_counters_supply_totals_and_identity_without_base_fields() {
+fn directional_counters_supply_totals_and_identity_without_base_fields() {
     let sample = |inbound, packets| {
-        let payload = serde_json::to_vec(&serde_json::json!({
-            "timestamp": 1750000000, "bytes_in": inbound, "bytesOut": 100,
-            "packetsIn": packets, "packets_out": 7
-        }))
-        .unwrap();
+        let payload = netflow(&[(113, inbound), (114, 100), (115, packets), (116, 7)]);
         let (result, mut sinks) = run(transform_flows, "flows.raw.netflow", &payload);
         assert_eq!(result, TransformOutcome::Stored);
         only_row(&mut sinks, TableId::OcsfNetworkActivity)
@@ -234,15 +226,15 @@ fn json_directional_counters_supply_totals_and_identity_without_base_fields() {
     assert_eq!(row["packets_total"], 10);
     assert_ne!(row["id"], sample(61, 3)["id"]);
     assert_ne!(row["id"], sample(60, 4)["id"]);
-    let overflow = br#"{"bytesIn":9223372036854775807,"bytesOut":1}"#;
-    let (result, _) = run(transform_flows, "flows.raw.netflow", overflow);
+    let overflow = netflow(&[(113, i64::MAX as u64), (114, 1)]);
+    let (result, _) = run(transform_flows, "flows.raw.netflow", &overflow);
     assert_eq!(reason(&result), "flow_field_out_of_range");
 }
 
 #[test]
-fn json_flow_counter_beyond_bigint_is_dead_lettered() {
-    let payload = br#"{"timestamp":1750000000,"src_addr":"192.0.2.10","dst_addr":"198.51.100.20","protocol":17,"bytes":18446744073709551615,"packets":1}"#;
-    let (res, mut sinks) = run(transform_flows, "flows.raw.netflow", payload);
+fn flow_counter_beyond_bigint_is_dead_lettered() {
+    let flow = netflow(&[(9, u64::MAX), (10, 1), (20, 17)]);
+    let (res, mut sinks) = run(transform_flows, "flows.raw.netflow", &flow);
     assert_eq!(reason(&res), "flow_field_out_of_range");
     assert_eq!(
         sink_for(&mut sinks, TableId::OcsfNetworkActivity)
@@ -253,73 +245,7 @@ fn json_flow_counter_beyond_bigint_is_dead_lettered() {
 }
 
 #[test]
-fn attribution_update_without_device_uid_preserves_traffic() {
-    let payload =
-        br#"{"id":"019c1650-2400-7000-8000-000000000001","time":"2026-02-01T00:00:00Z","attribution_version":3,"pid":42}"#;
-    let (res, mut sinks) = run(
-        transform_attribution_updates,
-        "events.flow.attribution",
-        payload,
-    );
-    assert_eq!(res, TransformOutcome::Stored);
-    let row = only_row(&mut sinks, TableId::FlowAttributionUpdate);
-    assert_eq!(row["pid"], 42);
-    assert!(row.get("device_uid").is_none());
-}
-
-#[test]
-fn attribution_update_with_full_row_keeps_version_and_wide_uid() {
-    let payload = br#"{"id":"019c1650-2400-7000-8000-000000000002","time":"2026-02-01T00:00:00Z","device_uid":"sr:dev-01","attribution_version":5000000000,"uid":3000000000,"partition":"default","workload_identity":{"kind":"pod"}}"#;
-    let (res, mut sinks) = run(
-        transform_attribution_updates,
-        "events.flow.attribution",
-        payload,
-    );
-    assert_eq!(res, TransformOutcome::Stored);
-    let row = only_row(&mut sinks, TableId::FlowAttributionUpdate);
-    assert_eq!(row["attribution_version"], 5_000_000_000i64);
-    assert_eq!(row["uid"], 3_000_000_000i64);
-    assert_eq!(row["event_type"], ATTRIBUTED_EVENT_TYPE);
-    assert!(row.get("device_uid").is_none());
-}
-
-#[test]
-fn attribution_update_with_scalar_document_is_dead_lettered() {
-    let payload = br#"{"id":"019c1650-2400-7000-8000-000000000003","time":"2026-02-01T00:00:00Z","device_uid":"sr:dev-01","attribution_version":1,"workload_identity":7}"#;
-    let (res, _) = run(
-        transform_attribution_updates,
-        "events.flow.attribution",
-        payload,
-    );
-    assert_eq!(reason(&res), "invalid_flow_attribution_update");
-}
-
-#[test]
-fn attribution_observations_reject_scalar_documents_and_missing_rows() {
-    let payload = br#"{"rows":[{"observed_at":"2026-02-01T00:00:00Z","partition":"default","proto":6,"local_ip":"192.0.2.10","local_port":443,"remote_ip":"198.51.100.20","remote_port":51000,"attribution_key":"k","workload_identity":"pod"}]}"#;
-    let (res, mut sinks) = run(
-        transform_attribution_observations,
-        "flows.attribution.observations",
-        payload,
-    );
-    assert_eq!(reason(&res), "invalid_flow_attribution_observation");
-    assert_eq!(
-        sink_for(&mut sinks, TableId::FlowProcessAttributionObservations)
-            .unwrap()
-            .row_count(),
-        0
-    );
-    let (res, _) = run(
-        transform_attribution_observations,
-        "flows.attribution.observations",
-        b"[]",
-    );
-    assert_eq!(reason(&res), "invalid_flow_attribution_observations");
-}
-
-#[test]
 fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
-    use crate::transforms::logs::tests::pb;
     use serviceradar_telemetry_proto::state_input::Payload;
 
     let mut flow = Vec::new();
@@ -423,11 +349,14 @@ fn bgp_observation_preserves_bytes_zero_packets_communities_and_leaf_domain() {
 }
 
 #[test]
-fn json_flow_reports_both_exporter_interfaces() {
+fn flow_reports_both_exporter_interfaces() {
     use serviceradar_telemetry_proto::state_input::Payload;
     let mut outputs = TransformOutputs::default();
-    let payload = br#"{"timestamp":1750000000,"src_addr":"192.0.2.10","dst_addr":"198.51.100.20","protocol":6,"bytes":1000,"packets":10,"sampler_address":"203.0.113.5","input_snmp":7,"outputSnmp":8}"#;
-    let (result, _) = run_with_outputs(transform_flows, "flows.raw.example", payload, &mut outputs);
+    let mut flow = netflow(&[(9, 1000), (10, 10), (18, 7), (19, 8), (20, 6)]);
+    pb::bytes(6, &[192, 0, 2, 10], &mut flow);
+    pb::bytes(7, &[198, 51, 100, 20], &mut flow);
+    pb::bytes(11, &[203, 0, 113, 5], &mut flow);
+    let (result, _) = run_with_outputs(transform_flows, "flows.raw.example", &flow, &mut outputs);
     assert_eq!(result, TransformOutcome::Stored);
     assert_eq!(outputs.state_inputs.len(), 2);
     for (state, expected) in outputs.state_inputs.iter().zip([7, 8]) {
@@ -442,27 +371,22 @@ fn json_flow_reports_both_exporter_interfaces() {
 
 #[test]
 fn nanosecond_flow_times_preserve_microseconds_and_uuid_milliseconds() {
-    use crate::transforms::logs::tests::pb;
     let mut flow = Vec::new();
     pb::uint(1, 4, &mut flow);
     pb::uint(110, 1_750_000_000_987_654_321, &mut flow);
     pb::uint(111, 1_750_000_000_012_345_678, &mut flow);
     pb::uint(112, 1_750_000_000_123_456_789, &mut flow);
-    let json = br#"{"timestamp":1750000000123456789,"start_time":1750000000012345678,"endTime":1750000000123456789}"#;
-    for payload in [flow.as_slice(), json.as_slice()] {
-        let (status, mut sinks) = run(transform_flows, "flows.raw.ipfix", payload);
-        assert_eq!(status, TransformOutcome::Stored);
-        let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
-        assert_eq!(row["time"], "2025-06-15 15:06:40.123456");
-        assert_eq!(row["start_time"], "2025-06-15 15:06:40.012345");
-        assert_eq!(row["end_time"], "2025-06-15 15:06:40.123456");
-        assert!(row["id"].as_str().unwrap().starts_with("01977420-dc7b-7"));
-    }
+    let (status, mut sinks) = run(transform_flows, "flows.raw.ipfix", &flow);
+    assert_eq!(status, TransformOutcome::Stored);
+    let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
+    assert_eq!(row["time"], "2025-06-15 15:06:40.123456");
+    assert_eq!(row["start_time"], "2025-06-15 15:06:40.012345");
+    assert_eq!(row["end_time"], "2025-06-15 15:06:40.123456");
+    assert!(row["id"].as_str().unwrap().starts_with("01977420-dc7b-7"));
 }
 
 #[test]
 fn sflow_special_format_interfaces_normalize_to_null_without_dead_lettering() {
-    use crate::transforms::logs::tests::pb;
     let mut flow = Vec::new();
     pb::uint(1, 1, &mut flow); // SFLOW_5
     pb::bytes(6, &[192, 0, 2, 10], &mut flow);
@@ -489,386 +413,4 @@ fn sflow_special_format_interfaces_normalize_to_null_without_dead_lettering() {
     pb::uint(19, 0x8000_0003, &mut netflow);
     let (res, _) = run(transform_flows, "flows.raw.netflow", &netflow);
     assert_eq!(reason(&res), "flow_field_out_of_range");
-}
-
-fn encode_flow_batch(frames: &[&[u8]]) -> Vec<u8> {
-    use crate::transforms::logs::tests::pb;
-    let mut out = Vec::new();
-    for frame in frames {
-        pb::bytes(1, frame, &mut out);
-    }
-    out
-}
-
-fn make_csv_sinks() -> Vec<TableRowSink> {
-    TableId::ALL
-        .iter()
-        .map(|&t| TableRowSink::new(t, SinkFormat::StarRocksCsv, 16 * 1024, 32))
-        .collect()
-}
-
-fn flow_msg_view<'a>(
-    subject: &'a str,
-    payload: &'a [u8],
-    content_type: Option<&'a str>,
-) -> MessageView<'a> {
-    MessageView {
-        subject,
-        payload,
-        nats_msg_id: None,
-        stream: "FLOWS",
-        stream_seq: 7,
-        ingest_identity: "core",
-        ingest_agent_id: "",
-        ingest_partition: "default",
-        log_schema: None,
-        content_type,
-        otlp_signal: None,
-        leaf_source: None,
-        late_admission_grant: None,
-        edge_transport_provenance: None,
-        reply_to: None,
-        ruleset_id: None,
-        received_at_us: 1_750_000_000_000_000,
-    }
-}
-
-fn enriched_snapshot_registry(src_provider: &str, src_tags: &[&str]) -> SnapshotRegistry {
-    use snapshot_client::{
-        NetworkTriesSnapshot, OuiTableSnapshot, PrefixTagEntry, ProviderPrefixEntry,
-        RawNetworkTriesSnapshot, RawOuiTableSnapshot, SnapshotManifest, SnapshotName,
-        SnapshotStorage, sha256_hex,
-    };
-    let reg = SnapshotRegistry::new();
-    let manifest = |name: SnapshotName, bytes: &[u8]| SnapshotManifest {
-        name: name.as_str().to_owned(),
-        version: 1,
-        sha256: sha256_hex(bytes),
-        published_at_ns: 1_750_000_000_000_000_000,
-        storage: SnapshotStorage::Kv {
-            bucket: "TEST".to_owned(),
-            key: name.as_str().to_owned(),
-        },
-    };
-    let tries_raw = serde_json::to_vec(&RawNetworkTriesSnapshot {
-        prefix_tag_enrichment_enabled: true,
-        geo_tag_derivation_enabled: false,
-        providers: vec![
-            ProviderPrefixEntry {
-                cidr: "192.0.2.0/24".to_owned(),
-                provider: src_provider.to_owned(),
-            },
-            ProviderPrefixEntry {
-                cidr: "198.51.100.0/24".to_owned(),
-                provider: "example-dst-cloud".to_owned(),
-            },
-        ],
-        prefix_tags: vec![
-            PrefixTagEntry {
-                cidr: "192.0.2.0/24".to_owned(),
-                tags: src_tags.iter().map(|s| (*s).to_owned()).collect(),
-            },
-            PrefixTagEntry {
-                cidr: "198.51.100.0/24".to_owned(),
-                tags: vec!["dst:tag".to_owned()],
-            },
-        ],
-        geo: vec![],
-    })
-    .unwrap();
-    reg.network_tries
-        .apply_json(
-            &manifest(SnapshotName::NetworkTries, &tries_raw),
-            &tries_raw,
-            NetworkTriesSnapshot::from_raw,
-        )
-        .unwrap();
-    let mut oui = std::collections::BTreeMap::new();
-    oui.insert("00:00:5E".to_owned(), "IANA-Example".to_owned());
-    let oui_raw = serde_json::to_vec(&RawOuiTableSnapshot { entries: oui }).unwrap();
-    reg.oui_table
-        .apply_json(
-            &manifest(SnapshotName::OuiTable, &oui_raw),
-            &oui_raw,
-            OuiTableSnapshot::from_raw,
-        )
-        .unwrap();
-    reg
-}
-
-#[test]
-fn flow_batch_decodes_frames_preserves_identity_and_handles_edge_cases() {
-    use crate::transforms::logs::tests::pb;
-    use serviceradar_telemetry_proto::state_input::Payload;
-
-    let build_flow = |src_port: u64, in_if: u64, out_if: u64, with_as_path: bool| {
-        let mut flow = Vec::new();
-        pb::uint(1, 3, &mut flow); // NETFLOW_V9
-        pb::bytes(6, &[192, 0, 2, 10], &mut flow);
-        pb::bytes(7, &[198, 51, 100, 20], &mut flow);
-        pb::uint(9, 1000, &mut flow);
-        pb::uint(10, 8, &mut flow);
-        pb::bytes(11, &[203, 0, 113, 1], &mut flow);
-        pb::uint(18, in_if, &mut flow);
-        pb::uint(19, out_if, &mut flow);
-        pb::uint(20, 6, &mut flow);
-        pb::uint(21, src_port, &mut flow);
-        pb::uint(22, 443, &mut flow);
-        if with_as_path {
-            pb::uint(102, 64496, &mut flow);
-        }
-        pb::uint(110, 1_750_000_000_000_000_000, &mut flow);
-        flow
-    };
-
-    let f0 = build_flow(50000, 1, 2, true);
-    let f1 = build_flow(50001, 1, 2, true); // duplicate interfaces, second BGP observation
-    let reg = enriched_snapshot_registry("example-src-cloud", &["lab"]);
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
-
-    // Decode solo f0 and f1 first.
-    let mut solo_ids = Vec::new();
-    for frame in [&f0, &f1] {
-        let mut sinks = make_sinks();
-        let mut out = TransformOutputs::default();
-        let res = transform_flows(
-            &flow_msg_view("flows.raw.netflow", frame, None),
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(res, TransformOutcome::Stored);
-        let row = only_row(&mut sinks, TableId::OcsfNetworkActivity);
-        solo_ids.push(row["id"].as_str().unwrap().to_owned());
-    }
-
-    // Decode both in a FlowBatch envelope.
-    let batch = encode_flow_batch(&[&f0, &f1]);
-    let mut sinks = make_sinks();
-    let mut out = TransformOutputs::default();
-    let res = transform_flows(
-        &flow_msg_view("flows.raw.netflow", &batch, Some(FLOW_BATCH_CONTENT_TYPE)),
-        &ctx,
-        &mut ScratchArena::with_defaults(),
-        &mut sinks,
-        &mut out,
-    )
-    .unwrap();
-    assert_eq!(res, TransformOutcome::Stored);
-    let raw = sink_for(&mut sinks, TableId::OcsfNetworkActivity)
-        .unwrap()
-        .bytes();
-    let rows: Vec<Value> = std::str::from_utf8(raw)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["id"].as_str().unwrap(), solo_ids[0]);
-    assert_eq!(rows[1]["id"].as_str().unwrap(), solo_ids[1]);
-
-    // Interfaces deduplicated across batch; BGP observations get unique keys per frame.
-    let iface_count = out
-        .state_inputs
-        .iter()
-        .filter(|s| matches!(s.payload, Some(Payload::NetflowInterfaceCacheEntry(_))))
-        .count();
-    assert_eq!(iface_count, 2);
-    let bgp_keys: Vec<&str> = out
-        .state_inputs
-        .iter()
-        .filter_map(|s| match &s.payload {
-            Some(Payload::BgpRoutingObservation(b)) => Some(b.observation_key.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(bgp_keys, ["bgp:seq:FLOWS:7:0", "bgp:seq:FLOWS:7:1"]);
-
-    // Empty batches return AckUnstored cleanly.
-    for empty in [Vec::new(), vec![0x0a, 0x00]] {
-        let mut sinks = make_sinks();
-        let mut out = TransformOutputs::default();
-        let res = transform_flows(
-            &flow_msg_view("flows.raw.netflow", &empty, Some(FLOW_BATCH_CONTENT_TYPE)),
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(res, TransformOutcome::AckUnstored);
-        assert_eq!(
-            sink_for(&mut sinks, TableId::OcsfNetworkActivity)
-                .unwrap()
-                .row_count(),
-            0
-        );
-    }
-
-    // Malformed envelopes dead-letter as invalid_flow_batch_protobuf.
-    for bad in [
-        vec![0x08, 0x01],       // field 1 wrong wire type (varint)
-        vec![0x0a, 0x10, 0x01], // truncated frame length
-    ] {
-        let mut sinks = make_sinks();
-        let mut out = TransformOutputs::default();
-        let res = transform_flows(
-            &flow_msg_view("flows.raw.netflow", &bad, Some(FLOW_BATCH_CONTENT_TYPE)),
-            &ctx,
-            &mut ScratchArena::with_defaults(),
-            &mut sinks,
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(reason(&res), "invalid_flow_batch_protobuf");
-    }
-
-    // StarRocks disabled counts frames inside the batch without storing rows.
-    let disabled_ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: false,
-        msg_idx: 0,
-    };
-    let mut sinks = make_sinks();
-    let mut out = TransformOutputs::default();
-    let res = transform_flows(
-        &flow_msg_view("flows.raw.netflow", &batch, Some(FLOW_BATCH_CONTENT_TYPE)),
-        &disabled_ctx,
-        &mut ScratchArena::with_defaults(),
-        &mut sinks,
-        &mut out,
-    )
-    .unwrap();
-    assert_eq!(res, TransformOutcome::AckUnstored);
-    assert_eq!(out.unstored_records, 2);
-}
-
-#[test]
-fn csv_fast_path_matches_fallback_for_enriched_flows() {
-    use crate::transforms::logs::tests::pb;
-
-    let mut flow = Vec::new();
-    pb::uint(1, 3, &mut flow); // NETFLOW_V9
-    pb::uint(3, 100, &mut flow); // sampling_rate
-    pb::bytes(6, &[192, 0, 2, 10], &mut flow);
-    pb::bytes(7, &[198, 51, 100, 20], &mut flow);
-    pb::uint(9, 1500, &mut flow);
-    pb::uint(10, 12, &mut flow);
-    pb::bytes(11, &[203, 0, 113, 30], &mut flow);
-    pb::uint(14, 64496, &mut flow);
-    pb::uint(15, 64497, &mut flow);
-    pb::uint(18, 5, &mut flow);
-    pb::uint(19, 6, &mut flow);
-    pb::uint(20, 6, &mut flow);
-    pb::uint(21, 51234, &mut flow);
-    pb::uint(22, 443, &mut flow);
-    pb::uint(26, 24, &mut flow); // tcp_flags
-    pb::uint(27, 0x00_00_5e_00_53_01, &mut flow);
-    pb::uint(28, 0x00_00_5e_00_53_02, &mut flow);
-    pb::uint(110, 1_750_000_000_123_456_000, &mut flow);
-    pb::uint(111, 1_750_000_000_012_345_000, &mut flow); // start_us
-    pb::uint(112, 1_750_000_000_234_567_000, &mut flow); // end_us
-    pb::uint(113, 900, &mut flow); // bytes_in
-    pb::uint(114, 600, &mut flow); // bytes_out
-    pb::uint(115, 7, &mut flow); // packets_in
-    pb::uint(116, 5, &mut flow); // packets_out
-
-    let special_tags = [
-        "plain",
-        "quote\"here",
-        "back\\slash",
-        "nl\ntab\tsep\x1fend\x1e",
-    ];
-    let reg = enriched_snapshot_registry("example-src-cloud", &special_tags);
-    let ctx = TransformContext {
-        snapshots: &reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
-    let msg = flow_msg_view("flows.raw.netflow", &flow, None);
-
-    // Fast path: StarRocksCsv -> try_write_csv_row
-    let mut csv_sinks = make_csv_sinks();
-    let res = transform_flows(
-        &msg,
-        &ctx,
-        &mut ScratchArena::with_defaults(),
-        &mut csv_sinks,
-        &mut TransformOutputs::default(),
-    )
-    .unwrap();
-    assert_eq!(res, TransformOutcome::Stored);
-    let csv_bytes = sink_for(&mut csv_sinks, TableId::OcsfNetworkActivity)
-        .unwrap()
-        .bytes();
-    assert_eq!(csv_bytes.last(), Some(&crate::arena::CSV_ROW_DELIM));
-    let csv_cols: Vec<&str> = std::str::from_utf8(&csv_bytes[..csv_bytes.len() - 1])
-        .unwrap()
-        .split('\x1f')
-        .collect();
-    let schema = TableId::OcsfNetworkActivity.starrocks_columns();
-    assert_eq!(csv_cols.len(), schema.len());
-
-    // Fallback RowEncoder path: StarRocksNdJson (try_write_csv_row returns None)
-    let mut json_sinks = make_sinks();
-    let res = transform_flows(
-        &msg,
-        &ctx,
-        &mut ScratchArena::with_defaults(),
-        &mut json_sinks,
-        &mut TransformOutputs::default(),
-    )
-    .unwrap();
-    assert_eq!(res, TransformOutcome::Stored);
-    let json_row = only_row(&mut json_sinks, TableId::OcsfNetworkActivity);
-
-    // Every single column (0..50) must match between CSV fast path and RowEncoder fallback.
-    for (idx, &col) in schema.iter().enumerate() {
-        let cell = csv_cols[idx];
-        match json_row.get(col) {
-            None | Some(Value::Null) => assert_eq!(cell, "\\N", "col {idx} ({col})"),
-            Some(Value::String(s)) => assert_eq!(cell, s, "col {idx} ({col})"),
-            Some(Value::Number(n)) => assert_eq!(cell, n.to_string(), "col {idx} ({col})"),
-            Some(other) => {
-                let parsed: Value = serde_json::from_str(cell)
-                    .unwrap_or_else(|e| panic!("col {idx} ({col}) bad json {cell:?}: {e}"));
-                assert_eq!(&parsed, other, "col {idx} ({col})");
-            }
-        }
-    }
-    assert_eq!(csv_cols[20], "2025-06-15 15:06:40.012345");
-    assert_eq!(csv_cols[21], "2025-06-15 15:06:40.234567");
-    assert_eq!(csv_cols[32], "example-src-cloud");
-    assert_eq!(csv_cols[33], "example-dst-cloud");
-    let parsed_tags: Vec<String> = serde_json::from_str(csv_cols[37]).unwrap();
-    assert_eq!(parsed_tags, special_tags);
-    assert_eq!(csv_cols[38], r#"["dst:tag"]"#);
-    assert_eq!(csv_cols[39], "900");
-    assert_eq!(csv_cols[40], "600");
-    assert_eq!(csv_cols[41], "7");
-    assert_eq!(csv_cols[42], "5");
-
-    // Provider containing CSV separator must be rejected cleanly on the fast path.
-    let bad_reg = enriched_snapshot_registry("bad\x1fprovider", &[]);
-    let bad_ctx = TransformContext {
-        snapshots: &bad_reg,
-        starrocks_enabled: true,
-        msg_idx: 0,
-    };
-    let mut bad_sinks = make_csv_sinks();
-    let res = transform_flows(
-        &msg,
-        &bad_ctx,
-        &mut ScratchArena::with_defaults(),
-        &mut bad_sinks,
-        &mut TransformOutputs::default(),
-    )
-    .unwrap();
-    assert_eq!(reason(&res), "row_rejected");
 }

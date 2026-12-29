@@ -363,6 +363,53 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
     let payload = tc.draw(gs::binary().max_size(256));
     let (dataset, subject) = tc.draw(gs::sampled_from(DATASETS));
 
+    let (outcome, total_rows, outputs) = dispatch_wire(dataset, subject, &payload);
+    match outcome {
+        TransformOutcome::Stored => {
+            assert!(total_rows > 0 || !outputs.is_empty());
+        }
+        TransformOutcome::AckUnstored => {
+            assert!(total_rows == 0 && outputs.is_empty());
+        }
+        TransformOutcome::DeadLetter { reason, .. }
+        | TransformOutcome::EdgeDeadLetter { reason, .. } => {
+            assert!(!reason.is_empty());
+            if subject.starts_with("arancini.") {
+                assert_eq!(total_rows, 0);
+                assert!(outputs.is_empty());
+            }
+        }
+        TransformOutcome::DeferRetry => {}
+    }
+}
+
+#[hegel::test]
+fn raw_flow_text_cannot_publish_rows_or_interface_state(tc: TestCase) {
+    let subject = tc.draw(gs::sampled_from(&[
+        "flows.raw.netflow",
+        "flows.raw.sflow",
+        "flows.raw.ipfix",
+        "flows.raw.example",
+    ]));
+    let bytes = tc.draw(gs::integers::<u32>());
+    let interface = tc.draw(gs::integers::<u16>().min_value(1));
+    let prefix = tc.draw(gs::sampled_from(&["", "  ", "\r\n", "\t"]));
+    let text = format!(
+        r#"{prefix}{{"timestamp":1750000000,"bytes":{bytes},"input_snmp":{interface},"sampler_address":"192.0.2.1"}}"#
+    );
+    let (outcome, rows, outputs) = dispatch_wire(DatasetId::Flows, subject, text.as_bytes());
+    assert_eq!(rows, 0);
+    assert!(outputs.is_empty());
+    assert!(
+        matches!(outcome, TransformOutcome::DeadLetter { reason, .. } if reason == "invalid_flow_protobuf")
+    );
+}
+
+fn dispatch_wire(
+    dataset: DatasetId,
+    subject: &str,
+    payload: &[u8],
+) -> (TransformOutcome, usize, TransformOutputs) {
     let snapshots = SnapshotRegistry::new();
     let mut arena = ScratchArena::with_defaults();
     let mut sinks: Vec<TableRowSink> = TableId::ALL
@@ -373,7 +420,7 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
 
     let msg = MessageView {
         subject,
-        payload: &payload,
+        payload,
         nats_msg_id: Some("00000000-0000-4000-8000-000000000001"),
         stream: "TEST",
         stream_seq: 1,
@@ -407,21 +454,5 @@ fn binary_wire_transforms_never_panic_on_arbitrary_bytes(tc: TestCase) {
             total_rows += sink.row_count();
         }
     }
-    match outcome {
-        TransformOutcome::Stored => {
-            assert!(total_rows > 0 || !outputs.is_empty());
-        }
-        TransformOutcome::AckUnstored => {
-            assert!(total_rows == 0 && outputs.is_empty());
-        }
-        TransformOutcome::DeadLetter { reason, .. }
-        | TransformOutcome::EdgeDeadLetter { reason, .. } => {
-            assert!(!reason.is_empty());
-            if subject.starts_with("arancini.") {
-                assert_eq!(total_rows, 0);
-                assert!(outputs.is_empty());
-            }
-        }
-        TransformOutcome::DeferRetry => {}
-    }
+    (outcome, total_rows, outputs)
 }

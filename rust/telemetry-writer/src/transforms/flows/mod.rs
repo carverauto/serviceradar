@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Pure zero-copy StarRocks-only transforms for `flows.raw.*`,
+//! StarRocks-only transforms for protobuf flows on `flows.raw.*`,
 //! `flows.attribution.observations`, and
 //! `events.flow.attribution`.
 //!
@@ -21,7 +21,6 @@
 
 mod attribution;
 mod identity;
-mod json_decode;
 mod proto_decode;
 mod proto_scan;
 
@@ -65,9 +64,6 @@ pub fn transform_flows(
     }
     if is_batch {
         return proto_decode::transform_flow_batch_protobuf(msg, ctx, arena, sinks, outputs);
-    }
-    if wire::looks_like_json(msg.payload) {
-        return json_decode::transform_flow_json(msg, ctx, arena, sinks, outputs);
     }
     proto_decode::transform_flow_protobuf(msg, ctx, arena, sinks, outputs)
 }
