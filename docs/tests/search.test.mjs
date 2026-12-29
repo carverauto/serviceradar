@@ -43,3 +43,42 @@ test('a page title alone does not flood the results with unrelated child section
 
   assert.deepEqual(find('kites').map((hit) => hit.path), ['/docs/kites']);
 });
+
+test('consecutive separators normalize consistently across query, headings, slugs and snippets', () => {
+  const find = createSearch([
+    {
+      path: '/docs/kites#overview',
+      page: 'Kites',
+      title: 'Overview',
+      body: 'A kite guide for beginners. '.repeat(12) + 'Fast launch notes.',
+    },
+    {
+      path: '/docs/kites#cli',
+      page: 'Kites',
+      title: 'CLI',
+      body:
+        'A kite guide with syntax hints. ' +
+        '[note] --- '.repeat(30) +
+        'Run kite launch --fast now.',
+    },
+    {
+      path: '/docs/paper--wing',
+      page: 'Fold: Paper & Wing',
+      title: 'Fold: Paper & Wing',
+      body: 'Instructions.',
+    },
+    {
+      path: '/docs/notes#paper-wing',
+      page: 'Notes',
+      title: 'Paper wing',
+      body: 'Fold: Paper & Wing reference.',
+    },
+  ]);
+
+  const commandHits = find('kite launch --fast');
+  assert.equal(commandHits[0].path, '/docs/kites#cli');
+  assert.match(commandHits[0].snippet, /Run kite launch --fast now\./);
+
+  assert.equal(find('fold paper wing')[0].path, '/docs/paper--wing');
+  assert.equal(find('paper wing')[0].path, '/docs/paper--wing');
+});

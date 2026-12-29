@@ -89,13 +89,7 @@ export default function SearchBar() {
         <span>Search</span>
         <kbd>{shortcut}</kbd>
       </button>
-      <dialog
-        ref={dialog}
-        className={styles.dialog}
-        aria-label="Search documentation"
-        onClick={(event) => {
-          if (event.target === event.currentTarget) dialog.current?.close();
-        }}>
+      <dialog ref={dialog} className={styles.dialog} aria-label="Search documentation">
         <div className={styles.panel}>
           <div className={styles.header}>
             <SearchIcon />
