@@ -1,12 +1,10 @@
 defmodule ServiceRadarUI.CspOutputTest do
   use ExUnit.Case, async: true
 
+  use ServiceRadarUI
+
   import Phoenix.Component
   import Phoenix.LiveViewTest
-  import ServiceRadarUI.Charts
-  import ServiceRadarUI.Components
-  import ServiceRadarUI.Maps
-  import ServiceRadarUI.Shell
 
   test "every component and chart renders without inline style, script, or handlers" do
     html =
@@ -25,7 +23,7 @@ defmodule ServiceRadarUI.CspOutputTest do
     end
 
     for class <-
-          ~w(sr-ui-btn sr-ui-badge sr-ui-panel sr-ui-surface sr-ui-alert sr-ui-flash sr-ui-modal sr-ui-tabs sr-ui-dropdown sr-ui-table sr-ui-pagination sr-ui-spinner sr-ui-field sr-ui-skip-link sr-ui-topbar sr-ui-brand-lockup sr-ui-segmented sr-ui-footer sr-ui-theme-toggle sr-chart-sparkline sr-chart-area sr-chart-bar sr-chart-donut sr-chart-gauge sr-map) do
+          ~w(sr-ui-btn sr-ui-badge sr-ui-panel sr-ui-surface sr-ui-alert sr-ui-flash sr-ui-modal sr-ui-tabs sr-ui-dropdown sr-ui-table sr-ui-pagination sr-ui-spinner sr-ui-field sr-ui-skip-link sr-ui-topbar sr-ui-brand-lockup sr-ui-segmented sr-ui-footer sr-ui-theme-toggle sr-chart-sparkline sr-chart-area sr-chart-bar sr-chart-uptime sr-chart-donut sr-chart-gauge sr-map) do
       assert html =~ class
     end
 
@@ -141,6 +139,11 @@ defmodule ServiceRadarUI.CspOutputTest do
       <.bar
         data={[%{label: "eth0", value: 12}, %{label: "eth1", value: 4, tone: "info"}]}
         label="Ports"
+      />
+      <.uptime_bar
+        id="availability"
+        label="Availability"
+        segments={[%{status: :online, width: 1, timestamp: "1999-06-15T00:00:00Z", title: "Online"}]}
       />
       <.donut
         label="Status"
