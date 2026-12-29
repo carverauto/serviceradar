@@ -119,11 +119,14 @@ Notes:
   bundle supplies `gateway_addr`, which comes from `webNg.gatewayAddress` in a
   Helm deployment. Correct that deployment value and issue a new package if the
   agent is dialing the web hostname on `50052` or another unreachable endpoint.
+- `srctl` trims surrounding whitespace from `--config` and resolves relative
+  paths from the working directory before checking or replacing files.
 - Before sending the token, `srctl` probes the agent configuration directory,
-  the adjacent `host-trust` directory, directories containing legacy NATS
+  its `host-trust` subdirectory, directories containing legacy NATS
   credentials and the configured certificate directory for write access.
-  Without a `--cert-dir` override, it checks `/etc/serviceradar/certs` before
-  download and any different directory selected by the package afterward.
+  Omitting `--cert-dir` uses the platform default. If you explicitly pass
+  `--cert-dir=""`, `srctl` checks `/etc/serviceradar/certs` before download
+  and any different directory selected by the package afterward.
   It checks the nearest existing parent of each missing directory. When
   certificates need a backup, their parent directory must also be writable.
 - On Unix, when running as root with a custom `--config` directory, make
