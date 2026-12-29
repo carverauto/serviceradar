@@ -659,10 +659,7 @@ func TestBuildSNMPMetricBatchStillDropsValuelessReadings(t *testing.T) {
 	require.Nil(t, batch)
 }
 
-// The walk index rides as its own metadata field. Recovering it from
-// interface_uid instead would be wrong for a scalar get on a non-interface OID
-// whose last arc is a positive integer, where ifIndexForSNMPPoint derives
-// "ifindex:<last arc>" from the OID itself.
+// Facts consume the raw walk index from metadata, including for text readings.
 func TestBuildSNMPMetricBatchCarriesRawOIDIndex(t *testing.T) {
 	t.Parallel()
 

@@ -86,11 +86,7 @@ func buildSNMPMetricBatch(results []snmpMetricResult, ctx metricEnvelopeContext)
 			Scale:        result.Scale,
 			CounterWidth: metricCounterWidth(result.CounterWidth, kind),
 			Points:       []*metricpb.MetricPoint{point},
-			Tags: entries(map[string]string{
-				"target":        result.Target,
-				"host":          result.Host,
-				"interface_uid": result.InterfaceUID,
-			}),
+			Tags:         snmpSeriesTags(result),
 			Metadata: entries(map[string]string{
 				"data_type": result.DataType,
 				"oid":       result.OID,
@@ -111,11 +107,22 @@ func buildSNMPMetricBatch(results []snmpMetricResult, ctx metricEnvelopeContext)
 	return batch, nil
 }
 
-// snmpPointMetadata carries the per-point facts that must NOT fork the metric
-// series. Tags and attributes feed TimeseriesSeriesKey (see
-// observability/timeseries_series_key.ex canonical_components/1, which reads
-// tags but never metadata), so a marker placed there would split every existing
-// SNMP series in two.
+// Keep walked rows distinct without labeling a disk, pool or sensor as a port.
+// Existing interface series retain their original tags. The full OID stays
+// in metadata, including when a counter switches to its high-capacity OID.
+func snmpSeriesTags(result snmpMetricResult) []*metricpb.StringMapEntry {
+	tags := map[string]string{"target": result.Target, "host": result.Host}
+	if result.InterfaceUID != "" {
+		tags["interface_uid"] = result.InterfaceUID
+	} else if result.OIDIndex != "" {
+		tags["oid_index"] = result.OIDIndex
+	}
+	return entries(tags)
+}
+
+// snmpPointMetadata preserves the raw walk suffix for fact consumers even
+// when snmpSeriesTags uses interface identity. TimeseriesSeriesKey ignores
+// metadata, so markers such as non_numeric stay here to avoid splitting series.
 func snmpPointMetadata(result snmpMetricResult, numeric bool) map[string]string {
 	metadata := map[string]string{
 		"oid":       result.OID,
