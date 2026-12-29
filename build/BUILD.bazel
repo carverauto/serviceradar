@@ -211,8 +211,7 @@ run_id_file(
 )
 
 # Inputs every Mix compile in this repository needs. Resolved as a toolchain (registered in
-# //MODULE.bazel), so neither the ~15 first-party call sites nor the 269 generated Hex stubs
-# repeat any of it.
+# //MODULE.bazel), so first-party apps and generated Hex stubs share the same inputs.
 mix_payloads(
     name = "payloads",
     # The Hex package manager itself, as a Mix archive. Not used to fetch anything -- every

@@ -231,14 +231,9 @@ declare_web_ng_release_container_amd64(
     workdir = "/app",
 )
 
-# The first Elixir image in the index, and the one that forced //build:mix_app.bzl to learn
-# the target triple. Every architecture-keyed artefact in this release used to be resolved
-# from the BUILD HOST: adbc and lazy_html downloaded a prebuilt keyed on
-# `:erlang.system_info(:system_architecture)`, and mdex_native did the same through
-# rustler_precompiled -- so an arm64 image shipped x86-64 .so files that failed to dlopen at
-# runtime with a misleading ENOENT. mix_app now exports TARGET_ARCH/VENDOR/OS/ABI, stages
-# //third_party/precompiled_nifs as a declared input, and asserts every emitted .so matches
-# the target's ELF e_machine before the action can succeed.
+# A host-built NIF in an arm64 image can fail to load with a misleading ENOENT.
+# mix_app checks each emitted .so against the target's ELF e_machine. See
+# //build:payloads for the native inputs shared by Mix builds.
 declare_multiarch_image_index(
     name = "web_ng_image_multiarch",
     image = ":web_ng_image_amd64",
