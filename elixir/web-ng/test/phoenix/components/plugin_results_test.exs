@@ -345,55 +345,59 @@ defmodule ServiceRadarWebNGWeb.Components.PluginResultsTest do
 
   test "preserves complete multiline HTML comments, CDATA, PIs, and raw elements across blank lines" do
     content = """
-    <!-- example
+    Notes <!-- draft
 
-    ![hidden](/hidden.svg)
+    ```
+    code
+    ```
 
-    [hidden](https://example.org/hidden)
+    - [x] fake task
 
-    -->
+    > fake quote
+
+    | A | B |
+    | - | - |
+
+    # ![hidden](/hidden.svg) --> **after** [Docs](https://example.org/docs)
 
     <![CDATA[ example
 
-    ![cdata](/cdata.svg)
-
-    ]]>
+    # ![cdata](/cdata.svg) ]]>
 
     <?xml example
 
-    ![pi](/pi.svg)
-
-    ?>
+    - ![pi](/pi.svg) ?>
 
     <script>
     const a = "![script-a](/a.svg)";
 
-    const b = "[script-b](https://example.org/b)";
-    </script>
+    # ![script-b](/b.svg) </script>
 
     # Upgrade
 
     - [x] ready
-
-    [Docs](https://example.org/docs)
     """
 
     for document <- render_both(content) do
-      assert Enum.empty?(LazyHTML.query(document, "img, script"))
+      assert Enum.empty?(LazyHTML.query(document, "img, script, pre, table, blockquote"))
       assert document |> LazyHTML.query("a") |> LazyHTML.attribute("href") == ["https://example.org/docs"]
-      assert document |> LazyHTML.query("h1") |> LazyHTML.text() == "Upgrade"
+      assert document |> LazyHTML.query("strong") |> Enum.map(&LazyHTML.text/1) == ["after"]
+      assert document |> LazyHTML.query("h1") |> Enum.map(&LazyHTML.text/1) == ["Upgrade"]
       assert [_] = Enum.to_list(LazyHTML.query(document, "li input[disabled][checked]"))
 
       text = LazyHTML.text(document)
 
       for expected <- [
-            "<!-- example",
-            "![hidden](/hidden.svg)",
-            "[hidden](https://example.org/hidden)",
-            "![cdata](/cdata.svg)",
-            "![pi](/pi.svg)",
+            "Notes <!-- draft",
+            "```",
+            "- [x] fake task",
+            "> fake quote",
+            "| A | B |",
+            "# ![hidden](/hidden.svg) -->",
+            "# ![cdata](/cdata.svg) ]]>",
+            "- ![pi](/pi.svg) ?>",
             ~s{const a = "![script-a](/a.svg)";},
-            ~s{const b = "[script-b](https://example.org/b)";}
+            "# ![script-b](/b.svg) </script>"
           ] do
         assert text =~ expected
       end

@@ -12,9 +12,17 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   @code_span ~r/\A(`++)(?:(?!\r?\n[ \t]*+\r?\n)[\s\S])+?(?<!`)\1(?!`)/
   @backtick_run ~r/\A`++/
   @line_break ~r/\r?\n/
+  @quote_marker ~r/\A[ ]{0,3}>(?: )?/
+  @list_prefix ~r/\A[ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/
   @comment_closer ~r/-->/
   @cdata_closer ~r/\]\]>/
   @pi_closer ~r/\?>/
+  @raw_open_line ~r"""
+  \A<(script|style|textarea)
+  (?:(?:\s++|\/(?=[A-Za-z_:]))[A-Za-z_:][A-Za-z0-9_.:-]*+
+    (?:\s*+=\s*+(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s"'=<>`]++))?
+  )*+\h*+>
+  """ix
   @raw_element_name ~r/\A<(script|style|textarea)(?=[\s\/>])/i
   @raw_closers %{
     "script" => ~r/<\/script[ \t]*+>/i,
@@ -41,16 +49,34 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
 
   def to_html(content) when is_binary(content) do
     options = Options.normalize(%Options{breaks: true, gfm_tables: true})
-    lines = String.split(content, ~r/\r\n?|\n/)
-    {blocks, links, footnotes, options} = Parser.parse(lines, options, true)
+    raw_lines = String.split(content, ~r/\r\n?|\n/)
     prefix = unique_token_prefix(content, 0)
-    {blocks, tokens} = protect_blocks(blocks, prefix, %{}, MapSet.new())
+    {first_blocks, links, footnotes, first_options} = Parser.parse(raw_lines, options, true)
+
+    state = %{
+      code_lines: collect_code_lines(first_blocks, MapSet.new()),
+      prefix: prefix,
+      tokens: %{},
+      missing: MapSet.new()
+    }
+
+    {blocks, links, footnotes, final_options, tokens} =
+      case shield_delimited_lines(Enum.with_index(raw_lines, 1), state, []) do
+        {^raw_lines, tokens} ->
+          {first_blocks, links, footnotes, first_options, tokens}
+
+        {shielded_lines, tokens} ->
+          {parsed_blocks, parsed_links, parsed_footnotes, parsed_options} = Parser.parse(shielded_lines, options, true)
+          {parsed_blocks, parsed_links, parsed_footnotes, parsed_options, tokens}
+      end
+
+    {blocks, tokens} = protect_blocks(blocks, prefix, tokens)
 
     context =
-      %Context{options: options, links: links}
+      %Context{options: final_options, links: links}
       |> Context.update_context()
       |> Map.put(:footnotes, footnotes)
-      |> Map.put(:options, options)
+      |> Map.put(:options, final_options)
 
     rendered = AstRenderer.render(blocks, context)
     token_state = %{regex: ~r/#{prefix}\d+X/, entries: tokens}
@@ -62,170 +88,270 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     if String.contains?(content, prefix), do: unique_token_prefix(content, n + 1), else: prefix
   end
 
-  defp protect_blocks([], _prefix, tokens, _missing), do: {[], tokens}
+  defp collect_code_lines(blocks, acc) do
+    Enum.reduce(blocks, acc, fn
+      %Block.Code{language: nil, lines: [_ | _] = lines, lnb: lnb}, set ->
+        Enum.reduce(lnb..(lnb + length(lines) - 1), set, &MapSet.put(&2, &1))
 
-  defp protect_blocks([%Block.Code{} = block | rest], prefix, tokens, missing) do
-    {rest_blocks, tokens} = protect_blocks(rest, prefix, tokens, missing)
-    {[block | rest_blocks], tokens}
+      %Block.Code{language: lang, lines: lines, lnb: lnb}, set when is_binary(lang) ->
+        Enum.reduce(lnb..(lnb + length(lines) + 1), set, &MapSet.put(&2, &1))
+
+      %Block.BlockQuote{blocks: inner}, set ->
+        collect_code_lines(inner, set)
+
+      %Block.List{blocks: items}, set ->
+        Enum.reduce(items, set, fn %Block.ListItem{blocks: inner}, s -> collect_code_lines(inner, s) end)
+
+      _, set ->
+        set
+    end)
   end
 
-  defp protect_blocks([%Block.BlockQuote{blocks: inner} = block | rest], prefix, tokens, missing) do
-    {inner, tokens} = protect_blocks(inner, prefix, tokens, MapSet.new())
-    {rest_blocks, tokens} = protect_blocks(rest, prefix, tokens, missing)
-    {[%{block | blocks: inner} | rest_blocks], tokens}
-  end
+  defp shield_delimited_lines([], %{tokens: tokens}, acc), do: {Enum.reverse(acc), tokens}
 
-  defp protect_blocks([%Block.List{blocks: items} = block | rest], prefix, tokens, missing) do
-    {items, tokens} =
-      Enum.map_reduce(items, tokens, fn %Block.ListItem{blocks: inner} = item, acc_tokens ->
-        {inner, acc_tokens} = protect_blocks(inner, prefix, acc_tokens, MapSet.new())
-        {%{item | blocks: inner}, acc_tokens}
-      end)
-
-    {rest_blocks, tokens} = protect_blocks(rest, prefix, tokens, missing)
-    {[%{block | blocks: items} | rest_blocks], tokens}
-  end
-
-  defp protect_blocks([%Block.Heading{content: content} = block | rest], prefix, tokens, missing) do
-    {content, tokens} = protect_inline(content, prefix, tokens)
-    {rest_blocks, tokens} = protect_blocks(rest, prefix, tokens, missing)
-    {[%{block | content: content} | rest_blocks], tokens}
-  end
-
-  defp protect_blocks([%Block.Table{header: header, rows: rows} = block | rest], prefix, tokens, missing) do
-    {header, tokens} = protect_table_row(header, prefix, tokens)
-    {rows, tokens} = Enum.map_reduce(rows, tokens, &protect_table_row(&1, prefix, &2))
-    {rest_blocks, tokens} = protect_blocks(rest, prefix, tokens, missing)
-    {[%{block | header: header, rows: rows} | rest_blocks], tokens}
-  end
-
-  defp protect_blocks([%Block.Para{} = block | rest], prefix, tokens, missing) do
-    protect_prose_block(block, rest, prefix, tokens, missing)
-  end
-
-  defp protect_blocks([%Block.Text{} = block | rest], prefix, tokens, missing) do
-    protect_prose_block(block, rest, prefix, tokens, missing)
-  end
-
-  defp protect_blocks([block | rest], prefix, tokens, missing) do
-    {rest_blocks, tokens} = protect_blocks(rest, prefix, tokens, missing)
-    {[block | rest_blocks], tokens}
-  end
-
-  defp protect_table_row(nil, _prefix, tokens), do: {nil, tokens}
-
-  defp protect_table_row(cells, prefix, tokens) when is_list(cells) do
-    Enum.map_reduce(cells, tokens, &protect_inline(&1, prefix, &2))
-  end
-
-  defp protect_prose_block(block, rest, prefix, tokens, missing) do
-    text = prose_text(block)
-
-    case scan_inline(text, prefix, [], tokens, rest, missing) do
-      {:done, chunks, tokens, missing} ->
-        protected = chunks |> Enum.reverse() |> IO.iodata_to_binary()
-        {rest_blocks, tokens} = protect_blocks(rest, prefix, tokens, missing)
-        {[put_prose_text(block, protected) | rest_blocks], tokens}
-
-      {:cross_block, acc, tail, tokens, middle, closer_block, after_blocks, closer_regex, missing} ->
-        {acc, tokens} = shield_text(tail, prefix, acc, tokens)
-        first_block = put_prose_text(block, acc |> Enum.reverse() |> IO.iodata_to_binary())
-        {literal_middle, tokens} = Enum.flat_map_reduce(middle, tokens, &literalize_block(&1, prefix, &2))
-        {closer_blocks, tokens} = finish_closer_block(closer_block, closer_regex, after_blocks, prefix, tokens, missing)
-        {[first_block | literal_middle ++ closer_blocks], tokens}
-    end
-  end
-
-  defp finish_closer_block(closer_block, closer_regex, after_blocks, prefix, tokens, missing) do
-    text = prose_text(closer_block)
-    [{start, len} | _] = Regex.run(closer_regex, text, return: :index)
-    split_at = start + len
-    head = binary_part(text, 0, split_at)
-    tail = binary_part(text, split_at, byte_size(text) - split_at)
-    {head_chunks, tokens} = shield_text(head, prefix, [], tokens)
-    head_protected = head_chunks |> Enum.reverse() |> IO.iodata_to_binary()
-
-    if tail == "" do
-      {rest_blocks, tokens} = protect_blocks(after_blocks, prefix, tokens, missing)
-      {[put_prose_text(closer_block, head_protected) | rest_blocks], tokens}
+  defp shield_delimited_lines([{line, lnb} | rest], state, acc) do
+    if MapSet.member?(state.code_lines, lnb) or not String.contains?(line, "<") do
+      shield_delimited_lines(rest, state, [line | acc])
     else
-      tail_block = put_prose_text(closer_block, tail)
-      {[first_tail | rest_tail], tokens} = protect_prose_block(tail_block, after_blocks, prefix, tokens, missing)
-      merged = put_prose_text(closer_block, head_protected <> prose_text(first_tail))
-      {[merged | rest_tail], tokens}
+      shield_line_openers(line, rest, state, container_metrics(line), [], acc)
     end
   end
 
-  defp protect_inline(text, prefix, tokens) do
-    {:done, chunks, tokens, _missing} = scan_inline(text, prefix, [], tokens, [], MapSet.new())
-    {chunks |> Enum.reverse() |> IO.iodata_to_binary(), tokens}
-  end
+  defp shield_line_openers(rest_line, rest_lines, state, {q, ind} = metrics, line_acc, acc) do
+    case scan_delimited_in_line(rest_line, state.prefix, line_acc, state.tokens) do
+      {:done, line_chunks, tokens} ->
+        out_line = line_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+        shield_delimited_lines(rest_lines, %{state | tokens: tokens}, [out_line | acc])
 
-  defp scan_inline("", _prefix, acc, tokens, _rest_blocks, missing), do: {:done, acc, tokens, missing}
-
-  defp scan_inline(<<"\\\\", tail::binary>>, prefix, acc, tokens, rest_blocks, missing) do
-    scan_inline(tail, prefix, ["\\\\" | acc], tokens, rest_blocks, missing)
-  end
-
-  defp scan_inline(<<"\\`", tail::binary>>, prefix, acc, tokens, rest_blocks, missing) do
-    scan_inline(tail, prefix, ["\\`" | acc], tokens, rest_blocks, missing)
-  end
-
-  defp scan_inline(<<"\\", tail::binary>>, prefix, acc, tokens, rest_blocks, missing) do
-    scan_inline(tail, prefix, ["\\" | acc], tokens, rest_blocks, missing)
-  end
-
-  defp scan_inline(<<"`", _::binary>> = rest, prefix, acc, tokens, rest_blocks, missing) do
-    chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
-    scan_inline(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens, rest_blocks, missing)
-  end
-
-  defp scan_inline(<<"<", _::binary>> = rest, prefix, acc, tokens, rest_blocks, missing) do
-    case match_angle_token(rest) do
-      {:token, raw, entry} ->
-        {acc, tokens} = put_token(entry, prefix, acc, tokens)
-        scan_inline(drop_prefix(rest, raw), prefix, acc, tokens, rest_blocks, missing)
-
-      {:unclosed, fallback_raw, closer_regex} ->
-        case find_closing_sibling(rest_blocks, closer_regex, missing) do
-          {:ok, middle, closer_block, after_blocks} ->
-            {:cross_block, acc, rest, tokens, middle, closer_block, after_blocks, closer_regex, missing}
+      {:open, line_chunks, open_tail, fallback_raw, closer_regex, tokens} ->
+        case find_closing_line(rest_lines, closer_regex, q, state.missing) do
+          {:ok, middle, {close_prefix, close_body, close_end}, after_lines} ->
+            {line_chunks, tokens} = put_entry({:literal, open_tail}, state.prefix, line_chunks, tokens)
+            first_line = line_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+            {acc, tokens} = emit_middle_lines(middle, ind, state.prefix, [first_line | acc], tokens)
+            {close_head, suffix} = split_at_byte(close_body, close_end)
+            {close_chunks, tokens} = shield_prefixed_chunk(close_prefix, close_head, ind, state.prefix, tokens)
+            shield_line_openers(suffix, after_lines, %{state | tokens: tokens}, metrics, close_chunks, acc)
 
           :none ->
-            missing = MapSet.put(missing, closer_regex)
-            {acc, tokens} = put_token({:literal, fallback_raw}, prefix, acc, tokens)
-            scan_inline(drop_prefix(rest, fallback_raw), prefix, acc, tokens, rest_blocks, missing)
+            missing = if q == 0, do: MapSet.put(state.missing, closer_regex), else: state.missing
+            after_fallback = drop_prefix(open_tail, fallback_raw)
+            next_state = %{state | tokens: tokens, missing: missing}
+            shield_line_openers(after_fallback, rest_lines, next_state, metrics, [fallback_raw | line_chunks], acc)
         end
     end
   end
 
-  defp scan_inline(rest, prefix, acc, tokens, rest_blocks, missing) do
+  defp scan_delimited_in_line("", _prefix, acc, tokens), do: {:done, acc, tokens}
+  defp scan_delimited_in_line(<<"\\\\", t::binary>>, p, acc, tk), do: scan_delimited_in_line(t, p, ["\\\\" | acc], tk)
+  defp scan_delimited_in_line(<<"\\`", t::binary>>, p, acc, tk), do: scan_delimited_in_line(t, p, ["\\`" | acc], tk)
+  defp scan_delimited_in_line(<<"\\", t::binary>>, p, acc, tk), do: scan_delimited_in_line(t, p, ["\\" | acc], tk)
+
+  defp scan_delimited_in_line(<<"`", _::binary>> = rest, prefix, acc, tokens) do
+    chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
+    scan_delimited_in_line(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
+  end
+
+  defp scan_delimited_in_line(<<"<", _::binary>> = rest, prefix, acc, tokens) do
+    case match_delimited_opener(rest) do
+      {:closed, raw} ->
+        {acc, tokens} = put_entry({:literal, raw}, prefix, acc, tokens)
+        scan_delimited_in_line(drop_prefix(rest, raw), prefix, acc, tokens)
+
+      {:open, fallback_raw, closer_regex} ->
+        {:open, acc, rest, fallback_raw, closer_regex, tokens}
+
+      :none ->
+        scan_delimited_in_line(drop_prefix(rest, "<"), prefix, ["<" | acc], tokens)
+    end
+  end
+
+  defp scan_delimited_in_line(rest, prefix, acc, tokens) do
     chunk = run_match(@plain_chunk, rest)
-    scan_inline(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens, rest_blocks, missing)
+    scan_delimited_in_line(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
+  end
+
+  defp match_delimited_opener(<<"<!--", _::binary>> = rest) do
+    match_same_line_close(rest, 4, @comment_closer, "<!--")
+  end
+
+  defp match_delimited_opener(<<"<![CDATA[", _::binary>> = rest) do
+    match_same_line_close(rest, 9, @cdata_closer, "<![CDATA[")
+  end
+
+  defp match_delimited_opener(<<"<?", _::binary>> = rest) do
+    match_same_line_close(rest, 2, @pi_closer, "<?")
+  end
+
+  defp match_delimited_opener(rest) do
+    case Regex.run(@raw_open_line, rest) do
+      [open_tag, tag] ->
+        closer = Map.fetch!(@raw_closers, String.downcase(tag))
+        match_same_line_close(rest, byte_size(open_tag), closer, open_tag)
+
+      nil ->
+        :none
+    end
+  end
+
+  defp match_same_line_close(rest, open_len, closer_regex, fallback_raw) do
+    after_open = binary_part(rest, open_len, byte_size(rest) - open_len)
+
+    case Regex.run(closer_regex, after_open, return: :index) do
+      [{start, len} | _] -> {:closed, binary_part(rest, 0, open_len + start + len)}
+      nil -> {:open, fallback_raw, closer_regex}
+    end
+  end
+
+  defp find_closing_line([], _closer_regex, _open_quotes, _missing), do: :none
+
+  defp find_closing_line(lines, closer_regex, open_quotes, missing) do
+    if open_quotes == 0 and MapSet.member?(missing, closer_regex) do
+      :none
+    else
+      do_find_closing_line(lines, closer_regex, open_quotes, false, [])
+    end
+  end
+
+  defp do_find_closing_line([], _closer_regex, _open_quotes, _prev_blank?, _acc), do: :none
+
+  defp do_find_closing_line([{line, _lnb} | rest], closer_regex, open_quotes, prev_blank?, acc) do
+    {quote_prefix, body, q_count} = take_quote_markers(line, open_quotes, [], 0)
+    blank? = String.trim(body) == ""
+
+    if open_quotes > 0 and q_count < open_quotes and (prev_blank? or blank?) do
+      :none
+    else
+      case Regex.run(closer_regex, body, return: :index) do
+        [{start, len} | _] -> {:ok, Enum.reverse(acc), {quote_prefix, body, start + len}, rest}
+        nil -> do_find_closing_line(rest, closer_regex, open_quotes, blank?, [{quote_prefix, body} | acc])
+      end
+    end
+  end
+
+  defp emit_middle_lines(middle, open_indent, prefix, acc, tokens) do
+    Enum.reduce(middle, {acc, tokens}, fn
+      {quote_prefix, ""}, {acc, tokens} ->
+        {[quote_prefix | acc], tokens}
+
+      {quote_prefix, body}, {acc, tokens} ->
+        {chunks, tokens} = shield_prefixed_chunk(quote_prefix, body, open_indent, prefix, tokens)
+        {[chunks |> Enum.reverse() |> IO.iodata_to_binary() | acc], tokens}
+    end)
+  end
+
+  defp shield_prefixed_chunk(quote_prefix, body, open_indent, prefix, tokens) do
+    {indent_prefix, content} = do_split_indent(body, open_indent, [])
+    full_prefix = IO.iodata_to_binary([quote_prefix, indent_prefix])
+    base = if full_prefix == "", do: [], else: [full_prefix]
+    if content == "", do: {base, tokens}, else: put_entry({:literal, content}, prefix, base, tokens)
+  end
+
+  defp container_metrics(line) do
+    {_quote_prefix, after_quotes, quotes} = take_quote_markers(line, :infinity, [], 0)
+    {quotes, byte_size(run_match(@list_prefix, after_quotes) || "")}
+  end
+
+  defp take_quote_markers(rest, 0, acc, depth), do: {IO.iodata_to_binary(acc), rest, depth}
+
+  defp take_quote_markers(rest, max_quotes, acc, depth) do
+    case Regex.run(@quote_marker, rest) do
+      [marker] ->
+        next_max = if max_quotes == :infinity, do: :infinity, else: max_quotes - 1
+        take_quote_markers(drop_prefix(rest, marker), next_max, [acc, marker], depth + 1)
+
+      nil ->
+        {IO.iodata_to_binary(acc), rest, depth}
+    end
+  end
+
+  defp do_split_indent(<<" ", tail::binary>>, rem, acc) when rem > 0, do: do_split_indent(tail, rem - 1, [acc, " "])
+  defp do_split_indent(<<"\t", tail::binary>>, rem, acc) when rem >= 4, do: do_split_indent(tail, rem - 4, [acc, "\t"])
+  defp do_split_indent(rest, _rem, acc), do: {acc, rest}
+
+  defp protect_blocks(blocks, prefix, tokens) do
+    Enum.map_reduce(blocks, tokens, &protect_block(&1, prefix, &2))
+  end
+
+  defp protect_block(%Block.Code{} = block, _prefix, tokens), do: {block, tokens}
+
+  defp protect_block(%Block.BlockQuote{blocks: inner} = block, prefix, tokens) do
+    {inner, tokens} = protect_blocks(inner, prefix, tokens)
+    {%{block | blocks: inner}, tokens}
+  end
+
+  defp protect_block(%Block.List{blocks: items} = block, prefix, tokens) do
+    {items, tokens} =
+      Enum.map_reduce(items, tokens, fn %Block.ListItem{blocks: inner} = item, acc ->
+        {inner, acc} = protect_blocks(inner, prefix, acc)
+        {%{item | blocks: inner}, acc}
+      end)
+
+    {%{block | blocks: items}, tokens}
+  end
+
+  defp protect_block(%Block.Heading{content: content} = block, prefix, tokens) do
+    {content, tokens} = protect_inline(content, prefix, tokens)
+    {%{block | content: content}, tokens}
+  end
+
+  defp protect_block(%Block.Table{header: header, rows: rows} = block, prefix, tokens) do
+    {header, tokens} = protect_table_row(header, prefix, tokens)
+    {rows, tokens} = Enum.map_reduce(rows, tokens, &protect_table_row(&1, prefix, &2))
+    {%{block | header: header, rows: rows}, tokens}
+  end
+
+  defp protect_block(%Block.Para{lines: lines} = block, prefix, tokens) do
+    {protected, tokens} = protect_inline(join_lines(lines), prefix, tokens)
+    {%{block | lines: [protected]}, tokens}
+  end
+
+  defp protect_block(%Block.Text{line: line} = block, prefix, tokens) do
+    {protected, tokens} = protect_inline(join_lines(line), prefix, tokens)
+    {%{block | line: protected}, tokens}
+  end
+
+  defp protect_block(block, _prefix, tokens), do: {block, tokens}
+
+  defp protect_table_row(nil, _prefix, tokens), do: {nil, tokens}
+  defp protect_table_row(cells, prefix, tokens), do: Enum.map_reduce(cells, tokens, &protect_inline(&1, prefix, &2))
+
+  defp protect_inline(text, prefix, tokens) do
+    {chunks, tokens} = scan_inline(text, prefix, [], tokens)
+    {chunks |> Enum.reverse() |> IO.iodata_to_binary(), tokens}
+  end
+
+  defp scan_inline("", _prefix, acc, tokens), do: {acc, tokens}
+  defp scan_inline(<<"\\\\", tail::binary>>, p, acc, t), do: scan_inline(tail, p, ["\\\\" | acc], t)
+  defp scan_inline(<<"\\`", tail::binary>>, p, acc, t), do: scan_inline(tail, p, ["\\`" | acc], t)
+  defp scan_inline(<<"\\", tail::binary>>, p, acc, t), do: scan_inline(tail, p, ["\\" | acc], t)
+
+  defp scan_inline(<<"`", _::binary>> = rest, prefix, acc, tokens) do
+    chunk = run_match(@code_span, rest) || run_match(@backtick_run, rest)
+    scan_inline(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
+  end
+
+  defp scan_inline(<<"<", _::binary>> = rest, prefix, acc, tokens) do
+    {raw, entry} = match_angle_token(rest)
+    {acc, tokens} = put_token(entry, prefix, acc, tokens)
+    scan_inline(drop_prefix(rest, raw), prefix, acc, tokens)
+  end
+
+  defp scan_inline(rest, prefix, acc, tokens) do
+    chunk = run_match(@plain_chunk, rest)
+    scan_inline(drop_prefix(rest, chunk), prefix, [chunk | acc], tokens)
   end
 
   defp match_angle_token(rest) do
     case Regex.run(@uri_autolink, rest) do
-      [raw, url] -> {:token, raw, {:autolink, raw, url, url}}
+      [raw, url] -> {raw, {:autolink, raw, url, url}}
       nil -> match_html_or_email(rest)
     end
   end
 
-  defp match_html_or_email(<<"<!--", _::binary>> = rest) do
-    match_delimited_in_text(rest, 4, @comment_closer, "<")
-  end
-
-  defp match_html_or_email(<<"<![CDATA[", _::binary>> = rest) do
-    match_delimited_in_text(rest, 9, @cdata_closer, "<")
-  end
-
-  defp match_html_or_email(<<"<?", _::binary>> = rest) do
-    match_delimited_in_text(rest, 2, @pi_closer, "<")
-  end
-
   defp match_html_or_email(rest) do
     case run_match(@html_decl, rest) || run_match(@html_close_tag, rest) do
-      raw when is_binary(raw) -> {:token, raw, {:literal, raw}}
+      raw when is_binary(raw) -> {raw, {:literal, raw}}
       nil -> match_open_tag_or_email(rest)
     end
   end
@@ -233,108 +359,32 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
   defp match_open_tag_or_email(rest) do
     case run_match(@html_open_tag, rest) do
       open_tag when is_binary(open_tag) ->
-        case Regex.run(@raw_element_name, open_tag) do
-          [_, tag] ->
-            closer = Map.fetch!(@raw_closers, String.downcase(tag))
-            match_delimited_in_text(rest, byte_size(open_tag), closer, open_tag)
-
-          nil ->
-            {:token, open_tag, {:literal, open_tag}}
-        end
+        raw = expand_inline_raw_element(rest, open_tag)
+        {raw, {:literal, raw}}
 
       nil ->
         case Regex.run(@email_autolink, rest) do
-          [raw, email] -> {:token, raw, {:autolink, raw, "mailto:" <> email, email}}
-          nil -> {:token, "<", {:literal, "<"}}
+          [raw, email] -> {raw, {:autolink, raw, "mailto:" <> email, email}}
+          nil -> {"<", {:literal, "<"}}
         end
     end
   end
 
-  defp match_delimited_in_text(rest, open_len, closer_regex, fallback_raw) do
-    after_open = binary_part(rest, open_len, byte_size(rest) - open_len)
+  defp expand_inline_raw_element(rest, open_tag) do
+    case Regex.run(@raw_element_name, open_tag) do
+      [_, tag] ->
+        closer = Map.fetch!(@raw_closers, String.downcase(tag))
+        open_len = byte_size(open_tag)
+        after_open = binary_part(rest, open_len, byte_size(rest) - open_len)
 
-    case Regex.run(closer_regex, after_open, return: :index) do
-      [{start, len} | _] ->
-        raw = binary_part(rest, 0, open_len + start + len)
-        {:token, raw, {:literal, raw}}
+        case Regex.run(closer, after_open, return: :index) do
+          [{start, len} | _] -> binary_part(rest, 0, open_len + start + len)
+          nil -> open_tag
+        end
 
       nil ->
-        {:unclosed, fallback_raw, closer_regex}
+        open_tag
     end
-  end
-
-  defp find_closing_sibling([], _closer_regex, _missing), do: :none
-
-  defp find_closing_sibling(blocks, closer_regex, missing) do
-    if MapSet.member?(missing, closer_regex) do
-      :none
-    else
-      do_find_closing_sibling(blocks, closer_regex, [])
-    end
-  end
-
-  defp do_find_closing_sibling([], _closer_regex, _acc), do: :none
-
-  defp do_find_closing_sibling([%Block.Para{} = block | rest], closer_regex, acc) do
-    if Regex.match?(closer_regex, prose_text(block)) do
-      {:ok, Enum.reverse(acc), block, rest}
-    else
-      do_find_closing_sibling(rest, closer_regex, [block | acc])
-    end
-  end
-
-  defp do_find_closing_sibling([%Block.Text{} = block | rest], closer_regex, acc) do
-    if Regex.match?(closer_regex, prose_text(block)) do
-      {:ok, Enum.reverse(acc), block, rest}
-    else
-      do_find_closing_sibling(rest, closer_regex, [block | acc])
-    end
-  end
-
-  defp do_find_closing_sibling([block | rest], closer_regex, acc) do
-    do_find_closing_sibling(rest, closer_regex, [block | acc])
-  end
-
-  defp literalize_block(%Block.Para{lines: lines, lnb: lnb}, prefix, tokens) do
-    literal_para(join_lines(lines), lnb, prefix, tokens)
-  end
-
-  defp literalize_block(%Block.Text{line: line, lnb: lnb}, prefix, tokens) do
-    literal_para(join_lines(line), lnb, prefix, tokens)
-  end
-
-  defp literalize_block(%Block.Code{lines: lines, lnb: lnb}, prefix, tokens) do
-    literal_para(join_lines(lines), lnb, prefix, tokens)
-  end
-
-  defp literalize_block(%Block.Heading{level: level, content: content, lnb: lnb}, prefix, tokens) do
-    literal_para("#{String.duplicate("#", level)} #{content}", lnb, prefix, tokens)
-  end
-
-  defp literalize_block(%Block.BlockQuote{blocks: inner}, prefix, tokens) do
-    Enum.flat_map_reduce(inner, tokens, &literalize_block(&1, prefix, &2))
-  end
-
-  defp literalize_block(%Block.List{blocks: items}, prefix, tokens) do
-    Enum.flat_map_reduce(items, tokens, fn %Block.ListItem{blocks: inner}, acc_tokens ->
-      Enum.flat_map_reduce(inner, acc_tokens, &literalize_block(&1, prefix, &2))
-    end)
-  end
-
-  defp literalize_block(%Block.Ruler{type: type, lnb: lnb}, prefix, tokens) do
-    literal_para(String.duplicate(type, 3), lnb, prefix, tokens)
-  end
-
-  defp literalize_block(%Block.Table{header: header, rows: rows, lnb: lnb}, prefix, tokens) do
-    all_rows = if is_list(header), do: [header | rows], else: rows
-    literal_para(Enum.map_join(all_rows, "\n", &Enum.join(&1, " | ")), lnb, prefix, tokens)
-  end
-
-  defp literalize_block(_block, _prefix, tokens), do: {[], tokens}
-
-  defp literal_para(text, lnb, prefix, tokens) do
-    {chunks, tokens} = shield_text(text, prefix, [], tokens)
-    {[%Block.Para{lnb: lnb, lines: [chunks |> Enum.reverse() |> IO.iodata_to_binary()]}], tokens}
   end
 
   defp put_token({:literal, raw}, prefix, acc, tokens), do: shield_text(raw, prefix, acc, tokens)
@@ -359,14 +409,10 @@ defmodule ServiceRadarWebNGWeb.PluginResults.Markdown do
     {[key | acc], Map.put(tokens, key, entry)}
   end
 
-  defp prose_text(%Block.Para{lines: lines}), do: join_lines(lines)
-  defp prose_text(%Block.Text{line: line}), do: join_lines(line)
-
-  defp put_prose_text(%Block.Para{} = block, text), do: %{block | lines: [text]}
-  defp put_prose_text(%Block.Text{} = block, text), do: %{block | line: text}
-
   defp join_lines(lines) when is_list(lines), do: Enum.join(lines, "\n")
   defp join_lines(line) when is_binary(line), do: line
+
+  defp split_at_byte(binary, pos), do: {binary_part(binary, 0, pos), binary_part(binary, pos, byte_size(binary) - pos)}
 
   defp drop_prefix(binary, prefix) do
     size = byte_size(prefix)
