@@ -54,6 +54,19 @@ defmodule ServiceRadarWebNG.SRQLAlertOrderDbTest do
     assert ids(read("#{query} sort:resolved_at:asc limit:100")) == [short, long, no_end]
   end
 
+  test "UUIDs with valid UTF-8 bytes round-trip as IDs while identical text stays text", %{source: source, now: now} do
+    raw_id = <<"sample", 0x41, 0xC2, 0xA1, "tic-001">>
+    raw_event_id = <<"sample", 0x41, 0xC2, 0xA1, "tic-002">>
+    id = Ecto.UUID.load!(raw_id)
+    event_id = Ecto.UUID.load!(raw_event_id)
+
+    row = %{id: raw_id, event_id: raw_event_id, title: raw_id, source_id: source, triggered_at: now}
+    {1, _} = Repo.insert_all("alerts", [row], prefix: "platform")
+
+    assert [%{"id" => ^id, "event_id" => ^event_id, "service_check_id" => nil, "title" => ^raw_id}] =
+             read("in:alerts source_id:#{source} id:#{id} event_id:#{event_id}")
+  end
+
   test "alerts resolved in the same second go on by id from page to page", %{source: source, now: now} do
     inserted = insert(source, 150, %{status: "resolved", triggered_at: now, resolved_at: now})
 
