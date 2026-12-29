@@ -1747,7 +1747,8 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                                 }
                             } else if let Some(rest) = line.strip_prefix("PUB ") {
                                 let parts: Vec<&str> = rest.split_whitespace().collect();
-                                let len: usize = parts.last().and_then(|s| s.parse().ok()).unwrap_or(0);
+                                let len: usize =
+                                    parts.last().and_then(|s| s.parse().ok()).unwrap_or(0);
                                 let mut payload = vec![0u8; len + 2];
                                 if reader.read_exact(&mut payload).await.is_err() {
                                     break;
@@ -1813,8 +1814,7 @@ async fn credential_renewal_stall_does_not_starve_sibling_target_pubacks() -> Re
                                     .as_deref()
                                     .is_some_and(|r| r == subj);
                                 if is_held_a && !a_ack_released.load(Ordering::SeqCst) {
-                                    let mut frame =
-                                        Vec::with_capacity(line.len() + payload.len());
+                                    let mut frame = Vec::with_capacity(line.len() + payload.len());
                                     frame.extend_from_slice(line.as_bytes());
                                     frame.extend_from_slice(&payload);
                                     held_frame = Some(frame);
@@ -2153,9 +2153,7 @@ async fn desired_watcher_bind_delivers_existing_targets_and_live_updates() -> Re
             .context("timed out waiting for pre-existing target from DesiredWatcher::bind")?
         {
             Some(DesiredEvent::Upsert {
-                key,
-                target: got,
-                ..
+                key, target: got, ..
             }) => {
                 assert_eq!(key, "pool.pool-bind.target.dev1");
                 assert_eq!(got.device_uid, "sr:bind-dev-01");
@@ -2177,9 +2175,7 @@ async fn desired_watcher_bind_delivers_existing_targets_and_live_updates() -> Re
             .context("timed out waiting for live update from DesiredWatcher::bind")?
         {
             Some(DesiredEvent::Upsert {
-                key,
-                target: got,
-                ..
+                key, target: got, ..
             }) => {
                 assert_eq!(key, "pool.pool-bind.target.dev1");
                 assert_eq!(got.revision, 2);

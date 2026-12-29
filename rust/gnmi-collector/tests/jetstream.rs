@@ -1228,8 +1228,8 @@ async fn notification_with_over_256_on_change_events_delivers_all_without_drop()
     use serviceradar_gnmi_collector::{
         config::{CompiledProfile, ProfilePreset},
         gnmi::{
-            Notification, Path, PathElem, TypedValue, Update,
-            subscribe_response::Response as Body, typed_value::Value,
+            Notification, Path, PathElem, TypedValue, Update, subscribe_response::Response as Body,
+            typed_value::Value,
         },
     };
 
@@ -1255,7 +1255,8 @@ async fn notification_with_over_256_on_change_events_delivers_all_without_drop()
             256 * 1024,
             1024 * 1024,
         )?;
-        let route = Route::new("rack.a", "reader+1", "device/events").map_err(anyhow::Error::msg)?;
+        let route =
+            Route::new("rack.a", "reader+1", "device/events").map_err(anyhow::Error::msg)?;
         let mut sub = Subscription::open_with_profile(
             target.addr,
             "localhost",
