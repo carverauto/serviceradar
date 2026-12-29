@@ -141,7 +141,7 @@ struct Cli {
     #[arg(long)]
     probe_credential_grant_id: Option<String>,
 
-    /// Timeout in milliseconds for `--probe-capabilities`.
+    /// Timeout in milliseconds applied separately to credential redemption and the Capabilities RPC.
     #[arg(long, default_value_t = 10_000)]
     probe_timeout_ms: u64,
 }
