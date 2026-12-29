@@ -167,8 +167,7 @@ pub fn draw_valid_interface(tc: &TestCase) -> String {
             format!("Port {port}/0")
         }
         3 => {
-            let ch = [b'a', b'Z', b'0', b'9', b'/', b'-', b'_']
-                [usize::from(tc.draw(gs::integers::<u8>().max_value(6)))];
+            let ch = b"aZ09/-_"[usize::from(tc.draw(gs::integers::<u8>().max_value(6)))];
             String::from(ch as char)
         }
         4 => {
