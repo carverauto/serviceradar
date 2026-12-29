@@ -197,12 +197,12 @@ docker compose up -d
 ```
 External Sources → serviceradar-otel (OTLP collector) → NATS JetStream → CNPG DB
                 ↓
-Syslog/GELF    -> serviceradar-flowgger (rules) -> NATS JetStream -> Rust telemetry writer
+Syslog         -> serviceradar-log-collector (rules) -> NATS JetStream -> Rust telemetry writer
 ```
 
 ServiceRadar provides its own:
 - **serviceradar-otel**: Lightweight OTEL collector for traces, logs, and metrics (OTLP protocol)
-- **serviceradar-flowgger**: High-performance syslog/GELF receiver
+- **serviceradar-log-collector**: See the [syslog pipeline](../docs/syslog.md#event-pipeline).
 - See the [data pipeline](../docs/data-pipeline.md) for storage options.
 
 **Dedicated deployment architecture:**
@@ -295,7 +295,7 @@ Device → Checker (plugin) → Agent (proxy) → Gateway (aggregator) → NATS 
 
 | Integration | Repository | Purpose |
 |-------------|-----------|---------|
-| Flowgger | https://github.com/awslabs/flowgger | High-performance syslog/GELF receiver |
+| Flowgger | https://github.com/awslabs/flowgger | Syslog receiver library |
 | Risotto | https://github.com/nxthdr/risotto | IPAM and network visualization |
 | ZenEngine | https://github.com/gorules/zen | Stateless business rule engine |
 
