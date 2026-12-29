@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -239,5 +240,44 @@ func TestReleaseStopRunsIndependentCleanupAndBoundsStalledStop(t *testing.T) {
 		default:
 			t.Fatal("Stop returned while process was still alive")
 		}
+	})
+}
+
+func TestLedgerObservationAcrossRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		restart        time.Duration
+		availableAfter time.Duration
+	}{
+		{"slow boot outlasts the original deadline", 30 * time.Second, 2 * time.Second},
+		{"fast boot leaves the first retry pending", time.Second, pollTimeout + time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				retryAt := time.Now().Add(5 * time.Second)
+				time.Sleep(tc.restart)
+				ready := time.Now()
+				n, attempts := pollLedgerRow(retryAt, func() int {
+					if time.Since(ready) < tc.availableAfter {
+						return 0
+					}
+					return 1
+				})
+				if n != 1 || attempts < 2 {
+					t.Fatalf("ledger rows=%d after %d attempts, want one delayed row", n, attempts)
+				}
+			})
+		})
+	}
+	t.Run("no row stays a bounded failure after a slow boot", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			retryAt := time.Now().Add(5 * time.Second)
+			time.Sleep(30 * time.Second)
+			start := time.Now()
+			n, attempts := pollLedgerRow(retryAt, func() int { return 0 })
+			if n != 0 || attempts == 0 || time.Since(start) > pollTimeout {
+				t.Fatalf("missing row: count=%d attempts=%d elapsed=%s", n, attempts, time.Since(start))
+			}
+		})
 	})
 }

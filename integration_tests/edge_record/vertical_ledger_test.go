@@ -239,18 +239,27 @@ func (h *harness) sendUntilAccepted(t *testing.T, tlsCfg *tls.Config, spoolID []
 // awaitSingleLedgerRow waits for fx's event_ledger row and reports its count.
 func (h *harness) awaitSingleLedgerRow(t *testing.T, fx *FixtureRecord) int {
 	t.Helper()
+	sql := eventLedgerExistsSQL(fx.NetworkScopeID, fx.EventID)
+	n, attempts := pollLedgerRow(time.Time{}, func() int { return h.rpcQueryCount(t, sql) })
+	if n != 1 {
+		t.Logf("ledger count %d for event %x after %d queries:\n%s",
+			n, fx.EventID, attempts, h.pipelineDiagnostics(t))
+	}
+	return n
+}
+
+// Always query immediately. A fast restart can still be waiting for JetStream's
+// first retry. A slow restart must not consume the time for observing the row.
+func pollLedgerRow(retryAt time.Time, count func() int) (int, int) {
 	deadline := time.Now().Add(pollTimeout)
-	var n int
-	for time.Now().Before(deadline) {
-		n = h.rpcQueryCount(t, eventLedgerExistsSQL(fx.NetworkScopeID, fx.EventID))
-		if n == 1 {
-			break
+	if retryDeadline := retryAt.Add(pollTimeout); retryDeadline.After(deadline) {
+		deadline = retryDeadline
+	}
+	for attempts := 1; ; attempts++ {
+		n := count()
+		if n != 0 || time.Until(deadline) <= pollInterval {
+			return n, attempts
 		}
 		time.Sleep(pollInterval)
 	}
-	if n != 1 {
-		t.Logf("pipeline diagnostics after %s without a ledger row for event %x:\n%s",
-			pollTimeout, fx.EventID, h.pipelineDiagnostics(t))
-	}
-	return n
 }
