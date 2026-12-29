@@ -253,5 +253,9 @@ config :serviceradar_web_ng, :metrics_token, nil
 config :serviceradar_web_ng, :telemetry_poller_enabled, false
 config :serviceradar_web_ng, :token_signing_secret, token_signing_secret
 
+# The shared cache serves test-installed tiles. Start database readers under
+# their owning topology fixtures so they cannot poll another test's sandbox.
+config :serviceradar_web_ng, :topology_world_workers_enabled, false
+
 # Disable swoosh api client as it is only required for production adapters
 config :swoosh, :api_client, false
