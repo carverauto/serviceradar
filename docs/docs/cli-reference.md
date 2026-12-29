@@ -157,8 +157,11 @@ package defaults, and restart the service yourself after enrollment.
 
 The native collector command in Settings uses the deployment's configured
 onboarding public key and checks for the selected systemd service before
-redeeming a `collectorpkg-v2` token. Copy the token separately and paste it
-at the prompt. The command contains no token and skips the prompt if
+redeeming a `collectorpkg-v2` token. Use **Copy token** before closing the
+package creation dialog. If the onboarding public key is missing, Settings
+still lets you copy the token but cannot provide the native install command.
+
+Paste the token at the prompt. The command contains no token and skips the prompt if
 `SERVICERADAR_DOWNLOAD_TOKEN` is nonempty. Agents use an `edgepkg-v3` token.
 
 To run `srctl` directly, obtain the deployment's base64 Ed25519 onboarding public key from its
@@ -190,7 +193,7 @@ This example selects syslog. For another collector, substitute the
 | `-config-file` | Expected collector filename. For an extracted bundle, specify the primary input file. |
 | `-cert-dir` | Certificate directory (default `/etc/serviceradar/certs`). |
 | `-creds-dir` | Collector credentials directory (default `/etc/serviceradar/creds`). |
-| `-force` | Allow replacement of configuration, bundled certificates and keys, and collector NATS credentials. |
+| `-force` | Allow replacement of existing collector configuration, certificates, keys and NATS credentials. [Agent backups](./edge-agent-onboarding.md) still run. |
 | `-ca-file` | CA bundle for verifying the core API TLS certificate. |
 
 With `--token`, the optional `--config-file` binds enrollment to collector
@@ -232,9 +235,17 @@ Both enrollment paths use the same installer. For the log collector, it replaces
 `log-collector.toml` with a launcher that enables only the selected input
 and installs the matching `flowgger.toml` or `otel.toml`.
 
-`srctl` checks for local file conflicts and installs the bundle's `creds/nats.creds`
-as `nats-collector.creds` in the credentials directory. It updates references
-in the installed configuration, leaving the agent's credentials untouched.
+Both paths resolve relative `--config-dir`, `--cert-dir` and `--creds-dir` values
+from the working directory where you run `srctl`. The installed configuration
+and launcher use absolute paths for the selected input, certificates, key,
+CA chain and credentials. Even with `--force`, a file blocking a destination
+directory or a directory occupying a target filename stops online enrollment
+before `srctl` sends the token.
+
+`srctl` installs the bundle's `creds/nats.creds` as `nats-collector.creds` in
+the credentials directory, leaving the agent's credentials untouched.
+If an older configuration references the shared `nats.creds` file, `srctl`
+rejects the bundle. Generate a new collector package before retrying.
 The collector credentials and any bundled private key have mode `0600`.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
