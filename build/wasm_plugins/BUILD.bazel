@@ -79,9 +79,28 @@ go_test(
     ],
 )
 
+# The DSM trial is excluded from the release inventory until remote
+# compatibility, the broker policy and the downstream consumer are approved.
+wasm_binary(
+    name = "synology_packages",
+    srcs = ["//go/cmd/wasm-plugins/synology:go.mod"],
+    main_go = "//go/cmd/wasm-plugins/synology:main.go",
+    visibility = ["//visibility:private"],
+)
+
 declare_wasm_targets(
     build_targets = WASM_BUILD_TARGETS,
     plugin_bundles = WASM_PLUGIN_BUNDLES,
+    preview_bundles = [{
+        "name": "synology_packages_bundle",
+        "plugin_id": "synology-packages",
+        "repository_name": "wasm-plugin-synology-packages",
+        "entries": [
+            ("plugin.yaml", "//go/cmd/wasm-plugins/synology:plugin.yaml"),
+            ("plugin.wasm", ":synology_packages_wasm"),
+            ("config.schema.json", "//go/cmd/wasm-plugins/synology:config.schema.json"),
+        ],
+    }],
 )
 
 py_test(
@@ -156,5 +175,20 @@ go_test(
         "@com_github_tetratelabs_wazero//imports/wasi_snapshot_preview1",
         "@io_bazel_rules_go//go/runfiles",
         "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_test(
+    name = "synology_packages_test",
+    srcs = ["synology_packages_test.go"],
+    data = [":synology_packages_bundle_zip"],
+    embed = [":wasm_plugins_lib"],
+    deps = [
+        "//go/pkg/addon",
+        "//go/pkg/agent/dsm",
+        "@com_github_tetratelabs_wazero//:wazero",
+        "@com_github_tetratelabs_wazero//api",
+        "@com_github_tetratelabs_wazero//imports/wasi_snapshot_preview1",
+        "@io_bazel_rules_go//go/runfiles",
     ],
 )

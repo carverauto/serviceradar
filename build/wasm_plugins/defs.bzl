@@ -42,7 +42,7 @@ def wasm_binary(name, srcs, main_go, tags = [], visibility = ["//visibility:publ
     )
 
 
-def declare_wasm_targets(build_targets, plugin_bundles):
+def declare_wasm_targets(build_targets, plugin_bundles, preview_bundles = []):
     wasm_outputs = []
     metadata_outputs = []
     bundle_outputs = []
@@ -62,7 +62,7 @@ def declare_wasm_targets(build_targets, plugin_bundles):
         )
         wasm_outputs.append(":{}_wasm".format(build["name"]))
 
-    for bundle in plugin_bundles:
+    for bundle in plugin_bundles + preview_bundles:
         zip_out = "{}.zip".format(bundle["name"])
         sha_out = "{}.sha256".format(bundle["name"])
         metadata_out = "{}.metadata.json".format(bundle["name"])
@@ -119,6 +119,10 @@ def declare_wasm_targets(build_targets, plugin_bundles):
             srcs = [metadata_out],
             visibility = ["//visibility:public"],
         )
+
+        # Previews exercise assembly and verification without a publish target.
+        if bundle in preview_bundles:
+            continue
 
         sh_binary(
             name = "{}_push".format(bundle["name"]),

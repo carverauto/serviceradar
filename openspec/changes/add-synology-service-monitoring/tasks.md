@@ -3,7 +3,7 @@
 - [x] 1.1 Audit service-oriented monitoring against current code and record reuse and gaps.
 - [x] 1.2 Compare vendor and community evidence for NAS, service and container health. Audit host authentication, typed inventory and Docker support.
 - [ ] 1.3 Verify package list v2 with a non-administrator over verified HTTPS. Confirm package identity, selection visibility, runtime state and version support. Record support only. Stop plugin delivery if the package-state criteria in evidence.md fail.
-- [ ] 1.4 Define the scoped host operation and typed service observation contract. Exercise denial, expiry, unsupported versions, operation restrictions and redaction with synthetic responses.
+- [x] 1.4 Define the [scoped host operation and typed service observation contract](../../../go/cmd/wasm-plugins/synology/README.md). Exercise denial, expiry, unsupported versions, operation restrictions and redaction with synthetic responses.
 
 ## 2. Connect approved inventory to existing checks
 

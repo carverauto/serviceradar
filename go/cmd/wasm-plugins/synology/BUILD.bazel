@@ -1,0 +1,9 @@
+# gazelle:ignore
+package(default_visibility = ["//build/wasm_plugins:__pkg__"])
+
+exports_files([
+    "config.schema.json",
+    "go.mod",
+    "main.go",
+    "plugin.yaml",
+])
