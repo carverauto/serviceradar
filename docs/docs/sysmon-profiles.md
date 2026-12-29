@@ -198,15 +198,17 @@ The agent reads workload selectors at startup and checks for changes
 
 ### Docker hosts and NAS devices
 
-On a Docker host, enable resource collection in a compatible
-[Workload Identity add-on](./workload-identity.md#docker-and-docker-compose-model)
-and leave `collect_cgroups` off. Only the add-on needs Docker socket access.
+On a Docker host, enable sysmon and configure
+[Docker resource metrics](./workload-identity.md#optional-docker-resource-metrics)
+in Workload Identity. Leave `collect_cgroups` off. Only the add-on needs Docker socket access.
 When cgroup collection is enabled, sysmon ignores Docker snapshots.
 
 The agent looks for `resource-metrics.json` beside the inventory snapshot.
 Inventory alone does not supply resource readings. The file must be at most
 1 MiB and contain at most 128 containers. Both the snapshot and each container
-observation must be at most five minutes old. The agent uses each container's
+observation must be at most five minutes old when the agent reads the file.
+The agent ignores future snapshots and rejects the entire file if any
+observation is too old or later than snapshot completion. It uses each container's
 original observation time and skips snapshots it already consumed during
 the current run.
 
