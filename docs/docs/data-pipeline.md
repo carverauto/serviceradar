@@ -374,22 +374,26 @@ on the worker `LocalSet` using zero-allocation slot and slice APIs:
   `Content-Type`, `Sr-Otlp-Signal`, `Sr-Ingest-Identity`, and `Sr-Device-Id` in
   `rust/otel`, or `Content-Type: application/x-serviceradar-flow-batch-v1` in
   `rust/flow-collector`).
-- **Connection handling**. The `PushClient` worker handles keepalives and
-  reconnects automatically. When using `Publisher` directly, designate one
+- **Connection handling and recovery**: The shared `PushClient` worker
+  handles keepalives and reconnects automatically on transport and protocol
+  errors, cancelling outstanding publish tickets before reconnecting so the new
+  connection can reuse their slots. Each DNS lookup has its own
+  `connect_timeout` budget. When using `Publisher` directly, designate one
   clone to poll `drive_idle` between batches and call `reconnect` after a
   disconnect. Keep outstanding tickets with the publisher that issued them
   or one of its clones.
-- **Backpressure**. On `QueueFull`, keep polling outstanding tickets while
+- **Backpressure**: On `QueueFull`, keep polling outstanding tickets while
   awaiting `wait_capacity`, then retry the enqueue. Even a completed ticket
   holds its slot until you collect the result with `poll_ack` or `wait_ack`
   or cancel the ticket. Cancellation frees the slot but leaves queued writes
   intact. The bounded write queue can therefore fill even with no tickets
   in flight. Reuse the same `Nats-Msg-Id` when retrying an unconfirmed publish
   so JetStream can deduplicate it within the stream's duplicate window.
-- **Preserved durability and security invariants**: Enforces `PubAck`
-  confirmation, `Nats-Msg-Id` deduplication (`IngressIdGenerator`),
-  `Nats-Expected-Stream` verification, and `Resumption::disabled()` TLS/mTLS with
-  STARTTLS plaintext injection guards.
+- **Preserved durability and security invariants**: Requires a `PubAck` with a
+  positive sequence number and enforces `Nats-Msg-Id` deduplication
+  (`IngressIdGenerator`), `Nats-Expected-Stream` verification,
+  `Resumption::disabled()` TLS/mTLS with STARTTLS plaintext injection guards,
+  and automatic stream recovery.
 - **Control-plane separation**: Non-publish paths (NATS KV watches, request-reply
   credential redemption, and JetStream pull consumers such as RUM policy
   watches or correlation subscribers) continue using `async_nats::Client`.
