@@ -46,11 +46,10 @@ undecoded bytes without the original packet.
 
 Keep `state_dir` writable on persistent storage. When the broker refuses a
 batch, the bounded local spool retains the same bytes and message ID for
-retry. Trapd moves corrupt or unsupported spool batches to
-`<state_dir>/spool/quarantine/` and logs a warning. Inspect quarantined
+retry. During startup and replay, Trapd moves corrupt or unsupported batches
+to `<state_dir>/spool/quarantine/` and logs a warning. Inspect quarantined
 files separately. Valid batches continue to drain.
 
-Monitor spool usage,
-refusals, malformed input, kernel drops and successful deliveries. The
-collector publishes protobuf `MetricBatch` messages on `metrics.trapd.<instance>`
-every 30 seconds by default.
+Monitor spool usage, refusals, malformed input, kernel drops and successful
+deliveries. The collector publishes protobuf `MetricBatch` messages on
+`metrics.trapd.<instance>` every 30 seconds by default.
