@@ -23,37 +23,25 @@ const fn err(reason: &'static str, detail: &'static str) -> GnmiError {
     GnmiError(reason, detail)
 }
 
-/// Stack-allocated decoded identities from `metrics.v1.bNNN.gnmi.<p>.<c>.<d>`.
+/// Stack-allocated storage for decoded identities from `metrics.v1.bNNN.gnmi.<p>.<c>.<d>`.
 pub(super) struct RouteBuf {
     parts: [[u8; MAX_ID_BYTES]; 3],
-    lens: [usize; 3],
 }
 
 impl RouteBuf {
     pub(super) const fn new() -> Self {
         Self {
             parts: [[0; MAX_ID_BYTES]; 3],
-            lens: [0; 3],
         }
     }
+}
 
-    #[inline]
-    fn part(&self, i: usize) -> &str {
-        simdutf8::basic::from_utf8(&self.parts[i][..self.lens[i]]).unwrap_or("")
-    }
-
-    #[inline]
-    pub(super) fn partition(&self) -> &str {
-        self.part(0)
-    }
-    #[inline]
-    pub(super) fn collector(&self) -> &str {
-        self.part(1)
-    }
-    #[inline]
-    pub(super) fn device(&self) -> &str {
-        self.part(2)
-    }
+/// Borrowed UTF-8-validated route identities pointing into [`RouteBuf`].
+#[derive(Clone, Copy)]
+pub(super) struct GnmiRoute<'a> {
+    pub(super) partition: &'a str,
+    pub(super) collector: &'a str,
+    pub(super) device: &'a str,
 }
 
 #[derive(Clone, Copy)]
@@ -99,16 +87,17 @@ pub(super) fn is_gnmi(subject: &str, payload_source: &str) -> bool {
 
 /// Validates physical subject authority, envelope identity/resource invariants,
 /// and every metric/point in `payload` with zero heap allocation.
-pub(super) fn validate(
+pub(super) fn validate<'a>(
     subject: &str,
     payload: &[u8],
-    route: &mut RouteBuf,
-) -> Result<(), GnmiError> {
-    parse_subject(subject, route)?;
-    validate_payload(payload, route)
+    route: &'a mut RouteBuf,
+) -> Result<GnmiRoute<'a>, GnmiError> {
+    let gnmi_route = parse_subject(subject, route)?;
+    validate_payload(payload, gnmi_route)?;
+    Ok(gnmi_route)
 }
 
-fn parse_subject(subject: &str, route: &mut RouteBuf) -> Result<(), GnmiError> {
+fn parse_subject<'a>(subject: &str, route: &'a mut RouteBuf) -> Result<GnmiRoute<'a>, GnmiError> {
     let bad = err(
         "invalid_gnmi_subject",
         "expected metrics.v1.bNNN.gnmi.<p>.<c>.<d>",
@@ -131,19 +120,24 @@ fn parse_subject(subject: &str, route: &mut RouteBuf) -> Result<(), GnmiError> {
     if block >= u16::from(BLOCK_COUNT) || d.contains('.') {
         return Err(bad);
     }
-    for (i, tok) in [p, c, d].into_iter().enumerate() {
-        route.lens[i] = decode_id_token(tok, &mut route.parts[i])?;
-    }
-    if block != u16::from(block_for_key(route.device())) {
+    let [p_buf, c_buf, d_buf] = &mut route.parts;
+    let partition = decode_id_token(p, p_buf)?;
+    let collector = decode_id_token(c, c_buf)?;
+    let device = decode_id_token(d, d_buf)?;
+    if block != u16::from(block_for_key(device)) {
         return Err(err(
             "gnmi_block_mismatch",
             "subject block does not match device_id",
         ));
     }
-    Ok(())
+    Ok(GnmiRoute {
+        partition,
+        collector,
+        device,
+    })
 }
 
-fn decode_id_token(input: &str, out: &mut [u8; MAX_ID_BYTES]) -> Result<usize, GnmiError> {
+fn decode_id_token<'a>(input: &str, out: &'a mut [u8; MAX_ID_BYTES]) -> Result<&'a str, GnmiError> {
     let bad = err("invalid_gnmi_subject", "invalid unpadded base64url token");
     let bytes = input.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_B64_TOKEN_LEN || bytes.len() % 4 == 1 {
@@ -171,7 +165,7 @@ fn decode_id_token(input: &str, out: &mut [u8; MAX_ID_BYTES]) -> Result<usize, G
         n += out_n;
     }
     let decoded = simdutf8::basic::from_utf8(&out[..n]).map_err(|_| bad)?;
-    is_valid_text(decoded).then_some(n).ok_or(bad)
+    is_valid_text(decoded).then_some(decoded).ok_or(bad)
 }
 
 #[inline]
@@ -260,7 +254,7 @@ fn check_map_entry(bytes: &[u8]) -> Result<(&str, &str), GnmiError> {
     Ok((k, v))
 }
 
-fn validate_payload(payload: &[u8], route: &RouteBuf) -> Result<(), GnmiError> {
+fn validate_payload(payload: &[u8], route: GnmiRoute<'_>) -> Result<(), GnmiError> {
     let mut batch = wire::WireReader::new(payload);
     let (mut seen, mut metrics) = (0u16, 0usize);
     while let Some((tag, wt)) = batch.next_tag()? {
@@ -287,7 +281,7 @@ fn validate_payload(payload: &[u8], route: &RouteBuf) -> Result<(), GnmiError> {
     Ok(())
 }
 
-fn validate_resource(bytes: &[u8], route: &RouteBuf) -> Result<(), GnmiError> {
+fn validate_resource(bytes: &[u8], route: GnmiRoute<'_>) -> Result<(), GnmiError> {
     let mut r = wire::WireReader::new(bytes);
     let (mut partition, mut device_id) = ("", "");
     let mut seen = 0u16;
@@ -308,19 +302,22 @@ fn validate_resource(bytes: &[u8], route: &RouteBuf) -> Result<(), GnmiError> {
             _ => r.skip(wt)?,
         }
     }
-    if partition != route.partition() || device_id != route.device() {
+    if partition != route.partition || device_id != route.device {
         return Err(err("gnmi_resource_conflict", "resource mismatch"));
     }
     Ok(())
 }
 
-fn validate_identity(bytes: &[u8], route: &RouteBuf) -> Result<(), GnmiError> {
+fn validate_identity(bytes: &[u8], route: GnmiRoute<'_>) -> Result<(), GnmiError> {
     let mut r = wire::WireReader::new(bytes);
     let mut fields = [""; 5];
     let mut seen = 0u16;
     while let Some((tag, wt)) = r.next_tag()? {
-        if matches!(tag, 1..=5) && is_dup(&mut seen, tag) {
-            return Err(err("gnmi_identity_conflict", "duplicate identity field"));
+        if matches!(tag, 1..=5) && (wt != wire::WIRE_LEN_DELIM || is_dup(&mut seen, tag)) {
+            return Err(err(
+                "gnmi_identity_conflict",
+                "duplicate or invalid identity field",
+            ));
         }
         match (tag, wt) {
             (1..=5, wire::WIRE_LEN_DELIM) => fields[tag as usize - 1] = r.read_str()?,
@@ -330,7 +327,7 @@ fn validate_identity(bytes: &[u8], route: &RouteBuf) -> Result<(), GnmiError> {
             _ => r.skip(wt)?,
         }
     }
-    if fields != ["gnmi", SCHEMA_V1, route.collector(), "collector", ""] {
+    if fields != ["gnmi", SCHEMA_V1, route.collector, "collector", ""] {
         return Err(err("gnmi_identity_conflict", "identity mismatch"));
     }
     Ok(())
@@ -479,6 +476,12 @@ fn validate_metric(bytes: &[u8]) -> Result<(), GnmiError> {
                     ));
                 }
             }
+            (1..=8, _) => {
+                return Err(err(
+                    "invalid_gnmi_profile",
+                    "wrong wire type for metric field",
+                ));
+            }
             _ => r.skip(wt)?,
         }
     }
@@ -519,6 +522,9 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
             (2, wire::WIRE_LEN_DELIM) => raw = r.read_str()?,
             (3, wire::WIRE_VARINT) => raw_type = r.read_varint()?,
             (4, wire::WIRE_VARINT) => obs_ns = r.read_varint()?,
+            (1..=4, _) => {
+                return Err(err("invalid_gnmi_value", "wrong wire type for point field"));
+            }
             (5, wire::WIRE_VARINT) if r.read_varint()? != 0 => {
                 return Err(err("invalid_gnmi_profile", "disallowed point field"));
             }
@@ -571,7 +577,7 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
                         *slot = true;
                     }
                     _ => {
-                        if !is_valid_text(k) || !is_valid_text(v) {
+                        if v == "*" || !is_valid_text(k) || !is_valid_text(v) {
                             return Err(err(
                                 "invalid_gnmi_interface",
                                 "invalid point attribute key or value",

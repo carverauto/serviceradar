@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tonic_prost_build::configure()
         .disable_comments(["."])
+        .bytes(".grpctunnel.Data.data")
         .compile_protos(&protos, &includes)?;
     Ok(())
 }

@@ -21,6 +21,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use bytes::{Bytes, BytesMut};
 use futures::Stream;
 use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
@@ -55,6 +56,8 @@ use crate::{
 
 const TUNNEL_DUPLEX_BYTES: usize = 256 * 1024;
 const TUNNEL_READ_CHUNK: usize = 16 * 1024;
+const MAX_PENDING_SESSIONS: usize = 1024;
+const TUNNEL_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub struct DialOutArrival {
@@ -62,8 +65,67 @@ pub struct DialOutArrival {
     pub tunnel_target_id: String,
     pub desired: DesiredTarget,
     pub target_type: String,
-    pub channel: Channel,
+    pub tunnel_io: DuplexStream,
     pub cancel_tx: tokio::sync::watch::Sender<bool>,
+}
+
+/// Attach a tonic HTTP/2 client `Channel` to a dial-out duplex stream on the
+/// caller's owning worker thread with explicit flow-control windows.
+pub async fn attach_dialout_channel(
+    tunnel_io: DuplexStream,
+    stream_window_bytes: u32,
+    connection_window_bytes: u32,
+) -> Result<Channel> {
+    let io_slot = Arc::new(Mutex::new(Some(tunnel_io)));
+    let connector = service_fn(move |_: http::Uri| {
+        let slot = Arc::clone(&io_slot);
+        async move {
+            let stream = slot
+                .lock()
+                .await
+                .take()
+                .ok_or_else(|| std::io::Error::other("tunnel duplex already attached"))?;
+            Ok::<_, std::io::Error>(TokioIo::new(stream))
+        }
+    });
+    Endpoint::from_shared("http://127.0.0.1")?
+        .http2_adaptive_window(false)
+        .initial_connection_window_size(connection_window_bytes)
+        .initial_stream_window_size(stream_window_bytes)
+        .connect_timeout(Duration::from_secs(5))
+        .connect_with_connector(connector)
+        .await
+        .context("tunnel HTTP/2 attach failed")
+}
+
+/// Allocate the next odd positive grpctunnel session tag in `1..=i32::MAX`.
+#[inline]
+fn alloc_next_tag(next_tag: &AtomicI32) -> i32 {
+    loop {
+        let cur = next_tag.load(Ordering::Relaxed);
+        let safe_cur = if cur <= 0 || cur % 2 == 0 { 1 } else { cur };
+        let next = if safe_cur >= i32::MAX - 1 {
+            1
+        } else {
+            safe_cur + 2
+        };
+        if next_tag
+            .compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return safe_cur;
+        }
+    }
+}
+
+async fn receive_first_tunnel_frame(
+    inbound: &mut Streaming<Data>,
+    timeout_dur: Duration,
+) -> std::result::Result<Data, Status> {
+    tokio::time::timeout(timeout_dur, inbound.message())
+        .await
+        .map_err(|_| Status::deadline_exceeded("timed out waiting for first tunnel frame"))??
+        .ok_or_else(|| Status::invalid_argument("empty tunnel stream"))
 }
 
 /// Authenticated mTLS client certificate identity extracted from the peer leaf cert.
@@ -152,10 +214,10 @@ impl PeerIdentity {
     }
 }
 
-/// Thread-safe desired-state lookup table mapping `tunnel_target_id` -> `DesiredTarget`.
+/// Thread-safe desired-state lookup table mapping `tunnel_target_id` -> `(owner_key, DesiredTarget)`.
 #[derive(Default)]
 pub struct DialOutTargetIndex {
-    by_tunnel_id: RwLock<HashMap<String, DesiredTarget>>,
+    by_tunnel_id: RwLock<HashMap<String, (String, DesiredTarget)>>,
     by_key: RwLock<HashMap<String, (u64, String)>>,
 }
 
@@ -183,12 +245,16 @@ impl DialOutTargetIndex {
         {
             return;
         }
-        if let Some((_, old_id)) = by_key.remove(key) {
+        if let Some((_, old_id)) = by_key.remove(key)
+            && by_tunnel
+                .get(&old_id)
+                .is_some_and(|(owner, _)| owner == key)
+        {
             by_tunnel.remove(&old_id);
         }
         if target.connection_mode == TargetConnectMode::DialOutGrpctunnel && target.enabled {
             let tunnel_id = target.dialout_lookup_key().to_owned();
-            by_tunnel.insert(tunnel_id.clone(), target.clone());
+            by_tunnel.insert(tunnel_id.clone(), (key.to_owned(), target.clone()));
             by_key.insert(key.to_owned(), (kv_revision, tunnel_id));
         }
     }
@@ -212,7 +278,11 @@ impl DialOutTargetIndex {
         {
             return;
         }
-        if let Some((_, old_id)) = by_key.remove(key) {
+        if let Some((_, old_id)) = by_key.remove(key)
+            && by_tunnel
+                .get(&old_id)
+                .is_some_and(|(owner, _)| owner == key)
+        {
             by_tunnel.remove(&old_id);
         }
     }
@@ -231,7 +301,7 @@ impl DialOutTargetIndex {
         for (key, kv_rev, target) in entries {
             if target.connection_mode == TargetConnectMode::DialOutGrpctunnel && target.enabled {
                 let tunnel_id = target.dialout_lookup_key().to_owned();
-                by_tunnel.insert(tunnel_id.clone(), target.clone());
+                by_tunnel.insert(tunnel_id.clone(), (key.clone(), target.clone()));
                 by_key.insert(key.clone(), (*kv_rev, tunnel_id));
             }
         }
@@ -242,7 +312,7 @@ impl DialOutTargetIndex {
             .by_tunnel_id
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        by_tunnel.get(tunnel_target_id).cloned()
+        by_tunnel.get(tunnel_target_id).map(|(_, t)| t.clone())
     }
 }
 
@@ -337,7 +407,7 @@ impl Tunnel for GnmiDialOutService {
         let service = self.clone();
 
         tokio::spawn(async move {
-            let mut active_targets: HashMap<String, Vec<(i32, tokio::sync::watch::Sender<bool>)>> =
+            let mut active_targets: HashMap<String, (i32, tokio::sync::watch::Sender<bool>)> =
                 HashMap::new();
             while let Ok(Some(op)) = inbound.message().await {
                 match op.registration {
@@ -428,7 +498,64 @@ impl Tunnel for GnmiDialOutService {
                                     continue;
                                 }
 
-                                let _ = tx
+                                let (tag, cancel_tx) = {
+                                    let mut guard = service.state.pending_sessions.lock().await;
+                                    // Evict any superseded pending session for this target before checking cap.
+                                    if let Some((prev_tag, prev_cancel)) =
+                                        active_targets.remove(&tunnel_target_id)
+                                    {
+                                        guard.remove(&prev_tag);
+                                        let _ = prev_cancel.send(true);
+                                    }
+                                    let stale_tags: Vec<i32> = guard
+                                        .iter()
+                                        .filter(|(_, p)| p.tunnel_target_id == tunnel_target_id)
+                                        .map(|(&t, _)| t)
+                                        .collect();
+                                    for stale_tag in stale_tags {
+                                        if let Some(stale) = guard.remove(&stale_tag) {
+                                            let _ = stale.cancel_tx.send(true);
+                                        }
+                                    }
+                                    if guard.len() >= MAX_PENDING_SESSIONS {
+                                        drop(guard);
+                                        let _ = tx
+                                            .send(Ok(RegisterOp {
+                                                registration: Some(Registration::Target(Target {
+                                                    op: TargetOp::Add as i32,
+                                                    accept: false,
+                                                    target: tunnel_target_id,
+                                                    target_type,
+                                                    error: "too many pending tunnel sessions"
+                                                        .into(),
+                                                })),
+                                            }))
+                                            .await;
+                                        continue;
+                                    }
+                                    let mut candidate = alloc_next_tag(&service.state.next_tag);
+                                    while guard.contains_key(&candidate) {
+                                        candidate = alloc_next_tag(&service.state.next_tag);
+                                    }
+                                    let (cancel_tx, _) = tokio::sync::watch::channel(false);
+                                    guard.insert(
+                                        candidate,
+                                        PendingSession {
+                                            peer_cert_sha256: peer.cert_sha256,
+                                            tunnel_target_id: tunnel_target_id.clone(),
+                                            desired,
+                                            target_type: target_type.clone(),
+                                            cancel_tx: cancel_tx.clone(),
+                                        },
+                                    );
+                                    active_targets.insert(
+                                        tunnel_target_id.clone(),
+                                        (candidate, cancel_tx.clone()),
+                                    );
+                                    (candidate, cancel_tx)
+                                };
+
+                                if tx
                                     .send(Ok(RegisterOp {
                                         registration: Some(Registration::Target(Target {
                                             op: TargetOp::Add as i32,
@@ -438,26 +565,14 @@ impl Tunnel for GnmiDialOutService {
                                             error: String::new(),
                                         })),
                                     }))
-                                    .await;
-
-                                let tag = service.state.next_tag.fetch_add(2, Ordering::Relaxed);
-                                let (cancel_tx, _) = tokio::sync::watch::channel(false);
-                                active_targets
-                                    .entry(tunnel_target_id.clone())
-                                    .or_default()
-                                    .push((tag, cancel_tx.clone()));
+                                    .await
+                                    .is_err()
                                 {
                                     let mut guard = service.state.pending_sessions.lock().await;
-                                    guard.insert(
-                                        tag,
-                                        PendingSession {
-                                            peer_cert_sha256: peer.cert_sha256,
-                                            tunnel_target_id: tunnel_target_id.clone(),
-                                            desired,
-                                            target_type: target_type.clone(),
-                                            cancel_tx,
-                                        },
-                                    );
+                                    guard.remove(&tag);
+                                    active_targets.remove(&tunnel_target_id);
+                                    let _ = cancel_tx.send(true);
+                                    break;
                                 }
                                 if tx
                                     .send(Ok(RegisterOp {
@@ -476,12 +591,12 @@ impl Tunnel for GnmiDialOutService {
                                 }
                             }
                             TargetOp::Remove => {
-                                if let Some(entries) = active_targets.remove(&target.target) {
+                                if let Some((tag, cancel_tx)) =
+                                    active_targets.remove(&target.target)
+                                {
                                     let mut guard = service.state.pending_sessions.lock().await;
-                                    for (tag, cancel_tx) in entries {
-                                        guard.remove(&tag);
-                                        let _ = cancel_tx.send(true);
-                                    }
+                                    guard.remove(&tag);
+                                    let _ = cancel_tx.send(true);
                                 }
                             }
                             TargetOp::Unknown => {}
@@ -494,6 +609,7 @@ impl Tunnel for GnmiDialOutService {
                             .is_some_and(|p| p.peer_cert_sha256 == peer.cert_sha256)
                             && let Some(pending) = guard.remove(&session.tag)
                         {
+                            active_targets.remove(&pending.tunnel_target_id);
                             let _ = pending.cancel_tx.send(true);
                         }
                     }
@@ -501,11 +617,9 @@ impl Tunnel for GnmiDialOutService {
                 }
             }
             let mut guard = service.state.pending_sessions.lock().await;
-            for (_, entries) in active_targets {
-                for (tag, cancel_tx) in entries {
-                    guard.remove(&tag);
-                    let _ = cancel_tx.send(true);
-                }
+            for (_, (tag, cancel_tx)) in active_targets {
+                guard.remove(&tag);
+                let _ = cancel_tx.send(true);
             }
         });
 
@@ -520,10 +634,7 @@ impl Tunnel for GnmiDialOutService {
     ) -> Result<Response<Self::TunnelStream>, Status> {
         let peer = PeerIdentity::from_request(&request)?;
         let mut inbound = request.into_inner();
-        let first = inbound
-            .message()
-            .await?
-            .ok_or_else(|| Status::invalid_argument("empty tunnel stream"))?;
+        let first = receive_first_tunnel_frame(&mut inbound, TUNNEL_FIRST_FRAME_TIMEOUT).await?;
         let tag = first.tag;
 
         let pending = {
@@ -577,34 +688,12 @@ impl Tunnel for GnmiDialOutService {
             bridge_tunnel_io(tag, first, inbound, out_tx, bridge_io, &mut cancel_rx).await;
         });
 
-        let io_slot = Arc::new(Mutex::new(Some(client_io)));
-        let connector = service_fn(move |_: http::Uri| {
-            let slot = Arc::clone(&io_slot);
-            async move {
-                let stream = slot
-                    .lock()
-                    .await
-                    .take()
-                    .ok_or_else(|| std::io::Error::other("tunnel duplex already attached"))?;
-                Ok::<_, std::io::Error>(TokioIo::new(stream))
-            }
-        });
-        let channel = Endpoint::from_shared("http://127.0.0.1")
-            .map_err(|e| Status::internal(e.to_string()))?
-            .connect_timeout(Duration::from_secs(5))
-            .connect_with_connector(connector)
-            .await
-            .map_err(|e| {
-                let _ = pending.cancel_tx.send(true);
-                Status::unavailable(format!("tunnel HTTP/2 attach failed: {e}"))
-            })?;
-
         let arrival = DialOutArrival {
             device_uid: latest_desired.device_uid.clone(),
             tunnel_target_id: pending.tunnel_target_id,
             desired: latest_desired,
             target_type: pending.target_type,
-            channel,
+            tunnel_io: client_io,
             cancel_tx: pending.cancel_tx,
         };
         if let Err(err) = worker_tx.try_send(arrival) {
@@ -629,57 +718,74 @@ async fn bridge_tunnel_io(
     cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
 ) {
     let (mut reader, mut writer) = tokio::io::split(bridge_io);
-    if !first.data.is_empty() && writer.write_all(&first.data).await.is_err() {
-        return;
-    }
-    if first.close {
-        let _ = writer.shutdown().await;
-        return;
-    }
-
-    let mut read_buf = vec![0u8; TUNNEL_READ_CHUNK];
-    loop {
-        tokio::select! {
-            biased;
-            () = wait_cancel(cancel_rx) => {
-                let _ = out_tx.send(Ok(Data { tag, data: Vec::new(), close: true })).await;
-                break;
-            }
-            msg = inbound.message() => {
-                match msg {
-                    Ok(Some(d)) => {
-                        if !d.data.is_empty() && writer.write_all(&d.data).await.is_err() {
-                            break;
-                        }
-                        if d.close {
-                            let _ = writer.shutdown().await;
-                            break;
-                        }
+    let in_fut = async move {
+        if !first.data.is_empty() && writer.write_all(&first.data).await.is_err() {
+            return;
+        }
+        if first.close {
+            let _ = writer.shutdown().await;
+            return;
+        }
+        loop {
+            match inbound.message().await {
+                Ok(Some(d)) => {
+                    if !d.data.is_empty() && writer.write_all(&d.data).await.is_err() {
+                        break;
                     }
-                    _ => {
+                    if d.close {
                         let _ = writer.shutdown().await;
                         break;
                     }
                 }
+                _ => {
+                    let _ = writer.shutdown().await;
+                    break;
+                }
             }
-            n = reader.read(&mut read_buf) => {
-                match n {
-                    Ok(0) => {
-                        let _ = out_tx.send(Ok(Data { tag, data: Vec::new(), close: true })).await;
-                        break;
-                    }
-                    Ok(n) => {
-                        if out_tx.send(Ok(Data { tag, data: read_buf[..n].to_vec(), close: false })).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = out_tx.send(Ok(Data { tag, data: Vec::new(), close: true })).await;
+        }
+    };
+    let out_tx_close = out_tx.clone();
+    let out_fut = async move {
+        let mut read_buf = BytesMut::with_capacity(TUNNEL_READ_CHUNK * 4);
+        loop {
+            if read_buf.capacity() - read_buf.len() < TUNNEL_READ_CHUNK {
+                read_buf.reserve(TUNNEL_READ_CHUNK);
+            }
+            match reader.read_buf(&mut read_buf).await {
+                Ok(0) | Err(_) => {
+                    let _ = out_tx.try_send(Ok(Data {
+                        tag,
+                        data: Bytes::new(),
+                        close: true,
+                    }));
+                    break;
+                }
+                Ok(_) => {
+                    let data = read_buf.split().freeze();
+                    if out_tx
+                        .send(Ok(Data {
+                            tag,
+                            data,
+                            close: false,
+                        }))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
             }
         }
+    };
+    tokio::select! {
+        biased;
+        () = wait_cancel(cancel_rx) => {
+            let _ = out_tx_close.try_send(Ok(Data { tag, data: Bytes::new(), close: true }));
+        }
+        () = in_fut => {
+            let _ = out_tx_close.try_send(Ok(Data { tag, data: Bytes::new(), close: true }));
+        }
+        () = out_fut => {}
     }
 }
 
@@ -704,6 +810,9 @@ pub async fn run_dialout_listener(
 
     info!(%addr, "starting gnmidialout grpctunnel mTLS listener");
     Server::builder()
+        .http2_adaptive_window(Some(false))
+        .initial_connection_window_size(1024 * 1024)
+        .initial_stream_window_size(256 * 1024)
         .tls_config(tls)
         .context("configure dial-out mTLS")?
         .add_service(TunnelServer::new(svc))
@@ -869,7 +978,7 @@ mod tests {
         let (htx, hrx) = mpsc::channel::<Data>(4);
         htx.send(Data {
             tag,
-            data: Vec::new(),
+            data: Bytes::new(),
             close: false,
         })
         .await?;
@@ -877,6 +986,51 @@ mod tests {
         assert!(hijack.is_err());
         assert_eq!(svc_probe.pending_session_count().await, 1);
 
+        // Duplicate TargetOp::Add evicts superseded pending session so count stays 1.
+        tx.send(RegisterOp {
+            registration: Some(Registration::Target(Target {
+                op: TargetOp::Add as i32,
+                accept: false,
+                target: tunnel_id.into(),
+                target_type: "GNMI_GNOI".into(),
+                error: String::new(),
+            })),
+        })
+        .await?;
+        let _ = stream.message().await?;
+        let sess_msg2 = stream.message().await?.expect("second session op");
+        let tag2 = match sess_msg2.registration {
+            Some(Registration::Session(s)) => s.tag,
+            other => panic!("expected session op, got {other:?}"),
+        };
+        assert_ne!(tag, tag2);
+        assert_eq!(svc_probe.pending_session_count().await, 1);
+
+        // Pre-fill pending_sessions to MAX_PENDING_SESSIONS and confirm new Add is rejected.
+        {
+            let mut guard = svc_probe.state.pending_sessions.lock().await;
+            let base = guard.len();
+            for i in 0..(MAX_PENDING_SESSIONS - base) {
+                let (ctx, _) = tokio::sync::watch::channel(false);
+                let fake_tag = 100_001 + (i as i32) * 2;
+                guard.insert(
+                    fake_tag,
+                    PendingSession {
+                        peer_cert_sha256: [0u8; 32],
+                        tunnel_target_id: format!("cap-{i}.tunnel"),
+                        desired: svc_probe
+                            .state
+                            .target_index
+                            .resolve(tunnel_id)
+                            .expect("present"),
+                        target_type: "GNMI_GNOI".into(),
+                        cancel_tx: ctx,
+                    },
+                );
+            }
+            assert_eq!(guard.len(), MAX_PENDING_SESSIONS);
+        }
+        // Remove our target first so duplicate-eviction doesn't free a slot.
         tx.send(RegisterOp {
             registration: Some(Registration::Target(Target {
                 op: TargetOp::Remove as i32,
@@ -887,8 +1041,42 @@ mod tests {
             })),
         })
         .await?;
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(svc_probe.pending_session_count().await, 0);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        {
+            let mut guard = svc_probe.state.pending_sessions.lock().await;
+            let (ctx, _) = tokio::sync::watch::channel(false);
+            guard.insert(
+                900_001,
+                PendingSession {
+                    peer_cert_sha256: [0u8; 32],
+                    tunnel_target_id: "cap-fill.tunnel".into(),
+                    desired: svc_probe
+                        .state
+                        .target_index
+                        .resolve(tunnel_id)
+                        .expect("present"),
+                    target_type: "GNMI_GNOI".into(),
+                    cancel_tx: ctx,
+                },
+            );
+            assert_eq!(guard.len(), MAX_PENDING_SESSIONS);
+        }
+        tx.send(RegisterOp {
+            registration: Some(Registration::Target(Target {
+                op: TargetOp::Add as i32,
+                accept: false,
+                target: tunnel_id.into(),
+                target_type: "GNMI_GNOI".into(),
+                error: String::new(),
+            })),
+        })
+        .await?;
+        let cap_resp = stream.message().await?.expect("cap reject");
+        match cap_resp.registration {
+            Some(Registration::Target(t)) => assert!(!t.accept, "cap overflow must reject Add"),
+            other => panic!("unexpected cap response {other:?}"),
+        }
+        svc_probe.state.pending_sessions.lock().await.clear();
 
         // 2. Add then drop Register stream without Tunnel purges unconsumed PendingSession.
         tx.send(RegisterOp {
@@ -912,5 +1100,226 @@ mod tests {
 
         srv.abort();
         Ok(())
+    }
+
+    #[test]
+    fn alloc_next_tag_wraps_within_odd_positive_i32_range() {
+        let ctr = AtomicI32::new(i32::MAX - 2);
+        assert_eq!(alloc_next_tag(&ctr), i32::MAX - 2);
+        assert_eq!(alloc_next_tag(&ctr), i32::MAX);
+        assert_eq!(alloc_next_tag(&ctr), 1);
+        assert_eq!(alloc_next_tag(&ctr), 3);
+
+        let neg = AtomicI32::new(-5);
+        assert_eq!(alloc_next_tag(&neg), 1);
+    }
+
+    #[tokio::test]
+    async fn tunnel_first_frame_times_out_when_peer_stalls() -> Result<()> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate()?;
+        let ca_cert = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::from_params(&ca_params, &ca_key);
+        let srv_key = KeyPair::generate()?;
+        let srv_cert =
+            CertificateParams::new(vec!["localhost".into()])?.signed_by(&srv_key, &issuer)?;
+
+        struct StallTunnel;
+        #[tonic::async_trait]
+        impl Tunnel for StallTunnel {
+            type RegisterStream = Pin<Box<dyn Stream<Item = Result<RegisterOp, Status>> + Send>>;
+            async fn register(
+                &self,
+                _req: Request<Streaming<RegisterOp>>,
+            ) -> Result<Response<Self::RegisterStream>, Status> {
+                Err(Status::unimplemented("unused"))
+            }
+            type TunnelStream = Pin<Box<dyn Stream<Item = Result<Data, Status>> + Send>>;
+            async fn tunnel(
+                &self,
+                req: Request<Streaming<Data>>,
+            ) -> Result<Response<Self::TunnelStream>, Status> {
+                let mut inbound = req.into_inner();
+                let _ = receive_first_tunnel_frame(&mut inbound, Duration::from_millis(50)).await?;
+                Ok(Response::new(Box::pin(futures::stream::empty())))
+            }
+        }
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let tls = ServerTlsConfig::new()
+            .identity(Identity::from_pem(srv_cert.pem(), srv_key.serialize_pem()));
+        let srv = tokio::spawn(async move {
+            let _ = Server::builder()
+                .tls_config(tls)
+                .unwrap()
+                .add_service(TunnelServer::new(StallTunnel))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await;
+        });
+
+        let client_tls = ClientTlsConfig::new()
+            .domain_name("localhost")
+            .ca_certificate(Certificate::from_pem(ca_cert.pem()));
+        let ch = Endpoint::from_shared(format!("https://{addr}"))?
+            .tls_config(client_tls)?
+            .connect()
+            .await?;
+        let mut client = TunnelClient::new(ch);
+        let (_tx, rx) = mpsc::channel::<Data>(1);
+        let status = client.tunnel(ReceiverStream::new(rx)).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        srv.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bridge_tunnel_io_exits_promptly_when_cancelled_with_full_out_tx() -> Result<()> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate()?;
+        let ca_cert = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::from_params(&ca_params, &ca_key);
+        let srv_key = KeyPair::generate()?;
+        let srv_cert =
+            CertificateParams::new(vec!["localhost".into()])?.signed_by(&srv_key, &issuer)?;
+
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let done_slot = Arc::new(Mutex::new(Some(done_tx)));
+        let ready_slot = Arc::new(Mutex::new(Some(ready_tx)));
+
+        struct FullOutTunnel {
+            cancel_rx: tokio::sync::watch::Receiver<bool>,
+            done_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+            ready_slot: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+        }
+        #[tonic::async_trait]
+        impl Tunnel for FullOutTunnel {
+            type RegisterStream = Pin<Box<dyn Stream<Item = Result<RegisterOp, Status>> + Send>>;
+            async fn register(
+                &self,
+                _req: Request<Streaming<RegisterOp>>,
+            ) -> Result<Response<Self::RegisterStream>, Status> {
+                Err(Status::unimplemented("unused"))
+            }
+            type TunnelStream = Pin<Box<dyn Stream<Item = Result<Data, Status>> + Send>>;
+            async fn tunnel(
+                &self,
+                req: Request<Streaming<Data>>,
+            ) -> Result<Response<Self::TunnelStream>, Status> {
+                let mut inbound = req.into_inner();
+                let first =
+                    receive_first_tunnel_frame(&mut inbound, Duration::from_secs(2)).await?;
+                let (mut client_io, bridge_io) = tokio::io::duplex(1024);
+                let (out_tx, out_rx) = mpsc::channel::<Result<Data, Status>>(1);
+                // Pre-fill out_tx so any blocking send or close.await would hang forever.
+                out_tx
+                    .try_send(Ok(Data {
+                        tag: 1,
+                        data: Bytes::from_static(b"fill"),
+                        close: false,
+                    }))
+                    .expect("channel cap 1");
+                // Also fill the duplex from the peer side so out_fut blocks on out_tx.send.
+                tokio::spawn(async move {
+                    let _ = client_io.write_all(&[0x42u8; 256]).await;
+                    let _ = client_io.flush().await;
+                    std::future::pending::<()>().await;
+                });
+                let mut rx = self.cancel_rx.clone();
+                let done = self.done_slot.lock().await.take();
+                let ready = self.ready_slot.lock().await.take();
+                tokio::spawn(async move {
+                    if let Some(r) = ready {
+                        let _ = r.send(());
+                    }
+                    bridge_tunnel_io(1, first, inbound, out_tx, bridge_io, &mut rx).await;
+                    if let Some(d) = done {
+                        let _ = d.send(());
+                    }
+                });
+                Ok(Response::new(Box::pin(ReceiverStream::new(out_rx))))
+            }
+        }
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let tls = ServerTlsConfig::new()
+            .identity(Identity::from_pem(srv_cert.pem(), srv_key.serialize_pem()));
+        let srv = tokio::spawn(async move {
+            let _ = Server::builder()
+                .tls_config(tls)
+                .unwrap()
+                .add_service(TunnelServer::new(FullOutTunnel {
+                    cancel_rx,
+                    done_slot,
+                    ready_slot,
+                }))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await;
+        });
+
+        let client_tls = ClientTlsConfig::new()
+            .domain_name("localhost")
+            .ca_certificate(Certificate::from_pem(ca_cert.pem()));
+        let ch = Endpoint::from_shared(format!("https://{addr}"))?
+            .tls_config(client_tls)?
+            .connect()
+            .await?;
+        let mut client = TunnelClient::new(ch);
+        let (tx, rx) = mpsc::channel::<Data>(4);
+        tx.send(Data {
+            tag: 1,
+            data: Bytes::from_static(b"init"),
+            close: false,
+        })
+        .await?;
+        // Deliberately never poll the returned response stream so out_tx stays full.
+        let _resp_stream = client.tunnel(ReceiverStream::new(rx)).await?;
+        ready_rx.await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = cancel_tx.send(true);
+        tokio::time::timeout(Duration::from_millis(200), done_rx)
+            .await
+            .context("bridge_tunnel_io hung on full out_tx after cancel")??;
+        srv.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn dialout_target_index_preserves_new_owner_on_old_key_delete() {
+        use crate::desired::{DESIRED_SCHEMA_V1, DesiredProfile};
+        let make = |dev: &str| DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
+            revision: 1,
+            pool_id: "p".into(),
+            partition_id: "default".into(),
+            device_uid: dev.into(),
+            connection_mode: TargetConnectMode::DialOutGrpctunnel,
+            endpoint: String::new(),
+            server_name: None,
+            tunnel_target_id: Some("shared.tunnel".into()),
+            tls: None,
+            ca_pem: None,
+            profile: DesiredProfile::default(),
+            block_id: None,
+            enabled: true,
+            credential_grant: None,
+        };
+        let idx = DialOutTargetIndex::new();
+        idx.upsert_rev("key-a", 1, &make("dev-a"));
+        idx.upsert_rev("key-b", 2, &make("dev-b"));
+        idx.remove_by_key_rev("key-a", 3);
+        assert_eq!(
+            idx.resolve("shared.tunnel").map(|t| t.device_uid),
+            Some("dev-b".to_owned())
+        );
+        idx.remove_by_key_rev("key-b", 4);
+        assert!(idx.resolve("shared.tunnel").is_none());
     }
 }

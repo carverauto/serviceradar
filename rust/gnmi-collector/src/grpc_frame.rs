@@ -170,9 +170,10 @@ impl GrpcFrameReader {
         }
     }
 
-    pub(crate) async fn message(&mut self) -> Result<Option<Bytes>, Status> {
-        if let Some(msg) = self.decoder.next_message()? {
-            return Ok(Some(msg));
+    pub(crate) async fn next_slice(&mut self) -> Result<Option<&[u8]>, Status> {
+        self.decoder.clear_current();
+        if self.decoder.try_next_message()? {
+            return Ok(self.decoder.current_slice());
         }
         loop {
             match self.body.frame().await {
@@ -182,8 +183,8 @@ impl GrpcFrameReader {
                             continue;
                         }
                         self.decoder.push_data(data);
-                        if let Some(msg) = self.decoder.next_message()? {
-                            return Ok(Some(msg));
+                        if self.decoder.try_next_message()? {
+                            return Ok(self.decoder.current_slice());
                         }
                     }
                     Err(frame) => {
@@ -200,11 +201,23 @@ impl GrpcFrameReader {
             }
         }
     }
+
+    #[inline]
+    pub(crate) fn current_bytes(&mut self) -> Bytes {
+        self.decoder.take_current_bytes()
+    }
+}
+
+enum CurrentMessage {
+    None,
+    Pending(Bytes),
+    Reasm(usize),
 }
 
 struct FrameDecoder {
     pending: Bytes,
     reasm: BytesMut,
+    current: CurrentMessage,
     expected: Option<usize>,
     max_message_size: usize,
     trailers: Option<HeaderMap>,
@@ -217,11 +230,44 @@ impl FrameDecoder {
         Self {
             pending: Bytes::new(),
             reasm: BytesMut::new(),
+            current: CurrentMessage::None,
             expected: None,
             max_message_size,
             trailers: None,
             trailers_only_ok,
             http_status,
+        }
+    }
+
+    #[inline]
+    fn clear_current(&mut self) {
+        if matches!(
+            std::mem::replace(&mut self.current, CurrentMessage::None),
+            CurrentMessage::Reasm(_)
+        ) {
+            self.reasm.clear();
+        }
+    }
+
+    #[inline]
+    fn current_slice(&self) -> Option<&[u8]> {
+        match &self.current {
+            CurrentMessage::None => None,
+            CurrentMessage::Pending(buf) => Some(&buf[..]),
+            CurrentMessage::Reasm(len) => Some(&self.reasm[..*len]),
+        }
+    }
+
+    #[inline]
+    fn take_current_bytes(&mut self) -> Bytes {
+        match std::mem::replace(&mut self.current, CurrentMessage::None) {
+            CurrentMessage::None => Bytes::new(),
+            CurrentMessage::Pending(buf) => buf,
+            CurrentMessage::Reasm(len) => {
+                let owned = Bytes::copy_from_slice(&self.reasm[..len]);
+                self.reasm.clear();
+                owned
+            }
         }
     }
 
@@ -239,27 +285,29 @@ impl FrameDecoder {
         }
     }
 
-    fn next_message(&mut self) -> Result<Option<Bytes>, Status> {
+    fn try_next_message(&mut self) -> Result<bool, Status> {
+        debug_assert!(matches!(self.current, CurrentMessage::None));
         if self.expected.is_none() && self.reasm.is_empty() {
             if self.pending.len() >= GRPC_HEADER_LEN {
                 let len = parse_header(&self.pending[..GRPC_HEADER_LEN], self.max_message_size)?;
                 self.pending.advance(GRPC_HEADER_LEN);
                 if self.pending.len() >= len {
-                    return Ok(Some(take_prefix(&mut self.pending, len)));
+                    self.current = CurrentMessage::Pending(take_prefix(&mut self.pending, len));
+                    return Ok(true);
                 }
                 self.expected = Some(len);
             } else if !self.pending.is_empty() {
                 self.reasm.extend_from_slice(&self.pending);
                 self.pending = Bytes::new();
-                return Ok(None);
+                return Ok(false);
             } else {
-                return Ok(None);
+                return Ok(false);
             }
         }
 
         if self.expected.is_none() && !self.reasm.is_empty() {
             if self.pending.is_empty() {
-                return Ok(None);
+                return Ok(false);
             }
             let need = GRPC_HEADER_LEN - self.reasm.len();
             let take = self.pending.len().min(need);
@@ -269,21 +317,22 @@ impl FrameDecoder {
                 self.pending = Bytes::new();
             }
             if self.reasm.len() < GRPC_HEADER_LEN {
-                return Ok(None);
+                return Ok(false);
             }
             let len = parse_header(&self.reasm[..GRPC_HEADER_LEN], self.max_message_size)?;
             self.reasm.clear();
             if self.pending.len() >= len {
-                return Ok(Some(take_prefix(&mut self.pending, len)));
+                self.current = CurrentMessage::Pending(take_prefix(&mut self.pending, len));
+                return Ok(true);
             }
             self.expected = Some(len);
         }
 
         if let Some(len) = self.expected {
             if self.pending.is_empty() {
-                return Ok(None);
+                return Ok(false);
             }
-            if self.reasm.is_empty() {
+            if self.reasm.is_empty() && self.reasm.capacity() < len {
                 self.reasm.reserve(len);
             }
             let need = len - self.reasm.len();
@@ -295,11 +344,22 @@ impl FrameDecoder {
             }
             if self.reasm.len() == len {
                 self.expected = None;
-                return Ok(Some(self.reasm.split().freeze()));
+                self.current = CurrentMessage::Reasm(len);
+                return Ok(true);
             }
         }
 
-        Ok(None)
+        Ok(false)
+    }
+
+    #[cfg(test)]
+    fn next_message(&mut self) -> Result<Option<Bytes>, Status> {
+        self.clear_current();
+        if self.try_next_message()? {
+            Ok(Some(self.take_current_bytes()))
+        } else {
+            Ok(None)
+        }
     }
 
     fn finish(&self) -> Result<(), Status> {
@@ -480,8 +540,8 @@ mod tests {
             .map_err(|never| match never {})
             .with_trailers(async { Some(Ok(ok_trailers())) });
         let mut reader = GrpcFrameReader::new(Body::new(ok_body), 64, StatusCode::OK, false);
-        assert_eq!(&reader.message().await.unwrap().unwrap()[..], b"ok");
-        assert!(reader.message().await.unwrap().is_none());
+        assert_eq!(reader.next_slice().await.unwrap(), Some(&b"ok"[..]));
+        assert_eq!(reader.next_slice().await.unwrap(), None);
 
         let err_body = Full::new(frame_bytes(b"x"))
             .map_err(|never| match never {})
@@ -492,21 +552,73 @@ mod tests {
                 Some(Ok(t))
             });
         let mut reader = GrpcFrameReader::new(Body::new(err_body), 64, StatusCode::OK, false);
-        assert_eq!(&reader.message().await.unwrap().unwrap()[..], b"x");
-        let err = reader.message().await.unwrap_err();
+        assert_eq!(reader.next_slice().await.unwrap(), Some(&b"x"[..]));
+        let err = reader.next_slice().await.unwrap_err();
         assert_eq!(err.code(), Code::Unavailable);
         assert_eq!(err.message(), "down");
 
         let truncated = Full::new(frame_bytes(b"abcdef").slice(..8));
         let mut reader = GrpcFrameReader::new(Body::new(truncated), 64, StatusCode::OK, false);
-        let err = reader.message().await.unwrap_err();
+        let err = reader.next_slice().await.unwrap_err();
         assert_eq!(err.code(), Code::Internal);
 
         let missing_trailer = Full::new(frame_bytes(b"ok"));
         let mut reader =
             GrpcFrameReader::new(Body::new(missing_trailer), 64, StatusCode::OK, false);
-        assert_eq!(&reader.message().await.unwrap().unwrap()[..], b"ok");
-        let err = reader.message().await.unwrap_err();
+        assert_eq!(reader.next_slice().await.unwrap(), Some(&b"ok"[..]));
+        let err = reader.next_slice().await.unwrap_err();
         assert_eq!(err.code(), Code::Unknown);
+    }
+
+    #[test]
+    fn split_body_over_16k_reuses_reasm_buffer_without_reallocation() {
+        let payload = vec![0xab_u8; 20 * 1024];
+        let full = frame_bytes(&payload);
+        let mut dec = FrameDecoder::new(64 * 1024, StatusCode::OK, false);
+
+        // First 20 KB split frame warms `reasm`.
+        dec.push_data(full.slice(..16 * 1024));
+        assert!(!dec.try_next_message().unwrap());
+        dec.push_data(full.slice(16 * 1024..));
+        assert!(dec.try_next_message().unwrap());
+        assert_eq!(dec.current_slice().unwrap().len(), payload.len());
+        let ptr_after_first = dec.reasm.as_ptr();
+        let cap_after_first = dec.reasm.capacity();
+        assert!(cap_after_first >= payload.len());
+
+        // Second 20 KB split frame must reuse the exact same allocation.
+        dec.clear_current();
+        dec.push_data(full.slice(..16 * 1024));
+        assert!(!dec.try_next_message().unwrap());
+        dec.push_data(full.slice(16 * 1024..));
+        assert!(dec.try_next_message().unwrap());
+        assert_eq!(dec.current_slice().unwrap(), payload.as_slice());
+        assert_eq!(dec.reasm.as_ptr(), ptr_after_first);
+        assert_eq!(dec.reasm.capacity(), cap_after_first);
+    }
+
+    #[tokio::test]
+    async fn zero_byte_grpc_frame_yields_empty_slice_not_eof() {
+        let mut combined = BytesMut::new();
+        combined.extend_from_slice(&[0, 0, 0, 0, 0]);
+        combined.extend_from_slice(&frame_bytes(b"after-empty"));
+        let body = Full::new(combined.freeze())
+            .map_err(|never| match never {})
+            .with_trailers(async { Some(Ok(ok_trailers())) });
+        let mut reader = GrpcFrameReader::new(Body::new(body), 64, StatusCode::OK, false);
+        assert_eq!(reader.next_slice().await.unwrap(), Some(&[][..]));
+        assert_eq!(
+            reader.next_slice().await.unwrap(),
+            Some(&b"after-empty"[..])
+        );
+        assert_eq!(reader.next_slice().await.unwrap(), None);
+
+        // Split 0-byte frame header across chunks must also yield Some(&[]).
+        let mut dec = FrameDecoder::new(64, StatusCode::OK, false);
+        dec.push_data(Bytes::from_static(&[0, 0]));
+        assert!(!dec.try_next_message().unwrap());
+        dec.push_data(Bytes::from_static(&[0, 0, 0]));
+        assert!(dec.try_next_message().unwrap());
+        assert_eq!(dec.current_slice(), Some(&[][..]));
     }
 }

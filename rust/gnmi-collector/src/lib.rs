@@ -3,6 +3,8 @@
 
 //! Rust gNMI client, collector daemon, and native metrics projection.
 
+#![forbid(unsafe_code)]
+
 pub mod gnmi_ext {
     tonic::include_proto!("gnmi_ext");
 }
