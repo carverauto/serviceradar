@@ -119,3 +119,38 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
+
+  - it: uses Core's chart-managed NATS identity and release namespace for the demo
+    template: templates/core.yaml
+    values:
+      - ../values-demo.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NATS_URL
+            value: "tls://serviceradar-nats.serviceradar-test.svc.cluster.local:4222"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_TLS, value: "true"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_SERVER_NAME, value: "serviceradar-nats"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: NATS_CREDS_FILE, value: "/etc/serviceradar/creds/core.creds"}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_WRITER_NATS_CREDS_FILE}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_WRITER_NATS_URL}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_WRITER_NATS_TLS}
+          any: true
