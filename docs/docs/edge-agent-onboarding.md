@@ -408,8 +408,12 @@ before `srctl` sends the token.
 the credentials directory, leaving the agent's credentials untouched.
 The collector credentials and any bundled private key have mode `0600`.
 
-After applying directory overrides, `srctl` checks that the case-sensitive
-setting below points to the exact absolute path of `nats-collector.creds`.
+After reading the bundle and applying directory overrides, `srctl` validates
+the rewritten settings and launcher before publishing any files, checking that
+the case-sensitive setting below points to the exact absolute path of
+`nats-collector.creds`. Because bundle contents are checked after download,
+an invalid bundle can consume a single-use `--token` (offline
+`--collector-bundle` installation does not redeem a token).
 
 | File | Required setting |
 |------|------------------|
