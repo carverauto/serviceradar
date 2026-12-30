@@ -300,9 +300,9 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
     candidates = [
       Map.get(component, :pool_id),
       Map.get(component, "pool_id"),
-      get_in(component, [:metadata, "pool_id"]),
-      get_in(component, [:config_overrides, "pool_id"]),
-      get_in(component, [:nats_permissions, "pool_id"])
+      nested_value(component, :metadata, "pool_id", :pool_id),
+      nested_value(component, :config_overrides, "pool_id", :pool_id),
+      nested_value(component, :nats_permissions, "pool_id", :pool_id)
     ]
 
     Enum.find_value(candidates, "*", fn
@@ -315,6 +315,16 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       _ ->
         nil
     end)
+  end
+
+  defp nested_value(map, field, string_key, atom_key) when is_map(map) do
+    case Map.get(map, field) do
+      nested when is_map(nested) ->
+        Map.get(nested, string_key) || Map.get(nested, atom_key)
+
+      _ ->
+        nil
+    end
   end
 
   @doc "Stable JetStream domain for one edge site's independent persistence store."

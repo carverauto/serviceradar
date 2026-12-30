@@ -373,6 +373,52 @@ defmodule ServiceRadar.Edge.ComponentCertificateAuthorityTest do
     refute Enum.any?(trivy.publish, &nats_subject_allows?(&1, "logs.normalized.syslog"))
   end
 
+  test "snapshot handles gnmi-collector ManagedComponent structs without Access" do
+    site = "00000000-0000-4000-8000-000000000123"
+    fp_default = String.duplicate("1", 64)
+    fp_string_pool = String.duplicate("2", 64)
+    fp_atom_pool = String.duplicate("3", 64)
+
+    components = [
+      %ManagedComponent{
+        component_id: "col-gnmi-default",
+        component_type: "gnmi-collector",
+        edge_site_id: site,
+        nats_permissions: nil
+      },
+      %ManagedComponent{
+        component_id: "col-gnmi-string-pool",
+        component_type: "gnmi-collector",
+        edge_site_id: site,
+        nats_permissions: %{"pool_id" => "edge-pool-a"}
+      },
+      %ManagedComponent{
+        component_id: "col-gnmi-atom-pool",
+        component_type: "gnmi-collector",
+        edge_site_id: site,
+        nats_permissions: %{pool_id: "edge-pool-b"}
+      }
+    ]
+
+    certificates = [
+      %{component_id: "col-gnmi-default", fingerprint: fp_default, role: "client"},
+      %{component_id: "col-gnmi-string-pool", fingerprint: fp_string_pool, role: "client"},
+      %{component_id: "col-gnmi-atom-pool", fingerprint: fp_atom_pool, role: "client"}
+    ]
+
+    grants =
+      ManagedComponentNatsPermissions.snapshot(components, certificates, [
+        fp_default,
+        fp_string_pool,
+        fp_atom_pool
+      ])
+
+    assert "serviceradar.control.gnmi.probe.*" in grants[fp_default].subscribe
+    assert "serviceradar.control.gnmi.probe.edge-pool-a" in grants[fp_string_pool].subscribe
+    assert "serviceradar.control.gnmi.probe.edge-pool-b" in grants[fp_atom_pool].subscribe
+    assert "$KV.serviceradar-gnmi-desired.>" in grants[fp_default].publish_deny
+  end
+
   test "managed component enrollment requires host_agent_id only for host_agent attestation" do
     for type <- [
           "log-collector",
