@@ -278,4 +278,23 @@ ADDON_BUNDLES = [
         ],
         "pushed_artifact_tarball": True,
     },
+    {
+        # Edge BMP collector add-on (bmp-collector:v1).
+        # Runs serviceradar-bmp-collector as an unprivileged agent-sidecar
+        # go-plugin binary packaged as a signed per-arch pushed-artifact bundle.
+        "name": "bmp_collector_addon_bundle",
+        "addon_id": "bmp-collector",
+        "repository_name": "serviceradar-addon-bmp-collector",
+        "language": "rust",
+        "binary": "//rust/bmp-collector-addon:serviceradar-bmp-collector-addon",
+        "binary_name": "serviceradar-bmp-collector-addon",
+        "platforms": [
+            ("linux", "amd64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/bmp-collector:addon.yaml"),
+            ("config.schema.json", "//addons/bmp-collector:config.schema.json"),
+        ],
+        "pushed_artifact_tarball": True,
+    },
 ]

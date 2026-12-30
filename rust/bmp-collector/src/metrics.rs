@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
 
 pub static REJECTED_SESSIONS: AtomicU64 = AtomicU64::new(0);
@@ -14,17 +15,38 @@ pub static REJECTED_PREFIXES: AtomicU64 = AtomicU64::new(0);
 pub static THROTTLED_PUBLISHES: AtomicU64 = AtomicU64::new(0);
 pub static REJECTED_PUBLISHES: AtomicU64 = AtomicU64::new(0);
 
+#[allow(dead_code)]
 pub async fn start(addr: &str) -> Result<()> {
+    drop(start_inner(addr, None).await?);
+    Ok(())
+}
+
+pub async fn start_with_shutdown(
+    addr: &str,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<JoinHandle<()>> {
+    start_inner(addr, Some(shutdown_rx)).await
+}
+
+async fn start_inner(
+    addr: &str,
+    mut shutdown_rx: Option<watch::Receiver<bool>>,
+) -> Result<JoinHandle<()>> {
     let listener = TcpListener::bind(addr).await?;
     let permits = Arc::new(Semaphore::new(4));
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         loop {
-            let (mut stream, _) = match listener.accept().await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    log::warn!("BMP metrics accept error: {err}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
+            let (mut stream, _) = tokio::select! {
+                _ = crate::wait_for_shutdown(shutdown_rx.as_mut()) => {
+                    break;
+                }
+                accepted = listener.accept() => match accepted {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        log::warn!("BMP metrics accept error: {err}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
                 }
             };
             let Ok(permit) = permits.clone().try_acquire_owned() else {
@@ -51,7 +73,7 @@ pub async fn start(addr: &str) -> Result<()> {
             });
         }
     });
-    Ok(())
+    Ok(handle)
 }
 
 fn render() -> String {

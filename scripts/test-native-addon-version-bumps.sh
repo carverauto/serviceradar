@@ -32,6 +32,7 @@ mkdir -p \
   "${fixture}/rust/anomaly-addon/src/tests" \
   "${fixture}/addons/otel-collector" \
   "${fixture}/addons/gnmi-collector" \
+  "${fixture}/addons/bmp-collector" \
   "${fixture}/addons/flow-collector" \
   "${fixture}/addons/bumblebee-scan" \
   "${fixture}/go/pkg/bumblebee" \
@@ -41,6 +42,8 @@ mkdir -p \
   "${fixture}/rust/otel/src" \
   "${fixture}/rust/gnmi-addon" \
   "${fixture}/rust/gnmi-collector/src" \
+  "${fixture}/rust/bmp-collector-addon" \
+  "${fixture}/rust/bmp-collector/src" \
   "${fixture}/rust/flow-collector-addon" \
   "${fixture}/rust/flow-collector/src" \
   "${fixture}/rust/addon-sdk/src/bin" \
@@ -71,6 +74,9 @@ printf 'pub fn collector() {}\n' >rust/otel/src/lib.rs
 printf 'version: 0.1.0\n' >addons/gnmi-collector/addon.yaml
 printf '[package]\nname = "serviceradar-gnmi-addon"\nversion = "0.1.0"\n' >rust/gnmi-addon/Cargo.toml
 printf 'pub fn gnmi_collector() {}\n' >rust/gnmi-collector/src/lib.rs
+printf 'version: 0.1.0\n' >addons/bmp-collector/addon.yaml
+printf '[package]\nname = "serviceradar-bmp-collector-addon"\nversion = "0.1.0"\n' >rust/bmp-collector-addon/Cargo.toml
+printf 'pub fn bmp_collector() {}\n' >rust/bmp-collector/src/lib.rs
 printf 'version: 0.1.0\n' >addons/flow-collector/addon.yaml
 printf '[package]\nname = "serviceradar-flow-collector-addon"\nversion = "0.1.0"\n' >rust/flow-collector-addon/Cargo.toml
 printf 'pub fn flow_collector() {}\n' >rust/flow-collector/src/lib.rs
@@ -192,6 +198,18 @@ git add rust/gnmi-collector/src/lib.rs
 git commit -qm "restore shared gnmi collector payload"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 
+# The BMP add-on binary includes the local collector crate.
+printf 'pub fn bmp_collector() { /* changed payload */ }\n' >rust/bmp-collector/src/lib.rs
+git add rust/bmp-collector/src/lib.rs
+git commit -qm "change shared bmp collector payload"
+expect_failure \
+  "bmp-collector native add-on payload changed but addons/bmp-collector/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD
+printf 'pub fn bmp_collector() {}\n' >rust/bmp-collector/src/lib.rs
+git add rust/bmp-collector/src/lib.rs
+git commit -qm "restore shared bmp collector payload"
+scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
+
 # The flow-collector add-on binary includes the local collector crate.
 printf 'pub fn flow_collector() { /* changed payload */ }\n' >rust/flow-collector/src/lib.rs
 git add rust/flow-collector/src/lib.rs
@@ -265,6 +283,7 @@ scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 # last successful bump so it cannot hide the next missing version change.
 otel_manifest=addons/otel-collector/addon.yaml
 gnmi_manifest=addons/gnmi-collector/addon.yaml
+bmp_manifest=addons/bmp-collector/addon.yaml
 flow_manifest=addons/flow-collector/addon.yaml
 patch=0
 for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats_stream.rs; do
@@ -273,6 +292,13 @@ for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats
   printf 'pub fn publish() {}\n' >"${source}"
   git add "${source}"
   git commit -qm "change OTEL publisher dependency"
+  expect_failure \
+    "bmp-collector native add-on payload changed but ${bmp_manifest} stayed at 0.1.${patch}" \
+    scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD
+  bmp_next=$((patch + 1))
+  printf 'version: 0.1.%s\n' "${bmp_next}" >"${bmp_manifest}"
+  git add "${bmp_manifest}"
+  git commit -qm "version the updated BMP collector"
   expect_failure \
     "flow-collector native add-on payload changed but ${flow_manifest} stayed at 0.1.${patch}" \
     scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD

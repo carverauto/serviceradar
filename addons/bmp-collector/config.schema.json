@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BMP Collector Add-on Configuration",
+  "description": "Operator configuration delivered over the Configure RPC and parsed by serviceradar-bmp-collector-addon into a Config for serviceradar-bmp-collector.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["nats"],
+  "properties": {
+    "listen_addr": {
+      "type": "string",
+      "minLength": 1,
+      "default": "0.0.0.0:11019",
+      "description": "Socket address (host:port) for the BMP TCP listener."
+    },
+    "metrics_addr": {
+      "type": "string",
+      "minLength": 1,
+      "default": "0.0.0.0:9092",
+      "description": "Socket address (host:port) for the Prometheus metrics listener."
+    },
+    "max_connections": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 16,
+      "description": "Maximum concurrent BMP router sessions."
+    },
+    "read_buffer_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 65536,
+      "description": "Per-session read buffer size in bytes."
+    },
+    "max_frame_size_bytes": {
+      "type": "integer",
+      "minimum": 6,
+      "default": 16777216,
+      "description": "Maximum accepted BMP frame length in bytes."
+    },
+    "read_timeout_secs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "default": 30,
+      "description": "Deadline in seconds to finish reading a single BMP message."
+    },
+    "idle_timeout_secs": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 604800,
+      "default": null,
+      "description": "Optional idle session timeout in seconds. Null disables idle disconnect."
+    },
+    "router_heartbeat_interval_secs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600,
+      "default": 30,
+      "description": "Interval in seconds between router liveness heartbeats."
+    },
+    "nats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "description": "NATS server and JetStream connectivity settings.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(nats|tls)://",
+          "description": "NATS endpoint URL using nats:// or tls:// without embedded userinfo."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Optional JetStream domain."
+        },
+        "creds_file": {
+          "type": "string",
+          "description": "Optional path to a NATS .creds file."
+        },
+        "tls_required": {
+          "type": "boolean",
+          "default": true,
+          "description": "Require TLS for the NATS connection."
+        },
+        "tls_first": {
+          "type": "boolean",
+          "default": false,
+          "description": "Perform the TLS handshake before reading the NATS protocol INFO line."
+        },
+        "cert_policy_file": {
+          "type": "string",
+          "description": "Optional path to a ServiceRadar cert policy JSON file."
+        },
+        "cert_policy_local_leaf_file": {
+          "type": "string",
+          "description": "Optional path to a local leaf certificate for cert policy checks."
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional TLS/mTLS settings. Supply either *_file paths or inline *_pem fields, never both.",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "Path to the NATS CA certificate PEM file."
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "Path to the NATS client certificate PEM file."
+            },
+            "key_file": {
+              "type": "string",
+              "description": "Path to the NATS client private key PEM file."
+            },
+            "ca_pem": {
+              "type": "string",
+              "description": "Control-plane injected CA certificate PEM. Do not persist in an operator profile."
+            },
+            "cert_pem": {
+              "type": "string",
+              "description": "Control-plane injected client certificate PEM. Do not persist in an operator profile."
+            },
+            "key_pem": {
+              "type": "string",
+              "description": "Control-plane injected client private key PEM. Do not persist in an operator profile."
+            }
+          }
+        }
+      }
+    },
+    "stream": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "JetStream stream and subject settings.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "default": "ARANCINI_CAUSAL",
+          "description": "JetStream stream name for BMP events."
+        },
+        "subject_prefix": {
+          "type": "string",
+          "minLength": 1,
+          "default": "arancini.updates",
+          "description": "Subject prefix for decoded route updates."
+        },
+        "peers_subject_prefix": {
+          "type": "string",
+          "minLength": 1,
+          "default": "arancini.peers",
+          "description": "Subject prefix for peer up/down events."
+        },
+        "routers_subject_prefix": {
+          "type": "string",
+          "minLength": 1,
+          "default": "arancini.routers",
+          "description": "Subject prefix for router lifecycle and heartbeat events."
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional additional stream subject filters."
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10737418240,
+          "description": "Maximum stream retention size in bytes."
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "JetStream stream replica count."
+        },
+        "max_age_secs": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 86400,
+          "description": "Maximum record retention age in seconds."
+        },
+        "discard_policy": {
+          "type": "string",
+          "enum": ["new", "old"],
+          "default": "new",
+          "description": "Stream discard policy when full."
+        }
+      }
+    },
+    "publish": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "JetStream publish rate and timeout budgets.",
+      "properties": {
+        "messages_per_second": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1000,
+          "description": "Maximum published messages per second."
+        },
+        "bytes_per_second": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 4194304,
+          "description": "Maximum published bytes per second."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5000,
+          "description": "Publish acknowledgement timeout in milliseconds."
+        }
+      }
+    }
+  }
+}

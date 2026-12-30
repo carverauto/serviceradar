@@ -306,4 +306,43 @@ async fn trickling_frames_expire_at_the_frame_deadline_from_the_first_byte() {
     assert_eq!(closed_at - first_byte, FRAME_TIMEOUT);
 }
 
+#[tokio::test]
+async fn run_with_shutdown_stops_metrics_and_returns_while_connecting() {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let metrics_addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let mut cfg = Config::new("nats://192.0.2.10:4222");
+    cfg.nats_tls_required = false;
+    cfg.metrics_addr = metrics_addr.to_string();
+    cfg.listen_addr = "127.0.0.1:0".to_owned();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(run_with_shutdown(cfg, shutdown_rx));
+
+    // Wait until the metrics listener is actually bound before signalling shutdown.
+    within(Duration::from_secs(2), "metrics listener bind", async {
+        loop {
+            if TcpStream::connect(metrics_addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    let _ = shutdown_tx.send(true);
+    let res = within(Duration::from_secs(5), "run_with_shutdown exit", task)
+        .await
+        .unwrap();
+    assert!(res.is_ok(), "expected clean shutdown, got: {res:?}");
+
+    // The metrics port must be released once shutdown completes.
+    let rebind = std::net::TcpListener::bind(metrics_addr);
+    assert!(
+        rebind.is_ok(),
+        "metrics_addr {metrics_addr} still bound after shutdown"
+    );
+}
+
 mod heartbeat;

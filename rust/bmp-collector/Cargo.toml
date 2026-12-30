@@ -3,6 +3,10 @@ name = "serviceradar-bmp-collector"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "serviceradar_bmp_collector"
+path = "src/lib.rs"
+
 [[bin]]
 name = "serviceradar-bmp-collector"
 path = "src/main.rs"
@@ -32,7 +36,7 @@ serde_json = { workspace = true }
 # TCP keepalive tuning on accepted sessions; tokio exposes no keepalive setter. "all"
 # gates the probe-count builder and the getters the tests read back.
 socket2 = { workspace = true, features = ["all"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]

@@ -1,5 +1,6 @@
 load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -7,11 +8,15 @@ package(default_visibility = ["//visibility:public"])
 # Built as a hermetic Bazel target on the vendored crates (//third_party/crate_mirror)
 # — replaces the former cargo-in-genrule, which invoked `cargo build` and failed under
 # Bazel's sandbox trying to download crates into ~/.cargo.
-rust_binary(
-    name = "serviceradar-bmp-collector",
-    srcs = glob(["src/**/*.rs"]),
+rust_library(
+    name = "serviceradar_bmp_collector",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
     compile_data = ["//rust/telemetry-proto:schemas/update_capnp.rs"],
-    crate_root = "src/main.rs",
+    crate_name = "serviceradar_bmp_collector",
+    crate_root = "src/lib.rs",
     deps = all_crate_deps(
         cargo_only = True,
         normal = True,
@@ -20,6 +25,16 @@ rust_binary(
         "//rust/jetstream-push:jetstream_push",
         "//rust/telemetry-proto:serviceradar_telemetry_proto",
     ],
+)
+
+rust_binary(
+    name = "serviceradar-bmp-collector",
+    srcs = ["src/main.rs"],
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_bmp_collector"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
 )
 
 # Back-compat alias: docker/images + build/packaging reference
@@ -31,7 +46,7 @@ alias(
 
 rust_test(
     name = "bmp_collector_test",
-    crate = ":serviceradar-bmp-collector",
+    crate = ":serviceradar_bmp_collector",
     env = {
         "HEGEL_DEFAULT_PROFILE": "ci",
         "HEGEL_TEST_CASES": "1000",
@@ -106,7 +121,7 @@ rust_test(
         "--nocapture",
         "bench_bmp_encoding",
     ],
-    crate = ":serviceradar-bmp-collector",
+    crate = ":serviceradar_bmp_collector",
     tags = ["benchmark"],
     deps = all_crate_deps(
         cargo_only = True,

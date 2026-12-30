@@ -1,0 +1,62 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The BMP collector packaged as a native agent add-on
+# (agent-sidecar, bmp-collector:v1).
+rust_library(
+    name = "serviceradar_bmp_collector_addon",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_name = "serviceradar_bmp_collector_addon",
+    crate_root = "src/lib.rs",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/bmp-collector:serviceradar_bmp_collector",
+    ],
+)
+
+rust_binary(
+    name = "serviceradar-bmp-collector-addon",
+    srcs = ["src/main.rs"],
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_bmp_collector_addon"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+    ],
+)
+
+rust_test(
+    name = "bmp_collector_addon_test",
+    compile_data = [
+        "//addons/bmp-collector:bmp_collector_manifest",
+        "//go/pkg/agent:addonconfig_contract_fixtures",
+    ],
+    crate = ":serviceradar_bmp_collector_addon",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {
+        "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
+    },
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/bmp-collector:serviceradar_bmp_collector",
+    ],
+)
