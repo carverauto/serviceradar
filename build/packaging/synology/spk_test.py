@@ -32,7 +32,7 @@ class SynologyPackageTest(unittest.TestCase):
                 b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
             ),
             "serviceradar/docker-compose.yml": yaml.safe_dump({
-                "volumes": {"admin-creds": None, "cnpg-credentials": None, "nats-creds": None},
+                "volumes": {"admin-creds": None, "cnpg-credentials": None, "nats-creds": None, "cert-data": None},
                 "services": {
                     "core-elx": {
                         "image": "example.invalid/core:v1.15.1",
@@ -58,7 +58,8 @@ class SynologyPackageTest(unittest.TestCase):
                             "volume": {"subpath": "writer"},
                         }],
                     },
-                    "agent-gateway": {"image": "example.invalid/gateway:1", "ports": ["50052:50052"]},
+                    "agent-gateway": {"image": "example.invalid/gateway:1", "ports": ["50052:50052"],
+                                      "volumes": ["cert-data:/etc/serviceradar/certs:ro"]},
                     "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
                     "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
                     "db-credentials": {"image": "alpine:3.24",

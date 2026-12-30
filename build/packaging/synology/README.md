@@ -23,6 +23,13 @@ bazel run --config=remote --platforms=@platforms//host //build/packaging/synolog
 The builder writes the SPK and a SHA256 sidecar beside the archive. Use
 a higher revision when rebuilding for the same application version.
 
+For both local and remote agents, the builder configures web-ng to verify
+release manifests with the public key embedded in ServiceRadar agents. The
+gateway uses its own client certificate to retrieve mirrored artifacts from
+DataService over mTLS. The build rejects conflicting release settings or a
+missing read-only gateway certificate mount. These settings do not publish
+ports or change how you enroll agents.
+
 ## Install and test
 
 An isolated DSM package exercised the install hooks and both uninstall
