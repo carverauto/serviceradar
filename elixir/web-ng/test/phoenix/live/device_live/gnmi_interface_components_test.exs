@@ -570,6 +570,116 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
     end
   end
 
+  defmodule ScopedGnmiInterfaceSRQL do
+    @moduledoc false
+    @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+    @impl true
+    def query("in:interfaces" <> _ = query, _opts) do
+      send_to_caller({:srql, query})
+
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "device_id" => "sr:synth-leaf-01",
+             "interface_uid" => "ifindex:4",
+             "if_index" => 4,
+             "if_name" => "Ethernet1/1",
+             "if_descr" => "Uplink Spine-01"
+           }
+         ]
+       }}
+    end
+
+    def query("in:gnmi_metrics" <> _ = query, _opts) do
+      send_to_caller({:srql, query})
+
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "interface" => "Ethernet1/1",
+             "metric_name" => "gnmi.interface.in_octets",
+             "timestamp" => "2026-01-01T00:05:00Z",
+             "value" => 12_500
+           }
+         ]
+       }}
+    end
+
+    def query(query, _opts) do
+      send_to_caller({:srql, query})
+      {:ok, %{"results" => []}}
+    end
+
+    @impl true
+    def query_request(%{"query" => query}), do: query(query, %{})
+
+    defp send_to_caller(msg) do
+      target =
+        case Process.get(:"$callers") do
+          [caller | _] when is_pid(caller) -> caller
+          _ -> self()
+        end
+
+      send(target, msg)
+    end
+  end
+
+  defmodule ParallelShowGnmiSRQL do
+    @moduledoc false
+    @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+    @impl true
+    def query(query, _opts) do
+      caller =
+        case Process.get(:"$callers") do
+          callers when is_list(callers) and callers != [] -> List.last(callers)
+          _ -> self()
+        end
+
+      cond do
+        query =~ "gnmi.interface.in_octets" ->
+          send(caller, {:panel_started, :counter, self()})
+          wait_for_release!()
+          {:ok, %{"results" => [sample("gnmi.interface.in_octets", 100.0)]}}
+
+        query =~ "gnmi.interface.fcs_errors" ->
+          send(caller, {:panel_started, :errors, self()})
+          wait_for_release!()
+          {:ok, %{"results" => [sample("gnmi.interface.fcs_errors", 1.0)]}}
+
+        query =~ "gnmi.qos.queue_drops" ->
+          exit(:simulated_panel_timeout)
+
+        query =~ "gnmi.transceiver.tx_power" ->
+          {:ok, %{"results" => [sample("gnmi.transceiver.tx_power", -2.5)]}}
+
+        query =~ "gnmi.interface.mtu" ->
+          {:ok, %{"results" => [sample("gnmi.interface.mtu", 9216.0)]}}
+
+        true ->
+          {:ok, %{"results" => []}}
+      end
+    end
+
+    @impl true
+    def query_request(%{"query" => query}), do: query(query, %{})
+
+    defp wait_for_release! do
+      receive do
+        :release -> :ok
+      after
+        2_000 -> raise "gNMI panel queries did not run concurrently"
+      end
+    end
+
+    defp sample(series, value) do
+      %{"series" => series, "timestamp" => "2026-01-01T00:05:00Z", "value" => value}
+    end
+  end
+
   test "gNMI family queries run even when displaced from summary and deduplicate individual selected error counters" do
     iface = %{
       "interface_uid" => "ifindex:32768",
@@ -757,7 +867,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
         current_scope: %{},
         metrics_time_range: "last_1h",
         gnmi_refresh_timer: nil,
-        gnmi_metrics_request_ref: nil,
+        metrics_request_ref: nil,
         metrics: %{panels: [:existing], error: nil, message: nil}
       }
     }
@@ -767,7 +877,74 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
 
     assert updated.assigns.metrics_time_range == "last_6h"
     assert updated.assigns.metrics == %{panels: [:existing], error: nil, message: nil}
-    assert is_nil(updated.assigns.gnmi_metrics_request_ref)
+    assert is_nil(updated.assigns.metrics_request_ref)
+  end
+
+  test "load_interface scopes gNMI summary queries to one interface and honors enrich_gnmi: false" do
+    {loaded_gnmi, nil} =
+      InterfaceShowData.load_interface(ScopedGnmiInterfaceSRQL, "sr:synth-leaf-01", "gnmi:Ethernet1/1", %{})
+
+    assert loaded_gnmi["gnmi_available"] == true
+    [gnmi_query] = collect_queries()
+    assert gnmi_query =~ ~s(in:gnmi_metrics device_id:"sr:synth-leaf-01" interface:"Ethernet1/1")
+    assert gnmi_query =~ "limit:50"
+
+    {loaded_snmp, nil} =
+      InterfaceShowData.load_interface(ScopedGnmiInterfaceSRQL, "sr:synth-leaf-01", "ifindex:4", %{})
+
+    assert loaded_snmp["gnmi_available"] == true
+    snmp_queries = collect_queries()
+    assert Enum.any?(snmp_queries, &(&1 =~ "in:interfaces"))
+
+    summary_query = Enum.find(snmp_queries, &(&1 =~ "in:gnmi_metrics"))
+    assert summary_query =~ ~s(interface:"Ethernet1/1")
+    assert summary_query =~ "limit:50"
+
+    {unenriched, nil} =
+      InterfaceShowData.load_interface(ScopedGnmiInterfaceSRQL, "sr:synth-leaf-01", "ifindex:4", %{}, enrich_gnmi: false)
+
+    refute Map.get(unenriched, "gnmi_available", false)
+    unenriched_queries = collect_queries()
+    refute Enum.any?(unenriched_queries, &(&1 =~ "in:gnmi_metrics"))
+  end
+
+  @tag :capture_log
+  test "fetch_gnmi_interface_metrics runs panel queries concurrently, preserves order, and tolerates panel exit" do
+    iface = %{
+      "interface_uid" => "ifindex:4",
+      "if_index" => 4,
+      "if_name" => "Ethernet1/1",
+      "gnmi_available" => true,
+      "telemetry_source" => "gnmi"
+    }
+
+    settings = %InterfaceSettings{
+      metrics_enabled: true,
+      metrics_selected: ["gnmi.interface.in_octets", "gnmi.interface.out_octets"]
+    }
+
+    task =
+      Task.async(fn ->
+        InterfaceShowData.load_interface_metrics(
+          ParallelShowGnmiSRQL,
+          "sr:synth-leaf-01",
+          iface,
+          settings,
+          %{},
+          time_range: "last_1h"
+        )
+      end)
+
+    assert_receive {:panel_started, :counter, counter_pid}, 2_000
+    assert_receive {:panel_started, :errors, errors_pid}, 2_000
+    send(counter_pid, :release)
+    send(errors_pid, :release)
+
+    result = Task.await(task, 5_000)
+    assert is_nil(result.error)
+
+    prefixes = Enum.map(result.panels, fn panel -> panel.id |> String.split("-") |> Enum.take(2) |> Enum.join("-") end)
+    assert prefixes == ["gnmi-counters", "gnmi-errors", "gnmi-optics", "gnmi-mtu"]
   end
 
   test "load_interface_metric_section ignores indexless gNMI references" do

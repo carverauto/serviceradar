@@ -14,11 +14,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
 
   require Logger
 
-  def load_interface(srql_module, device_uid, interface_uid, scope) do
+  @gnmi_panel_timeout_ms 15_000
+
+  def load_interface(srql_module, device_uid, interface_uid, scope, opts \\ []) do
     if String.starts_with?(to_string(interface_uid), "gnmi:") do
       iface_name = String.trim_leading(to_string(interface_uid), "gnmi:")
 
-      case InterfaceData.load_gnmi_interface_summaries(srql_module, device_uid, scope) do
+      case InterfaceData.load_gnmi_interface_summaries(srql_module, device_uid, scope, interface: iface_name) do
         summaries when is_map(summaries) ->
           case Map.get(summaries, iface_name) do
             %{last_observed_at: observed_at, metrics: metrics} ->
@@ -47,9 +49,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
       case srql_module.query(query, %{scope: scope}) do
         {:ok, %{"results" => [result | _]}} when is_map(result) ->
           merged =
-            [result]
-            |> InterfaceData.merge_gnmi_interfaces(srql_module, device_uid, scope)
-            |> find_loaded_interface(result, interface_uid)
+            if Keyword.get(opts, :enrich_gnmi, true) do
+              result
+              |> enrich_interface_with_gnmi(srql_module, device_uid, scope)
+              |> find_loaded_interface(result, interface_uid)
+            else
+              result
+            end
 
           {merged, nil}
 
@@ -62,6 +68,22 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
         {:error, reason} ->
           {nil, "Failed to load interface: #{inspect(reason)}"}
       end
+    end
+  end
+
+  defp enrich_interface_with_gnmi(result, srql_module, device_uid, scope) do
+    iface_name =
+      Enum.find([Map.get(result, "if_name"), Map.get(result, "if_descr")], fn candidate ->
+        is_binary(candidate) and String.trim(candidate) != ""
+      end)
+
+    case iface_name do
+      nil ->
+        [result]
+
+      name ->
+        gnmi_by_name = InterfaceData.load_gnmi_interface_summaries(srql_module, device_uid, scope, interface: name)
+        InterfaceData.merge_gnmi_interfaces([result], gnmi_by_name, device_uid)
     end
   end
 
@@ -191,66 +213,44 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
       mtu_query =
         MetricsQuery.build_gnmi_gauge_query(device_uid, interface_name, ["gnmi.interface.mtu"], query_opts)
 
-      counter_panels =
-        run_gnmi_panel_query(
-          srql_module,
-          counter_query,
-          scope,
-          if_speed_bytes_per_sec,
-          metric_groups,
-          reference_lines,
-          "gnmi-counters"
+      panel_specs =
+        Enum.reject(
+          [
+            {counter_query, if_speed_bytes_per_sec, metric_groups, reference_lines, "gnmi-counters", nil},
+            {errors_query, nil, [], [], "gnmi-errors", "Errors & Discards"},
+            {qos_query, nil, [], [], "gnmi-qos", "RoCEv2 / Lossless QoS"},
+            {optics_query, nil, [], [], "gnmi-optics", "Optics / Transceiver DOM"},
+            {mtu_query, nil, [], [], "gnmi-mtu", "Interface MTU"}
+          ],
+          fn {query, _speed, _groups, _refs, _prefix, _title} -> is_nil(query) end
         )
 
-      errors_panels =
-        run_gnmi_panel_query(
-          srql_module,
-          errors_query,
-          scope,
-          nil,
-          [],
-          [],
-          "gnmi-errors",
-          "Errors & Discards"
+      panels =
+        panel_specs
+        |> Task.async_stream(
+          fn {query, speed, groups, refs, id_prefix, title} ->
+            try do
+              run_gnmi_panel_query(srql_module, query, scope, speed, groups, refs, id_prefix, title)
+            catch
+              :exit, reason ->
+                log_gnmi_panel_failure(device_uid, id_prefix, reason)
+                []
+            end
+          end,
+          max_concurrency: 5,
+          ordered: true,
+          timeout: @gnmi_panel_timeout_ms,
+          on_timeout: :kill_task
         )
+        |> Enum.zip(panel_specs)
+        |> Enum.flat_map(fn
+          {{:ok, panel_list}, _spec} ->
+            panel_list
 
-      qos_panels =
-        run_gnmi_panel_query(
-          srql_module,
-          qos_query,
-          scope,
-          nil,
-          [],
-          [],
-          "gnmi-qos",
-          "RoCEv2 / Lossless QoS"
-        )
-
-      optics_panels =
-        run_gnmi_panel_query(
-          srql_module,
-          optics_query,
-          scope,
-          nil,
-          [],
-          [],
-          "gnmi-optics",
-          "Optics / Transceiver DOM"
-        )
-
-      mtu_panels =
-        run_gnmi_panel_query(
-          srql_module,
-          mtu_query,
-          scope,
-          nil,
-          [],
-          [],
-          "gnmi-mtu",
-          "Interface MTU"
-        )
-
-      panels = counter_panels ++ errors_panels ++ qos_panels ++ optics_panels ++ mtu_panels
+          {{:exit, reason}, {_query, _speed, _groups, _refs, id_prefix, _title}} ->
+            log_gnmi_panel_failure(device_uid, id_prefix, reason)
+            []
+        end)
 
       if panels == [] do
         %{
@@ -263,10 +263,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
       end
     end
   end
-
-  defp run_gnmi_panel_query(srql_module, query, scope, speed, groups, refs, id_prefix, title \\ nil)
-
-  defp run_gnmi_panel_query(_srql_module, nil, _scope, _speed, _groups, _refs, _id_prefix, _title), do: []
 
   defp run_gnmi_panel_query(srql_module, query, scope, speed, groups, refs, id_prefix, title) do
     case srql_module.query(query, %{scope: scope}) do
@@ -284,6 +280,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
     end
   rescue
     FunctionClauseError -> []
+  end
+
+  defp log_gnmi_panel_failure(device_uid, id_prefix, reason) do
+    Logger.warning("gNMI interface metrics panel #{id_prefix} failed",
+      device_uid: device_uid,
+      reason: inspect(reason)
+    )
   end
 
   defp maybe_override_panel_title(panel, nil, _idx), do: panel

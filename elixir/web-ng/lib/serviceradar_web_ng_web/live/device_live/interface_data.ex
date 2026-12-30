@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
   @interfaces_limit 200
   @gnmi_summary_limit 500
+  @gnmi_single_interface_summary_limit 50
   @gnmi_auto_preview_limit 4
   @snmp_presence_window "last_24h"
   @metrics_query_concurrency 5
@@ -1404,18 +1405,29 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     FunctionClauseError -> false
   end
 
-  def load_gnmi_interface_summaries(srql_module, device_uid, scope) do
+  def load_gnmi_interface_summaries(srql_module, device_uid, scope, opts \\ []) do
+    interface_filter =
+      case Keyword.get(opts, :interface) do
+        name when is_binary(name) ->
+          if String.trim(name) == "", do: nil, else: name
+
+        _ ->
+          nil
+      end
+
+    limit = if interface_filter, do: @gnmi_single_interface_summary_limit, else: @gnmi_summary_limit
+
     query =
-      Enum.join(
-        [
-          "in:gnmi_metrics",
-          ~s(device_id:"#{escape_value(device_uid)}"),
-          "time:#{@snmp_presence_window}",
-          "sort:timestamp:desc",
-          "limit:#{@gnmi_summary_limit}"
-        ],
-        " "
-      )
+      [
+        "in:gnmi_metrics",
+        ~s(device_id:"#{escape_value(device_uid)}"),
+        interface_filter && ~s(interface:"#{escape_value(interface_filter)}"),
+        "time:#{@snmp_presence_window}",
+        "sort:timestamp:desc",
+        "limit:#{limit}"
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
 
     case srql_module.query(query, %{scope: scope}) do
       {:ok, %{"results" => rows}} when is_list(rows) ->

@@ -73,7 +73,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:metrics_time_range, nil)
      |> assign(:gnmi_interface_scope_mode, :all)
      |> assign(:gnmi_refresh_timer, nil)
-     |> assign(:gnmi_metrics_request_ref, nil)
+     |> assign(:metrics_request_ref, nil)
+     |> assign(:metrics_loading, false)
      |> assign(:metrics, %{panels: [], error: nil, message: nil})}
   end
 
@@ -81,9 +82,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   def handle_params(%{"device_uid" => device_uid, "interface_uid" => interface_uid} = params, uri, socket) do
     scope = socket.assigns.current_scope
     srql_module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+    connected? = connected?(socket)
 
-    # Load interface data
-    {interface, error} = load_interface(srql_module, device_uid, interface_uid, scope)
+    # Load interface data (skip StarRocks gNMI enrichment on disconnected render for non-gNMI UIDs)
+    {interface, error} = load_interface(srql_module, device_uid, interface_uid, scope, enrich_gnmi: connected?)
 
     # Load device data for breadcrumb
     {device, _device_error} = load_device(srql_module, device_uid, scope)
@@ -97,7 +99,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     socket = if settings_unread?, do: put_flash(socket, :error, @settings_unread), else: socket
 
-    # Load metrics for this interface
     metric_source = MetricsQuery.source(interface)
 
     same_interface? =
@@ -108,7 +109,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       (same_interface? && socket.assigns[:metrics_time_range]) ||
         if(metric_source == :gnmi, do: "last_1h", else: "last_24h")
 
-    metrics = load_interface_metrics(srql_module, device_uid, interface, settings, scope, time_range: time_range)
+    metrics =
+      if same_interface? and connected? and not is_nil(interface) do
+        socket.assigns[:metrics] || %{panels: [], error: nil, message: nil}
+      else
+        %{panels: [], error: nil, message: nil}
+      end
+
     can_view_northbound_history = RBAC.can?(scope, "northbound.actions.view")
     can_update_devices = RBAC.can?(scope, "devices.update")
 
@@ -162,31 +169,39 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         :all
       end
 
-    {:noreply,
-     socket
-     |> cancel_gnmi_refresh()
-     |> cancel_gnmi_metrics_refresh()
-     |> assign(:device_uid, device_uid)
-     |> assign(:interface_uid, interface_uid)
-     |> assign(:interface, interface)
-     |> assign(:metric_source, metric_source)
-     |> assign(:gnmi_interface_scope_mode, gnmi_scope_mode)
-     |> assign(:metrics_time_range, time_range)
-     |> assign(:available_metrics, MetricsQuery.available_metrics(interface || %{}, metric_source))
-     |> assign(:device, device)
-     |> assign(:settings, settings)
-     |> assign(:settings_unread?, settings_unread?)
-     |> assign(:egress_form, to_form(egress_form_values(settings), as: :egress))
-     |> assign(:can_update_devices, can_update_devices)
-     |> assign(:srql, srql)
-     |> assign(:loading, false)
-     |> assign(:error, error)
-     |> assign(:metrics, metrics)
-     |> assign(:northbound_history, northbound_history)
-     |> assign(:northbound_history_error, northbound_history_error)
-     |> assign(:can_view_northbound_history, can_view_northbound_history)
-     |> assign(:page_title, page_title)
-     |> schedule_gnmi_refresh()}
+    socket =
+      socket
+      |> cancel_gnmi_refresh()
+      |> cancel_interface_metrics_load()
+      |> assign(:device_uid, device_uid)
+      |> assign(:interface_uid, interface_uid)
+      |> assign(:interface, interface)
+      |> assign(:metric_source, metric_source)
+      |> assign(:gnmi_interface_scope_mode, gnmi_scope_mode)
+      |> assign(:metrics_time_range, time_range)
+      |> assign(:available_metrics, MetricsQuery.available_metrics(interface || %{}, metric_source))
+      |> assign(:device, device)
+      |> assign(:settings, settings)
+      |> assign(:settings_unread?, settings_unread?)
+      |> assign(:egress_form, to_form(egress_form_values(settings), as: :egress))
+      |> assign(:can_update_devices, can_update_devices)
+      |> assign(:srql, srql)
+      |> assign(:loading, false)
+      |> assign(:error, error)
+      |> assign(:metrics, metrics)
+      |> assign(:northbound_history, northbound_history)
+      |> assign(:northbound_history_error, northbound_history_error)
+      |> assign(:can_view_northbound_history, can_view_northbound_history)
+      |> assign(:page_title, page_title)
+
+    socket =
+      if connected? and not is_nil(interface) do
+        start_interface_metrics_load(socket)
+      else
+        assign(socket, :metrics_loading, false)
+      end
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -198,8 +213,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
          MetricsQuery.enabled?(socket.assigns[:settings], :gnmi) and
          socket.assigns[:device_uid] == device_uid and
          socket.assigns[:interface_uid] == interface_uid and
-         is_nil(socket.assigns[:gnmi_metrics_request_ref]) do
-      {:noreply, start_gnmi_metrics_refresh(socket)}
+         is_nil(socket.assigns[:metrics_request_ref]) do
+      {:noreply, start_interface_metrics_load(socket)}
     else
       {:noreply, socket}
     end
@@ -208,13 +223,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   def handle_info(_msg, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_async({:gnmi_interface_metrics, device_uid, interface_uid, request_ref}, {:ok, metrics}, socket) do
+  def handle_async({:interface_metrics, device_uid, interface_uid, request_ref}, {:ok, metrics}, socket) do
     if socket.assigns[:device_uid] == device_uid and
          socket.assigns[:interface_uid] == interface_uid and
-         socket.assigns[:gnmi_metrics_request_ref] == request_ref do
+         socket.assigns[:metrics_request_ref] == request_ref do
       {:noreply,
        socket
-       |> assign(:gnmi_metrics_request_ref, nil)
+       |> assign(:metrics_request_ref, nil)
+       |> assign(:metrics_loading, false)
        |> assign(:metrics, metrics)
        |> schedule_gnmi_refresh()}
     else
@@ -222,13 +238,29 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  def handle_async({:gnmi_interface_metrics, device_uid, interface_uid, request_ref}, {:exit, _reason}, socket) do
+  def handle_async({:interface_metrics, device_uid, interface_uid, request_ref}, {:exit, reason}, socket) do
     if socket.assigns[:device_uid] == device_uid and
          socket.assigns[:interface_uid] == interface_uid and
-         socket.assigns[:gnmi_metrics_request_ref] == request_ref do
+         socket.assigns[:metrics_request_ref] == request_ref do
+      Logger.warning("Interface metrics async load failed",
+        device_uid: device_uid,
+        reason: inspect(reason)
+      )
+
+      metrics =
+        case socket.assigns[:metrics] do
+          %{panels: [], error: nil} ->
+            %{panels: [], error: "Could not load interface metrics.", message: nil}
+
+          existing ->
+            existing
+        end
+
       {:noreply,
        socket
-       |> assign(:gnmi_metrics_request_ref, nil)
+       |> assign(:metrics_request_ref, nil)
+       |> assign(:metrics_loading, false)
+       |> assign(:metrics, metrics)
        |> schedule_gnmi_refresh()}
     else
       {:noreply, socket}
@@ -284,8 +316,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       |> cancel_gnmi_refresh()
       |> assign(:metrics_time_range, range)
 
-    if connected?(socket) do
-      {:noreply, start_gnmi_metrics_refresh(socket)}
+    if connected?(socket) and not is_nil(socket.assigns[:interface]) do
+      {:noreply, start_interface_metrics_load(socket)}
     else
       {:noreply, socket}
     end
@@ -327,7 +359,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
           {:noreply, updated_socket} when event in @settings_edits ->
             {:noreply,
              updated_socket
-             |> cancel_gnmi_metrics_refresh()
+             |> cancel_interface_metrics_load()
              |> schedule_gnmi_refresh()}
 
           other ->
@@ -380,11 +412,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end
   end
 
-  defp start_gnmi_metrics_refresh(socket) do
+  defp start_interface_metrics_load(socket) do
     socket =
       socket
       |> cancel_gnmi_refresh()
-      |> cancel_gnmi_metrics_refresh()
+      |> cancel_interface_metrics_load()
 
     srql_module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
     device_uid = socket.assigns.device_uid
@@ -392,30 +424,34 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     interface = socket.assigns.interface
     settings = socket.assigns.settings
     scope = socket.assigns.current_scope
-    time_range = socket.assigns[:metrics_time_range] || "last_1h"
+    default_time_range = if(socket.assigns[:metric_source] == :gnmi, do: "last_1h", else: "last_24h")
+    time_range = socket.assigns[:metrics_time_range] || default_time_range
     request_ref = make_ref()
 
     socket
-    |> assign(:gnmi_metrics_request_ref, request_ref)
-    |> start_async({:gnmi_interface_metrics, device_uid, interface_uid, request_ref}, fn ->
+    |> assign(:metrics_request_ref, request_ref)
+    |> assign(:metrics_loading, true)
+    |> start_async({:interface_metrics, device_uid, interface_uid, request_ref}, fn ->
       load_interface_metrics(srql_module, device_uid, interface, settings, scope, time_range: time_range)
     end)
   end
 
-  defp cancel_gnmi_metrics_refresh(socket) do
+  defp cancel_interface_metrics_load(socket) do
     socket =
-      case socket.assigns[:gnmi_metrics_request_ref] do
+      case socket.assigns[:metrics_request_ref] do
         ref when is_reference(ref) ->
           cancel_async(
             socket,
-            {:gnmi_interface_metrics, socket.assigns[:device_uid], socket.assigns[:interface_uid], ref}
+            {:interface_metrics, socket.assigns[:device_uid], socket.assigns[:interface_uid], ref}
           )
 
         _ ->
           socket
       end
 
-    assign(socket, :gnmi_metrics_request_ref, nil)
+    socket
+    |> assign(:metrics_request_ref, nil)
+    |> assign(:metrics_loading, false)
   end
 
   defp schedule_gnmi_refresh(socket) do

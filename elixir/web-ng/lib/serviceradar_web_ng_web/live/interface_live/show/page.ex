@@ -98,7 +98,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
 
           <%!-- Metrics Graphs Section (positioned at top, below header) --%>
           <div
-            :if={@metrics.panels != [] || @metrics.error || @metrics.message}
+            :if={@metrics_loading || @metrics.panels != [] || @metrics.error || @metrics.message}
+            id="interface-metrics-history-card"
             class="sr-ui-card bg-sr-surface border border-sr-line"
           >
             <div class="sr-ui-card-body">
@@ -144,6 +145,19 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
                     {label}
                   </button>
                 </div>
+              </div>
+
+              <%!-- Loading state --%>
+              <div
+                :if={
+                  @metrics_loading && @metrics.panels == [] && is_nil(@metrics.message) &&
+                    is_nil(@metrics.error)
+                }
+                id="interface-metrics-loading"
+                class="flex items-center justify-center gap-2 py-8 text-sm text-sr-muted"
+              >
+                <.ui_spinner size="sm" />
+                <span>Loading interface metrics…</span>
               </div>
 
               <%!-- Error state --%>
