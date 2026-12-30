@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.ChartData do
   @moduledoc false
 
-  import Phoenix.Component, only: [assign: 3]
+  import Phoenix.Component, only: [assign: 2]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.Format, only: [to_float: 1, to_number: 1]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.QueryState
 
@@ -34,8 +34,13 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.ChartData do
   def bucket_to_seconds(_), do: 300
 
   def load_visualize_chart(socket, chart_query, %{} = state) when is_binary(chart_query) do
+    assign(socket, fetch_visualize_chart(chart_query, state, socket.assigns.current_scope))
+  end
+
+  def load_visualize_chart(socket, other, %{} = state), do: load_visualize_chart(socket, to_string(other || ""), state)
+
+  def fetch_visualize_chart(chart_query, %{} = state, scope) when is_binary(chart_query) do
     srql_module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-    scope = socket.assigns.current_scope
 
     graph = Map.get(state, "graph", "stacked")
     fallback_time = Map.get(state, "time", @default_time)
@@ -58,10 +63,11 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.ChartData do
 
         edges_json = Jason.encode!(edges)
 
-        socket
-        |> assign(:netflow_sankey_edges_json, edges_json)
-        |> assign(:netflow_chart_overlays_json, "[]")
-        |> assign(:netflow_chart_empty_state, load_empty_state || ChartState.for_sankey_edges(edges))
+        %{
+          netflow_sankey_edges_json: edges_json,
+          netflow_chart_overlays_json: "[]",
+          netflow_chart_empty_state: load_empty_state || ChartState.for_sankey_edges(edges)
+        }
 
       _ ->
         # Charts are SRQL-driven: the SRQL query in the top bar is the chart query.
@@ -115,25 +121,27 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.ChartData do
             []
           end
 
-        socket
-        |> assign(:netflow_chart_keys_json, Jason.encode!(keys))
-        |> assign(:netflow_chart_points_json, Jason.encode!(points))
-        |> assign(:netflow_chart_colors_json, Jason.encode!(%{}))
-        |> assign(:netflow_chart_overlays_json, Jason.encode!(overlays))
-        |> assign(:netflow_chart_empty_state, empty_state)
+        %{
+          netflow_chart_keys_json: Jason.encode!(keys),
+          netflow_chart_points_json: Jason.encode!(points),
+          netflow_chart_colors_json: Jason.encode!(%{}),
+          netflow_chart_overlays_json: Jason.encode!(overlays),
+          netflow_chart_empty_state: empty_state
+        }
     end
   rescue
     exception ->
-      socket
-      |> assign(:netflow_chart_keys_json, "[]")
-      |> assign(:netflow_chart_points_json, "[]")
-      |> assign(:netflow_chart_colors_json, "{}")
-      |> assign(:netflow_chart_overlays_json, "[]")
-      |> assign(:netflow_sankey_edges_json, "[]")
-      |> assign(:netflow_chart_empty_state, ChartState.query_error("Chart query", Exception.message(exception)))
+      %{
+        netflow_chart_keys_json: "[]",
+        netflow_chart_points_json: "[]",
+        netflow_chart_colors_json: "{}",
+        netflow_chart_overlays_json: "[]",
+        netflow_sankey_edges_json: "[]",
+        netflow_chart_empty_state: ChartState.query_error("Chart query", Exception.message(exception))
+      }
   end
 
-  def load_visualize_chart(socket, other, %{} = state), do: load_visualize_chart(socket, to_string(other || ""), state)
+  def fetch_visualize_chart(other, %{} = state, scope), do: fetch_visualize_chart(to_string(other || ""), state, scope)
 
   def extract_srql_rows(results) when is_list(results) do
     Enum.map(results, fn

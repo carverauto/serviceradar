@@ -26,7 +26,16 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View do
 
         <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h1 class="text-2xl font-bold">MTR Diagnostics</h1>
+            <div class="flex items-center gap-3">
+              <h1 class="text-2xl font-bold">MTR Diagnostics</h1>
+              <span
+                :if={Map.get(assigns, :loading_diagnostics?, false)}
+                id="mtr-diagnostics-loading"
+                class="text-xs text-sr-muted animate-pulse"
+              >
+                Loading diagnostics…
+              </span>
+            </div>
             <p class="sr-mtr-muted text-sm mt-1">Network path analysis traces from agents</p>
           </div>
           <div class="flex flex-wrap gap-2 sm:justify-end">
