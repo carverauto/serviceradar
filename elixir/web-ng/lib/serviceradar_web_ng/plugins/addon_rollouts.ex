@@ -3,12 +3,52 @@ defmodule ServiceRadarWebNG.Plugins.AddonRollouts do
 
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Plugins.AddonAssignment
+  alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.AddonProfile
   alias ServiceRadar.Plugins.AddonRollout
   alias ServiceRadar.Plugins.AddonRolloutCoordinator
+  alias ServiceRadar.Plugins.AddonRolloutTarget
   alias ServiceRadarWebNG.Plugins.AddonRolloutView
 
   require Ash.Query
+
+  @rollout_fields [
+    :id,
+    :addon_id,
+    :source_type,
+    :source_id,
+    :previous_package_id,
+    :candidate_package_id,
+    :state,
+    :trigger,
+    :blocked_reason,
+    :error,
+    :started_at,
+    :paused_at,
+    :completed_at,
+    :inserted_at
+  ]
+
+  @package_fields [:id, :name, :version]
+
+  @target_fields [
+    :id,
+    :rollout_id,
+    :agent_uid,
+    :batch_index,
+    :classification,
+    :state,
+    :reason_code,
+    :error,
+    :health_observed_at,
+    :healthy_since,
+    :rollback_started_at,
+    :override_applied_at
+  ]
+
+  @profile_fields [:id, :name]
+  @assignment_fields [:id, :agent_uid]
+  @agent_fields [:uid, :name, :host]
 
   @spec list(keyword()) :: [map()]
   def list(opts \\ []) do
@@ -19,7 +59,12 @@ defmodule ServiceRadarWebNG.Plugins.AddonRollouts do
     |> Ash.Query.filter(artifact_kind == :native_addon)
     |> Ash.Query.sort(inserted_at: :desc)
     |> Ash.Query.limit(100)
-    |> Ash.Query.load([:previous_package, :candidate_package, :targets])
+    |> Ash.Query.select(@rollout_fields)
+    |> Ash.Query.load(
+      previous_package: package_query(),
+      candidate_package: package_query(),
+      targets: targets_query()
+    )
     |> read(scope)
     |> present_many(scope)
   rescue
@@ -128,8 +173,8 @@ defmodule ServiceRadarWebNG.Plugins.AddonRollouts do
   defp present_many(rollouts, scope) do
     profile_ids = ids_for(rollouts, :profile)
     assignment_ids = ids_for(rollouts, :assignment)
-    profiles = load_by_ids(AddonProfile, profile_ids, scope)
-    assignments = load_by_ids(AddonAssignment, assignment_ids, scope)
+    profiles = load_by_ids(AddonProfile, profile_ids, @profile_fields, scope)
+    assignments = load_by_ids(AddonAssignment, assignment_ids, @assignment_fields, scope)
 
     agent_uids =
       assignments
@@ -164,11 +209,24 @@ defmodule ServiceRadarWebNG.Plugins.AddonRollouts do
 
   defp target_agent_uids(_rollout), do: []
 
-  defp load_by_ids(_resource, [], _scope), do: %{}
+  defp package_query do
+    AddonPackage
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@package_fields)
+  end
 
-  defp load_by_ids(resource, ids, scope) do
+  defp targets_query do
+    AddonRolloutTarget
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@target_fields)
+  end
+
+  defp load_by_ids(_resource, [], _fields, _scope), do: %{}
+
+  defp load_by_ids(resource, ids, fields, scope) do
     resource
     |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(fields)
     |> Ash.Query.filter(id in ^ids)
     |> read(scope)
     |> Map.new(&{&1.id, &1})
@@ -181,6 +239,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonRollouts do
   defp load_agents_by_uid(uids, scope) do
     Agent
     |> Ash.Query.for_read(:read)
+    |> Ash.Query.select(@agent_fields)
     |> Ash.Query.filter(uid in ^uids)
     |> read(scope)
     |> Map.new(&{&1.uid, &1})
