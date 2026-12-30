@@ -211,6 +211,7 @@ pub fn build_verdict_payload(
 /// Build an OCSF Detection Finding (class_uid 2004) payload for a CUSUM
 /// sustained-drift alarm. Distinct from [`build_verdict_payload`] via
 /// `detector_method: "cusum_drift"` and the caller-supplied `verdict_source`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_cusum_drift_payload(
     producer: VerdictProducer<'_>,
     resource: &MetricResource,
