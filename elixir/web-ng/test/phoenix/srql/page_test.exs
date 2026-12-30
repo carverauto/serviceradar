@@ -16,6 +16,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
   use ExUnit.Case, async: false
 
   alias Phoenix.LiveView.Socket
+  alias ServiceRadarWebNGWeb.DashboardHubLive.Srql
+  alias ServiceRadarWebNGWeb.DeviceLive.Show
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
   alias ServiceRadarWebNGWeb.SRQL.Page
@@ -564,7 +566,154 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
     assert params["q"] =~ "is_managed:true"
   end
 
+  test "sanitize_query preserves timeseries device_id, metric_name wildcard, and dynamic tag filters" do
+    device_query =
+      "in:timeseries_metrics device_id:sr:11111111-2222-3333-4444-555555555555 metric_type:gnmi time:last_15m sort:timestamp:desc"
+
+    wildcard_query =
+      ~s(in:timeseries_metrics metric_name:"gnmi.collector.%" tags.interface:"mgmt0" tags.worker:"core-0" time:last_15m sort:timestamp:desc)
+
+    assert Page.sanitize_query(device_query) == device_query
+    assert Page.sanitize_query(wildcard_query) == wildcard_query
+  end
+
+  test "catalog maps core entity aliases to their owning records" do
+    assert Catalog.entity("timeseries").id == "timeseries_metrics"
+    assert Catalog.entity("metrics").id == "otel_metrics"
+    assert Catalog.entity("snmp").id == "snmp_metrics"
+    assert Catalog.entity("traces").id == "otel_traces"
+    assert Catalog.entity("trace_spans").id == "otel_traces"
+    assert Catalog.entity("flow").id == "flows"
+    assert Catalog.entity("network_activity").id == "flows"
+    assert Catalog.entity("alert").id == "alerts"
+    assert Catalog.entity("device").id == "devices"
+    assert Catalog.entity("device_inventory").id == "devices"
+    assert Catalog.entity("agent").id == "agents"
+    assert Catalog.entity("ocsf_agents").id == "agents"
+    assert Catalog.entity("interface").id == "interfaces"
+    assert Catalog.entity("discovered_interfaces").id == "interfaces"
+    assert Catalog.entity("cameras").id == "camera_sources"
+    assert Catalog.entity("camera").id == "camera_sources"
+    assert Catalog.entity("camera_source").id == "camera_sources"
+    assert Catalog.entity("activity").id == "events"
+  end
+
+  test "cross-page srql_submit routes timeseries_metrics and metrics queries out of non-dashboard pages" do
+    gnmi_query =
+      "in:timeseries_metrics device_id:sr:11111111-2222-3333-4444-555555555555 metric_type:gnmi time:last_15m sort:timestamp:desc"
+
+    metrics_query = "in:metrics limit:10"
+    metrics_route = Catalog.entity("metrics").route
+
+    # /devices
+    devices_socket =
+      %Socket{}
+      |> Page.init("devices", default_limit: 20)
+      |> Page.handle_event("srql_submit", %{"q" => gnmi_query}, fallback_path: "/devices")
+
+    assert {"/dashboard", %{"q" => ^gnmi_query}} = redirected_target(devices_socket)
+
+    # /analytics (AuthoredDashboardLive.Index)
+    analytics_socket = Page.init(%Socket{assigns: %{__changed__: %{}}}, "timeseries_metrics", builder_available: false)
+
+    {:noreply, analytics_nav} =
+      ServiceRadarWebNGWeb.AuthoredDashboardLive.Index.handle_event(
+        "srql_submit",
+        %{"q" => gnmi_query},
+        analytics_socket
+      )
+
+    assert {"/dashboard", %{"q" => ^gnmi_query}} = redirected_target(analytics_nav)
+
+    # /dashboards (DashboardHubLive.Srql)
+    hub_socket =
+      Srql.assign_srql(
+        %Socket{assigns: %{__changed__: %{}}},
+        "in:dashboards limit:100"
+      )
+
+    {:noreply, hub_nav} =
+      Srql.handle_event("srql_submit", %{"q" => gnmi_query}, hub_socket)
+
+    assert {"/dashboard", %{"q" => ^gnmi_query}} = redirected_target(hub_nav)
+
+    {:noreply, hub_metrics_nav} =
+      Srql.handle_event("srql_submit", %{"q" => metrics_query}, hub_socket)
+
+    assert {^metrics_route, %{"q" => ^metrics_query}} = redirected_target(hub_metrics_nav)
+
+    {:noreply, hub_stay} =
+      Srql.handle_event("srql_submit", %{"q" => "network"}, hub_socket)
+
+    assert {"/dashboards", %{"q" => "in:dashboards network limit:100"}} = redirected_query(hub_stay)
+
+    # /devices/:uid (DeviceLive.Show)
+    device_uid = "sr:11111111-2222-3333-4444-555555555555"
+    device_path = "/devices/" <> device_uid
+
+    device_socket = %Socket{
+      assigns: %{
+        __changed__: %{},
+        device_uid: device_uid,
+        limit: 50,
+        srql: %{page_path: device_path, query: ~s(in:devices uid:"#{device_uid}")}
+      }
+    }
+
+    {:noreply, device_nav} =
+      Show.handle_event("srql_submit", %{"q" => gnmi_query}, device_socket)
+
+    assert {"/dashboard", %{"q" => ^gnmi_query}} = redirected_target(device_nav)
+
+    {:noreply, device_broad_nav} =
+      Show.handle_event("srql_submit", %{"q" => "in:devices hostname:core"}, device_socket)
+
+    assert {"/devices", %{"q" => "in:devices hostname:core"}} = redirected_target(device_broad_nav)
+
+    device_stay_query = ~s(in:devices device_id:"#{device_uid}")
+
+    {:noreply, device_stay} =
+      Show.handle_event(
+        "srql_submit",
+        %{"q" => device_stay_query},
+        device_socket
+      )
+
+    assert {^device_path, %{"q" => ^device_stay_query}} = redirected_query(device_stay)
+
+    # /devices/:uid/interfaces/:if_uid (InterfaceLive.Show)
+    iface_path = "/devices/#{device_uid}/interfaces/if-0001"
+
+    iface_socket = %Socket{
+      assigns: %{
+        __changed__: %{},
+        device_uid: device_uid,
+        interface_uid: "if-0001",
+        srql: %{page_path: iface_path, query: ~s(in:interfaces device_id:"#{device_uid}" interface_uid:"if-0001")}
+      }
+    }
+
+    {:noreply, iface_nav} =
+      ServiceRadarWebNGWeb.InterfaceLive.Show.handle_event("srql_submit", %{"q" => gnmi_query}, iface_socket)
+
+    assert {"/dashboard", %{"q" => ^gnmi_query}} = redirected_target(iface_nav)
+
+    {:noreply, iface_stay} =
+      ServiceRadarWebNGWeb.InterfaceLive.Show.handle_event(
+        "srql_submit",
+        %{"q" => ~s(in:interfaces device_id:"#{device_uid}" interface_uid:"if-0001")},
+        iface_socket
+      )
+
+    assert {^iface_path, _params} = redirected_query(iface_stay)
+  end
+
   defp redirected_query(%Socket{redirected: {:live, :patch, %{to: to}}}) do
+    uri = URI.parse(to)
+    {uri.path, URI.decode_query(uri.query || "")}
+  end
+
+  defp redirected_target(%Socket{redirected: {:live, mode, %{to: to}}}) when mode in [:redirect, :patch] do
     uri = URI.parse(to)
     {uri.path, URI.decode_query(uri.query || "")}
   end

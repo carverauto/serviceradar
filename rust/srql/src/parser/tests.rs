@@ -1295,3 +1295,51 @@ fn rejects_negated_range_comparisons() {
         );
     }
 }
+
+#[test]
+fn implicitly_promotes_metric_name_wildcards_to_like() {
+    let like_ast = parse(
+        r#"in:timeseries_metrics metric_name:"gnmi.collector.%" time:last_15m sort:timestamp:desc"#,
+    )
+    .unwrap();
+    assert_eq!(like_ast.filters.len(), 1);
+    assert_eq!(like_ast.filters[0].field, "metric_name");
+    assert!(matches!(like_ast.filters[0].op, FilterOp::Like));
+    assert_eq!(
+        like_ast.filters[0].value.as_scalar().unwrap(),
+        "gnmi.collector.%"
+    );
+
+    let not_like_ast =
+        parse(r#"in:timeseries_metrics !metric_name:"gnmi.collector.%" time:last_15m sort:timestamp:desc"#)
+            .unwrap();
+    assert_eq!(not_like_ast.filters.len(), 1);
+    assert_eq!(not_like_ast.filters[0].field, "metric_name");
+    assert!(matches!(not_like_ast.filters[0].op, FilterOp::NotLike));
+    assert_eq!(
+        not_like_ast.filters[0].value.as_scalar().unwrap(),
+        "gnmi.collector.%"
+    );
+
+    let exact_ast = parse(
+        r#"in:timeseries_metrics metric_name:"gnmi.collector.puback_latency_ns" time:last_15m"#,
+    )
+    .unwrap();
+    assert_eq!(exact_ast.filters.len(), 1);
+    assert!(matches!(exact_ast.filters[0].op, FilterOp::Eq));
+}
+
+#[test]
+fn implicitly_promotes_timeseries_text_field_wildcards_to_like() {
+    for field in [
+        "metric_type",
+        "partition",
+        "target_device_ip",
+        "series_key",
+        "mount_point",
+        "device_name",
+        "span_name",
+    ] {
+        assert_implicit_wildcard_filter_is_like(field);
+    }
+}

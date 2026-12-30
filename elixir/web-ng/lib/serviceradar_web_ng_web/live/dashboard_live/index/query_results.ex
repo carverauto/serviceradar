@@ -52,6 +52,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
         {@srql.error}
       </p>
 
+      <.metric_summary_panel
+        :if={is_nil(@srql.error) && @metric? && @summary_cards != []}
+        cards={@summary_cards}
+        timezone={@timezone}
+      />
+
       <.metric_table
         :if={is_nil(@srql.error) && @metric?}
         table={@table}
@@ -91,11 +97,88 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
   end
 
   defp assign_table_data(assigns, true) do
-    assign(assigns, :table, QueryResultPresenter.build_metric_table(assigns.rows))
+    assigns
+    |> assign(:table, QueryResultPresenter.build_metric_table(assigns.rows))
+    |> assign(:summary_cards, QueryResultPresenter.build_metric_summary_cards(assigns.rows))
   end
 
   defp assign_table_data(assigns, false) do
-    assign(assigns, :table, QueryResultPresenter.build_generic_table(assigns.srql, assigns.rows))
+    assigns
+    |> assign(:table, QueryResultPresenter.build_generic_table(assigns.srql, assigns.rows))
+    |> assign(:summary_cards, [])
+  end
+
+  attr(:cards, :list, required: true)
+  attr(:timezone, :string, required: true)
+
+  defp metric_summary_panel(assigns) do
+    ~H"""
+    <section
+      id="dashboard-query-summary-panel"
+      aria-label="Metric summary visualizations"
+      class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+    >
+      <div
+        :for={card <- @cards}
+        id={card.dom_id}
+        role="button"
+        tabindex="0"
+        phx-click="open_query_result_detail"
+        phx-value-index={card.index}
+        phx-keydown="open_query_result_detail"
+        phx-key="Enter"
+        class="group flex cursor-pointer flex-col gap-2 rounded-xl border border-sr-line bg-sr-surface p-3 text-left transition-colors hover:border-sr-brand/50 hover:bg-sr-subtle/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sr-focus"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                class="truncate font-mono text-xs font-medium text-sr-ink group-hover:text-sr-brand"
+                title={card.metric_name}
+              >
+                {card.metric_name}
+              </span>
+              <.ui_badge :if={card.metric_type} variant="outline" size="xs">
+                {card.metric_type}
+              </.ui_badge>
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-sr-muted">
+              <.ui_badge :if={card.collector_target?} variant="info" size="xs">
+                {card.target_label}
+              </.ui_badge>
+              <span
+                :if={!card.collector_target? && card.target_label}
+                class="max-w-[11rem] truncate font-mono"
+                title={card.target_label}
+              >
+                {card.target_label}
+              </span>
+              <.ui_badge :if={card.scope_chip} variant="ghost" size="xs">
+                {card.scope_chip}
+              </.ui_badge>
+            </div>
+          </div>
+
+          <div class="shrink-0 text-right">
+            <div class="font-mono text-sm font-semibold tabular-nums text-sr-ink">
+              {card.formatted_latest}
+            </div>
+            <div class="text-[10px] text-sr-muted tabular-nums">
+              {card.sample_count} {if card.sample_count == 1, do: "sample", else: "samples"}
+            </div>
+          </div>
+        </div>
+
+        <div class="h-36 min-h-36 w-full">
+          <.dashboard_panel_chart
+            id={card.chart_id}
+            chart={card.chart}
+            timezone={@timezone}
+          />
+        </div>
+      </div>
+    </section>
+    """
   end
 
   attr(:table, :map, required: true)
@@ -144,7 +227,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
             <td
               :for={col <- @table.columns}
               class={metric_cell_class(col)}
-              phx-click={if col != :target || is_nil(row.device_id), do: "open_query_result_detail"}
+              phx-click={if col != :target || !row.device_link?, do: "open_query_result_detail"}
               phx-value-index={row.index}
             >
               <.metric_cell col={col} row={row} timezone={@timezone} />
@@ -209,20 +292,33 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResults do
     ~H"""
     <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
       <.link
-        :if={@row.device_id}
+        :if={@row.device_link?}
         navigate={~p"/devices/#{@row.device_id}"}
         class="max-w-[14rem] truncate font-mono text-[11px] text-sr-brand hover:underline"
         title={@row.device_id}
       >
         {@row.device_id}
       </.link>
+      <.ui_badge :if={!@row.device_link? && @row.collector_target?} variant="info" size="xs">
+        {@row.collector_label}
+      </.ui_badge>
+      <.ui_badge
+        :if={!@row.device_link? && @row.collector_target? && @row.collector_site}
+        variant="outline"
+        size="xs"
+      >
+        {@row.collector_site}
+      </.ui_badge>
       <span
-        :if={is_nil(@row.device_id) && @row.target_label}
+        :if={!@row.device_link? && !@row.collector_target? && @row.target_label}
         class="max-w-[14rem] truncate font-mono text-[11px] text-sr-ink"
         title={@row.target_label}
       >
         {@row.target_label}
       </span>
+      <.ui_badge :if={@row.worker_label} variant="ghost" size="xs">
+        {@row.worker_label}
+      </.ui_badge>
       <.ui_badge :if={@row.interface_label} variant="ghost" size="xs">
         {@row.interface_label}
       </.ui_badge>

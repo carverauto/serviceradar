@@ -40,7 +40,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.QueryResultsTest do
 
     document = render_results(socket)
     assert LazyHTML.text(LazyHTML.query(document, "#dashboard-query-table")) =~ "icmp_response_time_ns"
-    assert LazyHTML.text(document) =~ "250,000"
+    assert LazyHTML.text(document) =~ "250 µs"
     assert LazyHTML.attribute(LazyHTML.query(document, "time"), "datetime") == ["1999-06-15T00:00:00Z"]
   end
 
@@ -332,26 +332,188 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.QueryResultsTest do
            ) == :line
   end
 
-  test "build_series_query emits only catalog-supported metric filter tokens and preserves time window" do
+  test "build_series_query emits device_id, if_index or tags.interface, and tags.worker" do
     srql = %{query: "in:timeseries_metrics metric_type:gnmi time:last_15m sort:timestamp:desc"}
 
-    row = %{
+    indexed_row = %{
       "metric_name" => "interface_in_octets",
       "metric_type" => "gnmi",
-      "device_id" => "sr:router-alpha",
+      "device_id" => "sr:11111111-2222-3333-4444-555555555555",
       "tags" => %{"if_index" => 7}
     }
 
-    series_query = QueryResultPresenter.build_series_query(srql, row)
-    assert series_query =~ "in:timeseries_metrics"
-    assert series_query =~ ~s(metric_name:"interface_in_octets")
-    assert series_query =~ ~s(metric_type:"gnmi")
-    assert series_query =~ ~s(uid:"sr:router-alpha")
-    assert series_query =~ ~s(if_index:"7")
-    assert series_query =~ "time:last_15m"
-    assert series_query =~ "sort:timestamp:asc limit:200"
-    refute series_query =~ "series_key:"
-    refute series_query =~ "device_id:"
+    indexed_query = QueryResultPresenter.build_series_query(srql, indexed_row)
+    assert indexed_query =~ "in:timeseries_metrics"
+    assert indexed_query =~ ~s(metric_name:"interface_in_octets")
+    assert indexed_query =~ ~s(metric_type:"gnmi")
+    assert indexed_query =~ ~s(device_id:"sr:11111111-2222-3333-4444-555555555555")
+    assert indexed_query =~ ~s(if_index:"7")
+    assert indexed_query =~ "time:last_15m"
+    assert indexed_query =~ "sort:timestamp:asc limit:200"
+    refute indexed_query =~ "uid:"
+    refute indexed_query =~ "series_key:"
+
+    gnmi_iface_row = %{
+      "metric_name" => "interface.in_octets",
+      "metric_type" => "gnmi",
+      "device_id" => "sr:11111111-2222-3333-4444-555555555555",
+      "if_index" => nil,
+      "tags" => %{"interface" => "mgmt0"}
+    }
+
+    gnmi_iface_query = QueryResultPresenter.build_series_query(srql, gnmi_iface_row)
+    assert gnmi_iface_query =~ ~s(device_id:"sr:11111111-2222-3333-4444-555555555555")
+    assert gnmi_iface_query =~ ~s(tags.interface:"mgmt0")
+    refute gnmi_iface_query =~ "if_index:"
+
+    collector_row = %{
+      "metric_name" => "gnmi.collector.puback_latency_ns",
+      "metric_type" => "gnmi",
+      "device_id" => "gnmi-collector:site-a:collector-00000000-0000-0000-0000-000000000001",
+      "tags" => %{"worker" => "core-0", "producer_kind" => "collector"}
+    }
+
+    collector_query = QueryResultPresenter.build_series_query(srql, collector_row)
+    assert collector_query =~ ~s(device_id:"gnmi-collector:site-a:collector-00000000-0000-0000-0000-000000000001")
+    assert collector_query =~ ~s(tags.worker:"core-0")
+  end
+
+  test "collector self-telemetry formats ns as µs, renders non-link Collector badge, isolates series_key, and populates summary cards" do
+    collector_id = "gnmi-collector:site-a:collector-00000000-0000-0000-0000-000000000001"
+    producer_id = "collector-00000000-0000-0000-0000-000000000001"
+
+    rows = [
+      %{
+        "timestamp" => "2026-12-29T12:05:00Z",
+        "metric_name" => "gnmi.collector.puback_latency_ns",
+        "metric_type" => "gnmi",
+        "series_key" => "sk-core-0",
+        "value" => 461_670.0,
+        "device_id" => collector_id,
+        "tags" => %{"worker" => "core-0", "producer_kind" => "collector", "producer_id" => producer_id},
+        "metadata" => %{"unit" => "ns", "kind" => "gauge"}
+      },
+      %{
+        "timestamp" => "2026-12-29T12:00:00Z",
+        "metric_name" => "gnmi.collector.puback_latency_ns",
+        "metric_type" => "gnmi",
+        "series_key" => "sk-core-0",
+        "value" => 400_000.0,
+        "device_id" => collector_id,
+        "tags" => %{"worker" => "core-0", "producer_kind" => "collector", "producer_id" => producer_id},
+        "metadata" => %{"unit" => "ns", "kind" => "gauge"}
+      },
+      %{
+        "timestamp" => "2026-12-29T12:02:00Z",
+        "metric_name" => "gnmi.collector.puback_latency_ns",
+        "metric_type" => "gnmi",
+        "series_key" => "sk-edge-1",
+        "value" => 999_000.0,
+        "device_id" => collector_id,
+        "tags" => %{"worker" => "edge-1", "producer_kind" => "collector", "producer_id" => producer_id},
+        "metadata" => %{"unit" => "ns", "kind" => "gauge"}
+      },
+      %{
+        "timestamp" => "2026-12-29T12:05:00Z",
+        "metric_name" => "gnmi.collector.active_sessions",
+        "metric_type" => "gnmi",
+        "series_key" => "sk-sessions",
+        "value" => 4,
+        "device_id" => collector_id,
+        "tags" => %{"worker" => "core-0", "producer_kind" => "collector", "producer_id" => producer_id},
+        "metadata" => %{"unit" => "1", "kind" => "gauge"}
+      },
+      %{
+        "timestamp" => "2026-12-29T12:05:00Z",
+        "metric_name" => "gnmi.collector.dropped_points",
+        "metric_type" => "gnmi",
+        "series_key" => "sk-drops",
+        "value" => 2,
+        "device_id" => collector_id,
+        "tags" => %{"worker" => "core-0", "producer_kind" => "collector", "producer_id" => producer_id},
+        "metadata" => %{"unit" => "1", "kind" => "sum"}
+      }
+    ]
+
+    # series_key isolates core-0 from edge-1
+    pts = QueryResultPresenter.build_series_points(rows, hd(rows))
+    assert Enum.map(pts, & &1.value) == [400_000.0, 461_670.0]
+
+    # visual suggestions for collector metrics
+    assert QueryResultPresenter.suggest_visual_type(%{"metric_name" => "gnmi.collector.active_sessions"}, [%{value: 4}]) ==
+             :gauge
+
+    assert QueryResultPresenter.suggest_visual_type(
+             %{"metric_name" => "gnmi.collector.publish_queue_depth"},
+             [%{value: 0}]
+           ) == :gauge
+
+    assert QueryResultPresenter.suggest_visual_type(%{"metric_name" => "gnmi.collector.dropped_points"}, [%{value: 2}]) ==
+             :bar
+
+    assert QueryResultPresenter.suggest_visual_type(%{"metric_name" => "gnmi.collector.reconnects"}, [%{value: 1}]) ==
+             :bar
+
+    assert QueryResultPresenter.suggest_visual_type(%{"metric_name" => "gnmi.collector.gap_events"}, [%{value: 3}]) ==
+             :bar
+
+    # Rendered summary panel & table have no broken /devices/gnmi-collector:... link
+    html =
+      render_component(&QueryResults.render/1,
+        rows: rows,
+        srql: %{
+          error: nil,
+          pagination: %{},
+          query: ~s(in:timeseries_metrics metric_name:"gnmi.collector.%" time:last_15m sort:timestamp:desc)
+        },
+        limit: 100,
+        current_page: 1,
+        timezone: "Etc/UTC"
+      )
+
+    doc = LazyHTML.from_fragment(html)
+    summary_panel = LazyHTML.query(doc, "#dashboard-query-summary-panel")
+    refute Enum.empty?(summary_panel)
+    assert length(Enum.to_list(LazyHTML.query(summary_panel, "[id^='dashboard-query-summary-card-']"))) == 4
+
+    summary_text = LazyHTML.text(summary_panel)
+    assert summary_text =~ "461.7 µs"
+    assert summary_text =~ "gNMI Collector"
+    assert summary_text =~ "core-0"
+
+    table_text = LazyHTML.text(LazyHTML.query(doc, "#dashboard-query-table"))
+    assert table_text =~ "461.7 µs"
+    assert table_text =~ "gNMI Collector"
+    assert table_text =~ "site-a"
+    assert table_text =~ "core-0"
+    assert Enum.empty?(LazyHTML.query(doc, ~s(a[href*="gnmi-collector"])))
+
+    # Clicking collector row opens modal with non-link Producer/Collector ID fields
+    socket = %Socket{
+      transport_pid: self(),
+      assigns: %{
+        __changed__: %{},
+        current_scope: %{test_pid: self()},
+        query_results: rows,
+        srql: %{
+          error: nil,
+          pagination: %{},
+          query: ~s(in:timeseries_metrics metric_name:"gnmi.collector.%" time:last_15m sort:timestamp:desc)
+        },
+        limit: 100,
+        pagination_page: 1
+      }
+    }
+
+    {:noreply, modal_socket} = Index.handle_event("open_query_result_detail", %{"index" => "0"}, socket)
+    modal_doc = render_results(modal_socket)
+    modal = LazyHTML.query(modal_doc, "#query-result-detail-modal")
+    modal_text = LazyHTML.text(modal)
+    assert modal_text =~ "gNMI Collector"
+    assert modal_text =~ producer_id
+    assert modal_text =~ "site-a"
+    assert modal_text =~ "core-0"
+    assert Enum.empty?(LazyHTML.query(modal, ~s(a[href*="gnmi-collector"])))
   end
 
   test "clicking a metric row opens Metric Details modal with decoded metadata, exact chart props, mode switching, and clean close" do

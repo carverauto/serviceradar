@@ -1553,32 +1553,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       end
 
     query = SRQLPage.shortcut_query(raw_query)
+    entity = SRQLPage.entity_from_query(query)
 
-    # Only route a devices query to the index when it is NOT scoped to a single
-    # device via `uid:`. The device-details default query is
-    # `in:devices uid:"<uid>" ...`; reclassifying it to "/devices" turned a
-    # same-page submit into a push_navigate to the index (a self-inflicted
-    # remount). A broad `in:devices` search (no uid:) still navigates to the list.
-    page_path =
-      if String.starts_with?(query, "in:devices") and not uid_filter?(query) do
-        "/devices"
-      else
-        page_path
-      end
+    # Only stay on `/devices/:uid` when the query is a single-device
+    # `in:devices` query scoped via `uid:` or `device_id:` for a device.
+    # Broad `in:devices` searches and any other entity (`in:timeseries_metrics`,
+    # `in:metrics`, `in:flows`, `in:logs`, etc.) navigate to their owning route.
+    single_device? =
+      entity in ~w(devices device device_inventory) and
+        single_device_filter?(query)
 
-    current_path = socket.assigns.srql[:page_path] || "/devices/#{socket.assigns.device_uid}"
+    if single_device? do
+      target =
+        page_path <> "?" <> URI.encode_query(%{"q" => query, "limit" => socket.assigns.limit})
 
-    target =
-      page_path <> "?" <> URI.encode_query(%{"q" => query, "limit" => socket.assigns.limit})
-
-    socket =
-      if page_path == current_path do
-        push_patch(socket, to: target)
-      else
-        push_navigate(socket, to: target)
-      end
-
-    {:noreply, socket}
+      {:noreply, push_patch(socket, to: target)}
+    else
+      {:noreply, SRQLPage.handle_event(socket, "srql_submit", %{"q" => query}, fallback_path: "/devices")}
+    end
   end
 
   def handle_event("toggle_edit", _params, socket) do
@@ -2462,9 +2454,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end)
   end
 
-  defp uid_filter?(query) do
+  defp single_device_filter?(query) do
     query
     |> SRQLBuilder.tokenize()
-    |> Enum.any?(&(&1 |> String.trim_leading("!") |> String.starts_with?("uid:")))
+    |> Enum.any?(fn token ->
+      trimmed = String.trim_leading(token, "!")
+      String.starts_with?(trimmed, "uid:") or String.starts_with?(trimmed, "device_id:")
+    end)
   end
 end

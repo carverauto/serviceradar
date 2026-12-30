@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Index do
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls
   alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
+  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
   @current_path "/analytics"
   @default_query ~s|in:services time:last_1h sort:timestamp:desc limit:25|
@@ -38,6 +39,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Index do
       |> assign(:membership_params, default_membership_params())
       |> assign_form()
       |> assign_group_forms()
+      |> SRQLPage.init("timeseries_metrics", builder_available: false)
 
     access_assigns = access_assigns(socket.assigns)
 
@@ -200,6 +202,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Index do
     end
   end
 
+  def handle_event("srql_change", params, socket) do
+    {:noreply, SRQLPage.handle_event(socket, "srql_change", params)}
+  end
+
+  def handle_event("srql_submit", params, socket) do
+    {:noreply, SRQLPage.handle_event(socket, "srql_submit", params, fallback_path: "/dashboard")}
+  end
+
+  def handle_event("srql_reset", params, socket) do
+    {:noreply, SRQLPage.handle_event(socket, "srql_reset", params, fallback_path: "/dashboard")}
+  end
+
   def handle_event("srql_builder_toggle", _params, socket) do
     {:noreply, assign(socket, :dashboard_builder_open?, !socket.assigns.dashboard_builder_open?)}
   end
@@ -264,6 +278,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Index do
       current_scope={@current_scope}
       current_path={@current_path}
       shell={:operations}
+      srql={@srql}
     >
       <div class="mx-auto flex w-full max-w-none flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
         <section class="flex flex-col gap-3 border-b border-sr-line pb-5 lg:flex-row lg:items-end lg:justify-between">

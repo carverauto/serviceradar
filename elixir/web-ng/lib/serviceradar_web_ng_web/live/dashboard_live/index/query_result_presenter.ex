@@ -312,7 +312,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
   defp metric_col_present?(row, :timestamp), do: not is_nil(row.timestamp)
   defp metric_col_present?(row, :metric), do: present_value?(row.metric_name)
   defp metric_col_present?(row, :value), do: not is_nil(row.value)
-  defp metric_col_present?(row, :target), do: present_value?(row.target_label) or present_value?(row.interface_label)
+
+  defp metric_col_present?(row, :target) do
+    present_value?(row.target_label) or present_value?(row.interface_label) or
+      present_value?(row.worker_label) or row.collector_target?
+  end
+
   defp metric_col_present?(row, :context), do: row.context_chips != []
 
   defp present_metric_row(row, idx) when is_map(row) do
@@ -325,6 +330,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
     value = Map.get(row, "value")
     formatted = format_metric_value(value, unit)
     device_id = first_meaningful_id(row, @device_id_keys)
+    device_link? = canonical_device_uid?(device_id)
+    collector_target? = collector_target?(device_id, tags, meta)
+    collector_site = extract_collector_site(device_id)
+    worker_label = extract_worker_label(row, meta, tags)
     target_label = device_id || first_meaningful_id(row, ~w(hostname target_device_ip source_ip))
     interface_label = extract_interface_label(row, meta, tags)
 
@@ -339,9 +348,14 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
       value: value,
       formatted_value: formatted.text,
       device_id: device_id,
+      device_link?: device_link?,
+      collector_target?: collector_target?,
+      collector_label: collector_badge_label(device_id, metric_type),
+      collector_site: collector_site,
+      worker_label: worker_label,
       target_label: target_label,
       interface_label: interface_label,
-      context_chips: extract_context_chips(row, meta, tags, interface_label)
+      context_chips: extract_context_chips(row, meta, tags, interface_label, worker_label, collector_target?)
     }
   end
 
@@ -357,13 +371,18 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
       value: nil,
       formatted_value: "—",
       device_id: nil,
+      device_link?: false,
+      collector_target?: false,
+      collector_label: nil,
+      collector_site: nil,
+      worker_label: nil,
       target_label: nil,
       interface_label: nil,
       context_chips: []
     }
   end
 
-  defp extract_context_chips(row, meta, tags, interface_label) do
+  defp extract_context_chips(row, meta, tags, interface_label, worker_label, collector_target?) do
     row_chips =
       []
       |> maybe_append_chip(chip_for_temporality(Map.get(row, "temporality") || Map.get(meta, "temporality")))
@@ -373,7 +392,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
     tag_chips =
       tags
       |> flatten_scalar_entries()
-      |> Enum.reject(fn {k, _v} -> redundant_context_key?(k, interface_label) end)
+      |> Enum.reject(fn {k, _v} -> redundant_context_key?(k, interface_label, worker_label, collector_target?) end)
       |> Enum.map(fn {k, v} -> "#{k}: #{v}" end)
 
     meta_chips =
@@ -391,7 +410,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
           "is delta",
           "unit",
           "if index"
-        ] or redundant_context_key?(k, interface_label)
+        ] or redundant_context_key?(k, interface_label, worker_label, collector_target?)
       end)
       |> Enum.map(fn {k, v} -> "#{k}: #{v}" end)
 
@@ -418,10 +437,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
   defp chip_for_delta("true"), do: "Delta"
   defp chip_for_delta(_), do: nil
 
-  defp redundant_context_key?(human_key, interface_label) do
+  defp redundant_context_key?(human_key, interface_label, worker_label, collector_target?) do
     down = String.downcase(human_key)
 
     (is_binary(interface_label) and down in ["interface", "if name", "interface name", "port", "if index"]) or
+      (is_binary(worker_label) and down == "worker") or
+      (collector_target? and down in ["producer kind"]) or
       down in ["device id", "device uid", "uid", "metric name", "metric type"]
   end
 
@@ -548,7 +569,13 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
         {:time, val}
 
       col_key in @device_id_keys and is_binary(val) ->
-        {:device_link, String.trim(val)}
+        trimmed = String.trim(val)
+
+        if canonical_device_uid?(trimmed) do
+          {:device_link, trimmed}
+        else
+          {:text, trimmed}
+        end
 
       col_key == "pathsense_band" and is_binary(val) ->
         {:badge, String.trim(val), pathsense_band_variant(val)}
@@ -747,6 +774,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
         num = format_decimal(value / 1_000_000, 2)
         %{text: "#{num} ms", number_text: num, unit_text: " ms"}
 
+      abs_val >= 1_000 ->
+        num = format_decimal(value / 1_000, 1)
+        %{text: "#{num} µs", number_text: num, unit_text: " µs"}
+
       true ->
         num = format_number(value)
         %{text: "#{num} ns", number_text: num, unit_text: " ns"}
@@ -841,16 +872,20 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
       unit in ["%", "ratio"] or
         Regex.match?(~r/(pct|percent|utilization|util|usage|ratio|availability)/, down_name)
 
+    gauge_metric? =
+      kind == "gauge" or
+        Regex.match?(~r/(active_sessions|publish_queue_depth|queue_depth|(^|[._])sessions$)/, down_name)
+
     discrete_bar? =
       is_delta or temporality == "delta" or kind == "delta" or
         Regex.match?(
-          ~r/(error|errors|discard|discards|drop|drops|fcs_errors|collision|collisions|retransmit|loss_count|_count$)/,
+          ~r/(error|errors|discard|discards|drop|drops|dropped_points|reconnects|gap_events|fcs_errors|collision|collisions|retransmit|loss_count|_count$)/,
           down_name
         )
 
     cond do
       bounded_percent? -> :gauge
-      kind == "gauge" and length(series_points) <= 1 -> :gauge
+      gauge_metric? and length(series_points) <= 1 -> :gauge
       discrete_bar? -> :bar
       true -> :line
     end
@@ -874,26 +909,26 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
   @doc """
   Extracts chronologically sorted numeric series points matching the clicked
   metric row from a list of SRQL rows.
+
+  When `target_row` carries a non-empty `series_key` and rows include
+  `series_key` values, matching is scoped strictly by `series_key` so
+  per-interface and per-worker samples never interleave into a sawtooth.
   """
   @spec build_series_points([map()], map()) :: [map()]
   def build_series_points(rows, %{} = target_row) when is_list(rows) do
-    target_name = first_meaningful(target_row, ~w(metric_name series name))
-    target_type = optional_id_value(Map.get(target_row, "metric_type"))
-    target_device = first_meaningful_id(target_row, @device_id_keys)
-    target_if = extract_if_index(target_row)
+    target_series_key = optional_id_value(Map.get(target_row, "series_key"))
 
-    rows
-    |> Enum.filter(fn
-      %{} = row ->
-        name_matches? = is_nil(target_name) or first_meaningful(row, ~w(metric_name series name)) == target_name
-        type_matches? = is_nil(target_type) or optional_id_value(Map.get(row, "metric_type")) == target_type
-        device_matches? = is_nil(target_device) or first_meaningful_id(row, @device_id_keys) == target_device
-        if_matches? = is_nil(target_if) or extract_if_index(row) == target_if
-        name_matches? and type_matches? and device_matches? and if_matches?
+    matching_rows =
+      if is_binary(target_series_key) and Enum.any?(rows, &row_has_series_key?/1) do
+        Enum.filter(rows, fn
+          %{} = row -> optional_id_value(Map.get(row, "series_key")) == target_series_key
+          _ -> false
+        end)
+      else
+        filter_series_rows_by_dimensions(rows, target_row)
+      end
 
-      _ ->
-        false
-    end)
+    matching_rows
     |> Enum.flat_map(fn row ->
       case parse_number(Map.get(row, "value")) do
         {:ok, num} ->
@@ -909,6 +944,142 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
   end
 
   def build_series_points(_rows, _target_row), do: []
+
+  defp row_has_series_key?(%{} = row), do: is_binary(optional_id_value(Map.get(row, "series_key")))
+  defp row_has_series_key?(_), do: false
+
+  defp filter_series_rows_by_dimensions(rows, target_row) do
+    target_meta = decoded_map(Map.get(target_row, "metadata"))
+    target_tags = decoded_map(Map.get(target_row, "tags"))
+    target_name = first_meaningful(target_row, ~w(metric_name series name))
+    target_type = optional_id_value(Map.get(target_row, "metric_type"))
+    target_device = first_meaningful_id(target_row, @device_id_keys)
+    target_interface = extract_raw_interface(target_row, target_meta, target_tags)
+    target_worker = extract_worker_label(target_row, target_meta, target_tags)
+    target_if = extract_if_index(target_row)
+
+    Enum.filter(rows, fn
+      %{} = row ->
+        row_meta = decoded_map(Map.get(row, "metadata"))
+        row_tags = decoded_map(Map.get(row, "tags"))
+
+        (is_nil(target_name) or first_meaningful(row, ~w(metric_name series name)) == target_name) and
+          (is_nil(target_type) or optional_id_value(Map.get(row, "metric_type")) == target_type) and
+          (is_nil(target_device) or first_meaningful_id(row, @device_id_keys) == target_device) and
+          (is_nil(target_interface) or extract_raw_interface(row, row_meta, row_tags) == target_interface) and
+          (is_nil(target_worker) or extract_worker_label(row, row_meta, row_tags) == target_worker) and
+          (is_nil(target_if) or extract_if_index(row) == target_if)
+
+      _ ->
+        false
+    end)
+  end
+
+  @doc """
+  Builds up to `max_cards` (default 6) compact summary chart cards directly
+  from already-fetched metric query result rows with zero extra DB queries.
+  """
+  @spec build_metric_summary_cards([map()], keyword()) :: [map()]
+  def build_metric_summary_cards(rows, opts \\ [])
+
+  def build_metric_summary_cards(rows, opts) when is_list(rows) do
+    max_cards = Keyword.get(opts, :max_cards, 6)
+
+    rows
+    |> Enum.with_index()
+    |> Enum.reduce({[], %{}}, fn {row, row_idx}, {order, groups} ->
+      if is_map(row) and match?({:ok, _}, parse_number(Map.get(row, "value"))) do
+        key = summary_group_key(row)
+
+        case Map.get(groups, key) do
+          nil ->
+            entry = %{first_index: row_idx, target_row: row, rows: [row]}
+            {order ++ [key], Map.put(groups, key, entry)}
+
+          entry ->
+            updated = %{entry | rows: [row | entry.rows]}
+            {order, Map.put(groups, key, updated)}
+        end
+      else
+        {order, groups}
+      end
+    end)
+    |> then(fn {order, groups} ->
+      order
+      |> Enum.take(max_cards)
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {key, card_idx} ->
+        entry = Map.fetch!(groups, key)
+        build_summary_card(entry.target_row, Enum.reverse(entry.rows), entry.first_index, card_idx)
+      end)
+    end)
+  end
+
+  def build_metric_summary_cards(_rows, _opts), do: []
+
+  defp summary_group_key(row) do
+    case optional_id_value(Map.get(row, "series_key")) do
+      series_key when is_binary(series_key) ->
+        {:series_key, series_key}
+
+      nil ->
+        meta = decoded_map(Map.get(row, "metadata"))
+        tags = decoded_map(Map.get(row, "tags"))
+        metric_name = to_string(first_meaningful(row, ~w(metric_name series name)) || "metric")
+        device_id = first_meaningful_id(row, @device_id_keys)
+        interface_label = extract_raw_interface(row, meta, tags)
+        worker_label = extract_worker_label(row, meta, tags)
+        {:tuple, metric_name, device_id, interface_label, worker_label}
+    end
+  end
+
+  defp build_summary_card(target_row, group_rows, row_index, card_idx) do
+    meta = decoded_map(Map.get(target_row, "metadata"))
+    tags = decoded_map(Map.get(target_row, "tags"))
+    metric_name = to_string(first_meaningful(target_row, ~w(metric_name series name)) || "Metric")
+    metric_type = optional_id_value(Map.get(target_row, "metric_type"))
+    unit = infer_unit(metric_name, target_row, meta, tags)
+    points = build_series_points(group_rows, target_row)
+
+    case points do
+      [] ->
+        []
+
+      _ ->
+        visual_type = suggest_visual_type(target_row, points)
+        chart = build_chart(visual_type, target_row, points, unit)
+        latest = List.last(points)
+        formatted_latest = format_metric_value(latest.value, unit).text
+        device_id = first_meaningful_id(target_row, @device_id_keys)
+        collector? = collector_target?(device_id, tags, meta)
+        interface_label = extract_interface_label(target_row, meta, tags)
+        worker_label = extract_worker_label(target_row, meta, tags)
+
+        target_label =
+          cond do
+            collector? -> collector_badge_label(device_id, metric_type)
+            is_binary(device_id) -> device_id
+            true -> first_meaningful_id(target_row, ~w(hostname target_device_ip source_ip))
+          end
+
+        [
+          %{
+            index: row_index,
+            dom_id: "dashboard-query-summary-card-#{card_idx}",
+            chart_id: "dashboard-query-summary-chart-#{card_idx}",
+            metric_name: metric_name,
+            metric_type: metric_type,
+            visual_type: visual_type,
+            formatted_latest: formatted_latest,
+            sample_count: length(points),
+            target_label: target_label,
+            collector_target?: collector?,
+            scope_chip: interface_label || worker_label,
+            chart: chart
+          }
+        ]
+    end
+  end
 
   defp extract_if_index(row) do
     meta = decoded_map(Map.get(row, "metadata"))
@@ -1104,13 +1275,15 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
     parent_entity = entity(srql)
     target_entity = if parent_entity in @metric_entities, do: parent_entity, else: "timeseries_metrics"
     allowed = allowed_filter_fields(target_entity)
+    meta = decoded_map(Map.get(row, "metadata"))
+    tags = decoded_map(Map.get(row, "tags"))
     metric_name = first_meaningful(row, ~w(metric_name))
     metric_type = optional_id_value(Map.get(row, "metric_type"))
     device_id = first_meaningful_id(row, @device_id_keys)
     if_index = extract_if_index(row)
-
-    interface_name =
-      extract_interface_label(row, decoded_map(Map.get(row, "metadata")), decoded_map(Map.get(row, "tags")))
+    tag_interface = optional_id_value(Map.get(tags, "interface"))
+    tag_worker = optional_id_value(Map.get(tags, "worker"))
+    interface_name = extract_interface_label(row, meta, tags)
 
     time_token = extract_time_token(Map.get(srql, :query) || Map.get(srql, "query")) || "time:last_1h"
 
@@ -1118,9 +1291,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
       ["in:#{target_entity}"]
       |> maybe_add_filter("metric_name", metric_name, allowed)
       |> maybe_add_filter("metric_type", metric_type, allowed)
-      |> maybe_add_filter("uid", device_id, allowed)
+      |> maybe_add_device_filter(device_id, allowed)
       |> maybe_add_filter("if_index", if_index, allowed)
-      |> maybe_add_interface_filter(if_index, interface_name, allowed)
+      |> maybe_add_interface_filter(if_index, tag_interface, interface_name, allowed)
+      |> maybe_add_raw_filter("tags.worker", tag_worker)
       |> Kernel.++([time_token, "sort:timestamp:asc", "limit:200"])
 
     if length(tokens) > 4 do
@@ -1129,6 +1303,21 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
   end
 
   def build_series_query(_srql, _row), do: nil
+
+  defp maybe_add_device_filter(tokens, device_id, allowed) do
+    if "device_id" in allowed do
+      maybe_add_filter(tokens, "device_id", device_id, allowed)
+    else
+      maybe_add_filter(tokens, "uid", device_id, allowed)
+    end
+  end
+
+  defp maybe_add_raw_filter(tokens, _field, nil), do: tokens
+  defp maybe_add_raw_filter(tokens, _field, ""), do: tokens
+
+  defp maybe_add_raw_filter(tokens, field, value) do
+    tokens ++ [~s(#{field}:"#{escape_srql_value(value)}")]
+  end
 
   defp allowed_filter_fields(entity) do
     config = Catalog.entity(entity)
@@ -1148,7 +1337,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
     end
   end
 
-  defp maybe_add_interface_filter(tokens, nil, interface_name, allowed) when is_binary(interface_name) do
+  defp maybe_add_interface_filter(tokens, nil, tag_interface, _interface_name, _allowed) when is_binary(tag_interface) do
+    maybe_add_raw_filter(tokens, "tags.interface", tag_interface)
+  end
+
+  defp maybe_add_interface_filter(tokens, nil, _tag_interface, interface_name, allowed) when is_binary(interface_name) do
     if String.starts_with?(interface_name, "ifIndex ") do
       tokens
     else
@@ -1156,7 +1349,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
     end
   end
 
-  defp maybe_add_interface_filter(tokens, _if_index, _interface_name, _allowed), do: tokens
+  defp maybe_add_interface_filter(tokens, _if_index, _tag_interface, _interface_name, _allowed), do: tokens
 
   defp extract_time_token(query) when is_binary(query) do
     case Regex.run(~r/(?:^|\s)(time:\S+)/, query) do
@@ -1216,15 +1409,34 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
       |> maybe_add_field("Timestamp", timestamp, :time)
 
     device_id = first_meaningful_id(row, @device_id_keys)
+    collector? = collector_target?(device_id, tags, meta)
+    collector_site = extract_collector_site(device_id)
+    worker_label = extract_worker_label(row, meta, tags)
+    producer_id = optional_id_value(Map.get(tags, "producer_id") || Map.get(meta, "producer_id"))
     target_ip = optional_id_value(Map.get(row, "target_device_ip"))
     hostname = optional_id_value(Map.get(row, "hostname"))
     interface_label = extract_interface_label(row, meta, tags)
     agent_id = optional_id_value(Map.get(row, "agent_id"))
     gateway_id = optional_id_value(Map.get(row, "gateway_id"))
 
+    base_device_fields =
+      cond do
+        canonical_device_uid?(device_id) ->
+          maybe_add_field([], "Device", device_id, :device_link)
+
+        collector? ->
+          []
+          |> maybe_add_field("Producer", collector_badge_label(device_id, metric_type), :badge)
+          |> maybe_add_field("Collector ID", producer_id || device_id, :text)
+          |> maybe_add_field("Site", collector_site, :text)
+
+        true ->
+          maybe_add_field([], "Device", device_id, :text)
+      end
+
     device_fields =
-      []
-      |> maybe_add_field("Device", device_id, :device_link)
+      base_device_fields
+      |> maybe_add_field("Worker", worker_label, :text)
       |> maybe_add_field("Hostname", hostname, :text)
       |> maybe_add_field("Target IP", target_ip, :text)
       |> maybe_add_field("Interface", interface_label, :text)
@@ -1302,7 +1514,13 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
         %{label: label, value: value, kind: :time}
 
       down in @device_id_keys and is_binary(value) ->
-        %{label: label, value: String.trim(value), kind: :device_link}
+        trimmed = String.trim(value)
+
+        if canonical_device_uid?(trimmed) do
+          %{label: label, value: trimmed, kind: :device_link}
+        else
+          %{label: label, value: trimmed, kind: :text}
+        end
 
       down in ~w(severity severity_text level service_status status pathsense_band) and is_binary(value) ->
         %{label: label, value: String.trim(value), kind: :badge}
@@ -1429,11 +1647,50 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter do
     end
   end
 
+  defp canonical_device_uid?(value) when is_binary(value) do
+    String.starts_with?(String.trim(value), "sr:")
+  end
+
+  defp canonical_device_uid?(_), do: false
+
+  defp collector_target?(device_id, tags, meta) do
+    (is_binary(device_id) and String.starts_with?(device_id, "gnmi-collector:")) or
+      optional_id_value(Map.get(tags, "producer_kind")) == "collector" or
+      optional_id_value(Map.get(meta, "producer_kind")) == "collector"
+  end
+
+  defp collector_badge_label(device_id, metric_type) do
+    if (is_binary(device_id) and String.starts_with?(device_id, "gnmi-collector:")) or
+         metric_type == "gnmi" do
+      "gNMI Collector"
+    else
+      "Collector"
+    end
+  end
+
+  defp extract_collector_site("gnmi-collector:" <> rest) do
+    case String.split(rest, ":", parts: 2) do
+      [site, _collector_id] -> optional_id_value(site)
+      _ -> nil
+    end
+  end
+
+  defp extract_collector_site(_), do: nil
+
+  defp extract_worker_label(row, meta, tags) do
+    first_meaningful_id(tags, ~w(worker)) ||
+      first_meaningful_id(meta, ~w(worker)) ||
+      first_meaningful_id(row, ~w(worker))
+  end
+
+  defp extract_raw_interface(row, meta, tags) do
+    first_meaningful_id(row, @interface_keys) ||
+      first_meaningful_id(tags, @interface_keys) ||
+      first_meaningful_id(meta, @interface_keys)
+  end
+
   defp extract_interface_label(row, meta, tags) do
-    name =
-      first_meaningful_id(row, @interface_keys) ||
-        first_meaningful_id(tags, @interface_keys) ||
-        first_meaningful_id(meta, @interface_keys)
+    name = extract_raw_interface(row, meta, tags)
 
     if is_binary(name) do
       name
