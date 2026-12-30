@@ -35,6 +35,7 @@ tests:
                 - {key: trivy-sidecar.pem, path: trivy-sidecar.pem}
                 - {key: k8s-inventory.pem, path: k8s-inventory.pem}
                 - {key: telemetry-writer.pem, path: telemetry-writer.pem}
+                - {key: anomaly-scorer.pem, path: anomaly-scorer.pem}
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
@@ -236,13 +237,16 @@ tests:
             - trivy-sidecar.pem
             - k8s-inventory.pem
             - telemetry-writer.pem
+            - anomaly-scorer.pem
             - telemetry-writer-key.pem
+            - anomaly-scorer-key.pem
 
   - it: keeps the previous generator requirements with external NATS
     template: templates/cert-generator-job.yaml
     set:
       nats.enabled: false
       telemetryWriter.enabled: false
+      anomalyScorer.enabled: false
     documentSelector:
       path: kind
       value: Job
@@ -269,6 +273,7 @@ tests:
     set:
       core.enabled: false
       telemetryWriter.enabled: false
+      anomalyScorer.enabled: false
     documentSelector:
       path: kind
       value: Job

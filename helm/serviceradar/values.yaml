@@ -1576,12 +1576,13 @@ cnpg:
 # might need local lookups (web-ng). Enrichment should never do external API calls
 # at query time.
 geoipMmdb:
-  # Disabled by default. The MMDB is scratch data each pod downloads itself
-  # (GEOLITE_MMDB_DOWNLOAD_ENABLED / IPINFO_MMDB_DOWNLOAD_ENABLED), so default to
-  # a per-replica emptyDir and never a shared ReadWriteOnce PVC that would pin
-  # every core/web-ng replica to one node. Set emptyDir: false only for a
-  # single-replica install or an RWX-capable claim.
-  enabled: false
+  # Enabled by default using a per-replica emptyDir. The MMDB is scratch data
+  # each pod downloads itself (GEOLITE_MMDB_DOWNLOAD_ENABLED /
+  # IPINFO_MMDB_DOWNLOAD_ENABLED), so default to emptyDir and never a shared
+  # ReadWriteOnce PVC that would pin every core/web-ng replica to one node.
+  # Set emptyDir: false only for a single-replica install or an RWX-capable
+  # claim, or set enabled: false for air-gapped deployments.
+  enabled: true
   emptyDir: true
   basePath: "/var/lib/serviceradar/geoip"
   existingClaim: ""
@@ -1648,7 +1649,10 @@ webNg:
   firstPartyPluginImport:
     repoUrl: "https://github.com/carverauto/serviceradar"
     indexAssetName: "serviceradar-wasm-plugin-index.json"
-    autoSyncEnabled: false
+    # Import newly published signed first-party Wasm plugin releases
+    # automatically so the catalog stays current (matching nativeAddonImport).
+    # First versions and widened grants still require explicit operator review.
+    autoSyncEnabled: true
     syncReleaseLimit: 10
     syncIntervalSeconds: 3600
     # Kill switch for first-party Wasm plugin auto-approval. When true (the
@@ -2614,9 +2618,10 @@ telemetryWriter:
     extraEgress: []
 
 anomalyScorer:
-  # Opt-in Rust gNMI JetStream anomaly scorer (openspec
-  # add-gnmi-jetstream-anomaly-scoring). Disabled by default.
-  enabled: false
+  # Rust gNMI JetStream anomaly scorer (openspec
+  # add-gnmi-jetstream-anomaly-scoring). Enabled by default so gNMI streaming
+  # metrics flow through the anomaly engine out of the box.
+  enabled: true
   replicaCount: 1
   terminationGracePeriodSeconds: 30
   logLevel: "info"

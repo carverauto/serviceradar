@@ -262,6 +262,9 @@ analytics:
 telemetryWriter:
   enabled: false
 
+anomalyScorer:
+  enabled: false
+
 flowCollector:
   enabled: true
   replicaCount: 1

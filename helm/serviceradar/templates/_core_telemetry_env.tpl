@@ -16,7 +16,7 @@
         - name: SERVICERADAR_NATS_REPLICAS
           value: {{ default 3 (default (dict) .Values.nats).replicas | quote }}
         {{- end }}
-        {{- if default false (default (dict) .Values.anomalyScorer).enabled }}
+        {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.anomalyScorer) "enabled")) "true" }}
         - name: ANOMALY_SCORER_ENABLED
           value: "true"
         {{- end }}

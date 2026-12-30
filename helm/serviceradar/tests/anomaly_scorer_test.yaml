@@ -6,14 +6,32 @@ templates:
 release:
   namespace: sr-scorer-test
 tests:
-  - it: renders nothing when disabled by default
+  - it: renders ServiceAccount, Deployment, Service, and NetworkPolicy by default
     template: templates/anomaly-scorer.yaml
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: spec.replicas
+          value: 1
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: renders nothing when explicitly disabled
+    template: templates/anomaly-scorer.yaml
+    set:
+      anomalyScorer:
+        enabled: false
     asserts:
       - hasDocuments:
           count: 0
 
   - it: does not set ANOMALY_SCORER_ENABLED on core when disabled
     template: templates/core.yaml
+    set:
+      anomalyScorer:
+        enabled: false
     documentSelector:
       path: kind
       value: Deployment
@@ -216,3 +234,20 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: anomaly-scorer-key.pem
+
+  - it: enables anomaly-scorer in values-demo.yaml
+    template: templates/anomaly-scorer.yaml
+    values:
+      - ../values-demo.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: metadata.name
+          value: serviceradar-anomaly-scorer
+      - equal:
+          path: spec.replicas
+          value: 1

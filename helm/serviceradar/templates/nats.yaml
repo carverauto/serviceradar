@@ -87,7 +87,7 @@
   {{- fail (printf "gnmiCollector.poolId %q must contain only letters, digits, underscores, or hyphens" $gnmiPoolId) -}}
 {{- end -}}
 {{- $anomalyScorer := default (dict) .Values.anomalyScorer -}}
-{{- if default false $anomalyScorer.enabled -}}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list $anomalyScorer "enabled")) "true" -}}
   {{- range $pair := list
     (list "leaseBucket" (default "anomaly_scorer_leases" $anomalyScorer.leaseBucket))
     (list "metricsStream" (default "metrics" $anomalyScorer.metricsStream))
