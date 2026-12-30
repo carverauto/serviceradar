@@ -235,6 +235,75 @@ class GnmiCollectorPermissionsTest(unittest.TestCase):
         self.assertFalse(may(core, "subscribe", "_INBOX.gnmi-collector.pool-a.req1"))
 
 
+class AnomalyScorerPermissionsTest(unittest.TestCase):
+    def test_scorer_permissions_follow_enabled_flag_and_least_privilege(self):
+        identity = chart_subject("serviceradar-anomaly-scorer")
+        disabled_data = render_static_users_configmap({"anomalyScorer.enabled": False})
+        self.assertNotIn(identity, yaml.safe_load(disabled_data["chart-identities.yaml"]))
+
+        enabled_data = render_static_users_configmap({"anomalyScorer.enabled": True})
+        self.assertEqual(yaml.safe_load(enabled_data["chart-identities.yaml"]).count(identity), 1)
+        scorer = index_users_by_subject(yaml.safe_load(enabled_data["static-users.yaml"]))[identity]
+
+        for subject in (
+            "signals.analytics.predictions.v1.b000.edge.abc123",
+            "signals.analytics.predictions.v1.b127.edge.xyz789",
+            "$KV.anomaly_scorer_leases.block.000",
+            "$KV.anomaly_scorer_leases.presence.deadbeef",
+            "$JS.API.STREAM.INFO.KV_anomaly_scorer_leases",
+            "$JS.API.STREAM.MSG.GET.KV_anomaly_scorer_leases",
+            "$JS.API.DIRECT.GET.KV_anomaly_scorer_leases.$KV.anomaly_scorer_leases.block.000",
+            "$JS.API.STREAM.INFO.KV_SERVICERADAR_WRITER_SNAPSHOTS",
+            "$JS.API.STREAM.MSG.GET.KV_SERVICERADAR_WRITER_SNAPSHOTS",
+            "$JS.API.DIRECT.GET.KV_SERVICERADAR_WRITER_SNAPSHOTS.$KV.SERVICERADAR_WRITER_SNAPSHOTS.anomaly_config",
+            "$JS.API.CONSUMER.CREATE.KV_SERVICERADAR_WRITER_SNAPSHOTS",
+            "$JS.API.CONSUMER.CREATE.KV_SERVICERADAR_WRITER_SNAPSHOTS.ephemeral",
+            "$JS.API.CONSUMER.DELETE.KV_SERVICERADAR_WRITER_SNAPSHOTS.ephemeral",
+            "$JS.FC.KV_SERVICERADAR_WRITER_SNAPSHOTS.ephemeral",
+            "$JS.API.STREAM.INFO.OBJ_SERVICERADAR_WRITER_PAYLOADS",
+            "$JS.API.STREAM.MSG.GET.OBJ_SERVICERADAR_WRITER_PAYLOADS",
+            "$JS.API.DIRECT.GET.OBJ_SERVICERADAR_WRITER_PAYLOADS.$O.SERVICERADAR_WRITER_PAYLOADS.M.key",
+            "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS",
+            "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS.ephemeral",
+            "$JS.API.CONSUMER.DELETE.OBJ_SERVICERADAR_WRITER_PAYLOADS.ephemeral",
+            "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.ephemeral",
+            "$JS.API.STREAM.INFO.metrics",
+            "$JS.API.CONSUMER.INFO.metrics.serviceradar-anomaly-scorer-gnmi-b000",
+            "$JS.API.CONSUMER.MSG.NEXT.metrics.serviceradar-anomaly-scorer-gnmi-b000",
+            "$JS.ACK.metrics.serviceradar-anomaly-scorer-gnmi-b000.1.5.5.0.0",
+            "$JS.ACK.hub.ACCHASH.metrics.serviceradar-anomaly-scorer-gnmi-b000.1.5.5.0.0.tok",
+        ):
+            with self.subTest(publish=subject):
+                self.assertTrue(may_publish(scorer, subject))
+
+        for denied in (
+            "$KV.SERVICERADAR_WRITER_SNAPSHOTS.anomaly_config",
+            "$O.SERVICERADAR_WRITER_PAYLOADS.C.example",
+            "$O.SERVICERADAR_WRITER_PAYLOADS.M.example",
+            "$KV.gnmi_block_leases.pool.pool-a.block.000",
+            "$KV.telemetry_block_leases.block.000",
+            "signals.analytics.inventory.device",
+            "events.internal.audit",
+            "logs.normalized.syslog",
+            "$JS.API.STREAM.INFO.events",
+            "$JS.API.CONSUMER.MSG.NEXT.events.example",
+            "$JS.API.CONSUMER.DURABLE.CREATE.metrics.serviceradar-anomaly-scorer-gnmi-b000",
+            "$JS.API.CONSUMER.DELETE.metrics.serviceradar-anomaly-scorer-gnmi-b000",
+            "$JS.API.STREAM.CREATE.metrics",
+            "$JS.API.STREAM.UPDATE.KV_anomaly_scorer_leases",
+            "$JS.API.STREAM.DELETE.KV_anomaly_scorer_leases",
+            "$JS.API.STREAM.PURGE.metrics",
+            "$SYS.REQ.SERVER.PING",
+        ):
+            with self.subTest(denied_publish=denied):
+                self.assertFalse(may_publish(scorer, denied))
+
+        self.assertTrue(may(scorer, "subscribe", "_INBOX.reply"))
+        for denied_sub in ("metrics.v1.b000.gnmi.p.c.d", "events.internal.audit", "$SYS.REQ.SERVER.PING"):
+            with self.subTest(denied_subscribe=denied_sub):
+                self.assertFalse(may(scorer, "subscribe", denied_sub))
+
+
 class NormalizedLogSubjectTest(unittest.TestCase):
     def test_custom_otlp_log_grant_is_exact(self):
         subject = "logs.collector.only.example"

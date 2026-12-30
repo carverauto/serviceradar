@@ -2,6 +2,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Cluster.ClusterStatus
+  alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.EventWriter.ConsumerReconciler
   alias ServiceRadar.TelemetryWriter.OtlpLogSubjects
   alias ServiceRadar.TelemetryWriter.StateStreamReconciler
@@ -74,7 +75,7 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
 
     test "uses active profile, collapses ordered durables with legacy pruning, and updates max_bytes" do
       existing =
-        Map.new(ServiceRadar.EventWriter.Config.load().streams, fn source ->
+        Map.new(Config.load().streams, fn source ->
           {source.stream_name,
            %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
         end)
@@ -358,6 +359,9 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
         if bucket == "telemetry_block_leases", do: assert(config["max_age"] == 60_000_000_000)
       end
 
+      refute Map.has_key?(st.streams, "KV_anomaly_scorer_leases")
+      refute Map.has_key?(st.durables, "metrics.serviceradar-anomaly-scorer-gnmi-b000")
+
       # Sharded high-volume streams: 16 shards (b000..b015), 8 wire blocks each.
       for {stream, family, subject} <- [
             {"events", "logs", "logs.>"},
@@ -480,6 +484,110 @@ defmodule ServiceRadar.TelemetryWriter.CoreLeasesAndReconcilerTest do
       assert "collectorlogs" in updated["events.serviceradar-event-writer-logs-b000"][
                "filter_subjects"
              ]
+    end
+
+    test "provisions KV_anomaly_scorer_leases and 128 DeliverNew gNMI pull consumers when enabled" do
+      existing =
+        Map.new(Config.load().streams, fn source ->
+          {source.stream_name,
+           %{"config" => %{"name" => source.stream_name, "subjects" => [source.subject]}}}
+        end)
+
+      streams =
+        start_supervised!(
+          {Agent, fn -> %{streams: existing, durables: %{}} end},
+          id: :anomaly_scorer_reconciler_agent
+        )
+
+      request = fn subject, body ->
+        case subject do
+          "$JS.API.STREAM.INFO." <> name ->
+            {:ok,
+             Jason.encode!(
+               Agent.get(streams, &Map.get(&1.streams, name)) || %{"error" => %{"code" => 404}}
+             )}
+
+          "$JS.API.STREAM.CREATE." <> name ->
+            entry = %{"config" => Jason.decode!(body), "state" => %{"bytes" => 0}}
+            Agent.update(streams, &put_in(&1, [:streams, name], entry))
+            {:ok, Jason.encode!(entry)}
+
+          "$JS.API.STREAM.UPDATE." <> name ->
+            cfg = Jason.decode!(body)
+            Agent.update(streams, &put_in(&1, [:streams, name, "config"], cfg))
+            {:ok, Jason.encode!(%{"config" => cfg})}
+
+          "$JS.API.CONSUMER.NAMES." <> stream ->
+            prefix = stream <> "."
+
+            names =
+              streams
+              |> Agent.get(fn st ->
+                for {key, _} <- st.durables,
+                    String.starts_with?(key, prefix),
+                    do: String.replace_prefix(key, prefix, "")
+              end)
+              |> Enum.sort()
+
+            {:ok, Jason.encode!(%{"consumers" => names, "total" => length(names), "offset" => 0})}
+
+          "$JS.API.CONSUMER.INFO." <> rest ->
+            case Agent.get(streams, & &1.durables[rest]) do
+              nil -> {:ok, Jason.encode!(%{error: %{code: 404}})}
+              cfg -> {:ok, Jason.encode!(%{config: cfg})}
+            end
+
+          "$JS.API.CONSUMER.DURABLE.CREATE." <> rest ->
+            cfg = Jason.decode!(body)["config"]
+            Agent.update(streams, &put_in(&1, [:durables, rest], cfg))
+            {:ok, Jason.encode!(%{"name" => cfg["durable_name"]})}
+
+          "$JS.API.CONSUMER.DELETE." <> rest ->
+            Agent.update(streams, &update_in(&1, [:durables], fn d -> Map.delete(d, rest) end))
+            {:ok, Jason.encode!(%{"success" => true})}
+        end
+      end
+
+      assert :ok =
+               StateStreamReconciler.reconcile_with(request,
+                 profile: :compact,
+                 otlp_subjects: %{logs: [], prefixes: []},
+                 cutover_ready?: fn -> false end,
+                 anomaly_scorer_enabled: true
+               )
+
+      st = Agent.get(streams, & &1)
+
+      lease_cfg = st.streams["KV_anomaly_scorer_leases"]["config"]
+      assert lease_cfg["subjects"] == ["$KV.anomaly_scorer_leases.>"]
+      assert lease_cfg["max_msgs_per_subject"] == 1
+      assert lease_cfg["max_bytes"] == 4_194_304
+      assert lease_cfg["allow_direct"] == true
+      assert lease_cfg["num_replicas"] == 1
+      refute Map.has_key?(lease_cfg, "max_age")
+
+      for block <- 0..127 do
+        token = String.pad_leading(Integer.to_string(block), 3, "0")
+        durable = Map.fetch!(st.durables, "metrics.serviceradar-anomaly-scorer-gnmi-b#{token}")
+        assert durable["durable_name"] == "serviceradar-anomaly-scorer-gnmi-b#{token}"
+        assert durable["filter_subject"] == "metrics.v1.b#{token}.gnmi.>"
+        assert durable["deliver_policy"] == "new"
+        assert durable["ack_policy"] == "explicit"
+        assert durable["max_deliver"] == -1
+      end
+
+      # Re-running reconciliation preserves all 128 scorer consumers (never pruned as legacy).
+      assert :ok =
+               StateStreamReconciler.reconcile_with(request,
+                 profile: :compact,
+                 otlp_subjects: %{logs: [], prefixes: []},
+                 cutover_ready?: fn -> false end,
+                 anomaly_scorer_enabled: true
+               )
+
+      st_after = Agent.get(streams, & &1)
+      assert Map.has_key?(st_after.durables, "metrics.serviceradar-anomaly-scorer-gnmi-b000")
+      assert Map.has_key?(st_after.durables, "metrics.serviceradar-anomaly-scorer-gnmi-b127")
     end
   end
 

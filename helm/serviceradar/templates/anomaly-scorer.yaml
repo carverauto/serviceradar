@@ -1,0 +1,331 @@
+{{- if .Values.anomalyScorer.enabled }}
+{{- $as := default (dict) .Values.anomalyScorer -}}
+{{- $sa := include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "anomalyScorer") -}}
+{{- $saCfg := default (dict) $as.serviceAccount -}}
+{{- if $saCfg.name -}}{{- $sa = $saCfg.name -}}{{- end -}}
+{{- $createSA := include "serviceradar.boolDefaultTrue" (list $saCfg "create") | eq "true" -}}
+{{- $health := default (dict) $as.health -}}
+{{- $healthPort := int (default 8080 $health.port) -}}
+{{- $natsCfg := default (dict) $as.nats -}}
+{{- $natsUrl := default (printf "nats://serviceradar-nats.%s.svc.cluster.local:4222" .Release.Namespace) $natsCfg.url -}}
+{{- $np := default (dict) $as.networkPolicy -}}
+{{- $npEnabled := include "serviceradar.boolDefaultTrue" (list $np "enabled") | eq "true" -}}
+{{- $natsPort := int (default 4222 $np.natsPort) -}}
+{{- $imageCfg := default (dict) $as.image -}}
+{{- $imageRepo := default (include "serviceradar.imageRepository" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-anomaly-scorer")) $imageCfg.repository -}}
+{{- $imagePullPolicy := default (include "serviceradar.imagePullPolicy" .) $imageCfg.pullPolicy -}}
+{{- $ts := default (dict) $as.topologySpread -}}
+{{- $tsEnabled := include "serviceradar.boolDefaultTrue" (list $ts "enabled") | eq "true" -}}
+{{- $checkpoint := default (dict) $as.checkpoint -}}
+{{- $checkpointEnabled := default false $checkpoint.enabled -}}
+{{- $checkpointDir := default "/var/lib/serviceradar/anomaly-scorer/checkpoints" $checkpoint.dir -}}
+{{- $persistence := default (dict) $checkpoint.persistence -}}
+{{- $persistenceEnabled := and $checkpointEnabled (default false $persistence.enabled) -}}
+{{- $replicas := int (ternary $as.replicaCount 1 (hasKey $as "replicaCount")) -}}
+{{- if and $persistenceEnabled (gt $replicas 1) (has "ReadWriteOnce" (default (list "ReadWriteOnce") $persistence.accessModes)) -}}
+{{- fail "anomalyScorer.checkpoint.persistence with ReadWriteOnce cannot be mounted by more than 1 replica; set replicaCount: 1 or use a ReadWriteMany storageClass" -}}
+{{- end -}}
+{{- $terminationGrace := int (default 30 $as.terminationGracePeriodSeconds) -}}
+{{- if $createSA }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-anomaly-scorer
+    app.kubernetes.io/component: anomaly-scorer
+---
+{{- end }}
+{{- if $persistenceEnabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: serviceradar-anomaly-scorer-checkpoints
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-anomaly-scorer
+    app.kubernetes.io/component: anomaly-scorer
+spec:
+  accessModes:
+    {{- toYaml (default (list "ReadWriteOnce") $persistence.accessModes) | nindent 4 }}
+  resources:
+    requests:
+      storage: {{ default "1Gi" $persistence.size | quote }}
+  {{- if $persistence.storageClassName }}
+  storageClassName: {{ $persistence.storageClassName | quote }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: serviceradar-anomaly-scorer
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-anomaly-scorer
+    app.kubernetes.io/component: anomaly-scorer
+spec:
+  replicas: {{ $replicas }}
+  strategy:
+    {{- if and $persistenceEnabled (eq $replicas 1) }}
+    type: Recreate
+    {{- else }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
+  selector:
+    matchLabels:
+      app: serviceradar-anomaly-scorer
+  template:
+    metadata:
+      labels:
+        app: serviceradar-anomaly-scorer
+        app.kubernetes.io/part-of: serviceradar
+        app.kubernetes.io/name: serviceradar-anomaly-scorer
+        app.kubernetes.io/component: anomaly-scorer
+        {{- if $npEnabled }}
+        serviceradar.io/dedicated-network-policy: "true"
+        {{- end }}
+      annotations:
+        {{- include "serviceradar.runtimeCertRollAnnotations" . | nindent 8 }}
+        {{- if .Values.global.forceRolloutOnUpgrade }}
+        serviceradar.io/release-revision: {{ .Release.Revision | quote }}
+        {{- end }}
+    spec:
+      {{- include "serviceradar.podDnsConfig" . | nindent 6 }}
+      {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
+      {{- include "serviceradar.podSecurityContext" . | nindent 6 }}
+      serviceAccountName: {{ $sa }}
+      # Covers SIGTERM checkpoint flush and fenced block-lease handoff.
+      terminationGracePeriodSeconds: {{ $terminationGrace }}
+      {{- if $tsEnabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ default 1 $ts.maxSkew }}
+          topologyKey: {{ default "kubernetes.io/hostname" $ts.topologyKey | quote }}
+          whenUnsatisfiable: {{ default "ScheduleAnyway" $ts.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              app: serviceradar-anomaly-scorer
+        {{- if include "serviceradar.boolDefaultTrue" (list $ts "includeZoneSpread") | eq "true" }}
+        - maxSkew: {{ default 1 $ts.maxSkew }}
+          topologyKey: "topology.kubernetes.io/zone"
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: serviceradar-anomaly-scorer
+        {{- end }}
+      {{- end }}
+      initContainers:
+      - name: wait-for-cert-files
+        image: {{ include "serviceradar.thirdPartyImage" (dict "Values" .Values "name" "alpine") }}
+        {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
+        command: ["/bin/sh", "-ec"]
+        args:
+        - |
+          for file in /etc/serviceradar/certs/anomaly-scorer.pem /etc/serviceradar/certs/anomaly-scorer-key.pem /etc/serviceradar/certs/root.pem; do
+            i=0
+            until [ -f "${file}" ]; do
+              i=$((i+1))
+              if [ "${i}" -ge 90 ]; then
+                echo "Timed out waiting for ${file}" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+        volumeMounts:
+        - name: cert-data
+          mountPath: /etc/serviceradar/certs
+          readOnly: true
+      containers:
+      - name: anomaly-scorer
+        image: {{ $imageRepo }}{{ include "serviceradar.imageRefSuffix" (dict "Values" .Values "Chart" .Chart "service" "anomalyScorer") }}
+        imagePullPolicy: {{ $imagePullPolicy }}
+        {{- include "serviceradar.nonRootContainerSecurityContext" . | nindent 8 }}
+        ports:
+        - name: health
+          containerPort: {{ $healthPort }}
+          protocol: TCP
+        env:
+        - name: RUST_LOG
+          value: {{ default "info" $as.logLevel | quote }}
+        - name: ANOMALY_SCORER_ENABLED
+          value: "true"
+        - name: ANOMALY_SCORER_HEALTH_ADDR
+          value: {{ printf "0.0.0.0:%d" $healthPort | quote }}
+        - name: NATS_URL
+          value: {{ $natsUrl | quote }}
+        - name: NATS_CA_FILE
+          value: "/etc/serviceradar/certs/root.pem"
+        - name: NATS_CERT_FILE
+          value: "/etc/serviceradar/certs/anomaly-scorer.pem"
+        - name: NATS_KEY_FILE
+          value: "/etc/serviceradar/certs/anomaly-scorer-key.pem"
+        {{- if $natsCfg.domain }}
+        - name: NATS_DOMAIN
+          value: {{ $natsCfg.domain | quote }}
+        {{- end }}
+        {{- if $natsCfg.credsSecretName }}
+        - name: NATS_CREDS_FILE
+          value: {{ printf "/etc/serviceradar/creds/%s" (default "anomaly-scorer.creds" $natsCfg.credsKey) | quote }}
+        {{- end }}
+        - name: ANOMALY_SCORER_REPLICA_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: ANOMALY_SCORER_WORKER_COUNT
+          value: {{ default 1 $as.workerCount | quote }}
+        - name: ANOMALY_SCORER_METRICS_STREAM
+          value: {{ default "metrics" $as.metricsStream | quote }}
+        - name: ANOMALY_SCORER_PREDICTIONS_STREAM
+          value: {{ default "analytics_predictions" $as.predictionsStream | quote }}
+        - name: ANOMALY_SCORER_CONSUMER_BASE
+          value: {{ default "serviceradar-anomaly-scorer" $as.consumerBase | quote }}
+        - name: ANOMALY_SCORER_LEASE_BUCKET
+          value: {{ default "anomaly_scorer_leases" $as.leaseBucket | quote }}
+        - name: ANOMALY_SCORER_SNAPSHOT_BUCKET
+          value: {{ default "SERVICERADAR_WRITER_SNAPSHOTS" $as.snapshotBucket | quote }}
+        - name: ANOMALY_SCORER_REQUIRE_CONFIG
+          value: {{ default false $as.requireConfig | quote }}
+        - name: ANOMALY_SCORER_EVAL_INTERVAL_SECS
+          value: {{ default 10 $as.evaluationIntervalSecs | quote }}
+        - name: ANOMALY_SCORER_MAX_SERIES
+          value: {{ default 50000 $as.maxSeries | quote }}
+        - name: ANOMALY_SCORER_LEASE_TTL_SECS
+          value: {{ default 15 $as.leaseTtlSecs | quote }}
+        - name: ANOMALY_SCORER_LEASE_RENEW_SECS
+          value: {{ default 5 $as.leaseRenewSecs | quote }}
+        {{- if $checkpointEnabled }}
+        - name: ANOMALY_SCORER_CHECKPOINT_DIR
+          value: {{ $checkpointDir | quote }}
+        - name: ANOMALY_SCORER_CHECKPOINT_MAX_AGE_SECS
+          value: {{ default 21600 $checkpoint.maxAgeSecs | quote }}
+        - name: ANOMALY_SCORER_CHECKPOINT_EVERY_BATCHES
+          value: {{ default 100 $checkpoint.everyBatches | quote }}
+        {{- end }}
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          initialDelaySeconds: 15
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
+        resources:
+          {{- toYaml $as.resources | nindent 10 }}
+        volumeMounts:
+        - name: cert-data
+          mountPath: /etc/serviceradar/certs
+          readOnly: true
+        {{- if $natsCfg.credsSecretName }}
+        - name: nats-creds
+          mountPath: /etc/serviceradar/creds
+          readOnly: true
+        {{- end }}
+        {{- if $checkpointEnabled }}
+        - name: checkpoints
+          mountPath: {{ $checkpointDir | quote }}
+        {{- end }}
+      volumes:
+      - name: cert-data
+        secret:
+          secretName: {{ include "serviceradar.runtimeCertsSecretName" . | quote }}
+          items:
+{{ include "serviceradar.runtimeCertItems" (list "root.pem" "anomaly-scorer.pem" "anomaly-scorer-key.pem") | indent 12 }}
+      {{- if $natsCfg.credsSecretName }}
+      - name: nats-creds
+        secret:
+          secretName: {{ $natsCfg.credsSecretName | quote }}
+          optional: false
+          items:
+          - key: {{ default "anomaly-scorer.creds" $natsCfg.credsKey | quote }}
+            path: {{ default "anomaly-scorer.creds" $natsCfg.credsKey | quote }}
+      {{- end }}
+      {{- if $checkpointEnabled }}
+      - name: checkpoints
+        {{- if $persistenceEnabled }}
+        persistentVolumeClaim:
+          claimName: serviceradar-anomaly-scorer-checkpoints
+        {{- else }}
+        emptyDir: {}
+        {{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: serviceradar-anomaly-scorer
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-anomaly-scorer
+    app.kubernetes.io/component: anomaly-scorer
+spec:
+  type: ClusterIP
+  selector:
+    app: serviceradar-anomaly-scorer
+  ports:
+  - name: health
+    port: {{ $healthPort }}
+    targetPort: health
+    protocol: TCP
+{{- if $npEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: serviceradar-anomaly-scorer
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-anomaly-scorer
+    app.kubernetes.io/component: anomaly-scorer
+spec:
+  podSelector:
+    matchLabels:
+      app: serviceradar-anomaly-scorer
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - {{- with $np.probeSourceCIDRs }}
+      from:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $healthPort }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: serviceradar-nats
+      ports:
+        - protocol: TCP
+          port: {{ $natsPort }}
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

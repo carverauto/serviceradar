@@ -390,6 +390,9 @@ telemetry writer identity is listed only while telemetryWriter.enabled is true.
 {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 - {file: "telemetry-writer.pem", cn: "serviceradar-telemetry-writer"}
 {{- end }}
+{{- if default false (default (dict) .Values.anomalyScorer).enabled }}
+- {file: "anomaly-scorer.pem", cn: "serviceradar-anomaly-scorer"}
+{{- end }}
 {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
 - {file: "media-worker.pem", cn: "serviceradar-media-worker"}
 - {file: "vantage.pem", cn: "serviceradar-vantage"}
@@ -2021,6 +2024,12 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- end -}}
 {{- end -}}
 
+{{- if default false (default (dict) $v.anomalyScorer).enabled -}}
+{{- $compact := has $profileName (list "compact" "tenant-2g") -}}
+{{- $scorerReplicas := ternary 1 3 $compact -}}
+{{- $entries = append $entries (dict "id" "KV_anomaly_scorer_leases" "stream" "KV_anomaly_scorer_leases" "source" "anomalyScorer.enabled" "value" "4Mi" "replicaSource" "anomalyScorer.enabled" "replicaValue" $scorerReplicas "counted" true) -}}
+{{- end -}}
+
 {{- /* The Vantage addon's media worker creates its jobs and results streams itself at
      fixed sizes, one replica each; the chart cannot change them, so it counts them
      while vantage is enabled. */ -}}
@@ -2438,7 +2447,7 @@ tls://{{ . }}
 {{- define "serviceradar.componentServiceAccount" -}}
 {{- $component := .component -}}
 {{- $values := .values -}}
-{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "gnmiCollector" "serviceradar-gnmi-collector" "k8sInventory" "serviceradar-k8s-inventory" "trivySidecar" "serviceradar-trivy-sidecar" "telemetryWriter" "serviceradar-telemetry-writer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
+{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "gnmiCollector" "serviceradar-gnmi-collector" "k8sInventory" "serviceradar-k8s-inventory" "trivySidecar" "serviceradar-trivy-sidecar" "telemetryWriter" "serviceradar-telemetry-writer" "anomalyScorer" "serviceradar-anomaly-scorer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
 {{- $neutral := get (default (dict) $values.serviceAccounts) $component -}}
 {{- $fallback := get $defaults $component -}}
 {{- if eq $component "agent" -}}

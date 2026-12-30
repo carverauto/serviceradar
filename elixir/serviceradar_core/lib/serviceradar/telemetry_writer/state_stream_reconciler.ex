@@ -130,8 +130,42 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          ordered = StateStreamSpec.ordered_specs(Keyword.merge(opts, pull_opts)),
          {:ok, ordered} <- JetStream.retain_routes(request_fun, ordered),
          :ok <- JetStream.ensure_ordered_subjects(request_fun, ordered),
-         :ok <- JetStream.ensure_durables(request_fun, ordered) do
+         :ok <- JetStream.ensure_durables(request_fun, ordered),
+         :ok <- maybe_reconcile_anomaly_scorer(request_fun, replicas, pull_opts, opts) do
       JetStream.prune_legacy_source_consumers(request_fun, ordered)
+    end
+  end
+
+  @doc "Whether `serviceradar-anomaly-scorer` JetStream resources should be provisioned."
+  @spec anomaly_scorer_enabled?(keyword()) :: boolean()
+  def anomaly_scorer_enabled?(opts \\ []) do
+    case Keyword.fetch(opts, :anomaly_scorer_enabled) do
+      {:ok, enabled} when is_boolean(enabled) ->
+        enabled
+
+      _ ->
+        case Application.get_env(:serviceradar_core, :anomaly_scorer_enabled) do
+          enabled when is_boolean(enabled) -> enabled
+          _ -> env_truthy?("ANOMALY_SCORER_ENABLED")
+        end
+    end
+  end
+
+  defp maybe_reconcile_anomaly_scorer(request_fun, replicas, pull_opts, opts) do
+    if anomaly_scorer_enabled?(opts) do
+      with :ok <-
+             JetStream.ensure_leases(
+               request_fun,
+               StateStreamSpec.anomaly_scorer_lease_bucket(),
+               replicas
+             ) do
+        JetStream.ensure_durables(
+          request_fun,
+          StateStreamSpec.all_anomaly_scorer_durable_specs(pull_opts)
+        )
+      end
+    else
+      :ok
     end
   end
 
@@ -245,5 +279,12 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamReconciler do
          {n, ""} when n > 0 <- Integer.parse(raw),
          do: n,
          else: (_ -> nil)
+  end
+
+  defp env_truthy?(name) do
+    case non_blank_env(name) do
+      nil -> false
+      raw -> String.downcase(raw) in ["true", "1", "yes", "on"]
+    end
   end
 end

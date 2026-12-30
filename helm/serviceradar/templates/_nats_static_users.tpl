@@ -74,6 +74,11 @@ _INBOX.gnmi-collector
 {{- $vantageEnabled := eq (include "serviceradar.vantageEnabled" .) "true" }}
 {{- $collectorEnrollmentEnabled := eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
 {{- $telemetryWriterEnabled := eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
+{{- $anomalyScorer := default (dict) .Values.anomalyScorer -}}
+{{- $anomalyScorerEnabled := default false $anomalyScorer.enabled -}}
+{{- $anomalyScorerMetricsStream := default "metrics" $anomalyScorer.metricsStream -}}
+{{- $anomalyScorerLeaseBucket := default "anomaly_scorer_leases" $anomalyScorer.leaseBucket -}}
+{{- $anomalyScorerSnapshotBucket := default "SERVICERADAR_WRITER_SNAPSHOTS" $anomalyScorer.snapshotBucket -}}
 {{- $mediaJobsStream := "CAMERA_MEDIA_JOBS" }}
 {{- $mediaResultsStream := "CAMERA_MEDIA_RESULTS" }}
 {{- $mediaLiveConsumer := "camera_visual_index_worker_v1_live" }}
@@ -366,6 +371,66 @@ _INBOX.gnmi-collector
     {{- if $telemetryWriterEnabled }}
     allow:
       - "telemetry.writer.exposure.load"
+      - "_INBOX.>"
+    deny:
+      - "$SYS.>"
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
+{{- /* Standalone Rust gNMI JetStream anomaly scorer (openspec
+     add-gnmi-jetstream-anomaly-scoring): bind-only pull consumption of the
+     per-block gNMI durables on stream metrics, read-only watch of writer
+     snapshots (KV_SERVICERADAR_WRITER_SNAPSHOTS / OBJ_SERVICERADAR_WRITER_PAYLOADS),
+     read/write/CAS block leases in KV_anomaly_scorer_leases, and prediction
+     publishing onto signals.analytics.predictions.v1.*.edge.>. No stream or
+     durable consumer management, and no writes to snapshot buckets. */}}
+- user: "CN=serviceradar-anomaly-scorer,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
+  publish:
+    {{- if $anomalyScorerEnabled }}
+    allow:
+      - "signals.analytics.predictions.v1.*.edge.>"
+      - "$KV.{{ $anomalyScorerLeaseBucket }}.>"
+      - "$JS.API.STREAM.INFO.KV_{{ $anomalyScorerLeaseBucket }}"
+      - "$JS.API.STREAM.MSG.GET.KV_{{ $anomalyScorerLeaseBucket }}"
+      - "$JS.API.DIRECT.GET.KV_{{ $anomalyScorerLeaseBucket }}.>"
+      - "$JS.API.STREAM.INFO.KV_{{ $anomalyScorerSnapshotBucket }}"
+      - "$JS.API.STREAM.MSG.GET.KV_{{ $anomalyScorerSnapshotBucket }}"
+      - "$JS.API.DIRECT.GET.KV_{{ $anomalyScorerSnapshotBucket }}.>"
+      - "$JS.API.CONSUMER.CREATE.KV_{{ $anomalyScorerSnapshotBucket }}"
+      - "$JS.API.CONSUMER.CREATE.KV_{{ $anomalyScorerSnapshotBucket }}.>"
+      - "$JS.API.CONSUMER.DELETE.KV_{{ $anomalyScorerSnapshotBucket }}.>"
+      - "$JS.FC.KV_{{ $anomalyScorerSnapshotBucket }}.>"
+      - "$JS.API.STREAM.INFO.OBJ_SERVICERADAR_WRITER_PAYLOADS"
+      - "$JS.API.STREAM.MSG.GET.OBJ_SERVICERADAR_WRITER_PAYLOADS"
+      - "$JS.API.DIRECT.GET.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS"
+      - "$JS.API.CONSUMER.CREATE.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.API.CONSUMER.DELETE.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.FC.OBJ_SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.API.STREAM.INFO.{{ $anomalyScorerMetricsStream }}"
+      - "$JS.API.CONSUMER.INFO.{{ $anomalyScorerMetricsStream }}.*"
+      - "$JS.API.CONSUMER.MSG.NEXT.{{ $anomalyScorerMetricsStream }}.*"
+      - "$JS.ACK.{{ $anomalyScorerMetricsStream }}.>"
+      - "$JS.ACK.*.*.{{ $anomalyScorerMetricsStream }}.>"
+    deny:
+      - "$KV.{{ $anomalyScorerSnapshotBucket }}.>"
+      - "$O.SERVICERADAR_WRITER_PAYLOADS.>"
+      - "$JS.API.STREAM.CREATE.>"
+      - "$JS.API.STREAM.UPDATE.>"
+      - "$JS.API.STREAM.DELETE.>"
+      - "$JS.API.STREAM.PURGE.>"
+      - "$JS.API.CONSUMER.DURABLE.CREATE.>"
+      - "$JS.API.CONSUMER.DELETE.{{ $anomalyScorerMetricsStream }}.>"
+      - "logs.normalized.>"
+      - "$SYS.>"
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
+  subscribe:
+    {{- if $anomalyScorerEnabled }}
+    allow:
       - "_INBOX.>"
     deny:
       - "$SYS.>"

@@ -24,10 +24,11 @@ LEAF_HOST = "leaf.example.com"
 
 
 @cache
-def render(leaf_host="", media_worker=False, enrolled=False, gnmi_collector=False, namespace="example"):
+def render(leaf_host="", media_worker=False, enrolled=False, gnmi_collector=False, anomaly_scorer=False, namespace="example"):
     overrides = {
         "vantage.enabled": media_worker,
         "gnmiCollector.enabled": gnmi_collector,
+        "anomalyScorer.enabled": anomaly_scorer,
     }
     if leaf_host:
         overrides["nats.leafnodes.tls.extraDnsNames"] = [leaf_host]
@@ -267,6 +268,39 @@ class RuntimeCertNamesTest(unittest.TestCase):
         reissued = run(self.certs, render(leaf_host=LEAF_HOST, gnmi_collector=True), NAMES_ONLY="true")
         self.assertEqual(reissued, ["nats.pem"])
         self.assertEqual(changed(settled, digests(self.certs)), ["nats-key.pem", "nats.pem"])
+
+    def test_anomaly_scorer_cert_follows_names_only_rules(self):
+        self.assertFalse((self.certs / "anomaly-scorer.pem").exists())
+        self.assertEqual(run(self.certs, render(anomaly_scorer=True), NAMES_ONLY="true"), [])
+        self.assertEqual(digests(self.certs), self.issued)
+
+        run(self.certs, render(anomaly_scorer=True))
+        with_scorer = digests(self.certs)
+        self.assertEqual(
+            changed(self.issued, with_scorer),
+            ["anomaly-scorer-key.pem", "anomaly-scorer.pem"],
+        )
+        cert = self.certs / "anomaly-scorer.pem"
+        subprocess.run(
+            ["openssl", "verify", "-CAfile", str(self.certs / "root.pem"), str(cert)],
+            check=True,
+            capture_output=True,
+        )
+        self.assertEqual(
+            names(cert),
+            {
+                "DNS:serviceradar-anomaly-scorer",
+                "DNS:anomaly-scorer",
+                "DNS:anomaly-scorer.serviceradar",
+                "DNS:serviceradar-anomaly-scorer.example.svc.cluster.local",
+                "DNS:localhost",
+                "IP Address:127.0.0.1",
+            },
+        )
+
+        reissued = run(self.certs, render(leaf_host=LEAF_HOST, anomaly_scorer=True), NAMES_ONLY="true")
+        self.assertEqual(reissued, ["nats.pem"])
+        self.assertEqual(changed(with_scorer, digests(self.certs)), ["nats-key.pem", "nats.pem"])
 
 
 if __name__ == "__main__":
