@@ -33,13 +33,16 @@ pub struct PullSession {
     recover_after: Option<Instant>,
     capacity: PullCapacity,
     in_flight: InFlightTracker,
-    inbox: Option<Subject>,
+    inbox_prefix: String,
+    pull_seq: u64,
+    active_inbox: Option<Subject>,
     subscriber: Option<Subscriber>,
     buffered: VecDeque<PulledMessage>,
     last_settlement: Option<PullSettlement>,
 }
 
 const MESSAGE_SIZE_EXCEEDS_MAX_BYTES: &str = "Message Size Exceeds MaxBytes";
+const BATCH_COMPLETED: &str = "Batch Completed";
 
 impl PullSession {
     /// Constructs a new session around an already-bound [`PullConsumer`].
@@ -55,6 +58,7 @@ impl PullSession {
             Instant::now() + transport::recovery_wait(info)
         });
         let capacity = PullCapacity::new(config.max_messages, config.max_bytes);
+        let inbox_prefix = client.new_inbox();
         Self {
             ack_policy: info.config.ack_policy,
             identity: (info.stream_name.as_str().into(), info.name.as_str().into()),
@@ -66,7 +70,9 @@ impl PullSession {
             recover_after,
             capacity,
             in_flight: InFlightTracker::new(),
-            inbox: None,
+            inbox_prefix,
+            pull_seq: 0,
+            active_inbox: None,
             subscriber: None,
             buffered: VecDeque::new(),
             last_settlement: None,
@@ -124,12 +130,9 @@ impl PullSession {
             OversizeGate::Exceeded { max_bytes } => return Err(self.oversize_error(max_bytes)),
         }
 
-        let inbox = Subject::from(self.client.new_inbox());
-        let subscriber = self
-            .client
-            .subscribe(inbox.clone())
-            .await
-            .map_err(|err| PullError::Subscribe(err.to_string()))?;
+        self.ensure_subscriber().await?;
+        self.pull_seq = self.pull_seq.wrapping_add(1);
+        let inbox = Subject::from(format!("{}.{}", self.inbox_prefix, self.pull_seq));
 
         let batch_config = BatchConfig {
             batch: effective.batch,
@@ -140,9 +143,8 @@ impl PullSession {
             ..Default::default()
         };
 
-        // Commit subscriber and pull tracking before sending the pull request
-        // so dropping this future mid-request_batch cannot unsubscribe while
-        // the broker considers the pull live.
+        // Commit pull tracking before sending the pull request so dropping this
+        // future mid-request_batch cannot lose track of a live pull.
         self.capacity.begin_pull(
             effective.batch,
             effective.max_bytes,
@@ -150,17 +152,12 @@ impl PullSession {
             effective.idle_heartbeat,
             Instant::now(),
         )?;
-        self.inbox = Some(inbox.clone());
-        self.subscriber = Some(subscriber);
+        self.active_inbox = Some(inbox.clone());
 
         if let Err(err) = self.consumer.request_batch(batch_config, inbox).await {
-            self.inbox = None;
-            let subscriber = self.subscriber.take();
+            self.active_inbox = None;
             self.capacity
                 .settle_active_pull(PullSettlementReason::Cancelled);
-            if let Some(mut subscriber) = subscriber {
-                let _ = subscriber.unsubscribe().await;
-            }
             return Err(PullError::PullRequest(err.to_string()));
         }
         trace!(
@@ -246,7 +243,8 @@ impl PullSession {
                 return Ok(Some(buffered));
             }
             if !self.capacity.has_active_pull() {
-                return Ok(None);
+                self.drain_subscriber_nonblocking();
+                return Ok(self.buffered.pop_front());
             }
 
             // Drain already-queued subscriber frames before evaluating local
@@ -255,7 +253,7 @@ impl PullSession {
             let ready_msg = {
                 let Some(sub) = self.subscriber.as_mut() else {
                     self.settle_active_pull(PullSettlementReason::Cancelled);
-                    return Ok(None);
+                    return Ok(self.buffered.pop_front());
                 };
                 sub.next().now_or_never()
             };
@@ -266,7 +264,7 @@ impl PullSession {
                 let now = Instant::now();
                 if let Some(settlement) = self.capacity.check_timeout(now) {
                     self.finish_pull_transport(settlement);
-                    return Ok(None);
+                    return Ok(self.buffered.pop_front());
                 }
 
                 let Some((pull_timeout_at, timeout_reason)) = self.capacity.next_timeout() else {
@@ -280,7 +278,7 @@ impl PullSession {
                 let polled = {
                     let Some(sub) = self.subscriber.as_mut() else {
                         self.settle_active_pull(PullSettlementReason::Cancelled);
-                        return Ok(None);
+                        return Ok(self.buffered.pop_front());
                     };
                     if own_timer {
                         tokio::select! {
@@ -302,23 +300,39 @@ impl PullSession {
                         if let Some(settlement) = self.capacity.settle_active_pull(timeout_reason) {
                             self.finish_pull_transport(settlement);
                         }
-                        return Ok(None);
+                        return Ok(self.buffered.pop_front());
                     }
                 }
             };
 
             let Some(raw) = maybe_msg else {
+                self.subscriber = None;
                 if let Some(settlement) = self
                     .capacity
                     .settle_active_pull(PullSettlementReason::Cancelled)
                 {
                     self.finish_pull_transport(settlement);
                 }
-                return Ok(None);
+                return Ok(self.buffered.pop_front());
             };
 
             let received_at = Instant::now();
-            match raw.status.unwrap_or(StatusCode::OK) {
+            let status = raw.status.unwrap_or(StatusCode::OK);
+            // JetStream delivers OK messages with the original stream subject on
+            // `raw.subject`, not the pull inbox; only control frames carry the
+            // per-pull inbox subject.
+            if status != StatusCode::OK && self.active_inbox.as_deref() != Some(raw.subject.as_str()) {
+                trace!(
+                    stream = %self.stream_name(),
+                    consumer = %self.consumer_name(),
+                    status = %status,
+                    subject = %raw.subject,
+                    active_inbox = ?self.active_inbox.as_deref(),
+                    "ignoring stale pull control frame for previous inbox"
+                );
+                continue;
+            }
+            match status {
                 StatusCode::IDLE_HEARTBEAT => {
                     self.capacity.record_heartbeat(received_at);
                     continue;
@@ -330,7 +344,7 @@ impl PullSession {
                     {
                         self.finish_pull_transport(settlement);
                     }
-                    return Ok(None);
+                    return Ok(self.buffered.pop_front());
                 }
                 StatusCode::NOT_FOUND => {
                     if let Some(settlement) = self
@@ -339,12 +353,19 @@ impl PullSession {
                     {
                         self.finish_pull_transport(settlement);
                     }
-                    return Ok(None);
+                    return Ok(self.buffered.pop_front());
                 }
                 StatusCode::REQUEST_TERMINATED => {
                     let desc = raw.description.unwrap_or_default();
                     if desc == MESSAGE_SIZE_EXCEEDS_MAX_BYTES {
                         return self.handle_oversize();
+                    }
+                    if desc == BATCH_COMPLETED {
+                        let reason = transport::batch_completed_reason(raw.headers.as_ref());
+                        if let Some(settlement) = self.capacity.settle_active_pull(reason) {
+                            self.finish_pull_transport(settlement);
+                        }
+                        return Ok(self.buffered.pop_front());
                     }
                     let settlement = self
                         .capacity
@@ -353,12 +374,14 @@ impl PullSession {
                         self.finish_pull_transport(s);
                     }
                     if desc == "Consumer Deleted" {
+                        self.drop_subscriber();
                         return Err(PullError::ConsumerDeleted {
                             stream: self.stream_name().to_string(),
                             consumer: self.consumer_name().to_string(),
                         });
                     }
                     if desc == "Consumer is push based" {
+                        self.drop_subscriber();
                         return Err(PullError::ConsumerPushBased {
                             stream: self.stream_name().to_string(),
                             consumer: self.consumer_name().to_string(),
@@ -371,7 +394,7 @@ impl PullSession {
                             description: desc,
                         });
                     }
-                    return Ok(None);
+                    return Ok(self.buffered.pop_front());
                 }
                 StatusCode::OK => {
                     let (pulled, settlement) = self.accept_message(raw, received_at)?;
@@ -466,8 +489,23 @@ impl PullSession {
         )
     }
 
+    /// Non-blockingly buffers any `StatusCode::OK` messages already queued on
+    /// the persistent subscriber while no pull is active, without changing
+    /// [`Self::last_settlement`].
+    pub fn drain_ready(&mut self) {
+        if !self.capacity.has_active_pull() {
+            self.drain_subscriber_nonblocking();
+        }
+    }
+
     pub fn drain_buffered_handles(&mut self, handles: &mut Vec<AckHandle>) {
-        self.settle_active_pull(PullSettlementReason::Cancelled);
+        if self
+            .settle_active_pull(PullSettlementReason::Cancelled)
+            .is_none()
+        {
+            self.drain_subscriber_nonblocking();
+        }
+        self.drop_subscriber();
         handles.extend(self.buffered.drain(..).map(|pulled| pulled.handle));
     }
 

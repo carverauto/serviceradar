@@ -131,8 +131,15 @@ impl BindingState {
         received_messages: usize,
         now: Instant,
     ) {
-        use PullSettlementReason::{Expired, ServerNoMessages, ServerTerminated, ServerTimeout};
+        use PullSettlementReason::{
+            BatchComplete, ByteBudgetExhausted, Expired, ServerNoMessages, ServerTerminated,
+            ServerTimeout,
+        };
         match reason {
+            BatchComplete | ByteBudgetExhausted => {
+                self.next_pull_at = None;
+                self.pull_backoff = PULL_TERMINATED_BACKOFF_INITIAL;
+            }
             Expired | ServerNoMessages | ServerTimeout => {
                 self.pending = (now, 0);
                 self.last_pull_delivered = false;

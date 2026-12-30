@@ -17,6 +17,7 @@
 
 mod drain_race;
 mod harness;
+mod persistent_inbox;
 mod size_limits;
 
 use std::time::{Duration, Instant};

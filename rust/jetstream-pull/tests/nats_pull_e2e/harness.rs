@@ -39,6 +39,7 @@ fn free_port() -> u16 {
 pub(super) struct TestNats {
     _proc: Proc,
     _dir: tempfile::TempDir,
+    pub(super) port: u16,
     pub(super) client: async_nats::Client,
     pub(super) js: async_nats::jetstream::Context,
 }
@@ -77,6 +78,7 @@ pub(super) async fn start_nats() -> Option<TestNats> {
     Some(TestNats {
         _proc: proc,
         _dir: dir,
+        port,
         client,
         js,
     })
