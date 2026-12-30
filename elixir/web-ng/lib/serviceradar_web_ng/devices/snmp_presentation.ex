@@ -1,7 +1,8 @@
 defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   @moduledoc """
-  Qualify SNMP values by object and complete row index. Units and states come
-  from the corresponding MIB, never from a configurable metric name.
+  Qualify SNMP values by object and complete row index. Units, states and
+  derived capacity come from the corresponding MIB only when observation-time
+  provenance establishes native scale without transformation.
   """
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates
 
@@ -152,6 +153,11 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
     (@storage <> ".6") => "allocation units"
   }
 
+  @numeric_types ~w(gauge counter float bytes integer)
+  @decimal_pattern ~r/\A(?<int>[0-9]+)(?:\.(?<frac>[0-9]+))?(?:[eE](?<exp>[+-]?[0-9]{1,3}))?\z/
+  @exponent_range -30..30
+  @max_integer_digits 30
+
   def readings(facts, profiles, companions, now) do
     by_id = Map.new(profiles, &{&1.id, &1})
     by_index = Map.new(companions, &{identity(&1), &1})
@@ -161,7 +167,7 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
       key = base_oid(fact)
       profile = by_id[fact.snmp_profile_id]
       interval = profile && profile.poll_interval
-      numeric? = fact.data_type != "string"
+      native? = native_observation?(fact)
       age = DateTime.diff(now, fact.collected_at, :second)
 
       %{
@@ -171,8 +177,8 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
         name: fact.oid_name,
         data_type: fact.data_type,
         value: fact.value,
-        unit: if(numeric?, do: unit(key)),
-        state: if(numeric?, do: get_in(@states, [key, fact.value])),
+        unit: if(native?, do: unit(key)),
+        state: if(native?, do: get_in(@states, [key, fact.value])),
         capacity_bytes: capacity_bytes(fact, by_index, profile, now),
         group: Map.get(groups, key, "Other"),
         table_oid: table_oid(fact),
@@ -220,7 +226,8 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   end
 
   defp allocation_oid(fact) do
-    if fact.oid_index != "" and base_oid(fact) in [@storage <> ".5", @storage <> ".6"] do
+    if native_observation?(fact) and fact.data_type == "gauge" and fact.oid_index != "" and
+         base_oid(fact) in [@storage <> ".5", @storage <> ".6"] do
       @storage <> ".4." <> fact.oid_index
     end
   end
@@ -230,12 +237,50 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   defp capacity_bytes(fact, rows, profile, now) do
     with oid when is_binary(oid) <- allocation_oid(fact),
          %{data_type: "gauge"} = block <- companion(fact, rows, oid, profile, now),
-         %{data_type: "gauge"} <- fact,
-         {bytes, ""} when bytes > 0 <- Integer.parse(block.value || ""),
-         {count, ""} when count >= 0 <- Integer.parse(fact.value || "") do
+         true <- native_observation?(block),
+         {:ok, bytes} when bytes > 0 <- parse_non_neg_integer(block.value),
+         {:ok, count} <- parse_non_neg_integer(fact.value) do
       Integer.to_string(bytes * count)
     else
       _ -> nil
+    end
+  end
+
+  defp native_observation?(fact) do
+    fact.data_type in @numeric_types and
+      native_scale?(Map.get(fact, :scale)) and
+      Map.get(fact, :delta) === false
+  end
+
+  defp native_scale?(scale) when is_number(scale), do: scale == 1
+  defp native_scale?(_), do: false
+
+  defp parse_non_neg_integer(value) when is_binary(value) and byte_size(value) in 1..64 do
+    with %{"int" => int, "frac" => frac, "exp" => exp} <- Regex.named_captures(@decimal_pattern, value),
+         exponent = parse_exponent(exp),
+         true <- exponent in @exponent_range do
+      digits = String.trim_leading(int <> frac, "0")
+      exact_integer(digits, byte_size(frac), exponent)
+    else
+      _ -> :error
+    end
+  end
+
+  defp parse_non_neg_integer(_), do: :error
+
+  defp parse_exponent(""), do: 0
+  defp parse_exponent(exp), do: String.to_integer(exp)
+
+  defp exact_integer("", _frac_len, _exponent), do: {:ok, 0}
+
+  defp exact_integer(digits, frac_len, exponent) do
+    sig = String.trim_trailing(digits, "0")
+    shift = exponent - frac_len + (byte_size(digits) - byte_size(sig))
+
+    if shift >= 0 and byte_size(sig) + shift <= @max_integer_digits do
+      {:ok, String.to_integer(sig) * Integer.pow(10, shift)}
+    else
+      :error
     end
   end
 

@@ -98,6 +98,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
         <div :if={result.data != []} class="text-xs text-sr-muted">
           A reading is stale after two polling intervals. The source profile identifies the
           last observation. An unknown interval means freshness cannot be determined.
+          Stored snapshots without scale and delta provenance show raw values without inferred units,
+          states or byte totals.
         </div>
         <nav
           :if={@page > 1 or result.pagination.has_more}

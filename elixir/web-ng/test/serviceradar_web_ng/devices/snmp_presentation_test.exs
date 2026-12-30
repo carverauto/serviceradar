@@ -18,6 +18,8 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
     oid: @storage <> ".6.4.7",
     data_type: "gauge",
     value: "12345",
+    scale: 1.0,
+    delta: false,
     collected_at: @time
   }
   @allocation %{@used | oid: "." <> @storage <> ".4.4.7", value: "4096"}
@@ -45,6 +47,56 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
 
     assert %{capacity_bytes: "0"} = reading(%{@used | value: "0"}, [@allocation])
 
+    for col <- [".5", ".6"] do
+      fact = %{@used | oid: @storage <> col <> ".4.7", value: "1.048576e+06"}
+      assert %{capacity_bytes: "4294967296", value: "1.048576e+06"} = reading(fact, [@allocation])
+
+      assert %{capacity_bytes: "4294967296", value: "1.048576e+06"} =
+               reading(fact, [%{@allocation | value: "4.096e+03"}])
+
+      assert %{capacity_bytes: "61440", value: "150e-1"} =
+               reading(%{fact | value: "150e-1"}, [%{@allocation | value: "4096.0"}])
+    end
+
+    assert %{capacity_bytes: "0", value: "0.0"} = reading(%{@used | value: "0.0"}, [@allocation])
+
+    invalid_numbers = [
+      "1.5",
+      "1.048576e+05",
+      "15e-1",
+      "-1",
+      "-0",
+      "-4096",
+      "-1e+06",
+      "+4096",
+      "NaN",
+      "Inf",
+      "+Inf",
+      "-Inf",
+      "Infinity",
+      "",
+      " 4096",
+      "4096\n",
+      "1.",
+      ".5",
+      "1e",
+      "1e+",
+      "1_000",
+      "1e+31",
+      "1e+308",
+      "1e+99999999",
+      "0e+999",
+      "1e-31",
+      String.duplicate("9", 31),
+      String.duplicate("9", 100),
+      nil
+    ]
+
+    for bad <- invalid_numbers do
+      assert %{capacity_bytes: nil, value: ^bad} = reading(%{@used | value: bad}, [@allocation])
+      assert %{capacity_bytes: nil} = reading(@used, [%{@allocation | value: bad}])
+    end
+
     for mismatch <- [
           %{oid_index: "4.70"},
           %{device_uid: "sr:other"},
@@ -55,6 +107,48 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
         ] do
       assert %{capacity_bytes: nil} = reading(@used, [Map.merge(@allocation, mismatch)])
     end
+  end
+
+  test "unproven, scaled and delta observations withhold numeric metadata while preserving labels" do
+    snapshot = Map.drop(@used, [:scale, :delta])
+    disk_name = %{snapshot | oid: ".1.3.6.1.4.1.6574.2.1.1.12.2.1", oid_index: "2.1", data_type: "string", value: "Bay A"}
+    vol_name = %{snapshot | oid: "." <> @storage <> ".3.4.7", oid_index: "4.7", data_type: "string", value: "/volume1"}
+
+    unproven_variants = [
+      %{},
+      %{scale: nil, delta: false},
+      %{scale: 1.0, delta: nil},
+      %{scale: 0.1, delta: false},
+      %{scale: 0, delta: false},
+      %{scale: 10.0, delta: false},
+      %{scale: 1.0, delta: true}
+    ]
+
+    for attrs <- unproven_variants do
+      temp = Map.merge(%{snapshot | oid: "1.3.6.1.4.1.6574.1.2.0", oid_index: "", value: "4.1"}, attrs)
+      assert %{value: "4.1", unit: nil, state: nil} = reading(temp, [])
+
+      health = Map.merge(%{snapshot | oid: "1.3.6.1.4.1.6574.2.1.1.13.2.1", oid_index: "2.1", value: "3"}, attrs)
+      assert %{value: "3", unit: nil, state: nil, label: "Bay A"} = reading(health, [disk_name])
+
+      used = Map.merge(snapshot, attrs)
+      alloc = Map.merge(%{snapshot | oid: "." <> @storage <> ".4.4.7", value: "4096"}, attrs)
+
+      assert SNMPPresentation.companion_oids(used) == [@storage <> ".3.4.7", "." <> @storage <> ".3.4.7"]
+      assert %{value: "12345", unit: nil, capacity_bytes: nil, label: "/volume1"} = reading(used, [vol_name, alloc])
+      assert %{capacity_bytes: nil} = reading(used, [@allocation])
+      assert %{unit: "allocation units", capacity_bytes: nil} = reading(@used, [alloc])
+    end
+
+    assert SNMPPresentation.companion_oids(@used) == [
+             @storage <> ".3.4.7",
+             "." <> @storage <> ".3.4.7",
+             @storage <> ".4.4.7",
+             "." <> @storage <> ".4.4.7"
+           ]
+
+    assert %{capacity_bytes: "50565120", unit: "allocation units"} =
+             reading(%{@used | scale: 1}, [%{@allocation | scale: 1}])
   end
 
   test "unknown profiles and malformed index evidence cannot imply freshness or a table" do

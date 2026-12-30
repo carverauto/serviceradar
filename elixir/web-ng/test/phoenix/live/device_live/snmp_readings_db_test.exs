@@ -30,7 +30,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPReadingsDbTest do
     refute has_element?(view, "a", "Manage profiles")
   end
 
-  test "device and CLI use scoped facts, keep full indexes and distinguish each object's state", %{conn: conn} do
+  test "device and CLI use scoped facts, keep full indexes and preserve raw snapshot values", %{conn: conn} do
     user = AshTestHelpers.admin_user_fixture()
     %{uid: uid} = AshTestHelpers.device_fixture(uid: "sr:" <> Ecto.UUID.generate())
     other = AshTestHelpers.device_fixture()
@@ -55,17 +55,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPReadingsDbTest do
     response = get(with_scope(conn, user, "snmp.read"), "/api/devices/#{URI.encode_www_form(uid)}/snmp")
     assert %{"data" => rows, "device_uid" => ^uid, "pagination" => %{"has_more" => false}} = json_response(response, 200)
     assert length(rows) == 5
-    assert [%{"oid_index" => "", "unit" => "°C", "value" => "41"} | _] = rows
+    assert [%{"oid_index" => "", "unit" => nil, "state" => nil, "value" => "41"} | _] = rows
     instances = Map.new(rows, &{&1["oid"], &1})
-    assert %{"state" => "Critical", "label" => "Bay A", "freshness" => "recent"} = instances[@disk <> ".13.2.1"]
-    assert %{"state" => "Read only", "label" => nil} = instances[@pool <> ".7.2.1"]
+
+    assert %{"value" => "3", "state" => nil, "unit" => nil, "label" => "Bay A", "freshness" => "recent"} =
+             instances[@disk <> ".13.2.1"]
+
+    assert %{"value" => "3", "state" => nil, "unit" => nil, "label" => nil} = instances[@pool <> ".7.2.1"]
     assert %{"value" => "0", "state" => nil, "label" => nil, "oid_index" => "2.10"} = instances[@disk <> ".13.2.10"]
 
     {:ok, view, _} = live(log_in_user(conn, user), ~p"/devices/#{uid}?tab=snmp")
     render_async(view, 10_000)
     assert has_element?(view, "button[phx-value-tab='snmp'].sr-ui-tab-active")
     assert has_element?(view, "tr[data-oid='#{@disk}.13.2.1'] th", "Bay A")
-    assert has_element?(view, "tr[data-index='2.1'] td", "Critical")
+    assert has_element?(view, "tr[data-oid='#{@disk}.13.2.1'] td", "3")
+    refute has_element?(view, "tr[data-oid='#{@disk}.13.2.1'] td", "Critical")
     refute has_element?(view, "tr[data-index='2.10'] th", "Bay A")
   end
 

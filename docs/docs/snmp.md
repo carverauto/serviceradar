@@ -89,13 +89,20 @@ Even a custom profile can collect a built-in OID. Check the profile shown
 with the reading to identify its source.
 
 A scalar has an empty index. Each table reading shows its full index, so
-drives with indexes `2.1` and `2.10` stay distinct. The tab preserves the
-stored value and shows units and decoded states when known.
+drives with indexes `2.1` and `2.10` stay distinct. The tab, API and CLIs
+always preserve each stored `value`.
 
-For supported tables, a row label comes from the name column and volume
-size or usage in bytes uses the row's allocation unit. Both readings must
-be recent, come from the same device, profile and row, and be collected
-less than one polling interval and less than 30 seconds apart.
+For supported tables, a row label comes from the matching string name column.
+Both readings must be recent, come from the same device, profile and row, and
+be collected less than one polling interval and less than 30 seconds apart.
+
+Units, decoded states and derived `capacity_bytes` appear only when
+observation-time provenance proves native scale without delta transformation
+(for `capacity_bytes`, on both the volume count and its matching allocation
+unit). Current `device_snmp_facts` snapshots do not record observation-time
+`scale` or `delta` provenance, so numeric readings from snapshot facts are
+shown raw with `unit`, `state` and `capacity_bytes` set to `null` rather than
+inferred from mutable profile configuration or OID matches.
 
 The timestamp shows when the agent collected the value. A value is stale
 after two intervals of the source profile. A disabled profile or
@@ -124,10 +131,11 @@ observations in `data`. The API and both CLIs accept pages 1 through 100000
 and default to page 1. Advance the page while `pagination.has_more` is true.
 Use `oid` for the full instance, `base_oid` for its normalized object and
 `oid_index` for the row. When present, `value` and derived `capacity_bytes`
-are strings to preserve large integers. Use `data_type` to distinguish
-numeric readings from text such as `"001"`. Treat missing metadata as
-unknown. If `state` is null, check `value` for an unrecognized code.
-The `snmp.read` scope grants
+are strings to preserve large integers. Use `data_type` to distinguish numeric readings from text such as `"001"`.
+Treat missing metadata as unknown. When `unit`, `state` or `capacity_bytes`
+is `null`, read `value` directly: current `device_snmp_facts` snapshots lack
+`scale` and `delta` provenance, so numeric interpretations are omitted until
+observation-time provenance is recorded. The `snmp.read` scope grants
 access only to this read route and cannot start a walk or change a profile.
 
 ## Embedded Agent SNMP
