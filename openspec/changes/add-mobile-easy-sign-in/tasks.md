@@ -1,6 +1,6 @@
 ## 1. Confirm the boundaries
 
-- [ ] 1.1 Record the operator's choices in the proposal and reconcile any deferred sections before implementation.
+- [x] 1.1 Record the operator's choices in the proposal and reconcile any deferred sections before implementation.
 - [ ] 1.2 Confirm dependency, license, platform and distribution support for offline QR rendering and scanning and maintained WebAuthn verification. Use the repository dependency workflow for approved additions.
 - [ ] 1.3 Register the selected mobile actions in the parity manifest with tracked work and follow the platform feature rules. Use only invented shared scenarios. Keep unreleased actions planned until both platforms have test evidence.
 
@@ -12,7 +12,7 @@
 - [ ] 2.4 Route the confirmed address through discovery and browser authorization. Test scanner lifecycle, input rejection, app lock, saved servers, account switching, state mismatch, cancellation, consent and secure storage in Flutter and shared scenarios.
 - [ ] 2.5 Verify trusted private HTTPS, untrusted connections, IP addresses, installation prefixes and SSO with synthetic test installations. Confirm the scanner makes no request before confirmation.
 
-## 3. Add local passkeys if approved
+## 3. Add local passkeys
 
 - [ ] 3.1 Add the default-off authentication setting, Ash credential resource, challenge state, expiry cleanup and migrations in Core. Add ownership and admin policies and test atomic completion across replicas.
 - [ ] 3.2 Carry the authentication method through Identity, events, browser claims, OAuth approval, code exchange, refresh, session limits and device displays. Test existing password, SSO, gateway, CLI and MCP flows before enabling writes.
@@ -21,7 +21,7 @@
 - [ ] 3.5 Integrate browser enrollment and sign-in with the selected library. Test fresh password proof, exact origin, user verification, replay, expiry, concurrent account changes, CSRF, rate limits, audit redaction and accessible fallback.
 - [ ] 3.6 Exercise browser sign-in with ordinary web and Flutter clients. Verify consent on every mobile authorization, grant isolation, limits, refresh, revocation, password reset and unchanged provider-controlled authentication.
 
-## 4. Add dashboard link copying if approved
+## 4. Add dashboard link copying
 
 - [ ] 4.1 Offer Copy link for valid dashboard web destinations without affecting native rendering or the existing browser option.
 - [ ] 4.2 Test folder context, unsupported views, off-site paths, unknown query parameters, installation changes and links without authentication material.

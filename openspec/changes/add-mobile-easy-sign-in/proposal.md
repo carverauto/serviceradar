@@ -25,11 +25,11 @@ A dashboard that needs a browser should also be easy to send to a computer.
   web destinations so a person can open them on a computer. A browser may
   require its own login. The link carries no mobile credentials.
 
-## Decisions for the operator
+## Approved decisions
 
-Approval is pending. The following choices are independent.
+On 2026-12-30 the operator approved all four choices for implementation.
 
-1. **QR scope** - Approve address entry only, with the usual mobile
+1. **QR scope** - Use address entry only, with the usual mobile
    browser and consent. A person without a passkey, password manager or SSO
    session may still need to type a password. Signing in solely by approving
    the phone on another computer would require a separate grant proposal.
@@ -43,8 +43,8 @@ Approval is pending. The following choices are independent.
 4. **Dashboard links** - Add copying as a choice and preserve explicit web
    navigation. The app never transfers its session to the browser.
 
-The address shortcut and dashboard action can ship independently. If
-passkeys are deferred, the shortcut still works with existing login methods.
+The address shortcut and dashboard action can ship independently. The
+shortcut also works when a deployment leaves passkeys disabled.
 
 ## Impact
 
