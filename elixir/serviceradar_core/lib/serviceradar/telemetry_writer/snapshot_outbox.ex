@@ -41,7 +41,8 @@ defmodule ServiceRadar.TelemetryWriter.QueueRuleSnapshot do
   def change(changeset, _opts, _context) do
     Ash.Changeset.after_action(changeset, fn _, rule ->
       if refresh?(rule) or refresh?(changeset.data) do
-        job = SnapshotOutbox.new(%{resource: inspect(changeset.resource), id: rule.id})
+        record_id = Map.get(rule, :id) || Map.get(rule, :key)
+        job = SnapshotOutbox.new(%{resource: inspect(changeset.resource), id: record_id})
 
         with {:ok, _} <- ServiceRadar.Repo.insert(job, prefix: "platform") do
           {:ok, rule}

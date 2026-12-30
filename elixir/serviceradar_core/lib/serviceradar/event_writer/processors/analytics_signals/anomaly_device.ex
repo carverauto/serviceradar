@@ -18,7 +18,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyDevice do
   defp anomaly_detection_interface_label(payload) do
     target_device_ip = anomaly_detection_target_device_ip(payload)
     if_index = anomaly_detection_if_index(payload)
-    interface_name = get_in(payload, ["anomaly", "interface_name"])
+    interface_name = anomaly_detection_interface_name(payload)
 
     [target_device_ip, interface_name, if_index_label(if_index)]
     |> Enum.reject(&is_nil/1)
@@ -93,20 +93,83 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyDevice do
   # `DeviceCorrelation.resolve/1` is cache-backed (one DB lookup per device per
   # burst) and fail-open (returns nil on miss or error), so on a miss we fall back
   # to the raw id label exactly as before — re-key is additive, never lossy.
+  def anomaly_detection_interface_name(payload) do
+    source_identity = get_in(payload, ["source_identity"]) || %{}
+    source_tags = source_identity["tags"] || %{}
+    anomaly_tags = get_in(payload, ["anomaly", "tags"]) || %{}
+
+    Fields.first_non_blank([
+      get_in(payload, ["anomaly", "interface_name"]),
+      source_identity["interface_name"],
+      source_tags["interface"],
+      anomaly_tags["interface"],
+      payload["interface_name"]
+    ])
+  end
+
+  @doc """
+  Resolves `{interface_uid, if_index}` for a gNMI finding whose wire `if_index`
+  is absent (`0` or `nil`) and whose `interface_name` is present.
+
+  Used strictly for episode grouping; never mutates `source_identity.if_index`.
+  """
+  @spec resolve_gnmi_interface(String.t() | nil, map()) ::
+          %{interface_uid: String.t(), if_index: pos_integer() | nil} | nil
+  def resolve_gnmi_interface(device_uid, payload)
+      when is_binary(device_uid) and device_uid != "" and is_map(payload) do
+    metric_class = anomaly_detection_metric_class(payload)
+    if_name = anomaly_detection_interface_name(payload)
+
+    cond do
+      not gnmi_metric_class?(metric_class) -> nil
+      not is_nil(anomaly_detection_if_index(payload)) -> nil
+      is_nil(if_name) -> nil
+      true -> DeviceCorrelation.resolve_interface_by_name(device_uid, if_name)
+    end
+  end
+
+  def resolve_gnmi_interface(_device_uid, _payload), do: nil
+
   def anomaly_detection_device_uid(payload) do
     raw = anomaly_detection_raw_device_uid(payload)
     target_device_ip = anomaly_detection_target_device_ip(payload)
-    metric_class = get_in(payload, ["anomaly", "metric_class"])
+    metric_class = anomaly_detection_metric_class(payload)
 
-    if snmp_metric_class?(metric_class) do
-      resolve_snmp_anomaly_device_uid(payload, target_device_ip)
-    else
-      case DeviceCorrelation.resolve(
-             anomaly_detection_correlation_candidate(payload, raw, target_device_ip)
-           ) do
-        uid when is_binary(uid) and uid != "" -> uid
-        _ -> raw
-      end
+    cond do
+      gnmi_metric_class?(metric_class) ->
+        resolve_gnmi_anomaly_device_uid(payload, raw)
+
+      snmp_metric_class?(metric_class) ->
+        resolve_snmp_anomaly_device_uid(payload, target_device_ip)
+
+      true ->
+        case DeviceCorrelation.resolve(
+               anomaly_detection_correlation_candidate(payload, raw, target_device_ip)
+             ) do
+          uid when is_binary(uid) and uid != "" -> uid
+          _ -> raw
+        end
+    end
+  end
+
+  defp resolve_gnmi_anomaly_device_uid(payload, raw) do
+    source_identity = get_in(payload, ["source_identity"]) || %{}
+
+    device_id =
+      Fields.first_non_blank([
+        source_identity["device_id"],
+        payload["device_id"],
+        payload["deviceId"],
+        raw
+      ])
+
+    case device_id &&
+           DeviceCorrelation.resolve(%{
+             device_uid: device_id,
+             partition: anomaly_detection_partition(payload)
+           }) do
+      uid when is_binary(uid) and uid != "" -> uid
+      _ -> device_id
     end
   end
 
@@ -248,6 +311,19 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyDevice do
       source_identity["partition_id"]
     ])
   end
+
+  defp anomaly_detection_metric_class(payload) do
+    Fields.first_non_blank([
+      get_in(payload, ["anomaly", "metric_class"]),
+      get_in(payload, ["source_identity", "metric_class"])
+    ])
+  end
+
+  defp gnmi_metric_class?(metric_class) when is_binary(metric_class) do
+    metric_class == "gnmi" or String.starts_with?(metric_class, "gnmi.")
+  end
+
+  defp gnmi_metric_class?(_metric_class), do: false
 
   defp snmp_metric_class?(metric_class) when is_binary(metric_class) do
     metric_class == "snmp" or String.starts_with?(metric_class, "snmp.")

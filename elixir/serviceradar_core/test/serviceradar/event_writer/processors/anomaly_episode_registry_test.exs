@@ -336,6 +336,321 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryTest do
     assert attrs.last_transition == "open"
   end
 
+  describe "gNMI jetstream detectors and SNMP+gNMI dual-source deduplication" do
+    test "maps jetstream-spike and jetstream-drift verdict sources to canonical detectors" do
+      assert AnomalyEpisodeRegistry.episode_detector(
+               %{"verdict_source" => "jetstream-spike"},
+               %{},
+               %{},
+               %{}
+             ) == "spike"
+
+      assert AnomalyEpisodeRegistry.episode_detector(
+               %{"verdict_source" => "jetstream-drift"},
+               %{},
+               %{},
+               %{}
+             ) == "drift"
+
+      assert AnomalyEpisodeRegistry.episode_detector(
+               %{"detector_method" => "rolling_robust_zscore"},
+               %{},
+               %{},
+               %{}
+             ) == "spike"
+
+      assert AnomalyEpisodeRegistry.episode_detector(
+               %{"verdict_source" => "edge-spike"},
+               %{},
+               %{},
+               %{}
+             ) == "spike"
+
+      assert AnomalyEpisodeRegistry.episode_detector(
+               %{"verdict_source" => "edge-drift"},
+               %{},
+               %{},
+               %{}
+             ) == "drift"
+
+      assert AnomalyEpisodeRegistry.episode_detector(
+               %{"verdict_source" => "central-seasonal"},
+               %{},
+               %{},
+               %{}
+             ) == "central_seasonal"
+    end
+
+    test "normalizes SNMP and gNMI interface counter names into matching metric families" do
+      assert AnomalyEpisodeRegistry.interface_metric_family(
+               "gnmi",
+               "gnmi.interface.in_octets"
+             ) == "in_octets"
+
+      assert AnomalyEpisodeRegistry.interface_metric_family(
+               "snmp.interface",
+               "ifHCInOctets"
+             ) == "in_octets"
+
+      assert AnomalyEpisodeRegistry.interface_metric_family(
+               "gnmi",
+               "gnmi.interface.out_octets"
+             ) == "out_octets"
+
+      assert AnomalyEpisodeRegistry.interface_metric_family(
+               "snmp.interface",
+               "ifHCOutOctets"
+             ) == "out_octets"
+
+      assert AnomalyEpisodeRegistry.interface_metric_family(
+               "gnmi",
+               "gnmi.interface.in_errors"
+             ) == "in_errors"
+
+      assert AnomalyEpisodeRegistry.interface_metric_family("snmp", "ifInErrors") == "in_errors"
+
+      assert AnomalyEpisodeRegistry.interface_metric_family(
+               "gnmi",
+               "gnmi.interface.fcs_errors"
+             ) == "fcs_errors"
+
+      assert AnomalyEpisodeRegistry.interface_metric_family(
+               "sysmon.cpu",
+               "cpu.usage_percent"
+             ) == nil
+    end
+
+    test "projects distinct producer keys and interface correlation params for gNMI vs SNMP" do
+      gnmi_row =
+        gnmi_anomaly_row("anomaly_open",
+          device_uid: "sr:switch-core-01",
+          interface_name: "Ethernet1/1",
+          interface_uid: "ifindex:101",
+          if_index: 101,
+          verdict_source: "jetstream-spike"
+        )
+
+      snmp_row =
+        snmp_anomaly_row("anomaly_open",
+          device_uid: "sr:switch-core-01",
+          agent_id: "agent-edge-01",
+          if_index: 101,
+          target_device_ip: "192.0.2.10"
+        )
+
+      assert {:ok, gnmi_attrs} = AnomalyEpisodeRegistry.episode_projection(gnmi_row)
+      assert gnmi_attrs.detector == "spike"
+      assert gnmi_attrs.producer_uid == "gnmi:sr:switch-core-01"
+      assert gnmi_attrs.interface_uid == "ifindex:101"
+      assert gnmi_attrs.if_name == "Ethernet1/1"
+      assert gnmi_attrs.if_index == 101
+      assert gnmi_attrs.metric_family == "in_octets"
+
+      assert {:ok, snmp_attrs} = AnomalyEpisodeRegistry.episode_projection(snmp_row)
+      assert snmp_attrs.detector == "spike"
+      assert snmp_attrs.producer_uid == "agent-edge-01"
+      assert snmp_attrs.if_index == 101
+      assert snmp_attrs.metric_family == "in_octets"
+      refute gnmi_attrs.producer_uid == snmp_attrs.producer_uid
+
+      assert [_] = AnomalyEpisodeRegistry.transition_rows([gnmi_row], RepoStub)
+      assert_receive {:episode_upsert, params}
+      assert Enum.at(params, 7) == "spike"
+      assert Enum.at(params, 21) == "gnmi:sr:switch-core-01"
+      assert Enum.at(params, 25) == "ifindex:101"
+      assert Enum.at(params, 26) == "in_octets"
+      assert Enum.at(params, 27) == "Ethernet1/1"
+    end
+
+    test "unresolved gNMI if_name leaves interface correlation params nil for safe fallback" do
+      gnmi_row =
+        gnmi_anomaly_row("anomaly_open",
+          device_uid: "sr:switch-core-01",
+          interface_name: "Ethernet1/1",
+          interface_uid: nil,
+          if_index: nil,
+          verdict_source: "jetstream-drift"
+        )
+
+      assert {:ok, attrs} = AnomalyEpisodeRegistry.episode_projection(gnmi_row)
+      assert attrs.detector == "drift"
+      assert attrs.producer_uid == "gnmi:sr:switch-core-01"
+      assert attrs.interface_uid == nil
+      assert attrs.if_index == nil
+      assert attrs.if_name == "Ethernet1/1"
+      assert attrs.metric_family == "in_octets"
+
+      assert [_] = AnomalyEpisodeRegistry.transition_rows([gnmi_row], RepoStub)
+      assert_receive {:episode_upsert, params}
+      assert Enum.at(params, 5) == nil
+      assert Enum.at(params, 25) == nil
+      assert Enum.at(params, 26) == "in_octets"
+      assert Enum.at(params, 27) == "Ethernet1/1"
+    end
+
+    test "upsert SQL matches open SNMP+gNMI episodes by interface correlation and enforces fresh gNMI precedence" do
+      sql = AnomalyEpisodeRegistry.upsert_sql()
+
+      assert sql =~ "last_payload #>> '{episode_registry,interface_uid}' = $26::text"
+      assert sql =~ "last_payload #>> '{episode_registry,metric_family}' = $27::text"
+      assert sql =~ "($6::bigint IS NOT NULL AND if_index IS NOT NULL AND if_index = $6::bigint)"
+      assert sql =~ "snmp_folded_under_fresh_gnmi"
+      assert sql =~ "$22::text NOT LIKE 'gnmi:%'"
+      assert sql =~ "producer.key LIKE 'gnmi:%'"
+      assert sql =~ "producer.state ->> 'status' = 'open'"
+      assert sql =~ "make_interval(secs => $24::integer)"
+
+      assert sql =~
+               "WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.severity_id"
+
+      assert sql =~
+               "WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.last_transition"
+
+      assert sql =~
+               "WHERE NOT COALESCE((SELECT snmp_folded_under_fresh_gnmi FROM aggregate), false)"
+    end
+  end
+
+  defp gnmi_anomaly_row(state, opts) do
+    device_uid = Keyword.fetch!(opts, :device_uid)
+    interface_name = Keyword.fetch!(opts, :interface_name)
+    interface_uid = Keyword.get(opts, :interface_uid)
+    if_index = Keyword.get(opts, :if_index)
+    verdict_source = Keyword.get(opts, :verdict_source, "jetstream-spike")
+    severity_id = Keyword.get(opts, :severity_id, 4)
+
+    series_key =
+      "v2|partition=64656661756c74|identity=#{Base.encode16(device_uid, case: :lower)}|metric=676e6d692e696e746572666163652e696e5f6f6374657473|tag_696e74657266616365=#{Base.encode16(interface_name, case: :lower)}"
+
+    finding_uid =
+      "finding-#{verdict_source}-#{device_uid}-#{interface_name}-#{System.unique_integer([:positive])}"
+
+    payload = %{
+      "event_id" => "gnmi-episode-#{state}-#{System.unique_integer([:positive])}",
+      "signal_type" => "prediction",
+      "event_type" => "anomaly",
+      "class_uid" => 2004,
+      "timestamp" => "2026-12-30T09:00:00Z",
+      "severity_id" => severity_id,
+      "device_id" => device_uid,
+      "collector" => "anomaly_scorer",
+      "verdict_source" => verdict_source,
+      "detector_method" =>
+        if(verdict_source == "jetstream-drift", do: "cusum_drift", else: "rolling_robust_zscore"),
+      "source_identity" => %{
+        "metric_class" => "gnmi",
+        "metric_name" => "gnmi.interface.in_octets",
+        "device_id" => device_uid,
+        "partition" => "default",
+        "if_index" => 0,
+        "interface_name" => interface_name,
+        "tags" => %{"interface" => interface_name}
+      },
+      "anomaly" => %{
+        "series_key" => series_key,
+        "metric_class" => "gnmi",
+        "metric_name" => "gnmi.interface.in_octets",
+        "interface_name" => interface_name,
+        "state" => state,
+        "score" => 5.1,
+        "episode_started_at_unix_nano" => 1_812_456_000_000_000_000
+      }
+    }
+
+    service_radar =
+      %{
+        "finding_uid" => finding_uid,
+        "device_uid" => device_uid,
+        "series_key" => series_key,
+        "metric_class" => "gnmi",
+        "metric_name" => "gnmi.interface.in_octets",
+        "verdict_source" => verdict_source,
+        "interface_name" => interface_name
+      }
+      |> then(fn map ->
+        if interface_uid, do: Map.put(map, "interface_uid", interface_uid), else: map
+      end)
+      |> then(fn map ->
+        if if_index, do: Map.put(map, "if_index", if_index), else: map
+      end)
+
+    %{
+      id: Ecto.UUID.dump!(Ecto.UUID.generate()),
+      time: ~U[2026-12-30 09:00:00Z],
+      class_uid: 2004,
+      severity_id: severity_id,
+      device: %{"uid" => device_uid},
+      metadata: %{
+        "event_type" => "anomaly",
+        "service_radar" => service_radar
+      },
+      unmapped: payload
+    }
+  end
+
+  defp snmp_anomaly_row(state, opts) do
+    device_uid = Keyword.fetch!(opts, :device_uid)
+    agent_id = Keyword.fetch!(opts, :agent_id)
+    if_index = Keyword.fetch!(opts, :if_index)
+    target_ip = Keyword.fetch!(opts, :target_device_ip)
+    severity_id = Keyword.get(opts, :severity_id, 4)
+
+    series_key =
+      "v2|partition=64656661756c74|identity=#{Base.encode16(target_ip, case: :lower)}|metric=69664843496e4f6374657473|if_index=#{Base.encode16(Integer.to_string(if_index), case: :lower)}"
+
+    finding_uid = "finding-snmp-#{device_uid}-#{if_index}-#{System.unique_integer([:positive])}"
+
+    payload = %{
+      "event_id" => "snmp-episode-#{state}-#{System.unique_integer([:positive])}",
+      "signal_type" => "prediction",
+      "event_type" => "anomaly",
+      "class_uid" => 2004,
+      "timestamp" => "2026-12-30T09:00:00Z",
+      "severity_id" => severity_id,
+      "device_uid" => device_uid,
+      "agent_id" => agent_id,
+      "target_device_ip" => target_ip,
+      "verdict_source" => "edge-spike",
+      "source_identity" => %{
+        "agent_id" => agent_id,
+        "metric_class" => "snmp.interface",
+        "metric_name" => "ifHCInOctets",
+        "if_index" => if_index,
+        "target_device_ip" => target_ip
+      },
+      "anomaly" => %{
+        "series_key" => series_key,
+        "metric_class" => "snmp.interface",
+        "metric_name" => "ifHCInOctets",
+        "if_index" => if_index,
+        "state" => state,
+        "score" => 4.2,
+        "episode_started_at_unix_nano" => 1_812_456_000_000_000_000
+      }
+    }
+
+    %{
+      id: Ecto.UUID.dump!(Ecto.UUID.generate()),
+      time: ~U[2026-12-30 09:00:00Z],
+      class_uid: 2004,
+      severity_id: severity_id,
+      device: %{"uid" => device_uid},
+      metadata: %{
+        "event_type" => "anomaly",
+        "service_radar" => %{
+          "finding_uid" => finding_uid,
+          "device_uid" => device_uid,
+          "series_key" => series_key,
+          "metric_class" => "snmp.interface",
+          "metric_name" => "ifHCInOctets",
+          "if_index" => if_index,
+          "verdict_source" => "edge-spike"
+        }
+      },
+      unmapped: payload
+    }
+  end
+
   defp anomaly_row(state, opts) do
     severity_id = Keyword.get(opts, :severity_id, 4)
     producer_version = Keyword.get(opts, :producer_version)

@@ -8,11 +8,26 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
   family instead of overwriting it with an empty or default snapshot.
   """
 
+  alias ServiceRadar.Observability.AnomalyDetectionConfig
   alias ServiceRadar.Observability.Zen.RuleBundle
   alias ServiceRadar.Repo
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.SnapshotPublisher
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.EnrichmentLoaders
+
+  @anomaly_config_sql """
+  SELECT
+    n_sigma,
+    window_size,
+    min_samples,
+    confirm_slots,
+    COALESCE(metric_class_overrides, '{}'::jsonb) AS metric_class_overrides,
+    COALESCE(metric_denylist, ARRAY[]::text[]) AS metric_denylist,
+    COALESCE(emission, '{}'::jsonb) AS emission
+  FROM platform.anomaly_detection_configs
+  WHERE key = 'default'
+  LIMIT 1
+  """
 
   @stateful_rules_sql """
   SELECT
@@ -70,6 +85,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
 
     if is_function(query_fun, 2) or Process.whereis(Repo) do
       settings_loader = Keyword.get(opts, :settings_loader, &Settings.get_settings/0)
+      anomaly_config_loader = Keyword.get(opts, :anomaly_config_loader)
 
       flow_rules_fun =
         Keyword.get(opts, :flow_app_rules_fun, &EnrichmentLoaders.default_flow_app_rules/0)
@@ -95,7 +111,8 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
         "flow_app_rules" => EnrichmentLoaders.load_flow_app_rules(flow_rules_fun),
         "network_tries" => network_tries_result,
         "axis_mqtt" => EnrichmentLoaders.load_axis_mqtt(&query_maps/2, q),
-        "edge_grants" => EnrichmentLoaders.load_edge_grants(&query_maps/2, q)
+        "edge_grants" => EnrichmentLoaders.load_edge_grants(&query_maps/2, q),
+        "anomaly_config" => load_anomaly_config(anomaly_config_loader, q)
       }
 
       {:ok, %{results: results, settings: settings_struct, enrichment_cache: enrichment_cache}}
@@ -118,6 +135,35 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorker.Loaders do
     error -> {{:error, error}, nil}
   catch
     :exit, reason -> {{:error, reason}, nil}
+  end
+
+  defp load_anomaly_config(loader, _q) when is_function(loader, 0) do
+    case loader.() do
+      {:ok, nil} ->
+        {:ok, SnapshotPublisher.encode_anomaly_config_snapshot(%AnomalyDetectionConfig{})}
+
+      {:ok, config} when is_map(config) ->
+        {:ok, SnapshotPublisher.encode_anomaly_config_snapshot(config)}
+
+      {:error, _} = error ->
+        error
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  defp load_anomaly_config(_loader, q) do
+    with {:ok, rows} <- query_maps(q, @anomaly_config_sql) do
+      config =
+        case rows do
+          [row | _] -> row
+          [] -> %AnomalyDetectionConfig{}
+        end
+
+      {:ok, SnapshotPublisher.encode_anomaly_config_snapshot(config)}
+    end
   end
 
   defp load_rule_set(q, revision) do

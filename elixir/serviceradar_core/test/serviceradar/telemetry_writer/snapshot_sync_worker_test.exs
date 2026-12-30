@@ -110,6 +110,73 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
 
       assert [%{"revocation_id" => "rev-1", "reason" => "certificate_revoked"}] =
                grants["revoked_intervals"]
+
+      anomaly_config = decode_ok(results["anomaly_config"])
+      assert anomaly_config["n_sigma"] == 3.5
+      assert anomaly_config["window_size"] == 300
+      assert anomaly_config["min_samples"] == 30
+      assert anomaly_config["confirm_slots"] == 5
+
+      assert anomaly_config["metric_class_overrides"]["interface"] == %{
+               "drift_mode" => "deseasonalized_only"
+             }
+
+      assert anomaly_config["metric_class_overrides"]["disk"] == %{"drift_mode" => "off"}
+      assert anomaly_config["metric_denylist"] == ["cpu.frequency_hz"]
+      assert anomaly_config["emission"]["cooldown_secs"] == 300
+      refute Map.has_key?(anomaly_config, "evaluation_interval_ns")
+    end
+
+    test "encode_anomaly_config_snapshot normalizes legacy drift_mode booleans and optional evaluation_interval_ns" do
+      payload =
+        SnapshotPublisher.encode_anomaly_config_snapshot(
+          %{
+            n_sigma: 4.0,
+            window_size: 240,
+            min_samples: 24,
+            confirm_slots: 4,
+            metric_class_overrides: %{
+              interface: %{drift_mode: "deseasonalized_only", enabled: true},
+              disk: %{drift_mode: false},
+              icmp: %{drift_mode: true}
+            },
+            metric_denylist: ["  gnmi.interface.mtu ", "", "gnmi.interface.mtu"],
+            emission: %{cooldown_secs: 120, budget_per_tick: 50}
+          },
+          evaluation_interval_ns: 10_000_000_000
+        )
+
+      decoded = Jason.decode!(payload)
+      assert decoded["n_sigma"] == 4.0
+      assert decoded["window_size"] == 240
+      assert decoded["min_samples"] == 24
+      assert decoded["confirm_slots"] == 4
+      assert decoded["evaluation_interval_ns"] == 10_000_000_000
+
+      assert decoded["metric_class_overrides"]["interface"] == %{
+               "drift_mode" => "deseasonalized_only",
+               "enabled" => true
+             }
+
+      assert decoded["metric_class_overrides"]["disk"] == %{"drift_mode" => "off"}
+      assert decoded["metric_class_overrides"]["icmp"] == %{}
+      assert decoded["metric_denylist"] == ["gnmi.interface.mtu"]
+      assert decoded["emission"] == %{"cooldown_secs" => 120, "budget_per_tick" => 50}
+
+      assert {:ok, manifest} =
+               SnapshotPublisher.build_manifest("anomaly_config", 2, payload,
+                 published_at_ns: 1_700_000_000_000_000_000
+               )
+
+      assert manifest["name"] == "anomaly_config"
+      assert manifest["version"] == 2
+      assert manifest["sha256"] == SnapshotPublisher.sha256_hex(payload)
+      assert manifest["published_at_ns"] == 1_700_000_000_000_000_000
+      assert manifest["storage"]["kind"] == "kv"
+      assert manifest["storage"]["bucket"] == SnapshotPublisher.manifest_bucket()
+
+      assert manifest["storage"]["key"] ==
+               "anomaly_config.v2.#{SnapshotPublisher.sha256_hex(payload)}.payload"
     end
 
     test "device attribution UNIONs live primary IPs with confirmed/updated IP and interface_ip aliases and deduplicates trimmed rows" do
@@ -1256,6 +1323,27 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotSyncWorkerTest do
          %{
            columns: ~w(revocation_id agent_id partition spool_id start_ns end_ns reason),
            rows: [["rev-1", "agent-1", "example", "scope-1", 10, 20, "certificate_revoked"]]
+         }}
+
+      sql =~ "FROM platform.anomaly_detection_configs" ->
+        {:ok,
+         %{
+           columns:
+             ~w(n_sigma window_size min_samples confirm_slots metric_class_overrides metric_denylist emission),
+           rows: [
+             [
+               3.5,
+               300,
+               30,
+               5,
+               %{
+                 "interface" => %{"drift_mode" => "deseasonalized_only"},
+                 "disk" => %{"drift_mode" => false}
+               },
+               ["cpu.frequency_hz"],
+               %{"cooldown_secs" => 300, "budget_per_tick" => 100}
+             ]
+           ]
          }}
 
       true ->
