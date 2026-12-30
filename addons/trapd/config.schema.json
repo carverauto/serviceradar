@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SNMP Trap Receiver Add-on Configuration",
+  "description": "Operator configuration delivered over the Configure RPC and parsed by serviceradar-trapd-addon into a Config for serviceradar-trapd.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["listen_addr", "nats"],
+  "properties": {
+    "listen_addr": {
+      "type": "string",
+      "minLength": 1,
+      "description": "UDP socket address (host:port) for incoming SNMP traps and informs."
+    },
+    "partition": {
+      "type": "string",
+      "minLength": 1,
+      "default": "default",
+      "description": "Partition identifier embedded in trap subjects."
+    },
+    "instance_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional receiver instance identifier. Defaults to HOSTNAME or trapd."
+    },
+    "state_dir": {
+      "type": "string",
+      "minLength": 1,
+      "default": "/var/lib/serviceradar/trapd",
+      "description": "Directory for the durable disk spool and cached MIB catalogs."
+    },
+    "workers": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1,
+      "default": 1,
+      "description": "Receive worker count (must remain 1 until receive sockets enforce source affinity)."
+    },
+    "rcvbuf_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 8388608,
+      "description": "Requested UDP SO_RCVBUF size in bytes."
+    },
+    "spool_max_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 268435456,
+      "description": "Maximum disk spool size in bytes."
+    },
+    "spool_persistent": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether state_dir survives receiver replacement and may authorize inform replies."
+    },
+    "zstd_level": {
+      "type": "integer",
+      "default": 1,
+      "description": "Zstandard compression level for outbound OTLP trap batches."
+    },
+    "oversized_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 16384,
+      "description": "Byte threshold above which traps omit MIB enrichment."
+    },
+    "publish_timeout_ms": {
+      "type": "integer",
+      "minimum": 100,
+      "default": 5000,
+      "description": "Per-batch JetStream publish acknowledgement timeout in milliseconds."
+    },
+    "metrics_interval_secs": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 30,
+      "description": "Self-telemetry reporting interval in seconds."
+    },
+    "shipped_catalog_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path to a shipped compiled MIB catalog file."
+    },
+    "operator_object_bucket": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional NATS Object Store bucket holding operator MIB catalog layers."
+    },
+    "operator_kv_bucket": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional NATS KV bucket holding the active operator MIB catalog pointer."
+    },
+    "operator_kv_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional NATS KV key naming the active operator MIB catalog digest."
+    },
+    "nats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "description": "NATS server and JetStream connectivity settings.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(nats|tls)://",
+          "description": "NATS endpoint URL using nats:// or tls:// without embedded userinfo."
+        },
+        "stream": {
+          "type": "string",
+          "minLength": 1,
+          "default": "SNMP_TRAPS",
+          "description": "JetStream stream name for published trap batches."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Optional JetStream domain."
+        },
+        "creds_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional path to a NATS .creds file."
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional NATS mTLS settings. Provide either all three *_file paths OR all three inline *_pem fields (mixed or partial modes are rejected). Inline PEMs are materialized verbatim to mode-0600 temporary files for the active runtime only.",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "Path to the NATS CA certificate PEM file."
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "Path to the NATS client certificate PEM file."
+            },
+            "key_file": {
+              "type": "string",
+              "description": "Path to the NATS client private key PEM file."
+            },
+            "ca_pem": {
+              "type": "string",
+              "description": "Control-plane injected CA certificate PEM. Do not persist in an operator profile."
+            },
+            "cert_pem": {
+              "type": "string",
+              "description": "Control-plane injected client certificate PEM. Do not persist in an operator profile."
+            },
+            "key_pem": {
+              "type": "string",
+              "description": "Control-plane injected client private key PEM. Do not persist in an operator profile."
+            }
+          }
+        }
+      }
+    },
+    "grpc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["listen_addr"],
+      "description": "Optional mTLS gRPC health and agent status listener settings.",
+      "properties": {
+        "listen_addr": {
+          "type": "string",
+          "minLength": 1,
+          "description": "TCP socket address (host:port) for the mTLS gRPC listener."
+        },
+        "cert_dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base directory used to resolve relative TLS file paths."
+        },
+        "cert_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the server certificate PEM file."
+        },
+        "key_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the server private key PEM file."
+        },
+        "ca_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the CA certificate PEM file."
+        },
+        "client_ca_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional client CA certificate PEM file (defaults to ca_file)."
+        },
+        "cert_policy_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional managed certificate policy file path."
+        },
+        "cert_policy_local_leaf_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional local leaf certificate file path for managed certificate policy."
+        }
+      }
+    }
+  }
+}

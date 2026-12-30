@@ -133,6 +133,7 @@ sh_test(
         "$(rootpath //addons/gnmi-collector:addon.yaml)",
         "$(rootpath //addons/flow-collector:addon.yaml)",
         "$(rootpath //addons/bmp-collector:addon.yaml)",
+        "$(rootpath //addons/trapd:addon.yaml)",
     ],
     data = [
         "runfile_path.sh",
@@ -149,6 +150,7 @@ sh_test(
         "//addons/rust-sample-addon:addon.yaml",
         "//addons/sample-addon:addon.yaml",
         "//addons/scalibr-endpoint-inventory:addon.yaml",
+        "//addons/trapd:addon.yaml",
         "//addons/webhook:addon.yaml",
         "//addons/workload-identity:addon.yaml",
         "//go/tools/addon-manifest-validator",

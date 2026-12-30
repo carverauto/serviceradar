@@ -1,0 +1,46 @@
+# SNMP trap receiver native add-on manifest.
+#
+# Runs serviceradar-trapd as an unprivileged agent-sidecar go-plugin add-on so
+# edge receivers are delivered, configured, health-checked, and upgraded via
+# serviceradar-agent and Settings > Agents > Add-ons.
+#
+# id/version/capabilities match rust/trapd-addon/src/config.rs.
+id: trapd
+name: SNMP Trap Receiver
+version: 0.1.0
+description: >-
+  SNMP trap and inform receiver for edge sites. Ingests batched UDP traps,
+  spools batches to disk on transient backpressure, publishes compressed OTLP
+  trap batches to NATS JetStream, optionally hot-reloads operator MIB layers,
+  and optionally exposes mTLS gRPC health/status endpoints.
+
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: rust
+
+capabilities:
+  - trapd:v1
+
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+
+exec:
+  binary: serviceradar-trapd-addon
+  install_path: /usr/local/lib/serviceradar/bin
+
+resources:
+  cpu_max_percent: 200
+  memory_max_bytes: 536870912
+  memory_high_bytes: 402653184
+  tasks_max: 128
+  slice: serviceradar-addons.slice
+
+config_schema: config.schema.json

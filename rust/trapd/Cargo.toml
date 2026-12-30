@@ -6,6 +6,14 @@ authors = ["ServiceRadar Team"]
 edition = "2024"
 license = "Apache-2.0"
 
+[lib]
+name = "serviceradar_trapd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "serviceradar-trapd"
+path = "src/main.rs"
+
 [dependencies]
 jetstream-push = { path = "../jetstream-push" }
 serviceradar-cert-policy = { path = "../cert-policy" }

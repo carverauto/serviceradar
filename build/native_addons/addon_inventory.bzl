@@ -297,4 +297,23 @@ ADDON_BUNDLES = [
         ],
         "pushed_artifact_tarball": True,
     },
+    {
+        # Edge SNMP trap receiver add-on (trapd:v1). Runs serviceradar-trapd
+        # as an unprivileged agent-sidecar go-plugin binary packaged as a
+        # signed per-arch pushed-artifact bundle.
+        "name": "trapd_addon_bundle",
+        "addon_id": "trapd",
+        "repository_name": "serviceradar-addon-trapd",
+        "language": "rust",
+        "binary": "//rust/trapd-addon:serviceradar-trapd-addon",
+        "binary_name": "serviceradar-trapd-addon",
+        "platforms": [
+            ("linux", "amd64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/trapd:addon.yaml"),
+            ("config.schema.json", "//addons/trapd:config.schema.json"),
+        ],
+        "pushed_artifact_tarball": True,
+    },
 ]

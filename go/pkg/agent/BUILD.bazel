@@ -437,7 +437,8 @@ go_test(
 # and decoded with the real agent/add-on decoders by addon_config_contract_test.go
 # here and by the Rust contract tests in rust/anomaly-addon,
 # rust/bmp-collector-addon, rust/flow-collector-addon, rust/gnmi-addon,
-# rust/otel-addon and rust/workload-identity (via compile_data).
+# rust/otel-addon, rust/trapd-addon and rust/workload-identity
+# (via compile_data).
 filegroup(
     name = "addonconfig_contract_fixtures",
     srcs = glob(["testdata/addonconfig_contract/*.json"]),

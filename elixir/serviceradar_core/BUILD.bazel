@@ -1137,6 +1137,7 @@ _TEST_RUNTIME_DATA = glob(
     "//addons/otel-collector:otel_collector_manifest",
     "//addons/rdp-adapter:rdp_adapter_manifest",
     "//addons/scalibr-endpoint-inventory:scalibr_endpoint_inventory_manifest",
+    "//addons/trapd:trapd_manifest",
     "//addons/workload-identity:workload_identity_manifest",
     "//go/pkg/agent:addonconfig_contract_fixtures",
 ]
@@ -1391,6 +1392,7 @@ CORE_SRCS = [
     "//addons/netprobe:netprobe_manifest",
     "//addons/otel-collector:otel_collector_manifest",
     "//addons/scalibr-endpoint-inventory:scalibr_endpoint_inventory_manifest",
+    "//addons/trapd:trapd_manifest",
     "//addons/workload-identity:workload_identity_manifest",
     # Same reason, different consumer. ServiceRadar.Plugins.AddonConfigContractFixtures
     # pins @repo_root Path.expand("../../../../..", __DIR__) at compile time, so under

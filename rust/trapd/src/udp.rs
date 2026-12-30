@@ -126,7 +126,8 @@ impl UdpBatchReceiver {
                 fd,
                 msgs.as_mut_ptr(),
                 RECV_BATCH_LEN as libc::c_uint,
-                libc::MSG_TRUNC,
+                // musl types recvmmsg's flags as c_uint while glibc uses c_int.
+                libc::MSG_TRUNC as _,
                 &mut timeout,
             )
         };

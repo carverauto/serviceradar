@@ -1,6 +1,7 @@
 load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -33,31 +34,56 @@ cargo_build_script(
     deps = ["@crates//:tonic-prost-build"],
 )
 
-rust_binary(
-    name = "trapd",
-    srcs = glob(["src/**/*.rs"]),
-    crate_root = "src/main.rs",
+_LOCAL_DEPS = [
+    ":build_script",
+    "//rust/cert-policy:cert_policy",
+    "//rust/config-bootstrap:config_bootstrap",
+    "//rust/jetstream-push:jetstream_push",
+    "//rust/kvutil",
+    "//rust/snmp-mib:snmp_mib",
+    "//rust/snmp-trap:snmp_trap",
+]
+
+rust_library(
+    name = "serviceradar_trapd",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_name = "serviceradar_trapd",
+    crate_root = "src/lib.rs",
     deps = all_crate_deps(
         cargo_only = True,
         normal = True,
-    ) + [
-        "//rust/cert-policy:cert_policy",
-        ":build_script",
-        "//rust/config-bootstrap:config_bootstrap",
-        "//rust/jetstream-push:jetstream_push",
-        "//rust/kvutil",
-        "//rust/snmp-mib:snmp_mib",
-        "//rust/snmp-trap:snmp_trap",
-    ],
+    ) + _LOCAL_DEPS,
+)
+
+rust_binary(
+    name = "trapd",
+    srcs = ["src/main.rs"],
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_trapd"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + _LOCAL_DEPS,
 )
 
 rust_test(
     name = "trapd_test",
-    crate = ":trapd",
+    crate = ":serviceradar_trapd",
     env = {
         "HEGEL_DEFAULT_PROFILE": "ci",
         "HEGEL_TEST_CASES": "1000",
     },
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
+    name = "trapd_bin_test",
+    crate = ":trapd",
     deps = all_crate_deps(
         cargo_only = True,
         normal_dev = True,
@@ -99,7 +125,7 @@ rust_test(
         "--nocapture",
         "bench_trap_spool",
     ],
-    crate = ":trapd",
+    crate = ":serviceradar_trapd",
     tags = ["benchmark"],
     deps = all_crate_deps(
         cargo_only = True,

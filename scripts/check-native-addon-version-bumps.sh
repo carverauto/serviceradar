@@ -109,6 +109,7 @@ otel-collector
 gnmi-collector
 flow-collector
 bmp-collector
+trapd
 EOF
 }
 
@@ -128,6 +129,7 @@ manifest_path() {
     gnmi-collector) echo "addons/gnmi-collector/addon.yaml" ;;
     flow-collector) echo "addons/flow-collector/addon.yaml" ;;
     bmp-collector) echo "addons/bmp-collector/addon.yaml" ;;
+    trapd) echo "addons/trapd/addon.yaml" ;;
     *) return 1 ;;
   esac
 }
@@ -264,6 +266,15 @@ path_belongs_to_addon() {
       # along with rust/jetstream-push and rust/cert-policy.
       case "${path}" in
         addons/bmp-collector/*|rust/bmp-collector-addon/*|rust/bmp-collector/*|rust/addon-sdk/*) return 0 ;;
+        rust/jetstream-push/src/*.rs|rust/jetstream-push/BUILD.bazel|rust/jetstream-push/Cargo.toml) return 0 ;;
+        rust/cert-policy/src/*.rs|rust/cert-policy/BUILD.bazel|rust/cert-policy/Cargo.toml) return 0 ;;
+      esac
+      ;;
+    trapd)
+      # rust/trapd and rust/addon-sdk are compiled INTO this binary, along
+      # with rust/jetstream-push and rust/cert-policy.
+      case "${path}" in
+        addons/trapd/*|rust/trapd-addon/*|rust/trapd/*|rust/addon-sdk/*) return 0 ;;
         rust/jetstream-push/src/*.rs|rust/jetstream-push/BUILD.bazel|rust/jetstream-push/Cargo.toml) return 0 ;;
         rust/cert-policy/src/*.rs|rust/cert-policy/BUILD.bazel|rust/cert-policy/Cargo.toml) return 0 ;;
       esac

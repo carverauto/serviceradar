@@ -86,7 +86,10 @@ impl AgentService for TrapdAgentService {
     }
 }
 
-pub(crate) async fn start_grpc_server(cfg: Config) -> Result<()> {
+pub(crate) async fn start_grpc_server_with_shutdown(
+    cfg: Config,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     let addr: std::net::SocketAddr = match cfg.grpc_listen_addr {
         Some(ref a) => a.parse()?,
         None => return Ok(()),
@@ -109,14 +112,14 @@ pub(crate) async fn start_grpc_server(cfg: Config) -> Result<()> {
                 .bind(addr)
                 .await
                 .map_err(anyhow::Error::from_boxed)?;
-                return serve_with_tls(addr, None, Some(incoming)).await;
+                return serve_with_tls(addr, None, Some(incoming), shutdown_rx).await;
             }
             let cert = fs::read(&cert_path)?;
             let key = fs::read(&key_path)?;
             let identity = Identity::from_pem(cert, key);
             let ca = Certificate::from_pem(fs::read(&ca_path)?);
             let tls = ServerTlsConfig::new().identity(identity).client_ca_root(ca);
-            serve_with_tls(addr, Some(tls), None).await
+            serve_with_tls(addr, Some(tls), None, shutdown_rx).await
         }
     }
 }
@@ -164,6 +167,7 @@ async fn serve_with_tls(
     addr: SocketAddr,
     tls: Option<ServerTlsConfig>,
     incoming: Option<serviceradar_cert_policy::server::Incoming>,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let service = TrapdAgentService;
     let (health_reporter, health_service) = health_reporter();
@@ -183,9 +187,14 @@ async fn serve_with_tls(
         .add_service(health_service)
         .add_service(AgentServiceServer::new(service))
         .add_service(reflection_service);
+    let shutdown = async move { crate::wait_for_shutdown(&mut shutdown_rx).await };
     match incoming {
-        Some(incoming) => router.serve_with_incoming(incoming).await,
-        None => router.serve(addr).await,
+        Some(incoming) => {
+            router
+                .serve_with_incoming_shutdown(incoming, shutdown)
+                .await
+        }
+        None => router.serve_with_shutdown(addr, shutdown).await,
     }
     .context("trapd gRPC server failed")
 }
