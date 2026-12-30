@@ -196,12 +196,28 @@ class AppSession {
           this.problem = problem.wireName;
           return;
         case DiscoveryParseSuccess(:final info):
+          if (!info.signIn.available) {
+            screen = 'connect';
+            problem = ConnectionProblem.signInUnavailable.wireName;
+            return;
+          }
           _discovery = info;
-          final record = await _store.upsertInstallation(
-            serverAddress: serverAddress,
-          );
+          final record =
+              _savedInstallations
+                  .where(
+                    (r) =>
+                        ServiceRadarApi.normalizeServerAddress(
+                          r.serverAddress,
+                        ) ==
+                        baseUri,
+                  )
+                  .firstOrNull ??
+              InstallationRecord(
+                id: generateUuidV4(),
+                serverAddress: serverAddress,
+                displayName: baseUri.host,
+              );
           _activeInstallation = record;
-          _savedInstallations = await _store.loadInstallations();
           _signedIn = await _store.loadTokens(record.id) != null;
           screen = _signedIn ? 'ready' : 'sign_in';
           notice = null;
@@ -279,6 +295,12 @@ class AppSession {
         code: pending.code,
         pkce: pending.pkce,
       );
+      await _store.upsertInstallation(
+        id: pending.installation.id,
+        serverAddress: pending.installation.serverAddress,
+        displayName: pending.installation.displayName,
+      );
+      _savedInstallations = await _store.loadInstallations();
       _signedIn = true;
       _codeExchangeFailed = false;
       notice = null;

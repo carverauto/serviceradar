@@ -152,7 +152,8 @@ class AppModel(
 
     /** Makes an installation the active one and shows it. */
     fun open(id: UUID) {
-        val installation = saved(id) ?: return
+        if (!isStarted || id in removing.value) return
+        val installation = saved(id) ?: connections.known(id) ?: return
         begin(AppState.Loading(installation)) {
             activate(id)
             load(installation)
@@ -202,9 +203,12 @@ class AppModel(
         val endpoints = connections.discover(address)
         // An installation with this address may be on its way out.
         saved.load().find(address)?.let { known -> removing.first { known.id !in it } }
-        val added = checkNotNull(saved.update { it.add(address, UUID.randomUUID(), clock.instant()) }.active)
-        connections.keep(added, endpoints)
-        load(added)
+        val old = saved.load().find(address)
+        if (old != null) activate(old.id) // The removal failed, so reopen the saved installation.
+        val installation = old ?: connections.known(address)
+            ?: Installation(UUID.randomUUID(), address, clock.instant())
+        connections.keep(installation, endpoints)
+        load(installation)
     }
 
     /** Returns null for an installation that is on its way out. */
@@ -212,7 +216,20 @@ class AppModel(
         registry.value?.find(id)?.takeIf { isStarted && it.id !in removing.value }
 
     private suspend fun activate(id: UUID) {
-        if (saved.load().activeId != id) saved.update { it.select(id, clock.instant()) }
+        if (saved(id) != null && saved.load().activeId != id) saved.update { it.select(id, clock.instant()) }
+    }
+
+    /** An exchange can finish while a different installation is on screen. */
+    private suspend fun remember(installation: Installation) {
+        if (saved.load().find(installation.id) != null) return
+        saved.update { list ->
+            if (list.find(installation.address) != null) return@update list
+            if (shown.value.installation?.id == installation.id || list.activeId == null) {
+                list.add(installation.address, installation.id, clock.instant())
+            } else {
+                Registry(list.installations + installation, list.activeId)
+            }
+        }
     }
 
     private suspend fun load(installation: Installation) {
@@ -223,6 +240,7 @@ class AppModel(
             if (exchanges[installation.id] === exchange) exchanges.remove(installation.id)
         }
         if (!session.isSignedIn()) return showSignIn(installation, null)
+        remember(installation)
         try {
             replace(ready(installation, session.bootstrap(), session))
         } catch (_: ApiException.SessionEnded) {
@@ -241,7 +259,8 @@ class AppModel(
         val installation = (shown.value as? AppState.SignIn)?.installation ?: return
         begin(AppState.SigningIn(installation)) {
             val endpoints = connections.to(installation).endpoints
-            val next = PendingSignIn(installation.id, SignInAttempt.start())
+            val newAddress = installation.address.takeIf { saved(installation.id) == null }
+            val next = PendingSignIn(installation.id, SignInAttempt.start(), newAddress)
             stored { storage.pendingSignIn.write(next.encode()) }
             pending = next
             page.value = next.attempt.authorizationUrl(installation.address, endpoints, installation.id, deviceName)
@@ -313,10 +332,19 @@ class AppModel(
 
     /** Returns false when [callback] changes nothing. */
     private fun finishSignIn(callback: String): Boolean {
-        val (installationId, attempt) = pending?.let { it.installationId to it.attempt } ?: return false
-        // The user may have gone on to another installation.
-        val expected = if (shown.value == AppState.Starting) registry.value?.active else shown.value.installation
-        val installation = saved(expected?.id)?.takeIf { it.id == installationId } ?: return false
+        val request = pending ?: return false
+        val attempt = request.attempt
+        val id = request.installationId
+        if (id in removing.value) return false
+        // Only resume a provisional installation if the callback started the process.
+        val installation = when {
+            shown.value != AppState.Starting -> shown.value.installation?.takeIf { it.id == id }
+
+            request.newAddress != null && registry.value?.find(request.newAddress) == null ->
+                Installation(id, request.newAddress, clock.instant())
+
+            else -> registry.value?.active?.takeIf { it.id == id }
+        } ?: return false
         val refusal =
             try {
                 attempt.codeFrom(callback)
@@ -336,7 +364,12 @@ class AppModel(
             }
             val session = connections.to(installation).session
             usePending()
-            val exchange = scope.async { runCatching { session.signIn(attempt, callback) } }
+            val exchange = scope.async {
+                runCatching {
+                    session.signIn(attempt, callback)
+                    remember(installation)
+                }
+            }
             exchanges[installation.id] = exchange
             try {
                 exchange.await().getOrThrow()
@@ -359,7 +392,8 @@ class AppModel(
     /** Whoever sees the sign-in screen has nothing of the server left on the phone. */
     private suspend fun showSignIn(installation: Installation, notice: SignInNotice?) {
         currentCoroutineContext().ensureActive()
-        connections.signOut(installation)
+        // A provisional installation has no data; tile deletion affects other installations.
+        if (saved(installation.id) != null) connections.signOut(installation)
         replace(AppState.SignIn(installation, notice))
     }
 

@@ -45,9 +45,7 @@
     {
       "expect": {
         "screen": "sign_in",
-        "installations": [
-          "host01.example.com"
-        ],
+        "installations": [],
         "sent": [
           {
             "request": "GET /.well-known/serviceradar/mobile"

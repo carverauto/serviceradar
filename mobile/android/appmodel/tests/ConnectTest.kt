@@ -28,7 +28,7 @@ class ConnectTest {
     }
 
     @Test
-    fun theFirstLaunchAsksForAnAddressAndLaterOnesDoNot() = runTest {
+    fun anUnconfirmedAddressIsNotRestoredAtLaunch() = runTest {
         val phone = Phone(this, internet)
         phone.app.start()
         assertEquals(AppState.Connect(), phone.settle())
@@ -43,7 +43,8 @@ class ConnectTest {
 
         phone.restart()
         phone.app.start()
-        assertEquals(added, (phone.settle() as AppState.SignIn).installation)
+        assertEquals(AppState.Connect(), phone.settle())
+        assertTrue(phone.app.registry.value?.installations?.isEmpty() == true)
     }
 
     @Test
@@ -102,12 +103,12 @@ class ConnectTest {
     }
 
     @Test
-    fun aCheckThatIsStoppedWhileTheListIsStoredKeepsTheText() = runTest {
+    fun aCancelledDiscoveryKeepsTheTextWithoutSavingIt() = runTest {
         val phone = Phone(this, internet)
         phone.app.start()
         phone.settle()
         phone.app.connect(host.host)
-        advanceTimeBy(FakeInternet.ONE_WAY_MILLIS * 2 + MemoryStorage.CALL_MILLIS / 2)
+        advanceTimeBy(FakeInternet.ONE_WAY_MILLIS)
         assertTrue(phone.state is AppState.Checking)
         phone.app.cancelAdding()
         assertEquals(AppState.Connect(host.host), phone.settle())

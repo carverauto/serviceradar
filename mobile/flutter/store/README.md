@@ -31,6 +31,25 @@ Team IDs to git.
   See [Camera playback](../README.md#camera-playback) for live audio and
   App Lock behavior.
 
+## QR scanner privacy and distribution
+
+On Android and iOS, camera permission is requested for setup only after
+the user chooses **Scan a code**. The scanner reads QR codes on the device.
+It uses only the luminance plane of the preview, with audio disabled. It
+neither saves nor uploads images. The code supplies only the installation
+address. The user reviews it before connecting. Manual entry works without
+camera access. The iOS camera usage description also covers FieldSurvey.
+
+For store privacy disclosures, distinguish this on-device preview from
+streaming a monitored camera or uploading FieldSurvey content. **Copy link**
+writes the dashboard URL and any applicable folder to the system clipboard
+only on request. The link can reveal a private host or dashboard name.
+
+The camera package supports Android API 24 and later and iOS 13 and later.
+The Dart ZXing decoder ships with the application and requires no network,
+Play Services or downloaded recognition model. Verify camera permission,
+denial, backgrounding and the permission explanation on release devices.
+
 ## iOS (TestFlight / App Store Connect)
 
 1. Copy `ios/ExportOptions.plist.template` to `ios/ExportOptions.plist`

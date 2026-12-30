@@ -19,7 +19,7 @@ import kotlinx.coroutines.ensureActive
 /** The installation is ServiceRadar, but the app cannot sign in there. */
 class SignInUnavailableException(val status: SignInStatus) : Exception("sign-in is unavailable: $status")
 
-class Connection(val session: Session, val endpoints: OAuthEndpoints)
+class Connection(val session: Session, val endpoints: OAuthEndpoints, val installation: Installation)
 
 /** The one [Session] of each installation, made when the installation is first reached. */
 class Connections(
@@ -46,10 +46,15 @@ class Connections(
     suspend fun to(installation: Installation): Connection =
         open[installation.id] ?: keep(installation, discover(installation.address))
 
+    fun known(id: UUID): Installation? = open[id]?.installation
+
+    fun known(address: InstallationAddress): Installation? =
+        open.values.firstOrNull { it.installation.address == address }?.installation
+
     fun keep(installation: Installation, endpoints: OAuthEndpoints): Connection = open.getOrPut(installation.id) {
         val api = ApiClient(installation.address, transport)
         val tokens = TokenDocument(storage.tokens(installation.id))
-        Connection(Session(api, OAuthClient(api, endpoints, clock), tokens, scope, clock), endpoints)
+        Connection(Session(api, OAuthClient(api, endpoints, clock), tokens, scope, clock), endpoints, installation)
     }
 
     /**

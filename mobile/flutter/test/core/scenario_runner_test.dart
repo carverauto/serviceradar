@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,8 +17,13 @@ void main() {
           .toList()
         ..sort();
 
-  test('discovers all 15 staging scenarios', () {
-    expect(scenarioFiles.length, 15);
+  test('runs every scenario registered for mobile parity', () {
+    final manifest =
+        jsonDecode(File('../features.json').readAsStringSync()) as Map;
+    final registered = (manifest['features'] as List)
+        .expand((feature) => (feature['scenarios'] as List).cast<String>())
+        .toSet();
+    expect(scenarioFiles, unorderedEquals(registered));
   });
 
   final runner = ScenarioRunner(contractsDir: contractsDir);

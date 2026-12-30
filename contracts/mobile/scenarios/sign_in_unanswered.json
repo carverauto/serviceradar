@@ -29,9 +29,7 @@
       "expect": {
         "screen": "failed",
         "problem": "offline",
-        "installations": [
-          "host01.example.com"
-        ],
+        "installations": [],
         "signed_in": false,
         "sent": [
           {
@@ -69,7 +67,8 @@
         "screen": "sign_in",
         "notice": null,
         "signed_in": false,
-        "sent": []
+        "sent": [],
+        "installations": []
       }
     },
     {
@@ -93,6 +92,9 @@
           {
             "request": "GET /api/mobile/v1/bootstrap"
           }
+        ],
+        "installations": [
+          "host01.example.com"
         ]
       }
     }

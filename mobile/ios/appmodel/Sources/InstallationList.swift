@@ -18,13 +18,10 @@ public struct InstallationList: Equatable, Sendable {
         installations.first { $0.address == address }
     }
 
-    /// Saves an installation and makes it active. An address that is already saved is only made active.
-    mutating func add(_ address: InstallationAddress, at time: Date) -> Installation {
-        if let saved = installation(at: address), let selected = select(saved.id, at: time) { return selected }
-        let added = Installation(id: UUID(), address: address, lastUsed: time)
-        installations.append(added)
-        activeID = added.id
-        return added
+    /// Publish the same ID the browser and secure token store used.
+    mutating func add(_ new: Installation, activate: Bool) {
+        installations.append(new)
+        if activate || activeID == nil { activeID = new.id }
     }
 
     /// Nil when the installation is not saved.

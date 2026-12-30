@@ -9,6 +9,38 @@ sign-in succeeds. From the top level of a secondary tab, Back returns to Home.
 While the app loads its lock settings or waits for you to unlock it, neither
 the Back button nor the predictive Back gesture dismisses the screen underneath.
 
+## Connect with a QR code
+
+1. In the web app, open **Settings > Mobile Devices > Add a phone**.
+2. In the phone app, choose **Scan a code** and allow the camera. Check the
+   full HTTPS address, including any port and path, against the address your
+   administrator gave you. You can edit it or type the address instead.
+3. Choose **Connect** or **Sign in**. Use **Switch account** if you need a
+   different account on a saved server. Check the account and approve the
+   request in the browser. The app saves a new installation only after
+   sign-in succeeds.
+
+The code contains the address alone. The scanner reads it on the phone and
+discards the images. Cancelling, locking the phone or leaving the app stops
+capture. A rejected code or camera permission leaves manual entry available.
+If the server has no setup code, enter the installation address manually.
+
+For a private installation, connect to the required network or VPN first.
+The certificate must match the name or IP address you enter. Ask your
+administrator to provision trust on the phone and in its browser. The app
+cannot override a certificate error or use a code to install a certificate.
+
+To sign out a lost phone, open **Settings > Mobile Devices** in the web app,
+find that device and choose **Revoke**. This ends that device's access.
+
+## Send a dashboard to a computer
+
+Choose **Copy link** on the dashboard or beside a web-only package, then
+paste the URL on the computer. **Open in browser** opens the same address on
+the phone. The link preserves the installation path and applicable folder.
+It excludes session credentials, panel results, variables and time filters.
+The recipient needs their own access and may have to sign in.
+
 ## Camera playback
 
 Live camera views start muted. If the stream includes audio, tap the speaker

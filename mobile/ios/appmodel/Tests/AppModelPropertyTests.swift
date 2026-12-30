@@ -97,8 +97,16 @@ import Testing
         let saved = app.list.installations
         #expect(Set(saved.map(\.address)).count == saved.count)
         #expect((app.list.active == nil) == saved.isEmpty)
-        if let shown = app.state.installation { #expect(shown.id == app.list.active?.id) }
+        if let shown = app.state.installation {
+            if let known = app.list.installation(at: shown.address) {
+                #expect(known.id == shown.id && shown.id == app.list.active?.id)
+            } else {
+                // A provisional ID can be displayed until sign-in finishes.
+                #expect(!saved.contains { $0.id == shown.id })
+            }
+        }
         if case .ready(let installation, let bootstrap) = app.state {
+            #expect(app.list.active?.id == installation.id)
             #expect(bootstrap.account.email == "operator@\(installation.name)")
         }
     }

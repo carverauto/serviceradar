@@ -1,0 +1,127 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:serviceradar_mobile/core/core.dart';
+
+void main() {
+  test(
+    'only a single explicit HTTPS installation can fill Connect from QR',
+    () {
+      Uri? scan(String value) =>
+          ServiceRadarApi.normalizeServerAddress(value, scanned: true);
+      for (final (input, expected) in [
+        ('HTTPS://Desk.Example.COM:443/', 'https://desk.example.com'),
+        (
+          'https://server:8443/north/rack_2/',
+          'https://server:8443/north/rack_2',
+        ),
+        ('https://192.0.2.10:9443', 'https://192.0.2.10:9443'),
+        ('https://[2001:db8::4]/ops', 'https://[2001:db8::4]/ops'),
+      ]) {
+        expect(scan(input).toString(), expected);
+        expect(ServiceRadarApi.normalizeServerAddress(expected), scan(input));
+      }
+      expect(scan('desk.example.com'), isNull);
+      expect(
+        ServiceRadarApi.normalizeServerAddress('desk.example.com')?.host,
+        'desk.example.com',
+      );
+      const root = 'https://desk.example.com';
+      for (final invalid in [
+        'http://desk.example.com',
+        'https://@desk.example.com',
+        'https://a:b@desk.example.com',
+        'https://one.example.com\\@other.example.com',
+        'https://host..example.com',
+        'https://-node',
+        'https://1.2',
+        'https://300.0.0.0',
+        'https://0x7f000001',
+        'https://[::1',
+        '$root:0',
+        '$root:65536',
+        '$root:',
+        ' $root',
+        '$root ',
+        '$root/ops?login_hint=x',
+        '$root?',
+        '$root#',
+        '$root/../ops',
+        '$root/./',
+        '$root//two',
+        '$root/%2Fops',
+        '$root/%25',
+        '$root/one%5Ctwo',
+        '$root/%2e./one',
+        '$root\n$root',
+        '$root/white space',
+        '$root\u0000',
+        '$root\u202e',
+        '$root\n',
+        '$root/${'x' * 1024}',
+      ]) {
+        expect(scan(invalid), isNull, reason: invalid);
+      }
+    },
+  );
+
+  test('discovery rejects a different OAuth contract or ambiguous path', () {
+    final valid = jsonDecode(
+      File('../../contracts/mobile/discovery.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
+    expect(DiscoveryInfo.parse(valid), isA<DiscoveryParseSuccess>());
+    for (final change in [
+      {'client_id': 'another-client'},
+      {'scope': 'mobile admin'},
+      {'redirect_uri': 'example:/callback'},
+      {'authorization_path': '//elsewhere.example.com/authorize'},
+      {'token_path': '/%2e%2e/login'},
+      {'revocation_path': '/oauth\\revoke'},
+    ]) {
+      expect(
+        DiscoveryInfo.parse({
+          ...valid,
+          'oauth': {...valid['oauth'] as Map, ...change},
+        }),
+        isA<DiscoveryParseFailure>(),
+        reason: change.toString(),
+      );
+    }
+  });
+
+  test(
+    'API and discovery do not follow redirects from the confirmed installation',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final client = createPlatformHttpClient();
+      addTearDown(client.close);
+      final seen = <String>[];
+      server.listen((request) async {
+        seen.add(request.uri.path);
+        if (request.uri.path == '/setup') {
+          request.response.statusCode = HttpStatus.temporaryRedirect;
+          request.response.headers.set(
+            HttpHeaders.locationHeader,
+            '/unexpected',
+          );
+        }
+        await request.response.close();
+      });
+      final response = await client.send(
+        MobileHttpRequest(
+          method: 'GET',
+          uri: Uri(
+            scheme: 'http',
+            host: server.address.address,
+            port: server.port,
+            path: '/setup',
+          ),
+        ),
+      );
+      expect(seen, ['/setup']);
+      expect(response.statusCode, HttpStatus.temporaryRedirect);
+    },
+  );
+}

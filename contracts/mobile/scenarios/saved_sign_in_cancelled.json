@@ -1,0 +1,52 @@
+{
+  "about": "After an expired session, refusing consent or failing the next exchange preserves the saved installation.",
+  "after": "refresh_refused.json",
+  "steps": [
+    {
+      "do": "sign_in",
+      "browser": "refuse"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "signed_in": false,
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "answers": {
+        "POST /oauth/token": {
+          "failure": "offline"
+        }
+      }
+    },
+    {
+      "do": "sign_in",
+      "browser": "approve"
+    },
+    {
+      "expect": {
+        "screen": "failed",
+        "problem": "offline",
+        "signed_in": false,
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": [
+          {
+            "request": "POST /oauth/token",
+            "form": {
+              "grant_type": "authorization_code",
+              "code": "code-2",
+              "redirect_uri": "com.serviceradar.mobile:/oauth/callback",
+              "client_id": "serviceradar-mobile"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -9,6 +9,7 @@ import ServiceRadarDashboards
 @MainActor @Observable
 public final class AppModel {
     private struct Connection {
+        let installation: Installation
         let endpoints: OAuthEndpoints
         let session: Session
         let client: APIClient
@@ -138,7 +139,13 @@ public final class AppModel {
     public func open(_ installation: Installation) {
         guard !removing.contains(installation.id) else { return }
         var changed = list
-        guard let selected = changed.select(installation.id, at: now()) else { return }
+        guard let selected = changed.select(installation.id, at: now()) else {
+            // A retry or a return to an exchange in progress can precede the first save.
+            if let pending = connections[installation.id]?.installation {
+                run(.loading(pending)) { await self.load(pending) }
+            }
+            return
+        }
         guard save(changed) else { return show(.failed(.storageUnavailable, during: .open(installation))) }
         run(.loading(selected)) { await self.load(selected) }
     }
@@ -295,9 +302,14 @@ public final class AppModel {
                 // An installation with this address may be on its way out.
                 if let saved { await self.removals[saved.id]?.value }
                 guard !Task.isCancelled else { return self.state }
-                var changed = self.list
-                let installation = changed.add(address, at: self.now())
-                guard self.save(changed) else { throw AppFailure.storageUnavailable }
+                if let known = self.list.installation(at: address) {
+                    // The removal failed. Keep its identity and reopen the saved installation.
+                    self.open(known)
+                    return self.state
+                }
+                let installation =
+                    self.connections.values.first { $0.installation.address == address }?.installation
+                    ?? Installation(id: UUID(), address: address, lastUsed: self.now())
                 self.connect(installation, endpoints)
                 return await self.load(installation)
             } catch {
@@ -314,15 +326,27 @@ public final class AppModel {
             // The user may have left during the sign-in and come back before it was done.
             _ = await exchanges[installation.id]?.result
             guard try await connection.session.isSignedIn() else {
-                try await deleteLeftovers(of: installation)
+                // A provisional installation has no data; tile deletion affects other installations.
+                if list.installation(at: installation.address) != nil {
+                    try await deleteLeftovers(of: installation)
+                }
                 return .signIn(installation, nil)
             }
+            try remember(installation)
             return .ready(installation, try await connection.client.bootstrap())
         } catch APIError.sessionEnded {
             return await sessionEnded(installation)
         } catch {
             return .failed(AppFailure(error), during: .open(installation))
         }
+    }
+
+    /// The one-time code may finish after the user has returned to another installation.
+    private func remember(_ installation: Installation) throws {
+        guard list.installation(at: installation.address) == nil else { return }
+        var changed = list
+        changed.add(installation, activate: state.installation?.id == installation.id)
+        guard save(changed) else { throw AppFailure.storageUnavailable }
     }
 
     private func signIn(to installation: Installation) async -> AppState {
@@ -344,7 +368,10 @@ public final class AppModel {
             guard !Task.isCancelled else { return state }
             // A task of its own: the server accepts the code once, so the tokens are kept even
             // when the user goes elsewhere before they arrive.
-            let exchange = Task { try await connection.session.signIn(with: code) }
+            let exchange = Task {
+                try await connection.session.signIn(with: code)
+                try remember(installation)
+            }
             exchanges[installation.id] = exchange
             try await exchange.value
             guard !Task.isCancelled else { return state }
@@ -425,7 +452,7 @@ public final class AppModel {
         let session = Session(
             endpoints: endpoints, transport: transport, store: storage.tokens(for: installation.id), now: now)
         let connection = Connection(
-            endpoints: endpoints, session: session,
+            installation: installation, endpoints: endpoints, session: session,
             client: APIClient(address: installation.address, transport: transport, session: session))
         connections[installation.id] = connection
         return connection

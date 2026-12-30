@@ -41,6 +41,27 @@ class InstallationsTest {
     private fun Phone.hasTokens(id: UUID) = "tokens/$id" in storage.texts
 
     @Test
+    fun cancellingANewSignInPreservesTheOtherInstallationsTiles() = runTest {
+        val phone = Phone(this, FakeInternet(host, other))
+        phone.app.start()
+        phone.settle()
+        val first = phone.signInTo(host)
+        var cleared = false
+        phone.whileTilesAreDeleted = { cleared = true }
+        phone.app.addInstallation()
+        phone.app.connect(other.host)
+        assertTrue(phone.settle() is AppState.SignIn)
+        phone.app.signIn()
+        phone.settle()
+        phone.openBrowser()
+        phone.app.browserClosed()
+        assertTrue(phone.settle() is AppState.SignIn)
+
+        assertEquals(first, phone.app.registry.value?.activeId)
+        assertTrue(!cleared)
+    }
+
+    @Test
     fun eachInstallationKeepsItsOwnSession() = runTest {
         val phone = phone()
         val (first, second) = phone.ids()
@@ -210,6 +231,8 @@ class InstallationsTest {
         val added = (phone.settle() as AppState.SignIn).installation
         assertEquals("host01.example.com", added.displayName)
         assertTrue(added.id != first)
+        assertTrue(added.id !in phone.ids())
+        assertEquals(added.id, phone.signInTo(host))
         assertEquals(added.id, phone.ids().last())
     }
 

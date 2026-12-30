@@ -11,6 +11,21 @@ import Testing
     private let host = "host01.example.com"
     private let otherHost = "host02.example.com"
 
+    @Test func cancellingANewSignInPreservesTheOtherInstallationsTiles() async throws {
+        let other = try await device.signIn(to: otherHost)
+        let before = device.storage.content.tileDeletions
+        app.addInstallation()
+        app.addressInput = host
+        app.connect()
+        try await device.settle()
+        device.browser.answer = .deny
+        app.signIn()
+        try await device.settle()
+
+        #expect(app.list.active?.id == other.id)
+        #expect(device.storage.content.tileDeletions == before)
+    }
+
     @Test func anAddressThatIsSavedIsOpenedInsteadOfAddedAgain() async throws {
         let installation = try await device.signIn(to: host)
         try await device.signIn(to: otherHost)
@@ -62,7 +77,8 @@ import Testing
         app.addressInput = host
         app.connect()
         try await device.settle()
-        let installation = try #require(app.list.active)
+        let installation = try #require(app.state.installation)
+        #expect(app.list.active == other)
         device.network.isHolding = true
         app.signIn()
         try await device.wait { device.network.heldPaths == ["/oauth/token"] }
@@ -203,8 +219,8 @@ import Testing
         device.network.isHolding = false
         try await device.settle()
 
-        let shown = try #require(app.list.active)
-        #expect(app.list.installations.count == 1)
+        let shown = try #require(app.state.installation)
+        #expect(app.list.installations.count == (isRemovalFailing ? 1 : 0))
         #expect((shown.id == installation.id) == isRemovalFailing)
         if isRemovalFailing {
             // Its old data must not appear after the next sign-in.
@@ -270,6 +286,8 @@ import Testing
             Task { @MainActor in if let added = app.list.active { app.remove(added) } }
         }
         app.connect()
+        try await device.settle()
+        app.signIn()
         try await device.settle()
         try await device.letLateAnswersArrive()
         #expect(app.state == .connect && app.list.installations.isEmpty)
