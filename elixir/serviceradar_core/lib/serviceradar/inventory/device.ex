@@ -1284,6 +1284,10 @@ defmodule ServiceRadar.Inventory.Device do
               :boolean,
               expr(is_nil(last_seen_time) or last_seen_time < ago(24, :hour))
 
+    calculate :device_role,
+              :string,
+              expr(fragment("?->>'device_role'", metadata))
+
     calculate :status_color,
               :string,
               expr(

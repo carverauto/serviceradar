@@ -4,11 +4,15 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.Inventory.DeletedDeviceSighting
   alias ServiceRadar.Security.SecurityEvent
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.Provider
+  alias ServiceRadarWebNG.SRQLCatalogCache
   alias ServiceRadarWebNGWeb.CompositeChecks.Catalog, as: CompositeCatalog
 
   require Logger
+
+  @default_scope_catalog_cache_ttl_ms 10_000
 
   @wifi_site_filter_fields [
     "source_id",
@@ -3107,12 +3111,50 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
   def completion_tokens, do: @completion_tokens
 
+  @doc "Initializes the shared ETS cache table for scoped SRQL catalog responses."
+  @spec init_cache() :: :ok
+  def init_cache, do: SRQLCatalogCache.init()
+
+  @doc "Clears all cached scoped SRQL catalog entries on this node."
+  @spec clear_cache() :: :ok
+  def clear_cache, do: SRQLCatalogCache.clear()
+
   @doc """
   Catalog for a request scope, including composite-check and declarative-check
   device filters when enabled. Shared by GET /api/srql/catalog and the MCP
   get_srql_catalog tool.
   """
   def for_scope(scope) do
+    fetch_cached_scope_catalog(scope, scope_catalog_cache_ttl_ms(), fn ->
+      build_for_scope(scope)
+    end)
+  end
+
+  @doc false
+  def fetch_cached_scope_catalog(scope, ttl_ms, builder)
+      when is_integer(ttl_ms) and ttl_ms > 0 and is_function(builder, 0) do
+    case scope_cache_key(scope) do
+      {:ok, key} ->
+        now_ms = System.monotonic_time(:millisecond)
+
+        case SRQLCatalogCache.get(key, now_ms) do
+          {:ok, catalog} ->
+            catalog
+
+          :miss ->
+            catalog = builder.()
+            SRQLCatalogCache.put(key, catalog, now_ms + ttl_ms)
+            catalog
+        end
+
+      :uncacheable ->
+        builder.()
+    end
+  end
+
+  def fetch_cached_scope_catalog(_scope, _ttl_ms, builder) when is_function(builder, 0), do: builder.()
+
+  defp build_for_scope(scope) do
     composite_checks = CompositeCatalog.enabled_with_verdicts(scope: scope)
     declarative_checks = enabled_declarative_checks_with_verdicts(scope: scope)
 
@@ -3132,6 +3174,27 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         |> structured_from_entities()
     end
   end
+
+  defp scope_catalog_cache_ttl_ms do
+    case Application.get_env(
+           :serviceradar_web_ng,
+           :srql_catalog_cache_ttl_ms,
+           @default_scope_catalog_cache_ttl_ms
+         ) do
+      ttl when is_integer(ttl) and ttl >= 0 -> ttl
+      _ -> @default_scope_catalog_cache_ttl_ms
+    end
+  end
+
+  defp scope_cache_key(nil), do: {:ok, :anonymous}
+
+  defp scope_cache_key(%Scope{user: user, permissions: permissions, identity_claims: claims}) do
+    user_id = if is_map(user), do: Map.get(user, :id)
+    user_role = if is_map(user), do: Map.get(user, :role)
+    {:ok, {:scope, user_id, user_role, permissions, claims}}
+  end
+
+  defp scope_cache_key(_other), do: :uncacheable
 
   @doc "Scoped additions only. Never store these in the process-independent static catalog."
   def provider_entities(scope) do

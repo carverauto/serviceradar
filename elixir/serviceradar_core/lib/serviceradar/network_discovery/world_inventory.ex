@@ -10,7 +10,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
   require Ash.Query
 
   @batch_size 500
-  @infrastructure_types ~w(switch hub firewall loadbalancer accesspoint ap wirelesscontroller wlc hypervisor ids ips)
+  @infrastructure_types ~w(switch switchl2 hub firewall loadbalancer accesspoint ap apbridge wirelesscontroller wlc hypervisor ids ips)
 
   @doc "Feeds minimal live inventory to a native world builder in bounded batches."
   def stream(accumulator, callback) when is_function(callback, 2) do
@@ -18,6 +18,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(is_nil(deleted_at))
     |> Ash.Query.select([:uid, :type_id, :type, :name, :hostname, :ip, :mac])
+    |> Ash.Query.load([:device_role])
     |> Page.stream!(actor: SystemActor.system(:topology_world), batch_size: @batch_size)
     |> Stream.map(&project/1)
     |> Stream.chunk_every(@batch_size)
@@ -34,22 +35,49 @@ defmodule ServiceRadar.NetworkDiscovery.WorldInventory do
     %{
       id: id,
       label: label(device, id),
-      importance: importance(Map.get(device, :type_id), Map.get(device, :type))
+      importance:
+        importance(
+          Map.get(device, :type_id),
+          Map.get(device, :type),
+          device_role(device)
+        )
     }
   end
 
-  defp importance(12, _type), do: 0
-  defp importance(type_id, _type) when type_id in [9, 10, 11, 13, 14, 15], do: 1
+  defp importance(12, _type, _role), do: 0
+  defp importance(type_id, _type, _role) when type_id in [9, 10, 11, 13, 14, 15], do: 1
 
-  defp importance(type_id, type) when type_id in [nil, 0, 99] and is_binary(type) do
-    case type |> String.downcase() |> String.replace(~r/[\s_-]+/u, "") do
-      "router" -> 0
-      type when type in @infrastructure_types -> 1
-      _type -> 2
+  defp importance(type_id, type, role) when type_id in [nil, 0, 99] do
+    case classify_type_string(type) do
+      nil -> classify_type_string(role) || 2
+      level -> level
     end
   end
 
-  defp importance(_type_id, _type), do: 2
+  defp importance(_type_id, _type, _role), do: 2
+
+  defp classify_type_string(value) when is_binary(value) do
+    case value |> String.downcase() |> String.replace(~r/[\s_-]+/u, "") do
+      "router" -> 0
+      normalized when normalized in @infrastructure_types -> 1
+      _ -> nil
+    end
+  end
+
+  defp classify_type_string(_value), do: nil
+
+  defp device_role(device) do
+    case Map.get(device, :device_role) do
+      role when is_binary(role) and role != "" ->
+        role
+
+      _ ->
+        case Map.get(device, :metadata) do
+          %{"device_role" => role} when is_binary(role) and role != "" -> role
+          _ -> nil
+        end
+    end
+  end
 
   defp label(device, id) do
     name = trim_non_empty(Map.get(device, :name))
