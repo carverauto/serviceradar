@@ -3,8 +3,9 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
 
   use Phoenix.Component
 
-  import Phoenix.HTML, only: [raw: 1]
   import ServiceRadarWebNGWeb.UIComponents
+
+  alias ServiceRadarWebNGWeb.PluginResults.Markdown
 
   require Logger
 
@@ -201,115 +202,14 @@ defmodule ServiceRadarWebNGWeb.PluginResults do
   attr :content, :string, required: true
 
   @doc "Renders Markdown using the same HTML and URL safety policy as plugin results."
-  # The HTML is MDEx output with raw HTML escaped and unsafe URLs dropped, then
-  # filtered again by the allowlist below.
-  # sobelow_skip ["XSS.Raw"]
   def markdown(assigns) do
-    assigns = assign(assigns, :html, markdown_to_html(assigns.content))
+    assigns = assign(assigns, :html, Markdown.to_html(to_string(assigns.content || "")))
 
     ~H"""
     <div class="prose prose-sm max-w-none">
-      {raw(@html)}
+      {@html}
     </div>
     """
-  end
-
-  defp markdown_to_html(content) do
-    content = to_string(content || "")
-
-    opts = [
-      extension: [
-        autolink: true,
-        strikethrough: true,
-        table: true,
-        tasklist: true
-      ],
-      render: [hardbreaks: true, escape: true, unsafe: false]
-    ]
-
-    case MDEx.to_html(content, opts) do
-      {:ok, html} -> sanitize_rendered_markdown(html)
-      {:error, _reason} -> content |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
-    end
-  end
-
-  defp sanitize_rendered_markdown(html) when is_binary(html) do
-    html =
-      Regex.replace(~r/<[a-z][a-z0-9]*\b(?:[^>"']|"[^"]*"|'[^']*')*>/i, html, fn tag ->
-        Regex.replace(
-          ~r/\s+([a-z][a-z0-9_-]*)\s*=\s*("[^"]*"|'[^']*')/i,
-          tag,
-          fn attribute, name, _value ->
-            case String.downcase(name) do
-              "href" -> sanitize_href_attributes(attribute)
-              "src" -> sanitize_src_attributes(attribute)
-              "on" <> _event -> ""
-              _ -> attribute
-            end
-          end
-        )
-      end)
-
-    strip_dangerous_tags(html)
-  end
-
-  defp sanitize_href_attributes(html) do
-    Regex.replace(~r/href\s*=\s*(\"[^\"]*\"|'[^']*')/i, html, fn _full, quoted ->
-      url = unquote_attr(quoted)
-
-      cond do
-        String.trim(url) == "" -> ~s(href="#")
-        safe_markdown_url?(url) -> "href=#{quoted}"
-        true -> ~s(href="#")
-      end
-    end)
-  end
-
-  defp sanitize_src_attributes(html) do
-    Regex.replace(~r/src\s*=\s*(\"[^\"]*\"|'[^']*')/i, html, fn _full, quoted ->
-      url = unquote_attr(quoted)
-
-      if safe_markdown_url?(url) do
-        "src=#{quoted}"
-      else
-        ~s(src="")
-      end
-    end)
-  end
-
-  defp strip_dangerous_tags(html) do
-    html
-    |> then(&Regex.replace(~r/<\s*script\b[^>]*>.*?<\s*\/\s*script\s*>/is, &1, "", []))
-    |> then(&Regex.replace(~r/<\s*iframe\b[^>]*>.*?<\s*\/\s*iframe\s*>/is, &1, "", []))
-  end
-
-  defp unquote_attr(value) when is_binary(value) do
-    value
-    |> String.trim()
-    |> String.trim_leading("'")
-    |> String.trim_leading("\"")
-    |> String.trim_trailing("'")
-    |> String.trim_trailing("\"")
-    |> String.trim()
-  end
-
-  defp safe_markdown_url?(url) when is_binary(url) do
-    normalized =
-      url
-      |> String.trim()
-      |> String.downcase()
-      |> String.replace(~r/[\x00-\x20]+/u, "")
-
-    cond do
-      normalized == "" -> true
-      String.starts_with?(normalized, "#") -> true
-      String.starts_with?(normalized, "/") -> true
-      String.starts_with?(normalized, "http://") -> true
-      String.starts_with?(normalized, "https://") -> true
-      String.starts_with?(normalized, "mailto:") -> true
-      String.starts_with?(normalized, "tel:") -> true
-      true -> false
-    end
   end
 
   defp status_variant(status) do

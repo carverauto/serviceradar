@@ -170,7 +170,7 @@ defmodule ServiceRadarWebNG.MixProject do
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.2"},
       {:elixlsx, "~> 0.6"},
-      {:mdex, "~> 0.15"},
+      {:earmark_parser, "~> 1.4.46"},
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.14"},
       {:datasvc, path: "../datasvc"},
