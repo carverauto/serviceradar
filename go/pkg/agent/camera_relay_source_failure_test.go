@@ -129,37 +129,44 @@ func startRelayAgainstSource(t *testing.T, sessionID, sourceURL string) (string,
 	return gateway.closeRequests[0].GetReason(), gateway.closeRequests[0].GetFailureReason(), startErr
 }
 
-func TestCameraRelaySourceFailureReasonFromRealRTSPSocket(t *testing.T) {
-	t.Parallel()
+func closedRTSPAddr(t *testing.T) string {
+	t.Helper()
 
-	closedListener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	closedAddr := closedListener.Addr().String()
-	_ = closedListener.Close()
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	return addr
+}
 
+func TestCameraRelaySourceFailureReasonFromRealRTSPSocket(t *testing.T) {
+	// Run the refused connection before parallel tests can claim the
+	// released port. Only cases that keep their listeners open can overlap.
 	basicChallenge := "WWW-Authenticate: Basic realm=\"camera\"\r\n"
 
 	tests := []struct {
 		name      string
 		camera    *fakeRTSPCamera
-		addr      string
 		wantClass string
 	}{
-		{"nothing listening", nil, closedAddr, cameraRelayFailureConnectRefused},
-		{"wrong password", &fakeRTSPCamera{describe: rtspStatus(401, "Unauthorized", basicChallenge)}, "", cameraRelayFailureAuthentication},
-		{"unknown stream alias", &fakeRTSPCamera{describe: rtspStatus(404, "Not Found", "")}, "", cameraRelayFailureNotFound},
-		{"camera drops the connection", &fakeRTSPCamera{closeAll: true}, "", cameraRelayFailureUpstreamClosed},
-		{"audio only stream", &fakeRTSPCamera{describe: audioOnlySDP}, "", cameraRelayFailureNoVideoTrack},
+		{"nothing listening", nil, cameraRelayFailureConnectRefused},
+		{"wrong password", &fakeRTSPCamera{describe: rtspStatus(401, "Unauthorized", basicChallenge)}, cameraRelayFailureAuthentication},
+		{"unknown stream alias", &fakeRTSPCamera{describe: rtspStatus(404, "Not Found", "")}, cameraRelayFailureNotFound},
+		{"camera drops the connection", &fakeRTSPCamera{closeAll: true}, cameraRelayFailureUpstreamClosed},
+		{"audio only stream", &fakeRTSPCamera{describe: audioOnlySDP}, cameraRelayFailureNoVideoTrack},
 	}
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			addr := tt.addr
-			if tt.camera != nil {
+			var addr string
+			if tt.camera == nil {
+				addr = closedRTSPAddr(t)
+			} else {
+				t.Parallel()
 				addr = startFakeRTSPCamera(t, tt.camera)
 			}
 			sourceURL := fmt.Sprintf("rtsp://%s:%s@%s/%s?enableSrtp", sourceFailureTestUser, sourceFailureTestPass, addr, sourceFailureTestAlias)
